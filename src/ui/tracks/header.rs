@@ -1020,14 +1020,16 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // only an empty Instrument slot's highlight
         // falls back to neutral grey.
         let highlight = track_color(track);
-        // A MIDI take track takes no instrument: where the picker would be, it names the
-        // port it records.
+        // A take or send track takes no instrument: where the picker would be, it names the
+        // port it records or plays to.
         let label = if track.is_take_track() {
             let port = match track.midi_claims.first() {
                 Some(claim) => claim.device.short_label().to_string(),
                 None => "no port".to_string(),
             };
             format!("{} {port}", crate::ui::icons::COMES_FROM)
+        } else if let Some(crate::app_bus_hardware::BusChild::Send { port }) = &track.bus_child {
+            format!("{} {port}", crate::ui::icons::LEADS_TO)
         } else {
             track.name.clone()
         };
@@ -1049,7 +1051,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // plugin through a combo-box-style popup.
         let is_empty_instrument = track.kind == crate::TrackKind::Instrument
             && matches!(track.slot, InstrumentSlot::Empty)
-            && !track.is_take_track();
+            && track.bus_child.is_none();
         let instrument_popup_id = egui::Id::new(("pick_instrument_popup", track.id));
         let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
         if rename_click(ui, click, &name_response) {

@@ -1175,7 +1175,7 @@ mod tests {
         let bus = app.add_track(InstrumentKind::Bus);
         let bus_id = app.tracks[bus].id;
         app.tracks[bus].set_hardware(Some(BusHardware::new(HardwareKind::Input)));
-        let take_id = app.ensure_take_track(bus_id).unwrap();
+        let take_id = app.ensure_child_track(bus_id).unwrap();
         assert!(app.connection_edges().contains(&(take_id, bus_id)));
         let take = app.take_track_idx(bus_id).unwrap();
         assert!(

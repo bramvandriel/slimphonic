@@ -288,6 +288,16 @@ pub(crate) fn port_pick_to_input_pick(
     })
 }
 
+/// What a track linked under a hardware Bus is to it; kept in step with the Bus by
+/// `refresh_bus_children`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BusChild {
+    /// Under an Input Bus: records what it listens to.
+    Take,
+    /// Under a MIDI Output Bus: plays notes out to `port` (the device's short label).
+    Send { port: String },
+}
+
 impl Track {
     /// Whether this track's live input can be bound to a sound-card source: a Recording
     /// track, or a Bus standing for an audio Input.
@@ -303,18 +313,48 @@ impl Track {
     /// Input Bus. `linked_to` is its Bus; it follows it (feeds it, shares its silence) and is
     /// made by arming the Bus, never dropped under it (`track_hierarchy::holds_child`).
     pub(crate) fn is_take_track(&self) -> bool {
-        self.linked_to.is_some()
-            && matches!(self.kind, TrackKind::Recording | TrackKind::Instrument)
+        matches!(self.bus_child, Some(BusChild::Take))
     }
 
-    /// For an Input Bus, the kind of take track it holds: Recording for audio, Instrument for
-    /// MIDI.
-    pub(crate) fn take_track_kind(&self) -> Option<TrackKind> {
+    /// A send track: the one Instrument track linked under a MIDI Output Bus. Its clips and
+    /// keys are the notes sent to the Bus's port, so it takes MIDI clips with no instrument.
+    pub(crate) fn is_send_track(&self) -> bool {
+        matches!(self.bus_child, Some(BusChild::Send { .. }))
+    }
+
+    /// Whether a MIDI clip may be placed here with an empty instrument slot: a send track's
+    /// notes go to its Bus's port, not to an instrument.
+    pub(crate) fn accepts_midi_clips_without_instrument(&self) -> bool {
+        self.is_send_track()
+    }
+
+    /// For a hardware Bus, the kind of child track it holds: Recording under an audio Input
+    /// Bus, Instrument under a MIDI Input Bus (the take track) and under a MIDI Output Bus
+    /// (the send track).
+    pub(crate) fn child_track_kind(&self) -> Option<TrackKind> {
         let hw = self.hardware()?;
-        (hw.kind == HardwareKind::Input).then_some(match hw.signal {
-            Signal::Audio => TrackKind::Recording,
-            Signal::Midi => TrackKind::Instrument,
-        })
+        match (hw.kind, hw.signal) {
+            (HardwareKind::Input, Signal::Audio) => Some(TrackKind::Recording),
+            (HardwareKind::Input, Signal::Midi) | (HardwareKind::Output, Signal::Midi) => {
+                Some(TrackKind::Instrument)
+            }
+            (HardwareKind::Output, Signal::Audio) => None,
+        }
+    }
+
+    /// What a track linked under this Bus is to it, by the Bus's hardware.
+    fn child_role(&self) -> Option<BusChild> {
+        let hw = self.hardware()?;
+        match hw.kind {
+            HardwareKind::Input => Some(BusChild::Take),
+            HardwareKind::Output if hw.signal == Signal::Midi => Some(BusChild::Send {
+                port: match &hw.port {
+                    Some(PortPick::Midi { id, .. }) => id.short_label().to_string(),
+                    _ => String::new(),
+                },
+            }),
+            HardwareKind::Output => None,
+        }
     }
 
     /// The rope a take track feeds its Bus with: computed, never stored in `route_targets`.
@@ -1058,7 +1098,7 @@ impl SlimphonicApp {
         self.end_latency_measurement_of(bus_id);
         self.drop_stale_hardware_ropes();
         self.sync_input_bus(bus_id);
-        self.sync_take_track(bus_id);
+        self.sync_child_track(bus_id);
         self.forget_port_lists();
         self.sync_hardware_buses();
     }
@@ -1101,15 +1141,24 @@ impl SlimphonicApp {
             .position(|t| t.is_take_track() && t.linked_to == Some(bus_id))
     }
 
-    /// The take track of Input Bus `bus_id`, made if the Bus has none: "<Bus> take", muted,
-    /// linked right below the Bus, bound to the Bus's port (Audio) or claiming it (MIDI), as
-    /// one undo step. `None` when the Bus is not an Input Bus.
-    pub(crate) fn ensure_take_track(&mut self, bus_id: u64) -> Option<u64> {
+    /// The index of the take or send track linked under hardware Bus `bus_id`.
+    fn child_track_idx(&self, bus_id: u64) -> Option<usize> {
+        self.tracks
+            .iter()
+            .position(|t| t.bus_child.is_some() && t.linked_to == Some(bus_id))
+    }
+
+    /// Hardware Bus `bus_id`'s child track, made if the Bus has none, linked right below the
+    /// Bus, as one undo step. An Input Bus gets its take track "<Bus> take" (muted, bound to
+    /// the Bus's port or claiming it); a MIDI Output Bus its send track "<Bus> send"
+    /// (unmuted, routed into the Bus). `None` when the Bus holds no child.
+    pub(crate) fn ensure_child_track(&mut self, bus_id: u64) -> Option<u64> {
         let bus = self.tracks.iter().find(|t| t.id == bus_id)?;
-        let kind = bus.take_track_kind()?;
-        if let Some(idx) = self.take_track_idx(bus_id) {
+        let kind = bus.child_track_kind()?;
+        if let Some(idx) = self.child_track_idx(bus_id) {
             return Some(self.tracks[idx].id);
         }
+        let send = bus.sends_to_hardware();
         let id = self.ids.next_track_id;
         let mut order = self.track_order();
         let subtree = crate::track_hierarchy::subtree(&self.tracks, bus_id);
@@ -1118,7 +1167,7 @@ impl SlimphonicApp {
             .rposition(|t| subtree.contains(t))
             .map_or(order.len(), |last| last + 1);
         order.insert(at, id);
-        let base = format!("{} take", bus.name);
+        let base = format!("{} {}", bus.name, if send { "send" } else { "take" });
         self.as_one_undo_step(|app| {
             let name = app.unique_instrument_name(&base);
             let idx = app.add_track_unpublished(name, id);
@@ -1126,49 +1175,84 @@ impl SlimphonicApp {
             track.kind = kind;
             track.parent_id = Some(bus_id);
             track.linked_to = Some(bus_id);
-            track.muted = true;
-            // It feeds its Bus (`take_feed_edge`), not Master.
+            track.muted = !send;
+            // A take track feeds its Bus by `take_feed_edge`, not Master; a send track by a
+            // route, so its notes reach the Bus's note log (`forward_roped_notes`).
             track.route_targets.clear();
+            if send {
+                app.connect_route(id, crate::RouteTarget::Track(bus_id), 100.0);
+            }
+            // Before the list is published: a take track's feed edge exists by its role.
+            app.refresh_bus_children();
             app.sync_fold_heights();
             app.reorder_tracks(&order);
             app.publish_track_list();
             app.debug_check_hierarchy();
         });
-        self.sync_take_track(bus_id);
+        self.sync_child_track(bus_id);
         Some(id)
     }
 
-    /// Brings Bus `bus_id`'s take track in line with the Bus's hardware: unlinked when the
-    /// Bus no longer holds its kind (it keeps its takes), the MIDI claim on the Bus's port, the
-    /// audio binding on the Bus's pick. A MIDI Input Bus with a port gets its take track here.
-    fn sync_take_track(&mut self, bus_id: u64) {
+    /// Sets every linked Recording or Instrument track's role from the Bus it is linked to
+    /// (a take track under an Input Bus, a send track under a MIDI Output Bus).
+    pub(crate) fn refresh_bus_children(&mut self) {
+        let roles: Vec<(usize, Option<BusChild>)> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| matches!(t.kind, TrackKind::Recording | TrackKind::Instrument))
+            .filter_map(|(i, t)| {
+                let bus = self.tracks.iter().find(|b| Some(b.id) == t.linked_to)?;
+                Some((i, bus.child_role()))
+            })
+            .filter(|(i, role)| self.tracks[*i].bus_child != *role)
+            .collect();
+        for (i, role) in roles {
+            self.tracks[i].bus_child = role;
+        }
+        for t in &mut self.tracks {
+            if t.linked_to.is_none() && t.bus_child.is_some() {
+                t.bus_child = None;
+            }
+        }
+    }
+
+    /// Brings Bus `bus_id`'s child track in line with the Bus's hardware: unlinked when the
+    /// Bus no longer holds its kind (it keeps its takes or clips and, for a send track, its
+    /// route), the MIDI claim on the Bus's port, the audio binding on the Bus's pick. A MIDI
+    /// Input Bus with a port gets its take track here, a MIDI Output Bus with a port its send
+    /// track; a send track claims no device.
+    fn sync_child_track(&mut self, bus_id: u64) {
         let Some(bus) = self.tracks.iter().find(|t| t.id == bus_id) else {
             return;
         };
-        let wants = bus.take_track_kind();
+        let send = bus.sends_to_hardware();
+        let wants = bus.child_track_kind();
         let port = match bus.hardware().and_then(|hw| hw.port.as_ref()) {
             Some(PortPick::Midi { id, .. }) => Some(id.clone()),
             _ => None,
         };
-        let Some(take) = self.take_track_idx(bus_id) else {
+        let Some(child) = self.child_track_idx(bus_id) else {
             if wants == Some(TrackKind::Instrument) && port.is_some() {
-                self.ensure_take_track(bus_id);
+                self.ensure_child_track(bus_id);
             }
             return;
         };
-        if wants != Some(self.tracks[take].kind) {
-            self.unlink_take_track(take);
+        if wants != Some(self.tracks[child].kind) || (send && port.is_none()) {
+            self.unlink_child_track(child);
             return;
         }
+        self.refresh_bus_children();
         match wants {
+            Some(TrackKind::Instrument) if send => {}
             Some(TrackKind::Instrument) => {
-                let claims = &mut self.tracks[take].midi_claims;
+                let claims = &mut self.tracks[child].midi_claims;
                 claims.clear();
                 if let Some(device) = port {
                     claims.push(crate::midi::routing::MidiClaim { device });
                 }
             }
-            _ => self.bind_take_to_parent(take),
+            _ => self.bind_take_to_parent(child),
         }
     }
 
@@ -1199,14 +1283,15 @@ impl SlimphonicApp {
         }
     }
 
-    /// A take track whose Bus stopped holding it goes free: no parent, no link, no input and no
-    /// claim, its clips and takes kept.
-    fn unlink_take_track(&mut self, take: usize) {
+    /// A take or send track whose Bus stopped holding it goes free: no parent, no link, no
+    /// input and no claim, its clips, takes and route kept.
+    fn unlink_child_track(&mut self, take: usize) {
         let track_id = self.tracks[take].id;
         self.finish_take(track_id);
         let track = &mut self.tracks[take];
         track.parent_id = None;
         track.linked_to = None;
+        track.bus_child = None;
         track.audio_input = None;
         track.track.set_input(None);
         track.track.set_drain_monitor(false);
@@ -1214,10 +1299,12 @@ impl SlimphonicApp {
         self.debug_check_hierarchy();
     }
 
-    /// Once per frame, for every Input Bus's take track: its own monitor is always drained, the
+    /// Once per frame, for every hardware Bus's child track (the send track only gets its role
+    /// here), and for every Input Bus's take track: its own monitor is always drained, the
     /// Bus's follows its Mute (`on_take_track_mute_changed`), a running take keeps it muted, and
     /// the Bus shows the arm the take track records with.
     pub(crate) fn sync_take_tracks(&mut self) {
+        self.refresh_bus_children();
         let takes: Vec<(usize, u64)> = self
             .tracks
             .iter()
@@ -2201,7 +2288,7 @@ mod tests {
         let idx = app.tracks.iter().position(|t| t.id == input).unwrap();
         app.tracks[idx].latency_base_frames = 480;
         app.publish_hardware();
-        let take = app.ensure_take_track(input).expect("an Input Bus has one");
+        let take = app.ensure_child_track(input).expect("an Input Bus has one");
         let take = app.tracks.iter().position(|t| t.id == take).unwrap();
         assert!(app.tracks[take].muted, "a new take track starts muted");
         assert_eq!(app.tracks[idx].track.return_latency(), 480, "live");
@@ -2544,7 +2631,7 @@ mod tests {
     #[test]
     fn measuring_while_the_take_track_plays_is_refused() {
         let mut rig = Loopback::new(Some(100));
-        let take = rig.app.ensure_take_track(rig.input).unwrap();
+        let take = rig.app.ensure_child_track(rig.input).unwrap();
         let take = rig.app.tracks.iter().position(|t| t.id == take).unwrap();
         rig.app.tracks[take].muted = false;
         rig.app.sync_take_tracks();
@@ -2855,6 +2942,145 @@ mod tests {
             wait_for(2),
             vec![vec![0x90, 60, 100], vec![0x80, 60, 0]],
             "Stop ends the note on the hardware"
+        );
+    }
+
+    /// A fresh app with one MIDI Output Bus on port "synth" (channel 1), as ids.
+    fn midi_output_app() -> (SlimphonicApp, u64) {
+        let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+        let bus = app.add_track(InstrumentKind::Bus);
+        let bus = app.tracks[bus].id;
+        app.apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Output)));
+        app.apply_bus_action(bus, BusAction::SetSignal(Signal::Midi));
+        app.apply_bus_action(
+            bus,
+            BusAction::SetPort(Some(PortPick::Midi {
+                id: DeviceId::new("synth"),
+                channel: 1,
+            })),
+        );
+        (app, bus)
+    }
+
+    fn send_track_of(app: &SlimphonicApp, bus: u64) -> &Track {
+        let idx = app.child_track_idx(bus).expect("the Bus has a send track");
+        &app.tracks[idx]
+    }
+
+    #[test]
+    fn a_midi_output_bus_with_a_port_gets_a_send_track() {
+        let (app, bus) = midi_output_app();
+        let bus_name = app
+            .tracks
+            .iter()
+            .find(|t| t.id == bus)
+            .unwrap()
+            .name
+            .clone();
+        let send = send_track_of(&app, bus);
+        assert!(send.is_send_track() && !send.is_take_track());
+        assert_eq!(send.kind, TrackKind::Instrument);
+        assert_eq!((send.linked_to, send.parent_id), (Some(bus), Some(bus)));
+        assert!(!send.muted);
+        assert_eq!(send.name, format!("{bus_name} send"));
+        assert_eq!(
+            send.route_targets
+                .iter()
+                .map(|e| e.target)
+                .collect::<Vec<_>>(),
+            [crate::RouteTarget::Track(bus)],
+            "its notes reach the Bus by a route, not Master"
+        );
+        assert!(send.midi_claims.is_empty(), "a send track claims no device");
+        assert_eq!(
+            send.bus_child,
+            Some(BusChild::Send {
+                port: DeviceId::new("synth").short_label().to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn a_send_track_accepts_a_midi_clip_without_an_instrument() {
+        let (mut app, bus) = midi_output_app();
+        let idx = app.child_track_idx(bus).unwrap();
+        assert!(matches!(app.tracks[idx].slot, crate::InstrumentSlot::Empty));
+        assert!(app.tracks[idx].accepts_midi_clips_without_instrument());
+        let plain = app.add_track(InstrumentKind::Bus);
+        assert!(!app.tracks[plain].accepts_midi_clips_without_instrument());
+        let clip = app.add_midi_clip_at(idx, 0.0);
+        assert!(app.tracks[idx]
+            .midi_instances
+            .iter()
+            .any(|inst| inst.midi_id == clip));
+    }
+
+    #[test]
+    fn a_send_tracks_notes_reach_the_bus_queue() {
+        let mut rig = Loopback::build(Some(700), Signal::Midi, Signal::Audio);
+        // The run's sender is a recording one, so the test reads what the port is sent.
+        let queue = Arc::new(NoteOutQueue::new());
+        let (sender, sent) = NoteSender::recording_for_test(queue.clone());
+        let run = rig.app.hardware_buses.midi_runs.get_mut(&rig.out).unwrap();
+        run.sender = sender;
+        run.queue = queue;
+        rig.app.publish_hardware();
+        let idx = rig.app.child_track_idx(rig.out).expect("a send track");
+        let clip = rig.app.add_midi_clip_at(idx, 0.0);
+        let clip = rig
+            .app
+            .midi_library
+            .iter_mut()
+            .find(|c| c.id == clip)
+            .unwrap();
+        clip.discard_if_closed_empty = false;
+        clip.notes.push(crate::midi_clip::MidiNote {
+            id: 1,
+            note: 62,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 99,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
+        });
+        // The per-frame pass: routes, the Bus's note listeners, the clip's notes.
+        rig.app.sync_routes_to_engine();
+        rig.app.publish_midi_notes(4.0);
+        rig.app.toggle_playback();
+        for _ in 0..16 {
+            rig.block();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while sent.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(
+            sent.lock().unwrap().first(),
+            Some(&vec![0x90, 62, 99]),
+            "the clip's note-on reached the port"
+        );
+    }
+
+    #[test]
+    fn removing_the_port_unlinks_the_send_track_and_keeps_its_clips() {
+        let (mut app, bus) = midi_output_app();
+        let idx = app.child_track_idx(bus).unwrap();
+        let id = app.tracks[idx].id;
+        let clip = app.add_midi_clip_at(idx, 0.0);
+        app.apply_bus_action(bus, BusAction::SetPort(None));
+        assert!(app.child_track_idx(bus).is_none());
+        let track = app.tracks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!((track.linked_to, track.parent_id), (None, None));
+        assert!(!track.is_send_track());
+        assert!(track.midi_instances.iter().any(|i| i.midi_id == clip));
+        assert_eq!(
+            track
+                .route_targets
+                .iter()
+                .map(|e| e.target)
+                .collect::<Vec<_>>(),
+            [crate::RouteTarget::Track(bus)],
+            "the route stays"
         );
     }
 }

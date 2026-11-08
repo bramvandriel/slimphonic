@@ -426,7 +426,7 @@ impl SlimphonicApp {
         let undo_depth = self.app_undo_stack.len();
         for &bus in live {
             let created = self.take_track_idx(bus).is_none();
-            let Some(track_id) = self.ensure_take_track(bus) else {
+            let Some(track_id) = self.ensure_child_track(bus) else {
                 continue;
             };
             let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) else {

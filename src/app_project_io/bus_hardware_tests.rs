@@ -276,3 +276,65 @@ fn an_output_bus_with_effects_loads_without_them_and_says_so() {
         assert!(msg.contains("effects were dropped"), "{msg}");
     });
 }
+
+#[test]
+fn a_send_track_survives_save_and_reload() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("send_track");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let bus = app.add_track(InstrumentKind::Bus);
+        let bus = app.tracks[bus].id;
+        app.apply_bus_action(
+            bus,
+            crate::ui::bus_window::BusAction::SetKind(Some(HardwareKind::Output)),
+        );
+        app.apply_bus_action(
+            bus,
+            crate::ui::bus_window::BusAction::SetSignal(Signal::Midi),
+        );
+        app.apply_bus_action(
+            bus,
+            crate::ui::bus_window::BusAction::SetPort(Some(PortPick::Midi {
+                id: DeviceId::new("synth"),
+                channel: 1,
+            })),
+        );
+        let reloaded = saved_and_reloaded(&mut app, &dir);
+        let send = reloaded
+            .tracks
+            .iter()
+            .find(|t| t.linked_to == Some(bus))
+            .expect("the send track is still linked to its Bus");
+        assert!(send.is_send_track() && send.accepts_midi_clips_without_instrument());
+        assert_eq!(send.parent_id, Some(bus));
+        assert!(send
+            .route_targets
+            .iter()
+            .any(|e| e.target == crate::RouteTarget::Track(bus)));
+    });
+}
+
+#[test]
+fn a_linked_track_under_a_plain_bus_is_unlinked_on_load_with_a_line() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("plain_bus_child");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let bus = app.add_track(InstrumentKind::Bus);
+        let bus = app.tracks[bus].id;
+        let child = app.add_empty_instrument_track();
+        let child = app.tracks[child].id;
+        // What a send track looks like once its Bus has lost its hardware (a hand-edited file).
+        let idx = app.tracks.iter().position(|t| t.id == child).unwrap();
+        app.tracks[idx].parent_id = Some(bus);
+        app.tracks[idx].linked_to = Some(bus);
+        let reloaded = saved_and_reloaded(&mut app, &dir);
+        let track = reloaded.tracks.iter().find(|t| t.id == child).unwrap();
+        assert_eq!((track.linked_to, track.parent_id), (None, None));
+        assert!(!track.is_send_track() && !track.is_take_track());
+        let message = reloaded.status_message.clone().unwrap_or_default();
+        assert!(
+            message.contains("can't hold this kind of track"),
+            "the load says so: {message}"
+        );
+    });
+}

@@ -885,7 +885,7 @@ mod tests {
     fn an_unmuted_take_track_reads_playing_takes() {
         let (mut app, out, input) = rope_app();
         app.connect_hardware_rope(out, input).unwrap();
-        let take = app.ensure_take_track(input).expect("an Input Bus has one");
+        let take = app.ensure_child_track(input).expect("an Input Bus has one");
         assert!(!app.bus_view(input).unwrap().latency_rows[0].playing_takes);
         let take = app.tracks.iter().position(|t| t.id == take).unwrap();
         app.tracks[take].muted = false;

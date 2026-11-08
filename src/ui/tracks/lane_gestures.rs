@@ -284,10 +284,12 @@ pub(super) fn lane_clicks(
     let lane_kind = track.lane_clip_kind();
     // A MIDI clip on a track with no instrument could never sound, so
     // nothing is placed there. A Group's lane only exists while it holds
-    // an instrument (`midi_lanes`), and its own slot is always empty.
+    // an instrument (`midi_lanes`), and its own slot is always empty. A send
+    // track's notes go to its Bus's port.
     let can_place_here = lane_kind != ClipKind::Midi
         || row.midi_lanes.contains(&track.id) && track.kind.is_bus_like()
-        || !matches!(track.slot, InstrumentSlot::Empty);
+        || !matches!(track.slot, InstrumentSlot::Empty)
+        || track.accepts_midi_clips_without_instrument();
     let click = automation_click.unwrap_or_else(|| {
         lane_click(
             ui,

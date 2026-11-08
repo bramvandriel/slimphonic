@@ -991,7 +991,7 @@ impl SlimphonicApp {
             let take = if arm == ArmState::Off {
                 self.take_track_idx(bus_id)
             } else {
-                self.ensure_take_track(bus_id);
+                self.ensure_child_track(bus_id);
                 self.take_track_idx(bus_id)
             };
             if let Some(binding) = take.and_then(|t| self.tracks[t].audio_input.as_mut()) {

@@ -768,7 +768,8 @@ impl TrackKind {
     /// Whether a track of this kind can hold a `child` track (plan
     /// `20261007-GroupingUngrouping`, 1.2): a Group holds every kind but
     /// Group; Instrument and Samples tracks hold Automation tracks only; a Bus also
-    /// holds the take track of an Input Bus (`Track::is_take_track`, which the
+    /// holds the take track of an Input Bus or the send track of a MIDI Output Bus
+    /// (`Track::is_take_track`, `Track::is_send_track`; the
     /// hierarchy rules narrow to the one the Bus's signal wants); Recording and
     /// Automation tracks hold nothing. Nothing accepts a Group, which is how a
     /// Group stays at depth 0.
@@ -907,9 +908,12 @@ struct Track {
     parent_id: Option<u64>,
     /// `Some(parent)` for a Linked Automation Track, permanently attached to its
     /// parent and automating only its parameters (`track_hierarchy::link_allows`); on a
-    /// Recording or Instrument track it means "follows its parent Input Bus"
-    /// (`Track::is_take_track`).
+    /// Recording or Instrument track it means "follows its parent hardware Bus"
+    /// (`Track::is_take_track`, `Track::is_send_track`).
     linked_to: Option<u64>,
+    /// What a track linked under a hardware Bus is to it (take or send); derived from the
+    /// Bus's hardware, never saved (`SlimphonicApp::refresh_bus_children`).
+    bus_child: Option<app_bus_hardware::BusChild>,
     /// Instrument tracks: the device halves this track always hears. Any
     /// claim takes it out of the focus pool; a claim on an absent device
     /// stays, inactive (`midi::routing`).
@@ -1077,6 +1081,7 @@ impl Track {
             id,
             parent_id: None,
             linked_to: None,
+            bus_child: None,
             midi_claims: Vec::new(),
             height: track_layout::TrackHeight::STANDARD,
             folded: false,

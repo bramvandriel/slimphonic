@@ -1637,6 +1637,7 @@ impl SlimphonicApp {
         for problem in crate::track_hierarchy::repair(&mut self.tracks, |t| t.name.clone()) {
             warnings.push(problem);
         }
+        self.refresh_bus_children();
         for problem in crate::track_layout::repair_heights(
             &mut self.tracks,
             &self.tracks_view.track_layout_config,

@@ -488,7 +488,7 @@ fn input_bus_with_take_track() -> (SlimphonicApp, usize, usize, usize) {
     let bus = app.add_track(InstrumentKind::Bus);
     let bus_id = app.tracks[bus].id;
     app.tracks[bus].set_hardware(Some(BusHardware::new(HardwareKind::Input)));
-    app.ensure_take_track(bus_id)
+    app.ensure_child_track(bus_id)
         .expect("an Input Bus holds a take track");
     let take = app.take_track_idx(bus_id).unwrap();
     let other = app.add_track(InstrumentKind::Sampler);

@@ -1240,7 +1240,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   Output and Audio/MIDI Input pick ports from `PortLists` (the backend's `outputs()` and input
   sources, the cached MIDI port lists); `set_hardware` is the one writer and removes or restores the Output Bus's Master
   `RouteEdge` (an Output Bus stages none); a changed kind then cuts the hardware rope
-  (`drop_stale_hardware_ropes`) and unlinks the take track (`sync_take_track`). `apply_bus_action` takes every `BusAction` of the Bus
+  (`drop_stale_hardware_ropes`) and unlinks the take track (`sync_child_track`). `apply_bus_action` takes every `BusAction` of the Bus
   window (`SetKind`, `SetSignal`, `SetPort`, `SetArm`, `SetLatencyBase`, `SetLatencyTrim`,
   `MeasureLatency`, `Close`); a change of the Bus's hardware is one undo step (the hardware is in
   `TrackSnap`), a re-pick of the same value none;
@@ -1282,7 +1282,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   device between the two taps.
 - **Public actions** on `SlimphonicApp` (all in `app_bus_hardware.rs`): `apply_bus_action`,
   `connect_hardware_rope(from, to)` / `disconnect_hardware_rope(input_bus)` (one undo step each;
-  the Mixer and the eraser call them), `ensure_take_track(bus)` (the arm path and the export pass),
+  the Mixer and the eraser call them), `ensure_child_track(bus)` (the arm path and the export pass),
   `begin_latency_measurement` / `poll_latency_measurement` (via the action; polled each frame),
   `sync_hardware_buses` / `publish_hardware` (frame pass and after an edit), `live_input_buses`
   (Export), `measured_input_bus`, `release_notes_of_silenced_midi_buses`.
@@ -1326,8 +1326,8 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   (`Track::is_take_track`: `linked_to` set on a Recording or Instrument track means "follows its
   Input Bus"; `TrackKind::accepts_child` lets a Bus hold them, `track_hierarchy::holds_child` narrows
   it to the one of the Bus's signal, and a drop never makes one: `landing_refusal`).
-  `ensure_take_track` makes it ("<Bus> take", muted, right below the Bus, no `route_targets`);
-  a changed kind or signal unlinks it (`sync_take_track`: free, no input, no claim, takes kept).
+  `ensure_child_track` makes it ("<Bus> take", muted, right below the Bus, no `route_targets`);
+  a changed kind or signal unlinks it (`sync_child_track`: free, no input, no claim, takes kept).
   Its audio input is `InputOrigin::Parent` (saved as `AudioInputData::Parent`), resolved by
   `reconnect_track_input` to the Bus's own device pick, so the registry shares one device between
   the two taps; a MIDI take track claims the Bus's port instead. The Bus never records
@@ -1341,18 +1341,24 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   `daw_muted` is its Bus's otherwise. A MIDI take track hears its claim only while muted
   (`Track::hears_its_claims`: unmuted clips replace the live port) and a muted one still
   captures the live events routed to it (`TrackHandle::capture_live_events`).
+  A MIDI Output Bus with a port holds the mirror image, a **send track** (`Track::is_send_track`,
+  `ensure_child_track`: "<Bus> send", unmuted, a stored route into the Bus so `forward_roped_notes`
+  forwards its clip and live notes). `Track::accepts_midi_clips_without_instrument` lets a MIDI clip
+  sit on it with an empty slot; removing the port or changing kind or signal unlinks it (clips and route
+  kept). Which role a linked track has is `Track::bus_child`, derived from its Bus and never saved
+  (`refresh_bus_children`, once per frame by `sync_take_tracks` and after a load).
 - **Export with external hardware** (`app_export.rs`, D16/D20): an Input Bus with live external audio
   (`live_input_buses`: Audio signal, port, input binding) shows the Export dialog's "External hardware:
   record in real time first" (`ExportChoices::real_time_first`, per dialog, ticked by default; unticked
   the render is today's offline one and the dialog warns "External hardware is not in the file", as
   the offline backend has no inputs). Ticked, `begin_export_from` makes it two stages: `Stage::RealTime`
-  (`ExportPass`: `ensure_take_track` for each live Bus, the take tracks forced muted, then once they
+  (`ExportPass`: `ensure_child_track` for each live Bus, the take tracks forced muted, then once they
   are connected `RecordNow` on each and play from the range start to the range end plus the tail,
   `poll_pass_stage` once a frame; 4 s of tail when the export rings out) and then the usual
   `Stage::Rendering` with those take tracks unmuted. When the render ends (however it ends)
   `end_export_pass` puts back each take track's Mute and arm and removes the pass's takes: their
   clips, library entries, WAV files and undo steps (`discard_take_sample_clip`), and any take track
-  the pass had to make (`ensure_take_track`) with its undo steps, so the project is as before. A Stop, Cancel or a take that never
+  the pass had to make (`ensure_child_track`) with its undo steps, so the project is as before. A Stop, Cancel or a take that never
   starts ends the job with the notice and the same cleanup. `export_blocked_reason` also refuses while
   a latency measurement runs.
 

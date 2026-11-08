@@ -453,10 +453,12 @@ modifier with Left/Right nudges by `FINE_NUDGE_BEATS` instead of a grid step.
 
 A left-click on a Bus's name (the click that selects it, then the next, or a double-click) opens its
 window (`ui/bus_window.rs`, `EditorWindow::Bus`, one editor window at a time like the others; a
-Group has none). Top to bottom, each line's elements on one vertical centre: **Kind** (None |
-Output | Input pills); when not None **Signal** (Audio | MIDI) and **Port**, a dropdown grouped by
-device (a weak device label, then its ports). Audio adds a **Width** row (Mono | Stereo: a stereo
-pick is two consecutive ports of one device); MIDI Output adds a **Channel** dropdown (1..16).
+Group has none). Top to bottom, labels left and values right-aligned in one column
+(`widgets::form_row`, as in the Export dialog), each line's elements on one vertical centre: **Kind**
+(None | Output | Input pills); when not None **Signal** (Audio | MIDI), then **Width** (audio: Mono |
+Stereo) or **Channel** (MIDI Output, 1..16), then **Port**, a dropdown grouped by device (a weak device
+label, then its ports). A stereo pick is a left/right pair of one device (`stereo_pairs`: FL+FR,
+RL+RR, SL+SR, FLC+FRC, TFL+TFR, TRL+TRR, AUX even+odd; names without positions pair consecutively).
 A new kind or signal clears the port. A saved port the hardware no longer offers stays named, in
 grey, with "is not connected". An audio Input Bus with a port also has an **Arm** row (Off | With DAW |
 On play): the first arm makes its take track, and the Bus never records itself. The foot holds one **latency row** per hardware rope the Bus is an end of
@@ -487,7 +489,10 @@ height of the usual Mute/Solo pair and no Solo: unmuted, it plays its takes and 
 mixing the live input. A MIDI take track's name button reads "← <port>" where an empty
 instrument's "pick" would be and opens no picker. Selecting it or its Bus draws the rope between
 them in the Mixer. An audio take track also arms from its Bus's Arm row (the track's own Recording
-row shows the same arm back).
+row shows the same arm back). A MIDI Output Bus with a port has the mirror image, a **send track**
+(an Instrument track under it, "<Bus> send", routed into the Bus): its name button reads "→ <port>"
+and opens no picker, and a MIDI clip may be placed on it with no instrument; its clips and keys are
+the notes sent to the port.
 
 **An Output Bus in the Filters & Effects pane** shows the line "An Output Bus sends straight to its
 port" instead of a chain (`OUTPUT_BUS_TAKES_NO_EFFECTS`); a drop of an effect onto it is refused.

@@ -21,8 +21,8 @@ pub(crate) trait HierarchyNode {
     fn linked_to(&self) -> Option<u64>;
     /// Every parameter this track automates.
     fn targets(&self) -> Vec<ParameterId>;
-    /// The kind of the one take track this node holds: Recording under an audio Input
-    /// Bus, Instrument under a MIDI one, none for every other track.
+    /// The kind of the one take or send track this node holds: Recording under an audio Input
+    /// Bus, Instrument under a MIDI Input or MIDI Output Bus, none for every other track.
     fn takes_kind(&self) -> Option<TrackKind> {
         None
     }
@@ -439,7 +439,7 @@ impl HierarchyNode for crate::Track {
         self.automation_targets.clone()
     }
     fn takes_kind(&self) -> Option<TrackKind> {
-        self.take_track_kind()
+        self.child_track_kind()
     }
 }
 
