@@ -11,6 +11,8 @@ pub(crate) struct TrackView {
     /// Whether the instrument editor window is open (every editor is its
     /// own native window).
     pub(crate) show_editor: bool,
+    /// Whether a Bus's window (`ui/bus_window.rs`) is open.
+    pub(crate) show_bus_window: bool,
     /// Whether the editor's "Test Note" button is held.
     pub(crate) test_note_held: bool,
     /// The Sampler editor's piano strip key the mouse is holding, on this track.
@@ -59,6 +61,7 @@ impl TrackView {
             || metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND);
         Self {
             show_editor: false,
+            show_bus_window: false,
             test_note_held: false,
             sampler_strip_key_held: None,
             sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),

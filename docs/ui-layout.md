@@ -449,6 +449,18 @@ text-edit guards. In the piano roll the box is the same widget; the arrow
 keys transpose the selected notes and ring only a lone note, and the precision
 modifier with Left/Right nudges by `FINE_NUDGE_BEATS` instead of a grid step.
 
+## The Bus window
+
+A left-click on a Bus's name (the click that selects it, then the next, or a double-click) opens its
+window (`ui/bus_window.rs`, `EditorWindow::Bus`, one editor window at a time like the others; a
+Group has none). Top to bottom, each line's elements on one vertical centre: **Kind** (None |
+Output | Input pills); when not None **Signal** (Audio | MIDI) and **Port**, a dropdown grouped by
+device (a weak device label, then its ports). Audio adds a **Width** row (Mono | Stereo: a stereo
+pick is two consecutive ports of one device); MIDI Output adds a **Channel** dropdown (1..16).
+A new kind or signal clears the port. A saved port the hardware no longer offers stays named, in
+grey, with "is not connected". The foot holds the latency placeholder ("Connect an Output Bus's
+OUT to this Bus's IN to measure its latency"); the rows themselves come with the latency unit.
+
 ## `src/ui/` beyond the five regions
 
 **`src/ui/` beyond the five regions**: one file per bundled plugin's

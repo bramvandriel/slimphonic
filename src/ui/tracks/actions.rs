@@ -510,7 +510,13 @@ impl SlimphonicApp {
             // Opening a synth leaves the Tracks pane: drop the clip cursor.
             self.loaded_clip = None;
             self.focus_track(idx);
-            if let Some(c) = self.tracks.get(idx) {
+            if let Some(c) = self
+                .tracks
+                .get(idx)
+                .filter(|c| c.kind == crate::TrackKind::Bus)
+            {
+                self.open_editor(crate::editor_window::EditorWindow::Bus(c.id));
+            } else if let Some(c) = self.tracks.get(idx) {
                 if !matches!(c.slot, InstrumentSlot::Empty) {
                     self.open_editor(crate::editor_window::EditorWindow::Instrument(c.id));
                 }

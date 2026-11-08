@@ -1,0 +1,123 @@
+//! A Bus's hardware through the project file: kind, signal and port round-trip, and the two
+//! load-time problems (a port that is gone, hardware on something that is not a Bus).
+
+use super::*;
+use crate::app_bus_hardware::{BusHardware, HardwareKind, PortPick, Signal};
+use crate::midi::DeviceId;
+use crate::InstrumentKind;
+use eframe::egui;
+
+/// Removes its directory when the test ends, whether it passed or not.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("slimphonic_bus_hw_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn app_with_hardware_bus(hardware: BusHardware) -> SlimphonicApp {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let bus = app.add_track(InstrumentKind::Bus);
+    app.tracks[bus].name = "Monitors".to_string();
+    app.tracks[bus].set_hardware(Some(hardware));
+    app
+}
+
+fn saved_and_reloaded(app: &mut SlimphonicApp, dir: &TempDir) -> SlimphonicApp {
+    app.save.project_dir = Some(dir.0.clone());
+    app.save_project().expect("save");
+    let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+    reloaded.open_project(dir.0.clone()).expect("opens");
+    reloaded
+}
+
+#[test]
+fn kind_and_port_round_trip_through_the_project_file() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("round_trip");
+        let midi = BusHardware {
+            kind: HardwareKind::Output,
+            signal: Signal::Midi,
+            port: Some(PortPick::Midi {
+                id: DeviceId::new("Synth:Port 1"),
+                channel: 5,
+            }),
+        };
+        let mut app = app_with_hardware_bus(midi.clone());
+        let audio = app.add_track(InstrumentKind::Bus);
+        let stereo = BusHardware {
+            kind: HardwareKind::Input,
+            signal: Signal::Audio,
+            port: Some(PortPick::Audio {
+                device: "Card".into(),
+                ports: vec!["in_1".into(), "in_2".into()],
+            }),
+        };
+        app.tracks[audio].set_hardware(Some(stereo.clone()));
+        let plain = app.add_track(InstrumentKind::Bus);
+        let reloaded = saved_and_reloaded(&mut app, &dir);
+        let hardware: Vec<_> = reloaded
+            .tracks
+            .iter()
+            .map(|t| t.hardware().cloned())
+            .collect();
+        assert_eq!(hardware, vec![Some(midi), Some(stereo), None]);
+        assert!(plain > audio);
+    });
+}
+
+#[test]
+fn a_missing_port_loads_with_a_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("missing");
+        let gone = PortPick::Audio {
+            device: "Unplugged Card".into(),
+            ports: vec!["out_1".into()],
+        };
+        let mut app = app_with_hardware_bus(BusHardware {
+            kind: HardwareKind::Output,
+            signal: Signal::Audio,
+            port: Some(gone.clone()),
+        });
+        let reloaded = saved_and_reloaded(&mut app, &dir);
+        assert_eq!(
+            reloaded.tracks[0].hardware().and_then(|h| h.port.clone()),
+            Some(gone),
+            "the port stays as saved"
+        );
+        let msg = reloaded.status_message.clone().unwrap_or_default();
+        assert_eq!(msg.matches("Monitors").count(), 1, "{msg}");
+        assert!(msg.contains("Unplugged Card"), "{msg}");
+        assert!(msg.contains("not connected"), "{msg}");
+    });
+}
+
+#[test]
+fn hardware_on_a_non_bus_is_dropped_with_a_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("non_bus");
+        let mut app = app_with_hardware_bus(BusHardware::new(HardwareKind::Output));
+        app.save.project_dir = Some(dir.0.clone());
+        app.save_project().expect("save");
+        let mut file = project::read(&dir.0).expect("read back");
+        file.tracks[0].kind = "recording".to_string();
+        project::write(&dir.0, &file).expect("write back");
+
+        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        reloaded.open_project(dir.0.clone()).expect("opens anyway");
+        assert!(reloaded.tracks[0].hardware().is_none());
+        let msg = reloaded.status_message.clone().unwrap_or_default();
+        assert!(msg.contains("not a Bus"), "{msg}");
+    });
+}

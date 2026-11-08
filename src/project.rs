@@ -184,6 +184,9 @@ pub struct TrackData {
     /// Only ever `Bound` for a `"recording"`-kind track — see
     /// `AudioInputData`.
     pub audio_input: AudioInputData,
+    /// A Bus standing for hardware (`Track::hardware`); only ever on a `"bus"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware: Option<BusHardwareData>,
     /// The Groovebox's pattern, on a track playing the Groovebox only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groovebox: Option<GrooveboxData>,
@@ -476,6 +479,23 @@ pub enum AudioInputData {
         channels: AudioInputChannelsData,
         display_name: String,
     },
+}
+
+/// `Track::hardware`: kind `"output"` or `"input"`, signal `"audio"` or `"midi"`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BusHardwareData {
+    pub kind: String,
+    pub signal: String,
+    #[serde(default)]
+    pub port: Option<PortPickData>,
+}
+
+/// `app_bus_hardware::PortPick`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind")]
+pub enum PortPickData {
+    Audio { device: String, ports: Vec<String> },
+    Midi { id: String, channel: u8 },
 }
 
 /// The longest source id a project may name.
@@ -1709,6 +1729,7 @@ mod tests {
                         channels: AudioInputChannelsData::Stereo { left: 0, right: 1 },
                         display_name: "MOTU M4 (In 1+2)".to_string(),
                     },
+                    hardware: None,
                     groovebox: None,
                     frozen: None,
                 },
@@ -1759,6 +1780,7 @@ mod tests {
                         gain: 100.0,
                     }],
                     audio_input: AudioInputData::None,
+                    hardware: None,
                     groovebox: None,
                     frozen: None,
                 },

@@ -573,6 +573,11 @@ impl AudioEngine {
         self.backend.inputs()
     }
 
+    /// The hardware outputs the backend could link an extra output to, by device.
+    pub fn outputs(&self) -> Vec<crate::audio_backend::OutputDevice> {
+        self.backend.outputs()
+    }
+
     /// The engine's block/frame clock (see `EngineShared::frame_clock`).
     #[cfg(test)]
     pub fn frame_clock(&self) -> &Arc<FrameClock> {

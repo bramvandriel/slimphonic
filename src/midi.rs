@@ -522,7 +522,6 @@ pub(crate) fn input_port_names() -> Vec<String> {
 
 /// Every output port as `(stable id, current port name)`, this process's own
 /// excluded. The id survives a replug on another ALSA client number.
-#[allow(dead_code)] // read by the Output Bus (U4b)
 pub(crate) fn output_ports() -> Vec<(DeviceId, String)> {
     devices::ids_for_ports(&output_port_names())
         .into_iter()

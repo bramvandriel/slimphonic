@@ -845,7 +845,13 @@ impl SlimphonicApp {
             .filter(|c| c.show_editor)
             .map(|c| EditorWindow::Automation(c.id));
         let online = self.online().show.then_some(EditorWindow::OnlineLibraries);
+        let buses = self
+            .tracks
+            .iter()
+            .filter(|t| t.view.show_bus_window)
+            .map(|t| EditorWindow::Bus(t.id));
         instruments
+            .chain(buses)
             .chain(effects)
             .chain(piano_rolls)
             .chain(automation)
@@ -900,6 +906,12 @@ impl SlimphonicApp {
                     c.open_editor(now);
                 }
             }
+            EditorWindow::Bus(id) => {
+                if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+                    track.view.show_bus_window = true;
+                }
+                self.loaded_clip = None;
+            }
             EditorWindow::WebInspector(_) => {}
             EditorWindow::OnlineLibraries => self.online().shown(),
         }
@@ -918,6 +930,11 @@ impl SlimphonicApp {
         for track in &mut self.tracks {
             if track.view.show_editor && keep != Some(EditorWindow::Instrument(track.id)) {
                 track.hide_editor(now);
+            }
+        }
+        for track in &mut self.tracks {
+            if track.view.show_bus_window && keep != Some(EditorWindow::Bus(track.id)) {
+                track.view.show_bus_window = false;
             }
         }
         for slot in self.all_effect_slots() {

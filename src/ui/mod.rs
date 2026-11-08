@@ -13,6 +13,7 @@ pub(crate) mod audio_input_ui;
 mod audio_load;
 pub(crate) mod automation_targets_ui;
 pub(crate) mod automation_ui;
+pub(crate) mod bus_window;
 mod compressor_ui;
 pub(crate) mod controls_ui;
 mod delay_ui;

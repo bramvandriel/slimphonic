@@ -221,6 +221,7 @@ struct TrackSnap {
     lost_targets: Vec<String>,
     automation_instances: Vec<AutomationClipInstance>,
     audio_input: Option<AudioInputBinding>,
+    hardware: Option<crate::app_bus_hardware::BusHardware>,
     /// The instrument's full plugin state, captured only when that
     /// instrument is about to be replaced or removed, or an edit is about to
     /// change its state in place (`stash_outgoing_instrument_state`,
@@ -461,6 +462,7 @@ impl SlimphonicApp {
                     lost_targets: c.lost_targets.clone(),
                     automation_instances: c.automation_instances.clone(),
                     audio_input: c.audio_input.clone(),
+                    hardware: c.hardware.clone(),
                     instrument_state: None,
                     effects: snapshot_chain(&c.track.effects),
                     effects_on: c.track.effects.is_enabled(),
@@ -973,6 +975,7 @@ impl SlimphonicApp {
             track.lost_targets = cs.lost_targets;
             track.automation_instances = cs.automation_instances;
             track.audio_input = cs.audio_input;
+            track.hardware = cs.hardware;
             track.groovebox = cs.groovebox;
             track.frozen = cs.frozen;
             pending_chains.push((idx, cs.effects, cs.effects_on));
@@ -2345,6 +2348,7 @@ mod track_view_undo_tests {
             lost_targets: _,
             automation_instances: _,
             audio_input: _,
+            hardware: _,
             instrument_state: _,
             effects: _,
             effects_on: _,

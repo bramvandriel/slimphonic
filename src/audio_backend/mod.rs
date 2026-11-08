@@ -148,7 +148,6 @@ pub struct ExtraOutput {
 }
 
 /// One hardware output device with the backend's port names it offers.
-#[allow(dead_code)] // the Output Bus (U4b) reads it
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputDevice {
     pub name: String,
@@ -508,7 +507,6 @@ pub trait AudioBackend {
     fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>>;
     /// The hardware outputs this backend could link an extra output to, grouped by device;
     /// empty when it has none to offer.
-    #[allow(dead_code)] // the Output Bus (U4b) reads it
     fn outputs(&self) -> Vec<OutputDevice> {
         Vec::new()
     }

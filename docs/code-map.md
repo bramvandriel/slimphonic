@@ -13,6 +13,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_tempo_menu.rs` | What the tempo field's menu and the start-tempo triangle do: Tap (`tap_tempo`), the field's stopped/playing value and start-tempo edit, and the restretch question of start-tempo edits only. | `docs/session-model.md` |
 | `app_state.rs` | The `SlimphonicApp` state groups (`app_state/`): `Takes`, `ComputerKeys`, `Renames`, `Dialogs`, `PerfReadouts`, `SaveState`, `IdCounters`, `TracksView` and `TrackView` (inside `Track`) so far, one struct per concern. | `docs/session-model.md` |
 | `app_bake.rs` | Bake audio, session side: the track menu's Bake entries, the connections a bake would cut (`bake_casualties_of`; a bake confirms and cleans up), the swap of a track's sound for a sample clip in one undo step. Renders through `app_freeze.rs`'s run. | `docs/session-model.md` |
+| `app_bus_hardware.rs` | A Bus that stands for hardware (External Hardware plan): `BusHardware` (kind Output or Input, signal Audio or MIDI, a `PortPick`) on `Track::hardware`, the port lists the Bus window offers (`PortLists`, `lacks` says a saved port is gone), `apply_bus_action` (one undo step, a new kind or signal clears the port; `on_hardware_changed` is where U5/U6a hook in) and the project record (`hardware_to_data`, `hardware_from_data`). Nothing sounds from it yet. | `docs/session-model.md` |
 | `app_clip_audio.rs` | The clip player's feed: decodes the samples Sample and Recording tracks place (on a worker, at the device rate) and, once a frame, publishes each track's `ClipSchedule` built from `clip_mix`. A stretched clip plays the render for its (sample, ratio), the nearest earlier one until the new one lands. | `docs/session-model.md` |
 | `app_clip_preview.rs` | The standalone clip-audition transport (Ctrl+Space): previewing a MIDI clip independent of the song transport; its `start_notes`/`release_ended`/`release_all` are shared with clip play. | `docs/session-model.md` |
 | `app_clip_play.rs` | Clip play: Space in a piano roll loops the clip's play range, the song where the placement plays it and the clip's own notes where it does not. | `docs/session-model.md` |
@@ -150,7 +151,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `app_tempo_menu/` | Tests for the tempo menu through real top-bar input: Tap, the field, the Show tempo row toggle. | `docs/session-model.md` |
 | `app_inputs/` | Tests for take alignment (`app_inputs.rs`). | `docs/session-model.md` |
 | `app_midi/` | Tests for clip destinations, generators and device claims (`app_midi.rs`). | `docs/session-model.md` |
-| `app_project_io/` | Tests for project bypass handling (`app_project_io.rs`). | `docs/session-model.md` |
+| `app_project_io/` | Tests for project bypass handling and a Bus's hardware (`app_project_io.rs`). | `docs/session-model.md` |
 | `app_samples/` | Tests for sample playback (`app_samples.rs`). | `docs/session-model.md` |
 | `app_tracks/` | Tests for the editor-window policy, hidden editors and parameter rescans (`app_tracks.rs`). | `docs/session-model.md` |
 | `app_undo/` | Tests for effect-chain undo (`app_undo.rs`). | `docs/session-model.md` |

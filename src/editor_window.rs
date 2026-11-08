@@ -18,6 +18,8 @@ pub(crate) enum EditorWindow {
     /// hash of its id. A placement key only: it is not an editor the policy
     /// opens or closes.
     WebInspector(u64),
+    /// A hardware Bus's window, by track id.
+    Bus(u64),
     /// The Online libraries' browser window (one, whatever tab it shows).
     OnlineLibraries,
 }

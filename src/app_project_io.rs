@@ -22,6 +22,8 @@ use crate::{
 #[cfg(test)]
 mod adjusted_base_tests;
 #[cfg(test)]
+mod bus_hardware_tests;
+#[cfg(test)]
 mod bypass_tests;
 #[cfg(test)]
 mod missing_plugin_tests;
@@ -1169,6 +1171,19 @@ impl SlimphonicApp {
             let audio_input_data =
                 project::audio_input_checked(audio_input_data, &track.name, &mut warnings);
             track.audio_input = audio_input_from_data(audio_input_data);
+            track.hardware = match td.hardware {
+                Some(data) if track.kind == TrackKind::Bus => {
+                    crate::app_bus_hardware::hardware_from_data(data, &track.name, &mut warnings)
+                }
+                Some(_) => {
+                    warnings.push(format!(
+                        "track \"{}\": hardware on something that is not a Bus, dropped",
+                        track.name
+                    ));
+                    None
+                }
+                None => None,
+            };
             if track.audio_input.is_some() {
                 pending_input_reconnects.push(idx);
             }
@@ -1471,6 +1486,8 @@ impl SlimphonicApp {
                 )),
             }
         }
+
+        self.warn_about_missing_ports(&mut warnings);
 
         // A Recording track's input from a rope: its source must exist and still route here.
         for &idx in &pending_input_reconnects {
@@ -2192,6 +2209,9 @@ impl SlimphonicApp {
                 effects_off: !track.track.effects.is_enabled(),
                 route_targets: route_targets_data(&track.route_targets),
                 audio_input: audio_input_to_data(track.audio_input.as_ref()),
+                hardware: track
+                    .hardware()
+                    .map(crate::app_bus_hardware::hardware_to_data),
                 groovebox: track.groovebox.as_ref().map(project::groovebox_to_data),
                 frozen: track.frozen.as_ref().map(crate::app_freeze::frozen_to_data),
             });

@@ -1050,16 +1050,18 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 row.actions.click_track_idx = Some((i, ClickMods::Plain));
                 ui.memory_mut(|m| m.open_popup(instrument_popup_id));
             }
-        } else if track.kind != crate::TrackKind::Instrument {
-            // Bus has no user-facing editor: a
+        } else if !matches!(
+            track.kind,
+            crate::TrackKind::Instrument | crate::TrackKind::Bus
+        ) {
+            // Only an Instrument and a Bus have a window to open: any other
             // click just selects.
             if name_response.clicked() {
                 row.actions.click_track_idx = Some((i, ClickMods::Plain));
             }
         } else {
-            // The reference select-then-open shape
-            // every other track kind's name button
-            // now also goes through.
+            // The select-then-open shape of the Instrument's editor, and of
+            // a Bus's window.
             match select_or_open(click, row.selection.is_sole(track.id)) {
                 SelectOpen::Open => {
                     row.actions.focus_track_idx = Some(i);

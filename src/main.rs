@@ -9,6 +9,7 @@ mod fonts;
 // modules here.
 mod app_automation;
 mod app_bake;
+mod app_bus_hardware;
 mod app_clip_audio;
 mod app_clip_play;
 mod app_clip_preview;
@@ -949,6 +950,9 @@ struct Track {
     /// This track's bound external input (Recording tracks only) -- see
     /// `AudioInputBinding`.
     audio_input: Option<AudioInputBinding>,
+    /// A Bus that stands for hardware (`app_bus_hardware.rs`); `None` is a plain Bus, and
+    /// never `Some` on another kind.
+    hardware: Option<app_bus_hardware::BusHardware>,
     /// The Groovebox's pattern, exactly while the instrument is the Groovebox
     /// (`app_groovebox::sync_groovebox`).
     groovebox: Option<midi_generator::groovebox::Groovebox>,
@@ -1077,6 +1081,7 @@ impl Track {
             lost_targets: Vec::new(),
             automation_instances: Vec::new(),
             audio_input: None,
+            hardware: None,
             groovebox: None,
             groovebox_lanes: Default::default(),
             frozen: None,
@@ -2115,6 +2120,7 @@ impl eframe::App for SlimphonicApp {
 
         self.draw_piano_roll_windows(ctx);
         self.draw_automation_editor_windows(ctx);
+        self.draw_bus_window(ctx);
         self.draw_web_inspector(ctx);
         self.draw_plugin_manager(ctx);
         self.draw_download_confirm(ctx);

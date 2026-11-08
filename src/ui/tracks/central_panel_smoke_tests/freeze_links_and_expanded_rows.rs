@@ -979,3 +979,26 @@ fn a_group_without_an_instrument_has_no_lane_gestures() {
     assert!(app.midi_library.is_empty());
     assert!(open_piano_rolls(&app).is_empty());
 }
+
+/// A Bus's name button opens its window the way an Instrument's opens its editor: the first
+/// click selects, the next one (or a double-click) opens.
+#[test]
+fn a_bus_name_click_opens_its_window() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let bus = app.add_track(InstrumentKind::Bus);
+    let ctx = crate::fonts::context();
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    double_click(&mut app, &ctx, name_pos(&probe, bus));
+    assert!(app.tracks[bus].view.show_bus_window);
+    assert_eq!(
+        app.open_editor_window(),
+        Some(crate::editor_window::EditorWindow::Bus(app.tracks[bus].id))
+    );
+}
+
+#[test]
+fn a_group_has_no_bus_window() {
+    let (mut app, ctx, probe) = instrument_above_group();
+    double_click(&mut app, &ctx, name_pos(&probe, 1));
+    assert!(app.tracks.iter().all(|t| !t.view.show_bus_window));
+}
