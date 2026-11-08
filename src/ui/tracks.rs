@@ -16,6 +16,7 @@ mod indent;
 mod lane_draw;
 mod lane_gestures;
 mod lane_selection;
+mod os_drop;
 mod piano_roll_windows;
 mod reorder;
 mod row;
@@ -158,6 +159,7 @@ impl SlimphonicApp {
             ctx.input(|i| i.pointer.interact_pos())
         };
         let mut focus_viewport: Option<egui::ViewportId> = None;
+        let os_drag = self.take_os_file_drop(ctx);
 
         egui::CentralPanel::default().show(ctx, |ui| {
             super::widgets::main_pane_header(ui, "Tracks");
@@ -859,6 +861,20 @@ impl SlimphonicApp {
                     view,
                     pointer_pos,
                     pointer_released,
+                );
+            }
+            if let (true, Some(split_x), Some(add_rect)) =
+                (os_drag.hovering, header_split_x, add_row_rect)
+            {
+                self.paint_os_drop_target(
+                    ui,
+                    os_drag.hovered,
+                    split_x,
+                    &box_rows,
+                    egui::Rect::from_min_max(
+                        egui::pos2(split_x, add_rect.top()),
+                        egui::pos2(ruler_rect.right(), footer_rect.top()),
+                    ),
                 );
             }
             if let Some(split_x) = header_split_x {

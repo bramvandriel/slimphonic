@@ -159,6 +159,7 @@ Paths are relative to `src/`.
 | `ui/tracks/automation_lane_gestures.rs` | The owner-free gestures on placed automation clips (`automation_lane_gestures`: clicks, eraser, point/curve/edge/body drags in, `LaneAction`s out); the Tracks lane (`lane_gestures.rs`'s `automation_lane`) and the piano roll's clip-bound lane (`SlimphonicApp::apply_lane_actions`) both call it. |
 | `ui/tracks/tempo_row.rs` | The tempo row under the ruler: `draw_tempo_row` takes a `TempoRowView` and returns a `TempoRowOutput` (the height step, a select and an expand click, the shared lane gestures' `LaneAction`s with `LaneOwner::TempoRow`, a Browser drop's beat); the played tempo line, the start-tempo triangle (draggable, snapped as a tempo clip's points) and dotted hold line; applied by `app_tempo_row.rs` and `app_tempo_menu.rs`. |
 | `ui/tracks/drop_zones.rs` | Where a drag lands: `row_drop_target`, `TracksRow`/`TracksDropZone`, the drop areas and hints below the last track. |
+| `ui/tracks/os_drop.rs` | Audio and MIDI files dragged in from the OS file manager (`widgets::OsFileDrop`): landed on the focus track at the playhead end to end, or on a new track, as one undo step; the hover tint. |
 | `ui/tracks/header.rs` | A track's header, whole: `draw_row_header`, name button and its menus, input knobs, mute/solo, fold triangle, height buttons, row colours, armed pulse, separator, instrument picker. |
 | `ui/tracks/hit_test.rs` | What a press lands on: `lane_click`, `hit_test_body`/`hit_test_edges`, `classify_press`, edge grabs, `select_or_open`, `finish_box_select`. |
 | `ui/tracks/lane_draw.rs` | A track's timeline lane: `draw_lane`, note silhouettes, crossfades, fade curves, clip waveforms. |
@@ -171,6 +172,7 @@ Paths are relative to `src/`.
 | `ui/tracks/central_panel_smoke_tests/freeze_links_and_expanded_rows.rs` | Test-only: freeze menus and frozen lanes, linked-track dialogs, expanded rows. |
 | `ui/tracks/central_panel_smoke_tests/lane_clicks_and_fades.rs` | Test-only: empty-lane clicks and the browser tab, mute/group row painting, rename keys, fade and stretch handles. |
 | `ui/tracks/central_panel_smoke_tests/layout_drops_and_row_drag.rs` | Test-only: separator and zone layout, drops onto lanes, input knobs, row multi-selection and row drags. |
+| `ui/tracks/central_panel_smoke_tests/os_file_drop.rs` | Test-only: audio and MIDI files dropped from the OS file manager onto the Tracks pane. |
 | `ui/tracks/central_panel_smoke_tests/placements_and_menus.rs` | Test-only: placement delete/erase/menu gestures and the name menus. |
 | `ui/tracks/tempo_row_tests.rs` | Test-only: the tempo row through real frames: visibility, height buttons, alignment with the Mixer, double-click, Ctrl+drag, drops, the drawn lines. |
 | `ui/tracks/automation_lane_gestures_tests.rs` | Test-only: the shared automation-lane gestures through real input, the piano roll's lane included (Ctrl+drag copy, trims, same actions as the Tracks lane). |

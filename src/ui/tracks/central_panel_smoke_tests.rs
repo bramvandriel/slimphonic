@@ -6,6 +6,7 @@ mod clip_selection_and_rename;
 mod freeze_links_and_expanded_rows;
 mod lane_clicks_and_fades;
 mod layout_drops_and_row_drag;
+mod os_file_drop;
 mod placements_and_menus;
 
 /// One track of every kind, each lane holding a clip of its own kind.

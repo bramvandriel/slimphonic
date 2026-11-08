@@ -1183,6 +1183,7 @@ impl SlimphonicApp {
                 (
                     NewTrackDrop::EmptyInstrumentWithClip,
                     DragPayload::MidiFromLibrary(_)
+                    | DragPayload::MidiFile(_)
                     | DragPayload::NewGenerator(_)
                     | DragPayload::Instance {
                         kind: ClipKind::Midi,
