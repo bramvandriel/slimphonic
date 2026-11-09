@@ -30,9 +30,9 @@ mod character_tests;
 use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, BUTTERWORTH_Q};
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, passes_to_fall, returns_true, tail_frames, write_c_string, Instance, ParamSpec,
-    PluginInfo, PluginParams, PluginRender, PluginTail, RenderMode, SleepGap, TailCell,
-    INFINITE_TAIL,
+    does_nothing, param_values, passes_to_fall, returns_true, tail_frames, write_c_string,
+    Instance, ParamSpec, PluginInfo, PluginParams, PluginRender, PluginTail, RenderMode, SleepGap,
+    TailCell, INFINITE_TAIL,
 };
 use dsp::{DelayLine, Diffuser, FeedbackClip, Lfo};
 use ducker::{DuckSettings, Ducker};
@@ -846,20 +846,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // Defensive: bounds worst-case work against a misbehaving host.
         let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
-        if !proc.in_events.is_null() {
-            let events = &*proc.in_events;
-            let n = (events.size)(proc.in_events);
-            for i in 0..n {
-                let header = (events.get)(proc.in_events, i);
-                if header.is_null()
-                    || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
-                    || (*header).event_type != CLAP_EVENT_PARAM_VALUE
-                {
-                    continue;
-                }
-                let ev = &*(header as *const ClapEventParamValue);
-                shared.set_value(ev.param_id, ev.value);
-            }
+        for (_, id, value) in param_values(proc.in_events) {
+            shared.set_value(id, value);
         }
 
         if let Some(tempo) = clap_plugin_support::transport_tempo(process) {

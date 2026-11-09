@@ -1,10 +1,10 @@
 //! `clap.params` from one parameter description per id plus the plugin's
 //! own value storage.
 
-use crate::{write_c_string, Instance};
+use crate::{param_values, write_c_string, Instance};
 use clap_abi::{
-    ffi_guard, ClapEventParamValue, ClapInputEvents, ClapOutputEvents, ClapParamInfo, ClapPlugin,
-    ClapPluginParams, CLAP_EVENT_PARAM_VALUE, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_STEPPED,
+    ffi_guard, ClapInputEvents, ClapOutputEvents, ClapParamInfo, ClapPlugin, ClapPluginParams,
+    CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_STEPPED,
 };
 use std::borrow::Cow;
 use std::ffi::{c_char, CStr};
@@ -247,21 +247,9 @@ impl<S: PluginParams, A> Instance<S, A> {
         _out_events: *const ClapOutputEvents,
     ) {
         ffi_guard((), || {
-            if in_events.is_null() {
-                return;
-            }
             let shared = Self::shared_of(plugin);
-            let events = &*in_events;
-            let n = (events.size)(in_events);
-            for i in 0..n {
-                let header = (events.get)(in_events, i);
-                if header.is_null() || (*header).event_type != CLAP_EVENT_PARAM_VALUE {
-                    continue;
-                }
-                let ev = &*(header as *const ClapEventParamValue);
-                if ev.value.is_finite() {
-                    shared.set_value(ev.param_id, ev.value);
-                }
+            for (_, param_id, value) in param_values(in_events) {
+                shared.set_value(param_id, value);
             }
             shared.after_flush_or_load();
         })
@@ -271,6 +259,76 @@ impl<S: PluginParams, A> Instance<S, A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::param_events::test_events::{event, list};
+    use clap_abi::{ClapHost, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Value(AtomicU64);
+    impl PluginParams for Value {
+        const COUNT: u32 = 1;
+        fn spec(id: u32) -> Option<ParamSpec> {
+            (id == 0).then(|| ParamSpec::new("V", 0.0, 10.0, 0.0))
+        }
+        fn value(&self, _: u32) -> Option<f64> {
+            Some(f64::from_bits(self.0.load(Ordering::Relaxed)))
+        }
+        fn set_value(&self, _: u32, value: f64) {
+            self.0.store(value.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    unsafe extern "C" fn activate(_: *const ClapPlugin, _: f64, _: u32, _: u32) -> bool {
+        true
+    }
+    unsafe extern "C" fn process(_: *const ClapPlugin, _: *const clap_abi::ClapProcess) -> i32 {
+        0
+    }
+    unsafe extern "C" fn try_push(
+        _: *const ClapOutputEvents,
+        _: *const clap_abi::ClapEventHeader,
+    ) -> bool {
+        true
+    }
+    unsafe extern "C" fn returns_nothing(_: *const ClapPlugin) {}
+    unsafe extern "C" fn no_extension(_: *const ClapPlugin, _: *const c_char) -> *const c_void {
+        std::ptr::null()
+    }
+
+    #[test]
+    fn params_flush_ignores_an_event_from_another_space() {
+        type Test = Instance<Value, ()>;
+        let data = Test::new(std::ptr::null::<ClapHost>(), Value(AtomicU64::new(0)), ())
+            .into_plugin_data();
+        let plugin = ClapPlugin {
+            desc: std::ptr::null(),
+            plugin_data: data,
+            init: crate::returns_true,
+            destroy: Test::destroy,
+            activate,
+            deactivate: returns_nothing,
+            start_processing: crate::returns_true,
+            stop_processing: returns_nothing,
+            reset: returns_nothing,
+            process,
+            get_extension: no_extension,
+            on_main_thread: returns_nothing,
+        };
+        let events = vec![
+            event(CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0, 0, 2.0),
+            event(9, CLAP_EVENT_PARAM_VALUE, 0, 0, 7.0),
+        ];
+        let in_events = list(&events);
+        let out_events = ClapOutputEvents {
+            ctx: std::ptr::null_mut(),
+            try_push,
+        };
+        unsafe {
+            (Test::params_ext().flush)(&plugin, &in_events, &out_events);
+            assert_eq!(Test::shared_of(&plugin).value(0), Some(2.0));
+            drop(Box::from_raw(data as *mut Test));
+        }
+    }
 
     #[test]
     fn parse_leading_number_reads_the_numeric_prefix() {

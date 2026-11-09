@@ -34,7 +34,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    does_nothing, param_values, returns_true, write_c_string, Instance, ParamEvents, ParamSpec,
+    PluginInfo, PluginParams,
 };
 
 // Band layout, defaults, and parameter identity
@@ -416,16 +417,9 @@ struct AudioState {
     /// Scratch for the 2x-rate signal, sized once.
     os_scratch_l: Vec<f32>,
     os_scratch_r: Vec<f32>,
-    /// Per-band param events for the block in progress, bucketed fresh
-    /// each `process()` call -- persisted here and `clear()`-ed (never
-    /// reallocated) rather than a local `vec![Vec::new(); BAND_COUNT]`,
-    /// which unconditionally heap-allocated the outer `Vec` on the
-    /// audio thread every single block regardless of whether any event
-    /// existed (a real-time-safety bug found by an adversarial
-    /// performance review). Same "generously-sized, fixed-capacity
-    /// buffer beats a dynamically-resized one on the audio thread"
-    /// reasoning `audio.rs`'s own `RoutingScratch` is built on.
-    band_events: [Vec<ParamEvent>; BAND_COUNT],
+    /// The block's param events, time-sorted: a re-apply's first, then the
+    /// host's. Each band's render walks it for its own ids.
+    events: ParamEvents,
 }
 
 /// One path's bands: an `EqBand` per band per channel (independent state,
@@ -465,20 +459,23 @@ impl BandSet {
         }
     }
 
-    /// Runs every band that isn't Off over `l`/`r` in place.
+    /// Runs every band that isn't Off over `l`/`r` in place. `events` carry
+    /// session-rate offsets; `offset_scale` is 2 for the oversampled path.
     fn process(
         &mut self,
         l: &mut [f32],
         r: &mut [f32],
         band_types: &[BandType; BAND_COUNT],
-        events: &[Vec<ParamEvent>; BAND_COUNT],
+        events: &ParamEvents,
+        offset_scale: usize,
     ) {
-        for band in 0..BAND_COUNT {
-            if band_types[band] == BandType::Off {
+        for (band, band_type) in band_types.iter().enumerate() {
+            if *band_type == BandType::Off {
                 continue;
             }
-            biquad::process_block(&mut self.l[band], l, &events[band]);
-            biquad::process_block(&mut self.r[band], r, &events[band]);
+            let band_events = || band_events(events, band, offset_scale);
+            biquad::process_block_events(&mut self.l[band], l, band_events());
+            biquad::process_block_events(&mut self.r[band], r, band_events());
         }
     }
 }
@@ -549,14 +546,13 @@ impl AudioState {
         self.crossfade_remaining = self.crossfade_len;
     }
 
-    /// Runs path `oversampled` over `l`/`r` in place. `band_events` must
-    /// hold session-rate offsets for the 1x path and doubled ones for 2x.
+    /// Runs path `oversampled` over `l`/`r` in place.
     fn run_path(&mut self, oversampled: bool, l: &mut [f32], r: &mut [f32]) {
         let Some(paths) = self.paths.as_mut() else {
             return;
         };
         if !oversampled {
-            paths[0].process(l, r, &self.last_band_type, &self.band_events);
+            paths[0].process(l, r, &self.last_band_type, &self.events, 1);
             return;
         }
         let os_len = l.len() * 2;
@@ -568,7 +564,8 @@ impl AudioState {
             &mut self.os_scratch_l[..os_len],
             &mut self.os_scratch_r[..os_len],
             &self.last_band_type,
-            &self.band_events,
+            &self.events,
+            2,
         );
         self.oversample_l
             .downsample(&self.os_scratch_l[..os_len], l);
@@ -615,14 +612,27 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             crossfade_r: vec![0.0; MAX_BLOCK_FRAMES],
             os_scratch_l: vec![0.0; MAX_BLOCK_FRAMES * 2],
             os_scratch_r: vec![0.0; MAX_BLOCK_FRAMES * 2],
-            // Room for a re-apply (3 events) plus automation, so a block
-            // doesn't grow them.
-            band_events: std::array::from_fn(|_| Vec::with_capacity(32)),
+            events: ParamEvents::new(),
         },
     )
 }
 
 // DSP: applying events + coefficient refresh
+
+/// The Freq/Gain/Q events of `band` in `events`, at `offset_scale` times
+/// their frame (Type and Slope have no glide).
+fn band_events(
+    events: &ParamEvents,
+    band: usize,
+    offset_scale: usize,
+) -> impl Iterator<Item = ParamEvent> + '_ {
+    events.iter().filter_map(move |&(time, id, value)| {
+        if id as usize / 10 != band {
+            return None;
+        }
+        decode_band_event(id, time as usize * offset_scale, value)
+    })
+}
 
 /// A CLAP param event as a `biquad::ParamEvent` if it targets Freq/Gain/Q
 /// (Type and Slope have no glide and are handled separately).
@@ -694,62 +704,40 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // Defensive: the scratch buffers are sized for this.
         let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
-        // Bucket param events by sample offset once, up front. `inst.band_
-        // events` is cleared, not reallocated -- see its own doc comment.
         let mut type_or_slope_changed = [false; BAND_COUNT];
         // Any band or Output Gain event, or a re-apply: the curve moved.
         let mut curve_moved = false;
-        for events in inst.band_events.iter_mut() {
-            events.clear();
-        }
-        if !proc.in_events.is_null() {
-            let events = &*proc.in_events;
-            let n = (events.size)(proc.in_events);
-            for i in 0..n {
-                let header = (events.get)(proc.in_events, i);
-                if header.is_null()
-                    || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
-                    || (*header).event_type != CLAP_EVENT_PARAM_VALUE
-                {
-                    continue;
-                }
-                let ev = &*(header as *const ClapEventParamValue);
-                shared.set_value(ev.param_id, ev.value);
-                curve_moved = true;
-                let band = (ev.param_id / 10) as usize;
-                if band < BAND_COUNT {
-                    match ev.param_id % 10 {
-                        SLOT_TYPE | SLOT_SLOPE => type_or_slope_changed[band] = true,
-                        _ => {
-                            if let Some(e) =
-                                decode_band_event(ev.param_id, (*header).time as usize, ev.value)
-                            {
-                                inst.band_events[band].push(e);
-                            }
-                        }
-                    }
-                }
-            }
+        // Every event lands in the atomics first, so the re-apply below reads
+        // the block's final values.
+        for (_, id, value) in param_values(proc.in_events) {
+            shared.set_value(id, value);
+            curve_moved = true;
         }
 
         // Params changed without events (a preset or project load, a main-thread
-        // flush): glide every band to its atomics and re-apply Type/Slope.
+        // flush): glide every band to its atomics and re-apply Type/Slope. The
+        // re-apply is the first event of the block, at frame 0.
+        inst.events.clear();
         if shared.derived_dirty.swap(false, Ordering::AcqRel) {
             curve_moved = true;
             for (band, p) in shared.band_params.iter().enumerate() {
                 type_or_slope_changed[band] = true;
                 let base = band as u32 * 10;
-                for (slot, value) in [
-                    (SLOT_FREQ, p.freq_hz.get()),
-                    (SLOT_GAIN, p.gain_db.get()),
-                    (SLOT_Q, p.q.get()),
-                ] {
-                    if let Some(e) = decode_band_event(base + slot, 0, value as f64) {
-                        inst.band_events[band].insert(0, e);
-                    }
-                }
+                inst.events
+                    .push((0, base + SLOT_FREQ, p.freq_hz.get() as f64));
+                inst.events
+                    .push((0, base + SLOT_GAIN, p.gain_db.get() as f64));
+                inst.events.push((0, base + SLOT_Q, p.q.get() as f64));
             }
         }
+        for (time, id, value) in param_values(proc.in_events) {
+            inst.events.push((time, id, value));
+            let band = id as usize / 10;
+            if band < BAND_COUNT && matches!(id % 10, SLOT_TYPE | SLOT_SLOPE) {
+                type_or_slope_changed[band] = true;
+            }
+        }
+        inst.events.sort();
 
         if curve_moved {
             mini_curve::note_moved(plugin);
@@ -821,16 +809,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             inst.crossfade_r[..frame_count].copy_from_slice(in_r);
         }
         let active = inst.oversampling_active;
-        // Event offsets are at the session rate: the 1x path runs first,
-        // then they are doubled in place for the 2x path.
         for oversampled in [false, true] {
-            if oversampled {
-                for events in inst.band_events.iter_mut() {
-                    for e in events.iter_mut() {
-                        e.sample_offset *= 2;
-                    }
-                }
-            }
             if oversampled == active {
                 inst.run_path(oversampled, out_l, out_r);
             } else if crossfading {
@@ -956,7 +935,7 @@ unsafe extern "C" fn params_flush(
 ) {
     (Plugin::params_ext().flush)(plugin, in_events, out_events);
     clap_abi::ffi_guard((), || {
-        if !in_events.is_null() && ((*in_events).size)(in_events) > 0 {
+        if param_values(in_events).next().is_some() {
             mini_curve::note_moved(plugin);
         }
     })
@@ -1034,6 +1013,18 @@ mod alloc_tests {
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
+    }
+
+    /// A block of 5000 param events (past `PARAM_EVENT_CAPACITY`) allocates nothing:
+    /// the list and every band's bucket were built with their capacity.
+    #[test]
+    fn process_with_5000_param_events_allocates_nothing() {
+        clap_test_host::assert_dense_param_events_never_allocate(
+            &super::clap_entry,
+            super::PLUGIN_ID,
+            false,
+            5000,
+        );
     }
 }
 

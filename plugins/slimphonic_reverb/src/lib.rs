@@ -39,8 +39,8 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, tail_frames, write_c_string, Instance, ParamSpec, PluginInfo,
-    PluginParams, PluginTail, SleepGap, TailCell,
+    does_nothing, param_values, returns_true, tail_frames, write_c_string, Instance, ParamSpec,
+    PluginInfo, PluginParams, PluginTail, SleepGap, TailCell,
 };
 use delay_line::DelayLine;
 use dsp::{Diffuser, PitchShifterUp, Tank, NUM_CHANNELS};
@@ -674,19 +674,6 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     })
 }
 
-/// The param event at `index`, if it is one: its frame and its change.
-unsafe fn param_event(events: &ClapInputEvents, index: u32) -> Option<(u32, u32, f64)> {
-    let header = (events.get)(events, index);
-    if header.is_null()
-        || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
-        || (*header).event_type != CLAP_EVENT_PARAM_VALUE
-    {
-        return None;
-    }
-    let ev = &*(header as *const ClapEventParamValue);
-    Some(((*header).time, ev.param_id, ev.value))
-}
-
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
@@ -695,8 +682,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
         let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
-        let events = proc.in_events.as_ref();
-        let event_count = events.map_or(0, |e| (e.size)(e));
 
         let has_audio = proc.audio_inputs_count > 0
             && proc.audio_outputs_count > 0
@@ -706,10 +691,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             && !(*proc.audio_inputs).data32.is_null()
             && !(*proc.audio_outputs).data32.is_null();
         if !has_audio {
-            for i in 0..event_count {
-                if let Some((_, id, value)) = events.and_then(|e| param_event(e, i)) {
-                    shared.set_value(id, value);
-                }
+            for (_, id, value) in param_values(proc.in_events) {
+                shared.set_value(id, value);
             }
             return CLAP_PROCESS_CONTINUE;
         }
@@ -728,10 +711,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // it, go on (`plugins/CLAUDE.md`, "The plugin side must honour
         // that frame offset").
         let mut rendered = 0;
-        for i in 0..event_count {
-            let Some((time, id, value)) = events.and_then(|e| param_event(e, i)) else {
-                continue;
-            };
+        for (time, id, value) in param_values(proc.in_events) {
             let at = (time as usize).clamp(rendered, frame_count);
             if at > rendered {
                 inst.process_block(

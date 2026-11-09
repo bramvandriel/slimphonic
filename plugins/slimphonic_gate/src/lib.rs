@@ -15,7 +15,8 @@
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    does_nothing, param_values, returns_true, write_c_string, Instance, ParamSpec, PluginInfo,
+    PluginParams,
 };
 use dynamics_core::{
     DetectorMode, DynamicsProcessor, GainComputer, GainMode, LookaheadBuffer, GATE_HYSTERESIS_DB,
@@ -373,23 +374,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
         // Param events bucketed by sample offset, processed in segments.
         inst.events.clear();
-        if !proc.in_events.is_null() {
-            let ev_list = &*proc.in_events;
-            let n = (ev_list.size)(proc.in_events);
-            for i in 0..n {
-                let header = (ev_list.get)(proc.in_events, i);
-                if header.is_null()
-                    || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
-                    || (*header).event_type != CLAP_EVENT_PARAM_VALUE
-                {
-                    continue;
-                }
-                let ev = &*(header as *const ClapEventParamValue);
-                shared.set_value(ev.param_id, ev.value);
-                inst.events.push(((*header).time, ev.param_id, ev.value));
-            }
-            inst.events.sort();
+        for (time, id, value) in param_values(proc.in_events) {
+            shared.set_value(id, value);
+            inst.events.push((time, id, value));
         }
+        inst.events.sort();
 
         // Re-derived every block: param changes from `state_load`/`flush`
         // (main thread) only write the atomics.

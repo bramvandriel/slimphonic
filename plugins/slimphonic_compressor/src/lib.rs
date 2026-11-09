@@ -44,8 +44,8 @@
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, parse_leading_number, returns_true, write_c_string, Instance, ParamSpec,
-    PluginInfo, PluginParams,
+    does_nothing, param_values, parse_leading_number, returns_true, write_c_string, Instance,
+    ParamSpec, PluginInfo, PluginParams,
 };
 use dynamics_core::{
     amount_to_ratio, db_to_linear, linear_to_db, ChannelGain, DetectorMode, DynamicsProcessor,
@@ -570,27 +570,15 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
 
         inst.events.clear();
-        if !proc.in_events.is_null() {
-            let ev_list = &*proc.in_events;
-            let n = (ev_list.size)(proc.in_events);
-            let mut curve_moved = false;
-            for i in 0..n {
-                let header = (ev_list.get)(proc.in_events, i);
-                if header.is_null()
-                    || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID
-                    || (*header).event_type != CLAP_EVENT_PARAM_VALUE
-                {
-                    continue;
-                }
-                let ev = &*(header as *const ClapEventParamValue);
-                shared.set_value(ev.param_id, ev.value);
-                curve_moved |= mini_curve::moves_curve(ev.param_id);
-                inst.events.push(((*header).time, ev.param_id, ev.value));
-            }
-            inst.events.sort();
-            if curve_moved {
-                mini_curve::note_changed(plugin);
-            }
+        let mut curve_moved = false;
+        for (time, id, value) in param_values(proc.in_events) {
+            shared.set_value(id, value);
+            curve_moved |= mini_curve::moves_curve(id);
+            inst.events.push((time, id, value));
+        }
+        inst.events.sort();
+        if curve_moved {
+            mini_curve::note_changed(plugin);
         }
         // Re-derived every block: param changes from `state_load`/`flush`
         // (main thread) only write the atomics.
@@ -840,17 +828,7 @@ unsafe extern "C" fn params_flush(
 ) {
     (Plugin::params_ext().flush)(plugin, in_events, out_events);
     clap_abi::ffi_guard((), || {
-        if in_events.is_null() {
-            return;
-        }
-        let list = &*in_events;
-        let moved = (0..(list.size)(in_events)).any(|i| {
-            let header = (list.get)(in_events, i);
-            !header.is_null()
-                && (*header).space_id == CLAP_CORE_EVENT_SPACE_ID
-                && (*header).event_type == CLAP_EVENT_PARAM_VALUE
-                && mini_curve::moves_curve((*(header as *const ClapEventParamValue)).param_id)
-        });
+        let moved = param_values(in_events).any(|(_, id, _)| mini_curve::moves_curve(id));
         if moved {
             mini_curve::note_changed(plugin);
         }

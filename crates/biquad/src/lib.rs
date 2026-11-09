@@ -674,13 +674,22 @@ impl EqBand {
 /// a recompute on an event's sample, so the smoother's target changes
 /// right there.
 pub fn process_block(band: &mut EqBand, block: &mut [f32], events: &[ParamEvent]) {
-    let mut next_event = 0;
+    process_block_events(band, block, events.iter().copied());
+}
+
+/// [`process_block`] over events produced on the fly (a caller filtering a
+/// shared list builds no per-band copy); `events` must be sorted by offset.
+pub fn process_block_events(
+    band: &mut EqBand,
+    block: &mut [f32],
+    events: impl Iterator<Item = ParamEvent>,
+) {
+    let mut events = events.peekable();
     let mut next_scheduled_recoeff = 0usize;
     for (i, sample) in block.iter_mut().enumerate() {
         let mut force_recoeff = i == next_scheduled_recoeff;
-        while next_event < events.len() && events[next_event].sample_offset == i {
-            band.apply_event(&events[next_event]);
-            next_event += 1;
+        while let Some(event) = events.next_if(|e| e.sample_offset == i) {
+            band.apply_event(&event);
             force_recoeff = true;
         }
         if force_recoeff {

@@ -12,8 +12,9 @@
 //! - [`save_f64_params`]/[`load_f64_params`] and
 //!   [`Instance::f64_state_ext`]: magic, version, then one f64 per
 //!   parameter;
-//! - [`ParamEvents`]: a block's parameter events in a fixed-capacity list
-//!   that never grows on the audio thread, sorted without allocating;
+//! - [`param_values`] and [`ParamEvents`]: a block's parameter events decoded
+//!   once, into a fixed-capacity list that never grows on the audio thread,
+//!   sorted without allocating;
 //! - [`MainThreadCell`]: main-thread-only state (a GUI) inside the shared
 //!   state;
 //! - [`single_plugin_entry!`]: the descriptor, factory and `clap_entry`;
@@ -58,7 +59,7 @@ pub use host::{
 pub use instance::Instance;
 pub use main_thread::MainThreadCell;
 pub use mini_curve::{curve_value, mini_curve_ext, MiniCurve, MiniCurveHost};
-pub use param_events::{ParamEvent, ParamEvents, PARAM_EVENT_CAPACITY};
+pub use param_events::{param_values, ParamEvent, ParamEvents, PARAM_EVENT_CAPACITY};
 pub use params::{parse_leading_number, ParamSpec, PluginParams};
 pub use render::{PluginRender, RenderMode};
 pub use sleep::{
