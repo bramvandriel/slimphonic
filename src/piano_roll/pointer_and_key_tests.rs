@@ -786,3 +786,64 @@ fn the_piano_roll_refuses_a_generator_clip() {
     clip.generator = Some(crate::midi_generator::GeneratorKind::Schrittmacher.init());
     Harness::new().frame(&mut clip, Vec::new());
 }
+
+#[test]
+fn a_selected_note_keeps_its_velocity_fill() {
+    let ctx = crate::fonts::context();
+    let mut clip = MidiClip::new(1, "Keys".to_string());
+    let mut loud = note(1, 60, 0.0, 1.0);
+    loud.velocity = 127;
+    clip.notes = vec![loud];
+    clip.selected_notes = [1].into_iter().collect();
+    let mut snap_enabled = true;
+    let mut rects = Vec::new();
+    // The first pass lays out; the shapes are the last pass's.
+    for _ in 0..2 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(
+                    ui,
+                    &mut clip,
+                    TimeSignature::COMMON,
+                    &[],
+                    None,
+                    EditorTime::default(),
+                    &[],
+                    &[],
+                    4,
+                    None,
+                    &mut snap_enabled,
+                    |_note: u8| false,
+                    |_pitch: u8, _vel: u8| {},
+                    |_pitch: u8| {},
+                );
+            });
+        });
+        rects = out
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Rect(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+    }
+    let palette = crate::theme::palette();
+    let filled = rects
+        .iter()
+        .find(|r| r.fill == egui::Color32::WHITE)
+        .expect("a selected velocity-127 note is filled near-white");
+    assert!(
+        rects
+            .iter()
+            .any(|r| r.rect == filled.rect && r.stroke.color == palette.selection_stroke),
+        "and outlined as selected"
+    );
+}

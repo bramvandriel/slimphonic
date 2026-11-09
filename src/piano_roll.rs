@@ -1057,19 +1057,22 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     }
 
     let accent = crate::theme::palette().clip_fill;
-    let selected_color = crate::theme::palette().selection_fill;
+    let visible = grid_rect.intersect(ui.clip_rect());
     for n in notes_selected_last(notes, selected_notes) {
         let r = note_rect(n);
-        if r.right() <= grid_rect.left() || r.left() >= grid_rect.right() {
+        if !r.intersects(visible) {
             continue; // fully outside the visible window
         }
         let selected = selected_notes.contains(&n.id);
         let fill = if is_note_active(n.note) {
             active_color
-        } else if selected {
-            selected_color
         } else {
-            accent
+            let off = if is_black_key(n.note) {
+                visuals.extreme_bg_color
+            } else {
+                visuals.faint_bg_color
+            };
+            crate::ui::widgets::level_fill(n.velocity, 100, off, accent)
         };
         grid_painter.rect_filled(r, 2.0, fill);
         let stroke_color = if selected {

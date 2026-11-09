@@ -197,26 +197,33 @@ pub(crate) fn next_velocity(velocity: u8, default: u8) -> u8 {
     }
 }
 
-/// A cell's interior: off is `off_fill`; below the default the accent fades in from it; the
-/// default is the accent; above it the accent lightens to white at 127.
+/// A cell's interior: off is `off_fill`; see `level_fill`.
 pub(crate) fn cell_fill(velocity: u8, default: u8, style: &StepRowStyle) -> egui::Color32 {
-    let default = default.clamp(1, MAX_VELOCITY);
-    let velocity = velocity.min(MAX_VELOCITY);
-    if velocity == 0 {
-        style.off_fill
-    } else if velocity < default {
-        crate::blend_color(
-            style.off_fill,
-            style.accent,
-            f32::from(velocity) / f32::from(default),
-        )
-    } else if velocity == default {
-        style.accent
+    level_fill(velocity, default, style.off_fill, style.accent)
+}
+
+/// The Groovebox colour law, shared by steps and piano-roll notes: level 0 is `off`; below
+/// `reference` the accent fades in from `off`; `reference` is the accent; above it the accent
+/// lightens to white at 127.
+pub(crate) fn level_fill(
+    level: u8,
+    reference: u8,
+    off: egui::Color32,
+    accent: egui::Color32,
+) -> egui::Color32 {
+    let reference = reference.clamp(1, MAX_VELOCITY);
+    let level = level.min(MAX_VELOCITY);
+    if level == 0 {
+        off
+    } else if level < reference {
+        crate::blend_color(off, accent, f32::from(level) / f32::from(reference))
+    } else if level == reference {
+        accent
     } else {
         crate::blend_color(
-            style.accent,
+            accent,
             egui::Color32::WHITE,
-            f32::from(velocity - default) / f32::from(MAX_VELOCITY - default),
+            f32::from(level - reference) / f32::from(MAX_VELOCITY - reference),
         )
     }
 }
@@ -1019,6 +1026,17 @@ mod tests {
             crate::blend_color(s.accent, egui::Color32::WHITE, 14.0 / 27.0)
         );
         assert_eq!(cell_fill(127, d, &s), egui::Color32::WHITE);
+    }
+
+    #[test]
+    fn a_note_at_100_is_the_accent_and_127_near_white() {
+        let (off, accent) = (egui::Color32::BLACK, egui::Color32::from_rgb(40, 90, 160));
+        assert_eq!(level_fill(100, 100, off, accent), accent);
+        assert_eq!(level_fill(127, 100, off, accent), egui::Color32::WHITE);
+        assert_eq!(
+            level_fill(50, 100, off, accent),
+            crate::blend_color(off, accent, 0.5)
+        );
     }
 
     #[test]
