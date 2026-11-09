@@ -460,7 +460,9 @@ nothing); a box never starts a track reorder and never selects tracks.
 Dragging a clip of a set of two or more draws `RowCtx::set_drag`
 (the `SetDragPlan` and the frame's delta, computed once at pane level): every
 member is hidden on its row and its shadow drawn at `start + delta`, every
-lane is a drop target and the cursor-row preview is suppressed. Ctrl+C/X/V sit
+lane is a drop target and the cursor-row preview is suppressed. Trimming an edge of a selected clip moves
+the same edge of every selected clip by the trimmed clip's snapped travel, each clamped by its own
+limits, one undo step (`SlimphonicApp::trim_clips`, any kind, any track). Ctrl+C/X/V sit
 beside Ctrl+D in `ui/tracks.rs`, all behind `i.focused` and the same
 text-edit guards. In the piano roll the box is the same widget; the arrow
 keys transpose the selected notes and ring only a lone note, and the precision

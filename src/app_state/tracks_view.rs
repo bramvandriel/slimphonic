@@ -22,6 +22,8 @@ pub(crate) struct TracksView {
     /// (`app_follow.rs`).
     pub(crate) follow: app_follow::FollowMode,
     pub(crate) follow_animation: Option<app_follow::FollowAnimation>,
+    /// The clips the edge trim in progress moves (`SlimphonicApp::trim_clips`).
+    pub(crate) clip_trim: Option<crate::app_clips::ClipTrimPlan>,
 }
 
 impl TracksView {
@@ -35,6 +37,7 @@ impl TracksView {
             tracks_scroll_beats: 0.0,
             follow: app_follow::FollowMode::Off,
             follow_animation: None,
+            clip_trim: None,
         }
     }
 }

@@ -8,6 +8,7 @@ use super::fade_handles::{
 use super::row::{selection_click, RowCtx};
 use super::stretch_grips::{self, StretchDrag};
 use super::*;
+use crate::app_clips::{ClipTrim, TrimPointer};
 use crate::lane_owner::LaneOwner;
 
 /// The `ui.memory()` keys a lane's gestures remember a press under, so a
@@ -722,21 +723,24 @@ pub(super) fn automation_lane(
             // The checkpoint is taken before the first change; the delta is measured from the
             // press, so skipping the first frame loses none.
             LaneAction::Trim {
-                first_frame: true, ..
-            } => row.actions.clip_resize_begun = true,
-            LaneAction::Trim {
+                owner,
                 state,
                 delta_beats,
                 grid,
                 snap,
-                ..
-            } => apply_resize(
-                &mut track.automation_instances,
-                &state,
-                delta_beats,
-                grid,
-                snap,
-            ),
+                first_frame,
+            } => {
+                row.actions.clip_trim = Some(ClipTrim {
+                    owner,
+                    kind: ClipKind::Automation,
+                    state,
+                    pointer: (!first_frame).then_some(TrimPointer {
+                        delta_beats,
+                        grid,
+                        snap,
+                    }),
+                })
+            }
         }
     }
     click
@@ -862,6 +866,7 @@ fn stretch_drag_continue(
 /// resize, per what the press grabbed (a body drag is carried by `row.dragging` instead).
 pub(super) fn lane_drag_continue(
     ui: &mut egui::Ui,
+    i: usize,
     track: &mut Track,
     lane_rect: egui::Rect,
     lane_response: &egui::Response,
@@ -869,7 +874,6 @@ pub(super) fn lane_drag_continue(
     row: &mut RowCtx<'_>,
 ) {
     let resize_id = ids.resize;
-    let is_sample_track = track.kind.supports_sample_clips();
     if lane_response.dragged_by(egui::PointerButton::Primary) {
         if let Some(Some(instance_id)) =
             ui.memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
@@ -904,37 +908,29 @@ pub(super) fn lane_drag_continue(
             .memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id))
             .flatten()
         {
-            if lane_response.drag_started_by(egui::PointerButton::Primary) {
-                // The checkpoint is taken before the first change; the delta
-                // is measured from the press, so skipping this frame loses none.
-                row.actions.clip_resize_begun = true;
-            } else if let (Some(press), Some(cur)) = (
-                ui.input(|inp| inp.pointer.press_origin()),
-                ui.input(|inp| inp.pointer.interact_pos()),
-            ) {
-                let delta_beats = (cur.x - press.x) / lane_rect.width() * row.view.visible_beats();
-                // The same trim/extend for every kind; both pin
-                // the length, and either may stretch past the
-                // content (silence / the last value follows).
-                if is_sample_track {
-                    apply_resize_on_map(
-                        &mut track.sample_instances,
-                        &state,
-                        delta_beats,
-                        row.snap_grid(),
-                        row.effective_snap,
-                        &row.libs.map,
-                    );
-                } else {
-                    apply_resize(
-                        &mut track.midi_instances,
-                        &state,
-                        delta_beats,
-                        row.snap_grid(),
-                        row.effective_snap,
-                    );
-                }
-            }
+            // The checkpoint is taken before the first change; the delta is measured from the
+            // press, so the press frame changes nothing.
+            let pointer = if lane_response.drag_started_by(egui::PointerButton::Primary) {
+                None
+            } else {
+                let (Some(press), Some(cur)) = (
+                    ui.input(|inp| inp.pointer.press_origin()),
+                    ui.input(|inp| inp.pointer.interact_pos()),
+                ) else {
+                    return;
+                };
+                Some(TrimPointer {
+                    delta_beats: (cur.x - press.x) / lane_rect.width() * row.view.visible_beats(),
+                    grid: row.snap_grid(),
+                    snap: row.effective_snap,
+                })
+            };
+            row.actions.clip_trim = Some(ClipTrim {
+                owner: LaneOwner::Track(i),
+                kind: track.lane_clip_kind(),
+                state,
+                pointer,
+            });
         }
     }
 }

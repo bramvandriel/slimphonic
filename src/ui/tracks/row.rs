@@ -378,7 +378,7 @@ pub(super) fn draw_track_lane(
     );
     lane_eraser(i, track, lane_rect, row);
     lane_drag_start(ui, i, track, lane_rect, &lane_response, &ids, row);
-    lane_drag_continue(ui, track, lane_rect, &lane_response, &ids, row);
+    lane_drag_continue(ui, i, track, lane_rect, &lane_response, &ids, row);
     let gain_active = ui
         .memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
         .flatten()

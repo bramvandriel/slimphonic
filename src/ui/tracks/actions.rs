@@ -112,8 +112,10 @@ pub(super) struct TracksPaneActions {
     /// A lane edit to a library automation clip's points; applying it
     /// needs `push_app_undo`.
     pub automation_point_edit: Option<AutomationPointEdit>,
-    /// A clip edge drag began: one undo checkpoint for the whole trim.
+    /// A fade, gain or stretch drag began: one undo checkpoint for the whole drag.
     pub clip_resize_begun: bool,
+    /// A frame of a clip edge trim: applied to the whole selection the clip belongs to.
+    pub clip_trim: Option<crate::app_clips::ClipTrim>,
     /// A click-type fade gesture (double-click toggle, right-click reset) on the track
     /// with this id; applying it pushes its own undo step.
     pub fade_edit: Option<(u64, super::fade_handles::FadeEdit)>,
@@ -290,6 +292,7 @@ impl SlimphonicApp {
             open_automation_editor_for,
             automation_point_edit,
             clip_resize_begun,
+            clip_trim,
             fade_edit,
             fade_status,
             gain_edit,
@@ -600,6 +603,9 @@ impl SlimphonicApp {
         }
         if clip_resize_begun {
             self.push_app_undo();
+        }
+        if let Some(trim) = clip_trim {
+            self.trim_clips(trim);
         }
         if let Some((track_id, edit)) = fade_edit {
             self.apply_sample_fade_edit(track_id, edit);

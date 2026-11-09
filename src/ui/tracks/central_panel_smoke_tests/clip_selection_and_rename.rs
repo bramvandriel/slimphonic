@@ -1076,3 +1076,128 @@ fn a_set_drag_keeps_its_selection_whatever_the_outcome() {
         }
     });
 }
+
+/// Presses the edge of the clip on `row` (`edge_beat` just inside it) and drops at `to_beat`.
+fn drag_clip_edge(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    row: usize,
+    edge_beat: f32,
+    to_beat: f32,
+) {
+    let probe = layout_at(app, ctx, 1200.0);
+    let view = view_of(app);
+    let from = lane_point(&view, &probe, row, edge_beat);
+    let to = lane_point(&view, &probe, row, to_beat);
+    drag_with(app, ctx, from, to, egui::Modifiers::NONE);
+}
+
+/// `(start, length)` of the one clip on each of rows 0 and 1.
+fn midi_spans(app: &SlimphonicApp) -> [(f32, f32); 2] {
+    [0, 1].map(|row| {
+        let p = &app.tracks[row].midi_instances[0].placement;
+        (p.start_beat, p.effective_length(2.0))
+    })
+}
+
+#[test]
+fn trimming_a_selected_clips_right_edge_lengthens_every_selected_clip() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (1, 8.0)]);
+        app.clip_selection.extend(sels);
+        drag_clip_edge(&mut app, &ctx, 0, 5.99, 8.0);
+        assert_eq!(midi_spans(&app), [(4.0, 4.0), (8.0, 4.0)]);
+    });
+}
+
+#[test]
+fn trimming_a_selected_clips_left_edge_shortens_every_selected_clip_from_the_left() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (1, 8.0)]);
+        app.clip_selection.extend(sels);
+        drag_clip_edge(&mut app, &ctx, 0, 4.01, 4.5);
+        assert_eq!(midi_spans(&app), [(4.5, 1.5), (8.5, 1.5)]);
+    });
+}
+
+#[test]
+fn a_clip_at_its_limit_stops_while_the_others_follow() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (1, 8.0)]);
+        app.tracks[0].midi_instances[0].placement.length =
+            crate::clip_placement::PlacementLength::Pinned(4.0);
+        app.clip_selection.extend(sels);
+        // The dragged clip's right edge goes from 8 to 5 (length 1), the short clip's from 10
+        // to 7, which is past its start: it stops at its minimum length.
+        drag_clip_edge(&mut app, &ctx, 0, 7.99, 5.0);
+        let [(_, dragged), (start, short)] = midi_spans(&app);
+        assert_eq!(dragged, 1.0);
+        assert_eq!(start, 8.0);
+        assert!(
+            short > 0.0 && short < 1.0,
+            "the short clip stops at its minimum: {short}"
+        );
+        drag_clip_edge(&mut app, &ctx, 0, 4.99, 6.0);
+        assert_eq!(
+            midi_spans(&app)[0].1,
+            2.0,
+            "the dragged clip follows the pointer on"
+        );
+        assert_eq!(
+            midi_spans(&app)[1].1,
+            short + 1.0,
+            "so does the short one, from its limit"
+        );
+    });
+}
+
+#[test]
+fn a_multi_clip_trim_is_one_undo_step() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (1, 8.0)]);
+        app.clip_selection.extend(sels);
+        let depth = app.app_undo_stack.len();
+        drag_clip_edge(&mut app, &ctx, 0, 5.99, 8.0);
+        assert_eq!(app.app_undo_stack.len(), depth + 1);
+        app.undo();
+        assert_eq!(midi_spans(&app), [(4.0, 2.0), (8.0, 2.0)]);
+    });
+}
+
+#[test]
+fn trimming_an_unselected_clip_trims_only_it() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (1, 8.0)]);
+        app.clip_selection.extend([sels[1]]);
+        drag_clip_edge(&mut app, &ctx, 0, 5.99, 8.0);
+        assert_eq!(midi_spans(&app), [(4.0, 4.0), (8.0, 2.0)]);
+    });
+}
+
+#[test]
+fn a_selection_across_tracks_and_kinds_trims_together() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        app.select_all_clips();
+        let before = placement_spans(&mut app, &ctx);
+        assert_eq!(before.len(), 4, "a MIDI, two sample and an automation clip");
+        let midi_right_edge = placement_edge_points(&mut app, &ctx)[1];
+        drag(
+            &mut app,
+            &ctx,
+            midi_right_edge,
+            midi_right_edge + egui::vec2(60.0, 0.0),
+            0.2,
+        );
+        let after = placement_spans(&mut app, &ctx);
+        for (was, now) in before.iter().zip(&after) {
+            assert!(
+                now.1 > was.1 + 10.0,
+                "every right edge moved out: {was:?} -> {now:?}"
+            );
+            assert_eq!(now.0, was.0, "no left edge moved");
+        }
+        let _ = std::fs::remove_file(path);
+    });
+}

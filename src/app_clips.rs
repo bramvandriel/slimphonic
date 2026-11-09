@@ -11,7 +11,10 @@
 //! each one `match` that picks the kind's own entry point.
 
 use crate::automation::AutomationLibraryClip;
-use crate::clip_placement::{PlacedClip, Placement, PlacementLength};
+use crate::clip_placement::{
+    resize_placement, resize_placement_on_map, InstanceDragState, PlacedClip, Placement,
+    PlacementLength,
+};
 use crate::lane_owner::LaneOwner;
 use crate::midi_clip::MidiClip;
 use crate::name_color;
@@ -249,6 +252,31 @@ impl SetDragPlan {
             .fold(f32::INFINITY, f32::min);
         (new_start - self.dragged_start).max(-earliest)
     }
+}
+
+/// One frame of an edge trim a lane grabbed on a placement.
+#[derive(Clone, Debug)]
+pub(crate) struct ClipTrim {
+    pub owner: LaneOwner,
+    pub kind: ClipKind,
+    pub state: InstanceDragState,
+    /// The pointer's travel since the press; `None` on the press frame, which opens the undo
+    /// step and fixes who trims along.
+    pub pointer: Option<TrimPointer>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TrimPointer {
+    pub delta_beats: f32,
+    pub grid: crate::span_edit::SnapGrid,
+    pub snap: bool,
+}
+
+/// The placements one edge trim moves, each with its geometry at the press: the trimmed
+/// clip, and every other selected clip when it is one of the selection.
+#[derive(Clone, Debug)]
+pub(crate) struct ClipTrimPlan {
+    members: Vec<(LaneOwner, ClipKind, InstanceDragState)>,
 }
 
 /// The clip on the cursor: its library clip, plus the exact placement it
@@ -1137,6 +1165,83 @@ impl SlimphonicApp {
                     .placement
             }
         })
+    }
+
+    /// A frame of an edge trim. The press frame opens one undo step and plans who trims; each
+    /// later frame moves the same edge of every planned clip by the trimmed clip's snapped
+    /// travel, each clamped by its own limits.
+    pub(crate) fn trim_clips(&mut self, trim: ClipTrim) {
+        let Some(pointer) = trim.pointer else {
+            self.push_app_undo();
+            self.tracks_view.clip_trim = Some(self.plan_clip_trim(&trim));
+            return;
+        };
+        let Some(plan) = self.tracks_view.clip_trim.take() else {
+            return;
+        };
+        let sample_map = self.song_map();
+        let trimmed = |(owner, kind, state): &(LaneOwner, ClipKind, InstanceDragState)| {
+            *owner == trim.owner
+                && *kind == trim.kind
+                && state.instance_id == trim.state.instance_id
+        };
+        if plan.members.iter().any(trimmed) {
+            let map = (trim.kind == ClipKind::Sample).then_some(&sample_map);
+            let travel =
+                trim.state
+                    .snapped_travel(pointer.delta_beats, pointer.grid, pointer.snap, map);
+            for (owner, kind, state) in &plan.members {
+                let state = state.following(pointer.grid, pointer.snap);
+                self.with_placement_mut(owner, *kind, state.instance_id, |p| {
+                    // The travel is already snapped.
+                    if *kind == ClipKind::Sample {
+                        resize_placement_on_map(p, &state, travel, pointer.grid, false, &sample_map)
+                    } else {
+                        resize_placement(p, &state, travel, pointer.grid, false)
+                    }
+                });
+            }
+        }
+        self.tracks_view.clip_trim = Some(plan);
+    }
+
+    /// The trimmed clip, plus the rest of the selection when it is one of it (a clip on a frozen
+    /// track stays as it is).
+    fn plan_clip_trim(&self, trim: &ClipTrim) -> ClipTrimPlan {
+        let selected = self.selection_members();
+        let is_trimmed = |owner: &LaneOwner, sel: &SelectedClipInstance| {
+            *owner == trim.owner
+                && sel.kind == trim.kind
+                && sel.instance_id == trim.state.instance_id
+        };
+        let mut members = vec![(trim.owner, trim.kind, trim.state)];
+        if selected
+            .iter()
+            .any(|(owner, sel, _)| is_trimmed(owner, sel))
+        {
+            for (owner, sel, placement) in &selected {
+                let frozen = owner
+                    .track_idx()
+                    .is_some_and(|i| self.tracks[i].is_frozen());
+                if is_trimmed(owner, sel) || frozen {
+                    continue;
+                }
+                let Some((_, length)) = self.member_span(owner, sel.kind, sel.instance_id) else {
+                    continue;
+                };
+                members.push((
+                    *owner,
+                    sel.kind,
+                    InstanceDragState::of_placement(
+                        sel.instance_id,
+                        placement,
+                        trim.state.kind,
+                        length,
+                    ),
+                ));
+            }
+        }
+        ClipTrimPlan { members }
     }
 
     pub(crate) fn with_placement_mut(
