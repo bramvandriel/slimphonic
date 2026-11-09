@@ -13,6 +13,7 @@ use eframe::egui;
 use super::tempo::TempoEstimator;
 use crate::atomic_value::AtomicF32;
 use crate::lock::LockIgnorePoison;
+use crate::midi::{DeviceId, Direction};
 
 /// A transport message from the clock master.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +111,8 @@ pub(crate) struct FollowConnection {
 }
 
 impl FollowConnection {
-    pub(crate) fn connect(port_name: &str, ctx: &egui::Context) -> Result<Self, String> {
+    pub(crate) fn connect(id: &DeviceId, ctx: &egui::Context) -> Result<Self, String> {
+        let port_name = crate::midi::resolve_port(Direction::Input, id)?;
         let mut input = midir::MidiInput::new(&crate::midi::own_client_name("clock in"))
             .map_err(|e| e.to_string())?;
         // Clock, transport and song position are exactly what's wanted;
@@ -120,7 +122,7 @@ impl FollowConnection {
             .ports()
             .into_iter()
             .find(|p| input.port_name(p).is_ok_and(|n| n == port_name))
-            .ok_or_else(|| format!("MIDI input '{port_name}' not found"))?;
+            .ok_or_else(|| format!("MIDI input '{}' not found", id.short_label()))?;
         let shared = Arc::new(FollowShared::default());
         let callback_shared = shared.clone();
         let ctx = ctx.clone();

@@ -15,6 +15,7 @@ use super::widgets::{
     daw_toggle_button_painted, dialog_popup_with, scale_keyboard_picker_button, vu_light_ui,
     widget_state_scope, KnobSize, WidgetState,
 };
+use crate::midi::{DeviceId, Direction};
 use crate::midi_sync::{self, SyncChoice, SyncMode};
 use crate::{
     audio, metering, name_color, theme, DragPayload, InstrumentSlot, SlimphonicApp,
@@ -875,8 +876,8 @@ impl SlimphonicApp {
             ui,
             "Follow MIDI clock",
             settings.mode == SyncMode::FollowClock,
-            settings.follow_port.as_deref(),
-            crate::midi::input_port_names,
+            settings.follow_port.as_ref(),
+            Direction::Input,
             SyncChoice::Follow,
             &mut choice,
         );
@@ -884,8 +885,8 @@ impl SlimphonicApp {
             ui,
             "Send MIDI clock",
             settings.mode == SyncMode::SendClock,
-            settings.send_port.as_deref(),
-            crate::midi::output_port_names,
+            settings.send_port.as_ref(),
+            Direction::Output,
             SyncChoice::Send,
             &mut choice,
         );
@@ -1725,9 +1726,9 @@ fn sync_port_row(
     ui: &mut egui::Ui,
     label: &str,
     active: bool,
-    remembered_port: Option<&str>,
-    list_ports: fn() -> Vec<String>,
-    make_choice: fn(String) -> SyncChoice,
+    remembered_port: Option<&DeviceId>,
+    direction: Direction,
+    make_choice: fn(DeviceId) -> SyncChoice,
     choice: &mut Option<SyncChoice>,
 ) {
     ui.horizontal(|ui| {
@@ -1736,22 +1737,24 @@ fn sync_port_row(
                 remembered_port.is_some(),
                 egui::RadioButton::new(active, ""),
             )
-            .on_hover_text(remembered_port.unwrap_or("Pick a port from the submenu"))
+            .on_hover_text(
+                remembered_port.map_or("Pick a port from the submenu", DeviceId::short_label),
+            )
             .on_disabled_hover_text("Pick a port from the submenu");
         if radio.clicked() {
             if let Some(port) = remembered_port {
-                *choice = Some(make_choice(port.to_string()));
+                *choice = Some(make_choice(port.clone()));
             }
         }
         ui.menu_button(label, |ui| {
-            let ports = ports_refreshed_on_open(ui, ui.id().with(label), list_ports);
+            let ports = ports_refreshed_on_open(ui, ui.id().with(label), direction);
             if ports.is_empty() {
                 ui.weak("No MIDI ports found");
             }
-            for port in ports {
-                let selected = active && remembered_port == Some(port.as_str());
+            for (port, _) in ports {
+                let selected = active && remembered_port == Some(&port);
                 // not a pill: MIDI port submenu entry
-                if ui.radio(selected, &port).clicked() {
+                if ui.radio(selected, port.short_label()).clicked() {
                     *choice = Some(make_choice(port));
                 }
             }
@@ -1764,13 +1767,13 @@ fn sync_port_row(
 fn ports_refreshed_on_open(
     ui: &egui::Ui,
     id: egui::Id,
-    list_ports: fn() -> Vec<String>,
-) -> Vec<String> {
+    direction: Direction,
+) -> Vec<(DeviceId, String)> {
     let frame = ui.ctx().cumulative_pass_nr();
-    let cached: Option<(u64, Vec<String>)> = ui.data(|d| d.get_temp(id));
+    let cached: Option<(u64, Vec<(DeviceId, String)>)> = ui.data(|d| d.get_temp(id));
     let ports = match cached {
         Some((seen, ports)) if !submenu_just_opened(Some(seen), frame) => ports,
-        _ => list_ports(),
+        _ => crate::midi::ports(direction),
     };
     ui.data_mut(|d| d.insert_temp(id, (frame, ports.clone())));
     ports

@@ -385,6 +385,39 @@ mod tests {
         );
     }
 
+    fn resolve_in(names: &[&str], id: &DeviceId) -> Result<String, String> {
+        let ports = ids_for_ports(&s(names))
+            .into_iter()
+            .map(|(id, name, _)| (id, name))
+            .collect::<Vec<_>>();
+        super::super::find_port(&ports, id)
+    }
+
+    #[test]
+    fn a_clock_send_port_replugged_on_another_client_number_reconnects() {
+        let saved = device_id_from_port_name("M4:M4 MIDI 1 24:0");
+        assert_eq!(
+            resolve_in(&["M4:M4 MIDI 1 28:0"], &saved).unwrap(),
+            "M4:M4 MIDI 1 28:0"
+        );
+        let err = resolve_in(&["Other:Other 1 28:0"], &saved).unwrap_err();
+        assert!(err.contains("M4 MIDI 1"), "{err}");
+    }
+
+    #[test]
+    fn identical_clock_devices_keep_their_hash_number() {
+        let second = DeviceId::new("Pad:Pad MIDI 1 #2");
+        // The higher client number is the second one, whichever order they are listed in.
+        assert_eq!(
+            resolve_in(&["Pad:Pad MIDI 1 30:0", "Pad:Pad MIDI 1 25:0"], &second).unwrap(),
+            "Pad:Pad MIDI 1 30:0"
+        );
+        assert_eq!(
+            resolve_in(&["Pad:Pad MIDI 1 25:0", "Pad:Pad MIDI 1 30:0"], &second).unwrap(),
+            "Pad:Pad MIDI 1 30:0"
+        );
+    }
+
     #[test]
     fn duplicate_devices_get_hash2() {
         let ids: Vec<_> = ids_for_ports(&s(&["Pad:Pad MIDI 1 25:0", "Pad:Pad MIDI 1 24:0"]))

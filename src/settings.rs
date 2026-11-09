@@ -1165,8 +1165,15 @@ pub(crate) fn load_midi_sync() -> crate::midi_sync::MidiSyncSettings {
             .as_deref()
             .map(crate::midi_sync::SyncMode::from_id)
             .unwrap_or_default(),
-        follow_port: file.midi_clock_follow_port,
-        send_port: file.midi_clock_send_port,
+        // A name saved with ALSA's client numbers parses to the same id as a bare id.
+        follow_port: file
+            .midi_clock_follow_port
+            .as_deref()
+            .map(crate::midi::device_id_from_port_name),
+        send_port: file
+            .midi_clock_send_port
+            .as_deref()
+            .map(crate::midi::device_id_from_port_name),
     }
 }
 
@@ -1174,8 +1181,8 @@ pub(crate) fn load_midi_sync() -> crate::midi_sync::MidiSyncSettings {
 pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Result<(), String> {
     save(WriteKind::User, |file| {
         file.midi_sync_mode = Some(sync.mode.id().to_string());
-        file.midi_clock_follow_port = sync.follow_port.clone();
-        file.midi_clock_send_port = sync.send_port.clone();
+        file.midi_clock_follow_port = sync.follow_port.as_ref().map(|id| id.as_str().to_string());
+        file.midi_clock_send_port = sync.send_port.as_ref().map(|id| id.as_str().to_string());
     })
 }
 
@@ -1546,19 +1553,40 @@ mod tests {
 
     #[test]
     fn midi_sync_round_trips_and_defaults_to_internal() {
+        use crate::midi::DeviceId;
         use crate::midi_sync::{MidiSyncSettings, SyncMode};
         with_temp_config_home(|| {
             assert_eq!(load_midi_sync(), MidiSyncSettings::default());
             let sync = MidiSyncSettings {
                 mode: SyncMode::FollowClock,
-                follow_port: Some("Midi Through:Midi Through Port-0 14:0".to_string()),
-                send_port: Some("M4:M4 MIDI 1 16:0".to_string()),
+                follow_port: Some(DeviceId::new("Midi Through:Midi Through Port-0")),
+                send_port: Some(DeviceId::new("M4:M4 MIDI 1 #2")),
             };
             save_midi_sync(&sync).expect("save should succeed");
             save_midi_devices(&[device_setting("Keyboard", true)], WriteKind::Automatic)
                 .expect("save should succeed");
             assert_eq!(load_midi_sync(), sync, "other settings don't clobber it");
             assert_eq!(load_midi_devices(), vec![device_setting("Keyboard", true)]);
+        });
+    }
+
+    #[test]
+    fn an_old_saved_raw_port_name_loads_as_its_device_id() {
+        with_temp_config_home(|| {
+            let dir = settings_dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("settings.json"),
+                r#"{"midi_clock_follow_port": "Midi Through:Midi Through Port-0 14:0",
+                    "midi_clock_send_port": "M4:M4 MIDI 1 16:0"}"#,
+            )
+            .unwrap();
+            let sync = load_midi_sync();
+            assert_eq!(
+                sync.follow_port.unwrap().as_str(),
+                "Midi Through:Midi Through Port-0"
+            );
+            assert_eq!(sync.send_port.unwrap().as_str(), "M4:M4 MIDI 1");
         });
     }
 

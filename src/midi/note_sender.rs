@@ -131,8 +131,7 @@ pub(crate) struct NoteSender {
 impl NoteSender {
     /// Resolves `id` to its port now, connects and starts the thread.
     pub(crate) fn start(id: &DeviceId, queue: Arc<NoteOutQueue>) -> Result<Self, String> {
-        let port_name = resolve_output(&super::output_ports(), id)?;
-        let connection = connect_output(&port_name, "note out")?;
+        let connection = connect_output(id, "note out")?;
         Self::with_sink(connection, queue)
     }
 
@@ -171,15 +170,6 @@ impl NoteSender {
             _thread: SenderThread::spawn("midi-note-out", sink, queue)?,
         })
     }
-}
-
-/// The current port name of output `id`, or an error naming its label.
-fn resolve_output(ports: &[(DeviceId, String)], id: &DeviceId) -> Result<String, String> {
-    ports
-        .iter()
-        .find(|(port_id, _)| port_id == id)
-        .map(|(_, name)| name.clone())
-        .ok_or_else(|| format!("MIDI output '{}' not found", id.short_label()))
 }
 
 #[cfg(test)]
@@ -329,19 +319,5 @@ mod tests {
         sender.release_held();
         queue.push(0, note_on(67));
         assert_eq!(wait_for(3).len(), 3);
-    }
-
-    #[test]
-    fn a_missing_output_is_an_error_naming_the_port() {
-        let ports = vec![(
-            DeviceId::new("Synth:Synth MIDI 1"),
-            "Synth:Synth MIDI 1 24:0".to_string(),
-        )];
-        assert_eq!(
-            resolve_output(&ports, &DeviceId::new("Synth:Synth MIDI 1")).unwrap(),
-            "Synth:Synth MIDI 1 24:0"
-        );
-        let err = resolve_output(&ports, &DeviceId::new("Gone:Gone Port-0")).unwrap_err();
-        assert!(err.contains("Gone Port-0"));
     }
 }

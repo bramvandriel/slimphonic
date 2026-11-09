@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::clock_out::{ClockOutQueue, Held, OutMessage, OutQueue};
+use crate::midi::{DeviceId, Direction};
 
 /// Where the messages go; midir's output connection in the app, a
 /// recording fake in tests.
@@ -154,18 +155,19 @@ impl Drop for SenderThread {
     }
 }
 
-/// Opens output port `port_name` as a connection named `role`.
+/// Opens the output port of device `id` as a connection named `role`.
 pub(crate) fn connect_output(
-    port_name: &str,
+    id: &DeviceId,
     role: &str,
 ) -> Result<midir::MidiOutputConnection, String> {
+    let port_name = crate::midi::resolve_port(Direction::Output, id)?;
     let output =
         midir::MidiOutput::new(&crate::midi::own_client_name(role)).map_err(|e| e.to_string())?;
     let port = output
         .ports()
         .into_iter()
         .find(|p| output.port_name(p).is_ok_and(|n| n == port_name))
-        .ok_or_else(|| format!("MIDI output '{port_name}' not found"))?;
+        .ok_or_else(|| format!("MIDI output '{}' not found", id.short_label()))?;
     output.connect(&port, role).map_err(|e| e.to_string())
 }
 
@@ -175,9 +177,9 @@ pub(crate) struct ClockSender {
 }
 
 impl ClockSender {
-    /// Connects to output port `port_name` and starts the thread.
-    pub(crate) fn start(port_name: &str, queue: Arc<ClockOutQueue>) -> Result<Self, String> {
-        let connection = connect_output(port_name, "clock out")?;
+    /// Connects to the output port of device `id` and starts the thread.
+    pub(crate) fn start(id: &DeviceId, queue: Arc<ClockOutQueue>) -> Result<Self, String> {
+        let connection = connect_output(id, "clock out")?;
         Ok(Self {
             _thread: SenderThread::spawn("midi-clock-out", connection, queue)?,
         })

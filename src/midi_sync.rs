@@ -19,6 +19,8 @@ mod tempo;
 
 use eframe::egui;
 
+use crate::midi::{DeviceId, Direction};
+
 pub(crate) use follow::{FollowCommand, FollowShared};
 pub(crate) use tempo::TempoGate;
 
@@ -51,21 +53,31 @@ impl SyncMode {
     }
 }
 
+impl SyncMode {
+    /// Which of the system's ports the mode uses (Internal uses none; Input is a placeholder).
+    fn direction(self) -> Direction {
+        match self {
+            Self::SendClock => Direction::Output,
+            Self::Internal | Self::FollowClock => Direction::Input,
+        }
+    }
+}
+
 /// The persisted choice. Each mode keeps its own port, so switching back
 /// and forth doesn't lose the other one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MidiSyncSettings {
     pub(crate) mode: SyncMode,
-    pub(crate) follow_port: Option<String>,
-    pub(crate) send_port: Option<String>,
+    pub(crate) follow_port: Option<DeviceId>,
+    pub(crate) send_port: Option<DeviceId>,
 }
 
 /// A pick in the BPM field's sync menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SyncChoice {
     Internal,
-    Follow(String),
-    Send(String),
+    Follow(DeviceId),
+    Send(DeviceId),
 }
 
 impl MidiSyncSettings {
@@ -86,11 +98,11 @@ impl MidiSyncSettings {
     }
 
     /// The port the current mode uses, if it uses one.
-    pub(crate) fn active_port(&self) -> Option<&str> {
+    pub(crate) fn active_port(&self) -> Option<&DeviceId> {
         match self.mode {
             SyncMode::Internal => None,
-            SyncMode::FollowClock => self.follow_port.as_deref(),
-            SyncMode::SendClock => self.send_port.as_deref(),
+            SyncMode::FollowClock => self.follow_port.as_ref(),
+            SyncMode::SendClock => self.send_port.as_ref(),
         }
     }
 }
@@ -129,7 +141,9 @@ pub(crate) fn bpm_field_view(
     connected: bool,
     receiving: bool,
 ) -> BpmFieldView {
-    let port = settings.active_port().unwrap_or("no port");
+    let port = settings
+        .active_port()
+        .map_or("no port", DeviceId::short_label);
     match settings.mode {
         SyncMode::Internal => BpmFieldView {
             editable: true,
@@ -244,21 +258,19 @@ impl MidiSync {
         }
         self.last_connect_attempt = now_secs;
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(RECONNECT_INTERVAL_SECS));
-        let port = self.settings.active_port()?.to_string();
-        let present = match self.settings.mode {
-            SyncMode::FollowClock => crate::midi::input_port_names().contains(&port),
-            _ => crate::midi::output_port_names().contains(&port),
-        };
+        let port = self.settings.active_port()?.clone();
+        let present = crate::midi::resolve_port(self.settings.mode.direction(), &port).is_ok();
+        let label = port.short_label();
         if self.is_connected() {
             if !present {
                 self.disconnect(audio);
-                return self.report_once(format!("MIDI clock port {port} disappeared."));
+                return self.report_once(format!("MIDI clock port {label} disappeared."));
             }
             return None;
         }
         if !present {
             return self.report_once(format!(
-                "MIDI clock port {port} not found; it connects once it appears."
+                "MIDI clock port {label} not found; it connects once it appears."
             ));
         }
         match self.connect(ctx, audio) {
@@ -285,7 +297,7 @@ impl MidiSync {
         ctx: &egui::Context,
         audio: Option<&crate::audio::AudioEngine>,
     ) -> Result<(), String> {
-        let Some(port) = self.settings.active_port().map(str::to_string) else {
+        let Some(port) = self.settings.active_port().cloned() else {
             return Ok(());
         };
         match self.settings.mode {
@@ -329,8 +341,8 @@ mod tests {
     fn s(mode: SyncMode, follow: Option<&str>, send: Option<&str>) -> MidiSyncSettings {
         MidiSyncSettings {
             mode,
-            follow_port: follow.map(str::to_string),
-            send_port: send.map(str::to_string),
+            follow_port: follow.map(DeviceId::new),
+            send_port: send.map(DeviceId::new),
         }
     }
 
@@ -338,12 +350,12 @@ mod tests {
     fn menu_choices_switch_mode_and_remember_each_port() {
         let start = MidiSyncSettings::default();
         assert_eq!(start.mode, SyncMode::Internal);
-        let following = start.with_choice(SyncChoice::Follow("Through".into()));
+        let following = start.with_choice(SyncChoice::Follow(DeviceId::new("Through")));
         assert_eq!(following, s(SyncMode::FollowClock, Some("Through"), None));
-        assert_eq!(following.active_port(), Some("Through"));
-        let sending = following.with_choice(SyncChoice::Send("M4".into()));
+        assert_eq!(following.active_port(), Some(&DeviceId::new("Through")));
+        let sending = following.with_choice(SyncChoice::Send(DeviceId::new("M4")));
         assert_eq!(sending, s(SyncMode::SendClock, Some("Through"), Some("M4")));
-        assert_eq!(sending.active_port(), Some("M4"));
+        assert_eq!(sending.active_port(), Some(&DeviceId::new("M4")));
         let internal = sending.with_choice(SyncChoice::Internal);
         assert_eq!(internal, s(SyncMode::Internal, Some("Through"), Some("M4")));
         assert_eq!(internal.active_port(), None);
@@ -412,10 +424,10 @@ mod live_midi_clock_tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    fn port_containing(names: Vec<String>, needle: &str) -> String {
-        names
+    fn port_containing(direction: Direction, needle: &str) -> (DeviceId, String) {
+        crate::midi::ports(direction)
             .into_iter()
-            .find(|n| n.contains(needle))
+            .find(|(_, name)| name.contains(needle))
             .unwrap_or_else(|| panic!("no MIDI port containing {needle:?}"))
     }
 
@@ -440,17 +452,17 @@ mod live_midi_clock_tests {
     #[test]
     #[ignore]
     fn live_midi_clock_round_trip_through_midi_through() {
-        let out_port = port_containing(crate::midi::output_port_names(), "Midi Through");
-        let in_port = port_containing(crate::midi::input_port_names(), "Midi Through");
+        let (out_id, _) = port_containing(Direction::Output, "Midi Through");
+        let (in_id, in_name) = port_containing(Direction::Input, "Midi Through");
         let ctx = egui::Context::default();
-        let follow = follow::FollowConnection::connect(&in_port, &ctx).unwrap();
+        let follow = follow::FollowConnection::connect(&in_id, &ctx).unwrap();
 
         let arrivals = Arc::new(Mutex::new(Vec::new()));
         let recorder = midir::MidiInput::new(&crate::midi::own_client_name("probe")).unwrap();
         let port = recorder
             .ports()
             .into_iter()
-            .find(|p| recorder.port_name(p).is_ok_and(|n| n == in_port))
+            .find(|p| recorder.port_name(p).is_ok_and(|n| n == in_name))
             .unwrap();
         let sink = arrivals.clone();
         let _probe = recorder
@@ -467,7 +479,7 @@ mod live_midi_clock_tests {
             .unwrap();
 
         let queue = Arc::new(ClockOutQueue::new());
-        let sender = sender::ClockSender::start(&out_port, queue.clone()).unwrap();
+        let sender = sender::ClockSender::start(&out_id, queue.clone()).unwrap();
         let dues = queue_clock(&queue, 125.0, 24 * 8, 50_000_000);
         std::thread::sleep(Duration::from_millis(50 + 8 * 480 + 200));
         drop(sender);
@@ -511,10 +523,13 @@ mod live_midi_clock_tests {
         let needle = env("SLIMPHONIC_CLOCK_PORT", "Midi Through");
         let bpm: f64 = env("SLIMPHONIC_CLOCK_BPM", "120").parse().unwrap();
         let secs: f64 = env("SLIMPHONIC_CLOCK_SECS", "20").parse().unwrap();
-        let port = port_containing(crate::midi::output_port_names(), &needle);
+        let (port, _) = port_containing(Direction::Output, &needle);
         let queue = Arc::new(ClockOutQueue::new());
         let sender = sender::ClockSender::start(&port, queue.clone()).unwrap();
-        println!("sending {bpm} BPM clock to {port} for {secs} s");
+        println!(
+            "sending {bpm} BPM clock to {} for {secs} s",
+            port.short_label()
+        );
         // Queued a second ahead at a time: the ring holds 1024 messages.
         let period_ns = 60e9 / bpm / 24.0;
         let start = crate::live_events::now_ns() + 100_000_000;

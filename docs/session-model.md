@@ -1429,8 +1429,9 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   into a wait-free ring (at a loop wrap a Song Position Pointer for the range
   start and a Continue; SPP counts sixteenths, so a range start off that grid
   resumes at the next sixteenth), and the sender thread that sends it when
-  that frame is heard; Ableton Link deliberately not offered, it needs the C++
-  library)
+  that frame is heard; both ports are saved as a `DeviceId` and found again through
+  `midi::resolve_port`, as a MIDI Output Bus's is; Ableton Link deliberately not offered,
+  it needs the C++ library)
 - `settings.rs` (the on-disk app-settings file — the MIDI device registry, etc. —
   separate from `project.rs`'s per-project one). Its `backend` key (`auto`, `jack` or `cpal`,
   `BackendSetting`; missing or unknown reads as Auto, the unknown one reported once) is the

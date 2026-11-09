@@ -15,7 +15,9 @@ use eframe::egui;
 use crate::audio::TrackHandle;
 use crate::live_events::LiveSource;
 use crate::settings::WriteKind;
-pub(crate) use devices::{DeviceEntry, DeviceId, DeviceRegistry, Direction};
+pub(crate) use devices::{
+    device_id_from_port_name, DeviceEntry, DeviceId, DeviceRegistry, Direction,
+};
 use devices::{PortSource, KEYBOARD_INDEX};
 use held::{HeldNotes, Released};
 use mpe::{MpeInput, MpeOut};
@@ -568,13 +570,32 @@ pub(crate) fn input_port_names() -> Vec<String> {
     }
 }
 
-/// Every output port as `(stable id, current port name)`, this process's own
+/// Every port of `direction` as `(stable id, current port name)`, this process's own
 /// excluded. The id survives a replug on another ALSA client number.
-pub(crate) fn output_ports() -> Vec<(DeviceId, String)> {
-    devices::ids_for_ports(&output_port_names())
+pub(crate) fn ports(direction: devices::Direction) -> Vec<(DeviceId, String)> {
+    let names = match direction {
+        devices::Direction::Input => input_port_names(),
+        devices::Direction::Output => output_port_names(),
+    };
+    devices::ids_for_ports(&names)
         .into_iter()
         .map(|(id, name, _)| (id, name))
         .collect()
+}
+
+/// The one place a saved device id becomes today's port name: for MIDI Output Buses,
+/// the clock sender and the clock follower.
+pub(crate) fn resolve_port(direction: devices::Direction, id: &DeviceId) -> Result<String, String> {
+    find_port(&ports(direction), id)
+}
+
+/// `resolve_port` against a given port list.
+fn find_port(ports: &[(DeviceId, String)], id: &DeviceId) -> Result<String, String> {
+    ports
+        .iter()
+        .find(|(port_id, _)| port_id == id)
+        .map(|(_, name)| name.clone())
+        .ok_or_else(|| format!("MIDI port '{}' not found", id.short_label()))
 }
 
 /// Every output port name except this process's own.

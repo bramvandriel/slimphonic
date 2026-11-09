@@ -545,7 +545,7 @@ impl SlimphonicApp {
         let stale = cache.ports.is_none() || self.ui_time - cache.at >= PORT_LIST_LIFETIME;
         if stale {
             cache.at = self.ui_time;
-            cache.ports = Some(crate::midi::output_ports());
+            cache.ports = Some(crate::midi::ports(crate::midi::Direction::Output));
         }
         cache.ports.clone().unwrap_or_default()
     }
