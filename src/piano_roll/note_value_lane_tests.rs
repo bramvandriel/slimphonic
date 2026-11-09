@@ -7,6 +7,7 @@ struct Lane {
     selected: HashSet<u64>,
     history: crate::edit_history::EditHistory<UndoSnapshot>,
     lane: LowerLane,
+    default_velocity: u8,
     mods: egui::Modifiers,
     shapes: Vec<egui::epaint::ClippedShape>,
 }
@@ -24,6 +25,7 @@ impl Lane {
             selected: HashSet::new(),
             history: crate::edit_history::EditHistory::new(),
             lane,
+            default_velocity: 100,
             mods: egui::Modifiers::NONE,
             shapes: Vec::new(),
         }
@@ -39,11 +41,12 @@ impl Lane {
             events,
             ..Default::default()
         };
-        let (notes, selected, history, lane) = (
+        let (notes, selected, history, lane, default_velocity) = (
             &mut self.notes,
             &self.selected,
             &mut self.history,
             self.lane,
+            &mut self.default_velocity,
         );
         let out = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -62,6 +65,7 @@ impl Lane {
                     notes,
                     selected,
                     history,
+                    default_velocity,
                     TimelineView::new(2.0, 0.0, 4.0),
                     64.0,
                 );
@@ -83,6 +87,19 @@ impl Lane {
     fn drag(&mut self, x: f32, y_from: f32, y_to: f32) {
         let from = egui::pos2(x, y_from);
         let to = egui::pos2(x, y_to);
+        self.frame(Vec::new());
+        self.frame(vec![
+            egui::Event::PointerMoved(from),
+            self.button(from, true),
+        ]);
+        self.frame(vec![egui::Event::PointerMoved(to)]);
+        self.frame(vec![self.button(to, false)]);
+    }
+
+    /// Presses at (x_from, y), sweeps to x_to at the same height and releases.
+    fn sweep(&mut self, x_from: f32, x_to: f32, y: f32) {
+        let from = egui::pos2(x_from, y);
+        let to = egui::pos2(x_to, y);
         self.frame(Vec::new());
         self.frame(vec![
             egui::Event::PointerMoved(from),
@@ -145,15 +162,103 @@ fn the_precision_modifier_frees_the_pan_drag() {
 }
 
 #[test]
-fn a_drag_on_a_selected_note_moves_every_selected_note_by_the_same_delta() {
+fn a_sweep_with_a_selection_paints_only_the_selected_notes_it_crosses() {
     let mut l = Lane::new(PAN);
-    l.selected = [1, 2].into_iter().collect();
-    l.notes[1].set_expression(NoteExpressionKind::Pan, -0.5);
-    // Note 1 goes from 0 to 0.5; note 2 follows by +0.5.
-    l.drag(150.0, 132.0, 116.0);
-    assert_eq!(l.notes[0].expression(NoteExpressionKind::Pan), 0.5);
-    assert_eq!(l.notes[1].expression(NoteExpressionKind::Pan), 0.0);
-    assert!(!l.notes[1].has_expression(NoteExpressionKind::Pan));
+    l.selected = [2].into_iter().collect();
+    l.sweep(150.0, 250.0, 116.0);
+    assert!(!l.notes[0].has_expression(NoteExpressionKind::Pan));
+    assert_eq!(l.notes[1].expression(NoteExpressionKind::Pan), 0.5);
+    assert_eq!(l.undo_steps(), 1);
+}
+
+#[test]
+fn every_note_lane_paints_by_sweep() {
+    let pan = NoteExpressionKind::Pan;
+    for (lane, read) in [
+        (
+            LowerLane::Velocity,
+            (|n: &MidiNote| n.velocity as f32) as fn(&MidiNote) -> f32,
+        ),
+        (LowerLane::Release, |n| n.release_velocity as f32),
+        (PAN, |n| n.expression(NoteExpressionKind::Pan)),
+        (TUNING, |n| n.expression(NoteExpressionKind::Tuning)),
+        (PRESSURE, |n| n.expression(NoteExpressionKind::Pressure)),
+    ] {
+        let mut l = Lane::new(lane);
+        // The pointer's height, whatever the lane makes of it, lands on both notes it crosses.
+        l.sweep(150.0, 250.0, 116.0);
+        let (a, b) = (read(&l.notes[0]), read(&l.notes[1]));
+        assert_eq!(a, b, "{lane:?}");
+        assert_eq!(a, lane_value_at(lane, 116.0, grid(), false), "{lane:?}");
+        assert_eq!(l.undo_steps(), 1, "{lane:?}");
+    }
+    let mut l = Lane::new(PAN);
+    l.sweep(150.0, 250.0, 116.0);
+    assert_eq!(l.notes[1].expression(pan), 0.5);
+}
+
+#[test]
+fn only_the_velocity_lane_sets_the_default_velocity() {
+    let mut l = Lane::new(LowerLane::Velocity);
+    l.sweep(150.0, 250.0, 132.0);
+    assert_eq!(l.default_velocity, l.notes[1].velocity);
+    assert_ne!(l.default_velocity, 100);
+    for lane in [LowerLane::Release, PAN, TUNING, PRESSURE] {
+        let mut l = Lane::new(lane);
+        l.sweep(150.0, 250.0, 132.0);
+        assert_eq!(l.default_velocity, 100, "{lane:?}");
+    }
+}
+
+#[test]
+fn a_double_click_resets_a_velocity_bar_to_100() {
+    let mut l = Lane::new(LowerLane::Velocity);
+    l.notes[0].velocity = 30;
+    let pos = egui::pos2(150.0, 120.0);
+    l.frame(Vec::new());
+    l.frame(vec![egui::Event::PointerMoved(pos)]);
+    for _ in 0..2 {
+        l.frame(vec![l.button(pos, true)]);
+        l.frame(vec![l.button(pos, false)]);
+    }
+    assert_eq!(l.notes[0].velocity, 100);
+    assert_eq!(l.undo_steps(), 1);
+}
+
+#[test]
+fn three_wheel_notches_undo_as_one_step() {
+    let mut l = Lane::new(LowerLane::Velocity);
+    let pos = egui::pos2(150.0, 120.0);
+    l.frame(Vec::new());
+    l.frame(vec![egui::Event::PointerMoved(pos)]);
+    for _ in 0..3 {
+        l.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: l.mods,
+        }]);
+    }
+    assert_eq!(l.notes[0].velocity, 100 + 3 * VELOCITY_SCROLL_STEP as u8);
+    assert_eq!(l.notes[1].velocity, 100);
+    assert_eq!(l.undo_steps(), 1);
+}
+
+#[test]
+fn the_wheel_nudges_pan_by_the_same_share_of_its_range() {
+    let mut l = Lane::new(PAN);
+    let pos = egui::pos2(150.0, 120.0);
+    l.frame(Vec::new());
+    l.frame(vec![egui::Event::PointerMoved(pos)]);
+    l.frame(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        modifiers: l.mods,
+    }]);
+    let v = l.notes[0].expression(NoteExpressionKind::Pan);
+    assert!(
+        (v - 2.0 * VELOCITY_SCROLL_STEP as f32 / 127.0).abs() < 1e-4,
+        "{v}"
+    );
 }
 
 #[test]

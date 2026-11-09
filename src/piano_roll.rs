@@ -1613,26 +1613,49 @@ struct LowerLaneCtx<'a> {
     meter: TimeSignature,
 }
 
-/// The last press on a value bar, to tell the second press of a double-click from a new gesture.
-#[derive(Clone)]
-struct NoteLaneLastPress {
-    id: u64,
+/// The lane gesture under way and the one before it, kept between frames.
+#[derive(Clone, Default)]
+struct NoteLaneGesture {
+    /// The primary button went down in the lane and is still held: every frame paints.
+    sweeping: bool,
+    /// The gesture's undo step is on the history.
+    pushed: bool,
+    /// When the last press began, to tell a double-click's second press from a new gesture.
     time: f64,
+    /// When the wheel last moved a value, so a burst of notches is one undo step.
+    scrolled: Option<f64>,
 }
 
 /// egui's default `max_double_click_delay`.
 const DOUBLE_CLICK_WINDOW_SECS: f64 = 0.3;
 
-/// What one drag on a note-value lane started from: the note under the pointer
-/// and the start value of every note that moves with it.
-#[derive(Clone)]
-struct NoteLaneDrag {
-    dragged: u64,
-    dragged_start: f32,
-    starts: Vec<(u64, f32)>,
-    /// Each moved note's curve of the lane's kind as the press found it; every
-    /// frame shifts these, so a drag back restores them exactly.
-    curves: Vec<(u64, Option<NoteExpression>)>,
+/// The notes a sweep or a double-click at `beat` reaches: those under it, or only the selected
+/// ones among them when a selection exists.
+fn reached_notes(notes: &[MidiNote], selected: &HashSet<u64>, beat: f32) -> Vec<u64> {
+    notes
+        .iter()
+        .filter(|n| beat >= n.start_beat && beat < n.start_beat + n.length_beats)
+        .filter(|n| selected.is_empty() || selected.contains(&n.id))
+        .map(|n| n.id)
+        .collect()
+}
+
+/// `n` with the lane's value set to `value`. A curved note keeps its shape and moves its
+/// start to `value` (`shift_expression`); setting it flat would throw the curve away.
+fn painted(lane: LowerLane, n: &MidiNote, value: f32) -> MidiNote {
+    let mut n = n.clone();
+    match lane {
+        LowerLane::Expression(k)
+            if n.expressions
+                .iter()
+                .any(|e| e.kind == k && e.points.len() > 1) =>
+        {
+            let (lo, hi) = lane_range(lane);
+            n.shift_expression(k, value.clamp(lo, hi) - n.expression(k));
+        }
+        _ => set_lane_value(lane, &mut n, value),
+    }
+    n
 }
 
 fn lane_range(lane: LowerLane) -> (f32, f32) {
@@ -1646,6 +1669,7 @@ fn lane_range(lane: LowerLane) -> (f32, f32) {
 
 fn lane_default(lane: LowerLane) -> f32 {
     match lane {
+        LowerLane::Velocity => 100.0,
         LowerLane::Release => 64.0,
         LowerLane::Expression(k) => k.default_value(),
         _ => 0.0,
@@ -1732,9 +1756,10 @@ fn lane_readout(lane: LowerLane, value: f32) -> String {
     }
 }
 
-/// The Release, Pan, Tuning, Pressure and Brightness lanes: one value per note, drawn as a
-/// bar, dragged like the Velocity lane's. A drag on a selected note moves every
-/// selected note by the same delta; a double-click resets to the default.
+/// The six note lanes (Velocity, Release, Pan, Tuning, Pressure, Brightness): one value per
+/// note, drawn as a bar. A drag sweeps the pointer's absolute value onto every note it
+/// crosses (`reached_notes`), the wheel nudges, a double-click resets to the lane's default.
+/// Only the Velocity lane writes `default_velocity`.
 #[allow(clippy::too_many_arguments)]
 fn draw_note_value_lane(
     ui: &mut egui::Ui,
@@ -1745,6 +1770,7 @@ fn draw_note_value_lane(
     notes: &mut [MidiNote],
     selected_notes: &HashSet<u64>,
     history: &mut crate::edit_history::EditHistory<UndoSnapshot>,
+    default_velocity: &mut u8,
     view: TimelineView,
     lane_height: f32,
 ) {
@@ -1827,124 +1853,116 @@ fn draw_note_value_lane(
         }
     }
 
-    let drag_id = ui.id().with("note_value_lane_drag");
-    let (pos, pressed, held, precise) = ui.input(|i| {
+    let gesture_id = ui.id().with("note_value_lane_gesture");
+    let (pos, pressed, held, precise, scroll, now) = ui.input(|i| {
         (
             i.pointer.interact_pos(),
             i.pointer.button_pressed(egui::PointerButton::Primary),
             i.pointer.button_down(egui::PointerButton::Primary),
             crate::controls::current().precision().held(&i.modifiers),
+            i.raw_scroll_delta.y,
+            i.time,
         )
     });
-    let note_under = |notes: &[MidiNote], x: f32| {
-        let beat = view.x_to_beat(grid_rect, x);
-        notes
-            .iter()
-            .rev()
-            .filter(|n| beat >= n.start_beat && beat < n.start_beat + n.length_beats)
-            .max_by_key(|n| selected_notes.contains(&n.id))
-            .map(|n| n.id)
-    };
-    // The notes a gesture on `id` reaches: the whole selection when `id` is in it.
-    let group = |notes: &[MidiNote], id: u64| -> Vec<(u64, f32)> {
-        let in_selection = selected_notes.contains(&id);
-        notes
-            .iter()
-            .filter(|n| n.id == id || (in_selection && selected_notes.contains(&n.id)))
-            .map(|n| (n.id, lane_value(lane, n)))
-            .collect()
+    let mut gesture = ui
+        .memory(|m| m.data.get_temp::<NoteLaneGesture>(gesture_id))
+        .unwrap_or_default();
+    let in_grid = |p: egui::Pos2| p.x >= grid_rect.left();
+    // The first change of a gesture opens its one undo step.
+    let mut open_undo = |pushed: &mut bool, notes: &[MidiNote]| {
+        if !std::mem::replace(pushed, true) {
+            push_undo(notes, selected_notes, history);
+        }
     };
 
-    if let Some(pos) = pos.filter(|p| p.x >= grid_rect.left()) {
+    if let Some(pos) = pos.filter(|p| in_grid(*p)) {
         if lane_response.double_clicked() {
-            // The press before this click's release opened the undo step.
-            if let Some(id) = note_under(notes, pos.x) {
-                for (gid, _) in group(notes, id) {
-                    if let Some(n) = notes.iter_mut().find(|n| n.id == gid) {
-                        set_lane_value(lane, n, default);
+            let reset = reached_notes(notes, selected_notes, view.x_to_beat(grid_rect, pos.x));
+            if !reset.is_empty() {
+                open_undo(&mut gesture.pushed, notes);
+                for n in notes.iter_mut().filter(|n| reset.contains(&n.id)) {
+                    set_lane_value(lane, n, default);
+                }
+            }
+            gesture.sweeping = false;
+        } else if pressed && lane_response.is_pointer_button_down_on() {
+            // The second press of a double-click joins the step the first opened.
+            let folds = now - gesture.time < DOUBLE_CLICK_WINDOW_SECS;
+            gesture = NoteLaneGesture {
+                sweeping: true,
+                pushed: gesture.pushed && folds,
+                time: now,
+                ..gesture
+            };
+        }
+    }
+    if !held {
+        gesture.sweeping = false;
+    }
+    if gesture.sweeping {
+        if let Some(pos) = pos {
+            let target = lane_value_at(lane, pos.y, grid_rect, precise);
+            let reached = reached_notes(notes, selected_notes, view.x_to_beat(grid_rect, pos.x));
+            let changes = notes
+                .iter()
+                .filter(|n| reached.contains(&n.id))
+                .any(|n| painted(lane, n, target) != *n);
+            if changes {
+                open_undo(&mut gesture.pushed, notes);
+                for n in notes.iter_mut().filter(|n| reached.contains(&n.id)) {
+                    *n = painted(lane, n, target);
+                }
+            }
+            if lane == LowerLane::Velocity && !reached.is_empty() {
+                *default_velocity = target as u8;
+            }
+            ui.painter().text(
+                pos + egui::vec2(14.0, -16.0),
+                egui::Align2::LEFT_BOTTOM,
+                lane_readout(lane, target),
+                egui::FontId::proportional(11.0),
+                ui.visuals().strong_text_color(),
+            );
+        }
+    }
+
+    // The wheel nudges the notes under the pointer (`velocity_scroll_targets`), a burst of
+    // notches being one undo step as a knob's is.
+    if scroll != 0.0 && lane_response.hovered() {
+        if let Some(pos) = ui.input(|i| i.pointer.hover_pos()).filter(|p| in_grid(*p)) {
+            let beat = view.x_to_beat(grid_rect, pos.x);
+            let targets = velocity_scroll_targets(notes, selected_notes, beat);
+            let notches = if precise { 1 } else { VELOCITY_SCROLL_STEP };
+            let step = (hi - lo) / 127.0 * notches as f32 * scroll.signum();
+            let nudged: Vec<MidiNote> = notes
+                .iter()
+                .filter(|n| targets.contains(&n.id))
+                .map(|n| painted(lane, n, lane_value(lane, n) + step))
+                .collect();
+            if nudged
+                .iter()
+                .any(|new| notes.iter().any(|n| n.id == new.id && n != new))
+            {
+                let in_burst = gesture
+                    .scrolled
+                    .is_some_and(|t| now - t < crate::param_undo::SCROLL_SETTLE_SECS);
+                if !in_burst {
+                    push_undo(notes, selected_notes, history);
+                }
+                gesture.scrolled = Some(now);
+                for new in nudged {
+                    if let Some(n) = notes.iter_mut().find(|n| n.id == new.id) {
+                        *n = new;
                     }
                 }
             }
-            ui.memory_mut(|m| m.data.remove::<NoteLaneDrag>(drag_id));
-            return;
-        }
-        if pressed && lane_response.is_pointer_button_down_on() {
-            if let Some(id) = note_under(notes, pos.x) {
-                let starts = group(notes, id);
-                // The second press of a double-click joins the step the first
-                // opened (the first press already set the value under the pointer).
-                let now = ui.input(|i| i.time);
-                let last = ui.memory(|m| m.data.get_temp::<NoteLaneLastPress>(drag_id));
-                let folds =
-                    last.is_some_and(|l| l.id == id && now - l.time < DOUBLE_CLICK_WINDOW_SECS);
-                if !folds {
-                    push_undo(notes, selected_notes, history);
-                }
-                let press = NoteLaneLastPress { id, time: now };
-                ui.memory_mut(|m| m.data.insert_temp(drag_id, press));
-                let dragged_start = starts
-                    .iter()
-                    .find(|(gid, _)| *gid == id)
-                    .map_or(default, |(_, v)| *v);
-                let curves = starts
-                    .iter()
-                    .filter_map(|(gid, _)| notes.iter().find(|n| n.id == *gid))
-                    .map(|n| (n.id, lane_curve(lane, n).cloned()))
-                    .collect();
-                let drag = NoteLaneDrag {
-                    dragged: id,
-                    dragged_start,
-                    starts,
-                    curves,
-                };
-                ui.memory_mut(|m| m.data.insert_temp(drag_id, drag));
-            }
         }
     }
-    let Some(drag) = ui.memory(|m| m.data.get_temp::<NoteLaneDrag>(drag_id)) else {
-        return;
-    };
-    if !held {
-        ui.memory_mut(|m| m.data.remove::<NoteLaneDrag>(drag_id));
-        return;
-    }
-    let Some(pos) = pos else { return };
-    let target = lane_value_at(lane, pos.y, grid_rect, precise);
-    let delta = target - drag.dragged_start;
-    for (id, start) in &drag.starts {
-        if let Some(n) = notes.iter_mut().find(|n| n.id == *id) {
-            let v = if *id == drag.dragged {
-                target
-            } else {
-                start + delta
-            };
-            let curve = drag.curves.iter().find(|(c, _)| c == id).map(|(_, c)| c);
-            match (lane, curve) {
-                (LowerLane::Expression(k), Some(curve)) => {
-                    // Put the press-time curve back, then move all of it by the
-                    // start's change.
-                    n.expressions.retain(|e| e.kind != k);
-                    n.expressions.extend(curve.clone());
-                    let (lo, hi) = lane_range(lane);
-                    n.shift_expression(k, v.clamp(lo, hi) - *start);
-                }
-                _ => set_lane_value(lane, n, v),
-            }
-        }
-    }
-    if let Some(n) = notes.iter().find(|n| n.id == drag.dragged) {
-        ui.painter().text(
-            pos + egui::vec2(14.0, -16.0),
-            egui::Align2::LEFT_BOTTOM,
-            lane_readout(lane, lane_value(lane, n)),
-            egui::FontId::proportional(11.0),
-            ui.visuals().strong_text_color(),
-        );
-    }
+    ui.memory_mut(|m| m.data.insert_temp(gesture_id, gesture));
 }
 
 /// The fixed strip under the note grid: its Vel/automation mode picker,
-/// then either the velocity bars (click/drag/scroll to set velocity) or
+/// then either the note-value lanes (`draw_note_value_lane`) or
 /// the clip-bound automation lane (the Tracks pane's own lane drawing and
 /// point editing, reused).
 fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
@@ -2125,108 +2143,20 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
     );
 
     match *lower_lane {
-        LowerLane::Release | LowerLane::Expression(_) => draw_note_value_lane(
-            ui,
-            *lower_lane,
-            &lane_response,
-            lane_grid_rect,
-            &lane_painter,
-            notes,
-            selected_notes,
-            history,
-            view,
-            lane_height,
-        ),
-        LowerLane::Velocity => {
-            let accent = crate::theme::palette().clip_fill;
-            let selected_color = crate::theme::palette().selection_fill;
-            for n in notes_selected_last(notes, selected_notes) {
-                let x = view.beat_to_x(lane_grid_rect, n.start_beat);
-                if x < lane_grid_rect.left() - 4.0 || x > lane_grid_rect.right() + 4.0 {
-                    continue;
-                }
-                let h = (n.velocity as f32 / 127.0).clamp(0.0, 1.0) * VELOCITY_LANE_HEIGHT;
-                let selected = selected_notes.contains(&n.id);
-                let color = if selected { selected_color } else { accent };
-                let bar = egui::Rect::from_min_max(
-                    egui::pos2(x - 2.0, lane_grid_rect.bottom() - h),
-                    egui::pos2(x + 2.0, lane_grid_rect.bottom()),
-                );
-                lane_painter.rect_filled(bar, 1.0, color);
-            }
-
-            // A plain click, a drag, and every frame the button is held
-            // must all paint velocity -- primary button only, since a
-            // middle-drag over this lane is the timeline pan and
-            // `is_pointer_button_down_on` has no per-button variant.
-            let primary_held = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
-            let lane_interacting = lane_response.clicked()
-                || lane_response.dragged_by(egui::PointerButton::Primary)
-                || (primary_held && lane_response.is_pointer_button_down_on());
-            if lane_response.drag_started_by(egui::PointerButton::Primary)
-                || lane_response.clicked()
-            {
-                push_undo(notes, selected_notes, history);
-            }
-            if lane_interacting {
-                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                    if pos.x >= lane_grid_rect.left() {
-                        let beat = view.x_to_beat(lane_grid_rect, pos.x);
-                        let t = ((lane_grid_rect.bottom() - pos.y) / VELOCITY_LANE_HEIGHT)
-                            .clamp(0.0, 1.0);
-                        let target_velocity = (t * 127.0).round().clamp(0.0, 127.0) as u8;
-                        let has_selection = !selected_notes.is_empty();
-                        for n in notes.iter_mut() {
-                            let within =
-                                beat >= n.start_beat && beat < n.start_beat + n.length_beats;
-                            let applies = if has_selection {
-                                selected_notes.contains(&n.id) && within
-                            } else {
-                                within
-                            };
-                            if applies {
-                                n.velocity = target_velocity;
-                                *default_velocity = target_velocity;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Scroll wheel over a velocity bar nudges velocity by one
-            // step per notch, the same `raw_scroll_delta`-while-hovered
-            // convention a knob uses (`ui/widgets/knob.rs`'s `knob_control_
-            // ui`) -- but which note(s) it reaches depends on whether a
-            // selection is active (`velocity_scroll_targets`'s own doc
-            // comment has the full three-way rule).
-            if lane_response.hovered() {
-                let scroll = ui.input(|i| i.raw_scroll_delta.y);
-                let was_scrolling_id = ui.id().with("velocity_scroll_active");
-                if scroll != 0.0 {
-                    if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
-                        if pos.x >= lane_grid_rect.left() {
-                            let beat = view.x_to_beat(lane_grid_rect, pos.x);
-                            let targets = velocity_scroll_targets(notes, selected_notes, beat);
-                            if !targets.is_empty() {
-                                let was_scrolling = ui
-                                    .memory(|m| m.data.get_temp::<bool>(was_scrolling_id))
-                                    .unwrap_or(false);
-                                if !was_scrolling {
-                                    push_undo(notes, selected_notes, history);
-                                }
-                                let delta = scroll.signum() as i32 * VELOCITY_SCROLL_STEP;
-                                for n in notes.iter_mut() {
-                                    if targets.contains(&n.id) {
-                                        n.velocity =
-                                            (n.velocity as i32 + delta).clamp(0, 127) as u8;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                ui.memory_mut(|m| m.data.insert_temp(was_scrolling_id, scroll != 0.0));
-            }
+        LowerLane::Velocity | LowerLane::Release | LowerLane::Expression(_) => {
+            draw_note_value_lane(
+                ui,
+                *lower_lane,
+                &lane_response,
+                lane_grid_rect,
+                &lane_painter,
+                notes,
+                selected_notes,
+                history,
+                default_velocity,
+                view,
+                lane_height,
+            )
         }
         LowerLane::Automation(target) => {
             // The clip-bound automation mini-timeline: clip-relative instances drawn and
