@@ -1168,13 +1168,13 @@ impl SlimphonicApp {
                 0.0
             };
             // A claim on a device that isn't plugged in loads as is, inactive. Only an
-            // instrument track claims a device.
+            // track that plays notes claims a device.
             let claims_allowed =
-                TrackKind::from_project_str(&td.kind) == Some(TrackKind::Instrument);
+                TrackKind::from_project_str(&td.kind).is_some_and(TrackKind::plays_notes);
             if !claims_allowed && !td.midi_claims.is_empty() {
                 warnings.push(format!(
-                    "Track \"{}\": its MIDI device claim was dropped (only an instrument track \
-                     claims a device).",
+                    "Track \"{}\": its MIDI device claim was dropped (only a track that plays \
+                     notes claims a device).",
                     self.tracks[idx].name
                 ));
             }

@@ -560,11 +560,12 @@ impl SlimphonicApp {
             }
         }
         let mut claims = Vec::new();
-        // Only an instrument track claims a device (its wrapper's Claim MIDI picker).
+        // Only a track that plays notes claims a device (an instrument's wrapper has the Claim
+        // MIDI picker; a MIDI take track is claimed by its Bus).
         for track in self
             .tracks
             .iter()
-            .filter(|t| t.kind == TrackKind::Instrument && t.hears_its_claims())
+            .filter(|t| t.kind.plays_notes() && t.hears_its_claims())
         {
             for claim in &track.midi_claims {
                 if let Some(index) = self.midi.devices().present_index_of(&claim.device) {

@@ -835,11 +835,7 @@ impl SlimphonicApp {
             (crate::EffectChainId::Master, true, master)
         } else if viewport.contains(pos) {
             match rows.iter().find(|(_, _, r)| r.contains(pos)) {
-                Some((id, kind, r)) => (
-                    crate::EffectChainId::Track(*id),
-                    *kind != crate::TrackKind::Automation,
-                    *r,
-                ),
+                Some((id, kind, r)) => (crate::EffectChainId::Track(*id), kind.makes_audio(), *r),
                 None => return,
             }
         } else {
@@ -1361,7 +1357,7 @@ impl SlimphonicApp {
 /// One track's Mixer row: Pan and Volume with stereo VU (and the
 /// automation ring), the IN/OUT connector pair, the row as a click target and
 /// a cable drop target, and the endpoint's Route/Sidechain menu. An
-/// Automation track gets an empty row, so the rows stay aligned with the
+/// track that makes no audio (Automation, Midi) gets an empty row, so the rows stay aligned with the
 /// Tracks pane; so does a Collapsed track (no mixer elements), which has no
 /// endpoint either, so no rope runs from or to it (`draw_ropes` skips an
 /// endpoint it has no position for). `rect` and `state` are the
@@ -1380,9 +1376,9 @@ fn draw_mixer_row(
     if state == HeightState::Collapsed {
         return rect;
     }
-    // An Automation track has no strip, but still an
+    // A track that makes no audio has no strip, but still an
     // empty row so later rows stay aligned.
-    if track.kind == crate::TrackKind::Automation {
+    if !track.kind.makes_audio() {
         ui.allocate_rect(rect, egui::Sense::hover());
         return rect;
     }
@@ -2230,6 +2226,52 @@ mod endpoint_click_tests {
         app.refresh_track_layout();
         rope_plugs(&mut app, &ctx);
         assert_eq!(rope_plugs(&mut app, &ctx), 0, "collapsed source");
+    }
+
+    /// A MIDI track draws no strip, so it has no connector pair and its route into the Bus
+    /// has no rope, whichever of the two is selected.
+    #[test]
+    fn a_midi_track_has_an_empty_mixer_row_and_no_rope_into_its_bus() {
+        use crate::app_bus_hardware::{HardwareKind, PortPick, Signal};
+        use crate::ui::bus_window::BusAction;
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let bus = app.add_track(InstrumentKind::Bus);
+        let bus = app.tracks[bus].id;
+        app.apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Output)));
+        app.apply_bus_action(bus, BusAction::SetSignal(Signal::Midi));
+        app.apply_bus_action(
+            bus,
+            BusAction::SetPort(Some(PortPick::Midi {
+                id: crate::midi::DeviceId::new("synth"),
+                channel: 1,
+            })),
+        );
+        let send = app
+            .tracks
+            .iter()
+            .position(|t| t.linked_to == Some(bus))
+            .expect("the Bus has a send track");
+        assert_eq!(app.tracks[send].kind, crate::TrackKind::Midi);
+        assert!(
+            !app.tracks[send].route_targets.is_empty(),
+            "the control: a route into the Bus"
+        );
+        let send_id = app.tracks[send].id;
+        for selected in [send, app.tracks.iter().position(|t| t.id == bus).unwrap()] {
+            app.select_track(selected);
+            rope_plugs(&mut app, &ctx);
+            assert_eq!(rope_plugs(&mut app, &ctx), 0, "no rope into the Bus");
+        }
+        let endpoints = ctx
+            .data(|d| {
+                d.get_temp::<std::collections::HashMap<u64, ConnectorPos>>(egui::Id::new(
+                    ENDPOINT_PROBE_ID,
+                ))
+            })
+            .unwrap_or_default();
+        assert!(endpoints.contains_key(&bus), "the Bus keeps its connectors");
+        assert!(!endpoints.contains_key(&send_id), "the MIDI track has none");
     }
 }
 

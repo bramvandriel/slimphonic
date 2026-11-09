@@ -27,10 +27,8 @@ fn foreign_inputs_text(cut: usize, bus: &str) -> String {
 /// Said in the Filters & Effects pane and when an effect is dropped on an Output Bus.
 pub(crate) const OUTPUT_BUS_TAKES_NO_EFFECTS: &str = "An Output Bus sends straight to its port";
 
-/// Said for a MIDI track under a hardware Bus: its notes never become audio, so an effect
-/// would hear nothing.
-pub(crate) const MIDI_CHILD_TAKES_NO_EFFECTS: &str =
-    "A MIDI track under a hardware Bus carries notes only, no audio";
+/// Said for a track that makes no audio (a MIDI track): an effect would hear nothing.
+pub(crate) const NO_AUDIO_TAKES_NO_EFFECTS: &str = "This track carries no audio, so no effects";
 
 /// How long a port listing is reused, and how often a device coming or going is looked for,
 /// in seconds of `ui_time`.
@@ -366,51 +364,39 @@ impl Track {
                     .is_some_and(|hw| hw.kind == HardwareKind::Input && hw.signal == Signal::Audio))
     }
 
-    /// A take track: the one Recording (audio) or Instrument (MIDI) track linked under an
+    /// A take track: the one Recording (audio) or Midi track linked under an
     /// Input Bus. `linked_to` is its Bus; it follows it (feeds it, shares its silence) and is
     /// made by arming the Bus, never dropped under it (`track_hierarchy::holds_child`).
     pub(crate) fn is_take_track(&self) -> bool {
         matches!(self.bus_child, Some(BusChild::Take))
     }
 
-    /// A send track: the one Instrument track linked under a MIDI Output Bus. Its clips and
+    /// A send track: the one Midi track linked under a MIDI Output Bus. Its clips and
     /// keys are the notes sent to the Bus's port, so it takes MIDI clips with no instrument.
     pub(crate) fn is_send_track(&self) -> bool {
         matches!(self.bus_child, Some(BusChild::Send { .. }))
-    }
-
-    /// A send track, or the MIDI take track of a MIDI Input Bus: notes only, never audio, so
-    /// it has no input knobs and no effect chain.
-    pub(crate) fn is_midi_bus_child(&self) -> bool {
-        self.bus_child.is_some() && self.kind == TrackKind::Instrument
     }
 
     /// Why this track's chain takes no effects, if it takes none.
     pub(crate) fn no_effects_reason(&self) -> Option<&'static str> {
         if self.sends_to_hardware() {
             Some(OUTPUT_BUS_TAKES_NO_EFFECTS)
-        } else if self.is_midi_bus_child() {
-            Some(MIDI_CHILD_TAKES_NO_EFFECTS)
+        } else if !self.kind.makes_audio() {
+            Some(NO_AUDIO_TAKES_NO_EFFECTS)
         } else {
             None
         }
     }
 
-    /// Whether a MIDI clip may be placed here with an empty instrument slot: a send track's
-    /// notes go to its Bus's port, not to an instrument.
-    pub(crate) fn accepts_midi_clips_without_instrument(&self) -> bool {
-        self.is_send_track()
-    }
-
     /// For a hardware Bus, the kind of child track it holds: Recording under an audio Input
-    /// Bus, Instrument under a MIDI Input Bus (the take track) and under a MIDI Output Bus
+    /// Bus, Midi under a MIDI Input Bus (the take track) and under a MIDI Output Bus
     /// (the send track).
     pub(crate) fn child_track_kind(&self) -> Option<TrackKind> {
         let hw = self.hardware()?;
         match (hw.kind, hw.signal) {
             (HardwareKind::Input, Signal::Audio) => Some(TrackKind::Recording),
             (HardwareKind::Input, Signal::Midi) | (HardwareKind::Output, Signal::Midi) => {
-                Some(TrackKind::Instrument)
+                Some(TrackKind::Midi)
             }
             (HardwareKind::Output, Signal::Audio) => None,
         }
@@ -1285,14 +1271,15 @@ impl SlimphonicApp {
                         .any(|e| e.target == crate::RouteTarget::Track(bus_id))
                 })
                 // The send track goes in this step; its notes were never audio.
-                .filter(|t| !(t.linked_to == Some(bus_id) && t.kind == TrackKind::Instrument))
+                .filter(|t| !(t.linked_to == Some(bus_id) && !t.kind.makes_audio()))
                 .map(|t| t.name.clone())
                 .collect();
         }
-        let Some(child) = self.tracks.iter().position(|t| {
-            t.linked_to == Some(bus_id)
-                && matches!(t.kind, TrackKind::Recording | TrackKind::Instrument)
-        }) else {
+        let Some(child) = self
+            .tracks
+            .iter()
+            .position(|t| t.linked_to == Some(bus_id) && t.kind.is_hardware_child_kind())
+        else {
             return report;
         };
         let same_role =
@@ -1383,10 +1370,10 @@ impl SlimphonicApp {
             .map_or(order.len(), |last| last + 1);
         order.insert(at, id);
         // "Take", the word every DAW uses for a recorded pass; a notes-only child is "MIDI".
-        let base = if kind == TrackKind::Instrument {
-            "MIDI"
-        } else {
+        let base = if kind == TrackKind::Recording {
             "Take"
+        } else {
+            "MIDI"
         };
         self.as_one_undo_step(|app| {
             let name = app.unique_instrument_name(base);
@@ -1413,14 +1400,14 @@ impl SlimphonicApp {
         Some(id)
     }
 
-    /// Sets every linked Recording or Instrument track's role from the Bus it is linked to
+    /// Sets every linked Recording or Midi track's role from the Bus it is linked to
     /// (a take track under an Input Bus, a send track under a MIDI Output Bus).
     pub(crate) fn refresh_bus_children(&mut self) {
         let roles: Vec<(usize, Option<BusChild>)> = self
             .tracks
             .iter()
             .enumerate()
-            .filter(|(_, t)| matches!(t.kind, TrackKind::Recording | TrackKind::Instrument))
+            .filter(|(_, t)| t.kind.is_hardware_child_kind())
             .filter_map(|(i, t)| {
                 let bus = self.tracks.iter().find(|b| Some(b.id) == t.linked_to)?;
                 Some((i, bus.child_role()))
@@ -1453,15 +1440,15 @@ impl SlimphonicApp {
             _ => None,
         };
         let Some(child) = self.child_track_idx(bus_id) else {
-            if wants == Some(TrackKind::Instrument) && port.is_some() {
+            if wants == Some(TrackKind::Midi) && port.is_some() {
                 self.ensure_child_track(bus_id);
             }
             return;
         };
         self.refresh_bus_children();
         match wants {
-            Some(TrackKind::Instrument) if send => {}
-            Some(TrackKind::Instrument) => {
+            Some(TrackKind::Midi) if send => {}
+            Some(TrackKind::Midi) => {
                 let claims = &mut self.tracks[child].midi_claims;
                 claims.clear();
                 if let Some(device) = port {
@@ -1652,7 +1639,7 @@ impl SlimphonicApp {
         self.publish_hardware();
     }
 
-    /// After a load, before the hierarchy repair: a Recording or Instrument track linked to a
+    /// After a load, before the hierarchy repair: a Recording or Midi track linked to a
     /// Bus that does not hold its kind, or a second child of one Bus (the first in track order
     /// stays), is let go with its clips and one line each. Automation lanes are not children.
     pub(crate) fn unlink_stale_bus_children(
@@ -1665,7 +1652,7 @@ impl SlimphonicApp {
             let Some(bus_id) = track.linked_to else {
                 continue;
             };
-            if !matches!(track.kind, TrackKind::Recording | TrackKind::Instrument) {
+            if !track.kind.is_hardware_child_kind() {
                 continue;
             }
             let Some(bus) = self.tracks.iter().find(|t| t.id == bus_id) else {
@@ -3156,15 +3143,70 @@ mod tests {
         let (mut app, bus) = midi_output_app();
         let idx = app.child_track_idx(bus).unwrap();
         let send = &app.tracks[idx];
-        assert!(send.is_midi_bus_child());
+        assert_eq!(send.kind, TrackKind::Midi);
         assert!(!send.shows_input_knobs());
-        assert_eq!(send.no_effects_reason(), Some(MIDI_CHILD_TAKES_NO_EFFECTS));
+        assert_eq!(send.no_effects_reason(), Some(NO_AUDIO_TAKES_NO_EFFECTS));
         let id = send.id;
         assert!(app.refuse_effect_edit(crate::EffectChainId::Track(id)));
         assert_eq!(
             app.status_message.as_deref(),
-            Some(MIDI_CHILD_TAKES_NO_EFFECTS)
+            Some(NO_AUDIO_TAKES_NO_EFFECTS)
         );
+    }
+
+    #[test]
+    fn a_midi_track_has_no_input_knobs_takes_no_effects_and_cannot_freeze() {
+        let kind = TrackKind::Midi;
+        assert!(!kind.makes_audio());
+        assert!(!crate::app_freeze::can_freeze(kind));
+        let (app, bus) = midi_output_app();
+        let send = send_track_of(&app, bus);
+        assert_eq!(send.kind, kind);
+        assert!(!send.shows_input_knobs());
+        assert_eq!(send.no_effects_reason(), Some(NO_AUDIO_TAKES_NO_EFFECTS));
+    }
+
+    #[test]
+    fn both_midi_hardware_buses_make_a_midi_track_child() {
+        let (app, bus) = midi_output_app();
+        let send = send_track_of(&app, bus);
+        assert_eq!((send.kind, send.name.as_str()), (TrackKind::Midi, "MIDI"));
+        let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+        app.midi.plug_for_test(&["Pad:Pad MIDI 1 20:0"]);
+        let input = app.add_track(InstrumentKind::Bus);
+        let input = app.tracks[input].id;
+        app.apply_bus_action(input, BusAction::SetKind(Some(HardwareKind::Input)));
+        app.apply_bus_action(input, BusAction::SetSignal(Signal::Midi));
+        app.apply_bus_action(
+            input,
+            BusAction::SetPort(Some(PortPick::Midi {
+                id: DeviceId::new("Pad:Pad MIDI 1"),
+                channel: 1,
+            })),
+        );
+        let take = &app.tracks[app.take_track_idx(input).expect("a take track")];
+        assert_eq!((take.kind, take.name.as_str()), (TrackKind::Midi, "MIDI"));
+    }
+
+    #[test]
+    fn the_add_menu_offers_no_midi_track() {
+        let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+        // Exhaustive on purpose: a new "+ Add" entry has to be looked at here.
+        for kind in [
+            InstrumentKind::Bus,
+            InstrumentKind::Sample,
+            InstrumentKind::Recording,
+        ] {
+            match kind {
+                InstrumentKind::Sampler
+                | InstrumentKind::TriadicSynth
+                | InstrumentKind::Bus
+                | InstrumentKind::Sample
+                | InstrumentKind::Recording => {}
+            }
+            let idx = app.add_track(kind);
+            assert_ne!(app.tracks[idx].kind, TrackKind::Midi);
+        }
     }
 
     #[test]
@@ -3305,7 +3347,7 @@ mod tests {
         let (app, bus) = midi_output_app();
         let send = send_track_of(&app, bus);
         assert!(send.is_send_track() && !send.is_take_track());
-        assert_eq!(send.kind, TrackKind::Instrument);
+        assert_eq!(send.kind, TrackKind::Midi);
         assert_eq!((send.linked_to, send.parent_id), (Some(bus), Some(bus)));
         assert!(!send.muted);
         assert_eq!(send.name, "MIDI");
@@ -3331,9 +3373,9 @@ mod tests {
         let (mut app, bus) = midi_output_app();
         let idx = app.child_track_idx(bus).unwrap();
         assert!(matches!(app.tracks[idx].slot, crate::InstrumentSlot::Empty));
-        assert!(app.tracks[idx].accepts_midi_clips_without_instrument());
+        assert!(app.tracks[idx].kind.takes_midi_clips_without_instrument());
         let plain = app.add_track(InstrumentKind::Bus);
-        assert!(!app.tracks[plain].accepts_midi_clips_without_instrument());
+        assert!(!app.tracks[plain].kind.takes_midi_clips_without_instrument());
         let clip = app.add_midi_clip_at(idx, 0.0);
         assert!(app.tracks[idx]
             .midi_instances

@@ -62,6 +62,16 @@ fn a_cycle_and_an_automation_track_are_not_offered() {
     assert_eq!(ids(&picks, 1), vec![4]);
 }
 
+/// A MIDI track makes no audio, so no effect listens to it; a MIDI source is any track that
+/// plays notes.
+#[test]
+fn a_midi_track_is_no_sidechain_source_but_is_a_midi_source() {
+    assert!(!offers(SlotInput::Sidechain, TrackKind::Midi));
+    assert!(offers(SlotInput::Midi, TrackKind::Midi));
+    assert!(offers(SlotInput::Midi, TrackKind::Instrument));
+    assert!(!offers(SlotInput::Midi, TrackKind::Sample));
+}
+
 /// Removing the cable keeps the source selected (and feeding), shown
 /// as "not routed" rather than silently swapped or dropped.
 #[test]

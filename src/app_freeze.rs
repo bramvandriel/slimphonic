@@ -49,8 +49,8 @@ pub(crate) enum FreezeAction {
     BakeWithEffects,
 }
 
-/// Instrument, Sample and Recording tracks can be frozen; Bus, Group and
-/// Automation tracks have no signal of their own to render.
+/// Instrument, Sample and Recording tracks can be frozen; Bus, Group,
+/// Automation and Midi tracks have no signal of their own to render.
 pub(crate) fn can_freeze(kind: TrackKind) -> bool {
     matches!(
         kind,

@@ -599,8 +599,11 @@ Two patterns repeat throughout the codebase; reach for them first before
 inventing a third way to shape new state.
 
 - **One `Track` struct, one `TrackKind` enum** (`Instrument`, `Bus`,
-  `Sample`, `Recording`, `Automation`, `Group`) — not six separate track
-  types. A `Group` is a Bus with membership: Bus behaviour reaches it
+  `Sample`, `Recording`, `Automation`, `Group`, `Midi`) — not seven separate track
+  types. A `Midi` track is notes only (MIDI clips, piano roll, keys, recording; no instrument, audio,
+  knobs or effects), a hardware Bus's MIDI child today and not in the Add menu yet; its differences
+  are `TrackKind` questions (`plays_notes`, `takes_midi_clips_without_instrument`, `makes_audio`,
+  `records_midi`, `is_hardware_child_kind`), never a kind comparison or a role check. A `Group` is a Bus with membership: Bus behaviour reaches it
   through `TrackKind::is_bus_like`, never a copy.
   Each kind turns specific pieces on or off (an Automation track has no
   volume knob or mute/solo, a Bus has no instrument, ...) inside shared
@@ -1332,8 +1335,8 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   A MIDI Output Bus whose own mute, or that of a track roped into it, turns on releases the notes
   its port holds (`NoteSender::release_held`).
 - **Take tracks** (`app_bus_hardware.rs`): an armed audio Input Bus holds one Recording track,
-  a MIDI Input Bus (once it has a port) one Instrument track, linked under it
-  (`Track::is_take_track`: `linked_to` set on a Recording or Instrument track means "follows its
+  a MIDI Input Bus (once it has a port) one `Midi` track, linked under it
+  (`Track::is_take_track`: `linked_to` set on a Recording or Midi track means "follows its
   Input Bus"; `TrackKind::accepts_child` lets a Bus hold them, `track_hierarchy::holds_child` narrows
   it to the one of the Bus's signal, and a drop never makes one: `landing_refusal`).
   `ensure_child_track` makes it ("<Bus> take", muted, right below the Bus, no `route_targets`);
@@ -1352,8 +1355,8 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   (`Track::hears_its_claims`: unmuted clips replace the live port) and a muted one still
   captures the live events routed to it (`TrackHandle::capture_live_events`).
   A MIDI Output Bus with a port holds the mirror image, a **send track** (`Track::is_send_track`,
-  `ensure_child_track`: "<Bus> send", unmuted, a stored route into the Bus so `forward_roped_notes`
-  forwards its clip and live notes). `Track::accepts_midi_clips_without_instrument` lets a MIDI clip
+  `ensure_child_track`: "MIDI", a `Midi` track, unmuted, a stored route into the Bus so `forward_roped_notes`
+  forwards its clip and live notes). `TrackKind::takes_midi_clips_without_instrument` lets a MIDI clip
   sit on it with an empty slot; a removed port keeps it ("→ no port").
   **The settle rule** (`settle_child`, first step of `on_hardware_changed`, the one place that decides): a Bus's child
   keeps its track when its role is unchanged (same `BusChild` variant and same `TrackKind`; a port change is

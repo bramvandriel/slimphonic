@@ -729,6 +729,9 @@ enum TrackKind {
     /// tracks as children, directly below it. Every Bus behaviour reaches
     /// it through `is_bus_like`, never a second copy.
     Group,
+    /// Notes only: MIDI clips, piano roll, keys and recording, no instrument, no audio, no
+    /// knobs, no effects. A hardware Bus's MIDI child today; not offered in the Add menu yet.
+    Midi,
 }
 
 impl TrackKind {
@@ -741,6 +744,7 @@ impl TrackKind {
             TrackKind::Recording => "recording",
             TrackKind::Automation => "automation",
             TrackKind::Group => "group",
+            TrackKind::Midi => "midi",
         }
     }
     /// Inverse of `as_project_str`; `None` for a tag this build doesn't
@@ -753,6 +757,7 @@ impl TrackKind {
             "recording" => Some(TrackKind::Recording),
             "automation" => Some(TrackKind::Automation),
             "group" => Some(TrackKind::Group),
+            "midi" => Some(TrackKind::Midi),
             _ => None,
         }
     }
@@ -767,6 +772,35 @@ impl TrackKind {
     /// Recording for free.
     fn supports_sample_clips(self) -> bool {
         matches!(self, TrackKind::Sample | TrackKind::Recording)
+    }
+
+    /// Whether this kind sounds MIDI itself: the kinds a MIDI destination answers with
+    /// themselves (`track_hierarchy::midi_destination`).
+    pub(crate) fn plays_notes(self) -> bool {
+        matches!(self, TrackKind::Instrument | TrackKind::Midi)
+    }
+
+    /// Whether MIDI clips sit on this kind's lane with nothing loaded to play them.
+    pub(crate) fn takes_midi_clips_without_instrument(self) -> bool {
+        self == TrackKind::Midi
+    }
+
+    /// Whether the kind renders audio: false for the kinds that carry no signal. The
+    /// sidechain offer, Freeze, the Mixer strip and the effect chain ask this (no audio, no
+    /// effects).
+    pub(crate) fn makes_audio(self) -> bool {
+        !matches!(self, TrackKind::Automation | TrackKind::Midi)
+    }
+
+    /// Whether MIDI can be recorded into this kind: a kind that plays notes, or a Group,
+    /// whose take lands on the instruments below it.
+    pub(crate) fn records_midi(self) -> bool {
+        self.plays_notes() || self == TrackKind::Group
+    }
+
+    /// The kinds a hardware Bus makes as its take or send track (`child_track_kind`).
+    pub(crate) fn is_hardware_child_kind(self) -> bool {
+        matches!(self, TrackKind::Recording | TrackKind::Midi)
     }
 
     /// Whether this kind only sums what is routed into it: no instrument,
@@ -792,9 +826,9 @@ impl TrackKind {
             TrackKind::Instrument | TrackKind::Sample => child == TrackKind::Automation,
             TrackKind::Bus => matches!(
                 child,
-                TrackKind::Automation | TrackKind::Recording | TrackKind::Instrument
+                TrackKind::Automation | TrackKind::Recording | TrackKind::Midi
             ),
-            TrackKind::Recording | TrackKind::Automation => false,
+            TrackKind::Recording | TrackKind::Automation | TrackKind::Midi => false,
         }
     }
 
@@ -1039,7 +1073,7 @@ impl Track {
     /// them): an Instrument track, or a Recording track with a bound
     /// input. A Bus's incoming edges carry gains instead.
     pub(crate) fn shows_input_knobs(&self) -> bool {
-        (self.kind == TrackKind::Instrument && !self.is_midi_bus_child())
+        self.kind == TrackKind::Instrument
             || (self.accepts_audio_input() && self.audio_input.is_some())
     }
 

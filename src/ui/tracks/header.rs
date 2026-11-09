@@ -1016,7 +1016,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             None => "Not connected — click to pick an input".to_string(),
         });
     } else {
-        // Instrument and Bus share the name button;
+        // Instrument, Midi and Bus share the name button;
         // only an empty Instrument slot's highlight
         // falls back to neutral grey.
         let highlight = track_color(track);
@@ -1050,8 +1050,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // An empty Instrument track's name button picks a
         // plugin through a combo-box-style popup.
         let is_empty_instrument = track.kind == crate::TrackKind::Instrument
-            && matches!(track.slot, InstrumentSlot::Empty)
-            && track.bus_child.is_none();
+            && matches!(track.slot, InstrumentSlot::Empty);
         let instrument_popup_id = egui::Id::new(("pick_instrument_popup", track.id));
         let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
         if rename_click(ui, click, &name_response) {
@@ -1068,8 +1067,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track.kind,
             crate::TrackKind::Instrument | crate::TrackKind::Bus
         ) {
-            // Only an Instrument and a Bus have a window to open: any other
-            // click just selects.
+            // Only an Instrument and a Bus have a window to open: any other click just
+            // selects.
             if name_response.clicked() {
                 row.actions.click_track_idx = Some((i, ClickMods::Plain));
             }
@@ -1117,10 +1116,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             freeze_menu_for(track),
             |action| row.actions.freeze_action = Some((freeze_targets, action)),
             |ui| {
-                if matches!(
-                    track.kind,
-                    crate::TrackKind::Instrument | crate::TrackKind::Group
-                ) {
+                if track.kind.records_midi() {
                     ui.separator();
                     if ui
                         // not a pill: menu entry

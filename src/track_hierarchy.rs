@@ -22,7 +22,7 @@ pub(crate) trait HierarchyNode {
     /// Every parameter this track automates.
     fn targets(&self) -> Vec<ParameterId>;
     /// The kind of the one take or send track this node holds: Recording under an audio Input
-    /// Bus, Instrument under a MIDI Input or MIDI Output Bus, none for every other track.
+    /// Bus, Midi under a MIDI Input or MIDI Output Bus, none for every other track.
     fn takes_kind(&self) -> Option<TrackKind> {
         None
     }
@@ -178,9 +178,7 @@ pub(crate) fn subtree<T: HierarchyNode>(nodes: &[T], id: u64) -> Vec<u64> {
 pub(crate) fn instruments_below<T: HierarchyNode>(nodes: &[T], id: u64) -> Vec<u64> {
     subtree(nodes, id)
         .into_iter()
-        .filter(|&t| {
-            t != id && find(nodes, t).is_some_and(|n| n.node_kind() == TrackKind::Instrument)
-        })
+        .filter(|&t| t != id && find(nodes, t).is_some_and(|n| n.node_kind().plays_notes()))
         .collect()
 }
 
@@ -195,7 +193,7 @@ pub(crate) const MAX_MIDI_DESTINATION: usize = 16;
 /// alone says how many a cap left out.
 pub(crate) fn midi_destination_uncapped<T: HierarchyNode>(nodes: &[T], id: u64) -> Vec<u64> {
     match find(nodes, id).map(|n| n.node_kind()) {
-        Some(TrackKind::Instrument) => vec![id],
+        Some(kind) if kind.plays_notes() => vec![id],
         Some(TrackKind::Group) => instruments_below(nodes, id),
         _ => Vec::new(),
     }
@@ -718,10 +716,11 @@ pub(crate) mod tests {
             }
         }
         // A Bus also holds the take track of an Input Bus (`holds_child` narrows it).
-        assert!(Bus.accepts_child(Recording) && Bus.accepts_child(Instrument));
+        assert!(Bus.accepts_child(Recording) && Bus.accepts_child(Midi));
+        assert!(!Bus.accepts_child(Instrument));
         assert!(!Bus.accepts_child(Sample) && !Bus.accepts_child(Bus));
-        for parent in [Recording, Automation] {
-            for child in [Instrument, Bus, Sample, Recording, Automation] {
+        for parent in [Recording, Automation, Midi] {
+            for child in [Instrument, Bus, Sample, Recording, Automation, Midi] {
                 assert!(!parent.accepts_child(child), "{parent:?} holds nothing");
             }
         }
@@ -777,7 +776,7 @@ pub(crate) mod tests {
                 parent: 1
             })
         );
-        let midi_take = node(3, TrackKind::Instrument, Some(1), None);
+        let midi_take = node(3, TrackKind::Midi, Some(1), None);
         assert_eq!(
             check_invariants(&[audio_bus, midi_take]),
             Err(Violation::NotAccepted {
@@ -794,6 +793,18 @@ pub(crate) mod tests {
                 parent: 1
             })
         );
+    }
+
+    #[test]
+    fn a_midi_track_is_its_own_midi_destination_and_takes_clips_without_an_instrument() {
+        let mut in_group = top(3, TrackKind::Midi);
+        in_group.parent = Some(2);
+        let nodes = [top(1, TrackKind::Midi), top(2, TrackKind::Group), in_group];
+        assert_eq!(midi_destination(&nodes, 1), vec![1]);
+        assert!(accepts_midi_clips(&nodes, 1));
+        assert_eq!(midi_destination(&nodes, 2), vec![3], "a Group reaches it");
+        assert!(TrackKind::Midi.takes_midi_clips_without_instrument());
+        assert!(!TrackKind::Instrument.takes_midi_clips_without_instrument());
     }
 
     #[test]

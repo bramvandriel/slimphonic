@@ -289,7 +289,7 @@ pub(super) fn lane_clicks(
     let can_place_here = lane_kind != ClipKind::Midi
         || row.midi_lanes.contains(&track.id) && track.kind.is_bus_like()
         || !matches!(track.slot, InstrumentSlot::Empty)
-        || track.accepts_midi_clips_without_instrument();
+        || track.kind.takes_midi_clips_without_instrument();
     let click = automation_click.unwrap_or_else(|| {
         lane_click(
             ui,

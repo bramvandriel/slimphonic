@@ -44,6 +44,13 @@ fn saved_and_reloaded(app: &mut SlimphonicApp, dir: &TempDir) -> SlimphonicApp {
 }
 
 #[test]
+fn a_midi_track_round_trips_by_its_own_kind_tag() {
+    let kind = crate::TrackKind::Midi;
+    assert_eq!(kind.as_project_str(), "midi");
+    assert_eq!(crate::TrackKind::from_project_str("midi"), Some(kind));
+}
+
+#[test]
 fn kind_and_port_round_trip_through_the_project_file() {
     crate::settings::with_temp_config_home(|| {
         let dir = TempDir::new("round_trip");
@@ -309,7 +316,12 @@ fn a_send_track_survives_save_and_reload() {
             .iter()
             .find(|t| t.linked_to == Some(bus))
             .expect("the send track is still linked to its Bus");
-        assert!(send.is_send_track() && send.accepts_midi_clips_without_instrument());
+        assert!(send.is_send_track() && send.kind.takes_midi_clips_without_instrument());
+        assert_eq!(
+            send.kind,
+            crate::TrackKind::Midi,
+            "saved and reloaded by its own tag"
+        );
         assert_eq!(send.parent_id, Some(bus));
         assert!(send
             .route_targets
@@ -329,6 +341,7 @@ fn a_linked_track_under_a_plain_bus_is_unlinked_on_load_with_a_line() {
         let child = app.tracks[child].id;
         // What a send track looks like once its Bus has lost its hardware (a hand-edited file).
         let idx = app.tracks.iter().position(|t| t.id == child).unwrap();
+        app.tracks[idx].kind = crate::TrackKind::Midi;
         app.tracks[idx].parent_id = Some(bus);
         app.tracks[idx].linked_to = Some(bus);
         let reloaded = saved_and_reloaded(&mut app, &dir);
@@ -352,6 +365,7 @@ fn a_stale_child_is_unlinked_on_load_with_a_line_and_lanes_are_left_alone() {
         let child = app.add_empty_instrument_track();
         let child = app.tracks[child].id;
         let idx = app.tracks.iter().position(|t| t.id == child).unwrap();
+        app.tracks[idx].kind = crate::TrackKind::Midi;
         app.tracks[idx].parent_id = Some(bus);
         app.tracks[idx].linked_to = Some(bus);
         app.tracks[idx].route_targets.push(crate::RouteEdge {

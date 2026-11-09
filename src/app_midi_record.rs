@@ -8,7 +8,7 @@ use crate::app_inputs::record_now_settles;
 use crate::live_events::{CapturedEvent, LiveEvent};
 use crate::midi_clip::{MidiAutomationTarget, MidiNote};
 use crate::midi_take::{wants_midi_take, MidiTake};
-use crate::{automation, AutomationClipInstance, SlimphonicApp, TrackKind};
+use crate::{automation, AutomationClipInstance, SlimphonicApp};
 
 /// Shortest note a take keeps: a release in the same tick as its press.
 pub(crate) const MIN_NOTE_BEATS: f32 = 1.0 / 960.0;
@@ -55,7 +55,7 @@ impl SlimphonicApp {
     pub(crate) fn will_record_midi_lanes(&self) -> std::collections::HashSet<u64> {
         self.tracks
             .iter()
-            .filter(|t| matches!(t.kind, TrackKind::Instrument | TrackKind::Group))
+            .filter(|t| t.kind.records_midi())
             .filter(|t| !self.takes.midi_takes.contains_key(&t.id))
             .filter(|t| {
                 midi_lane_will_record(
@@ -761,7 +761,7 @@ mod midi_record_tests {
             .take_track_idx(bus)
             .expect("a MIDI port makes the take track");
         let take = app.tracks[take_idx].id;
-        assert_eq!(app.tracks[take_idx].kind, TrackKind::Instrument);
+        assert_eq!(app.tracks[take_idx].kind, crate::TrackKind::Midi);
         assert!(app.tracks[take_idx].muted);
         app.recording = true;
         app.playing = true;

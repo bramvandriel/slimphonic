@@ -180,12 +180,13 @@ inventing a third way to shape new state (full text, with the history of
 why: `docs/session-model.md`).
 
 - **One `Track` struct, one `TrackKind` enum** (`Instrument`, `Bus`,
-  `Sample`, `Recording`, `Automation`, `Group`), not six track types. Each
+  `Sample`, `Recording`, `Automation`, `Group`, `Midi`), not seven track types. Each
   kind turns pieces on or off inside shared rendering/drag/reorder code
   (`draw_track_name_button`, `track_shows_mute_solo`,
   `Track::shows_input_knobs`). A `Group` is a Bus with membership
   (`TrackKind::is_bus_like`), `Recording` a structural superset of `Sample`
-  (`TrackKind::supports_sample_clips`), and a MIDI generator a `MidiClip`
+  (`TrackKind::supports_sample_clips`), a `Midi` track notes only, no audio
+  (`TrackKind::plays_notes`, `makes_audio`), and a MIDI generator a `MidiClip`
   with `generator: Option<Generator>`, not a fourth clip kind. Parallel,
   bespoke shapes have been corrected back to this one three times.
 - **Library clip / instance split**, the same shape for MIDI, sample and

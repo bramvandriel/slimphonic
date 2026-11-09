@@ -120,7 +120,7 @@ conversation, not ad hoc descriptions like "the left panel":
   bars end; there is no reorder handle, a track drags by its background,
   name or a Bus's placeholder lane, never from an empty lane of a track
   with clips, which a later box selection takes), two small
-  knobs side by side, Pan then Input gain (Instrument, and a Recording
+  knobs side by side, Pan then Input gain (Instrument, never a Midi track, and a Recording
   track with an input; every pan knob reads -100 % .. +100 %; the input stage, `audio::input_stage_gains`, the
   Mixer's `pan_law` normalized to unity at the center), name (a button —
   clicking opens whatever picker/editor/rename that kind's name button
@@ -243,7 +243,8 @@ conversation, not ad hoc descriptions like "the left panel":
   `settings::TrackLayoutConfig`), computed once per frame into
   `SlimphonicApp::track_layout`; no drawing code works out a row's y
   itself. This is why an Automation track still reserves a same-height
-  empty mixer row rather than being skipped outright. Pan/
+  empty mixer row rather than being skipped outright; so does a `Midi` track (`!makes_audio()`):
+  no strip, no connectors, no rope into its Bus. Pan/
   volume knobs, an IN/OUT connector pair (two stacked circles as tall as the
   knobs; ropes run from a source's OUT to a target's IN, Master has IN only;
   a drag from either circle pulls a cable from OUT past 16 px, except a drag
