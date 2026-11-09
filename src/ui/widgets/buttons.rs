@@ -25,6 +25,28 @@ pub(crate) fn draw_drag_ghost(
     pos: Option<egui::Pos2>,
     text: impl Into<egui::WidgetText>,
 ) {
+    draw_ghost_with(ctx, pos, |ui| {
+        ui.label(text);
+    });
+}
+
+/// [`draw_drag_ghost`] led by `icon` (a drawn one cannot sit inside the text).
+pub(crate) fn draw_icon_drag_ghost(
+    ctx: &egui::Context,
+    pos: Option<egui::Pos2>,
+    icon: impl Into<icons::RowIcon>,
+    text: &str,
+) {
+    draw_ghost_with(ctx, pos, |ui| {
+        icon_label(ui, icon, text, egui::Sense::hover());
+    });
+}
+
+fn draw_ghost_with(
+    ctx: &egui::Context,
+    pos: Option<egui::Pos2>,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     let Some(pos) = pos else {
         return;
@@ -34,9 +56,7 @@ pub(crate) fn draw_drag_ghost(
         .order(egui::Order::Tooltip)
         .interactable(false)
         .show(ctx, |ui| {
-            egui::Frame::popup(&ctx.style()).show(ui, |ui| {
-                ui.label(text);
-            });
+            egui::Frame::popup(&ctx.style()).show(ui, add_contents);
         });
 }
 

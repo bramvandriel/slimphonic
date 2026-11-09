@@ -610,7 +610,12 @@ pub(super) fn draw_effect_chain_ui(
                                 .interactable(false)
                                 .show(ui.ctx(), |ui| {
                                     egui::Frame::popup(&ui.ctx().style()).show(ui, |ui| {
-                                        ui.label(format!("{} {dragged_name}", crate::ui::icons::PLUGIN_FILE));
+                                        crate::ui::widgets::icon_label(
+                                            ui,
+                                            crate::ui::icons::PaintedIcon::Plug,
+                                            &dragged_name,
+                                            egui::Sense::hover(),
+                                        );
                                     });
                                 });
                             }

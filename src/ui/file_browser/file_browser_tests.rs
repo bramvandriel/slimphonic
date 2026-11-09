@@ -282,11 +282,19 @@ mod rename {
             events,
             ..Default::default()
         };
-        let output = ctx.run(input, |ctx| {
+        texts(&frame_shapes(app, ctx, input))
+    }
+
+    fn frame_shapes(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        input: egui::RawInput,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        ctx.run(input, |ctx| {
             app.handle_rename_shortcut(ctx);
             app.draw_file_browser(ctx);
-        });
-        texts(&output.shapes)
+        })
+        .shapes
     }
 
     /// Where the row whose text ends with `label` was drawn last frame.
@@ -567,6 +575,65 @@ mod rename {
         });
     }
 
+    /// A Browser folder row is its drawn folder, then its name, and a click on it still selects
+    /// it and opens it.
+    #[test]
+    fn a_folder_row_draws_its_icon_before_its_name_and_still_selects_on_click() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            let f = fixture(&mut app, "folder_icon");
+            app.left_tab = LeftTab::Samples;
+            app.sample_libraries[0].expanded.insert(f.drums.clone());
+
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 1000.0),
+                )),
+                ..Default::default()
+            };
+            let shapes = frame_shapes(&mut app, &ctx, input);
+            let drawn = texts(&shapes);
+            let name = drawn
+                .iter()
+                .find(|(text, _)| text.ends_with("Drums"))
+                .expect("the folder row is listed")
+                .1;
+            let mut paths = Vec::new();
+            fn walk(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+                match shape {
+                    egui::Shape::Path(p) => out.push(p.visual_bounding_rect()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                    _ => {}
+                }
+            }
+            shapes.iter().for_each(|c| walk(&c.shape, &mut paths));
+            let mut icon = egui::Rect::NOTHING;
+            for r in paths {
+                if r.left() >= name.left()
+                    && r.center().x < name.center().x
+                    && r.center().y > name.top()
+                    && r.center().y < name.bottom()
+                    && r.width() > 4.0
+                {
+                    icon = icon.union(r);
+                }
+            }
+            assert!(
+                icon.is_positive(),
+                "a folder is drawn at the start of {name:?}"
+            );
+
+            press_row(&mut app, &ctx, "Drums", 0.0, none());
+            assert_eq!(app.browser_selection.sample, Some(f.drums.clone()));
+            assert!(
+                !app.sample_libraries[0].expanded.contains(&f.drums),
+                "toggled"
+            );
+        });
+    }
+
     /// The rename click (Shift+click by default) renames every kind of
     /// Browser row: a sample file, a folder, a library's heading (its
     /// display name), a MIDI and an automation clip, and a project sample
@@ -587,13 +654,7 @@ mod rename {
             );
             app.renames.sample_rename.finish();
             frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
-            press_row(
-                &mut app,
-                &ctx,
-                &format!("{} Drums", crate::ui::icons::FOLDER),
-                0.0,
-                shift(),
-            );
+            press_row(&mut app, &ctx, "Drums", 0.0, shift());
             assert!(app.renames.sample_rename.is(&f.drums), "folder");
             app.renames.sample_rename.finish();
             frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field

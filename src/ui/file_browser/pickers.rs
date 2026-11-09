@@ -2,6 +2,7 @@
 //! browser and its `FolderPick` outcome.
 
 use super::*;
+use crate::ui::widgets::icon_label;
 
 /// The default folder a standalone sample picker (`draw_sample_picker`)
 /// should start in: the first configured sample library, else home.
@@ -125,12 +126,13 @@ pub(crate) fn draw_file_picker(
     id_salt: impl std::hash::Hash,
     libraries: &[(String, PathBuf)],
     is_supported: impl Fn(&Path) -> bool,
-    file_icon: &str,
+    file_icon: impl Into<icons::RowIcon>,
     empty_message: &str,
     strip_file_extension: bool,
     pick_on_double_click: bool,
     selected: &mut Option<PathBuf>,
 ) -> Option<PathBuf> {
+    let file_icon = file_icon.into();
     if !libraries.is_empty() {
         ui.horizontal_wrapped(|ui| {
             for (name, path) in libraries {
@@ -182,12 +184,7 @@ pub(crate) fn draw_file_picker(
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_string();
-                if truncating_label(
-                    ui,
-                    format!("{} {name}", icons::FOLDER),
-                    egui::Sense::click(),
-                )
-                .clicked()
+                if icon_label(ui, icons::PaintedIcon::Folder, &name, egui::Sense::click()).clicked()
                 {
                     *current_dir = dir.clone();
                 }
@@ -205,7 +202,7 @@ pub(crate) fn draw_file_picker(
                 let is_selected =
                     pick_on_double_click && selected.as_deref() == Some(file.as_path());
                 let response = selectable_row(ui, is_selected, true, |ui| {
-                    truncating_label(ui, format!("{file_icon} {name}"), egui::Sense::click())
+                    icon_label(ui, file_icon, &name, egui::Sense::click())
                 });
                 if is_selected && keyboard_moved {
                     response.scroll_to_me(None);
@@ -366,17 +363,22 @@ pub(crate) fn draw_folder_browser(
                         .to_string_lossy()
                         .to_string();
                     let label = match entry_suffix(&d) {
-                        Some(suffix) => format!("{} {name}  {suffix}", icons::FOLDER),
-                        None => format!("{} {name}", icons::FOLDER),
+                        Some(suffix) => format!("{name}  {suffix}"),
+                        None => name,
+                    };
+                    let folder_row = |ui: &mut egui::Ui, is_selected: bool| {
+                        selectable_row(ui, is_selected, true, |ui| {
+                            icon_label(ui, icons::PaintedIcon::Folder, &label, egui::Sense::click())
+                        })
                     };
                     if pickable(&d) {
-                        let row = ui.selectable_label(selected == Some(d.as_path()), label);
+                        let row = folder_row(ui, selected == Some(d.as_path()));
                         match list_click(ui, egui::Id::new(("folder_browser", &d)), &row) {
                             ListClick::Double => result = FolderPick::Confirmed(d),
                             ListClick::Single => result = FolderPick::Select(d),
                             ListClick::None => {}
                         }
-                    } else if ui.selectable_label(false, label).clicked() {
+                    } else if folder_row(ui, false).clicked() {
                         result = FolderPick::BrowseInto(d);
                     }
                 }

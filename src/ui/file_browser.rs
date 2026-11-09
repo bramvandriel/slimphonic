@@ -264,14 +264,23 @@ pub(crate) fn truncating_label(
         .truncate()
         .layout_in_ui(ui);
     if ui.is_rect_visible(response.rect) {
-        let color = if sense != egui::Sense::hover() {
-            ui.style().interact(&response).text_color()
-        } else {
-            ui.style().visuals.text_color()
-        };
-        ui.painter().galley(pos, galley, color);
+        ui.painter()
+            .galley(pos, galley, row_text_color(ui, &response, sense));
     }
     response
+}
+
+/// The colour `truncating_label` paints its text in, for whatever is drawn beside it.
+pub(crate) fn row_text_color(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    sense: egui::Sense,
+) -> egui::Color32 {
+    if sense != egui::Sense::hover() {
+        ui.style().interact(response).text_color()
+    } else {
+        ui.style().visuals.text_color()
+    }
 }
 
 impl SlimphonicApp {

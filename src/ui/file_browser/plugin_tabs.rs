@@ -1,6 +1,7 @@
 //! The Instruments and Effects tabs: `draw_plugin_tab`, the plugin and MIDI file browsers.
 
 use super::*;
+use crate::ui::widgets::icon_label;
 
 impl SlimphonicApp {
     /// After entering a folder, what the selection should land on: its
@@ -301,10 +302,10 @@ impl SlimphonicApp {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    let label = format!("{} {name}", icons::FOLDER);
                     let is_selected = selected_dir == Some(dir.as_path());
                     let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                        truncating_label(ui, label, egui::Sense::click()).on_hover_text(name)
+                        icon_label(ui, icons::PaintedIcon::Folder, &name, egui::Sense::click())
+                            .on_hover_text(&name)
                     });
                     if response.clicked() {
                         self.plugin_browser.current_dir = dir.clone();
@@ -371,10 +372,10 @@ impl SlimphonicApp {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    let label = format!("{} {name}", icons::FOLDER);
                     let is_selected = selected == Some(dir.as_path());
                     let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                        truncating_label(ui, label, egui::Sense::click()).on_hover_text(name)
+                        icon_label(ui, icons::PaintedIcon::Folder, &name, egui::Sense::click())
+                            .on_hover_text(&name)
                     });
                     if response.clicked() {
                         self.midi_browser.current_dir = dir.clone();

@@ -19,7 +19,7 @@ pub(crate) const REDO: &str = "⟳";
 pub(crate) const KEYBOARD: &str = "⌨";
 /// The piano roll's ghost-notes toggle.
 pub(crate) const GHOST_NOTES: &str = "◌";
-/// The "recording" labels (the Record button itself is painted: [`TransportIcon::Record`]).
+/// The "recording" labels (the Record button itself is painted: [`PaintedIcon::Record`]).
 pub(crate) const RECORD: &str = "●";
 /// A folded-open entry in the automation targets dialog.
 pub(crate) const FOLD_OPEN: &str = "▾";
@@ -51,14 +51,8 @@ pub(crate) const ROW_MENU: &str = "⚙";
 pub(crate) const ELLIPSIS: &str = "…";
 /// A frozen track, in its name and in the chain toggle's place.
 pub(crate) const SNOWFLAKE: &str = "❄";
-/// A folder: every Browser folder row.
-pub(crate) const FOLDER: &str = "▤";
 /// A MIDI file: Browser file rows.
 pub(crate) const MIDI_FILE: &str = "♫";
-/// A plugin file: the missing-plugin Locate picker and the effect-slot drag ghost.
-pub(crate) const PLUGIN_FILE: &str = "⚡";
-/// A route being dragged, and its drag ghost.
-pub(crate) const LINK: &str = "⇄";
 /// A track being reordered: its drag ghost.
 pub(crate) const REORDER: &str = "↕";
 /// "Leads to": a MIDI device's claims in the Controls dialog, the stretch readout's tempo change,
@@ -106,31 +100,54 @@ fn power_shapes(rect: egui::Rect, stroke: egui::Stroke) -> Vec<egui::Shape> {
     ]
 }
 
-/// A transport button's face. The fonts have no Pause, Stop or Record glyph, so all four are
-/// drawn, which also gives them one visual weight.
+/// A drawn icon. The fonts have no Pause, Stop or Record glyph, so the transport faces are
+/// drawn (which also gives them one visual weight); `Plug`, `Link` and `Folder` are Bram's own
+/// drawings for rows of text ([`RowIcon`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum TransportIcon {
+pub(crate) enum PaintedIcon {
     Play,
     Pause,
     Stop,
     Record,
+    /// A plugin file: a plug seen at an angle, filled.
+    Plug,
+    /// A route or automation link: two interlocking chain links, outlined.
+    Link,
+    /// A folder: an open folder, outlined in one stroke.
+    Folder,
 }
 
-/// `icon` filled in `color`, centred in `rect` at half its smaller side.
-pub(crate) fn paint_transport(
+/// What leads a row of text: a font glyph, or a drawn icon laid out by `widgets::icon_label`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RowIcon {
+    Glyph(&'static str),
+    Painted(PaintedIcon),
+}
+
+impl From<&'static str> for RowIcon {
+    fn from(glyph: &'static str) -> Self {
+        RowIcon::Glyph(glyph)
+    }
+}
+
+impl From<PaintedIcon> for RowIcon {
+    fn from(icon: PaintedIcon) -> Self {
+        RowIcon::Painted(icon)
+    }
+}
+
+/// `icon` in `color`, centred in `rect`: a transport face at half its smaller side, the others
+/// filling it.
+pub(crate) fn paint_icon(
     painter: &egui::Painter,
     rect: egui::Rect,
-    icon: TransportIcon,
+    icon: PaintedIcon,
     color: egui::Color32,
 ) {
-    painter.extend(transport_shapes(rect, icon, color));
+    painter.extend(icon_shapes(rect, icon, color));
 }
 
-fn transport_shapes(
-    rect: egui::Rect,
-    icon: TransportIcon,
-    color: egui::Color32,
-) -> Vec<egui::Shape> {
+fn icon_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> Vec<egui::Shape> {
     use egui::{pos2, vec2, Rect, Shape};
     let side = rect.width().min(rect.height()) * 0.5;
     let c = rect.center();
@@ -142,7 +159,7 @@ fn transport_shapes(
         )
     };
     match icon {
-        TransportIcon::Play => vec![Shape::convex_polygon(
+        PaintedIcon::Play => vec![Shape::convex_polygon(
             vec![
                 pos2(c.x - side * 0.4, c.y - side * 0.55),
                 pos2(c.x + side * 0.6, c.y),
@@ -151,14 +168,153 @@ fn transport_shapes(
             color,
             egui::Stroke::NONE,
         )],
-        TransportIcon::Pause => vec![bar(-side * 0.3), bar(side * 0.3)],
-        TransportIcon::Stop => vec![Shape::rect_filled(
+        PaintedIcon::Pause => vec![bar(-side * 0.3), bar(side * 0.3)],
+        PaintedIcon::Stop => vec![Shape::rect_filled(
             Rect::from_center_size(c, vec2(side, side)),
             0.0,
             color,
         )],
-        TransportIcon::Record => vec![Shape::circle_filled(c, side * 0.5, color)],
+        PaintedIcon::Record => vec![Shape::circle_filled(c, side * 0.5, color)],
+        PaintedIcon::Plug | PaintedIcon::Link | PaintedIcon::Folder => {
+            drawing_shapes(rect, icon, color)
+        }
     }
+}
+
+/// One piece of a drawing, in the drawing's own units.
+enum Part {
+    Fill(Vec<egui::Pos2>),
+    Disc(egui::Pos2, f32),
+    Line(Vec<egui::Pos2>),
+    Outline(Vec<egui::Pos2>),
+}
+
+/// A rounded rectangle's outline: centre `c`, half sides `half`, corner radius `r`, turned by
+/// `turn` radians.
+fn rounded_rect(c: egui::Pos2, half: egui::Vec2, r: f32, turn: f32) -> Vec<egui::Pos2> {
+    use std::f32::consts::FRAC_PI_2;
+    const STEPS: usize = 4;
+    let (sin, cos) = turn.sin_cos();
+    let mut points = Vec::new();
+    for (corner, (sx, sy)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let centre = egui::vec2(sx * (half.x - r), sy * (half.y - r));
+        for i in 0..=STEPS {
+            let a = (corner as f32 + i as f32 / STEPS as f32) * FRAC_PI_2;
+            let p = centre + r * egui::vec2(a.cos(), a.sin());
+            points.push(c + egui::vec2(p.x * cos - p.y * sin, p.x * sin + p.y * cos));
+        }
+    }
+    points
+}
+
+fn plug_parts() -> (Vec<Part>, f32) {
+    use egui::pos2;
+    // Upright: flat side at y 0 with two prongs above it, the round half below, the cable under
+    // that; the whole turned 40 degrees clockwise.
+    const BODY: f32 = 0.3;
+    const PRONG: f32 = 0.05;
+    let body: Vec<egui::Pos2> = (0..=12)
+        .map(|i| {
+            let a = std::f32::consts::PI * i as f32 / 12.0;
+            pos2(BODY * a.cos(), BODY * a.sin())
+        })
+        .collect();
+    let mut parts = vec![Part::Fill(body)];
+    for x in [-0.13, 0.13] {
+        parts.push(Part::Fill(vec![
+            pos2(x - PRONG, -0.23),
+            pos2(x + PRONG, -0.23),
+            pos2(x + PRONG, 0.0),
+            pos2(x - PRONG, 0.0),
+        ]));
+        parts.push(Part::Disc(pos2(x, -0.23), PRONG));
+    }
+    parts.push(Part::Fill(vec![
+        pos2(-PRONG, BODY - 0.02),
+        pos2(PRONG, BODY - 0.02),
+        pos2(PRONG, 0.62),
+        pos2(-PRONG, 0.62),
+    ]));
+    (parts, 40f32.to_radians())
+}
+
+fn link_parts() -> (Vec<Part>, f32) {
+    use egui::{pos2, vec2};
+    // Two rounded links lying along the rising diagonal, overlapping at their ends.
+    let turn = -std::f32::consts::FRAC_PI_4;
+    let half = vec2(0.32, 0.15);
+    (
+        vec![
+            Part::Outline(rounded_rect(pos2(0.3, 0.7), half, 0.12, turn)),
+            Part::Outline(rounded_rect(pos2(0.7, 0.3), half, 0.12, turn)),
+        ],
+        0.0,
+    )
+}
+
+fn folder_parts() -> (Vec<Part>, f32) {
+    use egui::pos2;
+    // The back panel with its tab at the top left, then the front flap slanted forward.
+    let path = [
+        (0.0, 0.88),
+        (0.0, 0.1),
+        (0.38, 0.1),
+        (0.5, 0.26),
+        (0.84, 0.26),
+        (0.84, 0.42),
+        (1.0, 0.42),
+        (0.8, 0.88),
+        (0.0, 0.88),
+        (0.22, 0.42),
+        (0.84, 0.42),
+    ];
+    (
+        vec![Part::Line(path.map(|(x, y)| pos2(x, y)).to_vec())],
+        0.0,
+    )
+}
+
+/// A drawing turned, then scaled to fill the largest square that fits `rect` less one stroke,
+/// and centred. The drawing's own units never leave this function.
+fn drawing_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> Vec<egui::Shape> {
+    use egui::{pos2, vec2, Shape};
+    let (parts, turn) = match icon {
+        PaintedIcon::Plug => plug_parts(),
+        PaintedIcon::Link => link_parts(),
+        _ => folder_parts(),
+    };
+    let (sin, cos) = turn.sin_cos();
+    let turned = |p: egui::Pos2| pos2(p.x * cos - p.y * sin, p.x * sin + p.y * cos);
+    let mut bounds = egui::Rect::NOTHING;
+    for part in &parts {
+        match part {
+            Part::Disc(c, r) => {
+                let c = turned(*c);
+                bounds.extend_with(c - vec2(*r, *r));
+                bounds.extend_with(c + vec2(*r, *r));
+            }
+            Part::Fill(points) | Part::Line(points) | Part::Outline(points) => {
+                points.iter().for_each(|p| bounds.extend_with(turned(*p)));
+            }
+        }
+    }
+    let full = rect.width().min(rect.height());
+    let stroke = line_art_stroke(full, color);
+    let scale = (full - stroke.width).max(0.0) / bounds.width().max(bounds.height());
+    let place = |p: egui::Pos2| rect.center() + (turned(p) - bounds.center()) * scale;
+    let placed = |points: Vec<egui::Pos2>| points.into_iter().map(place).collect::<Vec<_>>();
+    parts
+        .into_iter()
+        .map(|part| match part {
+            Part::Fill(points) => Shape::convex_polygon(placed(points), color, egui::Stroke::NONE),
+            Part::Disc(c, r) => Shape::circle_filled(place(c), r * scale, color),
+            Part::Line(points) => Shape::line(placed(points), stroke),
+            Part::Outline(points) => Shape::closed_line(placed(points), stroke),
+        })
+        .collect()
 }
 
 /// A broom as line art, fitted and centred in `rect`, leaning right. Unit geometry, upright
@@ -286,7 +442,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 30] = [
+    const ALL: [&str; 27] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -307,10 +463,7 @@ mod tests {
         ELLIPSIS,
         GENERATED,
         ROW_MENU,
-        FOLDER,
         MIDI_FILE,
-        PLUGIN_FILE,
-        LINK,
         REORDER,
         LEADS_TO,
         KEY_DOWN,
@@ -341,16 +494,74 @@ mod tests {
         }
     }
 
-    /// Every transport icon stays inside the rect it is given, whatever its size.
+    /// Every painted icon stays inside the rect it is given, whatever its size, and the three
+    /// drawn for rows of text fill most of it.
     #[test]
-    fn the_transport_icons_stay_in_their_rect() {
-        use TransportIcon::*;
-        let rect = egui::Rect::from_min_size(egui::pos2(5.0, 7.0), egui::vec2(28.0, 20.0));
-        for icon in [Play, Pause, Stop, Record] {
-            for shape in transport_shapes(rect, icon, egui::Color32::WHITE) {
-                assert!(rect.contains_rect(shape.visual_bounding_rect()), "{icon:?}");
+    fn every_painted_icon_stays_inside_its_rect() {
+        use PaintedIcon::*;
+        for size in [
+            egui::vec2(28.0, 20.0),
+            egui::vec2(12.0, 12.0),
+            egui::vec2(16.0, 16.0),
+        ] {
+            let rect = egui::Rect::from_min_size(egui::pos2(5.0, 7.0), size);
+            for icon in [Play, Pause, Stop, Record, Plug, Link, Folder] {
+                let bounds = icon_shapes(rect, icon, egui::Color32::WHITE)
+                    .iter()
+                    .fold(egui::Rect::NOTHING, |acc, s| {
+                        acc.union(s.visual_bounding_rect())
+                    });
+                assert!(
+                    rect.expand(0.01).contains_rect(bounds),
+                    "{icon:?} {size:?}: {bounds:?}"
+                );
+                if matches!(icon, Plug | Link | Folder) {
+                    let side = size.x.min(size.y);
+                    assert!(
+                        bounds.width().max(bounds.height()) > side * 0.9,
+                        "{icon:?} {size:?}: {bounds:?}"
+                    );
+                }
             }
         }
+    }
+
+    /// The route ghost draws the chain links, then the name beside them.
+    #[test]
+    fn the_drag_label_shows_the_link_icon_and_the_name() {
+        let ctx = crate::fonts::context();
+        // An area is hidden for the frame that sizes it.
+        let mut output = Default::default();
+        for _ in 0..2 {
+            output = ctx.run(Default::default(), |ctx| {
+                crate::ui::draw_icon_drag_ghost(
+                    ctx,
+                    Some(egui::pos2(50.0, 50.0)),
+                    PaintedIcon::Link,
+                    "Route",
+                );
+            });
+        }
+        fn walk(shape: &egui::Shape, texts: &mut Vec<egui::Rect>, paths: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    assert_eq!(t.galley.text(), "Route");
+                    texts.push(t.galley.rect.translate(t.pos.to_vec2()));
+                }
+                egui::Shape::Path(p) => paths.push(p.visual_bounding_rect()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, texts, paths)),
+                _ => {}
+            }
+        }
+        let (mut texts, mut paths) = (Vec::new(), Vec::new());
+        output
+            .shapes
+            .iter()
+            .for_each(|c| walk(&c.shape, &mut texts, &mut paths));
+        assert_eq!(texts.len(), 1, "the name");
+        let links = paths.iter().filter(|r| r.width() > 4.0).count();
+        assert_eq!(links, 2, "two chain links: {paths:?}");
+        assert!(paths.iter().all(|r| r.center().x < texts[0].center().x));
     }
 
     /// The broom stays inside the rect it is given, whatever its size.

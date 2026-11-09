@@ -32,6 +32,7 @@ mod file_drop;
 mod form_row;
 #[cfg(test)]
 mod glow_tests;
+mod icon_label;
 mod knob;
 pub(crate) mod look;
 mod loudness_chart;
@@ -57,6 +58,7 @@ pub(crate) use dynamics::*;
 pub(crate) use envelope_edit::*;
 pub(crate) use file_drop::*;
 pub(crate) use form_row::*;
+pub(crate) use icon_label::*;
 pub(crate) use knob::*;
 pub(crate) use loudness_chart::*;
 pub(crate) use mini_curve::*;

@@ -35,7 +35,7 @@ Paths are relative to `src/`.
 | `ui/library_dialog.rs` | The shared libraries dialog (tabs "Add library" and "Manage libraries": folder browser, rename, remove) for the Samples tab and every preset Load dialog; it holds no list, the caller passes rows in and applies the `LibraryEdit`s it gets back. |
 | `ui/gate_ui.rs` | The Gate's editor panel: the transfer-curve graph (Range floor, close line, a dot at the applied gain) and the slow level overlay, no meter; panes Shape (Thres, Range, Ratio, Knee in one row), Envelope (Attack, Hold, Release), Sidechain (Low cut and High cut as label-left rows with hover texts saying they filter only what the gate listens to, inactive without a wrapper sidechain source), Out (Mix, as wide as Sidechain, knob centred), all as tall as the Sidechain pane with knobs on the floor (`widgets::on_floor`, shared with the Compressor); the panel is 10 % wider than the panes need, spread over the four panes in proportion so the row fills it (`pane_widths`). |
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind, `GeneratorPanelCtx`, edits returned. Also in `src/midi_generator/CLAUDE.md`. |
-| `ui/icons.rs` | The app's icon glyphs, named once, each checked to draw under the app's fonts. |
+| `ui/icons.rs` | The app's icon glyphs, named once, each checked to draw under the app's fonts, and the drawn icons (`PaintedIcon`: transport faces, Plug, Link, Folder). A drawn icon in a row of text goes through `widgets::icon_label`, never into the string. |
 | `ui/lfo_macher_ui.rs` | The LFO-macher's editor panel: a header row (Name, the mode dropdown, undo/redo buttons; the same pieces as the automation clip editor's toolbar, the mode in the generator history, Level and Centre read per mode, the run view's middle line reading +0 or x1; the accent is the clip's first track colour), then a row of seven preset thumbnails as wide as the example-run view (fade-in, steady, fade-out; zoom, pan, draggable fade envelopes; a bright middle line and a fainter moved baseline), then the Shape, Rate, Level and Fade panes at one height; returns `LfoEdit`s, sized from its own measured layout. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/limiter_ui.rs` | The Limiter's editor panel, laid out like the Compressor's: the transfer graph, then the shared level overlay (`WaveformOverlay::levels_with_lufs`: input area, output line, one 0..-48 dB axis, no gain line) with the output's momentary LUFS (400 ms K-weighted, `AmplitudeColumns::add_lufs`) as an accent line on the same absolute columns plus its "-x.x LUFS" readout, no meter; panes Ceiling, Release (Auto, Release, Ahead), Detect (TP, Delta, Link), Dither (On, 16/24-bit), all as tall as the tallest with knobs on the floor, pills sized by `pill_width_for`. |
 | `ui/limiter_ui/tests.rs` | Test-only: no meter, the LUFS columns scrolling with the level columns, a sine's loudness, equal pane heights, pill labels fitting, the measured size. |
@@ -85,6 +85,7 @@ Paths are relative to `src/`.
 | `ui/widgets/envelope_edit.rs` | The fade envelope as a polyline, the one under the pointer and the vertical tension drag; shared by the LFO-macher editor and the Tracks lane's clip fades. |
 | `ui/widgets/file_drop.rs` | `OsFileDrop::capture` and `kind_of`: files dragged in from the OS file manager (hovering, dropped, audio / MIDI / other), read once for the main window, the Drum Kit and the instrument editors. |
 | `ui/widgets/form_row.rs` | `form_row` and `fixed_cell`: a form dialog's `label ... controls` row, the label left in a fixed column, the controls right-aligned in the next (the Export dialog and the Bus window). |
+| `ui/widgets/icon_label.rs` | `icon_label` and `icon_label_after`: a row of text led by a glyph or a drawn icon (`icons::RowIcon`), one response, truncated, the icon in the text's colour. |
 | `ui/widgets/inline_rename.rs` | `InlineRename`: the one in-place rename field every renamable thing uses. |
 | `ui/widgets/knob.rs` | The hand-drawn knob, and `GlowSlot`, the automation glow beneath any knob: drag, scroll, double-click resets, right-click value box, Shift+right-click menu (type a value, reset, link to the last moved hardware knob; the box alone beside a docked GUI); `KnobSize`, `KnobFormat`, AHDSR cluster. |
 | `ui/widgets/glow_tests.rs` | Test-only: the automation glow under knobs (`GlowSlot`), plugin, strip and Generic-tab rows, latched and adjust-only. |
@@ -211,7 +212,7 @@ Paths are relative to `src/`.
   for monospace), set up by `fonts::font_definitions()`: DejaVu alone, egui's
   built-in fonts compiled out (`default_fonts` off), no emoji fallback, so a glyph
   DejaVu lacks draws as a box (`icons.rs` checks every icon; Play, Pause, Stop and
-  Record are painted, `icons::paint_transport`). Tight on purpose: `fonts::text_breathing_room` (two
+  Record are painted, `icons::paint_icon`). Tight on purpose: `fonts::text_breathing_room` (two
   measured spaces) is added on top of tabs', pills' and buttons' own
   padding. Anything that measures text headlessly (panel probes, width
   tests) uses `fonts::context()`, a context with these fonts at the

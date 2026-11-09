@@ -2,6 +2,7 @@
 //! tree, the libraries manager window and its edits.
 
 use super::*;
+use crate::ui::widgets::icon_label_after;
 
 /// One configured sample-library root, shown on the Samples tab as a
 /// collapsible tree; `name`/`root` are persisted, `expanded` (the
@@ -354,9 +355,16 @@ impl SlimphonicApp {
                 } else {
                     icons::FOLD_CLOSED
                 };
-                let label = format!("{arrow} {} {name}", icons::FOLDER);
+                let lead = format!("{arrow} ");
                 let response = selectable_row(ui, is_selected, active, |ui| {
-                    truncating_label(ui, label, egui::Sense::click()).on_hover_text(format!(
+                    icon_label_after(
+                        ui,
+                        &lead,
+                        icons::PaintedIcon::Folder,
+                        &name,
+                        egui::Sense::click(),
+                    )
+                    .on_hover_text(format!(
                         "{name}\n\nClick: open or close. {hint} or right-click: rename.",
                         hint = rename_hint()
                     ))

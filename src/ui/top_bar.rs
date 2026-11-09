@@ -291,7 +291,7 @@ impl SlimphonicApp {
                         ui,
                         transport_button_size,
                         false,
-                        icons::TransportIcon::Stop,
+                        icons::PaintedIcon::Stop,
                         off_fill,
                     )
                     .on_hover_text(
@@ -307,7 +307,7 @@ impl SlimphonicApp {
                         ui,
                         transport_button_size,
                         self.recording,
-                        icons::TransportIcon::Record,
+                        icons::PaintedIcon::Record,
                         theme::palette().record_active,
                     )
                     .on_hover_text(
@@ -1701,24 +1701,24 @@ fn claim_texts(tracks: &[crate::Track], device: &crate::midi::DeviceId) -> Vec<S
         .collect()
 }
 
-fn play_button_face(playing: bool) -> (icons::TransportIcon, &'static str) {
+fn play_button_face(playing: bool) -> (icons::PaintedIcon, &'static str) {
     if playing {
-        (icons::TransportIcon::Pause, "Pause (Space)")
+        (icons::PaintedIcon::Pause, "Pause (Space)")
     } else {
-        (icons::TransportIcon::Play, "Play (Space)")
+        (icons::PaintedIcon::Play, "Play (Space)")
     }
 }
 
-/// One transport toggle, its face painted by `icons::paint_transport`.
+/// One transport toggle, its face painted by `icons::paint_icon`.
 fn transport_button(
     ui: &mut egui::Ui,
     size: egui::Vec2,
     on: bool,
-    icon: icons::TransportIcon,
+    icon: icons::PaintedIcon,
     on_fill: egui::Color32,
 ) -> egui::Response {
     daw_toggle_button_painted(ui, size, on, on_fill, |painter, rect, color| {
-        icons::paint_transport(painter, rect, icon, color);
+        icons::paint_icon(painter, rect, icon, color);
     })
 }
 
@@ -1823,7 +1823,7 @@ mod sync_menu_tests {
 mod transport_button_glyph_tests {
     #[test]
     fn the_play_button_shows_pause_while_playing() {
-        use crate::ui::icons::TransportIcon::{Pause, Play};
+        use crate::ui::icons::PaintedIcon::{Pause, Play};
         assert_eq!(super::play_button_face(false).0, Play);
         assert_eq!(super::play_button_face(true).0, Pause);
     }

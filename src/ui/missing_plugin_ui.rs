@@ -131,7 +131,7 @@ fn draw_plugin_file_list(ui: &mut egui::Ui, dir: &mut PathBuf, extension: &str) 
             p.extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case(extension))
         },
-        icons::PLUGIN_FILE,
+        icons::PaintedIcon::Plug,
         "No plugin files here.",
         false,
         false,
