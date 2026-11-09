@@ -183,7 +183,10 @@ fn a_full_log_drops_and_counts_what_does_not_fit() {
     // The engine adds the sink's count to the dropout counter.
     let counters = DropoutCounters::default();
     DropoutCounters::add(&counters.midi_events_dropped, dropped);
-    assert!(counters.snapshot().contains(&("midi_events_dropped", 3)));
+    assert!(counters
+        .snapshot()
+        .iter()
+        .any(|(c, n)| c.name == "midi_events_dropped" && *n == 3));
 }
 
 #[test]

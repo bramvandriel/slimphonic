@@ -79,7 +79,7 @@ fn bench_mix_callback_cost_log() {
          per 256-frame block (median of 9 interleaved x {BATCH}); ring drops: {}",
         off[4],
         on[4],
-        harness.dropouts.snapshot().iter().find(|(n, _)| *n == "cost_log_dropped").unwrap().1
+        harness.dropouts.snapshot().iter().find(|(n, _)| n.name == "cost_log_dropped").unwrap().1
     );
 }
 
@@ -1098,7 +1098,7 @@ fn bench_expression_block() {
             .dropouts
             .snapshot()
             .iter()
-            .find(|(n, _)| *n == "midi_events_dropped")
+            .find(|(n, _)| n.name == "midi_events_dropped")
             .unwrap()
             .1;
         let mut all: Vec<f64> = times[which].iter().flatten().copied().collect();

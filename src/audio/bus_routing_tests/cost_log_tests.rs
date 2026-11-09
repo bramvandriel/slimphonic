@@ -16,7 +16,7 @@ fn count(dropouts: &DropoutCounters, name: &str) -> u64 {
     dropouts
         .snapshot()
         .iter()
-        .find(|(n, _)| *n == name)
+        .find(|(n, _)| n.name == name)
         .unwrap_or_else(|| panic!("no counter {name}"))
         .1
 }
@@ -262,7 +262,7 @@ fn a_full_ring_drops_the_entry_and_counts_cost_log_dropped() {
     let snapshot = harness.dropouts.snapshot();
     let mut without = snapshot;
     for (name, n) in without.iter_mut() {
-        if *name == "cost_log_dropped" {
+        if name.name == "cost_log_dropped" {
             *n = 0;
         }
     }

@@ -44,11 +44,6 @@ pub(crate) enum NoteMessage {
 }
 
 impl OutMessage for NoteMessage {
-    const FILLER: Self = Self::NoteOff {
-        channel: 0,
-        key: 0,
-        velocity: 0,
-    };
     type Held = HeldNotes;
 
     fn bytes(self) -> ([u8; 3], usize) {

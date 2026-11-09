@@ -1956,7 +1956,7 @@ fn destroyed_editor_live_recreates() {
             let (mut overruns, mut lost) = (0, Vec::new());
             if let (Some(now), Some(at)) = (self.dropouts(), self.dropouts_at) {
                 for ((name, n), (_, before)) in now.iter().zip(at.iter()) {
-                    match (*name, n - before) {
+                    match (name.name, n - before) {
                         (_, 0) => {}
                         ("overrun_blocks", d) => overruns = d,
                         (name, d) => lost.push(format!("{name} {d}")),

@@ -505,7 +505,7 @@ fn counter(harness: &MixHarness, name: &str) -> u64 {
         .dropouts
         .snapshot()
         .iter()
-        .find(|(n, _)| *n == name)
+        .find(|(n, _)| n.name == name)
         .map(|(_, v)| *v)
         .unwrap()
 }

@@ -609,7 +609,7 @@ impl Rig {
             .dropouts()
             .snapshot()
             .iter()
-            .find(|(n, _)| *n == name)
+            .find(|(n, _)| n.name == name)
             .unwrap()
             .1
     }

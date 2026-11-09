@@ -218,7 +218,7 @@ impl SlimphonicApp {
             .dropouts()
             .snapshot()
             .iter()
-            .map(|(name, value)| format!("{name}={value}"))
+            .map(|(counter, value)| format!("{}={value}", counter.name))
             .collect();
         smoke_line(
             secs,

@@ -73,32 +73,202 @@ pub struct DropoutCounters {
     pub input_feed_missed: AtomicU64,
 }
 
-/// A `DropoutCounters` reading: each counter's name and value, in a fixed
-/// order.
-pub type DropoutSnapshot = [(&'static str, u64); 19];
+/// How many counters there are; `named` returns exactly this many.
+const COUNTER_COUNT: usize = 19;
+
+/// What the CPU popup's four default readings are called and mean.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reading {
+    Gaps,
+    Late,
+    OtherAudio,
+    Midi,
+}
+
+impl Reading {
+    /// The popup's four readings, in the order it shows them.
+    pub const ALL: [Reading; 4] = [
+        Reading::Gaps,
+        Reading::Late,
+        Reading::OtherAudio,
+        Reading::Midi,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Reading::Gaps => "Gaps in the sound",
+            Reading::Late => "Blocks rendered too late",
+            Reading::OtherAudio => "Other lost audio",
+            Reading::Midi => "Lost MIDI events",
+        }
+    }
+
+    pub fn hover(self) -> &'static str {
+        match self {
+            Reading::Gaps => "The audio device ran dry (xruns): you heard a click or a gap.",
+            Reading::Late => {
+                "A block took longer than its time to render (overrun_blocks); often heard as a gap."
+            }
+            Reading::OtherAudio => {
+                "A block or a plugin's output was lost another way: a crash caught in a block, a \
+                 busy plugin, a stream error, or recorded or monitored input that was lost."
+            }
+            Reading::Midi => {
+                "Notes or controller events that were dropped on the way to a plugin, a recording \
+                 or a MIDI port."
+            }
+        }
+    }
+}
+
+/// What a counter counts, which decides where it shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CounterKind {
+    /// Lost sound or MIDI: in the popup's total and in one reading.
+    Loss(Reading),
+    /// A plugin asked for a restart: not a loss live, a gap in an offline render
+    /// (`lost_offline`).
+    Requested,
+    /// Describes the track graph or the cause log, not a loss.
+    Diagnostic,
+}
+
+/// One counter's identity: its name, kind and the line the popup's Details list shows.
+#[derive(Clone, Copy, Debug)]
+pub struct Counter {
+    pub name: &'static str,
+    pub kind: CounterKind,
+    pub label: &'static str,
+    /// An offline render that counted any of these has a gap in its file
+    /// (`RenderEnd::lost_blocks`).
+    pub gap_when_offline: bool,
+}
+
+impl Counter {
+    const fn new(name: &'static str, kind: CounterKind) -> Self {
+        Self {
+            name,
+            kind,
+            label: name,
+            gap_when_offline: false,
+        }
+    }
+
+    /// Marks a counter whose every count is a gap in an offline render.
+    const fn gap_offline(mut self) -> Self {
+        self.gap_when_offline = true;
+        self
+    }
+
+    /// A diagnostic, which the Details list marks as not counted.
+    const fn diagnostic(name: &'static str, label: &'static str) -> Self {
+        Self {
+            name,
+            kind: CounterKind::Diagnostic,
+            label,
+            gap_when_offline: false,
+        }
+    }
+
+    /// Counted in the popup's total and one of its readings.
+    pub fn is_loss(&self) -> bool {
+        matches!(self.kind, CounterKind::Loss(_))
+    }
+}
+
+/// A `DropoutCounters` reading: each counter and its value, in a fixed order.
+pub type DropoutSnapshot = [(Counter, u64); COUNTER_COUNT];
 
 impl DropoutCounters {
-    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 19] {
+    pub(super) fn named(&self) -> [(Counter, &AtomicU64); COUNTER_COUNT] {
+        use CounterKind::Loss;
+        use Reading::*;
         [
-            ("overrun_blocks", &self.overrun_blocks),
-            ("xruns", &self.xruns),
-            ("stream_errors", &self.stream_errors),
-            ("panicked_blocks", &self.panicked_blocks),
-            ("tempo_map_missed", &self.tempo_map_missed),
-            ("lost_instrument_lock", &self.lost_instrument_lock),
-            ("lost_effect_lock", &self.lost_effect_lock),
-            ("take_audio_lost", &self.take_audio_lost),
-            ("monitor_overflows", &self.monitor_overflows),
-            ("monitor_starved", &self.monitor_starved),
-            ("plugin_restarts", &self.plugin_restarts),
-            ("midi_capture_dropped", &self.midi_capture_dropped),
-            ("midi_events_dropped", &self.midi_events_dropped),
-            ("graph_buffer_miss", &self.graph_buffer_miss),
-            ("graph_serial_blocks", &self.graph_serial_blocks),
-            ("graph_worker_late", &self.graph_worker_late),
-            ("graph_backoffs", &self.graph_backoffs),
-            ("cost_log_dropped", &self.cost_log_dropped),
-            ("input_feed_missed", &self.input_feed_missed),
+            (
+                Counter::new("overrun_blocks", Loss(Late)),
+                &self.overrun_blocks,
+            ),
+            (Counter::new("xruns", Loss(Gaps)), &self.xruns),
+            (
+                Counter::new("stream_errors", Loss(OtherAudio)),
+                &self.stream_errors,
+            ),
+            (
+                Counter::new("panicked_blocks", Loss(OtherAudio)).gap_offline(),
+                &self.panicked_blocks,
+            ),
+            (
+                Counter::new("tempo_map_missed", Loss(OtherAudio)).gap_offline(),
+                &self.tempo_map_missed,
+            ),
+            (
+                Counter::new("lost_instrument_lock", Loss(OtherAudio)).gap_offline(),
+                &self.lost_instrument_lock,
+            ),
+            (
+                Counter::new("lost_effect_lock", Loss(OtherAudio)).gap_offline(),
+                &self.lost_effect_lock,
+            ),
+            (
+                Counter::new("take_audio_lost", Loss(OtherAudio)),
+                &self.take_audio_lost,
+            ),
+            (
+                Counter::new("monitor_overflows", Loss(OtherAudio)),
+                &self.monitor_overflows,
+            ),
+            (
+                Counter::new("monitor_starved", Loss(OtherAudio)),
+                &self.monitor_starved,
+            ),
+            (
+                Counter::new("plugin_restarts", CounterKind::Requested).gap_offline(),
+                &self.plugin_restarts,
+            ),
+            (
+                Counter::new("midi_capture_dropped", Loss(Midi)),
+                &self.midi_capture_dropped,
+            ),
+            (
+                Counter::new("midi_events_dropped", Loss(Midi)),
+                &self.midi_events_dropped,
+            ),
+            (
+                Counter::diagnostic("graph_buffer_miss", "graph buffer misses (not counted)"),
+                &self.graph_buffer_miss,
+            ),
+            (
+                Counter::diagnostic(
+                    "graph_serial_blocks",
+                    "blocks the graph ran serially (not counted)",
+                ),
+                &self.graph_serial_blocks,
+            ),
+            (
+                Counter::diagnostic(
+                    "graph_worker_late",
+                    "graph runs with a late worker (not counted)",
+                ),
+                &self.graph_worker_late,
+            ),
+            (
+                Counter::diagnostic(
+                    "graph_backoffs",
+                    "workers given back to other programs (not counted)",
+                ),
+                &self.graph_backoffs,
+            ),
+            (
+                Counter::diagnostic(
+                    "cost_log_dropped",
+                    "cause-log entries dropped (not counted)",
+                ),
+                &self.cost_log_dropped,
+            ),
+            (
+                Counter::new("input_feed_missed", Loss(OtherAudio)),
+                &self.input_feed_missed,
+            ),
         ]
     }
 
@@ -114,7 +284,7 @@ impl DropoutCounters {
 
     pub fn snapshot(&self) -> DropoutSnapshot {
         self.named()
-            .map(|(name, c)| (name, c.load(Ordering::Relaxed)))
+            .map(|(counter, c)| (counter, c.load(Ordering::Relaxed)))
     }
 
     pub fn reset(&self) {
@@ -132,21 +302,34 @@ impl DropoutCounters {
     }
 }
 
-/// The number the Top menu's "⚠ N" shows: every counter except
-/// `stream_errors`, which describes the backend rather than a lost block,
-/// `plugin_restarts`, which a plugin asked for, the `graph_*` counters,
-/// diagnostics of the track graph, and `cost_log_dropped`.
+/// The number the Top menu's "⚠ N" shows: the sum of the counters that are losses.
 pub fn dropout_total(snapshot: &DropoutSnapshot) -> u64 {
     snapshot
         .iter()
-        .filter(|(name, _)| {
-            !matches!(
-                *name,
-                "stream_errors" | "plugin_restarts" | "cost_log_dropped"
-            ) && !name.starts_with("graph_")
-        })
+        .filter(|(counter, _)| counter.is_loss())
         .map(|(_, n)| n)
         .sum()
+}
+
+/// What one of the popup's four readings sums.
+pub fn dropout_reading(snapshot: &DropoutSnapshot, reading: Reading) -> u64 {
+    snapshot
+        .iter()
+        .filter(|(counter, _)| counter.kind == CounterKind::Loss(reading))
+        .map(|(_, n)| n)
+        .sum()
+}
+
+/// What a GUI-side reader has already added to the counters from a queue whose
+/// drops only the queue knows (`DropsSeen::new_drops`).
+#[derive(Default)]
+pub struct DropsSeen(AtomicU64);
+
+impl DropsSeen {
+    /// GUI thread: how many drops `total` holds beyond the last call's.
+    pub fn new_drops(&self, total: u64) -> u64 {
+        total.saturating_sub(self.0.swap(total, Ordering::Relaxed))
+    }
 }
 
 /// `name=value` for every non-zero counter, space-separated (test messages).
@@ -155,7 +338,7 @@ pub fn dropout_breakdown(snapshot: &DropoutSnapshot) -> String {
     snapshot
         .iter()
         .filter(|(_, n)| *n > 0)
-        .map(|(name, n)| format!("{name}={n}"))
+        .map(|(counter, n)| format!("{}={n}", counter.name))
         .collect::<Vec<_>>()
         .join(" ")
 }

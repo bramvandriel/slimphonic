@@ -1153,6 +1153,7 @@ impl SlimphonicApp {
         self.refresh_marker_takes();
         self.note_routing_changes_in_takes();
         self.collect_input_losses();
+        self.collect_midi_queue_drops();
         self.report_take_losses();
         self.complete_ready_takes();
         self.reap_synced_takes();
@@ -1193,6 +1194,28 @@ impl SlimphonicApp {
             seen.insert(track.id, (key, now));
         }
         self.takes.input_losses_seen = seen;
+    }
+
+    /// Folds the events the live-event rings, the MIDI clock ring and the note-out rings
+    /// refused since the last frame into `midi_events_dropped`.
+    fn collect_midi_queue_drops(&self) {
+        let Some(audio) = &self.audio else { return };
+        let live: u64 = self
+            .tracks
+            .iter()
+            .map(|t| t.track.live_events.take_new_drops())
+            .sum();
+        let notes: u64 = self
+            .hardware_buses
+            .midi_runs
+            .values()
+            .map(|run| run.queue.take_new_drops())
+            .sum();
+        let clock = audio.midi_clock_out_queue().take_new_drops();
+        audio
+            .dropouts()
+            .midi_events_dropped
+            .fetch_add(live + notes + clock, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Says in the status bar, as it happens, when a running take lost
@@ -2080,6 +2103,45 @@ mod arm_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An app on the fake backend, for the per-frame passes that read the engine.
+    fn app_on_fake_backend() -> SlimphonicApp {
+        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+    }
+
+    fn lost_midi_events(app: &SlimphonicApp) -> u64 {
+        let snapshot = app.audio.as_ref().unwrap().dropouts().snapshot();
+        crate::audio::dropout_reading(&snapshot, crate::audio::Reading::Midi)
+    }
+
+    #[test]
+    fn a_full_clock_out_queue_shows_in_lost_midi_events() {
+        let app = app_on_fake_backend();
+        let queue = app.audio.as_ref().unwrap().midi_clock_out_queue();
+        for i in 0..crate::midi_sync::clock_out::QUEUE_CAPACITY as u64 + 5 {
+            queue.push(i, crate::midi_sync::clock_out::ClockMessage::Tick);
+        }
+        app.collect_midi_queue_drops();
+        assert_eq!(lost_midi_events(&app), 5);
+        app.collect_midi_queue_drops();
+        assert_eq!(lost_midi_events(&app), 5, "a drop is added once");
+    }
+
+    #[test]
+    fn a_full_live_event_ring_shows_in_lost_midi_events() {
+        let mut app = app_on_fake_backend();
+        let idx = app.add_track_with_name("Keys".to_string());
+        let track = app.tracks[idx].track.clone();
+        for i in 0..2000u32 {
+            track.note_on((i % 100) as u8, 90);
+        }
+        let dropped = track.live_events.dropped();
+        assert!(dropped > 0, "the ring really overflowed");
+        app.collect_midi_queue_drops();
+        assert_eq!(lost_midi_events(&app), dropped);
+    }
 
     #[test]
     fn short_source_name_prefers_the_product_name_over_the_description() {

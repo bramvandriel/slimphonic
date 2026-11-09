@@ -1563,3 +1563,28 @@ fn the_same_after_an_export() {
     assert_eq!(*seen.lock_ignore_poison(), vec![96_000]);
     assert_eq!(engine.oversampling_factor(), 1);
 }
+
+#[test]
+fn an_offline_render_counts_a_plugin_restart_as_a_lost_block() {
+    let end = |counter: &str| {
+        let counters = DropoutCounters::default();
+        let (_, c) = counters
+            .named()
+            .into_iter()
+            .find(|(k, _)| k.name == counter)
+            .unwrap();
+        c.fetch_add(1, Ordering::Relaxed);
+        RenderEnd {
+            result: Err(RenderError::Cancelled),
+            dropouts: counters.snapshot(),
+            stream_error: None,
+        }
+    };
+    assert_eq!(end("plugin_restarts").lost_blocks(), 1);
+    assert_eq!(end("lost_effect_lock").lost_blocks(), 1);
+    assert_eq!(
+        end("xruns").lost_blocks(),
+        0,
+        "a live-only counter is no gap"
+    );
+}

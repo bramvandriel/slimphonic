@@ -134,7 +134,7 @@ fn stream_events_reach_the_dropout_counters() {
             .dropouts()
             .snapshot()
             .iter()
-            .find(|(n, _)| *n == name)
+            .find(|(n, _)| n.name == name)
             .map(|(_, v)| *v)
             .unwrap()
     };

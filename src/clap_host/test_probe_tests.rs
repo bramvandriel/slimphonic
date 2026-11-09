@@ -749,7 +749,7 @@ fn the_probe_restarts_through_the_host_while_the_engine_renders() {
     let counter = |app: &crate::SlimphonicApp, name: &str| {
         let audio = app.audio.as_ref().unwrap();
         let snapshot = audio.dropouts().snapshot();
-        snapshot.iter().find(|(n, _)| *n == name).unwrap().1
+        snapshot.iter().find(|(n, _)| n.name == name).unwrap().1
     };
     let calls = || {
         decode_probe_calls(

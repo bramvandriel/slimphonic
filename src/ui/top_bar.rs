@@ -212,63 +212,6 @@ fn workers_text(real_time: usize, wanted: usize) -> (String, bool) {
 const WORKERS_SHORT_HOVER: &str = "RealtimeKit refused some workers. The mixer renders only on \
     real-time workers, so fewer cores share the work and a heavy song overruns sooner.";
 
-/// The dropout list's name for a counter: the graph's two diagnostics (not in
-/// the total) read as words, the rest keep their counter names.
-fn dropout_label(name: &str) -> &str {
-    match name {
-        "graph_buffer_miss" => "graph buffer misses (not counted)",
-        "graph_serial_blocks" => "blocks the graph ran serially (not counted)",
-        "graph_worker_late" => "graph runs with a late worker (not counted)",
-        "graph_backoffs" => "workers given back to other programs (not counted)",
-        "cost_log_dropped" => "cause-log entries dropped (not counted)",
-        other => other,
-    }
-}
-/// The four readings the CPU popup shows by default, each a sum of counters:
-/// what a user can hear or lose. The full list stays under "Details".
-fn dropout_summary(snapshot: &audio::DropoutSnapshot) -> [(&'static str, &'static str, u64); 4] {
-    let sum = |names: &[&str]| -> u64 {
-        snapshot
-            .iter()
-            .filter(|(name, _)| names.contains(name))
-            .map(|(_, n)| n)
-            .sum()
-    };
-    [
-        (
-            "Gaps in the sound",
-            "The audio device ran dry (xruns): you heard a click or a gap.",
-            sum(&["xruns"]),
-        ),
-        (
-            "Blocks rendered too late",
-            "A block took longer than its time to render (overrun_blocks); often heard as a gap.",
-            sum(&["overrun_blocks"]),
-        ),
-        (
-            "Other lost audio",
-            "A block or a plugin's output was lost another way: a crash caught in a block, a \
-             busy plugin, a stream error, or recorded or monitored input that was lost.",
-            sum(&[
-                "stream_errors",
-                "panicked_blocks",
-                "tempo_map_missed",
-                "lost_instrument_lock",
-                "lost_effect_lock",
-                "take_audio_lost",
-                "monitor_overflows",
-                "monitor_starved",
-                "input_feed_missed",
-            ]),
-        ),
-        (
-            "Lost MIDI events",
-            "Notes or controller events that were dropped on the way to a plugin or a recording.",
-            sum(&["midi_capture_dropped", "midi_events_dropped"]),
-        ),
-    ]
-}
-
 /// One width for the Top menu's dialog buttons (Audio, Controls, MIDI, Links): the widest of
 /// their labels, so they line up and the MIDI button's note readout never shifts the row.
 pub(crate) fn top_menu_button_width(ui: &egui::Ui) -> f32 {
@@ -1454,9 +1397,10 @@ impl SlimphonicApp {
             egui::RichText::new(format!("{total} since the last reset"))
                 .color(ui.visuals().warn_fg_color),
         );
-        for (label, hover, n) in dropout_summary(&snapshot) {
+        for reading in audio::Reading::ALL {
+            let n = audio::dropout_reading(&snapshot, reading);
             ui.horizontal(|ui| {
-                ui.label(label).on_hover_text(hover);
+                ui.label(reading.title()).on_hover_text(reading.hover());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(n.to_string());
                 });
@@ -1466,9 +1410,9 @@ impl SlimphonicApp {
             .id_salt("dropout_details")
             .default_open(false)
             .show(ui, |ui| {
-                for (name, n) in snapshot {
+                for (counter, n) in snapshot {
                     ui.horizontal(|ui| {
-                        ui.weak(dropout_label(name));
+                        ui.weak(counter.label);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.weak(n.to_string());
                         });
@@ -2956,26 +2900,36 @@ mod cpu_popup_tests {
 
 #[cfg(test)]
 mod dropout_summary_tests {
-    use super::*;
+    use crate::audio::{dropout_reading, dropout_total, DropoutCounters, Reading};
+    use std::sync::atomic::Ordering;
 
-    #[test]
-    fn the_four_readings_cover_every_counted_counter_once() {
-        let mut snapshot = crate::audio::DropoutCounters::default().snapshot();
+    /// A snapshot where counter `i` holds `1 << i`, so a sum names its members.
+    fn distinct_snapshot() -> crate::audio::DropoutSnapshot {
+        let mut snapshot = DropoutCounters::default().snapshot();
         for (i, (_, n)) in snapshot.iter_mut().enumerate() {
             *n = 1 << i;
         }
-        let shown: u64 = dropout_summary(&snapshot).iter().map(|(_, _, n)| n).sum();
-        // Everything in the dropout total except plugin restarts (not a loss).
-        let counted: u64 = snapshot
+        snapshot
+    }
+
+    #[test]
+    fn the_popup_heading_is_the_sum_of_the_four_readings() {
+        let snapshot = distinct_snapshot();
+        let readings: u64 = Reading::ALL
             .iter()
-            .filter(|(name, _)| {
-                !name.starts_with("graph_")
-                    && *name != "cost_log_dropped"
-                    && *name != "plugin_restarts"
-            })
-            .map(|(_, n)| n)
+            .map(|r| dropout_reading(&snapshot, *r))
             .sum();
-        assert_eq!(shown, counted);
+        assert_eq!(readings, dropout_total(&snapshot));
+        assert!(readings > 0);
+    }
+
+    #[test]
+    fn a_stream_error_counts_in_the_heading_and_in_other_lost_audio() {
+        let counters = DropoutCounters::default();
+        counters.stream_errors.fetch_add(1, Ordering::Relaxed);
+        let snapshot = counters.snapshot();
+        assert_eq!(dropout_total(&snapshot), 1);
+        assert_eq!(dropout_reading(&snapshot, Reading::OtherAudio), 1);
     }
 }
 

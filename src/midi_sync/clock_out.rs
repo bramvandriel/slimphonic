@@ -3,9 +3,6 @@
 //! here calls midir, allocates or blocks; messages go into a fixed ring
 //! (`OutQueue`) that `sender.rs`'s thread drains and sends on time.
 
-use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-
 /// Clock ticks per quarter note (the MIDI standard).
 pub(crate) const PPQN: i64 = 24;
 /// Ticks per Song Position Pointer unit (a sixteenth note).
@@ -24,7 +21,6 @@ pub(crate) enum ClockMessage {
 }
 
 impl OutMessage for ClockMessage {
-    const FILLER: Self = Self::Tick;
     type Held = RunningClock;
 
     fn bytes(self) -> ([u8; 3], usize) {
@@ -286,10 +282,9 @@ impl DueTimeSmoother {
     }
 }
 
-/// What a sender thread can send: up to three wire bytes, a filler value
-/// for the ring's unused slots, and the state to undo when the sender stops.
-pub(crate) trait OutMessage: Copy {
-    const FILLER: Self;
+/// What a sender thread can send: up to three wire bytes, and the state to undo when the
+/// sender stops.
+pub(crate) trait OutMessage: Copy + Send {
     /// What the thread remembers of the messages it sent (`Held`).
     type Held: Held<Self>;
     /// The wire bytes, and how many of the three are used.
@@ -312,21 +307,11 @@ pub(crate) const QUEUE_CAPACITY: usize = 1024;
 /// sender thread) ring of `(due time in ns, message)`: wait-free on both
 /// sides, allocated once. One ring for the clock and for notes.
 pub(crate) struct OutQueue<M: OutMessage> {
-    slots: Box<[UnsafeCell<(u64, M)>]>,
-    /// Next slot to read; written by the consumer only.
-    head: AtomicUsize,
-    /// Next slot to write; written by the producer only.
-    tail: AtomicUsize,
-    dropped: AtomicU32,
+    ring: rt_handoff::SpscQueue<(u64, M)>,
+    drops_seen: crate::audio::DropsSeen,
 }
 
 pub(crate) type ClockOutQueue = OutQueue<ClockMessage>;
-
-// The consumer only reads slots strictly below `tail`, the producer only
-// writes slots at or above it and never catches up to `head`, so no slot
-// is touched by both sides at once.
-unsafe impl<M: OutMessage> Sync for OutQueue<M> {}
-unsafe impl<M: OutMessage> Send for OutQueue<M> {}
 
 impl<M: OutMessage> Default for OutQueue<M> {
     fn default() -> Self {
@@ -336,50 +321,31 @@ impl<M: OutMessage> Default for OutQueue<M> {
 
 impl<M: OutMessage> OutQueue<M> {
     pub(crate) fn new() -> Self {
-        let slots: Vec<_> = (0..QUEUE_CAPACITY)
-            .map(|_| UnsafeCell::new((0, M::FILLER)))
-            .collect();
         Self {
-            slots: slots.into_boxed_slice(),
-            head: AtomicUsize::new(0),
-            tail: AtomicUsize::new(0),
-            dropped: AtomicU32::new(0),
+            ring: rt_handoff::SpscQueue::new(QUEUE_CAPACITY),
+            drops_seen: Default::default(),
         }
     }
 
     /// Producer (the audio callback). A full ring drops the message and
     /// counts it: only possible if the sender thread stalled for seconds.
     pub(crate) fn push(&self, due_ns: u64, message: M) {
-        let tail = self.tail.load(Ordering::Relaxed);
-        let head = self.head.load(Ordering::Acquire);
-        if tail.wrapping_sub(head) >= QUEUE_CAPACITY {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        // SAFETY: slot `tail` is at or above `tail`, only this producer
-        // writes there, and it isn't yet visible to the consumer.
-        unsafe { *self.slots[tail % QUEUE_CAPACITY].get() = (due_ns, message) };
-        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        self.ring.try_push((due_ns, message));
     }
 
     /// Consumer (the sender thread).
     pub(crate) fn pop(&self) -> Option<(u64, M)> {
-        let head = self.head.load(Ordering::Relaxed);
-        let tail = self.tail.load(Ordering::Acquire);
-        if head == tail {
-            return None;
-        }
-        // SAFETY: slot `head` is strictly below `tail`, which the
-        // producer no longer touches.
-        let item = unsafe { *self.slots[head % QUEUE_CAPACITY].get() };
-        self.head.store(head.wrapping_add(1), Ordering::Release);
-        Some(item)
+        self.ring.pop()
     }
 
     /// Messages dropped because the ring was full, since construction.
-    #[cfg(test)]
-    pub(crate) fn dropped(&self) -> u32 {
-        self.dropped.load(Ordering::Relaxed)
+    pub(crate) fn dropped(&self) -> u64 {
+        self.ring.dropped()
+    }
+
+    /// GUI thread: the drops since the last call, for the dropout counters.
+    pub(crate) fn take_new_drops(&self) -> u64 {
+        self.drops_seen.new_drops(self.dropped())
     }
 }
 

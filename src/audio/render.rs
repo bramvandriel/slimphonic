@@ -531,16 +531,7 @@ impl RenderEnd {
     pub fn lost_blocks(&self) -> u64 {
         self.dropouts
             .iter()
-            .filter(|(name, _)| {
-                matches!(
-                    *name,
-                    "lost_instrument_lock"
-                        | "lost_effect_lock"
-                        | "panicked_blocks"
-                        | "tempo_map_missed"
-                        | "plugin_restarts"
-                )
-            })
+            .filter(|(counter, _)| counter.gap_when_offline)
             .map(|(_, n)| n)
             .sum()
     }

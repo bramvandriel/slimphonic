@@ -86,13 +86,13 @@ fn a_busy_instrument_counts_one_lost_instrument_block() {
 }
 
 #[test]
-fn dropout_total_leaves_out_stream_errors_and_breakdown_lists_non_zero_ones() {
+fn dropout_total_counts_stream_errors_and_breakdown_lists_non_zero_ones() {
     let counters = DropoutCounters::default();
     counters.stream_errors.fetch_add(3, Ordering::Relaxed);
     counters.xruns.fetch_add(2, Ordering::Relaxed);
     counters.lost_effect_lock.fetch_add(1, Ordering::Relaxed);
     let snapshot = counters.snapshot();
-    assert_eq!(dropout_total(&snapshot), 3);
+    assert_eq!(dropout_total(&snapshot), 6);
     assert_eq!(
         dropout_breakdown(&snapshot),
         "xruns=2 stream_errors=3 lost_effect_lock=1"
@@ -656,7 +656,7 @@ fn a_panicked_block_leaves_the_extra_outputs_silent() {
         .dropouts()
         .snapshot()
         .iter()
-        .find(|(name, _)| *name == "panicked_blocks")
+        .find(|(name, _)| name.name == "panicked_blocks")
         .map(|(_, v)| *v);
     assert_eq!(panicked, Some(1), "the setup panicked");
     assert!(

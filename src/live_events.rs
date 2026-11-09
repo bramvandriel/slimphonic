@@ -19,7 +19,7 @@
 
 use crate::lock::LockIgnorePoison;
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -262,7 +262,8 @@ pub struct LiveEventQueue {
     /// Next slot to write; written by producers only, under `producer`.
     tail: AtomicUsize,
     producer: Mutex<()>,
-    dropped: AtomicU32,
+    dropped: AtomicU64,
+    drops_seen: crate::audio::DropsSeen,
 }
 
 // The consumer reads slots strictly below `tail` and producers write
@@ -296,7 +297,8 @@ impl LiveEventQueue {
             head: AtomicUsize::new(0),
             tail: AtomicUsize::new(0),
             producer: Mutex::new(()),
-            dropped: AtomicU32::new(0),
+            dropped: AtomicU64::new(0),
+            drops_seen: Default::default(),
         }
     }
 
@@ -349,9 +351,13 @@ impl LiveEventQueue {
     }
 
     /// Events dropped because the ring was full, since construction.
-    #[cfg(test)]
-    pub fn dropped(&self) -> u32 {
+    pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// GUI thread: the drops since the last call, for the dropout counters.
+    pub fn take_new_drops(&self) -> u64 {
+        self.drops_seen.new_drops(self.dropped())
     }
 }
 
@@ -488,7 +494,7 @@ mod tests {
         }
         assert_eq!(
             q.dropped(),
-            10 + NOTE_RESERVE as u32,
+            10 + NOTE_RESERVE as u64,
             "refused past the reserve"
         );
         for note in 0..NOTE_RESERVE {
@@ -500,7 +506,7 @@ mod tests {
         }
         assert_eq!(
             q.dropped(),
-            10 + NOTE_RESERVE as u32,
+            10 + NOTE_RESERVE as u64,
             "the reserve took the note-ons"
         );
         q.push(LiveEvent::NoteOn {
@@ -510,7 +516,7 @@ mod tests {
         });
         assert_eq!(
             q.dropped(),
-            11 + NOTE_RESERVE as u32,
+            11 + NOTE_RESERVE as u64,
             "a note-on past the capacity"
         );
         for i in 0..HELD_NOTE_SLOTS {
@@ -519,7 +525,7 @@ mod tests {
                 channel: (i / 128) as u8,
             });
         }
-        assert_eq!(q.dropped(), 11 + NOTE_RESERVE as u32, "every note-off fit");
+        assert_eq!(q.dropped(), 11 + NOTE_RESERVE as u64, "every note-off fit");
         assert_eq!(queued(&q), CAPACITY + HELD_NOTE_SLOTS);
     }
 

@@ -16,7 +16,7 @@ fn count(dropouts: &DropoutCounters, name: &str) -> u64 {
     dropouts
         .snapshot()
         .iter()
-        .find(|(n, _)| *n == name)
+        .find(|(n, _)| n.name == name)
         .unwrap_or_else(|| panic!("no counter {name}"))
         .1
 }
