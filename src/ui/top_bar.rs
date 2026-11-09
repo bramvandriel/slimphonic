@@ -1192,7 +1192,7 @@ impl SlimphonicApp {
                         } else {
                             let current = crate::settings::BackendSetting::from_policy(policy);
                             crate::ui::widgets::dropdown(ui, "settings_backend_combo", crate::ui::widgets::DropdownOpts::new(state.label.clone()).width(150.0), |ui| {
-                                for option in crate::settings::BackendSetting::ALL {
+                                for &option in <crate::settings::BackendSetting as StoredId>::ALL {
                                     if ui.selectable_label(current == option, option.label()).clicked() && current != option {
                                         backend_choice = Some(option);
                                     }
@@ -3078,17 +3078,18 @@ mod stream_change_tests {
     fn the_backend_row_offers_retry_only_on_a_fallback_under_auto() {
         use crate::audio_backend::auto::BackendPolicy;
         let cpal = crate::audio_backend::cpal::CpalBackend::NAME;
-        let on_preferred = backend_row_state(BackendPolicy::Auto, "jack", false, "jack");
+        let jack = crate::audio_backend::BackendId::Jack.name();
+        let on_preferred = backend_row_state(BackendPolicy::Auto, jack, false, jack);
         assert_eq!(on_preferred.label, "Auto (running JACK)");
         assert!(!on_preferred.retry_shown && !on_preferred.read_only);
-        let fallen = backend_row_state(BackendPolicy::Auto, cpal, false, "jack");
+        let fallen = backend_row_state(BackendPolicy::Auto, cpal, false, jack);
         assert_eq!(fallen.label, "Auto (running ALSA)");
         assert!(fallen.retry_shown);
-        let pinned = backend_row_state(BackendPolicy::Only("jack"), cpal, false, "jack");
+        let pinned = backend_row_state(BackendPolicy::Only(jack), cpal, false, jack);
         assert_eq!(pinned.label, "JACK");
         assert!(!pinned.retry_shown, "a pinned choice never falls back");
-        let forced = backend_row_state(BackendPolicy::Only("jack"), "jack", true, "jack");
+        let forced = backend_row_state(BackendPolicy::Only(jack), jack, true, jack);
         assert!(forced.read_only && !forced.retry_shown);
-        assert!(backend_row_state(BackendPolicy::Auto, cpal, true, "jack").read_only);
+        assert!(backend_row_state(BackendPolicy::Auto, cpal, true, jack).read_only);
     }
 }

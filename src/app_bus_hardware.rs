@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::app_state::{Listening, Measurement, MidiOutRun};
 use crate::audio::{HardwareOut, MidiOutTarget};
-use crate::audio_backend::{ExtraOutput, OutputDevice};
+use crate::audio_backend::{ExtraOutput, ExtraOutputsError, OutputDevice};
 use crate::audio_input::{InputChannels, InputPick};
 use crate::hardware_latency::{self, Outcome, PingPlan};
 use crate::midi::note_sender::{NoteOutQueue, NoteSender};
@@ -1956,10 +1956,14 @@ impl SlimphonicApp {
         };
         self.hardware_buses.outputs = outputs;
         if let Err(e) = result {
-            self.status_message = Some(if e == "needs JACK" {
-                "An Audio Output Bus needs JACK on this system".to_string()
-            } else {
-                format!("Audio Output Bus: {e}")
+            self.status_message = Some(match e {
+                ExtraOutputsError::Unsupported { backend } => {
+                    format!(
+                        "An Audio Output Bus needs {} on this system",
+                        backend.label()
+                    )
+                }
+                ExtraOutputsError::Failed(why) => format!("Audio Output Bus: {why}"),
             });
         }
     }

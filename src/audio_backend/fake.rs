@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 use super::worker_context::{next_generation, CallbackPriority, WorkerContext, WorkerContextKind};
 use super::{
     frames_to_ns, run_block, AudioBackend, AudioStream, BlockTiming, DeviceInfo, ExtraOutput,
-    ExtraOutputs, FrameClock, OutputDevice, Process, StreamCallbacks, StreamEvents, StreamFormat,
-    StreamRequest, MAX_EXTRA_OUTPUTS,
+    ExtraOutputs, ExtraOutputsError, FrameClock, OutputDevice, Process, StreamCallbacks,
+    StreamEvents, StreamFormat, StreamRequest, MAX_EXTRA_OUTPUTS,
 };
 use crate::audio_input::{
     AudioInputBackend, DeviceProducer, DeviceRegistry, InputCapture, InputPick, InputSource,
@@ -267,7 +267,7 @@ impl AudioStream for FakeStream {
         matches!(self.device.lock_ignore_poison().request_result, Ok(true))
     }
 
-    fn set_extra_outputs(&mut self, outputs: &[ExtraOutput]) -> Result<(), String> {
+    fn set_extra_outputs(&mut self, outputs: &[ExtraOutput]) -> Result<(), ExtraOutputsError> {
         let mut device = self.device.lock_ignore_poison();
         let kept = outputs.len().min(MAX_EXTRA_OUTPUTS);
         device.extra_outputs = outputs[..kept].to_vec();
@@ -276,7 +276,9 @@ impl AudioStream for FakeStream {
             .map(|o| (o.slot, Vec::new()))
             .collect();
         if outputs.len() > kept {
-            return Err(format!("at most {MAX_EXTRA_OUTPUTS} extra outputs"));
+            return Err(ExtraOutputsError::Failed(format!(
+                "at most {MAX_EXTRA_OUTPUTS} extra outputs"
+            )));
         }
         Ok(())
     }

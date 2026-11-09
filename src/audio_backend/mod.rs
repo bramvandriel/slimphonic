@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use crate::audio_input::AudioInputBackend;
 use crate::clock_drift::{DriftCell, DriftFit};
+use crate::settings::{BackendSetting, StoredId};
 
 pub mod auto;
 pub mod cpal;
@@ -477,8 +478,10 @@ pub trait AudioStream {
     }
     /// Sets the hardware outputs beside the main pair (replacing the previous set). Only JACK
     /// carries them; they outlive a rebuild. `Err` when some could not be made.
-    fn set_extra_outputs(&mut self, _outputs: &[ExtraOutput]) -> Result<(), String> {
-        Err("needs JACK".to_string())
+    fn set_extra_outputs(&mut self, _outputs: &[ExtraOutput]) -> Result<(), ExtraOutputsError> {
+        Err(ExtraOutputsError::Unsupported {
+            backend: BackendId::Jack,
+        })
     }
 }
 
@@ -533,25 +536,80 @@ pub trait AudioBackend {
     }
 }
 
-/// What `SLIMPHONIC_BACKEND` asks for.
-#[derive(Debug, PartialEq, Eq)]
-enum Choice {
-    Auto,
+/// The audio APIs this app can run on: the one spelling of a backend's identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendId {
     Cpal,
     Jack,
 }
 
-/// Parses the variable's value (`None`: unset). A forced `jack` that cannot start is an
-/// error, never a fallback: someone who forced it wants to know it is not there.
-fn backend_choice(env: Option<&str>) -> Result<Choice, String> {
-    match env {
-        None | Some("auto") => Ok(Choice::Auto),
-        Some("cpal") => Ok(Choice::Cpal),
-        Some("jack") => Ok(Choice::Jack),
-        Some(other) => Err(format!(
-            "SLIMPHONIC_BACKEND={other}: expected auto, jack or cpal"
-        )),
+impl BackendId {
+    /// What `Auto` tries, most preferred first: JACK before cpal since its A/B passed (Bram,
+    /// 2026-11-07: switching smooth, no more dropouts than cpal, strong CPU performance), so
+    /// a machine with a JACK server runs on it and one without falls back to cpal with the
+    /// Status bar saying so.
+    pub const AUTO_ORDER: [BackendId; 2] = [BackendId::Jack, BackendId::Cpal];
+
+    /// The cpal path is ALSA (on a desktop, PipeWire's ALSA layer), named as Ardour does.
+    pub fn label(self) -> &'static str {
+        match self {
+            BackendId::Cpal => "ALSA",
+            BackendId::Jack => "JACK",
+        }
     }
+
+    /// What this backend's `AudioBackend::name` returns.
+    pub fn name(self) -> &'static str {
+        match self {
+            BackendId::Cpal => cpal::CpalBackend::NAME,
+            BackendId::Jack => self.id(),
+        }
+    }
+}
+
+impl StoredId for BackendId {
+    const ALL: &'static [Self] = &[BackendId::Cpal, BackendId::Jack];
+
+    fn id(self) -> &'static str {
+        match self {
+            BackendId::Cpal => "cpal",
+            BackendId::Jack => "jack",
+        }
+    }
+}
+
+/// Why a stream could not carry the hardware outputs beside the main pair.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExtraOutputsError {
+    /// Only this backend carries them.
+    Unsupported {
+        backend: BackendId,
+    },
+    Failed(String),
+}
+
+impl std::fmt::Display for ExtraOutputsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported { backend } => write!(f, "needs {}", backend.label()),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+/// Parses `SLIMPHONIC_BACKEND` (`None`: unset). A forced `jack` that cannot start is an
+/// error, never a fallback: someone who forced it wants to know it is not there.
+fn backend_choice(env: Option<&str>) -> Result<BackendSetting, String> {
+    let Some(value) = env else {
+        return Ok(BackendSetting::Auto);
+    };
+    BackendSetting::from_id(value).ok_or_else(|| {
+        let ids: Vec<_> = BackendSetting::ALL.iter().map(|s| s.id()).collect();
+        format!(
+            "SLIMPHONIC_BACKEND={value}: expected one of {}",
+            ids.join(", ")
+        )
+    })
 }
 
 /// The policy the process starts with: `SLIMPHONIC_BACKEND` wins, else the saved setting.
@@ -560,26 +618,21 @@ fn initial_policy(
     env: Option<&str>,
     saved: crate::settings::BackendSetting,
 ) -> Result<(auto::BackendPolicy, bool), String> {
-    use crate::settings::BackendSetting;
-    let setting = match backend_choice(env)? {
-        _ if env.is_none() => saved,
-        Choice::Auto => BackendSetting::Auto,
-        Choice::Cpal => BackendSetting::Cpal,
-        Choice::Jack => BackendSetting::Jack,
+    let setting = if env.is_some() {
+        backend_choice(env)?
+    } else {
+        saved
     };
     Ok((setting.policy(), env.is_some()))
 }
 
-/// The automatic order over `candidates` (cpal first in the list, JACK second when it
-/// loaded): JACK before cpal since its A/B passed (Bram, 2026-11-07: switching smooth, no
-/// more dropouts than cpal, strong CPU performance), so a machine with a JACK server runs
-/// on it and one without falls back to cpal with the Status bar saying so.
-fn auto_order(candidates: usize) -> Vec<usize> {
-    if candidates > 1 {
-        vec![1, 0]
-    } else {
-        vec![0]
-    }
+/// `Auto`'s order as indices into `candidates`: [`BackendId::AUTO_ORDER`] over those that
+/// loaded.
+fn auto_order(candidates: &[Box<dyn AudioBackend>]) -> Vec<usize> {
+    BackendId::AUTO_ORDER
+        .iter()
+        .filter_map(|id| candidates.iter().position(|c| c.name() == id.name()))
+        .collect()
 }
 
 /// The backend the app runs on: an [`auto::AutoBackend`] over this OS's candidates, its
@@ -595,38 +648,43 @@ pub fn default_backend() -> Result<Box<dyn AudioBackend>, String> {
     #[cfg(target_os = "linux")]
     {
         let kind = jack::ClientKind::for_process();
-        if forced && policy == auto::BackendPolicy::Only("jack") {
+        let jack_pinned = auto::BackendPolicy::Only(BackendId::Jack.name());
+        if forced && policy == jack_pinned {
             // Forced JACK that cannot start is an error, never a fallback.
             let jack = jack::JackBackend::new(kind, true)
-                .map_err(|e| format!("SLIMPHONIC_BACKEND=jack: {e}"))?;
+                .map_err(|e| format!("SLIMPHONIC_BACKEND={}: {e}", BackendId::Jack.id()))?;
             candidates.push(Box::new(jack));
         } else {
             match jack::JackBackend::without_server_probe(kind, true) {
                 // A saved JACK choice with no server up starts on Auto instead of without audio.
                 Ok(jack) => {
-                    if policy == auto::BackendPolicy::Only("jack") {
+                    if policy == jack_pinned {
                         if let Err(e) = jack.server_answers() {
-                            unavailable.push(("jack", e));
+                            unavailable.push((BackendId::Jack.name(), e));
                             policy = auto::BackendPolicy::Auto;
                         }
                     }
                     candidates.push(Box::new(jack));
                 }
                 Err(e) => {
-                    unavailable.push(("jack", e));
+                    unavailable.push((BackendId::Jack.name(), e));
                     policy = auto::BackendPolicy::Auto;
                 }
             }
         }
     }
     #[cfg(not(target_os = "linux"))]
-    if policy == auto::BackendPolicy::Only("jack") {
+    if policy == auto::BackendPolicy::Only(BackendId::Jack.name()) {
         if forced {
-            return Err("SLIMPHONIC_BACKEND=jack: JACK is Linux only".to_string());
+            return Err(format!(
+                "SLIMPHONIC_BACKEND={}: {} is Linux only",
+                BackendId::Jack.id(),
+                BackendId::Jack.label()
+            ));
         }
         policy = auto::BackendPolicy::Auto;
     }
-    let order = auto_order(candidates.len());
+    let order = auto_order(&candidates);
     let mut backend = auto::AutoBackend::new(candidates, env)
         .with_auto_order(order)
         .with_policy(policy);
@@ -777,7 +835,9 @@ mod tests {
         };
         assert_eq!(
             stub.set_extra_outputs(&[output]),
-            Err("needs JACK".to_string())
+            Err(ExtraOutputsError::Unsupported {
+                backend: BackendId::Jack
+            })
         );
         assert!(cpal::CpalBackend::new().outputs().is_empty());
     }
@@ -832,13 +892,48 @@ mod choice_tests {
 
     #[test]
     fn auto_prefers_jack_when_it_loaded_and_cpal_alone_otherwise() {
-        assert_eq!(auto_order(2), vec![1, 0]);
-        assert_eq!(auto_order(1), vec![0]);
+        let candidates: Vec<Box<dyn AudioBackend>> = vec![
+            Box::new(cpal::CpalBackend::new()),
+            Box::new(
+                fake::FakeBackend::new((48_000, 48_000))
+                    .0
+                    .named(BackendId::Jack.name()),
+            ),
+        ];
+        assert_eq!(auto_order(&candidates), vec![1, 0]);
+        assert_eq!(auto_order(&candidates[..1]), vec![0]);
+    }
+
+    #[test]
+    fn every_backend_id_round_trips_and_auto_order_puts_jack_first() {
+        for &id in BackendId::ALL {
+            assert_eq!(BackendId::from_id(id.id()), Some(id));
+            assert_eq!(
+                BackendSetting::from_id(id.id()),
+                Some(BackendSetting::Only(id))
+            );
+        }
+        assert_eq!(BackendId::AUTO_ORDER[0], BackendId::Jack);
+        assert!(BackendId::ALL
+            .iter()
+            .all(|id| BackendId::AUTO_ORDER.contains(id)));
+    }
+
+    #[test]
+    fn an_unsupported_extra_output_names_its_backend() {
+        let err = ExtraOutputsError::Unsupported {
+            backend: BackendId::Jack,
+        };
+        assert_eq!(err.to_string(), "needs JACK");
+        assert_ne!(err, ExtraOutputsError::Failed("needs JACK".to_string()));
     }
 
     #[test]
     fn env_jack_selects_the_jack_backend() {
-        assert_eq!(backend_choice(Some("jack")), Ok(Choice::Jack));
+        assert_eq!(
+            backend_choice(Some("jack")),
+            Ok(BackendSetting::Only(BackendId::Jack))
+        );
     }
 
     #[test]
@@ -849,9 +944,12 @@ mod choice_tests {
 
     #[test]
     fn env_cpal_and_unset_both_run_cpal() {
-        assert_eq!(backend_choice(None), Ok(Choice::Auto));
-        assert_eq!(backend_choice(Some("auto")), Ok(Choice::Auto));
-        assert_eq!(backend_choice(Some("cpal")), Ok(Choice::Cpal));
+        assert_eq!(backend_choice(None), Ok(BackendSetting::Auto));
+        assert_eq!(backend_choice(Some("auto")), Ok(BackendSetting::Auto));
+        assert_eq!(
+            backend_choice(Some("cpal")),
+            Ok(BackendSetting::Only(BackendId::Cpal))
+        );
     }
 }
 
@@ -859,13 +957,12 @@ mod choice_tests {
 mod initial_policy_tests {
     use super::auto::BackendPolicy;
     use super::*;
-    use crate::settings::BackendSetting;
 
     #[test]
     fn the_saved_setting_decides_when_the_variable_is_unset() {
         assert_eq!(
-            initial_policy(None, BackendSetting::Jack),
-            Ok((BackendPolicy::Only("jack"), false))
+            initial_policy(None, BackendSetting::Only(BackendId::Jack)),
+            Ok((BackendPolicy::Only(BackendId::Jack.name()), false))
         );
         assert_eq!(
             initial_policy(None, BackendSetting::Auto),
@@ -876,13 +973,13 @@ mod initial_policy_tests {
     #[test]
     fn slimphonic_backend_wins_over_the_saved_setting() {
         assert_eq!(
-            initial_policy(Some("jack"), BackendSetting::Cpal),
-            Ok((BackendPolicy::Only("jack"), true))
+            initial_policy(Some("jack"), BackendSetting::Only(BackendId::Cpal)),
+            Ok((BackendPolicy::Only(BackendId::Jack.name()), true))
         );
         assert_eq!(
-            initial_policy(Some("auto"), BackendSetting::Jack),
+            initial_policy(Some("auto"), BackendSetting::Only(BackendId::Jack)),
             Ok((BackendPolicy::Auto, true))
         );
-        assert!(initial_policy(Some("alsa2"), BackendSetting::Jack).is_err());
+        assert!(initial_policy(Some("alsa2"), BackendSetting::Only(BackendId::Jack)).is_err());
     }
 }

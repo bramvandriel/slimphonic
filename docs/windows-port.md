@@ -74,7 +74,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | `platform/rt` | `SCHED_FIFO`, RealtimeKit, `RLIMIT_RTTIME`, PipeWire raise (`platform/rt/linux.rs`) | a stub today; MMCSS thread priority | none on Windows; the cross-check compiles the stub |
 | `platform/clock` | `clock_gettime(CLOCK_MONOTONIC)` | nothing: the `Instant` arm already serves | `src/platform/mod.rs` audits |
 | `audio_backend` (`mod.rs`, `cpal.rs`, `jack/`, `no_inputs.rs`, `pulse_input.rs`, `pulse_volume.rs`) | cpal (ALSA) and JACK (cfg-gated Linux, `default_backend` pushes it only there); libpulse capture and volume; `NoInputs` when no capture exists | a WASAPI-backed cpal device, capture input, device names | `audio_backend::fake` |
-| Extra audio outputs (`AudioBackend::outputs`, `set_extra_outputs`; External Hardware Output Buses) | JACK: one port per slot (`audio_backend/jack/output.rs`); cpal lists none, so an Audio Output Bus says "needs JACK" | WASAPI has no per-port routing: the Windows session's call is a multichannel device (or an aggregate) that lists its channels as ports, or none (the Bus then says it needs a driver that offers them) | `extra_outputs_reach_the_process_zeroed_and_tagged_by_slot` (`engine_backend_tests.rs`), `outputs_lists_playback_ports_grouped_by_client` (`jack/tests.rs`) |
+| Extra audio outputs (`AudioBackend::outputs`, `set_extra_outputs`; External Hardware Output Buses) | JACK: one port per slot (`audio_backend/jack/output.rs`); cpal lists none, so `set_extra_outputs` returns `ExtraOutputsError::Unsupported { backend: BackendId::Jack }` and the Audio Output Bus says "needs JACK" | WASAPI has no per-port routing: the Windows session's call is a multichannel device (or an aggregate) that lists its channels as ports, or none (the Bus then says it needs a driver that offers them) | `extra_outputs_reach_the_process_zeroed_and_tagged_by_slot` (`engine_backend_tests.rs`), `outputs_lists_playback_ports_grouped_by_client` (`jack/tests.rs`) |
 | MIDI out (`midi/note_sender.rs`, `midi_sync/sender.rs`) | `midir` over ALSA seq, ports by stable id | nothing: `midir` works on Windows (WinMM) | `notes_cc_and_program_change_reach_a_fake_port_in_order` |
 | `embedded_gui` non-Linux arm (`embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host`) | X11 embedding | an HWND child window per plugin GUI | none yet |
 | `fd_waker`'s `mod imp` | `epoll` on the fds the GUI watches (the one OS arm left outside `platform/`; moving it there is a follow-up) | an event or socket based waker; the non-Linux arm compiles and wakes nothing | the Linux arm's tests |
@@ -139,7 +139,7 @@ carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event
    "linux"))`, listed by `grep -rn 'all(test, target_os' src`.
 4. Fill the markers (section above) in this order: sleep, fd, fs and process, dylib, rt (MMCSS,
    in `platform/rt/stub.rs`), then the audio backend (WASAPI input and output, in the shape of
-   `audio_backend/jack/`: a backend file behind `AudioBackend`, pushed in `default_backend`), plugin
+   `audio_backend/jack/`: a backend file behind `AudioBackend`, pushed in `default_backend`; a new `BackendId` variant, whose `match`es the compiler then points out), plugin
    GUIs (an HWND child window in `embedded_gui.rs`), and last WebView2 for the online libraries.
    Folders already work (`dirs`).
 5. The ritual's Windows variant: `scripts/ritual.sh` and `rebuild-clap` are bash; a PowerShell

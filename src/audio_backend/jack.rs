@@ -180,7 +180,7 @@ impl JackBackend {
 
 impl AudioBackend for JackBackend {
     fn name(&self) -> &'static str {
-        "jack"
+        super::BackendId::Jack.name()
     }
 
     /// One "device": the server, at its fixed rate.

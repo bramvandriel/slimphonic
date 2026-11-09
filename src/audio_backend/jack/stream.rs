@@ -20,7 +20,7 @@ use super::output::JackOutputs;
 use super::ports::{links_to_restore, playback_targets, LinkSnapshot};
 use crate::audio_backend::worker_context::{CallbackPriority, WorkerContext, WorkerContextKind};
 use crate::audio_backend::{
-    AudioStream, ExtraOutput, FrameClock, Process, StreamEvents, StreamFormat,
+    AudioStream, ExtraOutput, ExtraOutputsError, FrameClock, Process, StreamEvents, StreamFormat,
 };
 use crate::lock::LockIgnorePoison;
 
@@ -369,8 +369,11 @@ impl AudioStream for JackStream {
         self.forced.is_some()
     }
 
-    fn set_extra_outputs(&mut self, outputs: &[ExtraOutput]) -> Result<(), String> {
-        self.state().outputs.set(outputs)
+    fn set_extra_outputs(&mut self, outputs: &[ExtraOutput]) -> Result<(), ExtraOutputsError> {
+        self.state()
+            .outputs
+            .set(outputs)
+            .map_err(ExtraOutputsError::Failed)
     }
 }
 

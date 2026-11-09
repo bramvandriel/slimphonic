@@ -584,16 +584,18 @@ impl AudioEngine {
         self.backend.outputs()
     }
 
-    /// Asks the stream for the hardware outputs beside the main pair (`Err("needs JACK")` on a
-    /// backend without them).
+    /// Asks the stream for the hardware outputs beside the main pair (`Unsupported` on a backend
+    /// without them).
     pub fn set_extra_outputs(
         &mut self,
         outputs: &[crate::audio_backend::ExtraOutput],
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::audio_backend::ExtraOutputsError> {
         self.extra_outputs = outputs.to_vec();
         match self.stream.as_mut() {
             Some(stream) => stream.set_extra_outputs(outputs),
-            None => Err("no audio stream".to_string()),
+            None => Err(crate::audio_backend::ExtraOutputsError::Failed(
+                "no audio stream".to_string(),
+            )),
         }
     }
 
