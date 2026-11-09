@@ -25,6 +25,9 @@ mod app_follow;
 mod app_freeze;
 mod app_groovebox;
 mod app_groovebox_play;
+mod app_groovebox_song;
+#[cfg(test)]
+mod app_groovebox_song_tests;
 mod app_grouping;
 mod app_inputs;
 mod app_keys;

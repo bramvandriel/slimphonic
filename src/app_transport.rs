@@ -29,8 +29,8 @@ impl SlimphonicApp {
         (beat / beats_per_bar).floor() * beats_per_bar
     }
 
-    /// The furthest beat any placed clip reaches, or 0.0 for an empty
-    /// song; sizes both the loop and the Tracks pane's scroll range.
+    /// The furthest beat any placed clip reaches, or one pass of the longest Groovebox song
+    /// pattern (rounded up to a bar) when that is more, or 0.0 for an empty song; sizes both the loop and the Tracks pane's scroll range.
     pub(crate) fn song_length_beats(&self) -> f32 {
         let beats_per_bar = self.bar_beats();
         let map = self.song_map();
@@ -52,7 +52,7 @@ impl SlimphonicApp {
                 });
                 midi_ends.chain(sample_ends).chain(automation_ends)
             })
-            .fold(0.0_f32, f32::max)
+            .fold(self.song_pattern_floor_beats(), f32::max)
     }
 
     /// `song_length_beats` rounded up to a bar and floored at
@@ -73,7 +73,7 @@ impl SlimphonicApp {
     /// (the stretch ratio's 1/65536 step, frame rounding, `f32` beats), which would loop
     /// through an empty bar. The allowance is 1 ms at the song tempo, or 1/100 000 of the
     /// content's length when that is more (the ratio step's error grows with the clip).
-    fn content_bars(&self) -> f32 {
+    pub(crate) fn content_bars(&self) -> f32 {
         let beats = self.song_length_beats();
         let bpm_there = self.song_map().bpm_at(f64::from(beats)) as f32;
         let allowance = crate::time::beat_at_seconds_f32(0.001, bpm_there).max(beats * 1e-5);

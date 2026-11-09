@@ -64,6 +64,8 @@ and phase as strings, steps as 16-character strings), validated into
 | `ui/widgets/step_row.rs` | A step-sequencer row of velocity cells with click, right-click and drag editing, optional pitch and pan lanes (fixed Shift + drag, the cross with its dot), groups of any size, an audition report, and the shared tool menu (`StepTool`). Also in `src/ui/CLAUDE.md`. |
 
 
+A Groovebox track with no MIDI clips (own lane or a Group above) plays its selected slot through the whole song, to the end of the song's last bar (`app_groovebox_song.rs`); its lane draws that as a faint looped clip.
+
 ## Testing
 
 - Generator behaviour is tested from the app side: `app_midi/generator_tests.rs`; the pure pieces (`steps.rs`) in `midi_generator.rs`'s `tests` module.

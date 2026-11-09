@@ -113,3 +113,44 @@ fn a_groups_lane_with_another_instrument_stays_lit() {
         "its clips still play on the other instrument"
     );
 }
+
+#[test]
+fn the_lane_draws_the_song_pattern_with_its_loop_points() {
+    let ctx = crate::fonts::context();
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
+    let other = app.add_empty_instrument_track();
+    let clip = app.create_kept_midi_clip(Some(other));
+    app.create_midi_instance(other, clip, 0.0);
+    app.tracks[other].midi_instances[0].length =
+        crate::clip_placement::PlacementLength::Pinned(8.0);
+    let lane = layout_at(&mut app, &ctx, 1200.0).rows[idx].1;
+    let loop_color = crate::theme::palette().loop_point;
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+    let output = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            app.draw_central_panel(ctx);
+        },
+    );
+    let shapes = flat_shapes(&output.shapes);
+    let fill = crate::ui::tracks::track_color(&app.tracks[idx]).gamma_multiply(0.35);
+    let boxes = shapes
+        .iter()
+        .filter(|s| matches!(s, egui::Shape::Rect(r) if r.fill == fill && lane.contains(r.rect.center())))
+        .count();
+    let marks = shapes
+        .iter()
+        .filter(|s| matches!(s, egui::Shape::LineSegment { stroke, points } if stroke.color == egui::epaint::ColorMode::Solid(loop_color) && lane.contains(points[0])))
+        .count();
+    assert_eq!(boxes, 1, "one faint box over the song");
+    assert_eq!(marks, 1, "a loop point where the second pass begins");
+    assert!(
+        app.tracks[idx].midi_instances.is_empty(),
+        "never a model clip"
+    );
+}

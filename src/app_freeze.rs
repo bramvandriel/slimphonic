@@ -1452,6 +1452,8 @@ impl SlimphonicApp {
             // The clip's name never reaches the sound.
             data.name.clear();
             serde_json::to_vec(&data).unwrap_or_default().hash(h);
+            // Whether the pattern plays through the song depends on clips outside the track.
+            self.plays_song_pattern(track).hash(h);
         }
         // A dry freeze has the input stage in it.
         track.track.input_gain().to_bits().hash(h);

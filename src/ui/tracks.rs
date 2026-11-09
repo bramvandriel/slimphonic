@@ -263,6 +263,11 @@ impl SlimphonicApp {
             let beats_per_bar_val = self.bar_beats();
             let meter = self.time_sig();
             let will_record_midi = self.will_record_midi_lanes();
+            let song_patterns: Vec<(u64, crate::app_groovebox_song::SongPattern)> = self
+                .tracks
+                .iter()
+                .filter_map(|t| Some((t.id, self.song_pattern(t.id)?)))
+                .collect();
             let pattern_silenced: Vec<u64> = self
                 .tracks
                 .iter()
@@ -546,6 +551,7 @@ impl SlimphonicApp {
                             effective_snap,
                             loop_range: self.song_loop.active().map(|r| (r.start(), r.end())),
                             pattern_silenced: &pattern_silenced,
+                            song_patterns: &song_patterns,
                             groovebox_play: self
                                 .groovebox_play
                                 .as_ref()

@@ -68,6 +68,85 @@ pub(super) fn draw_note_silhouette(
 /// The waveform of a clip whose full render is still coming, as a share of its colour.
 const PROVISIONAL_WAVE_ALPHA: f32 = 0.45;
 
+/// One placed MIDI clip: its box in `fill`, loop markers, silhouette and name. The Groovebox's
+/// song pattern is drawn through the same function.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_midi_instance(
+    painter: &egui::Painter,
+    view: TimelineView,
+    rect: egui::Rect,
+    inst: &MidiClipInstance,
+    midi_library: &[crate::midi_clip::MidiClip],
+    bar_beats: f32,
+    fill: egui::Color32,
+    show_content: bool,
+) {
+    let x0 = view.beat_to_x(rect, inst.start_beat);
+    let x1 = view.beat_to_x(
+        rect,
+        inst.start_beat + inst.effective_length(midi_library, bar_beats),
+    );
+    if x1 <= rect.left() || x0 >= rect.right() {
+        return;
+    }
+    let source_clip = midi_library.iter().find(|c| c.id == inst.midi_id);
+    let name = source_clip.map(|c| c.name.as_str()).unwrap_or("?");
+    let label = if source_clip.is_some_and(|c| c.generator.is_some()) {
+        format!("{} {name}", crate::ui::icons::GENERATED)
+    } else {
+        name.to_string()
+    };
+    let clip_rect = clip_box(rect, x0, x1);
+    painter.rect_filled(clip_rect, 2.0, fill);
+    // The loop markers where this window actually reaches them
+    // (`midi_clip::loop_marker_offsets`, the mapping playback uses),
+    // so a left crop never moves them: the loop start darker, each
+    // wrap back to it (a loop end) in full.
+    if let Some(clip) = source_clip {
+        let window_len = inst.effective_length(midi_library, bar_beats);
+        let markers =
+            crate::midi_clip::loop_marker_offsets(inst.trim_start, window_len, clip.loop_region());
+        let loop_color = theme::palette().loop_point;
+        let start_mark = markers
+            .loop_start
+            .map(|o| (o, crate::piano_roll::loop_start_color(loop_color)));
+        let wrap_marks = markers.wraps.iter().map(|&o| (o, loop_color));
+        for (offset, color) in start_mark.into_iter().chain(wrap_marks) {
+            let x = view.beat_to_x(rect, inst.start_beat + offset);
+            if x > x0 && x < x1 {
+                painter.line_segment(
+                    [
+                        egui::pos2(x, clip_rect.top()),
+                        egui::pos2(x, clip_rect.bottom()),
+                    ],
+                    egui::Stroke::new(1.0_f32, color),
+                );
+            }
+        }
+    }
+    // A miniature piano-roll silhouette: the notes actually playing
+    // in this window (loop-tiling included), pitch mapped to this
+    // clip's whole range so the contour reads and trimming leaves each
+    // note's y. Skipped on slivers.
+    if show_content && clip_rect.width() > 10.0 {
+        let range = source_clip.and_then(library_silhouette_range);
+        if let Some(range) = range {
+            let notes = instance_notes(inst, midi_library, bar_beats);
+            draw_note_silhouette(painter, view, rect, clip_rect, &notes, range);
+        }
+    }
+
+    if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
+        painter.text(
+            clip_rect.left_top() + egui::vec2(3.0, 1.0),
+            egui::Align2::LEFT_TOP,
+            label,
+            egui::FontId::proportional(9.0),
+            theme::palette().clip_text,
+        );
+    }
+}
+
 /// A track row's timeline lane: beat/bar grid, placed MIDI, sample and
 /// automation instances, and the playhead.
 #[allow(clippy::too_many_arguments)]
@@ -153,74 +232,16 @@ pub(super) fn draw_lane(
     }
 
     for inst in midi_instances {
-        let x0 = view.beat_to_x(rect, inst.start_beat);
-        let x1 = view.beat_to_x(
+        draw_midi_instance(
+            &painter,
+            view,
             rect,
-            inst.start_beat + inst.effective_length(midi_library, bar_beats),
+            inst,
+            midi_library,
+            bar_beats,
+            track_bg_color,
+            show_content,
         );
-        if x1 <= rect.left() || x0 >= rect.right() {
-            continue;
-        }
-        let source_clip = midi_library.iter().find(|c| c.id == inst.midi_id);
-        let name = source_clip.map(|c| c.name.as_str()).unwrap_or("?");
-        let label = if source_clip.is_some_and(|c| c.generator.is_some()) {
-            format!("{} {name}", crate::ui::icons::GENERATED)
-        } else {
-            name.to_string()
-        };
-        let fill = track_bg_color;
-        let clip_rect = clip_box(rect, x0, x1);
-        painter.rect_filled(clip_rect, 2.0, fill);
-        // The loop markers where this window actually reaches them
-        // (`midi_clip::loop_marker_offsets`, the mapping playback uses),
-        // so a left crop never moves them: the loop start darker, each
-        // wrap back to it (a loop end) in full.
-        if let Some(clip) = source_clip {
-            let window_len = inst.effective_length(midi_library, bar_beats);
-            let markers = crate::midi_clip::loop_marker_offsets(
-                inst.trim_start,
-                window_len,
-                clip.loop_region(),
-            );
-            let loop_color = theme::palette().loop_point;
-            let start_mark = markers
-                .loop_start
-                .map(|o| (o, crate::piano_roll::loop_start_color(loop_color)));
-            let wrap_marks = markers.wraps.iter().map(|&o| (o, loop_color));
-            for (offset, color) in start_mark.into_iter().chain(wrap_marks) {
-                let x = view.beat_to_x(rect, inst.start_beat + offset);
-                if x > x0 && x < x1 {
-                    painter.line_segment(
-                        [
-                            egui::pos2(x, clip_rect.top()),
-                            egui::pos2(x, clip_rect.bottom()),
-                        ],
-                        egui::Stroke::new(1.0_f32, color),
-                    );
-                }
-            }
-        }
-        // A miniature piano-roll silhouette: the notes actually playing
-        // in this window (loop-tiling included), pitch mapped to this
-        // clip's whole range so the contour reads and trimming leaves each
-        // note's y. Skipped on slivers.
-        if show_content && clip_rect.width() > 10.0 {
-            let range = source_clip.and_then(library_silhouette_range);
-            if let Some(range) = range {
-                let notes = instance_notes(inst, midi_library, bar_beats);
-                draw_note_silhouette(&painter, view, rect, clip_rect, &notes, range);
-            }
-        }
-
-        if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
-            painter.text(
-                clip_rect.left_top() + egui::vec2(3.0, 1.0),
-                egui::Align2::LEFT_TOP,
-                label,
-                egui::FontId::proportional(9.0),
-                theme::palette().clip_text,
-            );
-        }
     }
 
     // Placed sample clips: track-hued background, sample-name border,

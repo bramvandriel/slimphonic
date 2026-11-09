@@ -66,6 +66,8 @@ pub(super) struct RowCtx<'a> {
     pub groovebox_play: Option<(u64, f32)>,
     /// The tracks whose lanes' placed MIDI clips the running pattern silences.
     pub pattern_silenced: &'a [u64],
+    /// The Groovebox tracks that play their pattern through the song (`app_groovebox_song`).
+    pub song_patterns: &'a [(u64, crate::app_groovebox_song::SongPattern)],
     pub grid_division: u32,
     pub meter: TimeSignature,
     pub total_bars: f32,
@@ -563,6 +565,20 @@ fn draw_lane_contents(
         row.clip_renders,
         row.mix_rate,
     );
+    // A Groovebox with no MIDI plays its pattern through the song: drawn as a faint clip,
+    // loop points at each pass; not in the model, so nothing to click.
+    if let Some((_, pattern)) = row.song_patterns.iter().find(|(id, _)| *id == track.id) {
+        super::lane_draw::draw_midi_instance(
+            &ui.painter().with_clip_rect(lane_rect),
+            row.view,
+            lane_rect,
+            &pattern.instance,
+            std::slice::from_ref(&pattern.clip),
+            row.beats_per_bar,
+            track_color(track).gamma_multiply(0.35),
+            crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config),
+        );
+    }
     // A Groovebox whose window is shown has its temporary MIDI where it plays: the bar
     // under the playhead, or where its Play began.
     if let Some(groovebox) = track.groovebox.as_ref().filter(|_| track.view.show_editor) {

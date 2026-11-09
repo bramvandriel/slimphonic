@@ -119,6 +119,7 @@ conversation, not ad hoc descriptions like "the left panel":
   entry, opens the inspector (`ui/web_inspector.rs`) as its own OS
   viewport, placed through `WindowPlacements` under a per-entry key
   (`web_inspector::placement_key`).
+- **Groovebox song pattern in the lane:** a Groovebox with no MIDI draws its pattern from 0 to the song's last bar as a faint clip (`lane_draw::draw_midi_instance`, loop points at every pass), not clickable and not in the model (`app_groovebox_song.rs`).
 - **Tracks** (`CentralPanel`, `ui/tracks.rs`) — the track list, top to
   bottom, one row per `Track` regardless of `TrackKind` (see the root `CLAUDE.md`, "Core data-model patterns"). Per row, left to right: a gutter holding
   the hierarchy's indentation (`ui/tracks/indent.rs`: one narrow dark

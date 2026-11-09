@@ -1752,7 +1752,8 @@ Added the same evening: a `manual-link` entry
   (pad two cells wide, Vol/Pan/Tune/Choke, the Mode dropdown whose Env opens the envelope
   dialog, Len/Off/Vel, the steps, the row menu); a Plus row that also takes a dropped
   sample onto the next pad; the window refits per rows and Length. Bram's calls: D1a (the
-  pattern sounds only during Groovebox Play, never in the song), D3a (Space in the window
+  pattern sounds only during Groovebox Play, never in the song; G1, 2026-11-09: a Groovebox
+  with no MIDI plays its slot through the song, `app_groovebox_song.rs`), D3a (Space in the window
   plays it from the bar under the playhead, O1a, through clip play's loop override), D4a
   (the window's Ctrl+Z undoes its newest edit, knob or step: `UndoLanes` orders the
   window's parameter undo and app undo), D5a (the pattern belongs to the instance), O4a

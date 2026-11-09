@@ -337,6 +337,16 @@ impl SlimphonicApp {
                     .extend(notes.iter().cloned());
             }
         }
+        // A Groovebox with no MIDI plays its pattern through the song, unless a Play has
+        // taken its instrument.
+        for (track_id, notes) in self.song_pattern_notes() {
+            for id in self.clip_destinations_left(track_id, &pattern_wins) {
+                by_destination
+                    .entry(id)
+                    .or_default()
+                    .extend(notes.iter().cloned());
+            }
+        }
         if let Some((track_id, notes)) = play {
             for id in crate::track_hierarchy::midi_destination(&self.tracks, track_id) {
                 by_destination

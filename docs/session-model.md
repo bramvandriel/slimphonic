@@ -59,6 +59,7 @@ Paths are relative to `src/`.
 | `docs_map_tests.rs` | Test-only: the Map tables of the area documents name every `.rs` under `src/` and only real files; every `crates/` and `plugins/` directory has a row. |
 | `source_audit.rs` | Test-only: what the source-text audits count as production code (`is_test_module_file`, `production_lines`), and the growth guards: `SlimphonicApp`'s field ceiling and the 7,000-line file hard stop. |
 | `app_effect_move.rs` | Copying or moving a configured effect to another chain (the Filters & Effects drag), each call one undo step. |
+| `app_groovebox_song.rs` | The Groovebox song pattern: a Groovebox track with no MIDI (own lane or a Group above) plays its selected slot looped from beat 0 to the end of the song's last bar, as a pseudo clip and instance the playback and the lane both read; `publish_midi_notes` hands it over, export and freeze read the same published notes. |
 | `app_groovebox_play.rs` | Groovebox Play: Space in a Groovebox window loops the song over one pattern from the bar under the playhead, the pattern sounding there as temporary MIDI while the track's placed clips fall silent; a slot picked while playing waits for the wrap. |
 | `app_groovebox.rs` | The Slim Groovebox pattern on its track: kept in step with the instrument, edits as undo steps, rows added and removed (the last one empties its pad, undone with the plugin state), rows grown to filled pads each frame. |
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware drop, Add Automation. |
@@ -318,6 +319,12 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   Stop path does. While the window is shown the lane draws the pattern's span as an outline
   (`draw_groovebox_ghost`); while it plays, that track's own clips draw in the frozen lane's
   inactive look, hover "Silent while Groovebox Play runs".
+- `app_groovebox_song.rs` — the song pattern (`SongPattern`): a Groovebox track with no MIDI clips
+  on its lane or a Group above (running takes do not count) plays its selected slot looped from
+  beat 0 to `content_bars() * bar` (at least one pass, rounded up to a bar, so
+  `song_length_beats` has a floor for a Groovebox-only song). `publish_midi_notes` tiles it
+  through `instance_curved_notes` like a looped clip and swings it; a running Play takes the
+  instrument first. The lane draws the pseudo instance faint with loop points (`draw_midi_instance`).
 - `app_grouping.rs` — Group Tracks: grouping the selection (Ctrl/
   Cmd+G), ungrouping and dissolving (Ctrl/Cmd+Shift+G, the track
   menu), the track drop (`drop_tracks`, which also links a free
