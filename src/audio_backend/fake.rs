@@ -9,7 +9,7 @@
 //! latency each block reports, so take timing runs end to end on two
 //! clocks the test controls.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -515,9 +515,27 @@ pub struct FakeInputBackend {
     output_clock: Mutex<HashMap<String, u32>>,
     /// The system input gain every source has (`None`: the backend has no gain).
     system_gain: Mutex<Option<f32>>,
+    /// Sources the backend does not list (and cannot open) right now: a device unplugged.
+    unlisted: Mutex<HashSet<String>>,
+    listings: AtomicU64,
 }
 
 impl FakeInputBackend {
+    /// Takes `source` out of the listing and refuses to open it, or puts it back.
+    pub fn set_listed(&self, source: &str, listed: bool) {
+        let mut unlisted = self.unlisted.lock_ignore_poison();
+        if listed {
+            unlisted.remove(source);
+        } else {
+            unlisted.insert(source.to_string());
+        }
+    }
+
+    /// How many times `list_sources` has been asked.
+    pub fn listings(&self) -> u64 {
+        self.listings.load(Ordering::Relaxed)
+    }
+
     /// Gives every source a system input gain of `db` (`None` takes it away).
     pub fn set_system_gain(&self, db: Option<f32>) {
         *self.system_gain.lock_ignore_poison() = db;
@@ -548,6 +566,8 @@ impl FakeInputBackend {
             opened: AtomicU64::new(0),
             output_clock: Mutex::new(HashMap::new()),
             system_gain: Mutex::new(None),
+            unlisted: Mutex::new(HashSet::new()),
+            listings: AtomicU64::new(0),
         })
     }
 
@@ -627,7 +647,13 @@ impl FakeInputBackend {
 
 impl AudioInputBackend for FakeInputBackend {
     fn list_sources(&self) -> Vec<InputSource> {
-        self.sources.clone()
+        self.listings.fetch_add(1, Ordering::Relaxed);
+        let unlisted = self.unlisted.lock_ignore_poison();
+        self.sources
+            .iter()
+            .filter(|s| !unlisted.contains(&s.id))
+            .cloned()
+            .collect()
     }
 
     fn gain(&self, _source_id: &str) -> Result<crate::audio_input::SourceGain, String> {
@@ -650,7 +676,9 @@ impl AudioInputBackend for FakeInputBackend {
     }
 
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String> {
-        if !self.sources.iter().any(|s| s.id == pick.source_id) {
+        if !self.sources.iter().any(|s| s.id == pick.source_id)
+            || self.unlisted.lock_ignore_poison().contains(&pick.source_id)
+        {
             return Err(format!("no source \"{}\"", pick.source_id));
         }
         let mut open = |producer: DeviceProducer| -> Result<Box<dyn Send + Sync>, String> {

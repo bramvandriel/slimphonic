@@ -2093,3 +2093,93 @@ fn unticked_renders_today_with_the_warning() {
 
 #[cfg(target_os = "linux")]
 mod jack_live;
+
+/// Frames at `ui_time` until the listing a dead capture asked for has landed and any connect
+/// it led to has finished.
+fn frames_until_listing_settles(rig: &mut Rig) {
+    for _ in 0..2500 {
+        rig.app.poll_input_sources();
+        rig.app.poll_pending_input_connects();
+        rig.advance(1);
+        if rig.app.input_sources_rx.is_none() && rig.app.pending_input_connects.is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the listing never settled");
+}
+
+#[test]
+fn a_capture_that_dies_and_whose_source_is_listed_again_reconnects_without_a_rebind() {
+    let mut rig = Rig::new("revive", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    let idx = rig.app.tracks.iter().position(|t| t.id == track).unwrap();
+    let old = rig.app.tracks[idx].track.input_capture().unwrap();
+    rig.inputs.set_listed("m4", false);
+    assert!(rig.inputs.kill("m4"));
+    assert!(!old.is_alive());
+    rig.app.ui_time = 10.0;
+    frames_until_listing_settles(&mut rig);
+    assert!(
+        !rig.app.tracks[idx]
+            .track
+            .input_capture()
+            .is_some_and(|c| c.is_alive()),
+        "the source is still gone"
+    );
+    rig.inputs.set_listed("m4", true);
+    rig.app.ui_time = 20.0;
+    frames_until_listing_settles(&mut rig);
+    assert!(wait_for_capture(&mut rig, idx));
+    let revived = rig.app.tracks[idx].track.input_capture().unwrap();
+    assert!(revived.is_alive());
+    assert!(!Arc::ptr_eq(&old, &revived), "a new capture was opened");
+}
+
+#[test]
+fn a_dead_capture_whose_source_stays_absent_is_left_alone_and_listing_is_throttled() {
+    let mut rig = Rig::new("absent", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    let idx = rig.app.tracks.iter().position(|t| t.id == track).unwrap();
+    rig.inputs.set_listed("m4", false);
+    assert!(rig.inputs.kill("m4"));
+    rig.app.ui_time = 10.0;
+    frames_until_listing_settles(&mut rig);
+    let listed = rig.inputs.listings();
+    rig.app.ui_time = 10.5;
+    frames_until_listing_settles(&mut rig);
+    assert_eq!(
+        rig.inputs.listings(),
+        listed,
+        "no new listing within the interval"
+    );
+    rig.app.ui_time = 10.0 + PORT_LIST_LIFETIME;
+    frames_until_listing_settles(&mut rig);
+    assert_eq!(
+        rig.inputs.listings(),
+        listed + 1,
+        "one listing per interval"
+    );
+    assert!(rig.app.pending_input_connects.is_empty());
+    assert!(!rig.app.tracks[idx]
+        .track
+        .input_capture()
+        .unwrap()
+        .is_alive());
+}
+
+#[test]
+fn a_track_with_a_pending_connect_is_not_revived_twice() {
+    let mut rig = Rig::new("pending", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    let idx = rig.app.tracks.iter().position(|t| t.id == track).unwrap();
+    assert!(rig.inputs.kill("m4"));
+    assert_eq!(rig.app.dead_input_tracks().len(), 1);
+    rig.app.reconnect_track_input(idx);
+    assert!(!rig.app.pending_input_connects.is_empty());
+    assert!(
+        rig.app.dead_input_tracks().is_empty(),
+        "the connect in flight is the revival"
+    );
+    assert!(wait_for_capture(&mut rig, idx));
+}

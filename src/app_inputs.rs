@@ -10,6 +10,7 @@
 use crate::one_shot::{JobPoll, OneShot};
 use std::sync::Arc;
 
+use crate::app_bus_hardware::PORT_LIST_LIFETIME;
 use crate::app_midi::make_unique_name;
 use crate::audio_input::track_feed::TrackFeed;
 #[cfg(test)]
@@ -589,11 +590,31 @@ impl SlimphonicApp {
         }
     }
 
+    /// The sound-card source `track` records from: its own pick, or its parent Input Bus's
+    /// (the registry shares the device with this tap). `None` for a rope or an unbound track.
+    fn bound_device(&self, track: &Track) -> Option<(String, u8, Option<String>)> {
+        let pick = |origin: &InputOrigin| match origin {
+            InputOrigin::Device {
+                source_id,
+                source_channels,
+                source_name,
+            } => Some((source_id.clone(), *source_channels, source_name.clone())),
+            _ => None,
+        };
+        let origin = &track.audio_input.as_ref()?.origin;
+        match origin {
+            InputOrigin::Parent => {
+                let bus = self.tracks.iter().find(|t| Some(t.id) == track.linked_to)?;
+                pick(&bus.audio_input.as_ref()?.origin)
+            }
+            origin => pick(origin),
+        }
+    }
+
     /// Re-opens an already-known binding (project load, undo/redo): the
     /// name/color/binding are already in place, only the live capture is
-    /// missing. A device that's vanished since just leaves the binding
-    /// unconnected with a status message -- `poll_pending_input_connects`
-    /// doesn't distinguish the two cases.
+    /// missing. A device that has vanished since leaves the binding unconnected with a
+    /// status message; `revive_dead_inputs` opens it again once it is listed.
     pub(crate) fn reconnect_track_input(&mut self, track_idx: usize) {
         let Some(track) = self.tracks.get(track_idx) else {
             return;
@@ -602,35 +623,15 @@ impl SlimphonicApp {
             return;
         };
         let track_id = track.id;
-        let (source_id, source_channels, source_name) = match binding.origin {
-            InputOrigin::Device {
-                source_id,
-                source_channels,
-                source_name,
-            } => (source_id, source_channels, source_name),
-            // The parent Input Bus's pick: the registry shares its device with this tap.
-            InputOrigin::Parent => {
-                let parent = track
-                    .linked_to
-                    .and_then(|bus| self.tracks.iter().find(|t| t.id == bus))
-                    .and_then(|bus| match &bus.audio_input.as_ref()?.origin {
-                        InputOrigin::Device {
-                            source_id,
-                            source_channels,
-                            source_name,
-                        } => Some((source_id.clone(), *source_channels, source_name.clone())),
-                        _ => None,
-                    });
-                // A Bus without a port leaves the take track unconnected.
-                let Some(parent) = parent else { return };
-                parent
-            }
+        if let InputOrigin::Track { source_track_id } = binding.origin {
             // Nothing to open: the feed is the engine's own, made at once.
-            InputOrigin::Track { source_track_id } => {
-                let feed = TrackFeed::new(source_track_id, binding.channels, self.input_rate());
-                track.track.set_input(Some(Arc::new(feed)));
-                return;
-            }
+            let feed = TrackFeed::new(source_track_id, binding.channels, self.input_rate());
+            track.track.set_input(Some(Arc::new(feed)));
+            return;
+        }
+        // A Bus without a port leaves the take track unconnected.
+        let Some((source_id, source_channels, source_name)) = self.bound_device(track) else {
+            return;
         };
         let pick = InputPick {
             source_id,
@@ -727,6 +728,56 @@ impl SlimphonicApp {
             &stale,
             format!("Reconnecting {} input(s) at {rate} Hz…", stale.len()),
         );
+    }
+
+    /// Every couple of seconds: a bound input whose capture died (a replugged USB mic, a
+    /// restarted JACK or Pulse server) asks for a fresh listing, and is reconnected once that
+    /// listing names its source again. Called once per frame from `update_recording`.
+    fn revive_dead_inputs(&mut self) {
+        if self.input_state.revive_listing {
+            if self.input_sources_rx.is_some() {
+                return;
+            }
+            self.input_state.revive_listing = false;
+            let back: Vec<usize> = self
+                .dead_input_tracks()
+                .into_iter()
+                .filter(|(_, source)| self.input_sources.iter().any(|s| s.id == *source))
+                .map(|(idx, _)| idx)
+                .collect();
+            if !back.is_empty() {
+                self.reconnect_inputs(
+                    &back,
+                    format!("{} input(s) back: reconnecting…", back.len()),
+                );
+            }
+            return;
+        }
+        if self.ui_time - self.input_state.revive_checked_at < PORT_LIST_LIFETIME {
+            return;
+        }
+        self.input_state.revive_checked_at = self.ui_time;
+        if !self.dead_input_tracks().is_empty() {
+            self.refresh_input_sources();
+            self.input_state.revive_listing = self.input_sources_rx.is_some();
+        }
+    }
+
+    /// The bound tracks whose capture is no longer alive and that have no connect in flight,
+    /// with the source each records from.
+    fn dead_input_tracks(&self) -> Vec<(usize, String)> {
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.track.input_capture().is_some_and(|c| !c.is_alive())
+                    && !self
+                        .pending_input_connects
+                        .iter()
+                        .any(|p| p.track_id == t.id)
+            })
+            .filter_map(|(idx, t)| Some((idx, self.bound_device(t)?.0)))
+            .collect()
     }
 
     /// Ends the takes on the tracks at `indices`, drops their captures and
@@ -1075,6 +1126,7 @@ impl SlimphonicApp {
         self.sync_track_inputs();
         self.reconcile_input_backend();
         self.reconcile_input_rates();
+        self.revive_dead_inputs();
         let playing = self.playing;
         let recording_button = self.recording;
 

@@ -33,7 +33,7 @@ pub(crate) const NO_AUDIO_TAKES_NO_EFFECTS: &str = "This track carries no audio,
 
 /// How long a port listing is reused, and how often a device coming or going is looked for,
 /// in seconds of `ui_time`.
-const PORT_LIST_LIFETIME: f64 = 2.0;
+pub(crate) const PORT_LIST_LIFETIME: f64 = 2.0;
 
 /// How long past the last reply window an audio measurement waits for the input to deliver
 /// the frames of its take.
