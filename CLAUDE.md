@@ -233,6 +233,12 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   depends on app code; a new crate or plugin gets the same `license` line
   and symlinks. A new dependency must be GPL-3.0-compatible, and for a
   building block permissive too.
+- **Dependency versions:** a new dependency starts at the version crates.io
+  shows that day (`cargo search <crate> --limit 1`), never a version typed
+  from memory: the first commit's `egui = "0.29"` was two years old, and
+  Cargo never crosses a 0.x minor on its own. `scripts/ritual.sh deps`
+  (once the dependency-refresh plan's D0 lands) lists how far each one has
+  fallen behind; the managing session runs it at the start of each campaign.
 - **Pre-1.0, backward compatibility is not a goal.** No released version
   exists, nothing depends on an old project-file shape or API. Rename,
   restructure or remove outright when it makes the code cleaner; no
