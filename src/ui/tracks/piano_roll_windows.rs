@@ -152,7 +152,6 @@ impl SlimphonicApp {
             })
             .collect();
 
-        let now = ctx.input(|i| i.time);
         let mut closed_ids: Vec<u64> = Vec::new();
         let mut space_pressed_for: Option<u64> = None;
         let mut ctrl_space_pressed_for: Option<u64> = None;
@@ -168,10 +167,6 @@ impl SlimphonicApp {
             u64,
             crate::midi_clip::MidiAutomationTarget,
         )> = Vec::new();
-        // Clips still in their focus-retry window; the focus command is
-        // sent after the loop, once each viewport exists this frame. See
-        // `MidiClip::focus_until`.
-        let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
         let snap_enabled = &mut self.snap_enabled;
         let piano_keys_held = &mut self.piano_keys_held;
         let window_placements = &mut self.window_placements;
@@ -183,13 +178,6 @@ impl SlimphonicApp {
             let midi_id = clip.id;
             drawn_ids.push(midi_id);
             let viewport_id = piano_roll_viewport_id(clip.id);
-            if let Some(deadline) = clip.focus_until {
-                if now < deadline {
-                    focus_retries.push(viewport_id);
-                } else {
-                    clip.focus_until = None;
-                }
-            }
             // `with_active(true)`: without it a fresh piano roll window
             // didn't reliably get keyboard focus on Linux, so a Ctrl+scroll
             // right after opening read as a plain scroll.
@@ -409,9 +397,6 @@ impl SlimphonicApp {
             self.toggle_clip_preview(id);
         } else if let Some(id) = space_pressed_for {
             self.toggle_clip_play(id);
-        }
-        for id in focus_retries {
-            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
         }
     }
 }

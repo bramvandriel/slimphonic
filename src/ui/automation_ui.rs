@@ -91,10 +91,6 @@ impl SlimphonicApp {
         // The main timeline's Snap toggle, shared with the editor's own
         // button; copied out around the clip borrow, written back after.
         let mut snap_enabled = self.snap_enabled;
-        let now = ctx.input(|i| i.time);
-        // Sent after the loop, once each viewport exists this frame; see
-        // `AutomationLibraryClip::focus_until`.
-        let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
         let mut space_pressed_for: Option<u64> = None;
         // Names typed into an editor's Name field, committed after the loop.
         let mut renames: Vec<(u64, String)> = Vec::new();
@@ -111,17 +107,7 @@ impl SlimphonicApp {
                 continue;
             }
             clip.seed_grid_on_first_open(daw_grid);
-            if let Some(deadline) = clip.focus_until {
-                if now < deadline {
-                    focus_retries.push(egui::ViewportId::from_hash_of((
-                        "automation_editor",
-                        clip.id,
-                    )));
-                } else {
-                    clip.focus_until = None;
-                }
-            }
-            let viewport_id = egui::ViewportId::from_hash_of(("automation_editor", clip.id));
+            let viewport_id = automation_viewport_id(clip.id);
             // A generated clip opens the LFO editor in place of the points editor.
             let generated = clip.is_generated();
             let (title, size) = if generated {
@@ -222,10 +208,12 @@ impl SlimphonicApp {
         for id in closed_ids {
             self.close_automation_editor(id);
         }
-        for id in focus_retries {
-            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
-        }
     }
+}
+
+/// An automation clip's editor viewport.
+pub(crate) fn automation_viewport_id(clip_id: u64) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("automation_editor", clip_id))
 }
 
 /// The editor's Name field's widget id.

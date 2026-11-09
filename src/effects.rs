@@ -711,10 +711,6 @@ pub struct EffectSlot {
     own_bypass: AtomicUsize,
     /// Whether this slot's parameter-editor OS window is currently open.
     pub show_editor: AtomicBool,
-    /// GUI-thread only. While `Some(deadline)`, the editor window keeps
-    /// re-requesting focus until then (a single request can lose the race
-    /// against the window manager).
-    pub focus_until: Mutex<Option<f64>>,
     /// A control's index is its identity everywhere (`ParameterId::PluginParam`,
     /// `ParamMirror`, the plugin's own param ids): hiding, grouping or renaming
     /// controls must never renumber them.
@@ -890,7 +886,6 @@ impl EffectSlot {
             bypassed: AtomicBool::new(false),
             own_bypass: AtomicUsize::new(find_own_bypass(&controls)),
             show_editor: AtomicBool::new(false),
-            focus_until: Mutex::new(None),
             controls,
             processor: AudioMutex::new(processor),
             spectrum_tap,

@@ -3259,11 +3259,12 @@ mod tests {
         let editor = crate::editor_window::EditorWindow::Bus(id);
         app.open_editor(editor);
         let idx = app.tracks.iter().position(|t| t.id == id).unwrap();
-        app.tracks[idx].view.bus_window_focus_until = None;
+        app.editor_focus = None;
         app.open_editor(editor);
         assert!(app.tracks[idx].view.show_bus_window);
-        assert!(
-            app.tracks[idx].view.bus_window_focus_until.is_some(),
+        assert_eq!(
+            app.editor_focus.map(|f| f.window),
+            Some(editor),
             "a second click asks for focus again"
         );
     }

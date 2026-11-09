@@ -218,12 +218,6 @@ pub(crate) struct AutomationLibraryClip {
     pub grid_seeded: bool,
     /// The editor's own undo/redo over the point list and the mode.
     pub history: crate::edit_history::EditHistory<(Vec<AutomationPoint>, ClipMode)>,
-    /// While `Some(deadline)`, `draw_automation_editor_windows` re-sends
-    /// `ViewportCommand::Focus` every frame, exactly as
-    /// `MidiClip::focus_until`: a window that is already open but behind
-    /// the main one otherwise stays there when its clip is double-clicked
-    /// again, which read as "the editor doesn't open". Set by `open_editor`.
-    pub focus_until: Option<f64>,
     /// A clip just made by double-clicking an Automation track's lane, as
     /// it was made: closing its first editor with the curve and name still
     /// like this discards it, as an empty new MIDI clip is
@@ -334,12 +328,10 @@ impl AutomationLibraryClip {
         self.is_tempo() && self.mode == ClipMode::Multiply
     }
 
-    /// Opens (or re-foregrounds) this clip's editor; `now` is the UI time
-    /// the focus retries run from.
-    pub fn open_editor(&mut self, now: f64) {
+    /// Opens this clip's editor (the app's `open_editor` also focuses it).
+    pub fn open_editor(&mut self) {
         self.show_editor = true;
         self.needs_scroll_reset = true;
-        self.focus_until = Some(now + crate::VIEWPORT_FOCUS_RETRY_SECS);
     }
 
     /// See `MidiClip::seed_grid_on_first_open`.
@@ -380,7 +372,6 @@ impl AutomationLibraryClip {
             grid_division: 4,
             grid_seeded: false,
             history: crate::edit_history::EditHistory::new(),
-            focus_until: None,
             discard_if_closed_untouched: None,
             generator: None,
             generator_history: crate::edit_history::EditHistory::new(),

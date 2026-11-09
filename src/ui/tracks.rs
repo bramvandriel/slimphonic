@@ -145,10 +145,8 @@ impl TracksLayoutProbe {
 }
 
 impl SlimphonicApp {
-    /// The Tracks pane. Returns the instrument viewport to focus this
-    /// frame, if any; the caller sends that after the window exists. A
-    /// piano roll's focus is handled by `MidiClip::focus_until` instead.
-    pub(crate) fn draw_central_panel(&mut self, ctx: &egui::Context) -> Option<egui::ViewportId> {
+    /// The Tracks pane.
+    pub(crate) fn draw_central_panel(&mut self, ctx: &egui::Context) {
         self.ensure_track_layout();
         let config = self.tracks_view.track_layout_config;
         let pointer_released = ctx.input(|i| i.pointer.any_released());
@@ -158,7 +156,6 @@ impl SlimphonicApp {
         } else {
             ctx.input(|i| i.pointer.interact_pos())
         };
-        let mut focus_viewport: Option<egui::ViewportId> = None;
         let os_drag = self.take_os_file_drop(ctx);
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -925,15 +922,12 @@ impl SlimphonicApp {
                 }
             }
 
-            focus_viewport =
-                self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);
+            self.apply_tracks_pane_actions(actions, ctx, view, pointer_pos, effective_snap);
         });
 
         self.draw_clip_rename_popup(ctx);
         self.draw_feedback_confirm(ctx);
         self.draw_delete_confirm(ctx);
-
-        focus_viewport
     }
 
     /// The main window's F2 / Ctrl+R: [`Self::rename_selection`]. Main

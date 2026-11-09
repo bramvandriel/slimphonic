@@ -2,7 +2,7 @@
 //! load a CLAP/VST3 instrument or effect, change an instrument, and the
 //! instrument-editor GUI lifecycle.
 
-use crate::app_state::StateOwner;
+use crate::app_state::{EditorFocus, StateOwner};
 use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -891,40 +891,96 @@ impl SlimphonicApp {
             EditorWindow::Effect(id) => {
                 if let Some(slot) = self.all_effect_slots().iter().find(|s| s.id == id) {
                     slot.show_editor.store(true, Ordering::Relaxed);
-                    // Bring it to the foreground even if already open.
-                    *slot.focus_until.lock_ignore_poison() =
-                        Some(self.ui_time + crate::VIEWPORT_FOCUS_RETRY_SECS);
                 }
             }
             EditorWindow::PianoRoll(id) => {
                 self.loaded_clip = None;
-                let now = self.ui_time;
                 if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == id) {
                     c.show_piano_roll = true;
                     c.needs_scroll_reset = true;
                     c.name_edit = c.name.clone();
-                    c.focus_until = Some(now + crate::VIEWPORT_FOCUS_RETRY_SECS);
                 }
             }
             EditorWindow::Automation(id) => {
                 self.loaded_clip = None;
-                let now = self.ui_time;
                 if let Some(c) = self.automation_library.iter_mut().find(|c| c.id == id) {
-                    c.open_editor(now);
+                    c.open_editor();
                 }
             }
             EditorWindow::Bus(id) => {
-                let now = self.ui_time;
                 if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
                     track.view.show_bus_window = true;
-                    // Bring it to the foreground even if already open.
-                    track.view.bus_window_focus_until =
-                        Some(now + crate::VIEWPORT_FOCUS_RETRY_SECS);
                 }
                 self.loaded_clip = None;
             }
             EditorWindow::WebInspector(_) => {}
             EditorWindow::OnlineLibraries => self.online().shown(),
+        }
+        // Brought to the front even if already open (and behind the main window).
+        if !matches!(which, EditorWindow::WebInspector(_)) {
+            self.editor_focus = Some(EditorFocus::retry(which, self.ui_time));
+        }
+    }
+
+    /// The viewport of an open editor window; `None` once it is closed (or, for the
+    /// `WebInspector` placement key, never).
+    fn editor_viewport(&self, which: EditorWindow) -> Option<egui::ViewportId> {
+        match which {
+            EditorWindow::Instrument(id) => {
+                let t = self
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == id && t.view.show_editor)?;
+                Some(t.editor_viewport_id())
+            }
+            EditorWindow::Effect(id) => {
+                let open = self
+                    .all_effect_slots()
+                    .iter()
+                    .any(|s| s.id == id && s.show_editor.load(Ordering::Relaxed));
+                open.then(|| crate::ui::effects_ui::effect_viewport_id(id))
+            }
+            EditorWindow::PianoRoll(id) => {
+                let open = self
+                    .midi_library
+                    .iter()
+                    .any(|c| c.id == id && c.show_piano_roll);
+                open.then(|| crate::piano_roll_viewport_id(id))
+            }
+            EditorWindow::Automation(id) => {
+                let open = self
+                    .automation_library
+                    .iter()
+                    .any(|c| c.id == id && c.show_editor);
+                open.then(|| crate::ui::automation_ui::automation_viewport_id(id))
+            }
+            EditorWindow::Bus(id) => {
+                let open = self
+                    .tracks
+                    .iter()
+                    .any(|t| t.id == id && t.view.show_bus_window);
+                open.then(|| crate::ui::bus_window::bus_viewport(id))
+            }
+            EditorWindow::OnlineLibraries => self
+                .online()
+                .show
+                .then(crate::ui::online_libraries_ui::window_viewport),
+            EditorWindow::WebInspector(_) => None,
+        }
+    }
+
+    /// Re-sends Focus to the window `open_editor` last opened until its retry window ends
+    /// (one request can lose the race against the window manager mapping the window).
+    /// Runs after every editor window has been drawn, so its viewport exists this frame.
+    pub(crate) fn send_editor_focus(&mut self, ctx: &egui::Context) {
+        let Some(focus) = self.editor_focus else {
+            return;
+        };
+        match self.editor_viewport(focus.window) {
+            Some(viewport) if self.ui_time < focus.until => {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+            }
+            _ => self.editor_focus = None,
         }
     }
 

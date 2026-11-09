@@ -1289,8 +1289,7 @@ mod untouched_new_clip_tests {
         clip(&mut app, clip_id).name = "Kept".into();
         app.close_automation_editor(clip_id);
         clip(&mut app, clip_id).name = "Automation 1".into();
-        let now = app.ui_time;
-        clip(&mut app, clip_id).open_editor(now);
+        clip(&mut app, clip_id).open_editor();
         app.close_automation_editor(clip_id);
         assert!(app.automation_library.iter().any(|c| c.id == clip_id));
     }

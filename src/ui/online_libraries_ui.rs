@@ -231,7 +231,7 @@ struct WebGui<'a> {
 }
 
 /// The window's viewport; a deferred one, so it repaints on its own schedule.
-fn window_viewport() -> egui::ViewportId {
+pub(crate) fn window_viewport() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("online_libraries")
 }
 

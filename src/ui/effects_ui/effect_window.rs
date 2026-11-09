@@ -353,18 +353,6 @@ pub(super) fn draw_effect_editor_window(
         // A hide, not a destroy; see `EffectSlot::hide_editor`.
         slot.hide_editor(ctx.input(|i| i.time));
     }
-    // Re-send Focus for a short window after (re)opening: a single
-    // request on the opening frame isn't reliable.
-    let mut focus_until = slot.focus_until.lock_ignore_poison();
-    if let Some(deadline) = *focus_until {
-        let now = ctx.input(|i| i.time);
-        if now < deadline {
-            ctx.send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Focus);
-        } else {
-            *focus_until = None;
-        }
-    }
-    drop(focus_until);
     EffectWindowOutcome {
         space_toggled,
         gui_scale_picked,

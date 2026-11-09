@@ -324,3 +324,104 @@ fn a_second_new_clip_closes_and_discards_the_first_empty_one() {
         Some(EditorWindow::PianoRoll(second))
     );
 }
+
+/// One frame of the focus retry at `ui_time`; whether it sent Focus to `viewport`.
+fn focus_sent(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    ui_time: f64,
+    viewport: egui::ViewportId,
+) -> bool {
+    app.ui_time = ui_time;
+    // Real windows, so a command to one is reported (embedded ones have no output).
+    ctx.set_embed_viewports(false);
+    let output = ctx.run(egui::RawInput::default(), |ctx| {
+        // The window is drawn before the retry runs, as in `update`.
+        ctx.show_viewport_deferred(viewport, egui::ViewportBuilder::default(), |_, _| {});
+        app.send_editor_focus(ctx);
+    });
+    output
+        .viewport_output
+        .get(&viewport)
+        .is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Focus))
+}
+
+fn assert_focus_retry_runs_then_stops(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    window: EditorWindow,
+) {
+    app.ui_time = 10.0;
+    app.open_editor(window);
+    let viewport = app.editor_viewport(window).expect("the window is open");
+    assert!(
+        focus_sent(app, ctx, 10.0, viewport),
+        "{window:?}: opening frame"
+    );
+    assert!(
+        focus_sent(app, ctx, 10.2, viewport),
+        "{window:?}: still retrying"
+    );
+    let past = 10.0 + crate::VIEWPORT_FOCUS_RETRY_SECS;
+    assert!(!focus_sent(app, ctx, past, viewport), "{window:?}: stops");
+    assert!(app.editor_focus.is_none(), "{window:?}: the retry is spent");
+    assert!(
+        !focus_sent(app, ctx, past + 0.1, viewport),
+        "{window:?}: stays stopped"
+    );
+}
+
+#[test]
+fn opening_any_editor_sends_focus_for_the_retry_window_and_then_stops() {
+    let (mut app, ctx) = app_with_layout();
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let track_id = app.tracks[idx].id;
+    let slot = add_effect(&mut app, idx);
+    let clip = clip_with_a_note(&mut app, idx, 0.0);
+    let auto = app.create_automation_clip(4.0);
+    let bus = app.add_track(InstrumentKind::Bus);
+    let bus_id = app.tracks[bus].id;
+    for window in [
+        EditorWindow::Instrument(track_id),
+        EditorWindow::Effect(slot.id),
+        EditorWindow::PianoRoll(clip),
+        EditorWindow::Automation(auto),
+        EditorWindow::Bus(bus_id),
+    ] {
+        assert_focus_retry_runs_then_stops(&mut app, &ctx, window);
+    }
+}
+
+#[test]
+fn opening_another_editor_moves_the_focus_retry_to_it() {
+    let (mut app, ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let slot = add_effect(&mut app, a);
+    let track_id = app.tracks[a].id;
+    app.ui_time = 5.0;
+    app.open_editor(EditorWindow::Instrument(track_id));
+    let instrument = app
+        .editor_viewport(EditorWindow::Instrument(track_id))
+        .unwrap();
+    app.open_editor(EditorWindow::Effect(slot.id));
+    let effect = app.editor_viewport(EditorWindow::Effect(slot.id)).unwrap();
+    assert!(focus_sent(&mut app, &ctx, 5.1, effect));
+    assert!(
+        !focus_sent(&mut app, &ctx, 5.2, instrument),
+        "the closed one is not asked"
+    );
+}
+
+#[test]
+fn a_closed_editor_ends_its_focus_retry() {
+    let (mut app, ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let track_id = app.tracks[a].id;
+    app.open_editor(EditorWindow::Instrument(track_id));
+    let viewport = app
+        .editor_viewport(EditorWindow::Instrument(track_id))
+        .unwrap();
+    app.close_editor();
+    assert!(!focus_sent(&mut app, &ctx, 0.1, viewport));
+    assert!(app.editor_focus.is_none());
+}

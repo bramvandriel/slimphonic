@@ -70,7 +70,7 @@ use native_gui_service::*;
 use source_pickers::*;
 use wrapper_bar::*;
 
-fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
+pub(crate) fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
 }
 

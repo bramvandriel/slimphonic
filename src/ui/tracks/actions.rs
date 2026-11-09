@@ -253,8 +253,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// Applies what the row loop recorded. Returns the instrument viewport
-    /// to focus this frame, if any.
+    /// Applies what the row loop recorded.
     pub(super) fn apply_tracks_pane_actions(
         &mut self,
         actions: TracksPaneActions,
@@ -262,7 +261,7 @@ impl SlimphonicApp {
         view: TimelineView,
         pointer_pos: Option<egui::Pos2>,
         effective_snap: bool,
-    ) -> Option<egui::ViewportId> {
+    ) {
         let TracksPaneActions {
             clear_clip_selection,
             eraser_hits,
@@ -325,7 +324,6 @@ impl SlimphonicApp {
             knob_steps,
             automation_targets_edit,
         } = actions;
-        let mut focus_viewport = None;
         if let Some((pressed, step)) = height_step {
             let selected = self.selection.track_ids().to_vec();
             self.step_track_heights(&selected, pressed, step);
@@ -521,11 +519,6 @@ impl SlimphonicApp {
                     self.open_editor(crate::editor_window::EditorWindow::Instrument(c.id));
                 }
             }
-            if let Some(c) = self.tracks.get(idx) {
-                if !matches!(c.slot, InstrumentSlot::Empty) {
-                    focus_viewport = Some(c.editor_viewport_id());
-                }
-            }
         }
         if let Some(tab) = browser_tab {
             self.left_tab = tab;
@@ -642,7 +635,6 @@ impl SlimphonicApp {
         if let Some((clip_ref, name, anchor)) = start_rename_clip {
             self.start_clip_rename(clip_ref, name, Some(anchor));
         }
-        focus_viewport
     }
 }
 

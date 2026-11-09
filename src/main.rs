@@ -228,7 +228,7 @@ const BUFFER_SIZE_OPTIONS: [Option<u32>; 7] = [
     Some(2048),
 ];
 /// How long a pop-out window keeps re-requesting focus after (re)opening
-/// — one request isn't reliable (see `crate::midi_clip::MidiClip::focus_until`).
+/// — one request isn't reliable (see `SlimphonicApp::send_editor_focus`).
 pub(crate) const VIEWPORT_FOCUS_RETRY_SECS: f64 = 0.5;
 
 pub(crate) fn grid_option_label(division: u32) -> String {
@@ -668,7 +668,7 @@ fn instrument_viewport_id(track_id: u64, editor_generation: u64) -> egui::Viewpo
     egui::ViewportId::from_hash_of(("instrument_editor", track_id, editor_generation))
 }
 
-fn piano_roll_viewport_id(clip_id: u64) -> egui::ViewportId {
+pub(crate) fn piano_roll_viewport_id(clip_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("piano_roll", clip_id))
 }
 
@@ -1338,6 +1338,8 @@ struct SlimphonicApp {
     retired_tracks: Vec<Track>,
     /// `ctx.input(|i| i.time)`, cached at the top of `update`.
     ui_time: f64,
+    /// The editor window `open_editor` last opened, still being asked for focus.
+    editor_focus: Option<app_state::EditorFocus>,
     /// Whether the main window has OS focus (one frame behind): a plugin
     /// wrapper's computer-keyboard grab lets go once the user switches to
     /// another application, and a Browser drag pins wrappers on top only
@@ -1624,6 +1626,7 @@ impl SlimphonicApp {
             pending_track_removal: Vec::new(),
             retired_tracks: Vec::new(),
             ui_time: 0.0,
+            editor_focus: None,
             main_window_focused: true,
             clip_preview: None,
             clip_play: None,
@@ -2208,7 +2211,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_mixer(ctx);
         self.draw_bottom_panel(ctx);
         self.take_slot_editor_request(ctx);
-        let focus_viewport = self.draw_central_panel(ctx);
+        self.draw_central_panel(ctx);
         self.draw_shortcuts_help(ctx);
         // The one editor policy (`app_tracks.rs`): Escape in the root window is read here,
         // applied after every window drew, so an open this frame wins over it.
@@ -2231,10 +2234,6 @@ impl eframe::App for SlimphonicApp {
             self.duplicating_instance = None;
         }
 
-        if let Some(id) = focus_viewport {
-            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
-        }
-
         self.draw_piano_roll_windows(ctx);
         self.draw_automation_editor_windows(ctx);
         self.draw_bus_window(ctx);
@@ -2242,6 +2241,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_plugin_manager(ctx);
         self.draw_download_confirm(ctx);
         self.draw_online_libraries_window(ctx);
+        self.send_editor_focus(ctx);
 
         self.draw_folder_picker_window(ctx);
         self.draw_missing_plugin_dialogs(ctx);

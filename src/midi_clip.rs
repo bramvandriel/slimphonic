@@ -365,11 +365,6 @@ pub struct MidiClip {
     /// Focus (and select-all) the name field on its first frame for a new
     /// or imported clip.
     pub name_needs_focus: bool,
-    /// While `Some(deadline)`, `draw_piano_roll_windows` re-sends
-    /// `ViewportCommand::Focus` every frame: a single request can lose the
-    /// race against the window manager mapping the window. Set whenever
-    /// `show_piano_roll` turns true.
-    pub focus_until: Option<f64>,
     /// Clip-bound automation lanes: CC/pitch-bend/mod-wheel curves that
     /// travel with the clip and re-route with whatever instrument plays
     /// it. Each lane places instances from the shared
@@ -564,7 +559,6 @@ impl MidiClip {
             editor_playhead: 0.0,
             show_shortcuts_help: false,
             name_needs_focus: false,
-            focus_until: None,
             automation_lanes: Vec::new(),
             lower_lane: LowerLane::Velocity,
             generator: None,
