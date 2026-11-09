@@ -8,8 +8,8 @@ use crate::plugin_source::PluginSource;
 use std::borrow::Cow;
 
 /// The bundled plugins' directories (their `.clap` binaries are committed
-/// there, not installed in a system CLAP dir). `slimphonic_portable_gain`
-/// and the test probe are deliberately not scanned.
+/// there, not installed in a system CLAP dir). The test probe is
+/// deliberately not scanned.
 fn bundled_plugin_dirs() -> Vec<PathBuf> {
     [
         "slimphonic_sampler",

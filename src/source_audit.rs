@@ -342,7 +342,6 @@ fn every_bundled_plugin_is_committed_for_this_target() {
         ("slimphonic_limiter", "limiter.clap"),
         ("slimphonic_luthier", "luthier.clap"),
         ("slimphonic_parametric_eq", "parametric_eq.clap"),
-        ("slimphonic_portable_gain", "portable_gain.clap"),
         ("slimphonic_reverb", "reverb.clap"),
         ("slimphonic_sampler", "sampler.clap"),
         ("slimphonic_saturation", "saturation.clap"),

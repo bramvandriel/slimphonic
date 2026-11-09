@@ -81,7 +81,6 @@ fn bundled_effects_sleep_when_idle_unless_they_must_run() {
         ("slimphonic_limiter", "limiter.clap", Some(6.0)),
         ("slimphonic_parametric_eq", "parametric_eq.clap", Some(2.0)),
         ("slimphonic_saturation", "saturation.clap", Some(2.0)),
-        ("slimphonic_portable_gain", "portable_gain.clap", Some(2.0)),
         // The default 2.5 s Decay: a 6.7 s tail.
         ("slimphonic_reverb", "reverb.clap", Some(8.0)),
         // 35 % feedback over 350 ms.

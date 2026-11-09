@@ -43,7 +43,6 @@ PLUGINS=(
   "slimphonic_limiter:libslimphonic_limiter.so:limiter.clap"
   "slimphonic_luthier:libslimphonic_luthier.so:luthier.clap"
   "slimphonic_parametric_eq:libslimphonic_parametric_eq.so:parametric_eq.clap"
-  "slimphonic_portable_gain:libslimphonic_portable_gain.so:portable_gain.clap"
   "slimphonic_reverb:libslimphonic_reverb.so:reverb.clap"
   "slimphonic_sampler:libslimphonic_sampler.so:sampler.clap"
   "slimphonic_saturation:libslimphonic_saturation.so:saturation.clap"

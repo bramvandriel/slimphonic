@@ -697,7 +697,6 @@ fn bench_clap_host() {
         ("slimphonic_delay", "delay.clap"),
         ("slimphonic_reverb", "reverb.clap"),
         ("slimphonic_wummsgeber", "wummsgeber.clap"),
-        ("slimphonic_portable_gain", "portable_gain.clap"),
     ];
     let pair = |dir: &str, file: &str, make: &dyn Fn(&Path) -> Subject<'static>| {
         let current = make(&plugin_path(dir, file, None).expect("the current .clap"));

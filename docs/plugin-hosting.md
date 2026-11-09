@@ -212,8 +212,7 @@ render-time latency. One still restarting is named in the Export footer
 (after: the Status bar) and the render goes on. Our own plugins opt in
 with `clap_plugin_support::render` (`Instance::render_ext`,
 `RenderMode::is_offline` read at activation, a restart asked when the mode
-changes while active): Saturation runs 4x instead of 2x, Portable Gain,
-Drum Kit's Warmth, the Transient Shaper's Drive and Clip and the Delay's
+changes while active): Saturation runs 4x instead of 2x, Drum Kit's Warmth, the Transient Shaper's Drive and Clip and the Delay's
 feedback clip 2x (`waveshaping::OfflineOversampler2x`, 63 taps, 31
 samples); the rule is in `plugins/CLAUDE.md`.
 
@@ -402,8 +401,7 @@ not sized by the host, so they get no fallback.
 
 A fresh native GUI is docked and mapped (the companion window) before the plugin's
 `set_parent`: baseview reads its ancestors' mapped state once, at window creation, and a
-companion mapped afterwards can be missed, so the plugin never draws (Portable Gain froze
-that way). A re-show maps a frame after the re-dock for the same reason.
+companion mapped afterwards can be missed, so the plugin never draws. A re-show maps a frame after the re-dock for the same reason.
 
 ## Keys in a native GUI
 

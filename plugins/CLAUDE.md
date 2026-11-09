@@ -11,10 +11,8 @@ running app has the old one mmap'd and dies with SIGBUS):
 `slimphonic_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
 `_luthier`, `_parametric_eq`, `_reverb`, `_sampler`,
 `_saturation`, `_transient_shaper`, `_triadic_synth`, `_wummsgeber` (all effects except
-Drum Kit, Luthier, Sampler and Triadic Synth), and
-`_portable_gain` (an experimental effect that carries its own native
-`clap.gui` rather than using a Slimphonic-side panel — see `src/ui/CLAUDE.md`, "`src/ui/` beyond the five regions", for why it has no `_ui.rs` file unlike the
-others). `slimphonic_test_probe` is a test fixture, not a product: it
+Drum Kit, Luthier, Sampler and Triadic Synth).
+`slimphonic_test_probe` is a test fixture, not a product: it
 records what a host sends it and the lifecycle calls it gets, asks for a restart on a param edge, sits outside every scan root and out of
 the install script. Every one builds on `crates/clap_plugin_support` for its
 CLAP plumbing, so its own `lib.rs` holds only its DSP, its parameter
@@ -31,7 +29,6 @@ table and whatever extensions are its own.
 | `plugins/slimphonic_limiter/` | The bundled Limiter, a CLAP effect: fixed fast attack, True Peak, lookahead, delta monitor, optional dither. |
 | `plugins/slimphonic_luthier/` | Slim Luthier, the bundled physical-modelling string instrument, a thin CLAP wrapper over `physmod_core`. |
 | `plugins/slimphonic_parametric_eq/` | The bundled 7-band parametric EQ, a CLAP effect on `biquad`. |
-| `plugins/slimphonic_portable_gain/` | Experimental: a minimal CLAP gain effect carrying its own native GUI, usable in any CLAP host. |
 | `plugins/slimphonic_reverb/` | The bundled algorithmic Reverb, a CLAP effect built on an 8-channel feedback delay network. |
 | `plugins/slimphonic_sampler/` | The bundled Sampler, a CLAP instrument on `resampling` and `sample_asset`; sample loaded through `clap.state` (version 4). Params include Play Start/End (markers, `MarkerSet`), Stretch, Sample Tempo, Keep Onsets and Keys Keep Tempo; Stretch renders on the derive worker with `stretch`, never in `process`, and follows the transport tempo. Keys Keep Tempo (`resampling/src/keep_tempo.rs`) repitches then stretches back per voice, delays every voice to one common latency (`clap.latency`, a restart on change; `activate` builds the stretchers). |
 | `plugins/slimphonic_saturation/` | The bundled Saturation, a CLAP effect: seven character models with ADAA, fixed oversampling (2x, 4x for Export), a free-drawn Custom curve. |
@@ -108,7 +105,7 @@ Luthier's residual table). What each returns, and why:
   silence until the next note. The Triadic's free-running LFO catches up
   on a sleep the same way (not on a mute).
 - **Drum Kit: `CONTINUE_IF_NOT_QUIET`** once no pad sounds (the bus rings
-  out first). **EQ, Saturation, Portable Gain: `CONTINUE_IF_NOT_QUIET`**
+  out first). **EQ, Saturation: `CONTINUE_IF_NOT_QUIET`**
   always. **Compressor, Limiter, Gate: `CONTINUE_IF_NOT_QUIET`** only once
   their gain is at rest (no reduction; the Gate fully closed), or a sleep
   mid-release would wake to a stale gain. (The Compressor's slow release
@@ -218,7 +215,7 @@ in a plugin's own signal path rather than the GUI layer above.
 
 Every nonlinear stage is band-limited: ADAA at minimum, in playback and export alike; oversampled where distortion is the point (Saturation: 2x playback, 4x export); more oversampling when rendering offline for Export (`clap.render`, `clap_plugin_support::render`). A raw nonlinearity needs a stated reason (Saturation's Crush). Delay's feedback clip (`FeedbackClip`) and the Transient Shaper's Clip (`transient_core`, `Adaa<SoftClipCubic>`) are the ADAA examples; first-order ADAA on a hard-driven clip lowers aliasing by roughly 7 to 16 dB, not more.
 
-Export's 2x path (R2b): `waveshaping::OfflineOversampler2x` (63-tap halfbands, exactly 31 samples of latency; the playback `Oversampler2x` is exactly 7 and `Oversampler4x` 11, both keeping the output sample on the input's grid), built at activation when `RenderMode::is_offline()`, nothing allocated in `process`. Portable Gain (around its `Adaa<TanhSaturate>`), Drum Kit and Transient Shaper's Drive (`Warmth::set_oversampled`, residual only; the dry part and the bypass are delayed by `LatencyDelay` to match), the Shaper's Clip, and Delay's feedback clip use it; each reports its latency through `clap.latency`, except Delay, which reads its line that much early so repeats keep their times. First-order ADAA delays by half an oversampled sample, so every ADAA user takes the aligned types (`AdaaOversampler2x`, `OfflineAdaaOversampler2x`, and `Oversampler4x`'s inner stage): an even-length decimator (14 taps live, 62 offline, same 7 / 31 / 11 samples) makes up + ADAA + down a whole number of base samples, and Saturation's Mix, whose dry is only a whole-sample delay, never phases (its DC blocker takes the distortion alone, the linear part added back untouched). Delay's feedback clip and the Transient Shaper's Clip still use the unaligned `OfflineOversampler2x`. Triadic is unchanged: its only nonlinearities are per voice and inside the tuned comb loop, where oversampling detunes the comb. Alias gain against playback is 10 to 29 dB on 5.3, 7.7, 11.2 and 14.4 kHz tones (the 15-tap design reached 4 to 10).
+Export's 2x path (R2b): `waveshaping::OfflineOversampler2x` (63-tap halfbands, exactly 31 samples of latency; the playback `Oversampler2x` is exactly 7 and `Oversampler4x` 11, both keeping the output sample on the input's grid), built at activation when `RenderMode::is_offline()`, nothing allocated in `process`. Drum Kit and Transient Shaper's Drive (`Warmth::set_oversampled`, residual only; the dry part and the bypass are delayed by `LatencyDelay` to match), the Shaper's Clip, and Delay's feedback clip use it; each reports its latency through `clap.latency`, except Delay, which reads its line that much early so repeats keep their times. First-order ADAA delays by half an oversampled sample, so every ADAA user takes the aligned types (`AdaaOversampler2x`, `OfflineAdaaOversampler2x`, and `Oversampler4x`'s inner stage): an even-length decimator (14 taps live, 62 offline, same 7 / 31 / 11 samples) makes up + ADAA + down a whole number of base samples, and Saturation's Mix, whose dry is only a whole-sample delay, never phases (its DC blocker takes the distortion alone, the linear part added back untouched). Delay's feedback clip and the Transient Shaper's Clip still use the unaligned `OfflineOversampler2x`. Triadic is unchanged: its only nonlinearities are per voice and inside the tuned comb loop, where oversampling detunes the comb. Alias gain against playback is 10 to 29 dB on 5.3, 7.7, 11.2 and 14.4 kHz tones (the 15-tap design reached 4 to 10).
 
 ## 18. Rebuilding a plugin the host may have loaded
 

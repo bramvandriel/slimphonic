@@ -728,7 +728,7 @@ Letters are chronological. **Done** (`plans/done/`):
   1.86 to 0.19, Actuate (`CONTINUE_IF_NOT_QUIET` every block) 133.5 to
   0.90. Bundled plugins: Reverb and Delay `TAIL` with `clap.tail`; Triadic,
   Sampler and Luthier `SLEEP` once no voice sounds; Drum Kit, EQ,
-  Saturation, Portable Gain `CONTINUE_IF_NOT_QUIET`, the Compressor,
+  Saturation, Portable Gain (removed 2026-11-09 as an experiment) `CONTINUE_IF_NOT_QUIET`, the Compressor,
   Limiter and Gate only once their gain is back at rest; Wummsgeber,
   Recorder (removed) and Transient Shaper never (see `plugins/CLAUDE.md`). VST3's
   `kOutputsSilent`/silence flags are not used yet. After the review the

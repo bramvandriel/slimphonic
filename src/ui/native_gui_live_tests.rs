@@ -1049,10 +1049,6 @@ fn wrapper_sizes_live() {
             std::path::PathBuf::from("/usr/lib/clap/Surge XT.clap"),
         ),
         ("Vital", home.join(".clap/Vital.clap")),
-        (
-            "Portable Gain",
-            crate::plugin_library::bundled_clap("slimphonic_portable_gain", "portable_gain.clap"),
-        ),
     ] {
         match plugins_in_file(&path)
             .unwrap_or_default()

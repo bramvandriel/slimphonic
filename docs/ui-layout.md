@@ -544,8 +544,8 @@ an oscillator's display shows, a basic waveform's or Noise's still
 frame into the context's memory, busy from 70 % until under 50 %),
 `wummsgeber_ui.rs` — each dispatched by plugin
 id through `effects::BundledEffectKind` (`EffectSlot::bundled_kind`)
-and `effects_ui::BundledInstrumentKind` (a hosted third-party plugin,
-or `slimphonic_portable_gain`, falls back to a generic slider panel
+and `effects_ui::BundledInstrumentKind` (a hosted third-party plugin
+falls back to a generic slider panel
 instead of getting one of these). Plus `list_click.rs` (per-item
 double-click for list rows and lanes, and the rename click),
 `automation_ui.rs` (the automation-lane editor, not a plugin panel)
