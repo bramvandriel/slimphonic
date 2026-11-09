@@ -12,8 +12,8 @@ use eframe::egui;
 
 use super::file_browser::{draw_folder_browser, FolderPick};
 use super::widgets::{
-    daw_toggle_button, daw_toggle_button_painted, dialog_popup_with, scale_keyboard_picker_button,
-    vu_light_ui, widget_state_scope, KnobSize, WidgetState,
+    daw_toggle_button_painted, dialog_popup_with, scale_keyboard_picker_button, vu_light_ui,
+    widget_state_scope, KnobSize, WidgetState,
 };
 use crate::midi_sync::{self, SyncChoice, SyncMode};
 use crate::{
@@ -275,9 +275,8 @@ impl SlimphonicApp {
                     let transport_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
                     // Never lit: the accent is only the faint hover tint.
                     let off_fill = theme::palette().daw_accent;
-                    let play =
-                        daw_toggle_button(ui, transport_button_size, false, icon, None, off_fill)
-                            .on_hover_text(hover);
+                    let play = transport_button(ui, transport_button_size, false, icon, off_fill)
+                        .on_hover_text(hover);
                     play.context_menu(|ui| self.draw_play_menu(ui));
                     if play.clicked() {
                         self.toggle_playback();
@@ -287,12 +286,11 @@ impl SlimphonicApp {
                     }
                     // Always enabled: also the way out of a hanging note or a
                     // ringing tail while stopped.
-                    if daw_toggle_button(
+                    if transport_button(
                         ui,
                         transport_button_size,
                         false,
-                        icons::STOP,
-                        None,
+                        icons::TransportIcon::Stop,
                         off_fill,
                     )
                     .on_hover_text(
@@ -304,12 +302,11 @@ impl SlimphonicApp {
                     {
                         self.stop_all();
                     }
-                    if daw_toggle_button(
+                    if transport_button(
                         ui,
                         transport_button_size,
                         self.recording,
-                        icons::RECORD,
-                        None,
+                        icons::TransportIcon::Record,
                         theme::palette().record_active,
                     )
                     .on_hover_text(
@@ -1703,12 +1700,25 @@ fn claim_texts(tracks: &[crate::Track], device: &crate::midi::DeviceId) -> Vec<S
         .collect()
 }
 
-fn play_button_face(playing: bool) -> (&'static str, &'static str) {
+fn play_button_face(playing: bool) -> (icons::TransportIcon, &'static str) {
     if playing {
-        (icons::PAUSE, "Pause (Space)")
+        (icons::TransportIcon::Pause, "Pause (Space)")
     } else {
-        (icons::PLAY, "Play (Space)")
+        (icons::TransportIcon::Play, "Play (Space)")
     }
+}
+
+/// One transport toggle, its face painted by `icons::paint_transport`.
+fn transport_button(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    on: bool,
+    icon: icons::TransportIcon,
+    on_fill: egui::Color32,
+) -> egui::Response {
+    daw_toggle_button_painted(ui, size, on, on_fill, |painter, rect, color| {
+        icons::paint_transport(painter, rect, icon, color);
+    })
 }
 
 fn sync_port_row(
@@ -1808,45 +1818,11 @@ mod sync_menu_tests {
 
 #[cfg(test)]
 mod transport_button_glyph_tests {
-    use eframe::egui;
-
     #[test]
     fn the_play_button_shows_pause_while_playing() {
-        assert_eq!(super::play_button_face(false).0, crate::ui::icons::PLAY);
-        assert_eq!(super::play_button_face(true).0, crate::ui::icons::PAUSE);
-    }
-
-    /// Every glyph the Play/Record/Metronome row draws must actually be
-    /// covered by egui's own bundled font -- an uncovered codepoint draws
-    /// as a missing-glyph tofu box instead of an icon, which is exactly
-    /// what happened once already on this same row (the record-dot prefix
-    /// on a Recording track's name, `app_inputs.rs`). Caught here instead
-    /// of by looking at a screenshot.
-    #[test]
-    fn every_transport_glyph_has_real_font_coverage() {
-        let ctx = crate::fonts::context();
-        // ⚠ marks a missing audio device.
-        let glyphs: Vec<char> = [
-            crate::ui::icons::STOP,
-            crate::ui::icons::PLAY,
-            crate::ui::icons::PAUSE,
-            crate::ui::icons::RECORD,
-            crate::ui::icons::WARNING,
-        ]
-        .iter()
-        .flat_map(|s| s.chars())
-        .collect();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |_ui| {
-                for c in &glyphs {
-                    assert!(
-                        ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), *c)),
-                        "glyph {c:?} (U+{:04X}) has no covering font -- it will render as a tofu box",
-                        *c as u32
-                    );
-                }
-            });
-        });
+        use crate::ui::icons::TransportIcon::{Pause, Play};
+        assert_eq!(super::play_button_face(false).0, Play);
+        assert_eq!(super::play_button_face(true).0, Pause);
     }
 }
 

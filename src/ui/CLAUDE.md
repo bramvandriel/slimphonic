@@ -208,8 +208,10 @@ Paths are relative to `src/`.
 - **GUI:** `egui` + `eframe` — immediate-mode, self-contained (X11/
   Wayland + OpenGL only, no system GTK/Qt). The face is DejaVu Sans
   Condensed (`assets/fonts/`, tracked, with its licence; DejaVu Sans Mono
-  for monospace), set up by `fonts::font_definitions()` with egui's emoji
-  fonts as fallbacks. Tight on purpose: `fonts::text_breathing_room` (two
+  for monospace), set up by `fonts::font_definitions()`: DejaVu alone, egui's
+  built-in fonts compiled out (`default_fonts` off), no emoji fallback, so a glyph
+  DejaVu lacks draws as a box (`icons.rs` checks every icon; Play, Pause, Stop and
+  Record are painted, `icons::paint_transport`). Tight on purpose: `fonts::text_breathing_room` (two
   measured spaces) is added on top of tabs', pills' and buttons' own
   padding. Anything that measures text headlessly (panel probes, width
   tests) uses `fonts::context()`, a context with these fonts at the

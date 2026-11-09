@@ -1,29 +1,29 @@
-//! The app's fonts: DejaVu Sans Condensed throughout (narrow, with a far wider charset than
-//! egui's Ubuntu-Light, so arrows, check marks and stars draw), egui's emoji faces behind it,
-//! and DejaVu Sans Mono first for code. Bitstream Vera licence: `assets/fonts/DejaVu-LICENSE`.
+//! The app's fonts: DejaVu Sans Condensed throughout (narrow, with a wide charset: arrows, check
+//! marks and stars draw) and DejaVu Sans Mono for code. egui's own fonts are compiled out
+//! (`default_fonts` is off) and nothing sits behind DejaVu, so a glyph it lacks draws as a box.
+//! Bitstream Vera licence: `assets/fonts/DejaVu-LICENSE`.
 
 use egui::{FontData, FontDefinitions, FontFamily};
 
 /// One definition shared by the app and the glyph tests.
 pub(crate) fn font_definitions() -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert(
-        "DejaVuSansCondensed".to_owned(),
-        FontData::from_static(include_bytes!("../assets/fonts/DejaVuSansCondensed.ttf")),
-    );
-    fonts.font_data.insert(
-        "DejaVuSansMono".to_owned(),
-        FontData::from_static(include_bytes!("../assets/fonts/DejaVuSansMono.ttf")),
-    );
-    for (family, name) in [
-        (FontFamily::Proportional, "DejaVuSansCondensed"),
-        (FontFamily::Monospace, "DejaVuSansMono"),
+    let mut fonts = FontDefinitions::empty();
+    for (family, name, bytes) in [
+        (
+            FontFamily::Proportional,
+            "DejaVuSansCondensed",
+            &include_bytes!("../assets/fonts/DejaVuSansCondensed.ttf")[..],
+        ),
+        (
+            FontFamily::Monospace,
+            "DejaVuSansMono",
+            &include_bytes!("../assets/fonts/DejaVuSansMono.ttf")[..],
+        ),
     ] {
-        if let Some(list) = fonts.families.get_mut(&family) {
-            // Ubuntu-Light would otherwise sit behind us unused; every glyph we have wins.
-            list.retain(|n| n != "Ubuntu-Light");
-            list.insert(0, name.to_owned());
-        }
+        fonts
+            .font_data
+            .insert(name.to_owned(), FontData::from_static(bytes));
+        fonts.families.insert(family, vec![name.to_owned()]);
     }
     fonts
 }
@@ -127,12 +127,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_fallback_font_supplies_the_glyphs_egui_lacks() {
-        let all = ['↓', '↑', '✓'];
-        let missing = missing_glyphs(font_definitions(), &all);
+    fn dejavu_draws_the_arrows_and_check_marks_and_lacks_emoji() {
+        let missing = missing_glyphs(font_definitions(), &['↓', '↑', '✓', '↶']);
         assert!(missing.is_empty(), "{missing:?} would draw as boxes");
-        // Control: without our face, the undo arrow is a box.
-        assert!(missing_glyphs(FontDefinitions::default(), &['↶']).contains(&'↶'));
+        // Control: with nothing behind DejaVu, a pictograph is a box.
+        assert_eq!(missing_glyphs(font_definitions(), &['🎹']), ['🎹']);
+    }
+
+    #[test]
+    fn the_app_embeds_dejavu_alone() {
+        let fonts = font_definitions();
+        let mut names: Vec<_> = fonts.font_data.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["DejaVuSansCondensed", "DejaVuSansMono"]);
+        assert_eq!(fonts.families.len(), 2);
+        assert!(fonts.families.values().all(|list| list.len() == 1));
     }
 
     #[test]

@@ -103,7 +103,7 @@ struct PianoRollRig {
 impl PianoRollRig {
     fn new(app: &mut SlimphonicApp, midi_id: u64) -> Self {
         let mut rig = Self {
-            ctx: egui::Context::default(),
+            ctx: crate::fonts::context(),
             time: 0.0,
             midi_id,
             lane: egui::Rect::NOTHING,
@@ -279,7 +279,7 @@ fn the_piano_rolls_lane_and_the_tracks_lane_return_the_same_actions_for_the_same
         ),
     ];
     let run = |owner: LaneOwner| -> Vec<String> {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut time = 0.0;
         let mut seen = Vec::new();
         // Widgets are known to egui from the second frame on.
@@ -480,7 +480,7 @@ fn set_value_on_the_tracks_lane() {
         .unwrap()
         .clone();
     let clip_id = give_the_clip_two_points(&mut app, &instances);
-    let ctx = egui::Context::default();
+    let ctx = crate::fonts::context();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 100.0));
     let view = TimelineView::new(2.0, 0.0, 4.0);
     let inst_rect = automation_instance_rect(view, rect, &instances[0], &app.automation_library)

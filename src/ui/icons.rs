@@ -18,15 +18,9 @@ pub(crate) const REDO: &str = "⟳";
 /// The piano roll's computer-keyboard button and the plugin wrapper's "keys to DAW" toggle.
 pub(crate) const KEYBOARD: &str = "⌨";
 /// The piano roll's ghost-notes toggle.
-pub(crate) const GHOST_NOTES: &str = "👻";
-/// The top bar's Play/Pause button while stopped or paused.
-pub(crate) const PLAY: &str = "▶";
-/// The top bar's Play/Pause button while playing.
-pub(crate) const PAUSE: &str = "⏸";
-/// The top bar's Stop button.
-pub(crate) const STOP: &str = "⏹";
-/// The Record button and the "recording" labels.
-pub(crate) const RECORD: &str = "⏺";
+pub(crate) const GHOST_NOTES: &str = "◌";
+/// The "recording" labels (the Record button itself is painted: [`TransportIcon::Record`]).
+pub(crate) const RECORD: &str = "●";
 /// A folded-open entry in the automation targets dialog.
 pub(crate) const FOLD_OPEN: &str = "▾";
 /// A folded-closed entry in the automation targets dialog and Browser folders.
@@ -52,19 +46,19 @@ pub(crate) const STAR: &str = "★";
 /// A generated MIDI clip (a step-grid): Browser generator rows and the lane's clip name.
 pub(crate) const GENERATED: &str = "▦";
 /// A Schrittmacher row's menu button (fill, nudge, randomize, copy, paste, clear).
-pub(crate) const ROW_MENU: &str = "🔧";
+pub(crate) const ROW_MENU: &str = "⚙";
 /// A truncated or pending text.
 pub(crate) const ELLIPSIS: &str = "…";
 /// A frozen track, in its name and in the chain toggle's place.
 pub(crate) const SNOWFLAKE: &str = "❄";
 /// A folder: every Browser folder row.
-pub(crate) const FOLDER: &str = "📁";
+pub(crate) const FOLDER: &str = "▤";
 /// A MIDI file: Browser file rows.
-pub(crate) const MIDI_FILE: &str = "🎼";
+pub(crate) const MIDI_FILE: &str = "♫";
 /// A plugin file: the missing-plugin Locate picker and the effect-slot drag ghost.
-pub(crate) const PLUGIN_FILE: &str = "🔌";
+pub(crate) const PLUGIN_FILE: &str = "⚡";
 /// A route being dragged, and its drag ghost.
-pub(crate) const LINK: &str = "🔗";
+pub(crate) const LINK: &str = "⇄";
 /// A track being reordered: its drag ghost.
 pub(crate) const REORDER: &str = "↕";
 /// "Leads to": a MIDI device's claims in the Controls dialog, the stretch readout's tempo change,
@@ -110,6 +104,61 @@ fn power_shapes(rect: egui::Rect, stroke: egui::Stroke) -> Vec<egui::Shape> {
         egui::Shape::line(ring, stroke),
         egui::Shape::line_segment([top, centre], stroke),
     ]
+}
+
+/// A transport button's face. The fonts have no Pause, Stop or Record glyph, so all four are
+/// drawn, which also gives them one visual weight.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TransportIcon {
+    Play,
+    Pause,
+    Stop,
+    Record,
+}
+
+/// `icon` filled in `color`, centred in `rect` at half its smaller side.
+pub(crate) fn paint_transport(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    icon: TransportIcon,
+    color: egui::Color32,
+) {
+    painter.extend(transport_shapes(rect, icon, color));
+}
+
+fn transport_shapes(
+    rect: egui::Rect,
+    icon: TransportIcon,
+    color: egui::Color32,
+) -> Vec<egui::Shape> {
+    use egui::{pos2, vec2, Rect, Shape};
+    let side = rect.width().min(rect.height()) * 0.5;
+    let c = rect.center();
+    let bar = |dx: f32| {
+        Shape::rect_filled(
+            Rect::from_center_size(c + vec2(dx, 0.0), vec2(side * 0.34, side)),
+            0.0,
+            color,
+        )
+    };
+    match icon {
+        TransportIcon::Play => vec![Shape::convex_polygon(
+            vec![
+                pos2(c.x - side * 0.4, c.y - side * 0.55),
+                pos2(c.x + side * 0.6, c.y),
+                pos2(c.x - side * 0.4, c.y + side * 0.55),
+            ],
+            color,
+            egui::Stroke::NONE,
+        )],
+        TransportIcon::Pause => vec![bar(-side * 0.3), bar(side * 0.3)],
+        TransportIcon::Stop => vec![Shape::rect_filled(
+            Rect::from_center_size(c, vec2(side, side)),
+            0.0,
+            color,
+        )],
+        TransportIcon::Record => vec![Shape::circle_filled(c, side * 0.5, color)],
+    }
 }
 
 /// A broom as line art, fitted and centred in `rect`, leaning right. Unit geometry, upright
@@ -237,7 +286,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 33] = [
+    const ALL: [&str; 30] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -245,9 +294,6 @@ mod tests {
         REDO,
         KEYBOARD,
         GHOST_NOTES,
-        PLAY,
-        PAUSE,
-        STOP,
         RECORD,
         FOLD_OPEN,
         FOLD_CLOSED,
@@ -292,6 +338,18 @@ mod tests {
                 points.iter().all(|p| inner.contains(*p)),
                 "{size}: {points:?}"
             );
+        }
+    }
+
+    /// Every transport icon stays inside the rect it is given, whatever its size.
+    #[test]
+    fn the_transport_icons_stay_in_their_rect() {
+        use TransportIcon::*;
+        let rect = egui::Rect::from_min_size(egui::pos2(5.0, 7.0), egui::vec2(28.0, 20.0));
+        for icon in [Play, Pause, Stop, Record] {
+            for shape in transport_shapes(rect, icon, egui::Color32::WHITE) {
+                assert!(rect.contains_rect(shape.visual_bounding_rect()), "{icon:?}");
+            }
         }
     }
 

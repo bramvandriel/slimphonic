@@ -70,7 +70,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `embedded_gui.rs` | Embeds a hosted plugin's native X11 GUI (CLAP or VST3) into a borderless companion window. | `src/clap_host/CLAUDE.md` |
 | `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `sndfile`). | `docs/session-model.md` |
 | `fd_waker.rs` | One process-wide thread that wakes the GUI when a watched fd (companion X11 connection, plugin run-loop fd) is ready. | `docs/plugin-hosting.md` |
-| `fonts.rs` | The app's fonts: DejaVu Sans Condensed, egui's emoji faces, DejaVu Sans Mono for code. | `src/ui/CLAUDE.md` |
+| `fonts.rs` | The app's fonts: DejaVu Sans Condensed and DejaVu Sans Mono for code, nothing else. | `src/ui/CLAUDE.md` |
 | `hardware_latency.rs` | Measuring a hardware pair's round trip: the five-ping plan, the click, the median / instability / nothing rule and the replies read off the take or the MIDI tap. Pure; the engine writes the pings, `app_bus_hardware.rs` runs the measurement. | `docs/session-model.md` |
 | `instrument.rs` | The format-neutral `Instrument` trait (notes, `note_expression_at`, CC) and `TransportInfo`, the per-block transport state. | `docs/plugin-hosting.md` |
 | `ladspa.rs` | The hand-rolled LADSPA host (effects only): scanning and instantiating as an `Effect`. | `docs/plugin-hosting.md` |

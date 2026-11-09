@@ -977,7 +977,7 @@ fn undo_and_redo_of_a_schrittmacher_load_and_init_restore_the_preset_bar() {
     let initial = w.generator();
     assert_eq!(w.bar_name(), "");
 
-    w.click_label("\u{23F5}");
+    w.click_label("\u{25B8}");
     let loaded = w.generator();
     assert_ne!(
         loaded, initial,

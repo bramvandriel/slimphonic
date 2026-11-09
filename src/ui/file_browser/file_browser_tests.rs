@@ -587,7 +587,13 @@ mod rename {
             );
             app.renames.sample_rename.finish();
             frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
-            press_row(&mut app, &ctx, "📁 Drums", 0.0, shift());
+            press_row(
+                &mut app,
+                &ctx,
+                &format!("{} Drums", crate::ui::icons::FOLDER),
+                0.0,
+                shift(),
+            );
             assert!(app.renames.sample_rename.is(&f.drums), "folder");
             app.renames.sample_rename.finish();
             frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field

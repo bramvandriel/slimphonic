@@ -129,10 +129,9 @@ name, `app_inputs.rs`). Before using a new icon glyph, check it with
 `ctx.run(...)`-primed probe pattern above, the same way a width gets
 measured before being trusted — `top_bar.rs`'s own
 `transport_button_glyph_tests` is the reusable shape for this. Basic
-musical notes (`♩♪♫♬`), transport glyphs (`⏹⏵⏸⏺`), and a handful of
-clock/bell/hourglass emoji are covered; plain geometric shapes (`▲△▴`)
-and several clock variants are not — don't assume either way without
-checking.
+musical notes (`♩♪♫♬`) and plain geometric shapes (`▲△▴`) are covered by DejaVu; transport
+glyphs (`⏹⏵⏸⏺`) and every emoji pictograph are not (no fallback font: they draw as boxes,
+and the transport buttons are painted) — don't assume either way without checking.
 
 ## 3. Probes in the same frame need their own salt
 

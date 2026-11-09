@@ -461,8 +461,8 @@ fn step_and_load(
 
 /// The arrow buttons' glyphs (checked present in egui's bundled fonts by
 /// `step_glyphs_are_in_the_font`).
-const PREVIOUS_GLYPH: &str = "\u{23F4}";
-const NEXT_GLYPH: &str = "\u{23F5}";
+const PREVIOUS_GLYPH: &str = "\u{25C2}";
+const NEXT_GLYPH: &str = "\u{25B8}";
 
 /// Which of `libraries` `path` lives under, by name/// Which of `libraries` `path` lives under, by name -- for the Load
 /// dialog's own details column, so a previewed preset's "Library" field
