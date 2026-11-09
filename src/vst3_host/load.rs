@@ -248,28 +248,9 @@ pub(super) unsafe fn load_from_factory(
     // Whatever the plugin says about itself meanwhile (`setDirty`, values)
     // is the host's own doing and is ignored.
     let saved_refused = readouts.while_host_loads_state(|| {
-        let accepted = |r: TResult| r == K_RESULT_OK || r == K_NOT_IMPLEMENTED;
         let mut refused = false;
         if let Some(saved) = saved_state {
-            if !saved.component.is_empty() {
-                let mut stream = MemBStreamObj::new(saved.component.clone());
-                let ptr = &mut stream as *mut MemBStreamObj as *mut c_void;
-                refused |= !accepted((component_vtbl.set_state)(component_obj, ptr));
-                if let Some(controller_obj) = b.controller {
-                    let controller_vtbl =
-                        &*(*(controller_obj as *const *const IEditControllerVtbl));
-                    let mut stream = MemBStreamObj::new(saved.component.clone());
-                    let ptr = &mut stream as *mut MemBStreamObj as *mut c_void;
-                    refused |=
-                        !accepted((controller_vtbl.set_component_state)(controller_obj, ptr));
-                }
-            }
-            if let (Some(controller_obj), Some(ctrl_bytes)) = (b.controller, &saved.controller) {
-                let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
-                let mut stream = MemBStreamObj::new(ctrl_bytes.clone());
-                let ptr = &mut stream as *mut MemBStreamObj as *mut c_void;
-                refused |= !accepted((controller_vtbl.set_state)(controller_obj, ptr));
-            }
+            refused = saved.restore_into(component_obj, b.controller);
         } else if let Some(controller_obj) = b.controller {
             let mut stream = MemBStreamObj::new(Vec::new());
             let ptr = &mut stream as *mut MemBStreamObj as *mut c_void;

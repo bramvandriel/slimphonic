@@ -294,18 +294,12 @@ impl Vst3Gui {
             eprintln!("[vst3] {}: gave no state to reload", self.name);
             return;
         };
+        let state = Vst3SavedState {
+            component: state,
+            controller: None,
+        };
         self.while_host_loads_state(|gui| unsafe {
-            let accepted = |r: TResult| r == K_RESULT_OK || r == K_NOT_IMPLEMENTED;
-            let component_vtbl = &*(*(core.component_obj as *const *const IComponentVtbl));
-            let mut stream = MemBStreamObj::new(state.clone());
-            let ptr = &mut stream as *mut MemBStreamObj as *mut c_void;
-            let mut refused = !accepted((component_vtbl.set_state)(core.component_obj, ptr));
-            if let Some(controller) = gui.controller_obj {
-                let vtbl = &*(*(controller as *const *const IEditControllerVtbl));
-                let mut stream = MemBStreamObj::new(state);
-                let ptr = &mut stream as *mut MemBStreamObj as *mut c_void;
-                refused |= !accepted((vtbl.set_component_state)(controller, ptr));
-            }
+            let refused = state.restore_into(core.component_obj, gui.controller_obj);
             if refused {
                 crate::plugin_log::GLOBAL_LOG.push(
                     clap_abi::CLAP_LOG_WARNING,

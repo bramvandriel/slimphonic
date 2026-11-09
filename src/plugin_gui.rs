@@ -215,11 +215,17 @@ pub(crate) trait NativeGui: Send {
 
     /// The plugin's whole state (CLAP `clap.state`, VST3 component and
     /// controller `getState`), for a project save or an undo step; `None`
-    /// if it keeps none or declined. Restoring one is part of loading the
-    /// plugin (`plugin_source::PluginSource::instantiate_effect`): VST3's
-    /// spec places it inside the bring-up, before processing is set up.
+    /// if it keeps none or declined.
     fn save_state(&mut self) -> Option<crate::plugin_source::SavedPluginState> {
         None
+    }
+
+    /// Puts a `save_state` blob back into the live plugin (an undo step that keeps the
+    /// instance); whether it took. A state of the other format is refused. A plugin being
+    /// built loads its saved state inside its bring-up instead
+    /// (`plugin_source::PluginSource::instantiate_effect`).
+    fn load_state(&mut self, _state: &crate::plugin_source::SavedPluginState) -> bool {
+        false
     }
 
     /// Downcast to the CLAP main-thread half, for what this trait

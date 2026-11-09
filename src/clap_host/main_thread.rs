@@ -913,6 +913,15 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
         ClapMainThread::save_state(self).map(crate::plugin_source::SavedPluginState::Clap)
     }
 
+    fn load_state(&mut self, state: &crate::plugin_source::SavedPluginState) -> bool {
+        match state {
+            crate::plugin_source::SavedPluginState::Clap(bytes) => {
+                ClapMainThread::load_state(self, bytes)
+            }
+            _ => false,
+        }
+    }
+
     fn supported(&mut self) -> bool {
         self.gui_supported()
     }

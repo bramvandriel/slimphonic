@@ -1847,6 +1847,43 @@ fn a_saved_state_is_restored_component_then_controller() {
     }
 }
 
+/// A state loaded into a plugin that is already up goes in the same order as at bring-up,
+/// the controls follow the controller, and a refusal or a foreign format says no.
+#[test]
+fn a_vst3_state_loads_into_the_live_instance_in_the_bring_up_order() {
+    use crate::plugin_gui::NativeGui;
+    use crate::plugin_source::SavedPluginState;
+    let state = FakeState::new(FakeConfig {
+        split: true,
+        audio_in: true,
+    });
+    let loaded = load(&state, None, BusKind::Audio).expect("loads");
+    let mut parts = unsafe { loaded.finish(48_000, 256) };
+    let mark = state.calls().len();
+    let saved = SavedPluginState::Vst3(Vst3SavedState {
+        component: vec![51, 204],
+        controller: Some(vec![9, 8, 7]),
+    });
+    assert!(parts.gui.load_state(&saved));
+    let calls = state.calls()[mark..].to_vec();
+    let position = |call: &str| calls.iter().position(|c| c == call).unwrap_or(usize::MAX);
+    assert!(position("component.setState") < position("controller.setComponentState"));
+    assert!(position("controller.setComponentState") < position("controller.setState"));
+    assert_eq!(*state.component_state.lock().unwrap(), vec![51, 204]);
+    assert_eq!(*state.controller_state.lock().unwrap(), vec![9, 8, 7]);
+    assert_eq!(
+        parts.gui.controls[0].value.get(),
+        51.0 / 255.0,
+        "controls follow"
+    );
+
+    assert!(!parts.gui.load_state(&SavedPluginState::Clap(vec![1])));
+    state.set_fail("controller.setState");
+    assert!(!parts.gui.load_state(&saved), "a refusal is reported");
+    drop(parts);
+    assert!(state.all_released());
+}
+
 /// A fresh plugin (no saved state) syncs its controller from its own
 /// `getState`.
 #[test]

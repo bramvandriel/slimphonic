@@ -15,6 +15,39 @@ pub(crate) struct Vst3SavedState {
 }
 
 impl Vst3SavedState {
+    /// Puts the state into a plugin in the SDK's order: `component.setState`, then
+    /// `controller.setComponentState` with the same blob, then `controller.setState` with
+    /// the controller's own; each call gets a fresh stream. Whether any call refused.
+    /// Main thread; the caller wraps it in `while_host_loads_state`.
+    pub(super) unsafe fn restore_into(
+        &self,
+        component_obj: *mut c_void,
+        controller: Option<*mut c_void>,
+    ) -> bool {
+        let accepted = |r: TResult| r == K_RESULT_OK || r == K_NOT_IMPLEMENTED;
+        let stream_of = |bytes: &[u8]| MemBStreamObj::new(bytes.to_vec());
+        let mut refused = false;
+        if !self.component.is_empty() {
+            let component_vtbl = &*(*(component_obj as *const *const IComponentVtbl));
+            let mut stream = stream_of(&self.component);
+            let ptr = &mut stream as *mut MemBStreamObj as *mut c_void;
+            refused |= !accepted((component_vtbl.set_state)(component_obj, ptr));
+            if let Some(controller) = controller {
+                let vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+                let mut stream = stream_of(&self.component);
+                let ptr = &mut stream as *mut MemBStreamObj as *mut c_void;
+                refused |= !accepted((vtbl.set_component_state)(controller, ptr));
+            }
+        }
+        if let (Some(controller), Some(own)) = (controller, &self.controller) {
+            let vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+            let mut stream = stream_of(own);
+            let ptr = &mut stream as *mut MemBStreamObj as *mut c_void;
+            refused |= !accepted((vtbl.set_state)(controller, ptr));
+        }
+        refused
+    }
+
     /// The on-disk format (`<project>/plugins/*.vst3state`): two
     /// length-prefixed blobs back to back, the controller's own length
     /// always present (`0` doubling as "no controller state" -- an

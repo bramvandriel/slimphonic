@@ -88,7 +88,10 @@ shared run loop and fd waker are described with CLAP in
   controller `initialize`, the component handler installed and a split
   pair connected, then state (inside `PluginReadouts::
   while_host_loads_state`: a saved one component, controller
-  `setComponentState`, controller `setState`; a fresh plugin synced from
+  `setComponentState`, controller `setState`, one function,
+  `Vst3SavedState::restore_into`, also behind `NativeGui::load_state`: an
+  undo into a kept instance calls it on the main thread with no restart
+  cycle, as hosts do for a preset load; a fresh plugin synced from
   `getState`), the parameters read as the plugin holds them (so controls
   start at real values, no override latched), `setupProcessing`,
   `activateBus`, `setActive`, `setProcessing`, a re-read, and the load's

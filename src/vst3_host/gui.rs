@@ -420,7 +420,8 @@ impl Vst3Gui {
     }
 
     /// Every control re-read from the controller (`kParamValuesChanged`,
-    /// a reload, a lost edit). A non-finite answer keeps the control.
+    /// a reload, a lost edit, a state load), as the plugin's own value, so the next block
+    /// does not send the host's old one back. A non-finite answer keeps the control.
     pub(super) unsafe fn resync_all_from_controller(&mut self) {
         let Some(controller) = self.controller_obj else {
             return;
@@ -432,7 +433,7 @@ impl Vst3Gui {
                 continue;
             }
             let v = v.clamp(0.0, 1.0);
-            self.controls[index].value.set(v);
+            self.params.resync(index, v);
             self.last_synced[index] = v;
             self.controller_seen[index] = v;
         }
@@ -640,6 +641,23 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
                 controller: self.get_controller_state(),
             },
         ))
+    }
+
+    /// `IComponent::setState` is a main-thread call the spec allows on an active
+    /// component (hosts do it for every preset load), so this takes no restart cycle and
+    /// no audio lock; the controls are re-read from the controller before the next frame.
+    fn load_state(&mut self, state: &crate::plugin_source::SavedPluginState) -> bool {
+        let crate::plugin_source::SavedPluginState::Vst3(saved) = state else {
+            return false;
+        };
+        let Some(core) = self.core.clone() else {
+            return false;
+        };
+        self.while_host_loads_state(|gui| unsafe {
+            let refused = saved.restore_into(core.component_obj, gui.controller_obj);
+            gui.resync_all_from_controller();
+            !refused
+        })
     }
 
     fn supported(&mut self) -> bool {

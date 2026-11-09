@@ -307,3 +307,84 @@ fn undoing_an_instrument_swap_brings_back_the_old_plugin_with_its_state() {
     }
     std::fs::remove_file(&wav).ok();
 }
+
+/// A knob moved, the instrument re-picked, the knob moved again: undo keeps the live
+/// instance and puts the earlier state back into it (`NativeGui::load_state`).
+fn undo_after_repicking_restores_the_state(
+    source: &crate::plugin_source::PluginSource,
+    name: &str,
+    knob: usize,
+) {
+    use crate::plugin_source::SavedPluginState;
+    let encoded =
+        |app: &SlimphonicApp, idx: usize| match app.tracks[idx].track.save_instrument_state(None) {
+            Some(SavedPluginState::Vst3(state)) => state.encode(),
+            Some(SavedPluginState::Clap(bytes)) => bytes,
+            None => panic!("the plugin keeps a state"),
+        };
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track_with_plugin(source, name);
+        let handle = clap_handle(&app, idx);
+        let control = &handle.controls[knob];
+        let middle = (control.min() + control.max()) / 2.0;
+        crate::parameters::apply_user_edit(control, middle);
+        let first = encoded(&app, idx);
+
+        app.change_instrument_to_plugin(idx, source, name);
+        let repicked = clap_handle(&app, idx);
+        crate::parameters::apply_user_edit(&repicked.controls[knob], repicked.controls[knob].max());
+        assert_ne!(
+            encoded(&app, idx),
+            first,
+            "the second edit changed the state"
+        );
+        app.undo();
+        // Some plugins (Surge XT) apply a loaded patch on their audio thread, once played.
+        app.tracks[idx].track.note_on(60, 100);
+        let mut block = vec![0.0f32; 1024];
+        for _ in 0..40 {
+            app.tracks[idx]
+                .track
+                .render_for_test(&mut block, 2, 48_000, 1.0, 1.0);
+        }
+
+        assert!(
+            Arc::ptr_eq(&clap_handle(&app, idx), &repicked),
+            "instance kept"
+        );
+        assert!(app
+            .status_message
+            .as_deref()
+            .is_none_or(|m| !m.contains("refused")));
+        assert_eq!(encoded(&app, idx), first, "the first state is back");
+        app.graceful_shutdown_plugins();
+    });
+}
+
+#[test]
+fn a_clap_instrument_still_loads_its_state_through_native_gui() {
+    undo_after_repicking_restores_the_state(
+        &crate::plugin_source::PluginSource::clap(
+            &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
+            crate::BUNDLED_DRUMKIT_ID,
+        ),
+        "Drum Kit",
+        0,
+    );
+}
+
+#[test]
+#[ignore = "needs Surge XT VST3 installed"]
+fn undo_after_repicking_the_same_vst3_instrument_restores_its_state() {
+    let Some(surge) = crate::vst3_host::scan_plugins()
+        .into_iter()
+        .find(|p| p.is_instrument && p.name == "Surge XT")
+    else {
+        eprintln!("skipping: Surge XT VST3 not installed");
+        return;
+    };
+    let info = crate::AnyPluginInfo::from_arc(Arc::new(surge));
+    // Global Volume: a knob that is in the patch (the macros and FX parameters are not all).
+    undo_after_repicking_restores_the_state(&info.source(), info.name(), 12);
+}
