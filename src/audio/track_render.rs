@@ -158,7 +158,7 @@ fn audible_span(stem: &mut StemFile) -> std::io::Result<Option<(u64, u64)>> {
 /// above -96 dBFS ([`TAIL_QUIET_DBFS`]), the start rounded down and the end
 /// up to a beat of the meter (a quarter note in /4, an eighth in /8; `f64`
 /// beats from the song start). Silence shorter than a beat therefore stays
-/// at the edges. The stretch is written to `<dest>.tmp`, renamed to `dest`,
+/// at the edges. The stretch is written through `write_atomic_with` to `dest`,
 /// read back and its frame count checked. `Ok(None)`: nothing rose above the
 /// threshold, no file was written. An error leaves neither `dest` nor the
 /// temporary file behind. `stem` itself stays for the caller to remove.
@@ -169,53 +169,24 @@ pub fn crop_track_render(
     meter_denominator: u32,
     range_start_beat: f64,
 ) -> Result<Option<TrackRenderOutput>, String> {
-    let mut tmp_name = dest.as_os_str().to_owned();
-    tmp_name.push(".tmp");
-    let tmp = PathBuf::from(tmp_name);
-    let result = crop_to(stem, &tmp, dest, map, meter_denominator, range_start_beat);
-    if !matches!(result, Ok(Some(_))) {
-        let _ = std::fs::remove_file(&tmp);
-        if result.is_err() {
-            let _ = std::fs::remove_file(dest);
-        }
+    let result = crop_to(stem, dest, map, meter_denominator, range_start_beat);
+    if result.is_err() {
+        let _ = std::fs::remove_file(dest);
     }
     result
 }
 
-fn crop_to(
+fn write_crop(
+    source: &mut StemFile,
     stem: &Path,
     tmp: &Path,
-    dest: &Path,
-    map: &TempoMap,
-    meter_denominator: u32,
-    range_start_beat: f64,
-) -> Result<Option<TrackRenderOutput>, String> {
-    let mut source = StemFile::open(stem)?;
-    let Some((first, end)) =
-        audible_span(&mut source).map_err(|e| io_err("Could not read", stem, e))?
-    else {
-        return Ok(None);
-    };
-    let rate = source.sample_rate;
-    let song = SongClock::new(map, rate as f64);
-    // The file's frame 0 is the song frame of the range start (`begin_render`'s own rounding).
-    let offset = song.frame_at_beat(range_start_beat);
-    // A beat of the meter in quarter-note beats.
-    let unit = 4.0 / meter_denominator.max(1) as f64;
-    // A frame covers [n, n + 1): judge its middle, so a frame sitting on a
-    // beat line rounds to that line, not the one before.
-    let start_beat = ((song.beat_at_frame((offset + first as i64) as f64 + 0.5) / unit).floor()
-        * unit)
-        .max(range_start_beat);
-    let end_beat = (song.beat_at_frame((offset + end as i64) as f64 - 0.5) / unit).ceil() * unit;
-    let from_start = |beat: f64| (song.frame_at_beat(beat) - offset).max(0) as u64;
-    let start_frame = from_start(start_beat).min(first);
-    let end_frame = from_start(end_beat).max(end);
-    let frames = end_frame - start_frame;
-
+    start_frame: u64,
+    frames: u64,
+    rate: u32,
+) -> Result<(), String> {
     let mut out = wav_writer::WavFile::create(tmp, 2, rate)
         .map_err(|e| io_err("Could not create", tmp, e))?;
-    skip_frames(&mut source, start_frame).map_err(|e| io_err("Could not read", stem, e))?;
+    skip_frames(source, start_frame).map_err(|e| io_err("Could not read", stem, e))?;
     let mut bytes = Vec::new();
     let mut zeros: Vec<f32> = Vec::new();
     while out.frames_written() < frames {
@@ -245,10 +216,43 @@ fn crop_to(
         }
     }
     out.flush_header()
-        .and_then(|()| out.sync())
-        .map_err(|e| io_err("Could not write", tmp, e))?;
-    drop(out);
-    std::fs::rename(tmp, dest).map_err(|e| io_err("Could not move into place", dest, e))?;
+        .map_err(|e| io_err("Could not write", tmp, e))
+}
+
+fn crop_to(
+    stem: &Path,
+    dest: &Path,
+    map: &TempoMap,
+    meter_denominator: u32,
+    range_start_beat: f64,
+) -> Result<Option<TrackRenderOutput>, String> {
+    let mut source = StemFile::open(stem)?;
+    let Some((first, end)) =
+        audible_span(&mut source).map_err(|e| io_err("Could not read", stem, e))?
+    else {
+        return Ok(None);
+    };
+    let rate = source.sample_rate;
+    let song = SongClock::new(map, rate as f64);
+    // The file's frame 0 is the song frame of the range start (`begin_render`'s own rounding).
+    let offset = song.frame_at_beat(range_start_beat);
+    // A beat of the meter in quarter-note beats.
+    let unit = 4.0 / meter_denominator.max(1) as f64;
+    // A frame covers [n, n + 1): judge its middle, so a frame sitting on a
+    // beat line rounds to that line, not the one before.
+    let start_beat = ((song.beat_at_frame((offset + first as i64) as f64 + 0.5) / unit).floor()
+        * unit)
+        .max(range_start_beat);
+    let end_beat = (song.beat_at_frame((offset + end as i64) as f64 - 0.5) / unit).ceil() * unit;
+    let from_start = |beat: f64| (song.frame_at_beat(beat) - offset).max(0) as u64;
+    let start_frame = from_start(start_beat).min(first);
+    let end_frame = from_start(end_beat).max(end);
+    let frames = end_frame - start_frame;
+
+    crate::platform::fs::write_atomic_with(dest, crate::platform::fs::Durability::Synced, |tmp| {
+        write_crop(&mut source, stem, tmp, start_frame, frames, rate).map_err(std::io::Error::other)
+    })
+    .map_err(|e| e.to_string())?;
     let back = audio_decode::decode_audio_file(dest)
         .map_err(|e| format!("Could not read back {}: {e}", dest.display()))?;
     let back_frames = (back.samples.len() / 2) as u64;

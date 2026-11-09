@@ -33,6 +33,7 @@ use std::path::Path;
 use resampling::SincKernel;
 
 use crate::clock_drift::{input_frame_at, relative_drift, DriftFit, RelativeDrift};
+use crate::platform::fs::{write_atomic_with, Durability};
 
 /// Drift accumulated over a take below this many frames is left alone:
 /// a device locked to the output wanders by a few frames either way on
@@ -372,23 +373,17 @@ pub(crate) fn correct_take_file(
 ) -> std::io::Result<u64> {
     let mut file = std::fs::File::open(path)?;
     file.seek(SeekFrom::Start(wav_writer::WAV_HEADER_LEN))?;
-    let tmp = path.with_extension("drift.tmp");
-    let mut out = wav_writer::WavFile::create(&tmp, channels.max(1) as u16, sample_rate)?;
-    let result = (|| {
+    write_atomic_with(path, Durability::Synced, |tmp| {
+        let mut out = wav_writer::WavFile::create(tmp, channels.max(1) as u16, sample_rate)?;
         let mut bytes = Vec::new();
         resample(BufReader::new(file), channels, correction, |chunk| {
             out.append_samples(chunk, &mut bytes)?;
             on_chunk(chunk);
             Ok(())
         })?;
-        out.flush_header()?;
-        out.sync()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.map(|()| correction.out_frames)
+        out.flush_header()
+    })?;
+    Ok(correction.out_frames)
 }
 
 /// The resampling itself: `reader` holds the take's interleaved

@@ -149,15 +149,18 @@ pub(crate) enum Durability {
     /// `sync_all` before the rename: the bytes survive a power cut.
     Synced,
     /// Left to the OS cache: a crash of the app loses nothing, a power cut may.
-    #[allow(dead_code)] // not constructed until the autosave tier writes with it
     Unsynced,
 }
 
-/// Writes `bytes` to a temp file beside `path` and renames it over `path`, so a reader (or a
-/// crash) sees the old file or the new one, never half of one. On any error the temp file is
-/// removed and `path` is untouched. Windows renames through `MoveFileEx` with replace.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8], durability: Durability) -> io::Result<()> {
-    use std::io::Write;
+/// Runs `write` on a temp path beside `path`, syncs it if asked and renames it over `path`, so
+/// a reader (or a crash) sees the old file or the new one, never half of one. On any error the
+/// temp file is removed and `path` is untouched. Windows renames through `MoveFileEx` with
+/// replace.
+pub(crate) fn write_atomic_with<T>(
+    path: &Path,
+    durability: Durability,
+    write: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<T> {
     let unique = format!(
         "{}-{}",
         std::process::id(),
@@ -169,19 +172,31 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], durability: Durability) ->
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{unique}.tmp"));
     let tmp = path.with_file_name(name);
-    let written = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
+    let done = (|| {
+        let value = write(&tmp)?;
         if durability == Durability::Synced {
-            file.sync_all()?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&tmp)?
+                .sync_all()?;
         }
-        drop(file);
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, path)?;
+        Ok(value)
     })();
-    if written.is_err() {
+    if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    written
+    done
+}
+
+/// A whole buffer through `write_atomic_with`.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8], durability: Durability) -> io::Result<()> {
+    write_atomic_with(path, durability, |tmp| std::fs::write(tmp, bytes))
+}
+
+/// A copy that never leaves a truncated `to`: it appears whole or not at all.
+pub(crate) fn copy_atomic(from: &Path, to: &Path, durability: Durability) -> io::Result<u64> {
+    write_atomic_with(to, durability, |tmp| std::fs::copy(from, tmp))
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -269,5 +284,34 @@ mod tests {
         assert_eq!(std::fs::read(&f).unwrap(), b"new");
         let leftovers: Vec<_> = std::fs::read_dir(&d.0).unwrap().flatten().collect();
         assert_eq!(leftovers.len(), 1, "no .tmp is left behind");
+    }
+
+    #[test]
+    fn write_atomic_with_leaves_no_temp_and_no_target_when_the_writer_fails() {
+        let d = Dir::new("with_fail");
+        let f = d.0.join("f.bin");
+        let r: io::Result<()> = write_atomic_with(&f, Durability::Synced, |tmp| {
+            std::fs::write(tmp, b"half")?;
+            Err(io::Error::other("disk full"))
+        });
+        assert!(r.is_err());
+        assert!(!f.exists());
+        assert_eq!(
+            std::fs::read_dir(&d.0).unwrap().count(),
+            0,
+            "no .tmp is left"
+        );
+    }
+
+    #[test]
+    fn copy_atomic_never_leaves_a_partial_target() {
+        let d = Dir::new("copy");
+        let (from, to) = (d.0.join("from.wav"), d.0.join("to.wav"));
+        assert!(copy_atomic(&from, &to, Durability::Synced).is_err());
+        assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0);
+        std::fs::write(&from, b"abc").unwrap();
+        assert_eq!(copy_atomic(&from, &to, Durability::Synced).unwrap(), 3);
+        assert_eq!(std::fs::read(&to).unwrap(), b"abc");
+        assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 2);
     }
 }

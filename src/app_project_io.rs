@@ -2156,7 +2156,8 @@ impl SlimphonicApp {
                 let target = crate::app_online_libraries::project_file_name(
                     &clip.name, &clip.path, &samples,
                 );
-                std::fs::copy(&clip.path, &target).map_err(|e| e.to_string())?;
+                crate::platform::fs::copy_atomic(&clip.path, &target, Durability::Synced)
+                    .map_err(|e| e.to_string())?;
                 clip.path = target;
             } else if !project::is_in_samples_dir(&dir, &clip.path) {
                 clip.path =

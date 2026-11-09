@@ -5,8 +5,8 @@
 //! `app_autosave.rs`.
 
 use crate::app_state::SaveTier;
-use crate::platform::fs::{write_atomic, Durability};
-use crate::project::{is_project_midi_name, is_project_state_name};
+use crate::platform::fs::{copy_atomic, write_atomic, Durability};
+use crate::project::OWN_FILES;
 use crate::SlimphonicApp;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -139,17 +139,21 @@ fn file_names(dir: &Path) -> Vec<String> {
 /// files shaped like the project's own that `from` lacks are removed from `to`.
 fn copy_parts(from: &Path, to: &Path, durability: Durability, sweep: bool) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
-    for (sub, is_own) in [
-        ("midi", is_project_midi_name as fn(&str) -> bool),
-        ("plugins", is_project_state_name),
-    ] {
-        let names = file_names(&from.join(sub));
+    for (sub, is_own) in OWN_FILES {
+        let names: Vec<String> = file_names(&from.join(sub))
+            .into_iter()
+            .filter(|name| is_own(name))
+            .collect();
         if !names.is_empty() {
             std::fs::create_dir_all(to.join(sub)).map_err(io)?;
         }
         for name in &names {
-            let bytes = std::fs::read(from.join(sub).join(name)).map_err(io)?;
-            write_atomic(&to.join(sub).join(name), &bytes, durability).map_err(io)?;
+            copy_atomic(
+                &from.join(sub).join(name),
+                &to.join(sub).join(name),
+                durability,
+            )
+            .map_err(io)?;
         }
         if sweep {
             for name in file_names(&to.join(sub)) {

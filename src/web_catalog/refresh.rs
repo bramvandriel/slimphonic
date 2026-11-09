@@ -16,6 +16,7 @@ use minisign_verify::{Error as SignatureError, PublicKey, Signature};
 use super::manifest::{self, Catalog, Validated};
 use super::tools::{self, CurlApiGet, ToolCtx};
 use crate::load_safety::load_guarded;
+use crate::platform::fs::{write_atomic, Durability};
 
 /// Bram's catalogue signing key (id 97C258F2D52E3872). The secret half is offline with Bram;
 /// a manifest it did not sign is never used.
@@ -257,9 +258,7 @@ pub(crate) fn fetch_and_check(
 /// leaves a pair that fails verification on the next start, which falls back to embedded.
 fn store(dir: &Path, manifest: &[u8], signature: &[u8]) -> Result<(), String> {
     let put = |name: &str, bytes: &[u8]| -> Result<(), String> {
-        let tmp = dir.join(format!("{name}.tmp"));
-        std::fs::write(&tmp, bytes)
-            .and_then(|()| std::fs::rename(&tmp, dir.join(name)))
+        write_atomic(&dir.join(name), bytes, Durability::Unsynced)
             .map_err(|e| format!("couldn't cache the catalogue: {e}"))
     };
     put(SIGNATURE_FILE, signature)?;

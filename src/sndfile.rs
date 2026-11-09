@@ -401,6 +401,7 @@ impl From<c_int> for CommandValue {
 /// so there is only one. The LAME info frame stays the first thing in the
 /// audio data.
 pub fn prepend_id3v2(path: &Path, tags: &Tags) -> std::io::Result<()> {
+    use crate::platform::fs::{write_atomic_with, Durability};
     use std::io::{Read, Seek, SeekFrom, Write};
     let mut tag = Vec::new();
     for (id, text) in [
@@ -441,22 +442,13 @@ pub fn prepend_id3v2(path: &Path, tags: &Tags) -> std::io::Result<()> {
         skip = 10 + n;
     }
     src.seek(SeekFrom::Start(skip))?;
-    let mut staged = path.as_os_str().to_owned();
-    staged.push(".id3");
-    let staged = std::path::PathBuf::from(staged);
-    let result = (|| {
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&staged)?);
+    write_atomic_with(path, Durability::Synced, |staged| {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(staged)?);
         out.write_all(&header)?;
         out.write_all(&tag)?;
         std::io::copy(&mut src, &mut out)?;
-        out.flush()?;
-        out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        std::fs::rename(&staged, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&staged);
-    }
-    result
+        out.flush()
+    })
 }
 
 #[cfg(test)]

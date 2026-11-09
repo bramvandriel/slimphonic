@@ -12,7 +12,9 @@ use super::install::{
     copy_tree, remove_path, temp_sibling, DataFile, InstallError, Placement, PlannedInstall, Record,
 };
 use super::manifest::InstallTo;
-use crate::platform::fs::{passwd_home, set_executable};
+use crate::platform::fs::{
+    passwd_home, set_executable, write_atomic, write_atomic_with, Durability,
+};
 
 /// The folder a data-folder target places into: `~/.u-he`, or for `XdgData` the data home
 /// (`$XDG_DATA_HOME`, else `~/.local/share`), to which the entry adds its `under` folder.
@@ -113,12 +115,8 @@ pub(crate) fn read_marker(dir: &Path) -> Option<DataMarker> {
 /// replaced, never followed.
 pub(super) fn write_marker(dir: &Path, marker: &DataMarker) -> std::io::Result<()> {
     let path = dir.join(DATA_MARKER);
-    let tmp = temp_sibling(&path);
     let text = serde_json::to_string(marker).map_err(std::io::Error::other)?;
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    write_atomic(&path, text.as_bytes(), Durability::Unsynced)
 }
 
 fn remove_marker(dir: &Path) {
@@ -369,10 +367,10 @@ fn merge_tree(
                     remove_path(&target)?;
                 }
             }
-            let tmp = temp_sibling(&target);
-            std::fs::copy(entry.path(), &tmp)?;
-            set_executable(&tmp)?;
-            std::fs::rename(&tmp, &target)?;
+            write_atomic_with(&target, Durability::Unsynced, |tmp| {
+                std::fs::copy(entry.path(), tmp)?;
+                set_executable(tmp)
+            })?;
             placed.push(rel);
         }
     }

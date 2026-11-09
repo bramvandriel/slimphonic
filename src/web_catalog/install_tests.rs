@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::data_folder::{read_marker, DataMarker, DATA_MARKER};
+use super::data_folder::{read_marker, write_marker, DataMarker, DATA_MARKER};
 use super::download::{self, Download};
 use super::install::*;
 use super::manifest::{self, Catalog, Validated, GITHUB_ASSET_HOSTS, VENDOR_ASSET_HOSTS};
@@ -1918,4 +1918,17 @@ fn live_every_catalogue_archive_lists_safely() {
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn a_failed_marker_write_leaves_no_temp_file() {
+    let dir = TempDir::new();
+    // A folder at the marker's name makes the final rename fail.
+    std::fs::create_dir(dir.path().join(DATA_MARKER)).unwrap();
+    let marker = DataMarker::Kept {
+        catalog_id: "fake".into(),
+        files_listed: true,
+    };
+    assert!(write_marker(dir.path(), &marker).is_err());
+    assert_eq!(names_in(dir.path()), [DATA_MARKER]);
 }

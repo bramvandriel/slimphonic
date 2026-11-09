@@ -1051,7 +1051,7 @@ pub fn copy_into_samples(project_dir: &Path, source: &Path) -> io::Result<PathBu
         }
     }
     if !dest.exists() {
-        std::fs::copy(source, &dest)?;
+        crate::platform::fs::copy_atomic(source, &dest, crate::platform::fs::Durability::Synced)?;
     }
     Ok(dest)
 }
@@ -1184,12 +1184,26 @@ pub fn purge_cleaned_samples(project_dir: &Path) -> usize {
     removed
 }
 
-/// Deletes every file in `midi/` that is shaped like a clip file (`is_project_midi_name`) and
-/// not in `keep` (canonical paths), run after every save's writes; any other file is left.
-/// A `.mid` is regenerated from the clip's notes each save, so nothing irreplaceable is at risk. Returns the count.
-pub fn cleanup_unused_midi(project_dir: &Path, keep: &std::collections::HashSet<PathBuf>) -> usize {
-    let midi_dir = project_dir.join("midi");
-    let Ok(entries) = std::fs::read_dir(&midi_dir) else {
+/// A subfolder name and the test for the file names the save gives its files.
+pub type OwnFiles = (&'static str, fn(&str) -> bool);
+
+/// The project folder's subfolders the save writes into, each with the test for the names the
+/// save gives its files: what a sweep may delete and what a version copies.
+pub const OWN_FILES: [OwnFiles; 2] = [
+    ("midi", is_project_midi_name),
+    ("plugins", is_project_state_name),
+];
+
+/// Deletes every file of `<project_dir>/<sub>/` that `is_own` accepts and `keep` (canonical
+/// paths) lacks; any other file is left. Everything `is_own` accepts is rewritten fresh each
+/// save, so nothing irreplaceable is at risk. Returns the count.
+pub fn sweep_unused(
+    project_dir: &Path,
+    sub: &str,
+    is_own: fn(&str) -> bool,
+    keep: &std::collections::HashSet<PathBuf>,
+) -> usize {
+    let Ok(entries) = std::fs::read_dir(project_dir.join(sub)) else {
         return 0;
     };
     let mut removed = 0;
@@ -1202,12 +1216,18 @@ pub fn cleanup_unused_midi(project_dir: &Path, keep: &std::collections::HashSet<
         let ours = path
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(is_project_midi_name);
+            .is_some_and(is_own);
         if ours && !keep.contains(&canonical) && std::fs::remove_file(&path).is_ok() {
             removed += 1;
         }
     }
     removed
+}
+
+/// `sweep_unused` over the clip files in `midi/`, run after every save's writes.
+pub fn cleanup_unused_midi(project_dir: &Path, keep: &std::collections::HashSet<PathBuf>) -> usize {
+    let (sub, is_own) = OWN_FILES[0];
+    sweep_unused(project_dir, sub, is_own, keep)
 }
 
 /// Whether `name` has the shape of a clip file the save writes: `<clip name>_<id>.mid`.
@@ -1236,34 +1256,13 @@ pub fn is_project_state_name(name: &str) -> bool {
     id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Deletes every state file (`is_project_state_name`) in `<project_dir>/plugins/` not in
-/// `keep` (canonical paths); any other file is left: every VST3 instance's `.vst3state` blob is
-/// rewritten fresh each save (same reasoning as `cleanup_unused_midi`),
-/// so nothing irreplaceable is at risk. Returns the count.
+/// `sweep_unused` over the plugin state files in `plugins/`.
 pub fn cleanup_unused_plugin_state(
     project_dir: &Path,
     keep: &std::collections::HashSet<PathBuf>,
 ) -> usize {
-    let plugins_dir = project_dir.join("plugins");
-    let Ok(entries) = std::fs::read_dir(&plugins_dir) else {
-        return 0;
-    };
-    let mut removed = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-        let ours = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(is_project_state_name);
-        if ours && !keep.contains(&canonical) && std::fs::remove_file(&path).is_ok() {
-            removed += 1;
-        }
-    }
-    removed
+    let (sub, is_own) = OWN_FILES[1];
+    sweep_unused(project_dir, sub, is_own, keep)
 }
 
 const LFO_SHAPES: [(&str, LfoShape); 8] = [

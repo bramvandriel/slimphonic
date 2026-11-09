@@ -236,6 +236,27 @@ fn revert_removes_a_mid_the_version_lacks() {
     });
 }
 
+#[test]
+fn versions_copy_only_the_projects_own_files() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("own");
+        let mut app = opened_project(&rig);
+        app.add_midi_clip_at(0, 0.0);
+        app.save_project(SaveTier::Full).unwrap();
+        std::fs::create_dir_all(rig.0.join("plugins")).unwrap();
+        std::fs::write(rig.0.join("midi/leftover.mid.1-2.tmp"), b"x").unwrap();
+        std::fs::write(rig.0.join("plugins/notes.txt"), b"x").unwrap();
+        app.save_project(SaveTier::Manual).unwrap();
+        let version = manual_versions(&app).remove(0);
+        assert_eq!(
+            file_count(&version.path.join("midi")),
+            1,
+            "the clip file only"
+        );
+        assert!(!version.path.join("plugins/notes.txt").exists());
+    });
+}
+
 fn file_count(dir: &Path) -> usize {
     std::fs::read_dir(dir)
         .into_iter()

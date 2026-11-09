@@ -30,6 +30,7 @@ use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
 use crate::parameters::{ParameterId, ParameterOwner};
+use crate::platform::fs::{copy_atomic, Durability};
 use crate::{project, Frozen, RouteTarget, SlimphonicApp, TrackKind};
 
 /// What the track menu asks for.
@@ -283,7 +284,7 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    std::fs::copy(from, to)?;
+    copy_atomic(from, to, Durability::Unsynced)?;
     std::fs::remove_file(from)
 }
 
@@ -988,7 +989,7 @@ impl SlimphonicApp {
             let moved = if from_scratch {
                 move_file(&source, &dest)
             } else {
-                std::fs::copy(&source, &dest).map(|_| ())
+                copy_atomic(&source, &dest, Durability::Unsynced).map(|_| ())
             };
             if let Err(e) = moved {
                 crate::plugin_files::warn(format!(
