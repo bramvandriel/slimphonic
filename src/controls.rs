@@ -14,6 +14,7 @@
 //! user says it works here. A setter that would break a rule repairs the
 //! other side instead of refusing, so a dialog never shows an invalid state.
 
+use crate::settings::{stored_choice, StoredId};
 use crate::track_selection::ClickMods;
 use eframe::egui;
 use std::sync::RwLock;
@@ -28,8 +29,6 @@ pub(crate) enum Modifier {
 }
 
 impl Modifier {
-    pub(crate) const ALL: [Modifier; 3] = [Modifier::Shift, Modifier::Ctrl, Modifier::Alt];
-
     pub(crate) fn held(self, mods: &egui::Modifiers) -> bool {
         match self {
             Modifier::Shift => mods.shift,
@@ -45,17 +44,17 @@ impl Modifier {
             Modifier::Alt => "Alt",
         }
     }
+}
 
-    pub(crate) fn id(self) -> &'static str {
+impl StoredId for Modifier {
+    const ALL: &'static [Modifier] = &[Modifier::Shift, Modifier::Ctrl, Modifier::Alt];
+
+    fn id(self) -> &'static str {
         match self {
             Modifier::Shift => "shift",
             Modifier::Ctrl => "ctrl",
             Modifier::Alt => "alt",
         }
-    }
-
-    pub(crate) fn from_id(id: &str) -> Option<Modifier> {
-        Modifier::ALL.into_iter().find(|m| m.id() == id)
     }
 }
 
@@ -74,19 +73,15 @@ impl RmbAction {
             RmbAction::Menu => RmbAction::Delete,
         }
     }
+}
 
-    pub(crate) fn id(self) -> &'static str {
+impl StoredId for RmbAction {
+    const ALL: &'static [RmbAction] = &[RmbAction::Delete, RmbAction::Menu];
+
+    fn id(self) -> &'static str {
         match self {
             RmbAction::Delete => "delete",
             RmbAction::Menu => "menu",
-        }
-    }
-
-    pub(crate) fn from_id(id: &str) -> Option<RmbAction> {
-        match id {
-            "delete" => Some(RmbAction::Delete),
-            "menu" => Some(RmbAction::Menu),
-            _ => None,
         }
     }
 }
@@ -99,19 +94,13 @@ pub(crate) enum RenameGesture {
     DoubleClick,
 }
 
-impl RenameGesture {
-    pub(crate) fn id(self) -> &'static str {
+impl StoredId for RenameGesture {
+    const ALL: &'static [RenameGesture] = &[RenameGesture::ShiftClick, RenameGesture::DoubleClick];
+
+    fn id(self) -> &'static str {
         match self {
             RenameGesture::ShiftClick => "shift-click",
             RenameGesture::DoubleClick => "double-click",
-        }
-    }
-
-    pub(crate) fn from_id(id: &str) -> Option<RenameGesture> {
-        match id {
-            "shift-click" => Some(RenameGesture::ShiftClick),
-            "double-click" => Some(RenameGesture::DoubleClick),
-            _ => None,
         }
     }
 }
@@ -147,8 +136,19 @@ impl Preset {
             Preset::Custom => "Custom",
         }
     }
+}
 
-    pub(crate) fn id(self) -> &'static str {
+impl StoredId for Preset {
+    const ALL: &'static [Preset] = &[
+        Preset::Slimphonic,
+        Preset::Ableton,
+        Preset::FlStudio,
+        Preset::Bitwig,
+        Preset::Cubase,
+        Preset::Custom,
+    ];
+
+    fn id(self) -> &'static str {
         match self {
             Preset::Slimphonic => "slimphonic",
             Preset::Ableton => "ableton",
@@ -454,7 +454,8 @@ impl Controls {
         }
         if self.copy == self.precision {
             self.copy = Modifier::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|m| *m != self.precision)
                 .find(|m| self.press_modifier_available(*m))
                 .unwrap_or(Modifier::Ctrl);
@@ -678,22 +679,18 @@ impl Controls {
     }
 
     /// A saved scheme; an unknown id falls back to the default for that
-    /// row, and the rules are re-established, so a hand-edited file can't
-    /// produce a clash.
+    /// row (and is reported), and the rules are re-established, so a
+    /// hand-edited file can't produce a clash.
     pub(crate) fn from_setting(s: &ControlsSetting) -> Controls {
         let base = Controls::default();
-        let picked = Preset::NAMED
-            .into_iter()
-            .find(|p| p.id() == s.preset)
-            .unwrap_or(Preset::Custom);
         let mut c = Controls {
-            precision: Modifier::from_id(&s.precision).unwrap_or(base.precision),
-            copy: Modifier::from_id(&s.copy).unwrap_or(base.copy),
-            select: Modifier::from_id(&s.select).unwrap_or(base.select),
-            rmb: RmbAction::from_id(&s.rmb).unwrap_or(base.rmb),
-            rename: RenameGesture::from_id(&s.rename).unwrap_or(base.rename),
+            precision: stored_choice("controls.precision", Some(&s.precision), base.precision),
+            copy: stored_choice("controls.copy", Some(&s.copy), base.copy),
+            select: stored_choice("controls.select", Some(&s.select), base.select),
+            rmb: stored_choice("controls.rmb", Some(&s.rmb), base.rmb),
+            rename: stored_choice("controls.rename", Some(&s.rename), base.rename),
             alt_mouse_ok: s.alt_mouse_ok,
-            picked,
+            picked: stored_choice("controls.preset", Some(&s.preset), Preset::Custom),
         };
         c.repair();
         c
@@ -738,9 +735,9 @@ mod tests {
         let starts: Vec<Controls> = Preset::NAMED.into_iter().map(Controls::preset).collect();
         for start in starts {
             for alt_ok in [false, true] {
-                for &a in &Modifier::ALL {
-                    for &b in &Modifier::ALL {
-                        for &d in &Modifier::ALL {
+                for &a in Modifier::ALL {
+                    for &b in Modifier::ALL {
+                        for &d in Modifier::ALL {
                             for rmb in [RmbAction::Delete, RmbAction::Menu] {
                                 for rename in
                                     [RenameGesture::ShiftClick, RenameGesture::DoubleClick]

@@ -33,22 +33,14 @@ pub(crate) enum SyncMode {
     SendClock,
 }
 
-impl SyncMode {
-    /// The settings file's identifier.
-    pub(crate) fn id(self) -> &'static str {
+impl crate::settings::StoredId for SyncMode {
+    const ALL: &'static [Self] = &[Self::Internal, Self::FollowClock, Self::SendClock];
+
+    fn id(self) -> &'static str {
         match self {
             Self::Internal => "internal",
             Self::FollowClock => "follow_clock",
             Self::SendClock => "send_clock",
-        }
-    }
-
-    /// Unknown ids read as Internal, the safe default.
-    pub(crate) fn from_id(id: &str) -> Self {
-        match id {
-            "follow_clock" => Self::FollowClock,
-            "send_clock" => Self::SendClock,
-            _ => Self::Internal,
         }
     }
 }
@@ -337,6 +329,7 @@ impl MidiSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::StoredId;
 
     fn s(mode: SyncMode, follow: Option<&str>, send: Option<&str>) -> MidiSyncSettings {
         MidiSyncSettings {
@@ -362,15 +355,11 @@ mod tests {
     }
 
     #[test]
-    fn mode_ids_round_trip_and_unknown_reads_as_internal() {
-        for mode in [
-            SyncMode::Internal,
-            SyncMode::FollowClock,
-            SyncMode::SendClock,
-        ] {
-            assert_eq!(SyncMode::from_id(mode.id()), mode);
+    fn mode_ids_round_trip_and_an_unknown_one_names_nothing() {
+        for &mode in SyncMode::ALL {
+            assert_eq!(SyncMode::from_id(mode.id()), Some(mode));
         }
-        assert_eq!(SyncMode::from_id("link"), SyncMode::Internal);
+        assert_eq!(SyncMode::from_id("link"), None);
     }
 
     #[test]

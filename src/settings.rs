@@ -124,29 +124,23 @@ pub(crate) enum Threads {
     Auto,
 }
 
-impl Threads {
-    pub(crate) const ALL: [Threads; 2] = [Threads::Off, Threads::Auto];
+impl StoredId for Threads {
+    const ALL: &'static [Threads] = &[Threads::Off, Threads::Auto];
 
-    pub(crate) fn id(self) -> &'static str {
+    fn id(self) -> &'static str {
         match self {
             Threads::Off => "off",
             Threads::Auto => "auto",
         }
     }
+}
 
+impl Threads {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Threads::Off => "Off",
             Threads::Auto => "Auto",
         }
-    }
-
-    /// An id this version does not know is the default.
-    fn from_id(id: &str) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|t| t.id() == id)
-            .unwrap_or_default()
     }
 }
 
@@ -161,11 +155,11 @@ pub(crate) fn load_threads() -> Threads {
     {
         return Threads::Off;
     }
-    read_settings_or_default()
-        .threads
-        .as_deref()
-        .map(Threads::from_id)
-        .unwrap_or_default()
+    stored_choice(
+        "threads",
+        read_settings_or_default().threads.as_deref(),
+        Threads::default(),
+    )
 }
 
 /// Saves the Threads choice, leaving other settings untouched.
@@ -263,15 +257,7 @@ pub(crate) fn load_backend() -> BackendSetting {
     match BackendSetting::ALL.into_iter().find(|s| s.id() == id) {
         Some(setting) => setting,
         None => {
-            let key = format!("backend (unknown value \"{id}\")");
-            with_notices(|n| {
-                if n.reported.insert(key.clone()) {
-                    let line =
-                        format!("settings.json: {key} is invalid and was reset to its default");
-                    eprintln!("[settings] {line}");
-                    n.startup.push(line);
-                }
-            });
+            report_invalid_value("backend", &id);
             BackendSetting::default()
         }
     }
@@ -778,6 +764,39 @@ fn with_notices<T>(f: impl FnOnce(&mut SettingsNotices) -> T) -> T {
     f(guard.get_or_insert_with(SettingsNotices::default))
 }
 
+/// Tells the user, once per key and value, that a stored value was reset to its default.
+fn report_invalid_value(key: &str, value: &str) {
+    let key = format!("{key} (unknown value \"{value}\")");
+    with_notices(|n| {
+        if n.reported.insert(key.clone()) {
+            let line = format!("settings.json: {key} is invalid and was reset to its default");
+            eprintln!("[settings] {line}");
+            n.startup.push(line);
+        }
+    });
+}
+
+/// A choice stored as a string id: the one place that turns an id back into a value.
+pub(crate) trait StoredId: Copy + 'static {
+    const ALL: &'static [Self];
+
+    fn id(self) -> &'static str;
+
+    fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|v| v.id() == id)
+    }
+}
+
+/// The value stored under `key`: a missing id is `default`; an id this version does not know is
+/// `default` too, reported once at start-up (the key keeps its neighbours).
+pub(crate) fn stored_choice<T: StoredId>(key: &str, id: Option<&str>, default: T) -> T {
+    let Some(id) = id else { return default };
+    T::from_id(id).unwrap_or_else(|| {
+        report_invalid_value(key, id);
+        default
+    })
+}
+
 /// The complaints a load collected (bad keys), for `LoadWarnings` at start-up.
 fn take_startup_notices() -> Vec<String> {
     with_notices(|n| std::mem::take(&mut n.startup))
@@ -1160,11 +1179,11 @@ pub(crate) fn save_midi_devices(
 pub(crate) fn load_midi_sync() -> crate::midi_sync::MidiSyncSettings {
     let file = read_settings_or_default();
     crate::midi_sync::MidiSyncSettings {
-        mode: file
-            .midi_sync_mode
-            .as_deref()
-            .map(crate::midi_sync::SyncMode::from_id)
-            .unwrap_or_default(),
+        mode: stored_choice(
+            "midi_sync_mode",
+            file.midi_sync_mode.as_deref(),
+            crate::midi_sync::SyncMode::default(),
+        ),
         // A name saved with ALSA's client numbers parses to the same id as a bare id.
         follow_port: file
             .midi_clock_follow_port
@@ -1186,27 +1205,28 @@ pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Resul
     })
 }
 
-/// The remembered computer-keyboard layout, if a root and scale were ever
-/// saved and both parse cleanly -- a partially-corrupt settings file just
-/// falls back to the app's own defaults rather than erroring. A file
-/// without the octave loads 4.
+/// The remembered computer-keyboard layout, if a root was ever saved. A field this version
+/// cannot read (an unknown scale or spelling) takes its default and is reported, keeping the
+/// others; a file without the octave loads 4.
 pub(crate) fn load_keyboard_layout() -> Option<crate::computer_keyboard::KeyboardLayout> {
     let file = read_settings_or_default();
-    let root = file.keyboard_root?;
-    let scale = file
-        .keyboard_scale
-        .as_deref()
-        .and_then(keyboard_scale_from_id)?;
+    let defaults = crate::computer_keyboard::KeyboardLayout::default();
     let mut layout = crate::computer_keyboard::KeyboardLayout {
-        root,
-        scale,
-        ..Default::default()
+        root: file.keyboard_root?,
+        scale: stored_choice(
+            "keyboard_scale",
+            file.keyboard_scale.as_deref(),
+            defaults.scale,
+        ),
+        spelling: stored_choice(
+            "keyboard_note_spelling",
+            file.keyboard_note_spelling.as_deref(),
+            defaults.spelling,
+        ),
+        ..defaults
     };
     if let Some(octave) = file.keyboard_low_octave {
         layout.set_low_octave(octave);
-    }
-    if file.keyboard_note_spelling.as_deref() == Some("by_key") {
-        layout.spelling = crate::computer_keyboard::NoteSpelling::ByKey;
     }
     Some(layout)
 }
@@ -1217,60 +1237,46 @@ pub(crate) fn save_keyboard_layout(
 ) -> Result<(), String> {
     save(WriteKind::User, |file| {
         file.keyboard_root = Some(layout.root);
-        file.keyboard_scale = Some(keyboard_scale_id(layout.scale).to_string());
+        file.keyboard_scale = Some(layout.scale.id().to_string());
         file.keyboard_low_octave = Some(layout.low_octave);
-        file.keyboard_note_spelling = Some(
-            match layout.spelling {
-                crate::computer_keyboard::NoteSpelling::Plain => "plain",
-                crate::computer_keyboard::NoteSpelling::ByKey => "by_key",
-            }
-            .to_string(),
-        );
+        file.keyboard_note_spelling = Some(layout.spelling.id().to_string());
     })
 }
 
 /// A stable, hand-picked on-disk identifier per scale -- independent of
 /// `KeyboardScale::name()`'s own display text, which is free to reword
 /// without breaking a saved settings file.
-fn keyboard_scale_id(scale: crate::computer_keyboard::KeyboardScale) -> &'static str {
-    use crate::computer_keyboard::KeyboardScale::*;
-    match scale {
-        Major => "major",
-        NaturalMinor => "natural_minor",
-        MajorPentatonic => "major_pentatonic",
-        MinorPentatonic => "minor_pentatonic",
-        Lydian => "lydian",
-        Dorian => "dorian",
-        Mixolydian => "mixolydian",
-        Phrygian => "phrygian",
-        MajorBlues => "major_blues",
-        HarmonicMinor => "harmonic_minor",
-        WholeTone => "whole_tone",
-        MelodicMinor => "melodic_minor",
+impl StoredId for crate::computer_keyboard::KeyboardScale {
+    const ALL: &'static [Self] = &Self::ALL;
+
+    fn id(self) -> &'static str {
+        use crate::computer_keyboard::KeyboardScale::*;
+        match self {
+            Major => "major",
+            NaturalMinor => "natural_minor",
+            MajorPentatonic => "major_pentatonic",
+            MinorPentatonic => "minor_pentatonic",
+            Lydian => "lydian",
+            Dorian => "dorian",
+            Mixolydian => "mixolydian",
+            Phrygian => "phrygian",
+            MajorBlues => "major_blues",
+            HarmonicMinor => "harmonic_minor",
+            WholeTone => "whole_tone",
+            MelodicMinor => "melodic_minor",
+        }
     }
 }
 
-fn keyboard_scale_from_id(id: &str) -> Option<crate::computer_keyboard::KeyboardScale> {
-    use crate::computer_keyboard::KeyboardScale::*;
-    Some(match id {
-        "major" => Major,
-        "natural_minor" => NaturalMinor,
-        "major_pentatonic" => MajorPentatonic,
-        "minor_pentatonic" => MinorPentatonic,
-        "lydian" => Lydian,
-        "dorian" => Dorian,
-        "mixolydian" => Mixolydian,
-        "phrygian" => Phrygian,
-        "major_blues" => MajorBlues,
-        "harmonic_minor" => HarmonicMinor,
-        "whole_tone" => WholeTone,
-        "melodic_minor" => MelodicMinor,
-        // Pre-1.0, no migration owed to an old settings file naming a
-        // scale that no longer exists (`blues`, the old minor-flavored
-        // scale; `chromatic`) -- falls through to `None`, same as any
-        // other unrecognized id.
-        _ => return None,
-    })
+impl StoredId for crate::computer_keyboard::NoteSpelling {
+    const ALL: &'static [Self] = &[Self::Plain, Self::ByKey];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::ByKey => "by_key",
+        }
+    }
 }
 
 /// The "Recent" list, newest first; renamed or deleted projects still
@@ -1390,7 +1396,6 @@ mod tests {
             assert_eq!(load_midi_devices(), vec![device_setting("Port A", true)]);
             save_threads(Threads::Off).unwrap();
             assert_eq!(load_threads(), Threads::Off);
-            assert_eq!(Threads::from_id("nonsense"), Threads::Auto);
         });
     }
 
@@ -1534,6 +1539,87 @@ mod tests {
             save_keyboard_layout(plain).expect("save should succeed");
             assert_eq!(load_keyboard_layout(), Some(plain));
         });
+    }
+
+    fn write_settings_text(text: &str) {
+        let dir = settings_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.json"), text).unwrap();
+    }
+
+    #[test]
+    fn an_unknown_stored_id_falls_back_to_the_default_and_reports_once() {
+        with_temp_config_home(|| {
+            write_settings_text(r#"{"threads": "turbo", "midi_sync_mode": "link"}"#);
+            for _ in 0..3 {
+                assert_eq!(load_threads(), Threads::Auto);
+            }
+            assert_eq!(load_midi_sync().mode, crate::midi_sync::SyncMode::Internal);
+            let notices = with_notices(|n| n.startup.clone());
+            assert_eq!(notices.len(), 2, "{notices:?}");
+            assert!(notices[0].contains("threads") && notices[0].contains("turbo"));
+            assert!(notices[1].contains("midi_sync_mode") && notices[1].contains("link"));
+            assert_eq!(stored_choice("x", None, Threads::Auto), Threads::Auto);
+            assert_eq!(
+                with_notices(|n| n.startup.len()),
+                2,
+                "a missing id is silent"
+            );
+        });
+    }
+
+    #[test]
+    fn a_bad_keyboard_scale_keeps_the_rest_of_the_layout() {
+        with_temp_config_home(|| {
+            write_settings_text(
+                r#"{"keyboard_root": 5, "keyboard_scale": "blues", "keyboard_low_octave": 3,
+                    "keyboard_note_spelling": "by_key"}"#,
+            );
+            let layout = load_keyboard_layout().expect("the root is present");
+            let defaults = crate::computer_keyboard::KeyboardLayout::default();
+            assert_eq!(layout.root, 5);
+            assert_eq!(layout.low_octave, 3);
+            assert_eq!(
+                layout.spelling,
+                crate::computer_keyboard::NoteSpelling::ByKey
+            );
+            assert_eq!(layout.scale, defaults.scale);
+            let notices = with_notices(|n| n.startup.clone());
+            assert!(
+                notices.iter().any(|n| n.contains("keyboard_scale")),
+                "{notices:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn every_stored_choice_round_trips_its_id() {
+        use crate::computer_keyboard::{KeyboardScale, NoteSpelling};
+        use crate::controls::{Modifier, Preset, RenameGesture, RmbAction};
+        use crate::export_pipeline::{DitherMode, ExportFormat};
+        use crate::midi_sync::SyncMode;
+        use crate::ui::export_ui::{NormaliseChoice, What};
+        fn check<T: StoredId + PartialEq + std::fmt::Debug>() {
+            let ids: Vec<&str> = T::ALL.iter().map(|v| v.id()).collect();
+            for (i, &v) in T::ALL.iter().enumerate() {
+                assert_eq!(T::from_id(v.id()), Some(v));
+                assert!(!ids[..i].contains(&v.id()), "{:?} repeats an id", v);
+            }
+            assert_eq!(T::from_id("no such id"), None);
+        }
+        check::<Threads>();
+        check::<SyncMode>();
+        check::<KeyboardScale>();
+        check::<NoteSpelling>();
+        check::<Modifier>();
+        check::<RmbAction>();
+        check::<RenameGesture>();
+        check::<Preset>();
+        check::<What>();
+        check::<crate::audio::TailMode>();
+        check::<DitherMode>();
+        check::<NormaliseChoice>();
+        check::<ExportFormat>();
     }
 
     #[test]

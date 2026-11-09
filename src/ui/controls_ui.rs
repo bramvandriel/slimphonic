@@ -10,6 +10,7 @@ use crate::controls::{
     self, capitalized, Controls, Intention, Modifier, Preset, RenameGesture, RmbAction,
     ALT_MOUSE_RESERVED_HERE,
 };
+use crate::settings::StoredId;
 use crate::ui::widgets::{
     button_pill, checkbox_ui, dialog_popup_with, pill_width_tight, popup_title, widget_state_scope,
     WidgetState,
@@ -225,7 +226,7 @@ fn modifier_row(
 ) {
     ui.label(label).on_hover_text(hint);
     ui.horizontal(|ui| {
-        for m in Modifier::ALL {
+        for &m in Modifier::ALL {
             let available = scheme.press_modifier_available(m);
             let lit = current(scheme) == m;
             let rect = widget_state_scope(ui, WidgetState::active_if(available), |ui| {

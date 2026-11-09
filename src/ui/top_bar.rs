@@ -17,6 +17,7 @@ use super::widgets::{
 };
 use crate::midi::{DeviceId, Direction};
 use crate::midi_sync::{self, SyncChoice, SyncMode};
+use crate::settings::StoredId;
 use crate::{
     audio, metering, name_color, theme, DragPayload, InstrumentSlot, SlimphonicApp,
     BUFFER_SIZE_OPTIONS, TIME_SIG_PRESETS,
@@ -1273,7 +1274,7 @@ impl SlimphonicApp {
         ui.horizontal(|ui| {
             ui.strong("Threads").on_hover_text(THREADS_HOVER);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for option in crate::settings::Threads::ALL.into_iter().rev() {
+                for option in crate::settings::Threads::ALL.iter().copied().rev() {
                     if ui
                         .selectable_label(threads == option, option.label())
                         .on_hover_text(THREADS_HOVER)

@@ -20,7 +20,7 @@ use crate::export_pipeline::{
     DitherMode, ExportFormat, ExportJob, ExportPhase, ExportRequest, ExportResult, ExportTags,
     Normalise, StemLabel,
 };
-use crate::settings::ExportSettings;
+use crate::settings::{stored_choice, ExportSettings, StoredId};
 use crate::SlimphonicApp;
 
 /// The four format families the Format pane lights, each with its depth row.
@@ -88,29 +88,51 @@ impl Family {
     }
 }
 
-/// The id a format is remembered under.
-fn format_id(format: ExportFormat) -> &'static str {
-    match format {
-        ExportFormat::Wav16 => "wav16",
-        ExportFormat::Wav24 => "wav24",
-        ExportFormat::Wav32f => "wav32f",
-        ExportFormat::Flac16 => "flac16",
-        ExportFormat::Flac24 => "flac24",
-        ExportFormat::Mp3Cbr320 => "mp3_320",
-        ExportFormat::Mp3V0 => "mp3_v0",
-        ExportFormat::Mp3V2 => "mp3_v2",
-        ExportFormat::OggQ8 => "ogg_q8",
-        ExportFormat::OggQ5 => "ogg_q5",
+impl StoredId for ExportFormat {
+    const ALL: &'static [ExportFormat] = &[
+        ExportFormat::Wav16,
+        ExportFormat::Wav24,
+        ExportFormat::Wav32f,
+        ExportFormat::Flac16,
+        ExportFormat::Flac24,
+        ExportFormat::Mp3Cbr320,
+        ExportFormat::Mp3V0,
+        ExportFormat::Mp3V2,
+        ExportFormat::OggQ8,
+        ExportFormat::OggQ5,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            ExportFormat::Wav16 => "wav16",
+            ExportFormat::Wav24 => "wav24",
+            ExportFormat::Wav32f => "wav32f",
+            ExportFormat::Flac16 => "flac16",
+            ExportFormat::Flac24 => "flac24",
+            ExportFormat::Mp3Cbr320 => "mp3_320",
+            ExportFormat::Mp3V0 => "mp3_v0",
+            ExportFormat::Mp3V2 => "mp3_v2",
+            ExportFormat::OggQ8 => "ogg_q8",
+            ExportFormat::OggQ5 => "ogg_q5",
+        }
     }
 }
 
-/// The format `id` names, if it belongs to `family`.
-fn parse_format(family: Family, id: &str) -> Option<ExportFormat> {
-    family
-        .options()
-        .iter()
-        .map(|(_, f)| *f)
-        .find(|f| format_id(*f) == id)
+impl Family {
+    /// The remembered depth `id` for this family; one that is unknown, or another family's, is
+    /// the family's default.
+    fn stored_format(self, id: &str) -> ExportFormat {
+        let format = stored_choice(
+            &format!("export.{}", self.id()),
+            Some(id),
+            self.default_format(),
+        );
+        if self.options().iter().any(|(_, f)| *f == format) {
+            format
+        } else {
+            self.default_format()
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -127,7 +149,9 @@ pub(crate) enum What {
     MasterAndStems,
 }
 
-impl What {
+impl StoredId for What {
+    const ALL: &'static [What] = &[What::Master, What::Stems, What::MasterAndStems];
+
     fn id(self) -> &'static str {
         match self {
             What::Master => "master",
@@ -135,12 +159,47 @@ impl What {
             What::MasterAndStems => "both",
         }
     }
+}
 
-    fn from_id(id: &str) -> Self {
-        match id {
-            "stems" => What::Stems,
-            "both" => What::MasterAndStems,
-            _ => What::Master,
+impl StoredId for TailMode {
+    const ALL: &'static [TailMode] = &[TailMode::RingOut, TailMode::Cut];
+
+    fn id(self) -> &'static str {
+        match self {
+            TailMode::RingOut => "ring_out",
+            TailMode::Cut => "cut",
+        }
+    }
+}
+
+impl StoredId for DitherMode {
+    const ALL: &'static [DitherMode] = &[
+        DitherMode::Off,
+        DitherMode::Tpdf,
+        DitherMode::TpdfNoiseShaped,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            DitherMode::Off => "off",
+            DitherMode::Tpdf => "tpdf",
+            DitherMode::TpdfNoiseShaped => "shaped",
+        }
+    }
+}
+
+impl StoredId for NormaliseChoice {
+    const ALL: &'static [NormaliseChoice] = &[
+        NormaliseChoice::Off,
+        NormaliseChoice::Peak,
+        NormaliseChoice::Loudness,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            NormaliseChoice::Off => "off",
+            NormaliseChoice::Peak => "peak",
+            NormaliseChoice::Loudness => "loudness",
         }
     }
 }
@@ -249,11 +308,9 @@ impl ExportChoices {
             lit[Family::Wav.index()] = true;
         }
         let depth_ids = [&settings.wav, &settings.flac, &settings.mp3, &settings.ogg];
-        let depth = Family::ALL.map(|family| {
-            parse_format(family, depth_ids[family.index()]).unwrap_or(family.default_format())
-        });
+        let depth = Family::ALL.map(|family| family.stored_format(depth_ids[family.index()]));
         Self {
-            what: What::from_id(&settings.what),
+            what: stored_choice("export.what", Some(&settings.what), What::Master),
             stems: info.stems.clone(),
             stems_through_master: settings.stems_through_master,
             range: if info.loop_range.is_some() {
@@ -261,26 +318,18 @@ impl ExportChoices {
             } else {
                 RangeChoice::WholeSong
             },
-            tail: if settings.tail == "cut" {
-                TailMode::Cut
-            } else {
-                TailMode::RingOut
-            },
+            tail: stored_choice("export.tail", Some(&settings.tail), TailMode::RingOut),
             lit,
             depth,
             sample_rate: settings.sample_rate.filter(|r| RATE_CHOICES.contains(r)),
             high_quality: settings.high_quality,
             real_time_first: true,
-            dither: match settings.dither.as_str() {
-                "off" => DitherMode::Off,
-                "shaped" => DitherMode::TpdfNoiseShaped,
-                _ => DitherMode::Tpdf,
-            },
-            normalise: match settings.normalise.as_str() {
-                "peak" => NormaliseChoice::Peak,
-                "loudness" => NormaliseChoice::Loudness,
-                _ => NormaliseChoice::Off,
-            },
+            dither: stored_choice("export.dither", Some(&settings.dither), DitherMode::Tpdf),
+            normalise: stored_choice(
+                "export.normalise",
+                Some(&settings.normalise),
+                NormaliseChoice::Off,
+            ),
             target_lufs: sanitize_lufs(settings.target_lufs),
             folder: settings.folder.clone(),
             name: info.project_name.clone(),
@@ -298,29 +347,15 @@ impl ExportChoices {
                 .filter(|f| self.lit[f.index()])
                 .map(|f| f.id().to_string())
                 .collect(),
-            wav: format_id(self.depth[Family::Wav.index()]).to_string(),
-            flac: format_id(self.depth[Family::Flac.index()]).to_string(),
-            mp3: format_id(self.depth[Family::Mp3.index()]).to_string(),
-            ogg: format_id(self.depth[Family::Ogg.index()]).to_string(),
+            wav: self.depth[Family::Wav.index()].id().to_string(),
+            flac: self.depth[Family::Flac.index()].id().to_string(),
+            mp3: self.depth[Family::Mp3.index()].id().to_string(),
+            ogg: self.depth[Family::Ogg.index()].id().to_string(),
             sample_rate: self.sample_rate,
-            tail: match self.tail {
-                TailMode::Cut => "cut",
-                TailMode::RingOut => "ring_out",
-            }
-            .to_string(),
+            tail: self.tail.id().to_string(),
             high_quality: self.high_quality,
-            dither: match self.dither {
-                DitherMode::Off => "off",
-                DitherMode::Tpdf => "tpdf",
-                DitherMode::TpdfNoiseShaped => "shaped",
-            }
-            .to_string(),
-            normalise: match self.normalise {
-                NormaliseChoice::Off => "off",
-                NormaliseChoice::Peak => "peak",
-                NormaliseChoice::Loudness => "loudness",
-            }
-            .to_string(),
+            dither: self.dither.id().to_string(),
+            normalise: self.normalise.id().to_string(),
             target_lufs: self.target_lufs,
             folder: self.folder.clone(),
             artist: self.artist.clone(),
