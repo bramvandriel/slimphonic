@@ -1058,10 +1058,14 @@ impl SlimphonicApp {
                 }
             }
             if let Some((index, on)) = toggled {
-                self.midi.set_enabled(index, on);
+                if let Err(e) = self.midi.set_enabled(index, on) {
+                    self.status_message = Some(format!("Couldn't save the MIDI devices: {e}"));
+                }
             }
             if let Some((index, on)) = mpe_toggled {
-                self.midi.set_mpe(index, on);
+                if let Err(e) = self.midi.set_mpe(index, on) {
+                    self.status_message = Some(format!("Couldn't save the MIDI devices: {e}"));
+                }
             }
             if let Some((from, to)) = reassign {
                 ui.data_mut(|d| d.remove::<crate::midi::DeviceId>(reassign_key));

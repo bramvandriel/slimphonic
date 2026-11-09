@@ -636,7 +636,9 @@ impl SlimphonicApp {
                 crate::midi::routing::rewrite_device(&mut track.midi_claims, from, to);
             }
         });
-        self.midi.forget_device(from);
+        if let Err(e) = self.midi.forget_device(from) {
+            self.status_message = Some(format!("Couldn't save the MIDI devices: {e}"));
+        }
     }
 
     /// What a track-menu action on track `idx` applies to: the whole

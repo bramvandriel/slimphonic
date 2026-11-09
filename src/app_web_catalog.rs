@@ -17,6 +17,7 @@ use crate::load_safety::LoadWarnings;
 use crate::plugin_format::{PluginFormat, PluginScan};
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::PluginPrefs;
+use crate::settings::WriteKind;
 use crate::web_catalog::data_folder::data_root;
 use crate::web_catalog::editor_marks::{self, EditorMarks};
 use crate::web_catalog::github::refresh_allowed;
@@ -466,10 +467,12 @@ impl WebCatalog {
             .collect();
         let count = adopted.len();
         self.records.extend(adopted);
-        let failure = self.save_records().and_then(|event| match event {
-            WebEvent::Failed { reason, .. } => Some(reason),
-            _ => None,
-        });
+        let failure = self
+            .save_records(WriteKind::Automatic)
+            .and_then(|event| match event {
+                WebEvent::Failed { reason, .. } => Some(reason),
+                _ => None,
+            });
         let notice = format!(
             "Took back {count} plugin{} installed earlier (records were missing): {}",
             if count == 1 { "" } else { "s" },
@@ -732,7 +735,7 @@ impl WebCatalog {
                     self.records.push(record.clone());
                     self.set_state(&catalog_id, JobState::Installed(record.clone()));
                     events.push(WebEvent::Installed { catalog_id });
-                    match self.save_records() {
+                    match self.save_records(WriteKind::User) {
                         Some(failed) => events.push(failed),
                         // Saved: the record now covers its data folder, not the marker.
                         None => crate::web_catalog::install::record_saved(&record),
@@ -764,7 +767,7 @@ impl WebCatalog {
                         unloads_at_restart: outcome.unloads_at_restart,
                         kept: outcome.kept,
                     });
-                    events.extend(self.save_records());
+                    events.extend(self.save_records(WriteKind::User));
                 }
                 Reply::Image {
                     catalog_id,
@@ -803,9 +806,9 @@ impl WebCatalog {
         events
     }
 
-    fn save_records(&self) -> Option<WebEvent> {
+    fn save_records(&self, kind: WriteKind) -> Option<WebEvent> {
         editor_marks::set_web_files(self.web_files());
-        settings::save_web_installed(&self.records)
+        settings::save_web_installed(&self.records, kind)
             .err()
             .map(|why| WebEvent::Failed {
                 catalog_id: String::new(),

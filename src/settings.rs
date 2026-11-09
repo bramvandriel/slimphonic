@@ -170,11 +170,9 @@ pub(crate) fn load_threads() -> Threads {
 
 /// Saves the Threads choice, leaving other settings untouched.
 pub(crate) fn save_threads(threads: Threads) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
-        return Ok(());
-    };
-    file.threads = Some(threads.id().to_string());
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        file.threads = Some(threads.id().to_string());
+    })
 }
 
 /// The gain (dB over the source's neutral point) remembered for the source described as
@@ -188,11 +186,9 @@ pub(crate) fn load_input_gain(description: &str) -> Option<f32> {
 
 /// Remembers `db` for the source described as `description`, leaving other settings untouched.
 pub(crate) fn save_input_gain(description: &str, db: f32) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
-        return Ok(());
-    };
-    file.input_gains.insert(description.to_string(), db);
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        file.input_gains.insert(description.to_string(), db);
+    })
 }
 
 /// Which audio API the next start uses (the Audio popup's Backend row).
@@ -283,11 +279,9 @@ pub(crate) fn load_backend() -> BackendSetting {
 
 /// Saves the Backend choice, leaving other settings untouched.
 pub(crate) fn save_backend(setting: BackendSetting) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
-        return Ok(());
-    };
-    file.backend = Some(setting.id().to_string());
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        file.backend = Some(setting.id().to_string());
+    })
 }
 
 /// What the Export dialog remembers between sessions (`plans/20261017.Export.md`
@@ -353,11 +347,9 @@ pub(crate) fn load_export_settings() -> ExportSettings {
 
 /// Replaces the Export choices, leaving other settings untouched.
 pub(crate) fn save_export_settings(export: &ExportSettings) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
-        return Ok(());
-    };
-    file.export = export.clone();
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        file.export = export.clone();
+    })
 }
 
 /// The user's per-plugin preferences as the file holds them: the two visibility lists, the
@@ -894,27 +886,42 @@ fn read_settings_or_default() -> SettingsFile {
 /// Whether a save answers something the user did or happens by itself (a device poll, a
 /// recent project): only the first may replace a damaged file.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum WriteKind {
+pub(crate) enum WriteKind {
     User,
     Automatic,
 }
 
-/// For a read-modify-write save. `None`: the file is damaged and this write is
-/// automatic, so it is skipped and the user's file stays as it is. A user write over a
-/// damaged file starts from the defaults (the copy aside keeps the original).
-fn read_settings_for_update(kind: WriteKind) -> Option<SettingsFile> {
-    match read_settings_file() {
-        Ok(file) => Some(file),
-        Err(_) if kind == WriteKind::Automatic => None,
+/// What `update` did with the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Saved {
+    Written,
+    /// The file is damaged and the write was automatic: left as it is.
+    SkippedDamaged,
+}
+
+/// The one read-modify-write of `settings.json`. A damaged file is replaced by defaults plus
+/// the change when the user asked for it (the copy beside it keeps the original), and left
+/// alone by an automatic write.
+fn update(kind: WriteKind, change: impl FnOnce(&mut SettingsFile)) -> Result<Saved, String> {
+    let mut file = match read_settings_file() {
+        Ok(file) => file,
+        Err(_) if kind == WriteKind::Automatic => return Ok(Saved::SkippedDamaged),
         Err(e) => {
             let line = "The damaged settings.json was replaced by defaults plus your change; \
                         the copy beside it keeps the original."
                 .to_string();
             eprintln!("[settings] {e}");
             with_notices(|n| n.after_write = Some(line));
-            Some(SettingsFile::default())
+            SettingsFile::default()
         }
-    }
+    };
+    change(&mut file);
+    write_settings_file(&file).map(|()| Saved::Written)
+}
+
+/// `update` for a saver whose caller does not care whether an automatic write was skipped.
+fn save(kind: WriteKind, change: impl FnOnce(&mut SettingsFile)) -> Result<(), String> {
+    update(kind, change).map(|_| ())
 }
 
 /// Writes the file atomically: a uniquely named temp file renamed over
@@ -961,11 +968,9 @@ pub(crate) fn load_track_layout(
 
 /// Saves the track layout's sizes, leaving other settings untouched.
 pub(crate) fn save_track_layout(config: &TrackLayoutConfig) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::Automatic) else {
-        return Ok(());
-    };
-    file.track_layout = Some(*config);
-    write_settings_file(&file)
+    save(WriteKind::Automatic, |file| {
+        file.track_layout = Some(*config);
+    })
 }
 
 pub(crate) fn load_sample_libraries() -> Vec<SampleLibraryEntry> {
@@ -982,17 +987,15 @@ pub(crate) fn load_sample_libraries() -> Vec<SampleLibraryEntry> {
 /// Saves the sample libraries, leaving other settings untouched.
 /// Best-effort.
 pub(crate) fn save_sample_libraries(libraries: &[SampleLibraryEntry]) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
-        return Ok(());
-    };
-    file.sample_libraries = libraries
-        .iter()
-        .map(|e| SampleLibraryData {
-            name: e.name.clone(),
-            path: e.path.display().to_string(),
-        })
-        .collect();
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        file.sample_libraries = libraries
+            .iter()
+            .map(|e| SampleLibraryData {
+                name: e.name.clone(),
+                path: e.path.display().to_string(),
+            })
+            .collect();
+    })
 }
 
 /// Which Online libraries are off and which the user added.
@@ -1004,11 +1007,9 @@ pub(crate) fn load_online_libraries() -> crate::online_libraries::recipe::Online
 pub(crate) fn save_online_libraries(
     libraries: &crate::online_libraries::recipe::OnlineLibrarySettings,
 ) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
-        return Ok(());
-    };
-    file.online_libraries = libraries.clone();
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        file.online_libraries = libraries.clone();
+    })
 }
 
 /// This plugin's own configured preset libraries — never another
@@ -1032,17 +1033,15 @@ pub(crate) fn save_preset_libraries(
     plugin_id: &str,
     libraries: &[PresetLibraryEntry],
 ) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
-        return Ok(());
-    };
-    file.preset_libraries.retain(|d| d.plugin_id != plugin_id);
-    file.preset_libraries
-        .extend(libraries.iter().map(|e| PresetLibraryData {
-            plugin_id: plugin_id.to_string(),
-            name: e.name.clone(),
-            path: e.path.display().to_string(),
-        }));
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        file.preset_libraries.retain(|d| d.plugin_id != plugin_id);
+        file.preset_libraries
+            .extend(libraries.iter().map(|e| PresetLibraryData {
+                plugin_id: plugin_id.to_string(),
+                name: e.name.clone(),
+                path: e.path.display().to_string(),
+            }));
+    })
 }
 
 /// The Author name to pre-fill a new preset's Save dialog with, if one
@@ -1055,12 +1054,10 @@ pub(crate) fn load_default_preset_author() -> Option<String> {
 /// whitespace-only string clears it back to `None` instead of storing
 /// an empty string.
 pub(crate) fn save_default_preset_author(author: &str) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
-        return Ok(());
-    };
-    let trimmed = author.trim();
-    file.default_preset_author = (!trimmed.is_empty()).then(|| trimmed.to_string());
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        let trimmed = author.trim();
+        file.default_preset_author = (!trimmed.is_empty()).then(|| trimmed.to_string());
+    })
 }
 
 /// Every capture device's record offset (see `SettingsFile::
@@ -1078,12 +1075,10 @@ pub(crate) fn load_web_installed() -> Vec<Record> {
 }
 
 /// Replaces the install records, leaving other settings untouched.
-pub(crate) fn save_web_installed(records: &[Record]) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::Automatic) else {
-        return Ok(());
-    };
-    file.web_installed = records.to_vec();
-    write_settings_file(&file)
+pub(crate) fn save_web_installed(records: &[Record], kind: WriteKind) -> Result<Saved, String> {
+    update(kind, |file| {
+        file.web_installed = records.to_vec();
+    })
 }
 
 pub(crate) fn load_plugin_prefs() -> PluginPrefsState {
@@ -1103,17 +1098,15 @@ pub(crate) fn load_plugin_prefs() -> PluginPrefsState {
 /// keys-to-plugin list together,
 /// leaving other settings untouched.
 pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::Automatic) else {
-        return Ok(());
-    };
-    file.hidden_plugins = state.hidden.clone();
-    file.unhidden_plugins = state.unhidden.clone();
-    file.plugin_categories = state.categories.clone();
-    file.plugin_gui_scales = state.gui_scales.clone();
-    file.plugin_keys_to_plugin = state.keys_to_plugin.clone();
-    file.plugin_never_sleep = state.never_sleep.clone();
-    file.plugin_keep_on_one_core = state.keep_on_one_core.clone();
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        file.hidden_plugins = state.hidden.clone();
+        file.unhidden_plugins = state.unhidden.clone();
+        file.plugin_categories = state.categories.clone();
+        file.plugin_gui_scales = state.gui_scales.clone();
+        file.plugin_keys_to_plugin = state.keys_to_plugin.clone();
+        file.plugin_never_sleep = state.never_sleep.clone();
+        file.plugin_keep_on_one_core = state.keep_on_one_core.clone();
+    })
 }
 
 /// The saved control scheme, or the default; a hand-edited file that breaks
@@ -1128,11 +1121,9 @@ pub(crate) fn load_controls() -> crate::controls::Controls {
 
 /// Replaces the control scheme, leaving other settings untouched.
 pub(crate) fn save_controls(controls: &crate::controls::Controls) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
-        return Ok(());
-    };
-    file.controls = Some(controls.to_setting());
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        file.controls = Some(controls.to_setting());
+    })
 }
 
 /// One remembered MIDI device: its stable id (`midi::devices::DeviceId`),
@@ -1156,12 +1147,13 @@ pub(crate) fn load_midi_devices() -> Vec<MidiDeviceSetting> {
 }
 
 /// Replaces the remembered MIDI input devices, leaving other settings untouched.
-pub(crate) fn save_midi_devices(devices: &[MidiDeviceSetting]) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::Automatic) else {
-        return Ok(());
-    };
-    file.midi_devices = devices.to_vec();
-    write_settings_file(&file)
+pub(crate) fn save_midi_devices(
+    devices: &[MidiDeviceSetting],
+    kind: WriteKind,
+) -> Result<Saved, String> {
+    update(kind, |file| {
+        file.midi_devices = devices.to_vec();
+    })
 }
 
 /// The external-sync choice; Internal with no ports if never saved.
@@ -1180,13 +1172,11 @@ pub(crate) fn load_midi_sync() -> crate::midi_sync::MidiSyncSettings {
 
 /// Saves the external-sync choice, leaving other settings untouched.
 pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
-        return Ok(());
-    };
-    file.midi_sync_mode = Some(sync.mode.id().to_string());
-    file.midi_clock_follow_port = sync.follow_port.clone();
-    file.midi_clock_send_port = sync.send_port.clone();
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        file.midi_sync_mode = Some(sync.mode.id().to_string());
+        file.midi_clock_follow_port = sync.follow_port.clone();
+        file.midi_clock_send_port = sync.send_port.clone();
+    })
 }
 
 /// The remembered computer-keyboard layout, if a root and scale were ever
@@ -1218,20 +1208,18 @@ pub(crate) fn load_keyboard_layout() -> Option<crate::computer_keyboard::Keyboar
 pub(crate) fn save_keyboard_layout(
     layout: crate::computer_keyboard::KeyboardLayout,
 ) -> Result<(), String> {
-    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
-        return Ok(());
-    };
-    file.keyboard_root = Some(layout.root);
-    file.keyboard_scale = Some(keyboard_scale_id(layout.scale).to_string());
-    file.keyboard_low_octave = Some(layout.low_octave);
-    file.keyboard_note_spelling = Some(
-        match layout.spelling {
-            crate::computer_keyboard::NoteSpelling::Plain => "plain",
-            crate::computer_keyboard::NoteSpelling::ByKey => "by_key",
-        }
-        .to_string(),
-    );
-    write_settings_file(&file)
+    save(WriteKind::User, |file| {
+        file.keyboard_root = Some(layout.root);
+        file.keyboard_scale = Some(keyboard_scale_id(layout.scale).to_string());
+        file.keyboard_low_octave = Some(layout.low_octave);
+        file.keyboard_note_spelling = Some(
+            match layout.spelling {
+                crate::computer_keyboard::NoteSpelling::Plain => "plain",
+                crate::computer_keyboard::NoteSpelling::ByKey => "by_key",
+            }
+            .to_string(),
+        );
+    })
 }
 
 /// A stable, hand-picked on-disk identifier per scale -- independent of
@@ -1316,16 +1304,15 @@ pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
     {
         return Ok(());
     }
-    let Some(mut file) = read_settings_for_update(WriteKind::Automatic) else {
-        return Ok(());
-    };
-    file.recent_projects.retain(|p| {
-        std::fs::canonicalize(PathBuf::from(p)).unwrap_or_else(|_| PathBuf::from(p)) != canonical
-    });
-    file.recent_projects
-        .insert(0, canonical.display().to_string());
-    file.recent_projects.truncate(RECENT_PROJECTS_MAX);
-    write_settings_file(&file)
+    save(WriteKind::Automatic, |file| {
+        file.recent_projects.retain(|p| {
+            std::fs::canonicalize(PathBuf::from(p)).unwrap_or_else(|_| PathBuf::from(p))
+                != canonical
+        });
+        file.recent_projects
+            .insert(0, canonical.display().to_string());
+        file.recent_projects.truncate(RECENT_PROJECTS_MAX);
+    })
 }
 
 /// Whether a test has redirected `settings_dir()` (`with_temp_config_home`).
@@ -1390,7 +1377,7 @@ mod tests {
     fn threads_setting_round_trips_and_defaults_to_auto() {
         with_temp_config_home(|| {
             assert_eq!(load_threads(), Threads::Auto);
-            save_midi_devices(&[device_setting("Port A", true)]).unwrap();
+            save_midi_devices(&[device_setting("Port A", true)], WriteKind::Automatic).unwrap();
             save_threads(Threads::Auto).unwrap();
             assert_eq!(load_threads(), Threads::Auto);
             assert_eq!(load_midi_devices(), vec![device_setting("Port A", true)]);
@@ -1482,7 +1469,7 @@ mod tests {
     fn plugin_prefs_round_trip_without_clobbering_other_settings() {
         with_temp_config_home(|| {
             assert_eq!(load_plugin_prefs(), PluginPrefsState::default());
-            save_midi_devices(&[device_setting("Port A", true)]).unwrap();
+            save_midi_devices(&[device_setting("Port A", true)], WriteKind::Automatic).unwrap();
             let state = PluginPrefsState {
                 hidden: vec!["clap:com.example.a".into(), "ladspa:1773".into()],
                 unhidden: vec!["ladspa:2601".into()],
@@ -1495,7 +1482,7 @@ mod tests {
             save_plugin_prefs(&state).unwrap();
             assert_eq!(load_plugin_prefs(), state);
             assert_eq!(load_midi_devices(), vec![device_setting("Port A", true)]);
-            save_midi_devices(&[device_setting("Port B", true)]).unwrap();
+            save_midi_devices(&[device_setting("Port B", true)], WriteKind::Automatic).unwrap();
             assert_eq!(
                 load_plugin_prefs(),
                 state,
@@ -1568,7 +1555,8 @@ mod tests {
                 send_port: Some("M4:M4 MIDI 1 16:0".to_string()),
             };
             save_midi_sync(&sync).expect("save should succeed");
-            save_midi_devices(&[device_setting("Keyboard", true)]).expect("save should succeed");
+            save_midi_devices(&[device_setting("Keyboard", true)], WriteKind::Automatic)
+                .expect("save should succeed");
             assert_eq!(load_midi_sync(), sync, "other settings don't clobber it");
             assert_eq!(load_midi_devices(), vec![device_setting("Keyboard", true)]);
         });
@@ -1624,7 +1612,7 @@ mod tests {
             let message = warnings.into_status_message("Settings").unwrap();
             assert!(message.contains("midi_devices"), "{message}");
             assert!(bad_copies(&dir).is_empty(), "a bad key is no damaged file");
-            save_midi_devices(&[device_setting("Port", true)]).unwrap();
+            save_midi_devices(&[device_setting("Port", true)], WriteKind::Automatic).unwrap();
             assert_eq!(load_default_preset_author().as_deref(), Some("Ann"));
             assert_eq!(load_midi_devices(), vec![device_setting("Port", true)]);
         });
@@ -1637,11 +1625,80 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("settings.json");
             std::fs::write(&path, "{ broken").unwrap();
-            save_midi_devices(&[device_setting("Port", true)]).unwrap();
+            assert_eq!(
+                save_midi_devices(&[device_setting("Port", true)], WriteKind::Automatic),
+                Ok(Saved::SkippedDamaged)
+            );
             remember_recent_project(&dir).unwrap();
-            save_plugin_prefs(&PluginPrefsState::default()).unwrap();
-            save_web_installed(&[]).unwrap();
+            assert_eq!(
+                save_web_installed(&[], WriteKind::Automatic),
+                Ok(Saved::SkippedDamaged)
+            );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+        });
+    }
+
+    fn write_damaged_settings() -> std::path::PathBuf {
+        let dir = settings_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{ broken").unwrap();
+        path
+    }
+
+    #[test]
+    fn a_user_midi_toggle_replaces_a_damaged_settings_file_and_a_hotplug_poll_does_not() {
+        with_temp_config_home(|| {
+            let path = write_damaged_settings();
+            let devices = [device_setting("Port", true)];
+            assert_eq!(
+                save_midi_devices(&devices, WriteKind::Automatic),
+                Ok(Saved::SkippedDamaged)
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+            assert_eq!(
+                save_midi_devices(&devices, WriteKind::User),
+                Ok(Saved::Written)
+            );
+            assert_eq!(load_midi_devices(), devices.to_vec());
+        });
+    }
+
+    #[test]
+    fn an_install_record_replaces_a_damaged_settings_file_and_adoption_does_not() {
+        with_temp_config_home(|| {
+            let path = write_damaged_settings();
+            let records = [Record {
+                catalog_id: "dexed".to_string(),
+                version: "1".to_string(),
+                files: Vec::new(),
+                installed_at: 0,
+                data_dirs: Vec::new(),
+                data_files: None,
+            }];
+            assert_eq!(
+                save_web_installed(&records, WriteKind::Automatic),
+                Ok(Saved::SkippedDamaged)
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+            assert_eq!(
+                save_web_installed(&records, WriteKind::User),
+                Ok(Saved::Written)
+            );
+            assert_eq!(load_web_installed().len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_user_plugin_hide_is_saved_over_a_damaged_file() {
+        with_temp_config_home(|| {
+            write_damaged_settings();
+            let state = PluginPrefsState {
+                hidden: vec!["clap:com.example.synth".to_string()],
+                ..PluginPrefsState::default()
+            };
+            save_plugin_prefs(&state).unwrap();
+            assert_eq!(load_plugin_prefs().hidden, state.hidden);
         });
     }
 
@@ -1676,7 +1733,7 @@ mod tests {
             let copies = bad_copies(&dir);
             assert_eq!(copies.len(), 1);
             assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), "{ broken");
-            save_midi_devices(&[device_setting("Port", true)]).unwrap();
+            save_midi_devices(&[device_setting("Port", true)], WriteKind::Automatic).unwrap();
             assert_eq!(load_midi_devices(), vec![device_setting("Port", true)]);
         });
     }
@@ -1699,7 +1756,7 @@ mod tests {
                 ..TrackLayoutConfig::DEFAULT
             };
             save_track_layout(&custom).unwrap();
-            save_midi_devices(&[device_setting("Some port", true)]).unwrap();
+            save_midi_devices(&[device_setting("Some port", true)], WriteKind::Automatic).unwrap();
             let mut warnings = crate::load_safety::LoadWarnings::default();
             assert_eq!(load_track_layout(&mut warnings), custom);
             assert!(warnings.into_status_message("x").is_none());
@@ -1759,7 +1816,7 @@ mod tests {
                 device_setting("Arturia KeyStep 32:Arturia KeyStep 32 MIDI 1", true),
                 device_setting("Midi Through:Midi Through Port-0", false),
             ];
-            save_midi_devices(&devices).expect("save should succeed");
+            save_midi_devices(&devices, WriteKind::Automatic).expect("save should succeed");
             save_sample_libraries(&[]).expect("save should succeed");
             assert_eq!(load_midi_devices(), devices, "other saves don't clobber it");
         });
@@ -1769,7 +1826,8 @@ mod tests {
     #[test]
     fn saving_sample_libraries_and_midi_devices_dont_clobber_each_other() {
         with_temp_config_home(|| {
-            save_midi_devices(&[device_setting("Keyboard A", true)]).expect("save should succeed");
+            save_midi_devices(&[device_setting("Keyboard A", true)], WriteKind::Automatic)
+                .expect("save should succeed");
             save_sample_libraries(&[SampleLibraryEntry {
                 name: "Drums".to_string(),
                 path: PathBuf::from("/home/user/Samples/Drums"),
@@ -1781,7 +1839,8 @@ mod tests {
                 "saving sample libraries shouldn't have erased the previously saved MIDI devices"
             );
 
-            save_midi_devices(&[device_setting("Keyboard B", true)]).expect("save should succeed");
+            save_midi_devices(&[device_setting("Keyboard B", true)], WriteKind::Automatic)
+                .expect("save should succeed");
             let loaded = load_sample_libraries();
             assert_eq!(
                 loaded.len(),

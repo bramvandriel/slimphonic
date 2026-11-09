@@ -410,8 +410,11 @@ fn a_quarantine_marker_shows_at_start_up() {
         let guard = Quarantine::in_settings().unwrap().arm(bad).unwrap();
         // The marker of a load that never returned: the guard's drop never ran.
         std::mem::forget(guard);
-        settings::save_web_installed(&[record("dexed", "1", "/home/someone/.clap/Bad.clap")])
-            .unwrap();
+        settings::save_web_installed(
+            &[record("dexed", "1", "/home/someone/.clap/Bad.clap")],
+            settings::WriteKind::User,
+        )
+        .unwrap();
         let app = SlimphonicApp::new(egui::Context::default(), None, None);
         assert_eq!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
         let message = app.status_message.as_deref().unwrap();
@@ -438,7 +441,11 @@ fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
         let quarantine = Quarantine::in_settings().unwrap();
         // The marker of a load that never returned: the guard's drop never ran.
         std::mem::forget(quarantine.arm(&delay).unwrap());
-        settings::save_web_installed(&[record("dexed", "1", delay_str)]).unwrap();
+        settings::save_web_installed(
+            &[record("dexed", "1", delay_str)],
+            settings::WriteKind::User,
+        )
+        .unwrap();
 
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         assert!(
@@ -473,7 +480,11 @@ fn app_with_a_left_editor_marker(delay: &Path) -> SlimphonicApp {
             .arm_editor(delay)
             .unwrap(),
     );
-    settings::save_web_installed(&[record("dexed", "1", delay_str)]).unwrap();
+    settings::save_web_installed(
+        &[record("dexed", "1", delay_str)],
+        settings::WriteKind::User,
+    )
+    .unwrap();
     SlimphonicApp::new(egui::Context::default(), None, None)
 }
 

@@ -266,8 +266,10 @@ impl SlimphonicApp {
                 continue;
             }
             let label = entry.id.short_label().to_string();
-            self.midi.set_mpe(index, true);
-            self.status_message = Some(format!("{label} sent an MPE configuration: MPE on"));
+            self.status_message = Some(match self.midi.set_mpe(index, true) {
+                Ok(()) => format!("{label} sent an MPE configuration: MPE on"),
+                Err(e) => format!("{label} sent an MPE configuration: MPE on, but {e}"),
+            });
         }
     }
 

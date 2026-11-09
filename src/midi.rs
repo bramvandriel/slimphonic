@@ -14,6 +14,7 @@ use eframe::egui;
 
 use crate::audio::TrackHandle;
 use crate::live_events::LiveSource;
+use crate::settings::WriteKind;
 pub(crate) use devices::{DeviceEntry, DeviceId, DeviceRegistry, Direction};
 use devices::{PortSource, KEYBOARD_INDEX};
 use held::{HeldNotes, Released};
@@ -332,10 +333,11 @@ impl MidiManager {
 
     /// Drops an absent device from the registry (after Reassign moved its
     /// claims); a present one and the keyboard stay.
-    pub(crate) fn forget_device(&mut self, id: &DeviceId) {
+    pub(crate) fn forget_device(&mut self, id: &DeviceId) -> Result<(), String> {
         if self.devices.remove_absent(id) {
-            self.persist();
+            return self.persist(WriteKind::User);
         }
+        Ok(())
     }
 
     pub(crate) fn connect_error(&self, index: u16) -> Option<&str> {
@@ -360,7 +362,8 @@ impl MidiManager {
             .request_repaint_after(std::time::Duration::from_secs_f64(interval));
         self.last_poll_time = now;
         if self.sync_ports(&devices::SystemPorts, unix_now()) {
-            self.persist();
+            // Automatic: a damaged settings file is left for the user's next choice to replace.
+            let _ = self.persist(WriteKind::Automatic);
         }
     }
 
@@ -446,9 +449,9 @@ impl MidiManager {
 
     /// The device list's checkbox: connects or disconnects at once, and
     /// remembers the choice.
-    pub fn set_enabled(&mut self, index: u16, enabled: bool) {
+    pub fn set_enabled(&mut self, index: u16, enabled: bool) -> Result<(), String> {
         let Some(entry) = self.devices.entry_mut(index) else {
-            return;
+            return Ok(());
         };
         entry.enabled = enabled;
         let present = entry.present;
@@ -458,20 +461,20 @@ impl MidiManager {
         } else if present && !self.connections.contains_key(&index) {
             self.connect_device(index);
         }
-        self.persist();
+        self.persist(WriteKind::User)
     }
 
     /// The device list's MPE toggle; remembered.
-    pub(crate) fn set_mpe(&mut self, index: u16, on: bool) {
+    pub(crate) fn set_mpe(&mut self, index: u16, on: bool) -> Result<(), String> {
         let Some(entry) = self.devices.entry_mut(index) else {
-            return;
+            return Ok(());
         };
         entry.mpe = on;
-        self.persist();
+        self.persist(WriteKind::User)
     }
 
-    fn persist(&self) {
-        let _ = crate::settings::save_midi_devices(&self.devices.to_settings());
+    fn persist(&self, kind: WriteKind) -> Result<(), String> {
+        crate::settings::save_midi_devices(&self.devices.to_settings(), kind).map(|_| ())
     }
 
     /// Every device that has played a note, the most recent first, as
