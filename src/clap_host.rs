@@ -551,10 +551,12 @@ mod request_callback_tests {
         assert_eq!(first.severity, CLAP_LOG_ERROR);
         assert_eq!(first.plugin, "Fake Synth");
         assert_eq!(first.text, "filter blew up");
-        let mut reporter = crate::plugin_log::LogReporter::default();
         assert_eq!(
-            reporter.status_for(&first, std::time::Instant::now()),
-            Some("Fake Synth: filter blew up".to_string())
+            crate::plugin_log::status_notice(&first),
+            Some((
+                crate::app_state::Severity::Error,
+                "Fake Synth: filter blew up".to_string()
+            ))
         );
         let second = queue.pop().expect("the long message arrived");
         assert!(second.text.ends_with('…') && second.text.len() < 1000);

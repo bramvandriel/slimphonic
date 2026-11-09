@@ -1430,6 +1430,7 @@ mod tests {
             "the rendered file waits for the answer"
         );
         assert!(r.app.app_undo_stack.is_empty());
+        r.app.status.tick(10.0); // the user took a while to answer
         r.app.answer_bake(true);
         assert_eq!(r.track().kind, TrackKind::Sample);
         assert!(r.track().midi_claims.is_empty());

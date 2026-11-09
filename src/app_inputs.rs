@@ -726,10 +726,11 @@ impl SlimphonicApp {
         if stale.is_empty() {
             return;
         }
-        self.reconnect_inputs(
-            &stale,
-            format!("Reconnecting {} input(s) at {rate} Hz…", stale.len()),
-        );
+        self.reconnect_inputs(&stale);
+        self.status.info(format!(
+            "Reconnecting {} input(s) at {rate} Hz…",
+            stale.len()
+        ));
     }
 
     /// Every couple of seconds: a bound input whose capture died (a replugged USB mic, a
@@ -748,10 +749,9 @@ impl SlimphonicApp {
                 .map(|(idx, _)| idx)
                 .collect();
             if !back.is_empty() {
-                self.reconnect_inputs(
-                    &back,
-                    format!("{} input(s) back: reconnecting…", back.len()),
-                );
+                self.reconnect_inputs(&back);
+                self.status
+                    .info(format!("{} input(s) back: reconnecting…", back.len()));
             }
             return;
         }
@@ -784,14 +784,13 @@ impl SlimphonicApp {
 
     /// Ends the takes on the tracks at `indices`, drops their captures and
     /// opens each input again on the current backend and rate.
-    fn reconnect_inputs(&mut self, indices: &[usize], status: String) {
+    fn reconnect_inputs(&mut self, indices: &[usize]) {
         for &idx in indices {
             let track_id = self.tracks[idx].id;
             self.finish_take(track_id);
             self.tracks[idx].track.set_input(None);
             self.reconnect_track_input(idx);
         }
-        self.status.info(status);
     }
 
     /// When the engine's backend is another one than the inputs were last
@@ -802,6 +801,7 @@ impl SlimphonicApp {
         let Some(name) = self.audio.as_ref().map(|a| a.backend_name()) else {
             return;
         };
+        let earlier_note = self.takes.stopped_note.take();
         if name == self.input_state.last_backend {
             // A device came or went (JACK ports): list again, once the last listing is in.
             if self.input_sources_rx.is_none() && self.input_backend().sources_changed() {
@@ -810,30 +810,24 @@ impl SlimphonicApp {
             return;
         }
         self.input_state.last_backend = name.clone();
-        // The watchdog may have ended the takes in an earlier frame; its note is still showing.
+        // The watchdog may have ended the takes in an earlier frame.
         let recording_note = self
             .finish_all_takes("the audio backend changed")
-            .or_else(|| {
-                self.status
-                    .text()
-                    .filter(|s| s.starts_with("Recording stopped:"))
-                    .map(str::to_string)
-            });
+            .or(earlier_note);
         // A listing still in flight asked the old backend.
         self.input_sources_rx = None;
         self.refresh_input_sources();
         let bound: Vec<usize> = (0..self.tracks.len())
             .filter(|&i| self.tracks[i].audio_input.is_some())
             .collect();
-        self.reconnect_inputs(
-            &bound,
-            format!(
-                "Audio backend is now {name}: reconnecting {} input(s)…",
-                bound.len()
-            ),
+        self.reconnect_inputs(&bound);
+        let reconnecting = format!(
+            "Audio backend is now {name}: reconnecting {} input(s)…",
+            bound.len()
         );
-        if let Some(note) = recording_note {
-            self.status.amend(|status| format!("{note} {status}"));
+        match recording_note {
+            Some(note) => self.status.warn(format!("{note} {reconnecting}")),
+            None => self.status.info(reconnecting),
         }
     }
 
@@ -1431,6 +1425,7 @@ impl SlimphonicApp {
         }
         let note = format!("Recording stopped: {reason}. The takes are kept.");
         self.status.warn(note.clone());
+        self.takes.stopped_note = Some(note.clone());
         Some(note)
     }
 
@@ -2822,6 +2817,7 @@ pub(crate) mod take_tests {
         }
         // Stopped where the device is; the next block marks the window
         // complete.
+        app.status.tick(10.0);
         app.playing = false;
         app.update_recording();
         producer.produce(&[0.5; BLOCK], 0, 0);

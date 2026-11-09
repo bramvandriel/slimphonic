@@ -66,7 +66,11 @@ fn restart_status(name: &str, report: RestartReport, effect: bool) -> Option<Str
 /// The shortest gap between two "restarted" status lines: several plugins
 /// restarting at once, or one stepping through presets, read as one line
 /// instead of a flicker. A problem (`restart_status`) is always shown.
-pub(crate) const RESTART_NOTICE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const RESTART_NOTICE_SECS: f64 = 2.0;
+
+/// The shortest gap between two status notices from plugin log messages: a spamming plugin
+/// updates the line once a second, a worse message still goes through at once.
+const PLUGIN_LOG_SECS: f64 = 1.0;
 
 /// The status line for plugins that restarted fine this frame (`names`,
 /// in order, each with its verb: "restarted", or "reloaded" for a VST3
@@ -138,7 +142,7 @@ impl SlimphonicApp {
     /// while playing: that one plugin is silent (or dry) for the few
     /// blocks of its cycle (`clap_host::restart`), counted in the dropout
     /// counters' `plugin_restarts`. The status bar says "<plugin>
-    /// restarted." (at most once per `RESTART_NOTICE_INTERVAL`), and always
+    /// restarted." (at most once per `RESTART_NOTICE_SECS`), and always
     /// says when one was refused or is asking in a loop.
     pub(crate) fn service_plugin_callbacks(&mut self) {
         let heartbeat = self
@@ -195,15 +199,15 @@ impl SlimphonicApp {
                 None => restarted.push((name, verb)),
             }
         }
-        let now = std::time::Instant::now();
-        let notice_due = self
-            .perf
-            .last_restart_notice
-            .is_none_or(|at| now.saturating_duration_since(at) >= RESTART_NOTICE_INTERVAL);
-        let status = problem.or_else(|| restarted_status(&restarted).filter(|_| notice_due));
-        if status.is_some() {
-            self.status.set(crate::app_state::Severity::Warn, status);
-            self.perf.last_restart_notice = Some(now);
+        match (problem, restarted_status(&restarted)) {
+            (Some(problem), _) => self.status.warn(problem),
+            (None, Some(restarted)) => self.status.post_limited(
+                "plugin restarted",
+                RESTART_NOTICE_SECS,
+                crate::app_state::Severity::Warn,
+                restarted,
+            ),
+            (None, None) => {}
         }
     }
 
@@ -350,7 +354,7 @@ impl SlimphonicApp {
     /// Empties the process-wide `clap.log` queue: INFO and worse to stderr
     /// (DEBUG too with `SLIMPHONIC_PLUGIN_DEBUG=1`; consecutive repeats
     /// collapsed), WARNING and worse to the status bar through
-    /// `LogReporter`'s dedupe and rate limit. Once per frame.
+    /// the Status line's rule, at most once a second. Once per frame.
     pub(crate) fn drain_plugin_log(&mut self) {
         let dropped = plugin_log::GLOBAL_LOG.take_dropped();
         if dropped > 0 {
@@ -359,7 +363,6 @@ impl SlimphonicApp {
         if let Some(warning) = crate::audio::take_latency_clamp_warning() {
             self.status.warn(warning);
         }
-        let now = std::time::Instant::now();
         while let Some(message) = plugin_log::GLOBAL_LOG.pop() {
             let shown = plugin_log::shows_on_stderr(message.severity, plugin_log::plugin_debug());
             if let Some(line) = shown
@@ -368,8 +371,9 @@ impl SlimphonicApp {
             {
                 eprintln!("{line}");
             }
-            if let Some(status) = self.plugin_log.status_for(&message, now) {
-                self.status.warn(status);
+            if let Some((severity, text)) = plugin_log::status_notice(&message) {
+                self.status
+                    .post_limited("plugin log", PLUGIN_LOG_SECS, severity, text);
             }
         }
     }

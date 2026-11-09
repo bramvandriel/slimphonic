@@ -2452,6 +2452,7 @@ mod tests {
         r.app
             .apply_freeze_action(&[r.id, other], FreezeAction::Freeze);
         finish(&mut r.app);
+        r.app.status.tick(10.0);
         r.app
             .apply_freeze_action(&[r.id, other], FreezeAction::Unfreeze);
         assert!(r.app.tracks.iter().all(|t| !t.is_frozen()));

@@ -1,11 +1,14 @@
 //! The Status bar's one notice and how long it lives: an Info fades after `INFO_SECS`, a
-//! Warn or an Error stays until replaced or clicked away.
+//! Warn or an Error stays until replaced or clicked away. `post` is the one rule for what
+//! shows when notices arrive close together.
 
 /// How long an Info stays, in `ui_time` seconds; it fades out over the last `FADE_SECS`.
 pub(crate) const INFO_SECS: f64 = 4.0;
 pub(crate) const FADE_SECS: f64 = 0.5;
+/// A notice is safe from a less severe newcomer for this long.
+pub(crate) const HOLD_SECS: f64 = 1.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Severity {
     /// A confirmation or progress line.
     Info,
@@ -28,6 +31,8 @@ pub(crate) struct StatusLine {
     /// `ui_time` of this frame, set by `tick`, so a writer needs no clock.
     now: f64,
     notice: Option<Notice>,
+    /// For `post_limited`: per source key, when and at what severity it last posted.
+    limited: Vec<(&'static str, f64, Severity)>,
 }
 
 impl StatusLine {
@@ -50,18 +55,53 @@ impl StatusLine {
         self.post(Severity::Error, text.into());
     }
 
-    fn post(&mut self, severity: Severity, text: String) {
-        self.set(severity, Some(text));
+    /// The one rule: the same notice again only restarts its time; otherwise a newcomer
+    /// replaces the showing one unless that is more severe and younger than `HOLD_SECS`.
+    pub(crate) fn post(&mut self, severity: Severity, text: String) {
+        if let Some(shown) = &mut self.notice {
+            if shown.severity == severity && shown.text == text {
+                shown.posted = self.now;
+                return;
+            }
+            if shown.severity > severity && self.now - shown.posted < HOLD_SECS {
+                return;
+            }
+        }
+        self.notice = Some(Notice {
+            severity,
+            text,
+            posted: self.now,
+        });
+    }
+
+    /// `post` for a source that may repeat every frame: at most once per `min_secs` under
+    /// `key`, except a notice more severe than that source's last, which goes through.
+    pub(crate) fn post_limited(
+        &mut self,
+        key: &'static str,
+        min_secs: f64,
+        severity: Severity,
+        text: String,
+    ) {
+        match self.limited.iter_mut().find(|(k, ..)| *k == key) {
+            Some((_, at, last)) => {
+                if self.now - *at < min_secs && severity <= *last {
+                    return;
+                }
+                (*at, *last) = (self.now, severity);
+            }
+            None => self.limited.push((key, self.now, severity)),
+        }
+        self.post(severity, text);
     }
 
     /// Posts `text`, or clears the line when there is none: for a step that may or may not
     /// have something to say.
     pub(crate) fn set(&mut self, severity: Severity, text: Option<String>) {
-        self.notice = text.map(|text| Notice {
-            severity,
-            text,
-            posted: self.now,
-        });
+        match text {
+            Some(text) => self.post(severity, text),
+            None => self.notice = None,
+        }
     }
 
     /// Rewrites the showing notice's text (a note added to it), keeping its severity and age.
@@ -75,14 +115,9 @@ impl StatusLine {
         self.notice = None;
     }
 
-    /// The notice out of the line, for a step that must not leave its own notice behind
-    /// (`restore` puts it back).
+    #[cfg(test)]
     pub(crate) fn take(&mut self) -> Option<Notice> {
         self.notice.take()
-    }
-
-    pub(crate) fn restore(&mut self, notice: Option<Notice>) {
-        self.notice = notice;
     }
 
     /// Once a frame, with `ui_time`: an Info past its time goes.

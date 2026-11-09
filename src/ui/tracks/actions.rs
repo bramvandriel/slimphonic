@@ -1209,10 +1209,8 @@ impl SlimphonicApp {
         };
         // Nothing placed: undo the new track too, keeping the reason.
         if !placed && self.app_undo_stack.len() > undo_depth {
-            let status = self.status.take();
             self.undo();
             self.app_redo_stack.pop();
-            self.status.restore(status);
         }
     }
 }
@@ -1921,7 +1919,11 @@ pub(super) mod drop_below_tracks_tests {
         assert!(app.tracks.is_empty());
         assert_eq!(app.app_undo_stack.len(), undo_depth);
         assert!(app.app_redo_stack.is_empty());
-        assert!(app.status.text().is_some());
+        let reason = app.status.text().unwrap_or_default();
+        assert_ne!(
+            reason, "Undo",
+            "the reason is not hidden by the undo's own notice"
+        );
     }
 
     /// The Ctrl+drag press (`clip_instance_copy` then

@@ -49,6 +49,9 @@ pub(crate) struct Takes {
     /// last folded into the dropout counters (`app_inputs::
     /// collect_input_losses`).
     pub(crate) input_losses_seen: std::collections::HashMap<u64, (usize, audio_input::InputLosses)>,
+    /// The "Recording stopped: ..." note of the last stop nobody asked for, until the next
+    /// backend check (`app_inputs::reconcile_input_backend`) carries it into its own notice.
+    pub(crate) stopped_note: Option<String>,
 }
 
 impl Takes {
@@ -68,6 +71,7 @@ impl Takes {
             syncing_takes: Vec::new(),
             takes_held_off: std::collections::HashSet::new(),
             input_losses_seen: std::collections::HashMap::new(),
+            stopped_note: None,
         }
     }
 

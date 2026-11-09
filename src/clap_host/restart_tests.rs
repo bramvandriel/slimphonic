@@ -378,11 +378,11 @@ fn a_plugin_that_keeps_asking_stays_refused() {
 }
 
 /// A successful restart says so in the status bar ("<plugin> restarted."),
-/// at most once per `RESTART_NOTICE_INTERVAL`, so a run of restarts doesn't
+/// at most once per `RESTART_NOTICE_SECS`, so a run of restarts doesn't
 /// flicker over whatever else the bar says.
 #[test]
 fn a_restart_is_reported_in_the_status_bar_rate_limited() {
-    use crate::app_plugin_host::RESTART_NOTICE_INTERVAL;
+    use crate::app_plugin_host::RESTART_NOTICE_SECS;
     let fx = fake(true, 0.0);
     let slot = slot_for(&fx);
     let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
@@ -396,6 +396,7 @@ fn a_restart_is_reported_in_the_status_bar_rate_limited() {
     app.service_plugin_callbacks();
     assert_eq!(app.status.text(), Some("Fake FX restarted."));
 
+    app.status.tick(1.5); // past the hold, inside the interval
     app.status.info("something else");
     fx.request_restart();
     app.service_plugin_callbacks();
@@ -406,10 +407,7 @@ fn a_restart_is_reported_in_the_status_bar_rate_limited() {
     );
     assert_eq!(fx.activates.load(Ordering::Relaxed), 3, "it did restart");
 
-    app.perf.last_restart_notice = app
-        .perf
-        .last_restart_notice
-        .and_then(|at| at.checked_sub(RESTART_NOTICE_INTERVAL));
+    app.status.tick(RESTART_NOTICE_SECS + 0.1);
     fx.request_restart();
     app.service_plugin_callbacks();
     assert_eq!(app.status.text(), Some("Fake FX restarted."));

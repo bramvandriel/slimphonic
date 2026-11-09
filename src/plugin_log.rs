@@ -8,8 +8,8 @@
 //! (`SlimphonicApp::drain_plugin_log`); `LogReporter` decides what reaches
 //! the status bar, everything goes to stderr.
 
+use crate::app_state::Severity;
 use rt_handoff::BoundedMpsc;
-use std::time::{Duration, Instant};
 
 /// Queue slots; a power of two (the index is masked).
 const CAPACITY: usize = 64;
@@ -176,51 +176,28 @@ fn severity_label(severity: i32) -> &'static str {
     }
 }
 
-/// How important a severity is for the status bar; `None` = stderr only.
-fn status_rank(severity: i32) -> Option<u8> {
-    match severity {
-        CLAP_LOG_WARNING => Some(1),
-        CLAP_LOG_ERROR | CLAP_LOG_HOST_MISBEHAVING | CLAP_LOG_PLUGIN_MISBEHAVING => Some(2),
-        CLAP_LOG_FATAL => Some(3),
-        _ => None,
-    }
+/// The status-bar notice for `message`, if it has one: WARNING and worse only, the rest
+/// stays on stderr.
+pub(crate) fn status_notice(message: &LogMessage) -> Option<(Severity, String)> {
+    let severity = match message.severity {
+        CLAP_LOG_WARNING => Severity::Warn,
+        CLAP_LOG_ERROR
+        | CLAP_LOG_FATAL
+        | CLAP_LOG_HOST_MISBEHAVING
+        | CLAP_LOG_PLUGIN_MISBEHAVING => Severity::Error,
+        _ => return None,
+    };
+    Some((severity, format!("{}: {}", message.plugin, message.text)))
 }
 
-/// A shown message is not replaced by one of equal or lower rank for
-/// this long, which also caps a spamming plugin at one update a second.
-const STATUS_HOLD: Duration = Duration::from_secs(1);
-/// The same text isn't shown again for this long.
-const STATUS_REPEAT_WINDOW: Duration = Duration::from_secs(5);
-
-/// GUI-side policy for drained messages: which reach the status bar, and
-/// collapsing consecutive duplicates on stderr.
+/// GUI-side policy for drained messages: collapsing consecutive duplicates on stderr.
 #[derive(Default)]
 pub(crate) struct LogReporter {
-    last_status: Option<(Instant, u8, String)>,
     last_stderr: Option<LogMessage>,
     stderr_repeats: usize,
 }
 
 impl LogReporter {
-    /// The status-bar text for `message`, if it should replace the
-    /// current one: WARNING and worse only, deduplicated, and not over a
-    /// more important message shown less than `STATUS_HOLD` ago.
-    pub(crate) fn status_for(&mut self, message: &LogMessage, now: Instant) -> Option<String> {
-        let rank = status_rank(message.severity)?;
-        let text = format!("{}: {}", message.plugin, message.text);
-        if let Some((at, last_rank, last_text)) = &self.last_status {
-            let elapsed = now.saturating_duration_since(*at);
-            if *last_text == text && elapsed < STATUS_REPEAT_WINDOW {
-                return None;
-            }
-            if elapsed < STATUS_HOLD && rank <= *last_rank {
-                return None;
-            }
-        }
-        self.last_status = Some((now, rank, text.clone()));
-        Some(text)
-    }
-
     /// The stderr line for `message`, `None` while it repeats the last
     /// one (the count is printed with the next different message).
     pub(crate) fn stderr_line(&mut self, message: &LogMessage) -> Option<String> {
@@ -337,65 +314,23 @@ mod tests {
 
     #[test]
     fn only_warnings_and_worse_reach_the_status_bar() {
-        let mut reporter = LogReporter::default();
-        let t0 = Instant::now();
-        assert_eq!(reporter.status_for(&message(CLAP_LOG_DEBUG, "d"), t0), None);
-        assert_eq!(reporter.status_for(&message(CLAP_LOG_INFO, "i"), t0), None);
+        assert_eq!(status_notice(&message(CLAP_LOG_DEBUG, "d")), None);
+        assert_eq!(status_notice(&message(CLAP_LOG_INFO, "i")), None);
         assert_eq!(
-            reporter.status_for(&message(CLAP_LOG_WARNING, "w"), t0),
-            Some("Synth: w".to_string())
+            status_notice(&message(CLAP_LOG_WARNING, "w")),
+            Some((Severity::Warn, "Synth: w".to_string()))
         );
-        for (n, severity) in [
+        for severity in [
             CLAP_LOG_ERROR,
             CLAP_LOG_FATAL,
             CLAP_LOG_HOST_MISBEHAVING,
             CLAP_LOG_PLUGIN_MISBEHAVING,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let text = format!("s{severity}");
-            let later = t0 + STATUS_HOLD * (n as u32 + 1);
+        ] {
             assert_eq!(
-                reporter.status_for(&message(severity, &text), later),
-                Some(format!("Synth: {text}"))
+                status_notice(&message(severity, "x")),
+                Some((Severity::Error, "Synth: x".to_string()))
             );
         }
-    }
-
-    #[test]
-    fn a_spamming_plugin_cannot_flood_or_bury_a_worse_message() {
-        let mut reporter = LogReporter::default();
-        let t0 = Instant::now();
-        assert!(reporter
-            .status_for(&message(CLAP_LOG_ERROR, "boom"), t0)
-            .is_some());
-        let soon = t0 + Duration::from_millis(100);
-        assert_eq!(
-            reporter.status_for(&message(CLAP_LOG_WARNING, "meh"), soon),
-            None,
-            "a lesser message doesn't replace a fresh error"
-        );
-        assert_eq!(
-            reporter.status_for(&message(CLAP_LOG_ERROR, "boom 2"), soon),
-            None,
-            "one update per second at the same rank"
-        );
-        assert!(
-            reporter
-                .status_for(&message(CLAP_LOG_FATAL, "dead"), soon)
-                .is_some(),
-            "a worse one goes through at once"
-        );
-        let later = t0 + STATUS_HOLD * 2;
-        assert_eq!(
-            reporter.status_for(&message(CLAP_LOG_FATAL, "dead"), later),
-            None,
-            "the same text isn't repeated"
-        );
-        assert!(reporter
-            .status_for(&message(CLAP_LOG_WARNING, "meh"), later)
-            .is_some());
     }
 
     #[test]

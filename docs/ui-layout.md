@@ -54,7 +54,10 @@ conversation, not ad hoc descriptions like "the left panel":
   fades out after 4 s; a Warn (degraded but working, or an action refused;
   palette `status_warn`) and an Error (a failure to act on; `status_error`)
   stay until replaced or until the bar is clicked. A writer picks its
-  severity with `status.info/warn/error`. Beside it: live drag-and-drop status, and the controller-link
+  severity with `status.info/warn/error`. `StatusLine::post` is the one rule for notices arriving
+  together: the same notice again only restarts its time, and a newcomer never replaces a more
+  severe one younger than `HOLD_SECS` (1 s); `post_limited` adds a per-source minimum interval for
+  sources that repeat (plugin log, restart notices). Beside it: live drag-and-drop status, and the controller-link
   readout ("param (track · plugin) ← device CC n", greyed while half of the
   pair is missing) with the Link button, left of the note monitor
   (`ui/links_ui.rs`; the Link button always opens the Links dialog, Ctrl+L

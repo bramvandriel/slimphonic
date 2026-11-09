@@ -5,9 +5,6 @@
 use crate::{app_transport, metering};
 
 pub(crate) struct PerfReadouts {
-    /// When the status bar last reported a plugin restart
-    /// (`app_plugin_host::RESTART_NOTICE_INTERVAL`).
-    pub(crate) last_restart_notice: Option<std::time::Instant>,
     /// The watchdog's last heartbeat reading and when it was seen.
     pub(crate) audio_last_heartbeat: u64,
     pub(crate) audio_last_heartbeat_seen_at: f64,
@@ -42,7 +39,6 @@ pub(crate) struct PerfReadouts {
 impl PerfReadouts {
     pub(crate) fn new() -> Self {
         Self {
-            last_restart_notice: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
             watchdog_failures: 0,

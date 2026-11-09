@@ -201,15 +201,14 @@ impl SlimphonicApp {
                     crate::parameters::ParameterOwner::TrackEffect(track, slot_id)
                 }
             };
-            // No notice: the drop is the user's own doing (Bram, 2026-10-28).
-            let status = self.status.take();
-            self.drop_targets_matching(|o, _| o == owner);
+            // The links go first, so dropping the targets has no inactive link to report: the
+            // move is the user's own doing, no notice (Bram, 2026-10-28).
             self.links.retain(|l| {
                 let crate::parameters::ParameterId::PluginParam(o, _) = l.target;
                 o != owner
             });
             self.links_dirty = true;
-            self.status.restore(status);
+            self.drop_targets_matching(|o, _| o == owner);
         }
         true
     }
@@ -487,6 +486,26 @@ mod tests {
         r.app.undo();
         assert_eq!(r.app.tracks[auto].automation_targets.len(), 2);
         assert_eq!(r.app.links.len(), 2);
+    }
+
+    #[test]
+    fn moving_an_effect_with_a_live_link_leaves_an_earlier_error_showing() {
+        let (mut r, [a, b, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        r.app.links = vec![ControllerLink {
+            device: DeviceId::new("Pad:Pad MIDI 1"),
+            channel: 0,
+            cc: 1,
+            target: ParameterId::PluginParam(ParameterOwner::TrackEffect(a, delay.id), 0),
+            mode: LinkMode::Absolute,
+            mode_overridden: false,
+            redetect_after_ns: None,
+            active: true,
+        }];
+        r.app.status.error("Save failed");
+        assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
+        assert_eq!(r.app.status.text(), Some("Save failed"));
+        assert!(r.app.links.is_empty());
     }
 
     #[test]

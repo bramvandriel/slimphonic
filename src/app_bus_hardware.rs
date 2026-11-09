@@ -2765,6 +2765,8 @@ mod tests {
                 "{:?}",
                 self.app.status.text()
             );
+            // The measurement takes seconds; its result must not be held by a refusal.
+            self.app.status.tick(10.0);
             for _ in 0..4000 {
                 self.block();
                 if self.app.hardware_buses.measurement.is_none() {
@@ -3321,6 +3323,8 @@ mod tests {
                 channel: 1,
             })),
         );
+        // The setup's "port not found" error is old news: later notices replace it.
+        app.status.tick(10.0);
         (app, bus)
     }
 
