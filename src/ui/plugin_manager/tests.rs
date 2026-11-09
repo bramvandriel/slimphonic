@@ -182,7 +182,10 @@ fn an_entry_with_a_record_stays_managed_whatever_its_job() {
         entry_place(&EntryStatus::InstalledBySystem("/x".into()), true),
         Place::System
     );
-    assert_eq!(entry_place(&EntryStatus::Quarantined, true), Place::Managed);
+    assert_eq!(
+        entry_place(&EntryStatus::Quarantined(None), true),
+        Place::Managed
+    );
 }
 
 #[test]

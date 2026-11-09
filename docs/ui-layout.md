@@ -108,7 +108,7 @@ conversation, not ad hoc descriptions like "the left panel":
   both tabs since a file that failed says nothing of what it holds: greyed (a disabled ui),
   "⚠ <file name>", never selectable, draggable or in the keyboard order, the format and
   the reason on hover (`draw_unloadable_rows`; a quarantined web install too, beside its
-  Web-tab status).
+  status, with the start-up re-check's reason when it stayed out).
   Every plugin row there has a right-click menu: Hide (Unhide on a hidden one), a Category
   submenu on a non-bundled instrument (every category, the current one checked, and "Use
   default (<label>)" while the user's own choice is set; a deferred `PluginRowActions`

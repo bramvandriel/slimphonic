@@ -303,15 +303,37 @@ impl Quarantine {
 
     /// The files whose load never finished.
     pub(crate) fn pending(&self) -> Vec<PathBuf> {
-        self.left_behind(MarkerKind::Load)
+        self.left_behind(MarkerKind::Load, |_| true)
+    }
+
+    /// The pending files the user has not been told about yet: a file that stays
+    /// quarantined is announced once, not at every start.
+    pub(crate) fn unreported(&self) -> Vec<PathBuf> {
+        self.left_behind(MarkerKind::Load, |doc| doc["reported"] != json!(true))
+    }
+
+    /// Notes in their markers that the user has been told. The marker goes with the file's
+    /// release, so a file that crashes again is news again.
+    pub(crate) fn mark_reported(&self, files: &[PathBuf]) {
+        for file in files {
+            let marker = self.marker_for(file, MarkerKind::Load);
+            let Some(mut doc) = std::fs::read_to_string(&marker)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            else {
+                continue;
+            };
+            doc["reported"] = json!(true);
+            let _ = std::fs::write(&marker, doc.to_string());
+        }
     }
 
     /// The files whose first editor creation never finished.
     pub(crate) fn pending_editors(&self) -> Vec<PathBuf> {
-        self.left_behind(MarkerKind::Editor)
+        self.left_behind(MarkerKind::Editor, |_| true)
     }
 
-    fn left_behind(&self, kind: MarkerKind) -> Vec<PathBuf> {
+    fn left_behind(&self, kind: MarkerKind, wanted: impl Fn(&Value) -> bool) -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
         };
@@ -320,6 +342,7 @@ impl Quarantine {
             .filter_map(|e| std::fs::read_to_string(e.path()).ok())
             .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
             .filter(|doc| doc["kind"].as_str().unwrap_or(MarkerKind::Load.name()) == kind.name())
+            .filter(|doc| wanted(doc))
             .filter_map(|doc| doc["path"].as_str().map(PathBuf::from))
             .collect();
         found.sort();

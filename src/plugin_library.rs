@@ -216,8 +216,8 @@ impl ScanSafety<'static> {
 
 /// Why a scan did not open a skipped (quarantined) library: the Browser's hover for it.
 pub(crate) const QUARANTINED_REASON: &str =
-    "it crashed the app while loading last time, so it was not loaded; right-click its entry \
-     in the Web tab and choose Try again to load it again";
+    "it crashed the app while loading last time, so it was not loaded; choose Try again on its \
+     entry in Manage plugins to load it again";
 
 impl ScanSafety<'_> {
     /// `load(path)` with `arm`'s guard held around it; a skipped `path` is not loaded and

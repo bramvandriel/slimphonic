@@ -91,12 +91,17 @@ pub(crate) fn state_label(status: &EntryStatus) -> (String, Option<String>) {
         ),
         EntryStatus::NeedsTool(tool) => (format!("needs {tool}"), None),
         EntryStatus::RestartToLoad(_) => plain("restart to load"),
-        EntryStatus::Quarantined => (
+        EntryStatus::Quarantined(why) => (
             format!("{} crashed last time", icons::WARNING),
-            Some(
-                "Crashed while loading last time and was not loaded; right-click it to try again"
+            Some(match why {
+                Some(why) => format!(
+                    "Crashed while loading last time and was not loaded; checked again, it {why}. \
+                     Right-click it to try again"
+                ),
+                None => "Crashed while loading last time and was not loaded; right-click it to \
+                         try again"
                     .to_string(),
-            ),
+            }),
         ),
         EntryStatus::Busy(job) => match job {
             JobState::Queued => plain("queued"),
@@ -131,7 +136,7 @@ pub(crate) fn row_actions(status: &EntryStatus) -> Vec<RowAction> {
     let mut actions = match status {
         EntryStatus::NotInstalled => vec![Install],
         EntryStatus::Installed(_) | EntryStatus::RestartToLoad(_) => vec![Uninstall],
-        EntryStatus::Quarantined => vec![Forget, Uninstall],
+        EntryStatus::Quarantined(_) => vec![Forget, Uninstall],
         EntryStatus::UpdateAvailable { .. } => vec![Update, Uninstall],
         EntryStatus::LinkOnly(_) => vec![OpenLink],
         EntryStatus::InstalledBySystem(_)
@@ -650,7 +655,7 @@ mod tests {
             (EntryStatus::NeedsTool(Tool::SevenZ), "needs 7z".to_string(), None),
             (EntryStatus::RestartToLoad(&r), "restart to load".to_string(), None),
             (
-                EntryStatus::Quarantined,
+                EntryStatus::Quarantined(None),
                 format!("{} crashed last time", icons::WARNING),
                 Some(
                     "Crashed while loading last time and was not loaded; right-click it to try again",
@@ -727,7 +732,7 @@ mod tests {
             [Uninstall, OpenHomepage]
         );
         assert_eq!(
-            row_actions(&EntryStatus::Quarantined),
+            row_actions(&EntryStatus::Quarantined(None)),
             [Forget, Uninstall, OpenHomepage]
         );
         assert_eq!(
@@ -808,7 +813,7 @@ mod tests {
             (EntryStatus::Busy(&JobState::Cancelled), true),
             (upd, true),
             (EntryStatus::RestartToLoad(&r), true),
-            (EntryStatus::Quarantined, true),
+            (EntryStatus::Quarantined(None), true),
             (EntryStatus::LinkOnly("u"), true),
             (EntryStatus::NeedsTool(Tool::SevenZ), true),
             (EntryStatus::Installed(&r), false),

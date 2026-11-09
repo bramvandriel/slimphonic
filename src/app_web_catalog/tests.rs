@@ -288,10 +288,14 @@ fn inputs<'a>(
         scanned,
         scanned_versions: &EMPTY_VERSIONS,
         quarantined: &[],
+        quarantine_why: &NO_REASONS,
         missing_tools: &[],
         is_loaded,
     }
 }
+
+static NO_REASONS: std::sync::LazyLock<HashMap<PathBuf, String>> =
+    std::sync::LazyLock::new(HashMap::new);
 
 static EMPTY_VERSIONS: std::sync::LazyLock<HashMap<String, String>> =
     std::sync::LazyLock::new(HashMap::new);
@@ -416,9 +420,127 @@ fn a_quarantine_marker_shows_at_start_up() {
         )
         .unwrap();
         let app = SlimphonicApp::new(egui::Context::default(), None, None);
-        assert_eq!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
+        assert_eq!(
+            app.web_catalog.status_of("dexed"),
+            EntryStatus::Quarantined(None)
+        );
         let message = app.status.text().unwrap();
         assert_eq!(message.matches("Bad.clap").count(), 1, "{message}");
+    });
+}
+
+/// A quarantined `file` recorded for "dexed", as a start-up after a crash finds it.
+fn app_with_a_quarantined(file: &Path) -> SlimphonicApp {
+    // The marker of a load that never returned: the guard's drop never ran.
+    std::mem::forget(Quarantine::in_settings().unwrap().arm(file).unwrap());
+    settings::save_web_installed(
+        &[record("dexed", "1", file.to_str().unwrap())],
+        settings::WriteKind::User,
+    )
+    .unwrap();
+    SlimphonicApp::new(egui::Context::default(), None, None)
+}
+
+/// Runs the start-up re-check to its end, as the frames would.
+fn recheck_to_the_end(app: &mut SlimphonicApp) {
+    app.web_catalog
+        .start_recheck(&egui::Context::default(), false);
+    assert!(
+        app.web_catalog.recheck.is_some(),
+        "the re-check did not start"
+    );
+    // The probes take seconds: the start-up Warn is past its hold when the result arrives.
+    app.status.tick(5.0);
+    let deadline = Instant::now() + WAIT;
+    while app.web_catalog.recheck.is_some() {
+        assert!(Instant::now() < deadline, "the re-check did not finish");
+        app.poll_web_catalog();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_quarantined_file_that_probes_clean_is_released_and_rescanned() {
+    settings::with_temp_config_home(|| {
+        let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+        let mut app = app_with_a_quarantined(&delay);
+        assert!(!lists_plugin_from(&app, &delay));
+        recheck_to_the_end(&mut app);
+        assert!(
+            lists_plugin_from(&app, &delay),
+            "the released file was not rescanned"
+        );
+        assert_ne!(
+            app.web_catalog.status_of("dexed"),
+            EntryStatus::Quarantined(None)
+        );
+        assert!(Quarantine::in_settings().unwrap().pending().is_empty());
+        let message = app.status.text().unwrap();
+        assert!(
+            message.contains("1 plugins skipped after an earlier crash load again"),
+            "{message}"
+        );
+    });
+}
+
+#[test]
+fn a_file_that_still_crashes_stays_quarantined_with_its_reason() {
+    settings::with_temp_config_home(|| {
+        let dir = TempDir::new();
+        let junk = dir.path().join("Junk.clap");
+        std::fs::write(&junk, b"not a library").unwrap();
+        let mut app = app_with_a_quarantined(&junk);
+        recheck_to_the_end(&mut app);
+        let EntryStatus::Quarantined(Some(why)) = app.web_catalog.status_of("dexed") else {
+            panic!("the file was released or has no reason");
+        };
+        assert!(why.contains("not a usable plugin"), "{why}");
+        assert_eq!(Quarantine::in_settings().unwrap().pending(), vec![junk]);
+    });
+}
+
+#[test]
+fn the_notice_names_only_newly_quarantined_files_and_points_at_manage_plugins() {
+    settings::with_temp_config_home(|| {
+        let quarantine = Quarantine::in_settings().unwrap();
+        for name in ["/x/One.clap", "/x/Two.clap"] {
+            std::mem::forget(quarantine.arm(Path::new(name)).unwrap());
+        }
+        let start = || WebCatalog::new(&mut LoadWarnings::default()).quarantine_notice();
+        let first = start().unwrap();
+        assert!(
+            first.starts_with("2 web-installed plugins crashed while loading and were skipped: ")
+                && first.contains("One.clap")
+                && first.contains("Two.clap")
+                && first.ends_with("retry in Manage plugins"),
+            "{first}"
+        );
+        assert_eq!(start(), None, "a known file nags again");
+        std::mem::forget(quarantine.arm(Path::new("/x/Three.clap")).unwrap());
+        let third = start().unwrap();
+        assert!(
+            third.contains("Three.clap") && !third.contains("One.clap"),
+            "{third}"
+        );
+        assert!(
+            third.starts_with("A web-installed plugin crashed"),
+            "{third}"
+        );
+    });
+}
+
+#[test]
+fn smoke_and_tests_never_probe_the_users_quarantine() {
+    settings::with_temp_config_home(|| {
+        let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+        let mut app = app_with_a_quarantined(&delay);
+        app.web_catalog
+            .start_recheck(&egui::Context::default(), true);
+        assert!(app.web_catalog.recheck.is_none(), "a smoke run probed");
+        assert_eq!(
+            app.web_catalog.status_of("dexed"),
+            EntryStatus::Quarantined(None)
+        );
     });
 }
 
@@ -452,10 +574,13 @@ fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
             !lists_plugin_from(&app, &delay),
             "the quarantined file was loaded"
         );
-        assert_eq!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
+        assert_eq!(
+            app.web_catalog.status_of("dexed"),
+            EntryStatus::Quarantined(None)
+        );
         let message = app.status.text().unwrap();
         assert!(
-            message.contains("delay.clap") && message.contains("not loaded"),
+            message.contains("delay.clap") && message.contains("retry in Manage plugins"),
             "{message}"
         );
         // A rescan keeps it out too.
@@ -464,7 +589,10 @@ fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
 
         app.web_try_again("dexed");
         assert!(lists_plugin_from(&app, &delay), "Try again did not load it");
-        assert_ne!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
+        assert_ne!(
+            app.web_catalog.status_of("dexed"),
+            EntryStatus::Quarantined(None)
+        );
         // The rescan's guard is gone again: nothing is left pending.
         assert!(quarantine.pending().is_empty());
     });
@@ -494,7 +622,10 @@ fn a_left_editor_marker_loads_the_plugin_and_blocks_only_its_editor() {
         let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
         let app = app_with_a_left_editor_marker(&delay);
         assert!(lists_plugin_from(&app, &delay), "the plugin was not loaded");
-        assert_ne!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
+        assert_ne!(
+            app.web_catalog.status_of("dexed"),
+            EntryStatus::Quarantined(None)
+        );
         assert_ne!(
             app.web_catalog.status_of("dexed"),
             EntryStatus::NotInstalled
@@ -711,7 +842,7 @@ mod draggable_tests {
             EntryStatus::RestartToLoad(&record),
             EntryStatus::Busy(&job),
             EntryStatus::LinkOnly("u"),
-            EntryStatus::Quarantined,
+            EntryStatus::Quarantined(None),
             EntryStatus::NeedsTool(Tool::SevenZ),
         ] {
             assert_eq!(yields(&status), 0);

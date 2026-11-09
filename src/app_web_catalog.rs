@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::load_safety::LoadWarnings;
+use crate::one_shot::{JobPoll, OneShot};
 use crate::plugin_format::{PluginFormat, PluginScan};
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::PluginPrefs;
@@ -27,7 +28,7 @@ use crate::web_catalog::install::{
 use crate::web_catalog::manifest::{
     Catalog, Entry, FormatAliases, InstallKind, InstallTo, Snapshot, Validated,
 };
-use crate::web_catalog::probe::{Quarantine, QuarantineWatch};
+use crate::web_catalog::probe::{probe, ProbeResult, Quarantine, QuarantineWatch};
 use crate::web_catalog::refresh::{self, Outcome, RefreshSource};
 use crate::web_catalog::tools::{self, Tool};
 use crate::web_catalog::worker::{Reply, Request, WebCatalogWorker};
@@ -88,7 +89,8 @@ pub(crate) enum EntryStatus<'a> {
     /// Installed, but this session loaded the old library; the new one loads at restart.
     RestartToLoad(&'a Record),
     /// Its file stopped the app while loading last time.
-    Quarantined,
+    /// With the re-check's reason when it kept the file out.
+    Quarantined(Option<&'a str>),
 }
 
 /// One entry's picture on its way to a texture.
@@ -151,6 +153,13 @@ pub(crate) struct WebCatalog {
     scanned_versions: HashMap<String, String>,
     missing_tools: Vec<Tool>,
     quarantined: Vec<PathBuf>,
+    /// The quarantined files the user has not been told about yet (`quarantine_notice`).
+    unreported: Vec<PathBuf>,
+    /// Why the start-up re-check kept a file quarantined, for its row's hover.
+    quarantine_why: HashMap<PathBuf, String>,
+    /// The re-check of the quarantined files, probing each in a child process.
+    recheck: Option<OneShot<Vec<(PathBuf, ProbeResult)>>>,
+    recheck_started: bool,
     /// Events from refusals, handed out by the next `poll`.
     pending_events: Vec<WebEvent>,
     worker: WebCatalogWorker,
@@ -206,7 +215,16 @@ impl WebCatalog {
             }
             None => embedded,
         };
-        let quarantined = Quarantine::in_settings().map_or_else(Vec::new, |q| q.pending());
+        let quarantine = Quarantine::in_settings();
+        let quarantined = quarantine
+            .as_ref()
+            .map_or_else(Vec::new, Quarantine::pending);
+        let unreported = quarantine
+            .as_ref()
+            .map_or_else(Vec::new, Quarantine::unreported);
+        if let Some(q) = &quarantine {
+            q.mark_reported(&unreported);
+        }
         // Dozens of tests build an app; none should sweep the developer's plugin folders.
         #[cfg(not(test))]
         let data_roots = crate::web_catalog::install::data_roots(&catalog);
@@ -234,6 +252,7 @@ impl WebCatalog {
             Box::new(PlanEnv::real),
         );
         web.prefs.apply_saved(&settings::load_plugin_prefs());
+        web.unreported = unreported;
         web.refresh_last = refresh_source.as_ref().and_then(refresh::last_check);
         web.refresh = refresh_source;
         web.install_editor_marks();
@@ -301,6 +320,10 @@ impl WebCatalog {
             scanned_versions: HashMap::new(),
             missing_tools,
             quarantined,
+            unreported: Vec::new(),
+            quarantine_why: HashMap::new(),
+            recheck: None,
+            recheck_started: false,
             pending_events: Vec::new(),
             worker: WebCatalogWorker::new(),
             images: HashMap::new(),
@@ -339,13 +362,12 @@ impl WebCatalog {
         )
     }
 
-    /// One status line naming the quarantined files, or `None` when there are none.
+    /// One status line naming the files quarantined since the last start, or `None` when
+    /// there are none; a file that stays quarantined is not announced again.
     pub(crate) fn quarantine_notice(&self) -> Option<String> {
-        if self.quarantined.is_empty() {
-            return None;
-        }
+        const NAMED: usize = 3;
         let names: Vec<String> = self
-            .quarantined
+            .unreported
             .iter()
             .map(|p| {
                 p.file_name()
@@ -354,11 +376,73 @@ impl WebCatalog {
                     .into_owned()
             })
             .collect();
+        let named = names[..names.len().min(NAMED)].join(", ");
+        let list = match names.len() {
+            0 => return None,
+            1 => return Some(format!("A web-installed plugin crashed while loading and was skipped: {named}; retry in Manage plugins")),
+            n if n <= NAMED => named,
+            n => format!("{named} and {} more", n - NAMED),
+        };
         Some(format!(
-            "{} crashed while loading last time and was not loaded; right-click it in the Web \
-             tab to try again",
-            names.join(", ")
+            "{} web-installed plugins crashed while loading and were skipped: {list}; retry in \
+             Manage plugins",
+            names.len()
         ))
+    }
+
+    /// Once per run, from the first frame: probes each quarantined file in a child process
+    /// off the GUI thread, so a file that loads cleanly now is released (`poll_recheck`).
+    /// Never in a smoke run or without a settings folder (`scan_quarantine`).
+    pub(crate) fn start_recheck(&mut self, ctx: &eframe::egui::Context, smoke: bool) {
+        if std::mem::replace(&mut self.recheck_started, true) {
+            return;
+        }
+        if self.quarantined.is_empty() || scan_quarantine(smoke).is_none() {
+            return;
+        }
+        let files = self.quarantined.clone();
+        let job = OneShot::spawn("quarantine-recheck", Some(ctx.clone()), move || {
+            files
+                .into_iter()
+                .map(|f| {
+                    let result = probe(&f);
+                    (f, result)
+                })
+                .collect()
+        });
+        match job {
+            Ok(job) => self.recheck = Some(job),
+            Err(why) => eprintln!("Web catalogue: {why}"),
+        }
+    }
+
+    /// Takes in the finished re-check: a file that probed clean loses its marker and leaves
+    /// `quarantined`; the others keep the probe's words for their rows. `Some((released,
+    /// still quarantined))` once, when the job ends.
+    pub(crate) fn poll_recheck(&mut self) -> Option<(usize, usize)> {
+        let results = match self.recheck.as_ref()?.poll() {
+            JobPoll::Pending => return None,
+            JobPoll::Lost => Vec::new(),
+            JobPoll::Done(results) => results,
+        };
+        self.recheck = None;
+        let quarantine = Quarantine::in_settings();
+        let mut released = 0;
+        for (file, result) in results {
+            if !self.quarantined.contains(&file) {
+                continue; // The user pressed Try again meanwhile.
+            }
+            if matches!(result, ProbeResult::Ok(_)) {
+                if let Some(q) = &quarantine {
+                    q.clear(&file);
+                }
+                self.quarantined.retain(|q| *q != file);
+                released += 1;
+            } else {
+                self.quarantine_why.insert(file, result.to_string());
+            }
+        }
+        Some((released, self.quarantined.len()))
     }
 
     /// Every plugin of every format and the files that could not be loaded, the one scan
@@ -384,10 +468,20 @@ impl WebCatalog {
             )
         });
         let arm = |library: &Path| watch.as_ref().and_then(|w| w.arm(library));
-        crate::scan_all_plugins(&crate::plugin_library::ScanSafety {
+        let mut scan = crate::scan_all_plugins(&crate::plugin_library::ScanSafety {
             skip: &self.quarantined,
             arm: &arm,
-        })
+        });
+        for plugin in &mut scan.unloadable {
+            if let Some((_, why)) = self
+                .quarantine_why
+                .iter()
+                .find(|(q, _)| plugin.path.starts_with(q))
+            {
+                plugin.reason = format!("{}; checked again, it {why}", plugin.reason);
+            }
+        }
+        scan
     }
 
     /// "Try again": forgets the quarantine of the files an entry installed. The caller
@@ -404,6 +498,8 @@ impl WebCatalog {
         }
         self.quarantined
             .retain(|q| !files.iter().any(|file| q.starts_with(file)));
+        self.quarantine_why
+            .retain(|q, _| !files.iter().any(|file| q.starts_with(file)));
         editor_marks::forget(&files);
     }
 
@@ -496,6 +592,7 @@ impl WebCatalog {
             scanned: &self.scanned,
             scanned_versions: &self.scanned_versions,
             quarantined: &self.quarantined,
+            quarantine_why: &self.quarantine_why,
             missing_tools: &self.missing_tools,
             is_loaded: &|format, path| format.is_loaded(path),
         })
@@ -1079,6 +1176,7 @@ pub(crate) struct StatusInputs<'a> {
     pub scanned: &'a HashMap<String, PathBuf>,
     pub scanned_versions: &'a HashMap<String, String>,
     pub quarantined: &'a [PathBuf],
+    pub quarantine_why: &'a HashMap<PathBuf, String>,
     pub missing_tools: &'a [Tool],
     pub is_loaded: &'a dyn Fn(PluginFormat, &Path) -> bool,
 }
@@ -1107,12 +1205,12 @@ pub(crate) fn derive_status<'a>(input: &StatusInputs<'a>) -> EntryStatus<'a> {
             .unwrap_or_else(|| EntryStatus::LinkOnly(install.link_url.as_deref().unwrap_or("")));
     }
     if let Some(record) = input.record {
-        if record
+        let quarantined = record
             .files
             .iter()
-            .any(|(_, file)| input.quarantined.iter().any(|q| q.starts_with(file)))
-        {
-            return EntryStatus::Quarantined;
+            .find_map(|(_, file)| input.quarantined.iter().find(|q| q.starts_with(file)));
+        if let Some(file) = quarantined {
+            return EntryStatus::Quarantined(input.quarantine_why.get(file).map(String::as_str));
         }
         // Loaded this session but not listed by the rescan: the plugin on disk is not the one
         // in memory. With no ids on record there is nothing to compare, so no claim.
@@ -1195,6 +1293,16 @@ impl SlimphonicApp {
     /// Once per frame: takes in the worker's replies, rescans after files changed and
     /// reports to the status bar.
     pub(crate) fn poll_web_catalog(&mut self) {
+        if let Some((released, still)) = self.web_catalog.poll_recheck() {
+            if released > 0 {
+                self.rescan_plugins();
+            }
+            if released > 0 && still == 0 {
+                self.status.info(format!(
+                    "{released} plugins skipped after an earlier crash load again"
+                ));
+            }
+        }
         let events = self.web_catalog.poll();
         if events.is_empty() {
             return;
@@ -1245,6 +1353,12 @@ impl SlimphonicApp {
         if message.is_some() {
             self.status.set(severity, message);
         }
+    }
+
+    /// Once, from the first frame: starts the re-check of the quarantined files.
+    pub(crate) fn start_quarantine_recheck(&mut self, ctx: &egui::Context) {
+        self.web_catalog
+            .start_recheck(ctx, crate::app_smoke::requested());
     }
 
     /// "Try again" on a quarantined entry: forgets the marker and rescans, which arms the

@@ -67,6 +67,13 @@ checks it; no egui anywhere in it, each file one concern:
   (`QuarantineWatch` as `plugin_library::ScanSafety::arm`, CLAP and VST3
   alike), so a crash marks only the culprit; a smoke run arms none, and a
   test only in a redirected settings folder.
+  A marker is not final: on the first frame a `OneShot` probes each
+  quarantined file in a child (`WebCatalog::start_recheck`, never in a smoke
+  run or without a settings folder), and a clean one loses its marker, leaves
+  `quarantined` and is rescanned (`poll_recheck`); a bad one keeps the probe's
+  words for its row's hover. The start-up notice names only files not yet
+  `reported` (a field of their marker, so a retried file that crashes again is
+  news again) and points at Manage plugins.
 - `format` — what the catalogue asks of a `PluginFormat`, all through
   its `CatalogueSpec` in `plugin_format.rs`: the entry's ids and globs,
   target dir, loaded this session, in use by a track. The preferred

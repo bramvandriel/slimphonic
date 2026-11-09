@@ -174,9 +174,12 @@ pub(super) fn warnings(entry: &Entry, status: &EntryStatus) -> Vec<String> {
     }
     match status {
         EntryStatus::NeedsTool(tool) => out.push(format!("Needs {tool} installed to unpack.")),
-        EntryStatus::Quarantined => out.push(
-            "Its file stopped the app while loading last time, so it is skipped.".to_string(),
-        ),
+        EntryStatus::Quarantined(why) => {
+            out.push(
+                "Its file stopped the app while loading last time, so it is skipped.".to_string(),
+            );
+            out.extend(why.map(|why| format!("Checked again at start-up, it {why}.")));
+        }
         EntryStatus::RestartToLoad(_) => {
             out.push("Restart Slimphonic to load the new files.".to_string())
         }
@@ -610,7 +613,10 @@ mod tests {
         check(&EntryStatus::Installed(&r), &[Uninstall, Homepage]);
         check(&upd, &[Update, Uninstall, Homepage]);
         check(&EntryStatus::RestartToLoad(&r), &[Uninstall, Homepage]);
-        check(&EntryStatus::Quarantined, &[Forget, Uninstall, Homepage]);
+        check(
+            &EntryStatus::Quarantined(None),
+            &[Forget, Uninstall, Homepage],
+        );
         check(&EntryStatus::LinkOnly("u"), &[OpenLink, Homepage]);
         check(&EntryStatus::InstalledBySystem("/x".into()), &[Homepage]);
         check(
@@ -681,7 +687,7 @@ mod tests {
             i.distro_hint = Some("apt install foo".into());
             i.post_install_notes = Some("Restart your session.".into());
         }
-        let w = warnings(&entry, &EntryStatus::Quarantined);
+        let w = warnings(&entry, &EntryStatus::Quarantined(None));
         assert_eq!(w.len(), 5, "{w:?}");
         assert!(w[0].contains("Alpha") && w[1].contains("Rolling"), "{w:?}");
         assert!(w.contains(&"apt install foo".to_string()));

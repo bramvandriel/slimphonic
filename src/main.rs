@@ -1994,6 +1994,7 @@ impl eframe::App for SlimphonicApp {
         self.poll_midi_sync(ctx);
         self.poll_input_sources();
         self.poll_pending_input_connects();
+        self.start_quarantine_recheck(ctx);
         self.poll_web_catalog();
         self.poll_priority_raise();
         self.update_recording();
