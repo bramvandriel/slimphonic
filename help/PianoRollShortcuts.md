@@ -48,6 +48,7 @@ current binding, this file the Slimphonic defaults.
 | Ctrl + L | Quick legato: stretch to the next selected (!) note |
 | Ctrl + U | Quick chop: split notes by the grid |
 | Copy modifier + drag (Ctrl by default) | Drag the selected notes as a copy |
+| Value modifier + drag (Alt by default; Ctrl + Shift where Alt is reserved) | Up / down sets the note's velocity, left / right its pan, for the whole selection by the same amount; the lower lane switches to it; Esc cancels |
 | Precision modifier + drag (Shift by default) | Ignore the grid while dragging |
 | Alt + V | Toggle ghost notes |
 | Alt + S | Toggle snap to grid (Option + S on a Mac) |

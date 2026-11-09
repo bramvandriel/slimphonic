@@ -28,8 +28,6 @@ const CELL_HEIGHT: f32 = 16.0;
 /// A cell's drag moves its velocity by this share of the range per pixel: the knob's.
 const DRAG_FRACTION_PER_PIXEL: f32 = 0.6 / 100.0;
 const MAX_VELOCITY: u8 = 127;
-/// A Shift drag picks its axis once the pointer is this far from the press.
-const AXIS_SLOP: f32 = 4.0;
 const PIXELS_PER_SEMITONE: f32 = 6.0;
 const PIXELS_PER_PAN_STEP: f32 = 4.0;
 const CROSS_DOT_RADIUS: f32 = 1.5;
@@ -228,11 +226,24 @@ pub(crate) fn level_fill(
     }
 }
 
-/// Which of a Shift drag's two values it moves, once picked.
+/// A value drag picks its axis once the pointer is this far from the press.
+const AXIS_SLOP: f32 = 4.0;
+
+/// Which way a value drag went once it left the slop circle: up and down, or sideways.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Axis {
-    Pitch,
-    Pan,
+pub(crate) enum DragAxis {
+    Vertical,
+    Horizontal,
+}
+
+/// The axis of a drag that has moved `moved` from its press, or `None` while still inside the
+/// slop. The step row (pitch / pan) and the piano roll (velocity / pan) both pick theirs here.
+pub(crate) fn pick_drag_axis(moved: egui::Vec2) -> Option<DragAxis> {
+    (moved.length() >= AXIS_SLOP).then_some(if moved.x.abs() > moved.y.abs() {
+        DragAxis::Horizontal
+    } else {
+        DragAxis::Vertical
+    })
 }
 
 /// What a drag moves: the velocity (unrounded), or with Shift the pitch or pan, measured
@@ -244,7 +255,7 @@ enum DragKind {
     },
     Shifted {
         origin: egui::Pos2,
-        axis: Option<Axis>,
+        axis: Option<DragAxis>,
         pitch: i8,
         pan: i8,
     },
@@ -360,13 +371,7 @@ pub(crate) fn step_row(
                     pan,
                 } => {
                     let moved = response.interact_pointer_pos().unwrap_or(origin) - origin;
-                    let axis = axis.or_else(|| {
-                        (moved.length() >= AXIS_SLOP).then_some(if moved.x.abs() > moved.y.abs() {
-                            Axis::Pan
-                        } else {
-                            Axis::Pitch
-                        })
-                    });
+                    let axis = axis.or_else(|| pick_drag_axis(moved));
                     drag.kind = DragKind::Shifted {
                         origin,
                         axis,
@@ -380,13 +385,13 @@ pub(crate) fn step_row(
                             drag.changed(&mut out);
                         }
                         let (lane, start, delta, limit) = match axis {
-                            Axis::Pitch => (
+                            DragAxis::Vertical => (
                                 &mut *l.pitch,
                                 pitch,
                                 -moved.y / PIXELS_PER_SEMITONE,
                                 PITCH_RANGE,
                             ),
-                            Axis::Pan => {
+                            DragAxis::Horizontal => {
                                 (&mut *l.pan, pan, moved.x / PIXELS_PER_PAN_STEP, PAN_STEPS)
                             }
                         };
@@ -409,8 +414,8 @@ pub(crate) fn step_row(
                 DragKind::Shifted {
                     axis: Some(axis), ..
                 } => lanes.as_ref().map(|l| match axis {
-                    Axis::Pitch => format!("{:+} st", lane_at(l.pitch, cell)),
-                    Axis::Pan => pan_text(lane_at(l.pan, cell)),
+                    DragAxis::Vertical => format!("{:+} st", lane_at(l.pitch, cell)),
+                    DragAxis::Horizontal => pan_text(lane_at(l.pan, cell)),
                 }),
                 DragKind::Shifted { axis: None, .. } => None,
             };

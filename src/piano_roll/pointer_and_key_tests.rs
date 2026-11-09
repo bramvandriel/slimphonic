@@ -847,3 +847,120 @@ fn a_selected_note_keeps_its_velocity_fill() {
         "and outlined as selected"
     );
 }
+
+/// The keys of the scheme's value drag held down, whatever the scheme and desktop.
+fn value_mods() -> egui::Modifiers {
+    let keys = crate::controls::current().value_keys();
+    egui::Modifiers {
+        shift: keys.contains("Shift"),
+        alt: keys.contains("Alt"),
+        ctrl: keys.contains("Ctrl"),
+        command: keys.contains("Ctrl"),
+        ..Default::default()
+    }
+}
+
+fn velocities(clip: &MidiClip) -> Vec<u8> {
+    clip.notes.iter().map(|n| n.velocity).collect()
+}
+
+/// A value drag from the upper note (540, 200) by `by`, the value keys held.
+fn value_drag(h: &mut Harness, clip: &mut MidiClip, by: egui::Vec2) {
+    h.modifiers = value_mods();
+    let from = egui::pos2(540.0, 200.0);
+    press_move_release(h, clip, from, from + by);
+    h.modifiers = egui::Modifiers::NONE;
+}
+
+#[test]
+fn ctrl_shift_drag_on_a_note_sets_velocity_not_copies() {
+    // Alt with the mouse reserved: the value drag is the Ctrl+Shift chord, which used to be a
+    // copy-drag that ignored the grid.
+    crate::controls::with_scheme(crate::controls::Controls::default(), || {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        let pitches_before = pitches(&clip);
+        value_drag(&mut h, &mut clip, egui::vec2(0.0, -20.0));
+        assert_eq!(clip.notes.len(), 2, "no copy was made");
+        assert_eq!(pitches(&clip), pitches_before, "and nothing moved");
+        assert_eq!(
+            velocities(&clip),
+            vec![110, 100],
+            "20 px up is +10, on the grabbed note"
+        );
+        assert_eq!(clip.lower_lane, LowerLane::Velocity);
+    });
+}
+
+#[test]
+fn a_value_drag_moves_the_selection_by_one_delta() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    clip.notes[1].velocity = 120;
+    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+    value_drag(&mut h, &mut clip, egui::vec2(0.0, -20.0));
+    assert_eq!(
+        velocities(&clip),
+        vec![110, 127],
+        "+10 each, clamped per note"
+    );
+    let top = clip.history.peek_undo().expect("one undo step");
+    assert_eq!(top.notes.len(), 2);
+    let restored = clip.history.undo(top.clone()).expect("undoes");
+    assert_eq!(
+        restored
+            .notes
+            .iter()
+            .map(|n| n.velocity)
+            .collect::<Vec<_>>(),
+        vec![100, 120],
+        "one undo restores both"
+    );
+}
+
+#[test]
+fn the_lower_lane_follows_the_value_drag_axis() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    clip.lower_lane = LowerLane::Release;
+    value_drag(&mut h, &mut clip, egui::vec2(0.0, 20.0));
+    assert_eq!(
+        clip.lower_lane,
+        LowerLane::Velocity,
+        "up / down is velocity"
+    );
+    assert_eq!(clip.notes[0].velocity, 90);
+
+    value_drag(&mut h, &mut clip, egui::vec2(40.0, 0.0));
+    let pan = LowerLane::Expression(NoteExpressionKind::Pan);
+    assert_eq!(clip.lower_lane, pan, "left / right is pan");
+    assert!((clip.notes[0].expression(NoteExpressionKind::Pan) - 0.5).abs() < 1e-4);
+    assert_eq!(
+        clip.notes[0].velocity, 90,
+        "the sideways drag left velocity alone"
+    );
+}
+
+#[test]
+fn escape_cancels_a_value_drag() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    let steps_before = clip.history.peek_undo().map(|s| s.notes.len());
+    h.modifiers = value_mods();
+    let from = egui::pos2(540.0, 200.0);
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(from), button(true, from)],
+    );
+    let to = from + egui::vec2(0.0, -30.0);
+    h.frame(&mut clip, vec![egui::Event::PointerMoved(to)]);
+    assert_eq!(clip.notes[0].velocity, 115, "the drag was live");
+    h.frame(&mut clip, vec![key(egui::Key::Escape)]);
+    h.frame(&mut clip, vec![button(false, to)]);
+    assert_eq!(velocities(&clip), vec![100, 100], "restored");
+    assert_eq!(
+        clip.history.peek_undo().map(|s| s.notes.len()),
+        steps_before,
+        "and no undo step was added"
+    );
+}

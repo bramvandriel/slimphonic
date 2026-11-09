@@ -171,6 +171,7 @@ pub(crate) enum Intention {
     DeleteItem,
     ItemMenu,
     Eraser,
+    ValueDrag,
 }
 
 /// The five choices. Always valid: see the module doc for the rules the
@@ -484,6 +485,39 @@ impl Controls {
         self.copy.held(mods)
     }
 
+    /// The single modifier of the velocity / pan drag on a note: the one that is neither
+    /// precision nor copy. `None` is the Ctrl+Shift chord, which stands in for Alt where Alt
+    /// with the mouse is reserved (Ctrl+Shift is Cubase's own velocity-drag key).
+    fn value_modifier(&self) -> Option<Modifier> {
+        let spare = Modifier::ALL
+            .iter()
+            .copied()
+            .find(|m| *m != self.precision && *m != self.copy)?;
+        (spare != Modifier::Alt || self.alt_press_usable()).then_some(spare)
+    }
+
+    /// The value drag's keys for help texts and the dialog.
+    pub(crate) fn value_keys(&self) -> &'static str {
+        self.value_modifier().map_or("Ctrl+Shift", Modifier::label)
+    }
+
+    /// A drag that starts on a note sets its velocity or pan instead of moving it. Read once,
+    /// at the press.
+    pub(crate) fn value_drag(&self, mods: &egui::Modifiers) -> bool {
+        match self.value_modifier() {
+            Some(m) => m.held(mods),
+            None => mods.command && mods.shift,
+        }
+    }
+
+    /// Whether a value drag runs in fine steps: the precision modifier, which the Ctrl+Shift
+    /// chord already holds, so there only Alt pressed mid-drag counts (as `snap` allows it).
+    pub(crate) fn value_drag_fine(&self, mods: &egui::Modifiers) -> bool {
+        let value = self.value_modifier();
+        let alt_mid_drag = ALT_MOUSE_RESERVED_HERE && mods.alt && value != Some(Modifier::Alt);
+        alt_mid_drag || (value.is_some() && self.precision.held(mods))
+    }
+
     /// How a click modifies the selection. Shift alone ranges unless Shift
     /// is taken, as the selection modifier or as the rename click; then
     /// Ctrl+Shift ranges. With Ctrl selecting and a double-click renaming
@@ -558,6 +592,7 @@ impl Controls {
         match intention {
             Intention::SnapBypass => format!("hold {} while dragging", self.precision.label()),
             Intention::CopyDrag => format!("{}-drag", self.copy.label()),
+            Intention::ValueDrag => format!("{}-drag", self.value_keys()),
             Intention::ToggleSelect => format!("{}+click", self.select.label()),
             Intention::RangeSelect => {
                 if self.shift_click_taken() {
@@ -590,6 +625,7 @@ pub(crate) fn shortcut_keys(keys: &str) -> String {
         "{rename}" => capitalized(&scheme.describe(Intention::Rename)),
         "{copy}" => capitalized(&scheme.describe(Intention::CopyDrag)),
         "{snap}" => capitalized(&scheme.describe(Intention::SnapBypass)),
+        "{value_drag}" => capitalized(&scheme.describe(Intention::ValueDrag)),
         "{delete}" => format!(
             "{} / {}",
             capitalized(&scheme.describe(Intention::DeleteItem)),
@@ -939,6 +975,44 @@ mod tests {
         assert!(!c.copy_drag(&mods(true, false, false)));
         let fl = Controls::preset(Preset::FlStudio);
         assert!(fl.copy_drag(&mods(true, false, false)));
+    }
+
+    #[test]
+    fn value_drag_per_preset_and_alt_state() {
+        // Plan section 3: the one modifier that is neither precision nor copy; Ctrl+Shift where
+        // that is Alt and Alt with the mouse is reserved.
+        let cells = [
+            (Preset::Slimphonic, "Alt"),
+            (Preset::Ableton, "Shift"),
+            (Preset::FlStudio, "Ctrl"),
+            (Preset::Bitwig, "Alt"),
+            (Preset::Cubase, "Shift"),
+        ];
+        for (preset, usable) in cells {
+            for alt_ok in [true, false] {
+                let c = Controls::preset_with(preset, alt_ok);
+                let reserved = ALT_MOUSE_RESERVED_HERE && !alt_ok;
+                let expected = if reserved { "Ctrl+Shift" } else { usable };
+                assert_eq!(c.value_keys(), expected, "{preset:?} alt_ok {alt_ok}");
+                let held = |keys: &str| egui::Modifiers {
+                    shift: keys.contains("Shift"),
+                    command: keys.contains("Ctrl"),
+                    ctrl: keys.contains("Ctrl"),
+                    alt: keys.contains("Alt"),
+                    ..Default::default()
+                };
+                assert!(c.value_drag(&held(expected)), "{preset:?} alt_ok {alt_ok}");
+                assert!(!c.value_drag(&egui::Modifiers::NONE));
+                if reserved {
+                    let chord = held("Ctrl+Shift");
+                    assert!(
+                        !c.value_drag_fine(&chord),
+                        "the chord holds precision already"
+                    );
+                    assert!(c.value_drag_fine(&egui::Modifiers { alt: true, ..chord }));
+                }
+            }
+        }
     }
 
     #[test]

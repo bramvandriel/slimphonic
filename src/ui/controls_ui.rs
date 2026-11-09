@@ -203,6 +203,11 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
         }
     }
     ui.add_space(4.0);
+    ui.weak(format!("Velocity / pan drag: {}", scheme.value_keys()))
+        .on_hover_text(
+            "Drag a note with these keys held: up and down set its velocity, left and right its \
+             pan. Not a setting: it is the one key precision and copy leave over",
+        );
     ui.weak(format!(
         "{} does the other right-click action. {} erases what it crosses.",
         capitalized(&scheme.describe(Intention::ItemMenu)),

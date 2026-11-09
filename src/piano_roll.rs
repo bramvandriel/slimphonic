@@ -15,6 +15,7 @@ use eframe::egui;
 
 use crate::ui::tracks::{edge_grab_inside, EdgeGrab};
 use crate::ui::undo_redo_controls;
+use crate::ui::widgets::{pick_drag_axis, DragAxis};
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
     draw_playhead, grid_snap_controls, preserve_zoom_across_resize, TimelineView, OVERSCROLL_BARS,
@@ -72,6 +73,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl + L", "Quick legato: stretch to meet the next selected note"),
             ("Ctrl + U", "Quick chop: split by the grid"),
             ("{copy}", "Drag the selected notes as a copy"),
+            ("{value_drag}", "Drag a note up / down to set its velocity, left / right its pan (the whole selection by the same amount); Esc cancels"),
             ("{snap}", "Ignore the grid while dragging"),
             ("Alt + V", "Toggle ghost notes"),
             ("Alt + S", "Toggle snap to grid (Option + S on a Mac); the same Snap as the Tracks pane"),
@@ -183,6 +185,29 @@ fn velocity_scroll_targets(
     }
 }
 
+/// The notes a drag that grabbed `id` carries: the whole selection when `id` is one of several
+/// selected notes, else just `id`.
+fn drag_group(notes: &[MidiNote], selected: &HashSet<u64>, id: u64) -> Vec<u64> {
+    if selected.contains(&id) && selected.len() > 1 {
+        notes
+            .iter()
+            .filter(|n| selected.contains(&n.id))
+            .map(|n| n.id)
+            .collect()
+    } else {
+        vec![id]
+    }
+}
+
+/// Puts each of `originals` back over the note with its id.
+fn restore_notes(notes: &mut [MidiNote], originals: &[MidiNote]) {
+    for orig in originals {
+        if let Some(n) = notes.iter_mut().find(|n| n.id == orig.id) {
+            *n = orig.clone();
+        }
+    }
+}
+
 /// Snapshots the state before an edit onto the clip's own history.
 fn push_undo(
     notes: &[MidiNote],
@@ -270,7 +295,24 @@ enum DragState {
         anchor_id: u64,
         edge: ResizeEdge,
     },
+    /// Setting velocity (up / down) or pan (left / right) on the grabbed note and its
+    /// selection. `originals` restore on Escape and make the undo step on release; `raw` is
+    /// the pointer travel in the axis's own unit, accumulated per frame so a change of rate
+    /// mid-drag never jumps the value.
+    Value {
+        originals: Vec<MidiNote>,
+        axis: Option<DragAxis>,
+        raw: f32,
+    },
 }
+
+/// Velocity moves one step per this many pixels, fine ones slower by `FINE_DIVISOR`.
+const PIXELS_PER_VELOCITY: f32 = 2.0;
+/// Pan moves one 5 % step per this many pixels.
+const PIXELS_PER_PAN_STEP: f32 = 4.0;
+const PAN_STEP: f32 = 0.05;
+/// What the precision modifier divides a value drag's rate by.
+const FINE_DIVISOR: f32 = 4.0;
 
 /// Everything `draw_panel` can't apply itself (it only borrows the
 /// `MidiClip`) and hands back to its caller.
@@ -813,6 +855,8 @@ struct NoteGridCtx<'a> {
     loop_start: f32,
     loop_end: f32,
     snap_enabled: &'a mut bool,
+    /// A value drag switches it to the lane of the value it changes.
+    lower_lane: &'a mut LowerLane,
     content_width: f32,
     view: TimelineView,
     grid_bars: u32,
@@ -852,6 +896,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         loop_start,
         loop_end,
         snap_enabled,
+        lower_lane,
         content_width,
         view,
         grid_bars,
@@ -1171,7 +1216,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     );
     let near_resize_edge = if response.dragged() && active_kind_is_resize {
         true
-    } else if let Some(pos) = response.hover_pos() {
+    } else if let Some(pos) = response
+        .hover_pos()
+        .filter(|_| !ui.input(|i| crate::controls::current().value_drag(&i.modifiers)))
+    {
         hit_test(pos, notes)
             .map(|idx| {
                 let left_x = view.beat_to_x(grid_rect, notes[idx].start_beat);
@@ -1200,17 +1248,14 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     let n = notes[idx].clone();
                     let left_edge_x = view.beat_to_x(grid_rect, n.start_beat);
                     let right_edge_x = view.beat_to_x(grid_rect, n.start_beat + n.length_beats);
-                    push_undo(notes, selected_notes, history);
-                    let resize_ids: Vec<u64> =
-                        if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
-                            notes
-                                .iter()
-                                .filter(|nn| selected_notes.contains(&nn.id))
-                                .map(|nn| nn.id)
-                                .collect()
-                        } else {
-                            vec![n.id]
-                        };
+                    // Read once, here: a value drag wins anywhere on the note, its edges
+                    // included, and takes its undo step on release.
+                    let value_drag =
+                        ui.input(|i| crate::controls::current().value_drag(&i.modifiers));
+                    if !value_drag {
+                        push_undo(notes, selected_notes, history);
+                    }
+                    let resize_ids = drag_group(notes, selected_notes, n.id);
                     let resize_set = |edge: ResizeEdge| DragState::Resize {
                         notes: resize_ids
                             .iter()
@@ -1227,21 +1272,22 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     // The same capped, proportional edge zones as a
                     // placed clip, so a short note is mostly body.
                     let grab = edge_grab_inside(left_edge_x, right_edge_x, pos.x);
-                    let state = if grab == Some(EdgeGrab::Right) {
+                    let state = if value_drag {
+                        DragState::Value {
+                            originals: notes
+                                .iter()
+                                .filter(|nn| resize_ids.contains(&nn.id))
+                                .cloned()
+                                .collect(),
+                            axis: None,
+                            raw: 0.0,
+                        }
+                    } else if grab == Some(EdgeGrab::Right) {
                         resize_set(ResizeEdge::Right)
                     } else if grab == Some(EdgeGrab::Left) {
                         resize_set(ResizeEdge::Left)
                     } else {
-                        let mut move_ids: Vec<u64> =
-                            if selected_notes.contains(&n.id) && selected_notes.len() > 1 {
-                                notes
-                                    .iter()
-                                    .filter(|nn| selected_notes.contains(&nn.id))
-                                    .map(|nn| nn.id)
-                                    .collect()
-                            } else {
-                                vec![n.id]
-                            };
+                        let mut move_ids = resize_ids.clone();
                         // Ctrl+drag: leave the originals and drag fresh
                         // copies, which become the selection.
                         let mut anchor_id = n.id;
@@ -1296,6 +1342,17 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         }
     }
 
+    // egui ends the drag itself on Escape (`response.dragged()` turns false), so the cancel is
+    // read here, outside that branch.
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if let Some(Some(DragState::Value { originals, .. })) =
+            ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
+        {
+            restore_notes(notes, &originals);
+            ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
+        }
+    }
+
     if response.dragged() && primary_drag {
         if let Some(Some(state)) = ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)) {
             if let (Some(press), Some(cur)) = (
@@ -1327,6 +1384,52 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                                 n.start_beat = new_start;
                                 n.set_length(new_length);
                             }
+                        }
+                    }
+                    DragState::Value {
+                        originals,
+                        axis,
+                        raw,
+                    } => {
+                        let (pointer_delta, mods) = ui.input(|i| (i.pointer.delta(), i.modifiers));
+                        if let Some(picked) = axis.or_else(|| pick_drag_axis(delta)) {
+                            // The pick frame carries the whole travel since the press.
+                            let travel = if axis.is_none() { delta } else { pointer_delta };
+                            let fine = crate::controls::current().value_drag_fine(&mods);
+                            let rate = if fine { 1.0 / FINE_DIVISOR } else { 1.0 };
+                            let raw = raw
+                                + match picked {
+                                    DragAxis::Vertical => -travel.y / PIXELS_PER_VELOCITY * rate,
+                                    DragAxis::Horizontal => {
+                                        travel.x / PIXELS_PER_PAN_STEP * PAN_STEP * rate
+                                    }
+                                };
+                            let (lane, change) = match picked {
+                                DragAxis::Vertical => (LowerLane::Velocity, raw.round()),
+                                DragAxis::Horizontal if fine => {
+                                    (LowerLane::Expression(NoteExpressionKind::Pan), raw)
+                                }
+                                DragAxis::Horizontal => (
+                                    LowerLane::Expression(NoteExpressionKind::Pan),
+                                    (raw / PAN_STEP).round() * PAN_STEP,
+                                ),
+                            };
+                            *lower_lane = lane;
+                            for orig in &originals {
+                                if let Some(n) = notes.iter_mut().find(|n| n.id == orig.id) {
+                                    *n = painted(lane, orig, lane_value(lane, orig) + change);
+                                }
+                            }
+                            ui.memory_mut(|m| {
+                                m.data.insert_temp(
+                                    drag_id,
+                                    Some(DragState::Value {
+                                        originals,
+                                        axis: Some(picked),
+                                        raw,
+                                    }),
+                                )
+                            });
                         }
                     }
                     // Leans toward a clean time or pitch move, re-decided every
@@ -1411,12 +1514,28 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     // by not travelling far enough for a box-select.
     let mut empty_space_click: Option<egui::Pos2> = None;
     if response.drag_stopped() {
-        if let Some(Some(DragState::Resize { anchor_id, .. })) =
-            ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
+        match ui
+            .memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
+            .flatten()
         {
-            if let Some(n) = notes.iter().find(|n| n.id == anchor_id) {
-                *default_length = n.length_beats;
+            Some(DragState::Resize { anchor_id, .. }) => {
+                if let Some(n) = notes.iter().find(|n| n.id == anchor_id) {
+                    *default_length = n.length_beats;
+                }
             }
+            Some(DragState::Value { originals, .. }) => {
+                let mut before = notes.clone();
+                restore_notes(&mut before, &originals);
+                if before != *notes {
+                    history.push(UndoSnapshot {
+                        notes: before,
+                        selected: selected_notes.clone(),
+                        loop_markers: None,
+                    });
+                }
+                ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
+            }
+            _ => {}
         }
         // Letting go always silences the preview immediately, rather
         // than waiting out the rest of `PREVIEW_HOLD_SECS`.
@@ -2648,6 +2767,7 @@ pub fn draw_panel(
                     loop_start: *loop_start,
                     loop_end: *loop_end,
                     snap_enabled: &mut *snap_enabled,
+                    lower_lane: &mut *lower_lane,
                     content_width,
                     view,
                     grid_bars,
