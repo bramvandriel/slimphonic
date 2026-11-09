@@ -24,11 +24,11 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, param_values, returns_true, write_c_string, Instance, MainThreadCell, ParamSpec,
-    PluginInfo, PluginParams, PluginRender, RenderMode,
+    does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
+    LatencyCell, MainThreadCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender,
+    RenderMode,
 };
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use waveshaping::{Adaa, AdaaOversampler2x, OfflineAdaaOversampler2x, TanhSaturate};
 
@@ -68,12 +68,18 @@ struct Shared {
     /// Export renders the saturation 2x oversampled (`clap.render`).
     render: RenderMode,
     /// What `clap.latency` reports: set at each activation.
-    latency: AtomicU32,
+    latency: LatencyCell,
 }
 
 impl PluginRender for Shared {
     fn render_mode(&self) -> &RenderMode {
         &self.render
+    }
+}
+
+impl PluginLatency for Shared {
+    fn latency(&self) -> &LatencyCell {
+        &self.latency
     }
 }
 
@@ -137,14 +143,11 @@ impl AudioState {
                 OfflineAdaaOversampler2x::new(),
             ]
         });
-        shared.latency.store(
-            if offline {
-                OfflineAdaaOversampler2x::latency_samples()
-            } else {
-                AdaaOversampler2x::latency_samples()
-            },
-            Ordering::Relaxed,
-        );
+        shared.latency.set(if offline {
+            OfflineAdaaOversampler2x::latency_samples()
+        } else {
+            AdaaOversampler2x::latency_samples()
+        });
         self.drive_smoother = OnePoleSmoother::new(shared.drive_db.get(), DRIVE_SMOOTH_MS, sr);
         self.output_smoother = OnePoleSmoother::new(shared.output_db.get(), OUTPUT_SMOOTH_MS, sr);
     }
@@ -221,7 +224,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
                 PARAM_SPECS[PARAM_OUTPUT_DB as usize].default as f32,
             )),
             render: RenderMode::default(),
-            latency: AtomicU32::new(0),
+            latency: LatencyCell::new(0),
         },
         AudioState {
             sample_rate: sample_rate as f64,
@@ -340,24 +343,17 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_LATENCY {
-            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
-        } else if id == CLAP_EXT_RENDER {
-            &RENDER_EXT as *const ClapPluginRender as *const c_void
-        } else if id == CLAP_EXT_GUI {
-            &gui::GUI_EXT as *const ClapPluginGui as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
+            (CLAP_EXT_RENDER, ext(&RENDER_EXT)),
+            (CLAP_EXT_GUI, ext(&gui::GUI_EXT)),
+        ],
+    )
 }
 
 // clap.audio-ports: one stereo input, one stereo output
@@ -394,13 +390,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 
 // clap.latency: the oversamplers' delay (long filters while Export renders)
 
-unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
-    })
-}
-
-static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 
 // clap.render: 2x oversampling for Export
 
@@ -633,7 +623,7 @@ mod offline_render_tests {
         x[100] = 0.1;
         for offline in [false, true] {
             let mut inst = instance(offline, 0.0);
-            let reported = inst.0.shared().latency.load(Ordering::Relaxed) as usize;
+            let reported = inst.0.shared().latency.get() as usize;
             let out = run(&mut inst, &x);
             // The aligned oversampler cancels first-order ADAA's half oversampled sample.
             let (num, den) = out

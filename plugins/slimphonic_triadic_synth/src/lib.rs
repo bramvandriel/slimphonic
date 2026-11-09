@@ -104,8 +104,8 @@ mod voice;
 use chaos_osc::Calibrations;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, host_extension, host_transport, request_callback, returns_true, write_c_string,
-    HostTransport, Instance, ParamSpec, PluginInfo, PluginParams, SleepGap,
+    does_nothing, ext, ext_lookup, host_extension, host_transport, request_callback, returns_true,
+    write_c_string, HostTransport, Instance, ParamSpec, PluginInfo, PluginParams, SleepGap,
 };
 use comb::{CombLines, CombSettings};
 use dsp::{pow2, FadeSettings, NoiseSlope};
@@ -632,25 +632,16 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        if id.is_null() {
-            return std::ptr::null();
-        }
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_NOTE_PORTS {
-            &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_VOICE_INFO {
-            &VOICE_INFO_EXT as *const ClapPluginVoiceInfo as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_NOTE_PORTS, ext(&NOTE_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_VOICE_INFO, ext(&VOICE_INFO_EXT)),
+        ],
+    )
 }
 
 // clap.audio-ports: one stereo output

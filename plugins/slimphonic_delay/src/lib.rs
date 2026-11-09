@@ -30,9 +30,9 @@ mod character_tests;
 use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, BUTTERWORTH_Q};
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, param_values, passes_to_fall, returns_true, tail_frames, write_c_string,
-    Instance, ParamSpec, PluginInfo, PluginParams, PluginRender, PluginTail, RenderMode, SleepGap,
-    TailCell, INFINITE_TAIL,
+    does_nothing, ext, ext_lookup, param_values, passes_to_fall, returns_true, tail_frames,
+    write_c_string, Instance, ParamSpec, PluginInfo, PluginParams, PluginRender, PluginTail,
+    RenderMode, SleepGap, TailCell, INFINITE_TAIL,
 };
 use dsp::{DelayLine, Diffuser, FeedbackClip, Lfo};
 use ducker::{DuckSettings, Ducker};
@@ -885,22 +885,16 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_TAIL {
-            &TAIL_EXT as *const ClapPluginTail as *const c_void
-        } else if id == CLAP_EXT_RENDER {
-            &RENDER_EXT as *const ClapPluginRender as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_TAIL, ext(&TAIL_EXT)),
+            (CLAP_EXT_RENDER, ext(&RENDER_EXT)),
+        ],
+    )
 }
 
 // clap.render: the feedback clip 2x oversampled for Export, the read

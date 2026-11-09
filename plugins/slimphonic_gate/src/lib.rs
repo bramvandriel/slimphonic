@@ -15,14 +15,13 @@
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, param_values, returns_true, write_c_string, Instance, ParamSpec, PluginInfo,
-    PluginParams,
+    does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
+    LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams,
 };
 use dynamics_core::{
     DetectorMode, DynamicsProcessor, GainComputer, GainMode, LookaheadBuffer, GATE_HYSTERESIS_DB,
 };
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -151,7 +150,13 @@ struct Shared {
     last_input_level_db: AtomicF32,
     /// The latency in effect, published by `activate` and `process` for
     /// `latency.get` (main thread).
-    latency: AtomicU32,
+    latency: LatencyCell,
+}
+
+impl PluginLatency for Shared {
+    fn latency(&self) -> &LatencyCell {
+        &self.latency
+    }
 }
 
 impl PluginParams for Shared {
@@ -280,7 +285,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             params,
             last_gain_reduction_db: AtomicF32::new(0.0),
             last_input_level_db: AtomicF32::new(f32::NEG_INFINITY),
-            latency: AtomicU32::new(0),
+            latency: LatencyCell::new(0),
         },
         AudioState {
             sample_rate,
@@ -334,9 +339,7 @@ unsafe extern "C" fn plugin_activate(
         inst.apply_derived_state(shared);
         inst.mix = OnePoleSmoother::new(1.0, MIX_SMOOTH_MS, inst.sample_rate);
         inst.mix.rearm();
-        shared
-            .latency
-            .store(inst.current_latency_samples(), Ordering::Relaxed);
+        shared.latency.set(inst.current_latency_samples());
         true
     })
 }
@@ -520,13 +523,7 @@ fn pick_detector<'a>(
 
 // clap.latency
 
-unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
-    })
-}
-
-static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 
 // clap.state: every param in id order, magic-prefixed and versioned;
 // for a third-party host that doesn't track params itself
@@ -561,22 +558,16 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_LATENCY {
-            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
-        } else if id == CLAP_EXT_DYNAMICS_METER {
-            &DYNAMICS_METER_EXT as *const ClapPluginDynamicsMeter as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
+            (CLAP_EXT_DYNAMICS_METER, ext(&DYNAMICS_METER_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+        ],
+    )
 }
 
 // clap.audio-ports: one main stereo pair plus an optional sidechain

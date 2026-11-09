@@ -31,9 +31,10 @@
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    absolute_state_path, abstract_state_path, does_nothing, host_extension, parse_leading_number,
-    returns_true, stream_read_exact, stream_write_all, write_c_string, Instance, ParamSpec,
-    PluginInfo, PluginParams, PluginRender, RenderMode, SleepGap,
+    absolute_state_path, abstract_state_path, does_nothing, ext, ext_lookup, host_extension,
+    parse_leading_number, returns_true, stream_read_exact, stream_write_all, write_c_string,
+    Instance, LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender,
+    RenderMode, SleepGap,
 };
 use pad::{LayerRules, LayerSpec, PadVoice};
 use resampling::AdsrParams;
@@ -524,7 +525,7 @@ struct Shared {
     /// `DrumPunch`'s lookahead at the rate `activate` last got, plus
     /// Warmth's oversampler while Export renders, for `latency.get` (main
     /// thread).
-    latency: AtomicU32,
+    latency: LatencyCell,
     /// Export runs Warmth 2x oversampled (`clap.render`).
     render: RenderMode,
     /// The rate `activate` last got (`f64` bits), for main-thread callers.
@@ -625,7 +626,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             glue_amount: AtomicF32::new(0.0),
             warmth_amount: AtomicF32::new(0.0),
             transients_amount: AtomicF32::new(NEUTRAL_TRANSIENTS as f32),
-            latency: AtomicU32::new(transients.latency_samples()),
+            latency: LatencyCell::new(transients.latency_samples()),
             render: RenderMode::default(),
             sample_rate_bits: AtomicU64::new(f64::to_bits(sample_rate)),
             swaps: (0..MAX_PADS).map(|_| Mailbox::new()).collect(),
@@ -819,6 +820,12 @@ impl PluginRender for Shared {
     }
 }
 
+impl PluginLatency for Shared {
+    fn latency(&self) -> &LatencyCell {
+        &self.latency
+    }
+}
+
 impl PluginParams for Shared {
     const COUNT: u32 = TOTAL_PARAM_COUNT;
 
@@ -976,10 +983,8 @@ unsafe extern "C" fn plugin_activate(
         audio.warmth.set_sample_rate(audio.sample_rate as f32);
         // Fixed until the next activation; a render-mode change asks the host for one.
         audio.warmth.set_oversampled(inst.render.is_offline());
-        inst.latency.store(
-            audio.transients.latency_samples() + audio.warmth.latency_samples(),
-            Ordering::Relaxed,
-        );
+        inst.latency
+            .set(audio.transients.latency_samples() + audio.warmth.latency_samples());
         // Pads loaded before activation; main thread, so collected at once.
         inst.install_pending_swaps(audio);
         inst.collect_retired();
@@ -2009,13 +2014,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
 // clap.latency: the Transients stage's lookahead plus Warmth's oversampler
 // while Export renders, fixed for a rate and mode (set at activate)
 
-unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
-    })
-}
-
-static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 
 // clap.render: Warmth 2x oversampled for Export
 
@@ -2025,28 +2024,19 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_NOTE_PORTS {
-            &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
-        } else if id == CLAP_EXT_NOTE_NAME {
-            &NOTE_NAME_EXT as *const ClapPluginNoteName as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_DRUMKIT_PAD {
-            &DRUMKIT_PAD_EXT as *const ClapPluginDrumkitPad as *const c_void
-        } else if id == CLAP_EXT_LATENCY {
-            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
-        } else if id == CLAP_EXT_RENDER {
-            &RENDER_EXT as *const ClapPluginRender as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_NOTE_PORTS, ext(&NOTE_PORTS_EXT)),
+            (CLAP_EXT_NOTE_NAME, ext(&NOTE_NAME_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_DRUMKIT_PAD, ext(&DRUMKIT_PAD_EXT)),
+            (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
+            (CLAP_EXT_RENDER, ext(&RENDER_EXT)),
+        ],
+    )
 }
 
 /// Frees what `process` retired (see `Shared::install_pending_swaps`).
@@ -2910,11 +2900,8 @@ mod handoff_tests {
         let offline = Plugin::new();
         go_offline(&offline);
         let rendered = kick_hits(&offline, &kick, 0.0, 300);
-        let latency = |p: &Plugin| unsafe {
-            super::Plugin::shared_of(p.ptr)
-                .latency
-                .load(Ordering::Relaxed) as usize
-        };
+        let latency =
+            |p: &Plugin| unsafe { super::Plugin::shared_of(p.ptr).latency.get() as usize };
         let extra = latency(&offline) - latency(&plain);
         assert_eq!(extra, warmth::OVERSAMPLED_LATENCY as usize);
         assert!(playback.iter().any(|s| s.0.abs() > 0.1), "a hit was heard");

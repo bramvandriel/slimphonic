@@ -11,11 +11,10 @@
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, param_values, returns_true, write_c_string, Instance, ParamSpec, PluginInfo,
-    PluginParams, PluginRender, RenderMode,
+    does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
+    LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode,
 };
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU32, Ordering};
 use transient_core::{ShaperParams, TransientShaper};
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -66,7 +65,7 @@ struct Shared {
     /// The high band's applied gain at the last hop (dB, boost positive), for the meter.
     last_gain_db: AtomicF32,
     /// The latency in effect, published by `activate` for `latency.get` (main thread).
-    latency: AtomicU32,
+    latency: LatencyCell,
     /// Export runs the Drive and the Clip 2x oversampled (`clap.render`).
     render: RenderMode,
 }
@@ -74,6 +73,12 @@ struct Shared {
 impl PluginRender for Shared {
     fn render_mode(&self) -> &RenderMode {
         &self.render
+    }
+}
+
+impl PluginLatency for Shared {
+    fn latency(&self) -> &LatencyCell {
+        &self.latency
     }
 }
 
@@ -151,7 +156,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
     let sample_rate = 48_000.0;
     let params = std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32));
     let shaper = TransientShaper::new(sample_rate);
-    let latency = AtomicU32::new(shaper.latency_samples());
+    let latency = LatencyCell::new(shaper.latency_samples());
     Instance::new(
         host,
         Shared {
@@ -186,9 +191,7 @@ unsafe extern "C" fn plugin_activate(
         // Fixed until the next activation; a render-mode change asks the host for one.
         inst.shaper.set_oversampled(shared.render.is_offline());
         inst.apply_derived_state(shared);
-        shared
-            .latency
-            .store(inst.shaper.latency_samples(), Ordering::Relaxed);
+        shared.latency.set(inst.shaper.latency_samples());
         shared.render.set_active(true);
         true
     })
@@ -294,13 +297,7 @@ static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_V
 
 // clap.latency: the lookahead, fixed for a sample rate (set at activate)
 
-unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
-    })
-}
-
-static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 
 // clap.render: the Drive and the Clip 2x oversampled for Export
 
@@ -329,24 +326,17 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_DYNAMICS_METER {
-            &DYNAMICS_METER_EXT as *const ClapPluginDynamicsMeter as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_LATENCY {
-            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
-        } else if id == CLAP_EXT_RENDER {
-            &RENDER_EXT as *const ClapPluginRender as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_DYNAMICS_METER, ext(&DYNAMICS_METER_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
+            (CLAP_EXT_RENDER, ext(&RENDER_EXT)),
+        ],
+    )
 }
 
 // clap.audio-ports: one main stereo pair, no sidechain

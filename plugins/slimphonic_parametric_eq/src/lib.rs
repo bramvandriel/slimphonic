@@ -30,12 +30,12 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 use biquad::{EqBand, FilterKind, ParamEvent, ParamEventKind};
 use oversample::{Oversample2x, OVERSAMPLE_LATENCY_SAMPLES};
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, param_values, returns_true, write_c_string, Instance, ParamEvents, ParamSpec,
-    PluginInfo, PluginParams,
+    does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
+    LatencyCell, ParamEvents, ParamSpec, PluginInfo, PluginLatency, PluginParams,
 };
 
 // Band layout, defaults, and parameter identity
@@ -274,7 +274,7 @@ const SMOOTHING_TIME_CONSTANT_MS: f32 = 10.0;
 struct Shared {
     /// The latency in effect, published by `activate` and `process` for
     /// `latency.get` (main thread).
-    latency: AtomicU32,
+    latency: LatencyCell,
     /// Set when params changed without events (`state_load`, `params.flush`
     /// from the main thread); `process` then re-applies every band from the
     /// atomics.
@@ -312,6 +312,12 @@ impl Shared {
             sample_rate as f32,
             SMOOTHING_TIME_CONSTANT_MS,
         )
+    }
+}
+
+impl PluginLatency for Shared {
+    fn latency(&self) -> &LatencyCell {
+        &self.latency
     }
 }
 
@@ -591,7 +597,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
     Instance::new(
         host,
         Shared {
-            latency: AtomicU32::new(0),
+            latency: LatencyCell::new(0),
             derived_dirty: AtomicBool::new(false),
             band_params: std::array::from_fn(BandParams::new),
             output_gain_db: AtomicF32::new(0.0),
@@ -665,9 +671,7 @@ unsafe extern "C" fn plugin_activate(
         inst.sample_rate = sample_rate.max(1.0);
         shared.sample_rate.set(inst.sample_rate as f32);
         inst.build_paths(shared);
-        shared
-            .latency
-            .store(inst.current_latency_samples(), Ordering::Relaxed);
+        shared.latency.set(inst.current_latency_samples());
         true
     })
 }
@@ -763,8 +767,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
         }
 
-        let latency_before = inst.current_latency_samples();
-
         let wants = inst.wants_oversampling(shared);
         if wants != inst.oversampling_active {
             // The whole plugin goes in or out of 2x as band frequencies cross
@@ -772,13 +774,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             inst.switch_oversampling(shared, wants);
         }
 
-        let latency = inst.current_latency_samples();
-        shared.latency.store(latency, Ordering::Relaxed);
-        if latency != latency_before && !host.is_null() {
-            // Thread-safe per `clap.latency`; calling the host's `changed`
-            // from `process()` would violate its main-thread requirement.
-            ((*host).request_restart)(host);
-        }
+        shared.latency.publish(host, inst.current_latency_samples());
 
         if proc.audio_inputs_count == 0 || proc.audio_outputs_count == 0 || frame_count == 0 {
             return CLAP_PROCESS_CONTINUE;
@@ -855,35 +851,25 @@ fn db_to_linear(db: f32) -> f32 {
 
 // clap.latency
 
-unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
-    })
-}
-
-static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 
 unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_LATENCY {
-            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
-        } else if id == CLAP_EXT_MINI_CURVE_DISPLAY {
-            clap_plugin_support::mini_curve_ext::<mini_curve::Curve>()
-                as *const ClapPluginMiniCurveDisplay as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
+            (
+                CLAP_EXT_MINI_CURVE_DISPLAY,
+                ext(clap_plugin_support::mini_curve_ext::<mini_curve::Curve>()),
+            ),
+        ],
+    )
 }
 
 // clap.audio-ports: one stereo input, one stereo output

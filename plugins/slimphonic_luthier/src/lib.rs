@@ -25,8 +25,8 @@
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, stream_write_all, write_c_string, Instance, MainThreadCell,
-    ParamSpec, PluginInfo, PluginParams,
+    does_nothing, ext, ext_lookup, returns_true, stream_write_all, write_c_string, Instance,
+    MainThreadCell, ParamSpec, PluginInfo, PluginParams,
 };
 use physmod_core::canvas;
 use physmod_core::instrument::{self, Instrument, NoteMatch};
@@ -751,22 +751,16 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_NOTE_PORTS {
-            &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_LUTHIER_READOUTS {
-            &READOUTS_EXT as *const ClapPluginLuthierReadouts as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_NOTE_PORTS, ext(&NOTE_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_LUTHIER_READOUTS, ext(&READOUTS_EXT)),
+        ],
+    )
 }
 
 // clap.audio-ports: one stereo output

@@ -36,9 +36,9 @@ use stretch::{stretch_offline, StretchInput, TimeMap};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
-    apply_f64_values, does_nothing, host_extension, read_f64_values, request_callback,
-    returns_true, stream_read_exact, stream_write_all, transport_tempo, write_c_string, Instance,
-    ParamSpec, PluginInfo, PluginParams,
+    apply_f64_values, does_nothing, ext, ext_lookup, host_extension, read_f64_values,
+    request_callback, returns_true, stream_read_exact, stream_write_all, transport_tempo,
+    write_c_string, Instance, LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams,
 };
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -755,7 +755,7 @@ struct Shared {
     /// The host, for `request_callback` and its `clap.voice-info`.
     host: AtomicPtr<ClapHost>,
     /// The latency `clap.latency` reports: Keys keep tempo's while it is on with Stretch, else 0.
-    latency: AtomicU32,
+    latency: LatencyCell,
     /// What Keys keep tempo costs at the rate `activate` last got.
     keep_tempo_latency: AtomicU32,
     /// `activate` has run: a latency change asks the host to restart only from then on.
@@ -775,6 +775,12 @@ struct Shared {
     worker_thread: OnceLock<std::thread::Thread>,
     /// Main thread only: joined when `Shared` drops (in `destroy`).
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl PluginLatency for Shared {
+    fn latency(&self) -> &LatencyCell {
+        &self.latency
+    }
 }
 
 impl PluginParams for Shared {
@@ -1049,7 +1055,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             swap: Mailbox::new(),
             next_generation: AtomicU64::new(0),
             host: AtomicPtr::new(host as *mut ClapHost),
-            latency: AtomicU32::new(0),
+            latency: LatencyCell::new(0),
             keep_tempo_latency: AtomicU32::new(0),
             activated: AtomicBool::new(false),
             host_voice_info: AtomicPtr::new(std::ptr::null_mut()),
@@ -1098,14 +1104,14 @@ impl Shared {
     /// (and `activate` builds the stretchers).
     fn sync_latency(&self) {
         let wanted = self.wanted_latency();
-        if self.latency.swap(wanted, Ordering::Relaxed) != wanted
-            && self.activated.load(Ordering::Relaxed)
-        {
-            let host = self.host.load(Ordering::Relaxed);
-            if !host.is_null() {
-                // SAFETY: the host outlives the plugin; `request_restart` is `[thread-safe]`.
-                unsafe { ((*host).request_restart)(host) };
-            }
+        if self.activated.load(Ordering::Relaxed) {
+            // SAFETY: the host outlives the plugin.
+            unsafe {
+                self.latency
+                    .publish(self.host.load(Ordering::Relaxed), wanted)
+            };
+        } else {
+            self.latency.set(wanted);
         }
     }
 
@@ -1356,7 +1362,7 @@ unsafe extern "C" fn plugin_activate(
         );
         inst.keep_tempo_latency
             .store(audio.voice_pool.keep_tempo_lead() as u32, Ordering::Relaxed);
-        inst.latency.store(inst.wanted_latency(), Ordering::Relaxed);
+        inst.latency.set(inst.wanted_latency());
         inst.activated.store(true, Ordering::Relaxed);
         true
     })
@@ -1845,13 +1851,7 @@ static SAMPLER_PLAYHEAD_EXT: ClapPluginSamplerPlayhead = ClapPluginSamplerPlayhe
 
 // clap.latency
 
-unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
-    })
-}
-
-static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 
 // clap.params
 
@@ -2008,26 +2008,18 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_NOTE_PORTS {
-            &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
-        } else if id == CLAP_EXT_VOICE_INFO {
-            &VOICE_INFO_EXT as *const ClapPluginVoiceInfo as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_LATENCY {
-            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_SAMPLER_PLAYHEAD {
-            &SAMPLER_PLAYHEAD_EXT as *const ClapPluginSamplerPlayhead as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_NOTE_PORTS, ext(&NOTE_PORTS_EXT)),
+            (CLAP_EXT_VOICE_INFO, ext(&VOICE_INFO_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_SAMPLER_PLAYHEAD, ext(&SAMPLER_PLAYHEAD_EXT)),
+        ],
+    )
 }
 
 /// Frees what `process` retired (see `Shared::install_pending_swap`) and

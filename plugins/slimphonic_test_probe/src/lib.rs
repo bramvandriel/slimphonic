@@ -69,9 +69,9 @@
 
 use clap_abi::*;
 use clap_plugin_support::{
-    apply_f64_values, does_nothing, parse_leading_number, read_f64_values, returns_true,
-    save_f64_params, stream_read_exact, stream_write_all, write_c_string, Instance, ParamSpec,
-    PluginInfo, PluginParams, PluginRender, RenderMode,
+    apply_f64_values, does_nothing, ext, ext_lookup, parse_leading_number, read_f64_values,
+    returns_true, save_f64_params, stream_read_exact, stream_write_all, write_c_string, Instance,
+    LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode,
 };
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -278,8 +278,10 @@ struct Shared {
     process_logged: AtomicBool,
     /// The host's render mode and whether the probe is activated.
     render: RenderMode,
-    /// What `clap.latency` reports: set at each activation.
-    latency: AtomicU32,
+    /// The render latency set at each activation.
+    rendered_latency: AtomicU32,
+    /// What `clap.latency` reports: the render latency plus the Silent Latency parameter.
+    latency: LatencyCell,
 }
 
 impl Shared {
@@ -295,8 +297,15 @@ impl Shared {
             call_count: AtomicU32::new(0),
             process_logged: AtomicBool::new(true),
             render: RenderMode::default(),
-            latency: AtomicU32::new(0),
+            rendered_latency: AtomicU32::new(0),
+            latency: LatencyCell::new(0),
         }
+    }
+
+    fn update_latency(&self) {
+        let silent = self.value(PARAM_SILENT_LATENCY).unwrap_or(0.0) as u32;
+        self.latency
+            .set(self.rendered_latency.load(Ordering::Relaxed) + silent);
     }
 
     /// Appends without allocating or waiting; a full or busy log counts a
@@ -371,6 +380,12 @@ impl PluginRender for Shared {
     }
 }
 
+impl PluginLatency for Shared {
+    fn latency(&self) -> &LatencyCell {
+        &self.latency
+    }
+}
+
 impl PluginParams for Shared {
     const COUNT: u32 = PARAM_COUNT;
 
@@ -387,6 +402,9 @@ impl PluginParams for Shared {
     fn set_value(&self, id: u32, value: f64) {
         if let Some(v) = self.values.get(id as usize) {
             v.store(value.to_bits(), Ordering::Relaxed);
+        }
+        if id == PARAM_SILENT_LATENCY {
+            self.update_latency();
         }
     }
 
@@ -445,7 +463,10 @@ unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, _: f64, _: u32, 
         } else {
             0.0
         };
-        shared.latency.store(extra as u32, Ordering::Relaxed);
+        shared
+            .rendered_latency
+            .store(extra as u32, Ordering::Relaxed);
+        shared.update_latency();
         shared.render.set_active(true);
         true
     })
@@ -757,15 +778,7 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
 
 static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
 
-unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        let shared = Plugin::shared_of(plugin);
-        let silent = shared.value(PARAM_SILENT_LATENCY).unwrap_or(0.0) as u32;
-        shared.latency.load(Ordering::Relaxed) + silent
-    })
-}
-
-static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 
 // clap.tail
 
@@ -851,29 +864,21 @@ static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
 };
 
 unsafe extern "C" fn plugin_get_extension(
-    _: *const ClapPlugin,
+    _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_NOTE_PORTS {
-            &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_RENDER {
-            &RENDER_EXT as *const ClapPluginRender as *const c_void
-        } else if id == CLAP_EXT_LATENCY {
-            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
-        } else if id == CLAP_EXT_TAIL {
-            &TAIL_EXT as *const ClapPluginTail as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_NOTE_PORTS, ext(&NOTE_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_RENDER, ext(&RENDER_EXT)),
+            (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
+            (CLAP_EXT_TAIL, ext(&TAIL_EXT)),
+        ],
+    )
 }
 
 // Descriptor, factory, entry point

@@ -21,8 +21,9 @@ mod dsp;
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, param_values, returns_true, write_c_string, Instance, ParamSpec, PluginInfo,
-    PluginParams, PluginRender, RenderMode, SleepGap,
+    does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
+    LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode,
+    SleepGap,
 };
 use dsp::{Character, CurveKind, Oversampling, RmsFollower, SaturationChannel};
 use std::ffi::{c_char, c_void, CStr};
@@ -141,7 +142,7 @@ const MAX_BLOCK_FRAMES: usize = 8192;
 struct Shared {
     /// The latency in effect, published by `activate` and `process` for
     /// `latency.get` (main thread).
-    latency: AtomicU32,
+    latency: LatencyCell,
     /// Offline (Export) renders oversample 4x instead of 2x.
     render: RenderMode,
     character: AtomicF32,
@@ -187,6 +188,12 @@ impl Shared {
 impl PluginRender for Shared {
     fn render_mode(&self) -> &RenderMode {
         &self.render
+    }
+}
+
+impl PluginLatency for Shared {
+    fn latency(&self) -> &LatencyCell {
+        &self.latency
     }
 }
 
@@ -330,7 +337,7 @@ impl AudioState {
         self.right.driven_delay = dsp::AlignDelay::new(latency);
         self.left.crush_delay = dsp::AlignDelay::new(latency);
         self.right.crush_delay = dsp::AlignDelay::new(latency);
-        shared.latency.store(latency, Ordering::Relaxed);
+        shared.latency.set(latency);
     }
 
     fn deactivate(&mut self) {
@@ -508,7 +515,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
     Instance::new(
         host,
         Shared {
-            latency: AtomicU32::new(0),
+            latency: LatencyCell::new(0),
             render: RenderMode::default(),
             character: default(PARAM_CHARACTER),
             drive_db: default(PARAM_DRIVE_DB),
@@ -572,7 +579,7 @@ impl PluginInstance {
     }
 
     fn current_latency_samples(&self) -> u32 {
-        self.0.shared().latency.load(Ordering::Relaxed)
+        self.0.shared().latency.get()
     }
 
     fn activate(&mut self, sample_rate: f64) {
@@ -660,22 +667,16 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_LATENCY {
-            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
-        } else if id == CLAP_EXT_RENDER {
-            &RENDER_EXT as *const ClapPluginRender as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
+            (CLAP_EXT_RENDER, ext(&RENDER_EXT)),
+        ],
+    )
 }
 
 // clap.audio-ports: one stereo input, one stereo output
@@ -712,13 +713,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 
 // clap.latency
 
-unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
-    })
-}
-
-static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 
 // clap.render: 4x oversampling for Export
 

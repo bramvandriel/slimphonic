@@ -27,8 +27,8 @@ mod mini_curve;
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, param_values, parse_leading_number, returns_true, write_c_string, Instance,
-    ParamSpec, PluginInfo, PluginParams,
+    does_nothing, ext, ext_lookup, param_values, parse_leading_number, returns_true,
+    write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
 use crossover::Lr4Crossover;
 use std::ffi::{c_char, c_void, CStr};
@@ -663,25 +663,20 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_DYNAMICS_METER {
-            &DYNAMICS_METER_EXT as *const ClapPluginDynamicsMeter as *const c_void
-        } else if id == CLAP_EXT_ENVELOPE_PHASE {
-            &ENVELOPE_PHASE_EXT as *const ClapPluginEnvelopePhase as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_MINI_CURVE_DISPLAY {
-            clap_plugin_support::mini_curve_ext::<mini_curve::Curve>()
-                as *const ClapPluginMiniCurveDisplay as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_DYNAMICS_METER, ext(&DYNAMICS_METER_EXT)),
+            (CLAP_EXT_ENVELOPE_PHASE, ext(&ENVELOPE_PHASE_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (
+                CLAP_EXT_MINI_CURVE_DISPLAY,
+                ext(clap_plugin_support::mini_curve_ext::<mini_curve::Curve>()),
+            ),
+        ],
+    )
 }
 
 // clap.audio-ports: one main stereo pair plus an optional sidechain

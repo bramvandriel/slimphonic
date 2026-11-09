@@ -44,15 +44,14 @@
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, param_values, parse_leading_number, returns_true, write_c_string, Instance,
-    ParamSpec, PluginInfo, PluginParams,
+    does_nothing, ext, ext_lookup, param_values, parse_leading_number, returns_true,
+    write_c_string, Instance, LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams,
 };
 use dynamics_core::{
     amount_to_ratio, db_to_linear, linear_to_db, ChannelGain, DetectorMode, DynamicsProcessor,
     GainComputer, GainMode, LookaheadBuffer,
 };
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 mod mini_curve;
 
@@ -238,7 +237,7 @@ struct Shared {
     last_makeup_db: AtomicF32,
     /// The latency, published by `activate` for `latency.get` (main
     /// thread); constant per sample rate.
-    latency: AtomicU32,
+    latency: LatencyCell,
     /// The mini curve's host bookkeeping (`mini_curve.rs`).
     curve: clap_plugin_support::MiniCurveHost,
 }
@@ -256,6 +255,12 @@ fn transfer_curve(threshold_db: f32, amount_percent: f32, knee_db: f32) -> GainC
         amount_to_ratio(amount_percent / 100.0),
         knee_db,
     )
+}
+
+impl PluginLatency for Shared {
+    fn latency(&self) -> &LatencyCell {
+        &self.latency
+    }
 }
 
 impl PluginParams for Shared {
@@ -520,7 +525,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             last_gain_reduction_db: AtomicF32::new(0.0),
             last_input_level_db: AtomicF32::new(f32::NEG_INFINITY),
             last_makeup_db: AtomicF32::new(0.0),
-            latency: AtomicU32::new(0),
+            latency: LatencyCell::new(0),
             curve: clap_plugin_support::MiniCurveHost::new(),
         },
         AudioState::new(48_000.0),
@@ -544,9 +549,7 @@ unsafe extern "C" fn plugin_activate(
         inst.applied_high_pass = None;
         inst.apply_derived_state(shared);
         inst.reset();
-        shared
-            .latency
-            .store(inst.latency_samples(), Ordering::Relaxed);
+        shared.latency.set(inst.latency_samples());
         true
     })
 }
@@ -697,12 +700,7 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
 
 // clap.latency
 
-unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
-    })
-}
-static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 
 // com.slimphonic.dynamics.meter: reports `last_gain_reduction_db`,
 // `last_input_level_db` and `last_makeup_db`
@@ -733,25 +731,20 @@ unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
     id: *const c_char,
 ) -> *const c_void {
-    clap_abi::ffi_guard(std::ptr::null(), || {
-        let id = CStr::from_ptr(id).to_bytes_with_nul();
-        if id == CLAP_EXT_AUDIO_PORTS {
-            &AUDIO_PORTS_EXT as *const ClapPluginAudioPorts as *const c_void
-        } else if id == CLAP_EXT_PARAMS {
-            &PARAMS_EXT as *const ClapPluginParams as *const c_void
-        } else if id == CLAP_EXT_DYNAMICS_METER {
-            &DYNAMICS_METER_EXT as *const ClapPluginDynamicsMeter as *const c_void
-        } else if id == CLAP_EXT_LATENCY {
-            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
-        } else if id == CLAP_EXT_STATE {
-            &STATE_EXT as *const ClapPluginState as *const c_void
-        } else if id == CLAP_EXT_MINI_CURVE_DISPLAY {
-            clap_plugin_support::mini_curve_ext::<mini_curve::Curve>()
-                as *const ClapPluginMiniCurveDisplay as *const c_void
-        } else {
-            std::ptr::null()
-        }
-    })
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_DYNAMICS_METER, ext(&DYNAMICS_METER_EXT)),
+            (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+            (
+                CLAP_EXT_MINI_CURVE_DISPLAY,
+                ext(clap_plugin_support::mini_curve_ext::<mini_curve::Curve>()),
+            ),
+        ],
+    )
 }
 
 // clap.audio-ports: one main stereo pair plus an optional sidechain

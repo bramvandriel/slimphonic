@@ -26,6 +26,8 @@
 //! - the sleep side of `process` ([`is_quiet`], [`TailCell`] and
 //!   [`Instance::tail_ext`] for `clap.tail`, [`SleepGap`] for what slept,
 //!   [`request_process`] to be woken): see the `sleep` module;
+//! - [`LatencyCell`] and [`Instance::latency_ext`] for `clap.latency`, and
+//!   [`ext_lookup`] for `get_extension` as a table of [`ext`] pointers;
 //! - [`PluginRender`], [`RenderMode`] and [`Instance::render_ext`] for
 //!   `clap.render`, restarting the plugin when Export switches its mode;
 //! - [`request_callback`], [`host_extension`] and the state-path mapping
@@ -36,8 +38,10 @@
 //! plugins' own are, so a panic never unwinds into the host.
 
 mod entry;
+mod extension;
 mod host;
 mod instance;
+mod latency;
 mod main_thread;
 mod mini_curve;
 mod param_events;
@@ -53,10 +57,12 @@ pub use entry::{
     descriptor, does_nothing, entry_deinit, entry_init, factory_for_id, plugin_id_matches,
     returns_true, PluginInfo,
 };
+pub use extension::{ext, ext_lookup};
 pub use host::{
     absolute_state_path, abstract_state_path, host_extension, request_callback, transport_tempo,
 };
 pub use instance::Instance;
+pub use latency::{LatencyCell, PluginLatency};
 pub use main_thread::MainThreadCell;
 pub use mini_curve::{curve_value, mini_curve_ext, MiniCurve, MiniCurveHost};
 pub use param_events::{param_values, ParamEvent, ParamEvents, PARAM_EVENT_CAPACITY};
