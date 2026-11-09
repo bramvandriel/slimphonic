@@ -12,6 +12,7 @@
 //! allocates on the audio thread. Main-thread callbacks (`state_load`,
 //! `params.*`, `latency.get`) touch only atomics (see `Shared`).
 
+use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
@@ -112,6 +113,9 @@ const DETECTOR: DetectorMode = DetectorMode::PeakDecay {
     release_ms: DETECTOR_RELEASE_MS,
 };
 
+/// Mix glides so a move or automation step doesn't click.
+const MIX_SMOOTH_MS: f32 = 10.0;
+
 /// One entry per parameter in id order, the single table every
 /// `params_*` function reads.
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
@@ -195,6 +199,7 @@ struct AudioState {
     lookahead_r: LookaheadBuffer,
     sidechain_hp_applied_hz: f32,
     sidechain_lp_applied_hz: f32,
+    mix: OnePoleSmoother,
     /// This block's own `(time, param_id, value)` events, bucketed once
     /// up front -- persisted and `clear()`-ed (never reallocated) each
     /// `plugin_process` call.
@@ -285,6 +290,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             lookahead_r: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
             sidechain_hp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_HP as usize].default as f32,
             sidechain_lp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_LP as usize].default as f32,
+            mix: OnePoleSmoother::new(1.0, MIX_SMOOTH_MS, sample_rate),
             events: clap_plugin_support::ParamEvents::new(),
         },
     )
@@ -325,6 +331,8 @@ unsafe extern "C" fn plugin_activate(
         inst.sidechain_hp_applied_hz = f32::NAN; // force apply_derived_state to re-engage the filters at the new rate
         inst.sidechain_lp_applied_hz = f32::NAN;
         inst.apply_derived_state(shared);
+        inst.mix = OnePoleSmoother::new(1.0, MIX_SMOOTH_MS, inst.sample_rate);
+        inst.mix.rearm();
         shared
             .latency
             .store(inst.current_latency_samples(), Ordering::Relaxed);
@@ -335,6 +343,7 @@ unsafe extern "C" fn plugin_activate(
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
         let inst = Plugin::audio_of(plugin);
+        inst.mix.rearm();
         inst.processor.reset();
         inst.gate_l.reset();
         inst.gate_r.reset();
@@ -459,6 +468,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 .round()
                 .max(0.0) as u32;
             let mix = shared.params[PARAM_MIX as usize].get() / 100.0;
+            inst.mix.follow(mix);
             for i in segment_start..segment_end {
                 let dl = inst.lookahead_l.process(main_l[i]);
                 let dr = inst.lookahead_r.process(main_r[i]);
@@ -485,6 +495,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     .last_gain_reduction_db
                     .set((gain_l.gain_db + gain_r.gain_db) * 0.5);
                 // Dry and wet both come out of the lookahead, so Mix blends in phase.
+                let mix = inst.mix.tick();
                 out_l[i] = dl * (1.0 - mix) + dl * gain_l.gain_linear * mix;
                 out_r[i] = dr * (1.0 - mix) + dr * gain_r.gain_linear * mix;
             }
@@ -867,6 +878,41 @@ mod sound_tests {
         };
         assert!(change(dip_at).abs() < 0.5, "{:.1} dB", change(dip_at));
         assert!(change(low_at) < -10.0, "{:.1} dB", change(low_at));
+    }
+
+    /// A closed gate on a steady level: the output is that level times (1 - Mix),
+    /// so its steps are the Mix trajectory. A jump would show as one big step.
+    #[test]
+    fn a_mix_step_moves_the_output_by_no_more_than_a_small_amount_per_sample() {
+        let level = 0.0005;
+        let x = vec![level; SR];
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let step_block = SR / 2 / BLOCK;
+        let settle = [(PARAM_HOLD, 0.0), (PARAM_RELEASE, 5.0), (PARAM_MIX, 100.0)]
+            .map(|(id, v)| param_event(0, id, v));
+        let step = [param_event(0, PARAM_MIX, 0.0)];
+        let mut out = Vec::new();
+        let (mut l, mut r) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
+        for (n, chunk) in x.chunks(BLOCK).enumerate() {
+            let (l, r) = (&mut l[..chunk.len()], &mut r[..chunk.len()]);
+            let ev: &[_] = match n {
+                0 => &settle,
+                n if n == step_block => &step,
+                _ => &[],
+            };
+            plugin.process_params(Some((chunk, chunk)), l, r, ev);
+            out.extend_from_slice(l);
+        }
+        let from = step_block * BLOCK;
+        let gain: Vec<f32> = out[from..].iter().map(|s| s / level).collect();
+        let largest_step = gain
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        // The gate is shut at 100 %, wide open to the dry signal at 0 %.
+        assert!(gain[0] < 0.1 && *gain.last().unwrap() > 0.99, "{gain:?}");
+        // One-pole at 10 ms: the first step is 1/480 of the jump.
+        assert!(largest_step < 0.005, "largest step {largest_step}");
     }
 
     /// With no Hold a low note over the threshold stays whole: the detector

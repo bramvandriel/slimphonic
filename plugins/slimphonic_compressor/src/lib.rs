@@ -41,6 +41,7 @@
 //! Every parameter is a plain atomic read fresh each block; main-thread
 //! callbacks (`state_load`, `params.*`) touch only atomics (see `Shared`).
 
+use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, parse_leading_number, returns_true, write_c_string, Instance, ParamSpec,
@@ -146,6 +147,8 @@ const MAKEUP_MAX_DB: f32 = 18.0;
 /// How long a changed makeup or Output gain takes to arrive: short
 /// enough to feel immediate, long enough not to zipper.
 const GAIN_RAMP_SECS: f32 = 0.010;
+/// Mix glides so a move or automation step doesn't click.
+const MIX_SMOOTH_MS: f32 = 10.0;
 
 /// The makeup (dB) the Threshold, Amount and Knee give: the larger of the
 /// static curve's reduction at [`MAKEUP_REFERENCE_DB`] and half its
@@ -326,6 +329,7 @@ struct AudioState {
     processor: DynamicsProcessor,
     makeup: GainRamp,
     output: GainRamp,
+    mix: OnePoleSmoother,
     /// The audio's fixed delay, dry and wet alike.
     audio_l: LookaheadBuffer,
     audio_r: LookaheadBuffer,
@@ -370,6 +374,7 @@ impl AudioState {
             processor,
             makeup: GainRamp::new(sample_rate),
             output: GainRamp::new(sample_rate),
+            mix: OnePoleSmoother::new(1.0, MIX_SMOOTH_MS, sample_rate),
             audio_l,
             audio_r,
             detector_l: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
@@ -405,6 +410,8 @@ impl AudioState {
         };
         self.makeup.set_target(db_to_linear(makeup));
         self.output.set_target(db_to_linear(param(PARAM_OUTPUT)));
+        let mix = param(PARAM_MIX) / 100.0;
+        self.mix.follow(mix);
 
         let attack_secs = param(PARAM_ATTACK) / 1000.0;
         self.processor
@@ -464,7 +471,7 @@ impl AudioState {
 
     /// One frame of audio: `main` in (delayed for the output), `detector`
     /// (the main input or the sidechain) into the detector.
-    fn frame(&mut self, main: (f32, f32), detector: (f32, f32), mix: f32) -> Frame {
+    fn frame(&mut self, main: (f32, f32), detector: (f32, f32)) -> Frame {
         let (gain_l, gain_r) = self.detect(detector.0, detector.1);
         // Dry and wet both delayed, so Mix blends them in phase.
         let dry_l = self.audio_l.process(main.0);
@@ -474,6 +481,7 @@ impl AudioState {
         let gain_reduction_db = (gain_l.gain_db + gain_r.gain_db) * 0.5;
         let makeup = self.makeup.next();
         let output = self.output.next();
+        let mix = self.mix.tick();
         Frame {
             out: (
                 (dry_l * (1.0 - mix) + wet_l * makeup * mix) * output,
@@ -489,6 +497,7 @@ impl AudioState {
         self.processor.reset();
         self.makeup.reset();
         self.output.reset();
+        self.mix.rearm();
         self.audio_l.reset();
         self.audio_r.reset();
         self.detector_l.reset();
@@ -651,9 +660,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 .get(event_idx)
                 .map(|&(t, _, _)| (t as usize).min(frame_count))
                 .unwrap_or(frame_count);
-            let mix = shared.params[PARAM_MIX as usize].get() / 100.0;
             for i in segment_start..segment_end {
-                let frame = inst.frame((main_l[i], main_r[i]), (detector_l[i], detector_r[i]), mix);
+                let frame = inst.frame((main_l[i], main_r[i]), (detector_l[i], detector_r[i]));
                 (out_l[i], out_r[i]) = frame.out;
                 gain_reduction_db = frame.gain_reduction_db;
                 input_level_db = input_level_db.max(frame.input_level_db);

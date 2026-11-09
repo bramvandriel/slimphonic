@@ -64,6 +64,7 @@ name = "slimphonic_gate"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
+ "biquad",
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",

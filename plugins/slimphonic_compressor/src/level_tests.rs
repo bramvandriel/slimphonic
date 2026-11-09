@@ -270,3 +270,37 @@ fn the_param_texts_read_as_the_panel_shows_them() {
     assert_eq!(PARAM_SPECS[PARAM_IGNORE_BASS as usize].name, "Ignore Bass");
     assert_eq!(PARAM_SPECS[PARAM_BASS_FREQ as usize].name, "Bass Freq");
 }
+
+/// A steady level the compressor turns down: with Mix 0 it passes untouched, with
+/// Mix 100 % it sits lower, so the steps between are the Mix trajectory.
+#[test]
+fn a_mix_step_moves_the_output_by_no_more_than_a_small_amount_per_sample() {
+    let p = plugin(&[
+        (PARAM_THRESHOLD, -40.0),
+        (PARAM_AMOUNT, 100.0),
+        (PARAM_MIX, 0.0),
+    ]);
+    let (settle, after) = (3 * SR, SR);
+    let x = vec![0.5f32; settle + after];
+    let mut out = Vec::new();
+    let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    for (n, chunk) in x.chunks(BLOCK).enumerate() {
+        let (l, r) = (&mut l[..chunk.len()], &mut r[..chunk.len()]);
+        let step = [clap_test_host::param_event(0, PARAM_MIX, 100.0)];
+        let events: &[_] = if n == settle / BLOCK { &step } else { &[] };
+        p.process_params(Some((chunk, chunk)), l, r, events);
+        out.extend_from_slice(l);
+    }
+    let from = settle / BLOCK * BLOCK;
+    let jump = (out[from - 1] - out[out.len() - 1]).abs();
+    let largest_step = out[from..]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(jump > 0.05, "Mix 100 % must change the level, by {jump}");
+    // One-pole at 10 ms: the first step is 1/480 of the jump.
+    assert!(
+        largest_step < 0.01 * jump,
+        "largest step {largest_step} of a {jump} jump"
+    );
+}

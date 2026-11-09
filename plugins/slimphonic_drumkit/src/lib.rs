@@ -28,6 +28,7 @@
 //!
 //! Rebuild after editing: `scripts/ritual.sh rebuild-clap drumkit`.
 
+use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     absolute_state_path, abstract_state_path, does_nothing, host_extension, parse_leading_number,
@@ -196,6 +197,11 @@ const NEUTRAL_TRANSIENTS: f64 = 50.0;
 /// covers: a fifth, so -100 %..+100 % on the knob is what -20 %..+20 % was
 /// (Bram: the full range was far too much for a drum bus).
 const TRANSIENTS_SPAN: f32 = 0.2;
+/// Glue's mix glides so a move or automation step doesn't click.
+const GLUE_SMOOTH_MS: f32 = 10.0;
+/// A glue mix gliding down to 0 is cut to 0 below this (-80 dB), so the
+/// compressor stops running instead of chasing an exponential's tail.
+const GLUE_SILENT: f32 = 1e-4;
 
 /// The `DrumPunch` amount (0..1, 0.5 neutral) for a stored Transients
 /// value (0..100, 50 neutral): `TRANSIENTS_SPAN` of the punch's range
@@ -547,6 +553,8 @@ struct AudioState {
     /// seeded, so a reset plays the same kit again.
     rng: XorShift64Star,
     compressor: compressor::Compressor,
+    /// The compressor's mix, from the Glue knob.
+    glue: OnePoleSmoother,
     transients: transient_core::DrumPunch,
     /// This block's Transients changes, `(frame, value)` in time order,
     /// so the bus applies each on its own frame; fixed capacity, cleared
@@ -632,6 +640,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             cc_epoch_seen: 0,
             rng: XorShift64Star::new(RNG_SEED),
             compressor: compressor::Compressor::new(sample_rate as f32),
+            glue: OnePoleSmoother::new(0.0, GLUE_SMOOTH_MS, sample_rate as f32),
             transients,
             transients_changes: Vec::with_capacity(TRANSIENTS_CHANGES_CAPACITY),
             warmth: warmth::Warmth::new(sample_rate as f32),
@@ -959,6 +968,8 @@ unsafe extern "C" fn plugin_activate(
             pad.rebuild_pools(audio.sample_rate as f32);
         }
         audio.compressor = compressor::Compressor::new(audio.sample_rate as f32);
+        audio.glue = OnePoleSmoother::new(0.0, GLUE_SMOOTH_MS, audio.sample_rate as f32);
+        audio.glue.rearm();
         audio.sleep_gap.forget();
         // Allocates the lookahead ring: activate, never the callback.
         audio.transients.set_sample_rate(audio.sample_rate as f32);
@@ -993,6 +1004,7 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
         shared.reset_controllers(audio);
         audio.rng = XorShift64Star::new(RNG_SEED);
         audio.compressor.reset();
+        audio.glue.rearm();
         audio.transients.reset();
         audio.warmth.reset();
         audio.sleep_gap.forget();
@@ -1265,13 +1277,17 @@ fn process_bus(
     out_r: &mut [f32],
 ) {
     let glue = (shared.glue_amount.get() / 100.0).clamp(0.0, 1.0);
-    if glue > 0.0 {
+    inst.glue.follow(glue);
+    // Runs while Glue is up or still gliding down, so a Glue at rest at 0 costs nothing.
+    if inst.glue.target() > 0.0 || inst.glue.value() > 0.0 {
         // A fixed glue recipe (4:1, 25ms attack, 120ms release, -18dB
         // threshold); the knob only scales `mix`.
         for (l, r) in out_l.iter_mut().zip(out_r.iter_mut()) {
+            let mix = inst.glue.tick();
             inst.compressor
-                .process_stereo(l, r, -18.0, 4.0, 25.0, 120.0, 3.0, glue);
+                .process_stereo(l, r, -18.0, 4.0, 25.0, 120.0, 3.0, mix);
         }
+        inst.glue.cut_below(GLUE_SILENT);
     }
 
     // Always runs, 50 % included: its delay is the latency the host
@@ -2784,6 +2800,61 @@ mod handoff_tests {
             (h ^ r.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
         });
         assert_eq!(hash, 0x2223_82ec_155c_f1cb);
+    }
+
+    /// A quiet steady sample sits under the Glue threshold, so the bus output is the
+    /// sample times (1 + 0.41 * Glue): its steps are the Glue trajectory.
+    #[test]
+    fn a_glue_move_glides_and_a_glue_at_zero_costs_nothing() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("glue_glide");
+        let held = dir.join("held.wav");
+        write_wav(&held, 192_000, 328);
+        let plugin = Plugin::new();
+        assert!(plugin.load_pad(0, held.to_str().unwrap()));
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let mut run = |blocks: usize, keys: &[i16]| -> Vec<f32> {
+            let mut out = Vec::new();
+            for block in 0..blocks {
+                plugin.process_into(&mut l, &mut r, if block == 0 { keys } else { &[] });
+                out.extend_from_slice(&l);
+            }
+            out
+        };
+        let set_glue = |percent: f64| unsafe {
+            super::Plugin::shared_of(plugin.ptr).set_value(GLUE_PARAM_ID, percent)
+        };
+        let at_rest = run(100, &[FIRST_PAD_NOTE as i16]);
+        let level = *at_rest.last().unwrap();
+        assert!(level > 0.0);
+        let glue_is_idle = || unsafe { super::Plugin::audio_of(plugin.ptr).glue.value() == 0.0 };
+        assert!(
+            glue_is_idle(),
+            "Glue at rest at 0 leaves the compressor out"
+        );
+
+        set_glue(100.0);
+        let up = run(200, &[]);
+        let largest_step = up
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        // One-pole at 10 ms: the first step is 1/480 of the 0.41 jump; a jump is 0.41.
+        assert!(largest_step < 0.005 * level, "largest step {largest_step}");
+        assert!(*up.last().unwrap() > 1.4 * level, "Glue reached its gain");
+
+        set_glue(0.0);
+        let down = run(200, &[]);
+        let largest_step = down
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(largest_step < 0.005 * level, "largest step {largest_step}");
+        assert!(
+            glue_is_idle(),
+            "the compressor stops once Glue has faded out"
+        );
+        assert!((*down.last().unwrap() - level).abs() < 1e-4 * level);
     }
 
     /// What the host does for Export: the offline mode, then the restart

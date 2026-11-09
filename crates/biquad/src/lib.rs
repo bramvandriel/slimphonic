@@ -337,6 +337,8 @@ impl BiquadCascade {
 pub struct OnePoleSmoother {
     current: f32,
     target: f32,
+    /// Set by [`Self::rearm`]: the next [`Self::follow`] jumps instead of gliding.
+    rearmed: bool,
     /// Per-sample decay coefficient derived from the time constant —
     /// see [`OnePoleSmoother::new`].
     coeff: f32,
@@ -350,6 +352,7 @@ impl OnePoleSmoother {
         Self {
             current: initial,
             target: initial,
+            rearmed: false,
             coeff,
         }
     }
@@ -360,6 +363,30 @@ impl OnePoleSmoother {
 
     pub fn target(&self) -> f32 {
         self.target
+    }
+
+    /// For activate and reset: the next [`Self::follow`] takes its target at once.
+    pub fn rearm(&mut self) {
+        self.rearmed = true;
+    }
+
+    /// [`Self::set_target`], except the first call after [`Self::rearm`] jumps, so a
+    /// state loaded into a fresh instance starts at its value instead of gliding
+    /// from the default.
+    pub fn follow(&mut self, target: f32) {
+        if self.rearmed {
+            self.snap(target);
+        } else {
+            self.set_target(target);
+        }
+    }
+
+    /// Jumps to a target of 0 once within `epsilon` of it, so a fade-out ends
+    /// exactly there instead of chasing the exponential's tail.
+    pub fn cut_below(&mut self, epsilon: f32) {
+        if self.target == 0.0 && self.current < epsilon {
+            self.snap(0.0);
+        }
     }
 
     /// Advances one sample toward `target` and returns the new value.
@@ -390,6 +417,7 @@ impl OnePoleSmoother {
     pub fn snap(&mut self, value: f32) {
         self.current = value;
         self.target = value;
+        self.rearmed = false;
     }
 }
 
@@ -1268,6 +1296,23 @@ mod tests {
             5.0,
             "a snapped smoother must not glide away from the value it was just snapped to"
         );
+    }
+
+    #[test]
+    fn the_first_value_after_rearm_is_taken_at_once_and_later_ones_glide() {
+        let mut smoother = OnePoleSmoother::new(1.0, 10.0, SR);
+        smoother.follow(0.5);
+        assert!(smoother.tick() > 0.99, "without a rearm it glides");
+        smoother.rearm();
+        smoother.follow(0.25);
+        assert_eq!(smoother.tick(), 0.25);
+        smoother.follow(1.0);
+        let next = smoother.tick();
+        assert!(next > 0.25 && next < 0.26, "later ones glide: {next}");
+        smoother.snap(1e-5);
+        smoother.follow(0.0);
+        smoother.cut_below(1e-4);
+        assert_eq!(smoother.value(), 0.0);
     }
 
     #[test]
