@@ -314,15 +314,10 @@ pub struct TrackHandle {
     /// The instrument's highest per-block CPU load since the GUI last took
     /// it, as a percentage of the block's real-time budget.
     pub(super) instrument_cpu_load: AtomicF32,
-    /// Whether the instrument implements a native GUI, cached after the
-    /// first check (VST3 answers by creating a view). Reset by
-    /// `set_instrument`: the answer belongs to one plugin, not the track.
-    pub(super) gui_supported_cache: crate::plugin_gui::GuiSupportedCache,
-    /// The instrument's main-thread half (`plugin_gui::NativeGui`; a CLAP
-    /// `ClapMainThread` or a VST3 `Vst3Gui`), behind its own mutex so GUI
-    /// upkeep and state saves never contend with `process()`. Replaced
-    /// together with `instrument` by `set_instrument`.
-    pub(super) native_gui: Mutex<Option<Box<dyn crate::plugin_gui::NativeGui>>>,
+    /// The instrument's main-thread half and the calls that reach it, so GUI upkeep and state
+    /// saves never contend with `process()`. Replaced together with `instrument` by
+    /// `set_instrument`.
+    pub(super) host: crate::plugin_host::PluginHost,
     /// Live note/controller events from the MIDI thread and the GUI,
     /// drained by the audio thread while it holds `instrument` — see
     /// `live_events`. Nothing outside the callback locks `instrument`
@@ -418,7 +413,7 @@ pub(super) fn controller_slot(
 /// `ClapPluginCore` goes with whichever half is dropped last.
 impl Drop for TrackHandle {
     fn drop(&mut self) {
-        drop(self.native_gui.lock_ignore_poison().take());
+        self.host.drop_native_gui();
     }
 }
 
@@ -519,8 +514,7 @@ impl TrackHandle {
             )),
             sidechain_wait: Mutex::new(super::stereo_delay::StereoDelay::new()),
             instrument_cpu_load: AtomicF32::new(0.0),
-            gui_supported_cache: Default::default(),
-            native_gui: Mutex::new(None),
+            host: Default::default(),
             live_events: crate::live_events::LiveEventQueue::new(),
             readouts: Mutex::new(Arc::new(Default::default())),
             instrument_latency: AtomicU32::new(0),
@@ -941,13 +935,7 @@ impl TrackHandle {
             clamp_plugin_latency(latency, "Instrument"),
             Ordering::Relaxed,
         );
-        let old_gui = {
-            let mut guard = self.native_gui.lock_ignore_poison();
-            // Under the same lock as the swap: the old plugin's answer
-            // (a GUI-less Triadic Synth's "no") never describes the new one.
-            self.gui_supported_cache.reset();
-            std::mem::replace(&mut *guard, native_gui)
-        };
+        let old_gui = self.host.replace_native_gui(native_gui);
         let old_instrument = {
             let mut guard = self.instrument.lock_structural();
             // Holding `instrument`, this thread is the queue's consumer —
@@ -1011,7 +999,7 @@ impl TrackHandle {
             slot.as_mut()
                 .is_none_or(|instrument| instrument.reactivate(rate))
         });
-        if let Some(latency) = self.with_native_gui_mut(|gui| gui.query_latency()) {
+        if let Some(latency) = self.host.query_latency() {
             self.instrument_latency.store(
                 clamp_plugin_latency(latency, "Instrument"),
                 Ordering::Relaxed,
@@ -1027,8 +1015,7 @@ impl TrackHandle {
         &self,
         heartbeat: Option<&AtomicU64>,
     ) -> Option<crate::plugin_gui::RestartReport> {
-        let report =
-            self.with_restart_context(heartbeat, |gui, ctx| gui.service_restart(ctx))??;
+        let report = self.host.service_restart(&self.instrument, heartbeat)?;
         self.follow_instrument_restart(report)
     }
 
@@ -1036,8 +1023,9 @@ impl TrackHandle {
     /// or back, as `EffectSlot::set_render_offline` does for an effect.
     /// Returns whether it can only run in real time.
     pub fn set_render_offline(&self, offline: bool, heartbeat: Option<&AtomicU64>) -> bool {
-        let Some(switch) =
-            self.with_restart_context(heartbeat, |gui, ctx| gui.set_render_offline(offline, ctx))
+        let Some(switch) = self
+            .host
+            .set_render_offline(&self.instrument, offline, heartbeat)
         else {
             return false;
         };
@@ -1047,41 +1035,13 @@ impl TrackHandle {
         switch.hard_realtime
     }
 
-    /// Runs `f` on the main-thread half with a `RestartContext` that takes
-    /// the instrument's audio lock as the audio thread's stand-in.
-    fn with_restart_context<R>(
-        &self,
-        heartbeat: Option<&AtomicU64>,
-        f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui, &crate::plugin_gui::RestartContext) -> R,
-    ) -> Option<R> {
-        let with_audio_lock = |f: &mut dyn FnMut()| {
-            crate::lock::as_audio_thread(|| match self.instrument.try_lock_audio() {
-                Ok(_held) => {
-                    f();
-                    true
-                }
-                Err(_) => false,
-            })
-        };
-        let ctx = crate::plugin_gui::RestartContext {
-            heartbeat,
-            with_audio_lock: &with_audio_lock,
-        };
-        self.with_native_gui_mut(|gui| f(gui, &ctx))
-    }
-
     /// Stores a finished restart's latency for delay compensation.
     fn follow_instrument_restart(
         &self,
         report: crate::plugin_gui::RestartReport,
     ) -> Option<crate::plugin_gui::RestartReport> {
-        use crate::plugin_gui::RestartReport;
-        let latency = match report {
-            RestartReport::Restarted { latency, .. } | RestartReport::Reloaded { latency, .. } => {
-                latency
-            }
-            RestartReport::Refused { .. } => 0,
-            RestartReport::GaveUp => return Some(report),
+        let Some((latency, _)) = crate::plugin_host::settled(report) else {
+            return Some(report);
         };
         self.instrument_latency.store(
             clamp_plugin_latency(latency, "Instrument"),
@@ -1091,10 +1051,7 @@ impl TrackHandle {
     }
 
     pub fn refresh_instrument_latency(&self) {
-        if let Some(latency) = self
-            .with_native_gui_mut(|gui| gui.latency_if_due())
-            .flatten()
-        {
+        if let Some(latency) = self.host.latency_if_due() {
             self.instrument_latency.store(
                 clamp_plugin_latency(latency, "Instrument"),
                 Ordering::Relaxed,
@@ -1437,26 +1394,12 @@ impl TrackHandle {
         &self,
         heartbeat: Option<&AtomicU64>,
     ) -> Option<crate::plugin_source::SavedPluginState> {
-        #[cfg(test)]
-        crate::app_state::count_state_fetch();
-        match heartbeat {
-            Some(heartbeat) => {
-                self.with_native_gui_mut(|gui| gui.await_param_delivery(heartbeat))?;
-            }
-            None => {
-                // Busy only if something renders it after all; the save
-                // goes ahead either way.
-                let _ = crate::audio_role::run_as_audio_role(|| {
-                    self.instrument
-                        .try_lock_audio()
-                        .ok()?
-                        .as_mut()?
-                        .flush_params_offline();
-                    Some(())
-                });
-            }
-        }
-        self.with_native_gui_mut(|gui| gui.save_state()).flatten()
+        self.host
+            .save_state(&self.instrument, heartbeat, |instrument| {
+                if let Some(instrument) = instrument {
+                    instrument.flush_params_offline();
+                }
+            })
     }
 
     /// Loads `state` into the live instrument (an undo step that changed its state but kept
@@ -1472,8 +1415,7 @@ impl TrackHandle {
         &self,
         f: impl FnOnce(&mut crate::clap_host::ClapMainThread) -> R,
     ) -> Option<R> {
-        self.with_native_gui_mut(|gui| gui.as_clap_main_mut().map(f))
-            .flatten()
+        self.host.with_clap_main_thread(f)
     }
 
     /// Tests only: the instrument's lock, for holding it the way a busy
@@ -1515,13 +1457,12 @@ impl TrackHandle {
         &self,
         f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui) -> R,
     ) -> Option<R> {
-        let mut guard = self.native_gui.lock_ignore_poison();
-        Some(f(&mut **guard.as_mut()?))
+        self.host.with_native_gui_mut(f)
     }
 
     /// See `gui_supported_cache`'s own field doc comment.
     pub fn gui_supported_cache(&self) -> &crate::plugin_gui::GuiSupportedCache {
-        &self.gui_supported_cache
+        &self.host.gui_supported_cache
     }
 
     /// Test-only: renders the instrument directly, without the callback.

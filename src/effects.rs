@@ -752,10 +752,6 @@ pub struct EffectSlot {
     /// notes to end, so a slot without a pick and without notes in flight
     /// is not even looked at.
     pub note_input_busy: AtomicBool,
-    /// Whether the plugin implements `clap.gui` x11 embedding, cached after
-    /// the first check, so a transient `try_lock` miss can't read as "no
-    /// GUI" and hide a native window for a frame (Vital flickers).
-    pub gui_supported_cache: crate::plugin_gui::GuiSupportedCache,
     /// Meter/recorder values the audio thread publishes after each
     /// `process()` — the GUI reads these instead of locking `processor`
     /// every frame (see `plugin_readouts`).
@@ -774,13 +770,11 @@ pub struct EffectSlot {
     #[allow(dead_code)]
     pub preset_load_supported: bool,
     pub context_menu_supported: bool,
-    /// The plugin's main-thread half (`plugin_gui::NativeGui`: a CLAP
-    /// `ClapMainThread` or a VST3 `Vst3Gui`), behind its own mutex the
-    /// audio thread never touches. `None` for LADSPA.
-    pub native_gui: Mutex<Option<Box<dyn crate::plugin_gui::NativeGui>>>,
+    /// The plugin's main-thread half and the calls that reach it.
+    pub host: crate::plugin_host::PluginHost,
     /// The plugin's latency in samples, which the audio thread sums
     /// without locking `processor`. Set before the slot can be published
-    /// and refreshed through `native_gui` (`refresh_latency`).
+    /// and refreshed through `host` (`refresh_latency`).
     pub latency: AtomicU32,
     /// Delays this slot's sidechain tap to line up with the slot's own
     /// audio (see `EffectChain::process`). Sized when a source is chosen,
@@ -817,7 +811,7 @@ fn find_own_bypass(controls: &[EffectControl]) -> usize {
 /// See `audio::TrackHandle`'s `Drop`: the main-thread half goes first.
 impl Drop for EffectSlot {
     fn drop(&mut self) {
-        drop(self.native_gui.lock_ignore_poison().take());
+        self.host.drop_native_gui();
     }
 }
 
@@ -876,8 +870,8 @@ impl EffectSlot {
                 None,
             )
         };
-        let mut native_gui = native_gui;
-        let latency = native_gui.as_mut().map_or(0, |gui| gui.query_latency());
+        let host = crate::plugin_host::PluginHost::new(native_gui);
+        let latency = host.query_latency().unwrap_or(0);
         let latency = crate::audio::clamp_plugin_latency(latency, &display_name);
         Arc::new(Self {
             id: fresh_effect_id(),
@@ -899,13 +893,12 @@ impl EffectSlot {
             midi_epoch: AtomicU32::new(0),
             note_input: Mutex::new(None),
             note_input_busy: AtomicBool::new(false),
-            gui_supported_cache: Default::default(),
             readouts,
             has_sidechain_port: AtomicBool::new(has_sidechain_port),
             has_note_port: AtomicBool::new(has_note_port),
             preset_load_supported,
             context_menu_supported,
-            native_gui: Mutex::new(native_gui),
+            host,
             latency: AtomicU32::new(latency),
             sidechain_delay: Mutex::new(None),
             missing: None,
@@ -995,9 +988,7 @@ impl EffectSlot {
         &self,
         heartbeat: Option<&std::sync::atomic::AtomicU64>,
     ) -> Option<crate::plugin_gui::RestartReport> {
-        let report = self
-            .with_restart_context(heartbeat, |gui, ctx| gui.service_restart(ctx))
-            .flatten();
+        let report = self.host.service_restart(&self.processor, heartbeat);
         // A VST3 `kParamTitlesChanged` (no cycle) may have re-read the flags.
         self.refresh_own_bypass();
         self.follow_restart(report?)
@@ -1011,8 +1002,9 @@ impl EffectSlot {
         offline: bool,
         heartbeat: Option<&std::sync::atomic::AtomicU64>,
     ) -> bool {
-        let Some(switch) =
-            self.with_restart_context(heartbeat, |gui, ctx| gui.set_render_offline(offline, ctx))
+        let Some(switch) = self
+            .host
+            .set_render_offline(&self.processor, offline, heartbeat)
         else {
             return false;
         };
@@ -1020,29 +1012,6 @@ impl EffectSlot {
             self.follow_restart(report);
         }
         switch.hard_realtime
-    }
-
-    /// Runs `f` on the main-thread half with a `RestartContext` that takes
-    /// this slot's audio lock as the audio thread's stand-in.
-    fn with_restart_context<R>(
-        &self,
-        heartbeat: Option<&std::sync::atomic::AtomicU64>,
-        f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui, &crate::plugin_gui::RestartContext) -> R,
-    ) -> Option<R> {
-        let with_audio_lock = |f: &mut dyn FnMut()| {
-            crate::lock::as_audio_thread(|| match self.processor.try_lock_audio() {
-                Ok(_held) => {
-                    f();
-                    true
-                }
-                Err(_) => false,
-            })
-        };
-        let ctx = crate::plugin_gui::RestartContext {
-            heartbeat,
-            with_audio_lock: &with_audio_lock,
-        };
-        self.with_native_gui_mut(|gui| f(gui, &ctx))
     }
 
     /// Stores a finished restart's latency (delay compensation picks that
@@ -1053,18 +1022,8 @@ impl EffectSlot {
         &self,
         report: crate::plugin_gui::RestartReport,
     ) -> Option<crate::plugin_gui::RestartReport> {
-        use crate::plugin_gui::RestartReport;
-        let (latency, has_sidechain) = match report {
-            RestartReport::Restarted {
-                latency,
-                has_sidechain,
-            }
-            | RestartReport::Reloaded {
-                latency,
-                has_sidechain,
-            } => (latency, has_sidechain),
-            RestartReport::Refused { has_sidechain } => (0, has_sidechain),
-            RestartReport::GaveUp => return Some(report),
+        let Some((latency, has_sidechain)) = crate::plugin_host::settled(report) else {
+            return Some(report);
         };
         self.latency.store(
             crate::audio::clamp_plugin_latency(latency, &self.display_name),
@@ -1083,8 +1042,7 @@ impl EffectSlot {
         &self,
         f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui) -> R,
     ) -> Option<R> {
-        let mut guard = self.native_gui.lock_ignore_poison();
-        Some(f(&mut **guard.as_mut()?))
+        self.host.with_native_gui_mut(f)
     }
 
     /// Runs `f` on a CLAP slot's main-thread half. Never touches
@@ -1093,8 +1051,7 @@ impl EffectSlot {
         &self,
         f: impl FnOnce(&mut crate::clap_host::ClapMainThread) -> R,
     ) -> Option<R> {
-        self.with_native_gui_mut(|gui| gui.as_clap_main_mut().map(f))
-            .flatten()
+        self.host.with_clap_main_thread(f)
     }
 
     /// The plugin's whole saved state for a project save or an undo step,
@@ -1107,28 +1064,14 @@ impl EffectSlot {
         &self,
         heartbeat: Option<&AtomicU64>,
     ) -> Option<crate::plugin_source::SavedPluginState> {
-        #[cfg(test)]
-        crate::app_state::count_state_fetch();
-        match heartbeat {
-            Some(heartbeat) => {
-                self.with_native_gui_mut(|gui| gui.await_param_delivery(heartbeat))?;
-            }
-            None => {
-                let _ = crate::audio_role::run_as_audio_role(|| {
-                    self.processor.try_lock_audio().ok()?.flush_params_offline();
-                    Some(())
-                });
-            }
-        }
-        self.with_native_gui_mut(|gui| gui.save_state()).flatten()
+        self.host.save_state(&self.processor, heartbeat, |effect| {
+            effect.flush_params_offline()
+        })
     }
 
     /// Main thread, once per frame: see `NativeGui::latency_if_due`.
     pub fn refresh_latency(&self) {
-        if let Some(latency) = self
-            .with_native_gui_mut(|gui| gui.latency_if_due())
-            .flatten()
-        {
+        if let Some(latency) = self.host.latency_if_due() {
             self.latency.store(
                 crate::audio::clamp_plugin_latency(latency, &self.display_name),
                 Ordering::Relaxed,
@@ -1293,7 +1236,7 @@ impl EffectSlot {
     /// GUI hidden too long); the caller updates the app-level recreate
     /// cooldown. Mirrors `Track::close_editor`.
     pub fn close_editor(&self) {
-        self.with_native_gui_mut(|gui| gui.destroy());
+        self.host.with_native_gui_mut(|gui| gui.destroy());
         *self.embedded_gui.lock_ignore_poison() = None;
         *self.gui_hidden_since.lock_ignore_poison() = None;
         self.show_editor.store(false, Ordering::Relaxed);

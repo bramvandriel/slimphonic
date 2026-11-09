@@ -111,6 +111,9 @@ mod plugin_category;
 mod plugin_files;
 mod plugin_format;
 mod plugin_gui;
+mod plugin_host;
+#[cfg(test)]
+mod plugin_host_tests;
 mod plugin_key;
 mod plugin_library;
 mod plugin_lifecycle;

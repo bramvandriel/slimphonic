@@ -23,6 +23,8 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_files.rs` | `ProjectFiles`: maps files a plugin's state names between their place and the project folder. |
 | `plugin_format.rs` | `PluginFormat`, `FormatSpec`: the format registry the format-neutral code reads instead of naming a format. |
 | `plugin_gui.rs` | `NativeGui` trait: the format-agnostic native-GUI surface, `RestartContext`, `RestartReport`. |
+| `plugin_host.rs` | `PluginHost`: the main-thread half and its calls, owned by `EffectSlot` and `TrackHandle`. |
+| `plugin_host_tests.rs` | Test-only: an effect slot and an instrument track through one host. |
 | `plugin_key.rs` | `PluginKey`: the one stable plugin identity (`clap:`, `vst3:`, `ladspa:`), parsed and printed. |
 | `plugin_library.rs` | Opening a plugin's shared library eagerly, never unloading CLAP/VST3, and the module entry lock. |
 | `plugin_lifecycle.rs` | `PluginLifecycle`: the inactive/active/processing gate for whether the audio thread may call the plugin. |
@@ -147,6 +149,13 @@ LADSPA: nothing.
 
 ## Restarts
 
+- **`PluginHost` (`plugin_host.rs`) is the GUI-side host an effect slot and an
+  instrument track each own once**: the `NativeGui` main-thread half, the
+  GUI-support cache, and the restart, offline-render, state-save and latency calls.
+  The audio half stays with its owner behind its `AudioMutex`; a restart or a
+  save takes that mutex as a parameter, so the host is not generic over it.
+  What a restart stores (the slot's sidechain and note-port flags, a track's
+  latency) stays on the owner (`plugin_host::settled` reads the report).
 - **A plugin's restart takes no lock** (`plugin_restart.rs`, both
   formats; Bram: right away, also while playing). CLAP
   `request_restart`, an audio-ports/note-ports rescan that needs the

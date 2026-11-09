@@ -57,7 +57,7 @@ impl NativeGuiOwner for effects::EffectSlot {
         self.with_native_gui_mut(f)
     }
     fn gui_supported_cache(&self) -> &crate::plugin_gui::GuiSupportedCache {
-        &self.gui_supported_cache
+        &self.host.gui_supported_cache
     }
 }
 
