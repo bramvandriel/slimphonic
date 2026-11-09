@@ -360,17 +360,36 @@ fn source_to_data(source: &PluginSource) -> project::PluginSourceData {
     }
 }
 
-/// A plugin's saved state, if `state_path` names one. A missing or corrupt
-/// file is silently `None` (the plugin then loads from its saved `params`),
-/// the same best-effort spirit as a plugin declining to give its state in
-/// the first place.
+/// A plugin's saved state, if `state_path` names one. A file that is missing,
+/// unreadable or undecodable is one of the load's `warnings` (named by `owner`)
+/// and the plugin then loads from its saved `params`; no `state_path`, or a
+/// format that keeps no state (LADSPA), is silent.
 pub(crate) fn read_saved_state(
     dir: &Path,
     source: &PluginSource,
     state_path: Option<&str>,
+    owner: &str,
+    warnings: &mut LoadWarnings,
 ) -> Option<SavedPluginState> {
-    let bytes = std::fs::read(dir.join(state_path?)).ok()?;
-    source.decode_state(bytes)
+    let path = dir.join(state_path?);
+    let state = std::fs::read(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| {
+            source
+                .decode_state(bytes)
+                .ok_or_else(|| "undecodable".to_string())
+        });
+    match state {
+        Ok(state) => Some(state),
+        Err(_) if matches!(source, PluginSource::Ladspa { .. }) && path.is_file() => None,
+        Err(why) => {
+            warnings.push(format!(
+                "{owner}'s saved state file {} is missing or unreadable ({why}); loaded its saved parameter values (File > Revert to… has earlier copies)",
+                path.display()
+            ));
+            None
+        }
+    }
 }
 
 /// One loaded plugin's record, its saved state (if any) written to
@@ -1197,7 +1216,13 @@ impl SlimphonicApp {
             {
                 let source = source_from_data(&plugin.source);
                 let sample_path_abs = sample_path.map(|rel| dir.join(rel));
-                let saved_state = read_saved_state(&dir, &source, plugin.state_path.as_deref());
+                let saved_state = read_saved_state(
+                    &dir,
+                    &source,
+                    plugin.state_path.as_deref(),
+                    &format!("track {}: {}", idx + 1, plugin.display_name),
+                    &mut warnings,
+                );
                 let mut sample_warnings = LoadWarnings::default();
                 let had_state = saved_state.is_some();
                 let owner = StateOwner::Instrument(self.tracks[idx].id);
@@ -2918,6 +2943,9 @@ mod input_knob_tests;
 /// `plugin_source::SavedPluginState` and `NativeGui::save_state` are for.
 #[cfg(test)]
 mod plugin_state_round_trip_tests;
+
+#[cfg(test)]
+mod saved_state_tests;
 
 #[cfg(test)]
 mod sample_clip_fields_tests;

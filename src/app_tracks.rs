@@ -1455,6 +1455,8 @@ impl SlimphonicApp {
             project_dir,
             &source,
             plugin.state_path.as_deref(),
+            &format!("effect {}", plugin.display_name),
+            warnings,
         );
         let attempt = if self.save.safe_mode {
             self.save.safe_mode_kept += 1;

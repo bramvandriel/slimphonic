@@ -88,6 +88,7 @@ Paths are relative to `src/`.
 | `app_project_io/track_id_tests.rs` | Test-only: track ids through save, load and undo. |
 | `app_project_io/input_knob_tests.rs` | Test-only: input knobs through a project file. |
 | `app_project_io/plugin_state_round_trip_tests.rs` | Test-only: every format's saved plugin state through one project file. |
+| `app_project_io/saved_state_tests.rs` | Test-only: a missing or corrupt plugin state file is one load warning. |
 | `app_project_io/tempo_range_tests.rs` | Test-only: a song tempo outside `TEMPO_RANGE` (or NaN) loads clamped with one warning line. |
 | `app_project_io/clip_mode_tests.rs` | Test-only: an automation clip's `domain` and `mode` round trip; a clip without or with an unknown one is reported and dropped with its placements. |
 | `app_project_io/sample_clip_fields_tests.rs` | Test-only: sample-clip fields through a project file. |
