@@ -247,9 +247,12 @@ unsafe extern "C" fn feh_release(this: *mut c_void) -> u32 {
         prev - 1
     }
 }
-unsafe extern "C" fn feh_on_fd_is_set(this: *mut c_void, _fd: i32) {
+unsafe extern "C" fn feh_on_fd_is_set(this: *mut c_void, fd: i32) {
     let s = &*(this as *mut FakeEventHandler);
     s.calls.set(s.calls.get() + 1);
+    // Takes what made it ready, as a handler does; else it is called again.
+    let mut byte = 0u8;
+    libc::read(fd, (&mut byte as *mut u8).cast(), 1);
     if let Some(run_loop) = s.run_loop.get() {
         let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
         for handler in s.unregister.borrow().iter() {
@@ -346,6 +349,7 @@ fn an_event_handler_unregistering_others_inside_its_call_is_safe() {
         let fake_a = &*(a as *const FakeEventHandler);
         fake_a.run_loop.set(Some(run_loop));
         *fake_a.unregister.borrow_mut() = vec![a, b];
+        libc::write(a_write, b"x".as_ptr().cast(), 1);
         libc::write(b_write, b"x".as_ptr().cast(), 1);
         pump_host_frame(frame_ptr);
         assert_eq!((calls(a), calls(b)), (2, 0), "b was unregistered by a");

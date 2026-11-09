@@ -37,6 +37,19 @@ const DUE_PER_SERVICE: usize = 16;
 /// display shows one (CLAP's spec asks that 30 Hz be allowed; this is 60).
 pub(crate) const MIN_TIMER_PERIOD: Duration = Duration::from_millis(16);
 
+/// Handler calls one ready fd gets in a single service while it stays ready
+/// after each: a plugin whose handler takes one queued item per call
+/// (a message queue behind a socket) drains a burst in one frame.
+const DRAIN_MAX_CALLS: usize = 256;
+/// Wall time after which no fd is called again within a service, so a
+/// handler that never drains cannot hold a GUI frame.
+#[cfg(not(test))]
+const DRAIN_MAX_TIME: Duration = Duration::from_millis(2);
+/// Tests count calls against `DRAIN_MAX_CALLS`; a loaded machine must not
+/// cut that short.
+#[cfg(test)]
+const DRAIN_MAX_TIME: Duration = Duration::from_secs(10);
+
 const FD_ALL: u32 = FD_READ | FD_WRITE | FD_ERROR;
 
 /// Why a registration was refused.
@@ -72,6 +85,19 @@ pub(crate) struct RunLoop<T, F> {
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Names the plugin in the log line for a given-up fd.
     label: String,
+}
+
+impl<F> Fd<F> {
+    /// The number to poll, and whether the plugin's number was closed and
+    /// reused (then none: `poll` skips the negative fd). Our `dup` when
+    /// watched, since the plugin's number may now name something else.
+    fn poll_target(&self) -> (RawFd, bool) {
+        match &self.watch {
+            Some(watch) if !watch.still_names(self.fd) => (-1, true),
+            Some(watch) => (watch.dup_fd(), false),
+            None => (self.fd, false),
+        }
+    }
 }
 
 impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
@@ -266,7 +292,9 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
 
     /// Polls every registered fd once (no wait) and calls `fire(key, fd,
     /// flags)` for each that is ready, `flags` being what happened (`FD_*`;
-    /// an error or hang-up is always reported as `FD_ERROR`). An fd that
+    /// an error or hang-up is always reported as `FD_ERROR`). An fd with
+    /// more to read after its call is called again, up to `DRAIN_MAX_CALLS` and
+    /// `DRAIN_MAX_TIME` for the service. An fd that
     /// was closed behind the loop's back (or closed, and its number reused:
     /// a watched fd is polled through the waker's `dup`, and its number
     /// checked against it) is reported once as an error and
@@ -291,20 +319,12 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
         let mut count = 0;
         for entry in (*this).fds.iter().take(MAX_FDS) {
             keys[count] = Some((entry.key, entry.fd));
-            // Our `dup` when watched: the plugin's number may have been
-            // closed and reused, and then names something else, which is
-            // reported as closed. `poll` skips the negative fd.
-            let fd = match &entry.watch {
-                Some(watch) if !watch.still_names(entry.fd) => {
-                    stale[count] = true;
-                    -1
-                }
-                Some(watch) => watch.dup_fd(),
-                None => entry.fd,
-            };
+            let (fd, is_stale) = entry.poll_target();
+            stale[count] = is_stale;
             asked[count] = (fd, entry.interest);
             count += 1;
         }
+        let started = Instant::now();
         let mut called = 0;
         let mut polled = [Ready::default(); MAX_FDS];
         let ready = poll_ready(&asked[..count], &mut polled[..count]);
@@ -342,6 +362,17 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
                 if flags != 0 {
                     fire(key, fd, flags);
                     called += 1;
+                    if !closed {
+                        let mut calls = 1;
+                        while calls < DRAIN_MAX_CALLS && started.elapsed() < DRAIN_MAX_TIME {
+                            let Some(again) = (*this).ready_again(key, fd) else {
+                                break;
+                            };
+                            fire(key, fd, again);
+                            called += 1;
+                            calls += 1;
+                        }
+                    }
                 }
                 // After its last call: the handler stays alive for it.
                 if closed {
@@ -353,6 +384,20 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
         called
     }
 
+    /// What `fd` under `key` is ready for right now, if it is still
+    /// registered and has more to read. Only reading is drained: a
+    /// writable fd is always ready, and an error alone (a hang-up) is told
+    /// once per service.
+    fn ready_again(&self, key: F, fd: RawFd) -> Option<u32> {
+        let entry = self.fds.iter().find(|e| e.key == key && e.fd == fd)?;
+        let (target, _) = entry.poll_target();
+        let mut polled = [Ready::default()];
+        poll_ready(&[(target, entry.interest)], &mut polled);
+        let ready = polled[0].flags;
+        (ready & entry.interest & FD_READ != 0 && !polled[0].closed)
+            .then_some(ready & (entry.interest | FD_ERROR))
+    }
+
     /// Rearms every watch the waker fired since the last service; logs an
     /// fd whose wakes it backs off.
     fn rearm_watches(&mut self) {
@@ -362,10 +407,11 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
             };
             if watch.rearm() == Rearm::BackedOff {
                 eprintln!(
-                    "[plugin] {}: fd {} stays ready after being serviced {} times in a row; \
-                     woken for it at most every {} ms until it drains",
+                    "[plugin] {}: fd {} stays ready after {} handler calls in each of {} services \
+                     in a row; woken for it at most every {} ms until it drains",
                     self.label,
                     entry.fd,
+                    DRAIN_MAX_CALLS,
                     crate::fd_waker::UNDRAINED_LIMIT,
                     crate::fd_waker::BACKOFF_INTERVAL.as_millis()
                 );
@@ -516,7 +562,12 @@ mod tests {
             libc::write(write, b"x".as_ptr().cast(), 1);
             libc::write(other_write, b"x".as_ptr().cast(), 1);
         }
-        unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f)), |_| {}) };
+        // Reads its byte, as a handler that serviced the fd would.
+        let drain = |k, fd, f| {
+            calls.push((k, fd, f));
+            read_byte(fd);
+        };
+        unsafe { Loop::service_fds(ptr, drain, |_| {}) };
         assert_eq!(calls, [(7, read, FD_READ)]);
         close(&[read, write, other_read, other_write]);
     }
@@ -590,7 +641,16 @@ mod tests {
         let mut calls = Vec::new();
 
         unsafe { libc::write(write, b"x".as_ptr().cast(), 1) };
-        unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f)), |_| {}) };
+        unsafe {
+            Loop::service_fds(
+                ptr,
+                |k, fd, f| {
+                    calls.push((k, fd, f));
+                    read_byte(fd);
+                },
+                |_| {},
+            )
+        };
         assert_eq!(calls, [(4, read, FD_READ)], "polled through the dup");
         calls.clear();
 
@@ -625,5 +685,119 @@ mod tests {
         unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f)), |_| {}) };
         assert_eq!(calls, [(3, read, FD_ERROR)]);
         assert!(!run_loop.borrow().has_fds());
+    }
+
+    fn write_bytes(fd: RawFd, count: usize) {
+        let bytes = vec![b'x'; count];
+        assert_eq!(
+            unsafe { libc::write(fd, bytes.as_ptr().cast(), count) },
+            count as isize
+        );
+    }
+
+    fn read_byte(fd: RawFd) {
+        let mut byte = 0u8;
+        unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) };
+    }
+
+    /// A handler that takes one queued item per call (a message queue
+    /// behind a socket) still empties a burst in the one service.
+    #[test]
+    fn a_handler_that_reads_one_byte_per_call_drains_a_burst_in_one_service() {
+        let run_loop = RefCell::new(Loop::new());
+        let (read, write) = pipe();
+        run_loop.borrow_mut().add_fd(1, read, FD_READ).unwrap();
+        write_bytes(write, 200);
+        let mut handled = 0;
+        let called = unsafe {
+            Loop::service_fds(
+                run_loop.as_ptr(),
+                |_, fd, _| {
+                    handled += 1;
+                    read_byte(fd);
+                },
+                |_| {},
+            )
+        };
+        assert_eq!((handled, called), (200, 200));
+        let mut out = [Ready::default()];
+        assert!(!poll_ready(&[(read, FD_READ)], &mut out), "emptied");
+        close(&[read, write]);
+    }
+
+    /// A handler that never reads is called `DRAIN_MAX_CALLS` times in a
+    /// service, not without end.
+    #[test]
+    fn the_drain_stops_at_its_budget() {
+        let run_loop = RefCell::new(Loop::new());
+        let (read, write) = pipe();
+        run_loop.borrow_mut().add_fd(1, read, FD_READ).unwrap();
+        write_bytes(write, 1);
+        let mut handled = 0;
+        unsafe { Loop::service_fds(run_loop.as_ptr(), |_, _, _| handled += 1, |_| {}) };
+        assert_eq!(handled, DRAIN_MAX_CALLS);
+        close(&[read, write]);
+    }
+
+    /// The fd waker still backs off an fd whose handler never drains it,
+    /// after the whole drain budget in each of `UNDRAINED_LIMIT` services.
+    #[test]
+    fn an_fd_that_never_drains_still_backs_off() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let run_loop = RefCell::new(Loop::new());
+        let woken = Arc::new(AtomicUsize::new(0));
+        let counter = woken.clone();
+        run_loop.borrow_mut().set_waker(
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }),
+            "test plugin",
+        );
+        let (read, write) = pipe();
+        run_loop.borrow_mut().add_fd(1, read, FD_READ).unwrap();
+        write_bytes(write, 1);
+        let ptr = run_loop.as_ptr();
+        for service in 1..=crate::fd_waker::UNDRAINED_LIMIT as usize {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while woken.load(Ordering::SeqCst) < service {
+                assert!(Instant::now() < deadline, "no wake for service {service}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut handled = 0;
+            unsafe { Loop::service_fds(ptr, |_, _, _| handled += 1, |_| {}) };
+            assert_eq!(handled, DRAIN_MAX_CALLS, "service {service}");
+        }
+        let watch = run_loop.borrow().fds[0]
+            .watch
+            .as_ref()
+            .unwrap()
+            .backed_off();
+        assert!(watch, "backed off");
+        run_loop.borrow_mut().take_fds();
+        close(&[read, write]);
+    }
+
+    /// A handler that unregisters its own fd is not called for it again,
+    /// though the fd is still ready.
+    #[test]
+    fn a_handler_that_unregisters_itself_mid_drain_is_not_called_again() {
+        let run_loop = RefCell::new(Loop::new());
+        let (read, write) = pipe();
+        run_loop.borrow_mut().add_fd(1, read, FD_READ).unwrap();
+        write_bytes(write, 10);
+        let ptr = run_loop.as_ptr();
+        let mut handled = 0;
+        unsafe {
+            Loop::service_fds(
+                ptr,
+                |key, _, _| {
+                    handled += 1;
+                    (*ptr).remove_fds_of(key);
+                },
+                |_| {},
+            )
+        };
+        assert_eq!(handled, 1);
+        close(&[read, write]);
     }
 }
