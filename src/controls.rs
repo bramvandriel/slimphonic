@@ -185,6 +185,10 @@ pub(crate) struct Controls {
     /// The user confirmed Alt+mouse reaches the app (the desktop's
     /// window-move binding was changed); only read on Linux.
     alt_mouse_ok: bool,
+    /// The preset last clicked, while no row has been edited since: two
+    /// presets can repair to the same choices, and this says which one the
+    /// user meant.
+    picked: Preset,
 }
 
 /// Whether this build is on a desktop whose window manager may reserve
@@ -200,7 +204,13 @@ impl Default for Controls {
 impl Controls {
     /// The named column; `Custom` is the Slimphonic default.
     pub(crate) fn preset(preset: Preset) -> Controls {
+        Controls::preset_with(preset, false)
+    }
+
+    /// The named column under the given Alt-with-the-mouse setting.
+    pub(crate) fn preset_with(preset: Preset, alt_mouse_ok: bool) -> Controls {
         let mut c = Controls::preset_unrepaired(preset);
+        c.alt_mouse_ok = alt_mouse_ok;
         c.repair();
         c
     }
@@ -258,22 +268,45 @@ impl Controls {
             rmb,
             rename,
             alt_mouse_ok: false,
+            picked: preset,
         }
     }
 
-    /// The named preset these choices equal, else `Custom`. A preset whose
-    /// Alt was substituted on a reserving desktop is no longer that preset.
+    /// The preset these choices are: the picked one while they still equal
+    /// its (repaired) column, else a named column they equal (one that kept
+    /// its Alt before one that lost it), else `Custom`.
     pub(crate) fn preset_of(&self) -> Preset {
-        Preset::NAMED
-            .into_iter()
-            .find(|p| {
-                let mut raw = Controls::preset_unrepaired(*p);
-                raw.alt_mouse_ok = self.alt_mouse_ok;
-                let mut other = raw;
-                other.repair();
-                other == raw && other == *self
-            })
+        let equals = |p: Preset| {
+            let mut column = Controls::preset_with(p, self.alt_mouse_ok);
+            column.picked = self.picked;
+            column == *self
+        };
+        std::iter::once(self.picked)
+            .chain(
+                Preset::NAMED
+                    .into_iter()
+                    .filter(|p| self.alt_replacement(*p).is_none()),
+            )
+            .chain(Preset::NAMED)
+            .find(|p| *p != Preset::Custom && equals(*p))
             .unwrap_or(Preset::Custom)
+    }
+
+    /// The modifier that stands in for Alt in `preset` on this desktop, when
+    /// the preset uses Alt and Alt with the mouse is reserved.
+    pub(crate) fn alt_replacement(&self, preset: Preset) -> Option<Modifier> {
+        if self.alt_press_usable() {
+            return None;
+        }
+        let raw = Controls::preset_unrepaired(preset);
+        let built = Controls::preset(preset);
+        [
+            (raw.precision, built.precision),
+            (raw.copy, built.copy),
+            (raw.select, built.select),
+        ]
+        .into_iter()
+        .find_map(|(asked, got)| (asked == Modifier::Alt).then_some(got))
     }
 
     pub(crate) fn precision(&self) -> Modifier {
@@ -319,34 +352,40 @@ impl Controls {
         if !self.press_modifier_available(m) {
             return;
         }
-        if self.copy == m {
-            self.copy = self.precision;
-        }
-        self.precision = m;
-        self.repair();
+        self.edited(|c| {
+            if c.copy == m {
+                c.copy = c.precision;
+            }
+            c.precision = m;
+            c.repair();
+        });
     }
 
     pub(crate) fn set_copy(&mut self, m: Modifier) {
         if !self.press_modifier_available(m) {
             return;
         }
-        if self.precision == m {
-            self.precision = self.copy;
-        }
-        self.copy = m;
-        self.repair();
+        self.edited(|c| {
+            if c.precision == m {
+                c.precision = c.copy;
+            }
+            c.copy = m;
+            c.repair();
+        });
     }
 
     pub(crate) fn set_select(&mut self, m: Modifier) {
         if !self.press_modifier_available(m) {
             return;
         }
-        self.select = m;
-        self.repair();
+        self.edited(|c| {
+            c.select = m;
+            c.repair();
+        });
     }
 
     pub(crate) fn set_rmb(&mut self, action: RmbAction) {
-        self.rmb = action;
+        self.edited(|c| c.rmb = action);
     }
 
     /// Shift+click renames only while Shift is not the selection modifier;
@@ -355,13 +394,41 @@ impl Controls {
         if gesture == RenameGesture::ShiftClick && !self.rename_shift_click_available() {
             return false;
         }
-        self.rename = gesture;
+        self.edited(|c| c.rename = gesture);
         true
     }
 
+    /// Ticking or unticking re-repairs a lit preset from its own column, so
+    /// it gets its Alt back (or loses it again); other schemes are repaired
+    /// where they stand.
     pub(crate) fn set_alt_mouse_ok(&mut self, ok: bool) {
-        self.alt_mouse_ok = ok;
-        self.repair();
+        match self.preset_of() {
+            Preset::Custom => {
+                self.alt_mouse_ok = ok;
+                self.repair();
+            }
+            lit => *self = Controls::preset_with(lit, ok),
+        }
+    }
+
+    /// Runs a change to the rows; a change that alters one makes the scheme
+    /// `Custom`.
+    fn edited(&mut self, change: impl FnOnce(&mut Controls)) {
+        let before = *self;
+        change(self);
+        if self.rows() != before.rows() {
+            self.picked = Preset::Custom;
+        }
+    }
+
+    fn rows(&self) -> (Modifier, Modifier, Modifier, RmbAction, RenameGesture) {
+        (
+            self.precision,
+            self.copy,
+            self.select,
+            self.rmb,
+            self.rename,
+        )
     }
 
     /// Re-establishes every rule after a change: precision and copy differ;
@@ -550,6 +617,7 @@ static CURRENT: RwLock<Controls> = RwLock::new(Controls {
     rmb: RmbAction::Delete,
     rename: RenameGesture::ShiftClick,
     alt_mouse_ok: false,
+    picked: Preset::Slimphonic,
 });
 
 #[cfg(test)]
@@ -614,6 +682,10 @@ impl Controls {
     /// produce a clash.
     pub(crate) fn from_setting(s: &ControlsSetting) -> Controls {
         let base = Controls::default();
+        let picked = Preset::NAMED
+            .into_iter()
+            .find(|p| p.id() == s.preset)
+            .unwrap_or(Preset::Custom);
         let mut c = Controls {
             precision: Modifier::from_id(&s.precision).unwrap_or(base.precision),
             copy: Modifier::from_id(&s.copy).unwrap_or(base.copy),
@@ -621,6 +693,7 @@ impl Controls {
             rmb: RmbAction::from_id(&s.rmb).unwrap_or(base.rmb),
             rename: RenameGesture::from_id(&s.rename).unwrap_or(base.rename),
             alt_mouse_ok: s.alt_mouse_ok,
+            picked,
         };
         c.repair();
         c
@@ -705,15 +778,39 @@ mod tests {
         for p in Preset::NAMED {
             let c = Controls::preset(p);
             valid(&c).unwrap();
-            if c.alt_press_usable()
-                || !matches!(p, Preset::Ableton | Preset::FlStudio | Preset::Cubase)
-            {
-                assert_eq!(c.preset_of(), p, "{p:?}");
-            }
+            assert_eq!(c.preset_of(), p, "{p:?}");
         }
         let mut c = Controls::preset(Preset::Bitwig);
         c.set_rmb(RmbAction::Delete);
         assert_eq!(c.preset_of(), Preset::Custom);
+    }
+
+    #[test]
+    fn the_picked_preset_survives_a_save_and_load() {
+        for p in Preset::NAMED {
+            for alt_ok in [false, true] {
+                let c = Controls::preset_with(p, alt_ok);
+                let back = Controls::from_setting(&c.to_setting());
+                assert_eq!(back.preset_of(), p, "{p:?} alt_ok {alt_ok}");
+            }
+        }
+        let mut edited = Controls::preset(Preset::Ableton);
+        edited.set_rmb(RmbAction::Delete);
+        let back = Controls::from_setting(&edited.to_setting());
+        assert_eq!(back.preset_of(), Preset::Custom);
+    }
+
+    #[test]
+    fn ticking_alt_works_restores_the_picked_presets_alt() {
+        for p in [Preset::Ableton, Preset::FlStudio, Preset::Cubase] {
+            let mut c = Controls::preset(p);
+            c.set_alt_mouse_ok(true);
+            assert_eq!(c, Controls::preset_with(p, true), "{p:?} keeps its Alt");
+            assert_eq!(c.preset_of(), p);
+            c.set_alt_mouse_ok(false);
+            assert_eq!(c, Controls::preset(p), "{p:?} loses it again");
+            assert_eq!(c.preset_of(), p);
+        }
     }
 
     #[test]

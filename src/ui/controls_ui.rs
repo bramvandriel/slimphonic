@@ -23,6 +23,8 @@ pub(crate) const CONTROLS_POPUP: &str = "controls_popup";
 const ALT_RESERVED_HINT: &str = "Linux desktops reserve Alt with the mouse for moving windows; \
 tick \"Alt with the mouse works on this desktop\" below if yours does not";
 
+const ALT_WORKS_LABEL: &str = "Alt with the mouse works on this desktop";
+
 /// Just under the widest rows, the modifier rows (label and three
 /// "Double-click"-wide pills, about 552 in all), so no row wraps.
 const DIALOG_WIDTH: f32 = 540.0;
@@ -82,12 +84,10 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
         let current = scheme.preset_of();
         for preset in Preset::NAMED {
             if button_pill(ui, preset.label(), current == preset, width)
-                .on_hover_text(preset_hint(preset))
+                .on_hover_text(preset_hint(scheme, preset))
                 .clicked()
             {
-                let mut picked = Controls::preset(preset);
-                picked.set_alt_mouse_ok(scheme.alt_mouse_ok());
-                *scheme = picked;
+                *scheme = Controls::preset_with(preset, scheme.alt_mouse_ok());
             }
         }
         // Custom only shows: it is what any edited row makes.
@@ -190,7 +190,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
 
     if ALT_MOUSE_RESERVED_HERE {
         let mut ok = scheme.alt_mouse_ok();
-        if checkbox_ui(ui, &mut ok, "Alt with the mouse works on this desktop")
+        if checkbox_ui(ui, &mut ok, ALT_WORKS_LABEL)
             .on_hover_text(
                 "Linux desktops reserve Alt with the mouse for moving windows, so Alt+click \
                  and Alt+drag never reach the app (Cinnamon: System Settings > Windows > \
@@ -246,7 +246,20 @@ fn modifier_row(
     ui.end_row();
 }
 
-fn preset_hint(preset: Preset) -> &'static str {
+/// The preset's description, plus what stands in for its Alt on this desktop.
+fn preset_hint(scheme: &Controls, preset: Preset) -> String {
+    let description = preset_description(preset);
+    match scheme.alt_replacement(preset) {
+        Some(m) => format!(
+            "{description}. On this desktop Alt with the mouse is replaced by {}: tick \
+             \"{ALT_WORKS_LABEL}\" to keep it",
+            m.label()
+        ),
+        None => description.to_string(),
+    }
+}
+
+fn preset_description(preset: Preset) -> &'static str {
     match preset {
         Preset::Slimphonic | Preset::Custom => {
             "Shift = precision, Ctrl = copy and select, right-click deletes, Shift+click renames"
@@ -315,6 +328,8 @@ mod tests {
 
     /// Clicks the pill whose label is `text` (press and release on separate frames).
     fn click_text(ctx: &egui::Context, scheme: &mut Controls, text: &str) {
+        // The first frame of a fresh context lays the preset row out narrower.
+        frame(ctx, scheme, Vec::new());
         let drawn = frame(ctx, scheme, Vec::new());
         let (_, pos) = drawn
             .iter()
@@ -328,6 +343,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         frame(ctx, scheme, vec![egui::Event::PointerMoved(pos)]);
+        frame(ctx, scheme, Vec::new());
         frame(ctx, scheme, vec![button(true)]);
         frame(ctx, scheme, vec![button(false)]);
         frame(ctx, scheme, Vec::new());
@@ -371,7 +387,7 @@ mod tests {
         assert_eq!(scheme.rmb(), RmbAction::Menu);
         click_text(&ctx, &mut scheme, "Double-click");
         assert_eq!(scheme.rename(), RenameGesture::DoubleClick);
-        // Those two picks happen to spell Bitwig's scheme: the preset row says so.
+        // Those two hand edits happen to spell Bitwig's scheme: the preset row says so.
         assert_eq!(scheme.preset_of(), Preset::Bitwig);
         click_text(&ctx, &mut scheme, "Ctrl");
         assert_eq!(
@@ -380,11 +396,54 @@ mod tests {
             "the first Ctrl pill is the copy row's"
         );
         click_text(&ctx, &mut scheme, "FL Studio");
-        if !ALT_MOUSE_RESERVED_HERE {
-            assert_eq!(scheme.preset_of(), Preset::FlStudio);
-        }
+        assert_eq!(scheme.preset_of(), Preset::FlStudio);
         assert_eq!(scheme.rmb(), RmbAction::Delete);
         assert_eq!(scheme.copy(), Modifier::Shift);
+    }
+
+    #[test]
+    fn clicking_each_preset_lights_that_preset_with_alt_reserved() {
+        let ctx = crate::fonts::context();
+        for preset in Preset::NAMED {
+            let mut scheme = Controls::preset_with(Preset::Custom, false);
+            click_text(&ctx, &mut scheme, preset.label());
+            assert_eq!(scheme.preset_of(), preset, "{preset:?}");
+            assert_eq!(scheme, Controls::preset(preset), "{preset:?} applied");
+        }
+    }
+
+    #[test]
+    fn clicking_ableton_keeps_ableton_although_it_repairs_to_bitwigs_scheme() {
+        let ctx = crate::fonts::context();
+        let mut scheme = Controls::default();
+        click_text(&ctx, &mut scheme, "Ableton");
+        assert_eq!(scheme.preset_of(), Preset::Ableton);
+        if ALT_MOUSE_RESERVED_HERE {
+            assert_eq!(scheme.precision(), Modifier::Shift, "Alt was replaced");
+        }
+    }
+
+    #[test]
+    fn a_hand_edit_after_a_preset_lights_custom() {
+        let ctx = crate::fonts::context();
+        let mut scheme = Controls::default();
+        click_text(&ctx, &mut scheme, "Ableton");
+        click_text(&ctx, &mut scheme, "RMB");
+        assert_eq!(scheme.preset_of(), Preset::Custom);
+    }
+
+    #[test]
+    fn a_preset_whose_alt_was_replaced_says_what_replaced_it() {
+        let reserved = Controls::preset(Preset::Ableton);
+        let hint = preset_hint(&reserved, Preset::Ableton);
+        assert_eq!(
+            hint.contains("replaced by Shift"),
+            ALT_MOUSE_RESERVED_HERE,
+            "{hint}"
+        );
+        assert!(!preset_hint(&reserved, Preset::Bitwig).contains("replaced"));
+        let ok = Controls::preset_with(Preset::Ableton, true);
+        assert!(!preset_hint(&ok, Preset::Ableton).contains("replaced"));
     }
 
     /// With Shift as the selection modifier the Shift+click rename pill is
