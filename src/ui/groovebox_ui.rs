@@ -8,6 +8,7 @@
 //! edits a working copy and hands it back as one edit with its gesture, so a drag is one
 //! undo step (`SlimphonicApp::apply_groovebox_edit`).
 
+use crate::one_shot::{JobPoll, OneShot};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -1249,7 +1250,7 @@ struct PadPeaks {
 /// (`None` for a file that does not decode, remembered so it is not decoded every frame).
 #[derive(Clone)]
 enum PeaksSlot {
-    Pending(Arc<std::sync::Mutex<Option<Option<PadPeaks>>>>),
+    Pending(Arc<OneShot<Option<PadPeaks>>>),
     Done(Option<PadPeaks>),
 }
 
@@ -1262,11 +1263,8 @@ pub(super) static PEAK_JOBS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::n
 fn start_pad_peaks(ctx: &egui::Context, path: String) -> PeaksSlot {
     #[cfg(test)]
     PEAK_JOBS.lock().unwrap().push(path.clone());
-    let slot = Arc::new(std::sync::Mutex::new(None));
-    let out = slot.clone();
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let found = audio_decode::decode_mono_or_stereo(std::path::Path::new(&path))
+    let spawned = OneShot::spawn("groovebox-pad-peaks", Some(ctx.clone()), move || {
+        audio_decode::decode_mono_or_stereo(std::path::Path::new(&path))
             .ok()
             .map(|decoded| {
                 let channels = usize::from(decoded.channels.max(1));
@@ -1281,11 +1279,13 @@ fn start_pad_peaks(ctx: &egui::Context, path: String) -> PeaksSlot {
                     secs: frames as f32 / decoded.sample_rate.max(1) as f32,
                     peaks: Arc::new(peaks),
                 }
-            });
-        *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
-        ctx.request_repaint();
+            })
     });
-    PeaksSlot::Pending(slot)
+    // A job that cannot start or dies is a file without peaks, like one that does not decode.
+    match spawned {
+        Ok(job) => PeaksSlot::Pending(Arc::new(job)),
+        Err(_) => PeaksSlot::Done(None),
+    }
 }
 
 /// The peaks of the sample on `pad`, computed once per file off the GUI thread and kept
@@ -1304,13 +1304,11 @@ fn pad_peaks(
         .data(|d| d.get_temp::<PeaksSlot>(cache_id))
         .unwrap_or_else(|| start_pad_peaks(ctx, path));
     let slot = match slot {
-        PeaksSlot::Pending(shared) => {
-            let landed = shared.lock().unwrap_or_else(|e| e.into_inner()).take();
-            match landed {
-                Some(found) => PeaksSlot::Done(found),
-                None => PeaksSlot::Pending(shared),
-            }
-        }
+        PeaksSlot::Pending(job) => match job.poll() {
+            JobPoll::Done(found) => PeaksSlot::Done(found),
+            JobPoll::Lost => PeaksSlot::Done(None),
+            JobPoll::Pending => PeaksSlot::Pending(job),
+        },
         done => done,
     };
     ctx.data_mut(|d| d.insert_temp(cache_id, slot.clone()));

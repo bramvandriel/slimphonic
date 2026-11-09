@@ -2,8 +2,8 @@
 //! again after a Stop, and, when that is not enough, the one-click raise of
 //! RealtimeKit's per-user thread limit through `pkexec`.
 
+use crate::one_shot::{JobPoll, OneShot};
 use crate::SlimphonicApp;
-use std::sync::mpsc;
 
 /// RealtimeKit counts every real-time-supervised thread of a user against
 /// `--threads-per-user-max` (25 by default), which a desktop session with a
@@ -26,6 +26,8 @@ systemctl daemon-reload
 systemctl restart rtkit-daemon.service
 "#;
 
+const RAISE_FAILED: &str = "Could not increase the DAW priority";
+
 /// How a raise ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RaiseResult {
@@ -45,36 +47,15 @@ pub(crate) fn classify_exit(code: Option<i32>) -> RaiseResult {
     }
 }
 
-/// A raise running on its own thread; the GUI polls it each frame.
-pub(crate) struct RaiseJob {
-    rx: mpsc::Receiver<RaiseResult>,
-}
-
-impl RaiseJob {
-    /// `run` is the whole outside world: the app passes `pkexec`, tests
-    /// pass a closure.
-    pub(crate) fn start(
-        run: impl FnOnce() -> Result<Option<i32>, String> + Send + 'static,
-    ) -> Self {
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let result = match run() {
-                Ok(code) => classify_exit(code),
-                Err(_) => RaiseResult::Failed,
-            };
-            let _ = tx.send(result);
-        });
-        Self { rx }
-    }
-
-    /// `None` while it still runs.
-    pub(crate) fn poll(&self) -> Option<RaiseResult> {
-        match self.rx.try_recv() {
-            Ok(result) => Some(result),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(RaiseResult::Failed),
-        }
-    }
+/// Runs a raise on its own thread; `run` is the whole outside world: the app passes `pkexec`,
+/// tests pass a closure.
+fn start_raise(
+    run: impl FnOnce() -> Result<Option<i32>, String> + Send + 'static,
+) -> Result<OneShot<RaiseResult>, String> {
+    OneShot::spawn("rt-raise", None, move || match run() {
+        Ok(code) => classify_exit(code),
+        Err(_) => RaiseResult::Failed,
+    })
 }
 
 /// Whether the CPU popup offers the button: Threads on Auto, a Stop already
@@ -129,14 +110,19 @@ impl SlimphonicApp {
         run: impl FnOnce() -> Result<Option<i32>, String> + Send + 'static,
     ) {
         if self.rt_raise.is_none() {
-            self.rt_raise = Some(RaiseJob::start(run));
+            match start_raise(run) {
+                Ok(job) => self.rt_raise = Some(job),
+                Err(_) => self.status_message = Some(RAISE_FAILED.to_string()),
+            }
         }
     }
 
     /// Once a frame: takes the finished raise's result.
     pub(crate) fn poll_priority_raise(&mut self) {
-        let Some(result) = self.rt_raise.as_ref().and_then(RaiseJob::poll) else {
-            return;
+        let result = match self.rt_raise.as_ref().map(OneShot::poll) {
+            None | Some(JobPoll::Pending) => return,
+            Some(JobPoll::Done(result)) => result,
+            Some(JobPoll::Lost) => RaiseResult::Failed,
         };
         self.rt_raise = None;
         match result {
@@ -151,7 +137,7 @@ impl SlimphonicApp {
             }
             RaiseResult::Cancelled => {}
             RaiseResult::Failed => {
-                self.status_message = Some("Could not increase the DAW priority".to_string());
+                self.status_message = Some(RAISE_FAILED.to_string());
             }
         }
     }
@@ -270,21 +256,26 @@ mod tests {
 
     #[test]
     fn the_pkexec_call_runs_off_the_gui_thread() {
-        let (release_tx, release_rx) = mpsc::channel::<()>();
-        let (id_tx, id_rx) = mpsc::channel();
-        let job = RaiseJob::start(move || {
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (id_tx, id_rx) = std::sync::mpsc::channel();
+        let job = start_raise(move || {
             id_tx.send(std::thread::current().id()).unwrap();
             // Blocks like a password dialog would.
             let _ = release_rx.recv();
             Ok(Some(0))
-        });
+        })
+        .unwrap();
         let runner = id_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_ne!(runner, std::thread::current().id());
-        assert_eq!(job.poll(), None, "start returned while it still runs");
+        assert_eq!(
+            job.poll(),
+            JobPoll::Pending,
+            "start returned while it still runs"
+        );
         release_tx.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            if job.poll() == Some(RaiseResult::Done) {
+            if job.poll() == JobPoll::Done(RaiseResult::Done) {
                 break;
             }
             assert!(Instant::now() < deadline);

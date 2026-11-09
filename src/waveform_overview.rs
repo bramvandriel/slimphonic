@@ -20,12 +20,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
 use eframe::egui;
 
 use crate::audio;
+use crate::one_shot::{catch_job, WorkerThread, WORKER_DIED};
 
 /// Buckets per second of audio at the overview's nominal density -- about
 /// 4ms per bucket, one bucket per 4px at a zoom where one second spans
@@ -367,10 +367,10 @@ struct Reply {
     result: Result<WaveformOverview, String>,
 }
 
-struct Worker {
-    tx: Sender<Request>,
-    rx: Receiver<Reply>,
-}
+type Worker = WorkerThread<Request, Reply>;
+type Landed = (u64, Result<WaveformOverview, String>);
+/// Decodes and folds one file; a seam so a test can make it panic.
+type FoldFn = fn(&Path, &Arc<AtomicBool>) -> Result<WaveformOverview, String>;
 
 /// One request per sample, ever, plus a re-request cancel-then-replaces
 /// whatever was in flight for that id (`request`'s own doc comment).
@@ -378,6 +378,9 @@ pub(crate) struct WaveformOverviewWorker {
     ctx: Option<egui::Context>,
     worker: Option<Worker>,
     in_flight: HashMap<u64, Arc<AtomicBool>>,
+    fold: FoldFn,
+    /// Answers `request` and a dead worker produced before the next `poll`.
+    backlog: Vec<Landed>,
 }
 
 impl Default for WaveformOverviewWorker {
@@ -392,6 +395,8 @@ impl WaveformOverviewWorker {
             ctx: None,
             worker: None,
             in_flight: HashMap::new(),
+            fold: fold_file,
+            backlog: Vec::new(),
         }
     }
 
@@ -412,14 +417,18 @@ impl WaveformOverviewWorker {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.in_flight.insert(sample_id, cancel.clone());
+        self.reap_if_dead();
         let worker = self
             .worker
-            .get_or_insert_with(|| spawn_worker(self.ctx.clone()));
-        let _ = worker.tx.send(Request {
+            .get_or_insert_with(|| spawn_worker(self.ctx.clone(), self.fold));
+        if !worker.send(Request {
             sample_id,
             path,
             cancel,
-        });
+        }) {
+            self.in_flight.remove(&sample_id);
+            self.backlog.push((sample_id, Err(WORKER_DIED.to_string())));
+        }
     }
 
     /// Cancels `sample_id`'s in-flight request, if any, without starting
@@ -435,11 +444,33 @@ impl WaveformOverviewWorker {
     /// Drains every reply that landed this frame. Errors are real decode
     /// failures only -- a cancelled request's `Err` never reaches here
     /// (see `Reply::cancel`'s own doc comment).
-    pub(crate) fn poll(&mut self) -> Vec<(u64, Result<WaveformOverview, String>)> {
-        let replies: Vec<Reply> = match &self.worker {
-            Some(w) => w.rx.try_iter().collect(),
-            None => Vec::new(),
+    pub(crate) fn poll(&mut self) -> Vec<Landed> {
+        self.reap_if_dead();
+        let replies = self.worker.as_ref().map_or_else(Vec::new, Worker::replies);
+        let mut landed = std::mem::take(&mut self.backlog);
+        landed.extend(self.apply(replies));
+        landed
+    }
+
+    /// A worker thread that is gone answers what it held with an error and is dropped; the
+    /// next request starts a new one.
+    fn reap_if_dead(&mut self) {
+        if !self.worker.as_ref().is_some_and(Worker::is_dead) {
+            return;
+        }
+        let Some(dead) = self.worker.take() else {
+            return;
         };
+        let mut landed = self.apply(dead.replies());
+        landed.extend(
+            self.in_flight
+                .drain()
+                .map(|(id, _)| (id, Err(WORKER_DIED.to_string()))),
+        );
+        self.backlog.extend(landed);
+    }
+
+    fn apply(&mut self, replies: Vec<Reply>) -> Vec<Landed> {
         let mut landed = Vec::new();
         for reply in replies {
             let is_current = self
@@ -456,46 +487,35 @@ impl WaveformOverviewWorker {
     }
 }
 
-fn spawn_worker(ctx: Option<egui::Context>) -> Worker {
-    let (req_tx, req_rx) = std::sync::mpsc::channel::<Request>();
-    let (reply_tx, reply_rx) = std::sync::mpsc::channel::<Reply>();
-    let spawned = std::thread::Builder::new()
-        .name("waveform-overview".into())
-        .spawn(move || {
-            // Ordinary priority: no deadline, must never compete with
-            // the audio callback or a capture thread for CPU.
-            while let Ok(request) = req_rx.recv() {
-                if request.cancel.load(Ordering::Relaxed) {
-                    let _ = reply_tx.send(Reply {
-                        sample_id: request.sample_id,
-                        cancel: request.cancel,
-                        result: Err(audio::DECODE_CANCELLED.to_string()),
-                    });
-                    continue;
-                }
-                let result = fold_file(&request.path, &request.cancel);
-                if reply_tx
-                    .send(Reply {
-                        sample_id: request.sample_id,
-                        cancel: request.cancel,
-                        result,
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-                if let Some(ctx) = &ctx {
-                    ctx.request_repaint();
-                }
+fn spawn_worker(ctx: Option<egui::Context>, fold: FoldFn) -> Worker {
+    Worker::spawn("waveform-overview", move |req_rx, reply_tx| {
+        // Ordinary priority: no deadline, must never compete with
+        // the audio callback or a capture thread for CPU.
+        while let Ok(request) = req_rx.recv() {
+            if request.cancel.load(Ordering::Relaxed) {
+                let _ = reply_tx.send(Reply {
+                    sample_id: request.sample_id,
+                    cancel: request.cancel,
+                    result: Err(audio::DECODE_CANCELLED.to_string()),
+                });
+                continue;
             }
-        });
-    if spawned.is_err() {
-        eprintln!("waveform overview: failed to spawn the decode thread");
-    }
-    Worker {
-        tx: req_tx,
-        rx: reply_rx,
-    }
+            let result = catch_job(|| fold(&request.path, &request.cancel));
+            if reply_tx
+                .send(Reply {
+                    sample_id: request.sample_id,
+                    cancel: request.cancel,
+                    result,
+                })
+                .is_err()
+            {
+                return;
+            }
+            if let Some(ctx) = &ctx {
+                ctx.request_repaint();
+            }
+        }
+    })
 }
 
 /// Streams `path` chunk by chunk into a fold, never holding the whole
@@ -692,6 +712,36 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         None
+    }
+
+    #[test]
+    fn a_waveform_job_that_panics_answers_with_an_error_and_the_next_file_still_gets_its_overview()
+    {
+        let wav = fixture("tone.wav");
+        let mut worker = WaveformOverviewWorker::new();
+        worker.fold = |path, cancel| {
+            assert!(!path.ends_with("broken.wav"), "a decoder bug");
+            fold_file(path, cancel)
+        };
+        worker.request(1, PathBuf::from("broken.wav"));
+        let reply = wait_for_reply(&mut worker, 1).expect("the panic was never answered");
+        assert_eq!(reply.err().as_deref(), Some(crate::one_shot::JOB_PANICKED));
+        worker.request(2, PathBuf::from(&wav));
+        assert!(wait_for_reply(&mut worker, 2).unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_request_the_dead_worker_held_fails_and_the_next_request_respawns_it() {
+        let wav = fixture("tone.wav");
+        let mut worker = WaveformOverviewWorker::new();
+        worker.worker = Some(Worker::spawn("overview_test_dies", |rx, _| {
+            let _ = rx.recv();
+        }));
+        worker.request(1, PathBuf::from(&wav));
+        let reply = wait_for_reply(&mut worker, 1).expect("the request was never answered");
+        assert_eq!(reply.err().as_deref(), Some(WORKER_DIED));
+        worker.request(2, PathBuf::from(&wav));
+        assert!(wait_for_reply(&mut worker, 2).unwrap().is_ok());
     }
 
     #[test]

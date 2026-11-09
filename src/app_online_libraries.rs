@@ -5,6 +5,7 @@
 //! line limit, and a reported file is believed only inside its service's folder).
 //! Plan: `plans/20261029.OnlineLibraries.md`, sections 7.5, 7.6 and 9.
 
+use crate::one_shot::{JobPoll, OneShot};
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::io::{BufReader, Read, Write};
@@ -303,7 +304,7 @@ pub(crate) struct OnlineLibraries {
     /// A service row the Samples tab opens next frame, to show a file that just arrived.
     pub(crate) reveal: Option<usize>,
     /// Packs being unpacked, by service.
-    unpacks: Vec<(String, Receiver<Result<PathBuf, String>>)>,
+    unpacks: Vec<(String, OneShot<Result<PathBuf, String>>)>,
     /// Single sounds go to the project (Bram, 2026-10-30: the default) rather than the
     /// service's folder; the bar's "To: Project | Library" toggle.
     pub(crate) to_project: bool,
@@ -669,7 +670,7 @@ impl OnlineLibraries {
                         // when single sounds go to the project.
                         DownloadKind::Archive(_) => {
                             notices.push(Notice::Status(format!("Unpacking {name}…")));
-                            self.start_unpack(site, path);
+                            self.start_unpack(site, path, notices);
                         }
                         DownloadKind::Sound if for_project => {
                             notices.push(Notice::ForProject { path })
@@ -756,7 +757,7 @@ impl OnlineLibraries {
 
     /// Unpacks a downloaded pack on a thread of its own (the catalogue's worker may be busy
     /// for hours with a plugin download); `poll` collects the result.
-    fn start_unpack(&mut self, site: String, archive: PathBuf) {
+    fn start_unpack(&mut self, site: String, archive: PathBuf, notices: &mut Vec<Notice>) {
         let Some(tab) = self.tab_of(&site) else {
             return;
         };
@@ -773,24 +774,23 @@ impl OnlineLibraries {
                     .join(crate::online_libraries::downloads::today())
             });
         let incoming = self.download_root.join(INCOMING_DIR);
-        let (tx, rx) = mpsc::channel();
-        spawn_thread("online-unpack", move || {
-            let _ = tx.send(unpack_pack(&archive, &folder, &incoming));
-        });
-        self.unpacks.push((site, rx));
+        match OneShot::spawn("online-unpack", None, move || {
+            unpack_pack(&archive, &folder, &incoming)
+        }) {
+            Ok(job) => self.unpacks.push((site, job)),
+            Err(why) => notices.push(Notice::Status(why)),
+        }
     }
 
     /// Finished unpacks, as notices.
     fn poll_unpacks(&mut self, notices: &mut Vec<Notice>) {
         let mut running = Vec::new();
-        for (site, rx) in std::mem::take(&mut self.unpacks) {
-            match rx.try_recv() {
-                Ok(Ok(path)) => notices.push(Notice::Downloaded { site, path }),
-                Ok(Err(why)) => notices.push(Notice::Status(why)),
-                Err(mpsc::TryRecvError::Empty) => running.push((site, rx)),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    notices.push(Notice::Status("Unpacking a download failed".into()))
-                }
+        for (site, job) in std::mem::take(&mut self.unpacks) {
+            match job.poll() {
+                JobPoll::Done(Ok(path)) => notices.push(Notice::Downloaded { site, path }),
+                JobPoll::Done(Err(why)) => notices.push(Notice::Status(why)),
+                JobPoll::Pending => running.push((site, job)),
+                JobPoll::Lost => notices.push(Notice::Status("Unpacking a download failed".into())),
             }
         }
         self.unpacks = running;

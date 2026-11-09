@@ -22,12 +22,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
 use eframe::egui;
 
 use crate::audio::{self, AudioBuffer, PreviewStream};
+use crate::one_shot::{catch_job, WorkerThread, WORKER_DIED};
 
 /// Files at or under this size on disk are decoded whole and cached;
 /// larger ones stream. About two minutes of 16-bit stereo WAV.
@@ -87,6 +87,9 @@ pub(crate) struct PreviewDecoder {
     cache: HashMap<CacheKey, Arc<AudioBuffer>>,
     in_flight: HashSet<CacheKey>,
     pending_play: Option<CacheKey>,
+    /// A play that failed outside a reply (the worker died, or took no request); `poll`
+    /// delivers it.
+    undelivered_play: Option<Result<Arc<AudioBuffer>, String>>,
     /// The paths the cache is allowed to hold (`set_window`).
     window: Vec<PathBuf>,
     /// Cancels every prefetch requested for the previous window.
@@ -100,10 +103,7 @@ pub(crate) struct PreviewDecoder {
     stream: Option<(PathBuf, Arc<PreviewStream>)>,
 }
 
-struct Worker {
-    tx: Sender<Request>,
-    rx: Receiver<Reply>,
-}
+type Worker = WorkerThread<Request, Reply>;
 
 impl Default for PreviewDecoder {
     fn default() -> Self {
@@ -119,6 +119,7 @@ impl PreviewDecoder {
             cache: HashMap::new(),
             in_flight: HashSet::new(),
             pending_play: None,
+            undelivered_play: None,
             window: Vec::new(),
             window_cancel: Arc::new(AtomicBool::new(false)),
             play_cancel: Arc::new(AtomicBool::new(false)),
@@ -139,6 +140,8 @@ impl PreviewDecoder {
         // Whatever was streaming is over: the cursor is on something else
         // (or on the same file again, which restarts from the top).
         self.cancel_stream();
+        // Before this play is pending: it must not be failed with the dead worker's.
+        self.reap_if_dead();
         let key = CacheKey {
             path: path.to_path_buf(),
             sample_rate,
@@ -211,11 +214,29 @@ impl PreviewDecoder {
     /// Drains the worker's replies into the cache; returns the outcome of
     /// the pending `play`, if it landed this frame.
     pub(crate) fn poll(&mut self) -> Option<Result<Arc<AudioBuffer>, String>> {
-        let mut landed = None;
-        let replies: Vec<Reply> = match &self.worker {
-            Some(w) => w.rx.try_iter().collect(),
-            None => Vec::new(),
+        self.reap_if_dead();
+        let replies = self.worker.as_ref().map_or_else(Vec::new, Worker::replies);
+        self.apply(replies).or_else(|| self.undelivered_play.take())
+    }
+
+    /// A worker thread that is gone answers what it held with an error and is dropped; the
+    /// next request starts a new one.
+    fn reap_if_dead(&mut self) {
+        if !self.worker.as_ref().is_some_and(Worker::is_dead) {
+            return;
+        }
+        let Some(dead) = self.worker.take() else {
+            return;
         };
+        let landed = self.apply(dead.replies());
+        if self.pending_play.take().is_some() {
+            self.undelivered_play = landed.or(Some(Err(WORKER_DIED.to_string())));
+        }
+        self.in_flight.clear();
+    }
+
+    fn apply(&mut self, replies: Vec<Reply>) -> Option<Result<Arc<AudioBuffer>, String>> {
+        let mut landed = None;
         for reply in replies {
             self.in_flight.remove(&reply.key);
             let is_pending = self.pending_play.as_ref() == Some(&reply.key);
@@ -261,19 +282,19 @@ impl PreviewDecoder {
     }
 
     fn request(&mut self, key: CacheKey, kind: RequestKind, cancel: Arc<AtomicBool>) {
+        self.reap_if_dead();
         let worker = self
             .worker
             .get_or_insert_with(|| spawn_worker(self.ctx.clone()));
-        if worker
-            .tx
-            .send(Request {
-                key: key.clone(),
-                kind,
-                cancel,
-            })
-            .is_ok()
-        {
+        if worker.send(Request {
+            key: key.clone(),
+            kind,
+            cancel,
+        }) {
             self.in_flight.insert(key);
+        } else if kind == RequestKind::Play {
+            self.pending_play = None;
+            self.undelivered_play = Some(Err(WORKER_DIED.to_string()));
         }
     }
 
@@ -325,61 +346,50 @@ pub(crate) fn neighbour_window(
 /// before `Prefetch`, skips anything whose window has moved on, and
 /// wakes the GUI after each reply.
 fn spawn_worker(ctx: Option<egui::Context>) -> Worker {
-    let (req_tx, req_rx) = std::sync::mpsc::channel::<Request>();
-    let (reply_tx, reply_rx) = std::sync::mpsc::channel::<Reply>();
-    let spawned = std::thread::Builder::new()
-        .name("sample-preview-decode".into())
-        .spawn(move || {
-            let mut queue: Vec<Request> = Vec::new();
-            loop {
-                if queue.is_empty() {
-                    match req_rx.recv() {
-                        Ok(r) => queue.push(r),
-                        Err(_) => return,
-                    }
+    Worker::spawn("sample-preview-decode", move |req_rx, reply_tx| {
+        let mut queue: Vec<Request> = Vec::new();
+        loop {
+            if queue.is_empty() {
+                match req_rx.recv() {
+                    Ok(r) => queue.push(r),
+                    Err(_) => return,
                 }
-                queue.extend(req_rx.try_iter());
-                let next = queue
-                    .iter()
-                    .position(|r| r.kind == RequestKind::Play)
-                    .unwrap_or(0);
-                let request = queue.remove(next);
-                if request.cancel.load(Ordering::Relaxed) {
-                    // Still answered, so the GUI's `in_flight` clears.
-                    let _ = reply_tx.send(Reply {
-                        key: request.key,
-                        result: Err(audio::DECODE_CANCELLED.to_string()),
-                    });
-                    continue;
-                }
-                let result = audio::load_audio_file_resampled_cancellable(
+            }
+            queue.extend(req_rx.try_iter());
+            let next = queue
+                .iter()
+                .position(|r| r.kind == RequestKind::Play)
+                .unwrap_or(0);
+            let request = queue.remove(next);
+            if request.cancel.load(Ordering::Relaxed) {
+                // Still answered, so the GUI's `in_flight` clears.
+                let _ = reply_tx.send(Reply {
+                    key: request.key,
+                    result: Err(audio::DECODE_CANCELLED.to_string()),
+                });
+                continue;
+            }
+            let result = catch_job(|| {
+                audio::load_audio_file_resampled_cancellable(
                     &request.key.path,
                     request.key.sample_rate,
                     Some(&request.cancel),
-                );
-                if reply_tx
-                    .send(Reply {
-                        key: request.key,
-                        result,
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-                if let Some(ctx) = &ctx {
-                    ctx.request_repaint();
-                }
+                )
+            });
+            if reply_tx
+                .send(Reply {
+                    key: request.key,
+                    result,
+                })
+                .is_err()
+            {
+                return;
             }
-        });
-    if spawned.is_err() {
-        // Every request will fail to send and simply never play; the
-        // status bar stays quiet rather than spamming.
-        eprintln!("sample preview: failed to spawn the decode thread");
-    }
-    Worker {
-        tx: req_tx,
-        rx: reply_rx,
-    }
+            if let Some(ctx) = &ctx {
+                ctx.request_repaint();
+            }
+        }
+    })
 }
 
 /// Decodes `decoder` chunk by chunk into `stream` at `sample_rate`,
@@ -511,6 +521,34 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         None
+    }
+
+    #[test]
+    fn a_dead_preview_worker_is_respawned_on_the_next_request() {
+        let wav = silent_wav("respawn", 4410);
+        let mut decoder = PreviewDecoder::new();
+        decoder.worker = Some(Worker::spawn("preview_test_dead", |_, _| {}));
+        while !decoder.worker.as_ref().unwrap().is_dead() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(matches!(decoder.play(&wav, 48_000), PlayOutcome::Pending));
+        let buffer = wait_for(&mut decoder).expect("the respawned worker never answered");
+        assert!(buffer.is_ok());
+        let _ = std::fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn a_play_the_dying_worker_held_fails_instead_of_waiting_forever() {
+        let wav = silent_wav("held", 4410);
+        let mut decoder = PreviewDecoder::new();
+        // Takes the request and ends without answering.
+        decoder.worker = Some(Worker::spawn("preview_test_dies", |rx, _| {
+            let _ = rx.recv();
+        }));
+        assert!(matches!(decoder.play(&wav, 48_000), PlayOutcome::Pending));
+        let outcome = wait_for(&mut decoder).expect("the play was never answered");
+        assert_eq!(outcome.err().as_deref(), Some(WORKER_DIED));
+        let _ = std::fs::remove_file(&wav);
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub(crate) struct InputState {
     /// The last known system input gain per source id, `Err` for a source without one.
     pub(crate) gains: std::collections::HashMap<String, Result<SourceGain, String>>,
     /// Gain workers in flight (`app_inputs::spawn_gain_work`).
-    pub(crate) gain_work: Vec<std::sync::mpsc::Receiver<crate::app_inputs::GainOutcome>>,
+    pub(crate) gain_work: Vec<crate::one_shot::OneShot<crate::app_inputs::GainOutcome>>,
     /// See [`LevelRow`].
     pub(crate) level: LevelRow,
     /// A test's stand-in for the engine's input backend (an app without an

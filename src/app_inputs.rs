@@ -7,7 +7,7 @@
 //! (`audio_backend::pulse_input::PulseInputBackend` today), so a backend
 //! swap doesn't touch the UI.
 
-use std::sync::mpsc::Receiver;
+use crate::one_shot::{JobPoll, OneShot};
 use std::sync::Arc;
 
 use crate::app_midi::make_unique_name;
@@ -143,7 +143,7 @@ fn take_error_message(track_name: &str, error: &str) -> String {
 pub(crate) struct PendingInputConnect {
     track_id: u64,
     /// The capture, and a note for the status bar when the source was found by name.
-    rx: Receiver<ConnectResult>,
+    job: OneShot<ConnectResult>,
 }
 
 /// An open's outcome, with the status line to show when the source was found by name and the
@@ -328,27 +328,25 @@ impl SlimphonicApp {
         if self.input_sources_rx.is_some() {
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
         let backend = self.input_backend();
-        let spawned = std::thread::Builder::new()
-            .name("audio-input-list".to_string())
-            .spawn(move || {
-                let _ = tx.send(backend.list_sources());
-            });
-        if spawned.is_ok() {
-            self.input_sources_rx = Some(rx);
-        }
+        self.input_sources_rx =
+            OneShot::spawn("audio-input-list", None, move || backend.list_sources()).ok();
     }
 
     /// Drains a finished listing into `input_sources`; called once per
     /// frame from `update()`.
     pub(crate) fn poll_input_sources(&mut self) {
-        let Some(rx) = &self.input_sources_rx else {
+        let Some(job) = &self.input_sources_rx else {
             return;
         };
-        if let Ok(sources) = rx.try_recv() {
-            self.input_sources = sources;
-            self.input_sources_rx = None;
+        // A lost listing keeps the old list and frees the slot for the next one.
+        match job.poll() {
+            JobPoll::Pending => {}
+            JobPoll::Done(sources) => {
+                self.input_sources = sources;
+                self.input_sources_rx = None;
+            }
+            JobPoll::Lost => self.input_sources_rx = None,
         }
     }
 
@@ -795,45 +793,42 @@ impl SlimphonicApp {
         output_rate: u32,
         source_name: Option<String>,
     ) {
-        let (tx, rx) = std::sync::mpsc::channel();
         let backend = self.input_backend();
         let backend_name = self.audio.as_ref().map(|a| a.backend_name());
-        let spawned = std::thread::Builder::new()
-            .name("audio-input-connect".to_string())
-            .spawn(move || {
-                let mut result = backend.open(&pick, output_rate);
-                let mut note = None;
-                let mut opened_id = pick.source_id.clone();
-                if result.is_err() {
-                    let sources = backend.list_sources();
-                    if !sources.iter().any(|s| s.id == pick.source_id) {
-                        if let Some(found) = match_source_across_backends(
-                            &pick.source_id,
-                            source_name.as_deref(),
-                            &sources,
-                        ) {
-                            let matched = InputPick {
-                                source_id: found.id.clone(),
-                                source_channels: found.channels,
-                                channels: pick.channels,
-                            };
-                            result = backend.open(&matched, output_rate);
-                            opened_id = matched.source_id.clone();
-                            note = Some(match backend_name {
-                                Some(backend) => {
-                                    format!("Input {} found on {backend}", found.display_name)
-                                }
-                                None => format!("Input {} found", found.display_name),
-                            });
-                        }
+        let spawned = OneShot::spawn("audio-input-connect", None, move || {
+            let mut result = backend.open(&pick, output_rate);
+            let mut note = None;
+            let mut opened_id = pick.source_id.clone();
+            if result.is_err() {
+                let sources = backend.list_sources();
+                if !sources.iter().any(|s| s.id == pick.source_id) {
+                    if let Some(found) = match_source_across_backends(
+                        &pick.source_id,
+                        source_name.as_deref(),
+                        &sources,
+                    ) {
+                        let matched = InputPick {
+                            source_id: found.id.clone(),
+                            source_channels: found.channels,
+                            channels: pick.channels,
+                        };
+                        result = backend.open(&matched, output_rate);
+                        opened_id = matched.source_id.clone();
+                        note = Some(match backend_name {
+                            Some(backend) => {
+                                format!("Input {} found on {backend}", found.display_name)
+                            }
+                            None => format!("Input {} found", found.display_name),
+                        });
                     }
                 }
-                let _ = tx.send((result, note, opened_id));
-            });
+            }
+            (result, note, opened_id)
+        });
         match spawned {
-            Ok(_) => self
+            Ok(job) => self
                 .pending_input_connects
-                .push(PendingInputConnect { track_id, rx }),
+                .push(PendingInputConnect { track_id, job }),
             Err(_) => {
                 self.status_message = Some("Failed to start the input connection.".to_string())
             }
@@ -850,26 +845,34 @@ impl SlimphonicApp {
         let mut landed = Vec::new();
         let mut gain_jobs = Vec::new();
         for (i, pending) in self.pending_input_connects.iter().enumerate() {
-            if let Ok((result, note, opened_id)) = pending.rx.try_recv() {
-                landed.push((i, pending.track_id));
-                let track = self.tracks.iter_mut().find(|t| t.id == pending.track_id);
-                match (track, result) {
-                    (Some(track), Ok(capture)) => {
-                        track.track.set_input(Some(capture));
-                        self.status_message =
-                            Some(note.unwrap_or_else(|| format!("{} connected", track.name)));
-                        if let Some(InputOrigin::Device { source_name, .. }) =
-                            track.audio_input.as_ref().map(|b| &b.origin)
-                        {
-                            let description = source_name.clone().unwrap_or(opened_id.clone());
-                            gain_jobs.push((opened_id, description));
-                        }
+            let (result, note, opened_id) = match pending.job.poll() {
+                JobPoll::Pending => continue,
+                JobPoll::Done(landing) => landing,
+                // A connect that died answers like a connect error.
+                JobPoll::Lost => (
+                    Err("the connection stopped unexpectedly".to_string()),
+                    None,
+                    String::new(),
+                ),
+            };
+            landed.push((i, pending.track_id));
+            let track = self.tracks.iter_mut().find(|t| t.id == pending.track_id);
+            match (track, result) {
+                (Some(track), Ok(capture)) => {
+                    track.track.set_input(Some(capture));
+                    self.status_message =
+                        Some(note.unwrap_or_else(|| format!("{} connected", track.name)));
+                    if let Some(InputOrigin::Device { source_name, .. }) =
+                        track.audio_input.as_ref().map(|b| &b.origin)
+                    {
+                        let description = source_name.clone().unwrap_or(opened_id.clone());
+                        gain_jobs.push((opened_id, description));
                     }
-                    (Some(track), Err(e)) => {
-                        self.status_message = Some(format!("Couldn't connect {}: {e}", track.name));
-                    }
-                    (None, _) => {}
                 }
+                (Some(track), Err(e)) => {
+                    self.status_message = Some(format!("Couldn't connect {}: {e}", track.name));
+                }
+                (None, _) => {}
             }
         }
         for (i, _) in landed.into_iter().rev() {
@@ -882,35 +885,26 @@ impl SlimphonicApp {
 
     /// Runs `job` on a worker (the system round trip blocks); `poll_gain_work` lands it.
     fn spawn_gain_work(&mut self, source_id: String, description: String, job: GainJob) {
-        let (tx, rx) = std::sync::mpsc::channel();
         let backend = self.input_backend();
         let name = description.clone();
-        let spawned = std::thread::Builder::new()
-            .name("audio-input-gain".to_string())
-            .spawn(move || {
-                let _ = tx.send(run_gain_job(
-                    &*backend,
-                    &source_id,
-                    &description,
-                    &name,
-                    job,
-                ));
-            });
-        if spawned.is_ok() {
-            self.input_state.gain_work.push(rx);
+        let spawned = OneShot::spawn("audio-input-gain", None, move || {
+            run_gain_job(&*backend, &source_id, &description, &name, job)
+        });
+        if let Ok(work) = spawned {
+            self.input_state.gain_work.push(work);
         }
     }
 
     /// Takes the finished gain workers' results: the dialog's value and the Status line.
     fn poll_gain_work(&mut self) {
         let mut landed = Vec::new();
-        self.input_state.gain_work.retain(|rx| match rx.try_recv() {
-            Ok(outcome) => {
+        self.input_state.gain_work.retain(|work| match work.poll() {
+            JobPoll::Pending => true,
+            JobPoll::Done(outcome) => {
                 landed.push(outcome);
                 false
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => true,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            JobPoll::Lost => false,
         });
         for outcome in landed {
             if let Some(status) = outcome.status {
@@ -2849,6 +2843,57 @@ pub(crate) mod take_tests {
             samples.iter().all(|&s| s == 0.5),
             "no leftover audio in the take"
         );
+    }
+
+    /// Lists once with a panic, then normally.
+    struct PanicsOnceBackend {
+        listed: AtomicBool,
+    }
+    impl AudioInputBackend for PanicsOnceBackend {
+        fn list_sources(&self) -> Vec<InputSource> {
+            assert!(self.listed.swap(true, Ordering::Relaxed), "a listing bug");
+            vec![InputSource {
+                id: "mic".to_string(),
+                display_name: "Mic".to_string(),
+                product_name: None,
+                mic_port: None,
+                channels: 1,
+                kind: crate::audio_input::InputSourceKind::Interface,
+                monitors_default_output: false,
+            }]
+        }
+        fn open(&self, _: &InputPick, _: u32) -> Result<Arc<dyn InputCapture>, String> {
+            Err("not under test".to_string())
+        }
+    }
+
+    #[test]
+    fn a_panicking_input_listing_frees_the_slot_so_the_next_open_lists_again() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.input_state.backend_override = Some(Arc::new(PanicsOnceBackend {
+            listed: AtomicBool::new(false),
+        }));
+        let settle = |app: &mut SlimphonicApp| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while app.input_sources_rx.is_some() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the listing never ended"
+                );
+                app.poll_input_sources();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        app.refresh_input_sources();
+        settle(&mut app);
+        assert!(
+            app.input_sources.is_empty(),
+            "the lost listing kept the old list"
+        );
+        app.refresh_input_sources();
+        assert!(app.input_sources_rx.is_some(), "the slot was free again");
+        settle(&mut app);
+        assert_eq!(app.input_sources.len(), 1);
     }
 }
 

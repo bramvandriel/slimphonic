@@ -93,6 +93,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `name_color.rs` | A stable OKLCH color derived purely from a name, so a clip's color matches everywhere. | `docs/session-model.md` |
 | `note_input.rs` | `NoteInput`: an effect slot's delay queue that puts the notes of its MIDI source on the slot's own clock, and the held notes it ends on a break. | `src/audio/CLAUDE.md` |
 | `note_log.rs` | `TapEvent` and the `RecordingSink` decorator: the per-block log of the notes a track sends, for effects that take its MIDI. | `src/audio/CLAUDE.md` |
+| `one_shot.rs` | Off-GUI work that survives a panic: `OneShot` (a job that runs once, polled by the GUI, a panic or dead thread reads as `Lost`) and `WorkerThread` (the spawn, check and send shell of a long-lived decode worker its owner respawns). | `docs/session-model.md` |
 | `oversampling.rs` | Oversampled hard clipping for the master bus (2/4/8x halfband FIR up/down). | `src/audio/CLAUDE.md` |
 | `parameters.rs` | Uniform discovery, addressing and read/write of every automatable value (`PluginParam`, `list_parameters`); the touch history `RecentTouches`. | `docs/plugin-hosting.md` |
 | `param_mirror.rs` | The host's side of a hosted plugin's parameters, shared by CLAP and VST3: host value, applied value, per-block delivery. | `docs/plugin-hosting.md` |

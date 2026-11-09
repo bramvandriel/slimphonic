@@ -98,6 +98,7 @@ mod name_color;
 mod natural_order;
 mod note_input;
 mod note_log;
+mod one_shot;
 mod online_libraries;
 mod oversampling;
 mod param_mirror;
@@ -1407,7 +1408,7 @@ struct SlimphonicApp {
     /// (`app_inputs::refresh_input_sources`); empty until the first
     /// refresh lands.
     input_sources: Vec<audio_input::InputSource>,
-    input_sources_rx: Option<std::sync::mpsc::Receiver<Vec<audio_input::InputSource>>>,
+    input_sources_rx: Option<one_shot::OneShot<Vec<audio_input::InputSource>>>,
     dialogs: app_state::Dialogs,
     takes: app_state::Takes,
     input_state: app_state::InputState,
@@ -1495,7 +1496,7 @@ struct SlimphonicApp {
     /// The Audio popup's Threads choice (`settings::save_threads` on change).
     threads: settings::Threads,
     /// The running "Increase DAW priority" pkexec call.
-    rt_raise: Option<crate::app_rt_raise::RaiseJob>,
+    rt_raise: Option<one_shot::OneShot<app_rt_raise::RaiseResult>>,
     audio_error: Option<String>,
     midi: midi::MidiManager,
 

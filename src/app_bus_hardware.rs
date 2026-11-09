@@ -14,6 +14,7 @@ use crate::audio_input::{InputChannels, InputPick};
 use crate::hardware_latency::{self, Outcome, PingPlan};
 use crate::midi::note_sender::{NoteOutQueue, NoteSender};
 use crate::midi::DeviceId;
+use crate::one_shot::{JobPoll, OneShot};
 use crate::routing_graph::would_create_cycle;
 use crate::ui::bus_window::{BusAction, BusView, LatencyDirection, LatencyRow};
 use crate::{ArmState, AudioInputBinding, InputOrigin, SlimphonicApp, Track, TrackKind};
@@ -1042,10 +1043,10 @@ impl SlimphonicApp {
         let plan = measurement.ping.plan;
         measurement.countdown = plan.at_frames.iter().filter(|&&at| at >= now).count() as u8;
         let replies = match &mut measurement.listening {
-            Listening::Reading(results) => match results.try_recv() {
-                Ok(replies) => Some(replies),
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            Listening::Reading(job) => match job.poll() {
+                JobPoll::Done(replies) => Some(replies),
+                JobPoll::Pending => None,
+                JobPoll::Lost => {
                     self.end_latency_measurement("Latency measurement failed");
                     return;
                 }
@@ -1093,17 +1094,12 @@ impl SlimphonicApp {
                         sent_ns: measurement.ping.sent_ns(),
                         rate,
                     };
-                    let (send, results) = std::sync::mpsc::channel();
-                    let spawned = std::thread::Builder::new()
-                        .name("latency-measure".to_string())
-                        .spawn(move || {
-                            let _ = send.send(worker.run());
-                        });
-                    if spawned.is_err() {
+                    let Ok(job) = OneShot::spawn("latency-measure", None, move || worker.run())
+                    else {
                         self.end_latency_measurement("Latency measurement failed");
                         return;
-                    }
-                    measurement.listening = Listening::Reading(results);
+                    };
+                    measurement.listening = Listening::Reading(job);
                 }
                 None
             }

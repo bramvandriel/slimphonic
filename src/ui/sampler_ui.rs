@@ -10,6 +10,7 @@
 //! helpers with seconds as the unit.
 
 use crate::lock::LockIgnorePoison;
+use crate::one_shot::{JobPoll, OneShot};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -62,11 +63,11 @@ pub(crate) struct WaveformCache {
     raw_drag: Option<(egui::Id, f32)>,
     /// The pitch detection running on its own thread, if any; dropped
     /// when the sample changes.
-    detect: Option<std::sync::mpsc::Receiver<Option<pitch_detect::Detected>>>,
+    detect: Option<OneShot<Option<pitch_detect::Detected>>>,
     /// Where the hits are, as fractions of the whole sample, for the
     /// markers' snap; found on a thread of its own per load or edit.
     onsets: Vec<f32>,
-    onsets_rx: Option<std::sync::mpsc::Receiver<Vec<f32>>>,
+    onsets_rx: Option<OneShot<Vec<f32>>>,
 }
 
 /// Peak buckets per view; enough for a full-width panel.
@@ -223,9 +224,14 @@ fn ensure_waveform_cache(
         cache.applied_view = None;
     }
 
-    if let Some(found) = cache.onsets_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-        cache.onsets = found;
-        cache.onsets_rx = None;
+    // A lost search keeps the old onsets and frees the slot.
+    match cache.onsets_rx.as_ref().map(OneShot::poll) {
+        Some(JobPoll::Done(found)) => {
+            cache.onsets = found;
+            cache.onsets_rx = None;
+        }
+        Some(JobPoll::Lost) => cache.onsets_rx = None,
+        Some(JobPoll::Pending) | None => {}
     }
     let Some(asset) = cache.asset.as_mut() else {
         return;
@@ -241,7 +247,7 @@ fn ensure_waveform_cache(
     asset.edits.normalize = normalize_mode_from_index(snapshot.normalize_mode);
     asset.recompute_caches();
     if cache.applied_edits != Some(snapshot) {
-        cache.onsets_rx = Some(start_onsets(asset));
+        cache.onsets_rx = start_onsets(asset);
     }
 
     // Bucket both traces over the visible range, clamped to the asset's
@@ -276,10 +282,9 @@ fn ensure_waveform_cache(
 
 /// Finds the onsets of the asset as the voice plays it (edits applied) on
 /// a thread of its own; the result is fractions of the whole sample.
-fn start_onsets(asset: &sample_asset::SampleAsset) -> std::sync::mpsc::Receiver<Vec<f32>> {
+fn start_onsets(asset: &sample_asset::SampleAsset) -> Option<OneShot<Vec<f32>>> {
     let asset = asset.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    OneShot::spawn("sampler-onsets", None, move || {
         let frames = asset.frame_count();
         let channels = usize::from(asset.channels).max(1);
         let mono: Vec<f32> = (0..frames)
@@ -291,14 +296,12 @@ fn start_onsets(asset: &sample_asset::SampleAsset) -> std::sync::mpsc::Receiver<
             })
             .collect();
         let found = onsets::detect(&mono, asset.sample_rate, &onsets::Config::DEFAULT);
-        let _ = tx.send(
-            found
-                .into_iter()
-                .map(|f| f as f32 / frames.max(1) as f32)
-                .collect(),
-        );
-    });
-    rx
+        found
+            .into_iter()
+            .map(|f| f as f32 / frames.max(1) as f32)
+            .collect()
+    })
+    .ok()
 }
 
 /// Picks a sample file inside the open Browse dialog: the Drum Kit's
@@ -550,23 +553,21 @@ fn start_detect(cache: &mut WaveformCache, handle: &InstrumentHandle) {
         })
         .collect();
     let rate = asset.sample_rate;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(pitch_detect::detect_root(&mono, rate));
-    });
-    cache.detect = Some(rx);
+    cache.detect = OneShot::spawn("sampler-detect", None, move || {
+        pitch_detect::detect_root(&mono, rate)
+    })
+    .ok();
 }
 
 /// A finished detection written to Root Key and Fine Tune (one frame, so
 /// one undo step); the Status bar line it earns.
 fn poll_detect(cache: &mut WaveformCache, handle: &InstrumentHandle) -> Option<String> {
-    use std::sync::mpsc::TryRecvError;
-    let result = match cache.detect.as_ref()?.try_recv() {
-        Ok(result) => result,
-        Err(TryRecvError::Empty) => return None,
-        Err(TryRecvError::Disconnected) => {
+    let result = match cache.detect.as_ref()?.poll() {
+        JobPoll::Done(result) => result,
+        JobPoll::Pending => return None,
+        JobPoll::Lost => {
             cache.detect = None;
-            return None;
+            return Some("Pitch detection failed".to_string());
         }
     };
     cache.detect = None;

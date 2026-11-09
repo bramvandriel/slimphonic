@@ -3,7 +3,6 @@
 //! picture of the Buses' hardware last published to the engine.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
 use crate::app_bus_hardware::{BusHardware, PortGroup};
@@ -54,7 +53,7 @@ pub(crate) enum Listening {
     /// The MIDI thread's note-on tap, on this device index.
     Midi,
     /// The worker is reading the take; the replies (ms) come back here.
-    Reading(Receiver<crate::hardware_latency::Replies>),
+    Reading(crate::one_shot::OneShot<crate::hardware_latency::Replies>),
 }
 
 /// The one latency measurement that may run (`app_bus_hardware::start_latency_measurement`).
