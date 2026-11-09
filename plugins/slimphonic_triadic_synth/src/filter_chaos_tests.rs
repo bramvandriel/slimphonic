@@ -2,21 +2,22 @@
 //! same at any buffer size, self-oscillating at the top of Resonance once
 //! fed, bounded, and silent until fed.
 
-use super::test_support::{Ev, EventList, TestSynth};
+use super::plugin_tests::{new_synth, param};
 use super::*;
+use clap_test_host::{EventList, TimedEvent};
 
 const FS: f64 = 48_000.0;
 
 /// A saw through the LP at 1 kHz, Resonance `res`, Filter Chaos `chaos`,
 /// a held A3.
-fn saw_lp(res: f64, chaos: f64) -> Vec<Ev> {
+fn saw_lp(res: f64, chaos: f64) -> Vec<TimedEvent> {
     vec![
-        Ev::Param(PARAM_FILTER_TYPE, 1.0),
-        Ev::Param(PARAM_FILTER_CUTOFF, 1000.0),
-        Ev::Param(PARAM_FILTER_RESONANCE, res),
-        Ev::Param(PARAM_FILTER_CHAOS, chaos),
-        Ev::Param(PARAM_SUSTAIN, 1.0),
-        Ev::On(57, 1.0),
+        param(PARAM_FILTER_TYPE, 1.0),
+        param(PARAM_FILTER_CUTOFF, 1000.0),
+        param(PARAM_FILTER_RESONANCE, res),
+        param(PARAM_FILTER_CHAOS, chaos),
+        param(PARAM_SUSTAIN, 1.0),
+        TimedEvent::On(0, 57, 1.0),
     ]
 }
 
@@ -26,8 +27,8 @@ fn energy(x: &[f32]) -> f64 {
 
 #[test]
 fn filter_chaos_is_heard() {
-    let (clean, _) = TestSynth::new().play(&saw_lp(60.0, 0.0), 24_000, 256);
-    let (chaos, _) = TestSynth::new().play(&saw_lp(60.0, 0.8), 24_000, 256);
+    let (clean, _) = new_synth().render(&saw_lp(60.0, 0.0), 24_000, 256);
+    let (chaos, _) = new_synth().render(&saw_lp(60.0, 0.8), 24_000, 256);
     let diff: Vec<f32> = clean.iter().zip(&chaos).map(|(a, b)| a - b).collect();
     let db = 10.0 * (energy(&diff) / energy(&clean)).log10();
     assert!(db > -40.0, "Filter Chaos 0.8 only {db:.1} dB from 0");
@@ -37,10 +38,10 @@ fn filter_chaos_is_heard() {
 #[test]
 fn filter_chaos_does_not_depend_on_the_buffer_size() {
     let patch = saw_lp(90.0, 1.0);
-    let reference = TestSynth::new().play(&patch, 24_000, 256);
+    let reference = new_synth().render(&patch, 24_000, 256);
     for block in [64, 1000] {
         assert!(
-            TestSynth::new().play(&patch, 24_000, block) == reference,
+            new_synth().render(&patch, 24_000, block) == reference,
             "block {block}"
         );
     }
@@ -49,12 +50,12 @@ fn filter_chaos_does_not_depend_on_the_buffer_size() {
 /// `frames` after feeding the filter: the saw sounds for 50 ms, then its
 /// Level goes to 0 while the note is held.
 fn fed_then_quiet(chaos: f64, frames: usize) -> Vec<f32> {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let feed = 2400;
     let (mut l, mut r) = (vec![0.0f32; feed], vec![0.0f32; feed]);
-    synth.process(&mut l, &mut r, &EventList::new(&saw_lp(100.0, chaos)));
-    let quiet = [Ev::Param(osc_level(0), 0.0)];
-    let (mut out, _) = synth.play(&quiet, frames, 256);
+    synth.process_events(None, &mut l, &mut r, &EventList::new(&saw_lp(100.0, chaos)));
+    let quiet = [param(osc_level(0), 0.0)];
+    let (mut out, _) = synth.render(&quiet, frames, 256);
     out.drain(..4800);
     out
 }
@@ -91,7 +92,7 @@ fn a_fed_filter_self_oscillates_at_its_cutoff_and_stays_bounded() {
 #[test]
 fn an_unfed_filter_stays_silent() {
     let mut patch = saw_lp(100.0, 1.0);
-    patch.insert(0, Ev::Param(osc_level(0), 0.0));
-    let (l, r) = TestSynth::new().play(&patch, 24_000, 256);
+    patch.insert(0, param(osc_level(0), 0.0));
+    let (l, r) = new_synth().render(&patch, 24_000, 256);
     assert!(l.iter().chain(&r).all(|&v| v == 0.0));
 }

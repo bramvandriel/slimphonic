@@ -1,12 +1,22 @@
-use super::test_support::{Ev, EventList, TestSynth};
 use super::*;
 use chaos_osc::basic::BasicWave;
 use chaos_osc::waveform::{waveforms, OscWave};
 use chaos_osc::Kind;
+use clap_test_host::{whole_and_split, EventList, TestPlugin, TimedEvent};
 
 /// The Waveform value of chaos generator `kind` (its index in `Kind::ALL`).
 fn chaos_wave(kind: usize) -> f64 {
     wave_value(OscWave::Chaos(Kind::ALL[kind]))
+}
+
+/// A created, activated, processing synth at 48 kHz.
+pub(super) fn new_synth() -> TestPlugin {
+    TestPlugin::new(&clap_entry, PLUGIN_ID)
+}
+
+/// Parameter `id` set to `value` at the first frame.
+pub(super) fn param(id: usize, value: f64) -> TimedEvent {
+    TimedEvent::Param(0, id as u32, value)
 }
 
 const NOISE_WAVE: f64 = wave_value(OscWave::Basic(BasicWave::Noise));
@@ -17,46 +27,46 @@ const FRAMES: usize = 256;
 /// cross-mod slots, a resonant filter with keytracking and both fades,
 /// the LFO -> Voice on pitch, filter and amp, and the LFO -> Osc on every
 /// row.
-fn busy_patch() -> Vec<Ev> {
+fn busy_patch() -> Vec<TimedEvent> {
     vec![
-        Ev::Param(osc_level(1), 0.8),
-        Ev::Param(osc_level(2), 0.6),
-        Ev::Param(osc_wave(1), 2.0),
-        Ev::Param(osc_wave(2), 4.0),
-        Ev::Param(PARAM_UNISON_VOICES, 5.0),
-        Ev::Param(osc_coarse(2), 7.0),
-        Ev::Param(osc_fine(1), -12.0),
-        Ev::Param(mod_type(0), MOD_FM as f64),
-        Ev::Param(mod_amount(0), 0.4),
-        Ev::Param(mod_type(1), MOD_RM as f64),
-        Ev::Param(mod_amount(1), 0.7),
-        Ev::Param(mod_wheel_enabled(1), 1.0),
-        Ev::Param(PARAM_FILTER_TYPE, 1.0),
-        Ev::Param(PARAM_FILTER_CUTOFF, 1200.0),
-        Ev::Param(PARAM_FILTER_RESONANCE, 60.0),
-        Ev::Param(PARAM_FILTER_KEYTRACK, 50.0),
-        Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, 7.0),
-        Ev::Param(PARAM_FILTER_FADE_OUT_SEMITONES, -12.0),
-        Ev::Param(PARAM_LFO_PITCH_DEPTH, 40.0),
-        Ev::Param(PARAM_LFO_FILTER_DEPTH, 30.0),
-        Ev::Param(PARAM_LFO_AMP_DEPTH, 50.0),
-        Ev::Param(PARAM_RELEASE, 20.0),
-        Ev::Param(osc_freedom(0), 0.5),
-        Ev::Param(osc_freedom(1), 0.3),
+        param(osc_level(1), 0.8),
+        param(osc_level(2), 0.6),
+        param(osc_wave(1), 2.0),
+        param(osc_wave(2), 4.0),
+        param(PARAM_UNISON_VOICES, 5.0),
+        param(osc_coarse(2), 7.0),
+        param(osc_fine(1), -12.0),
+        param(mod_type(0), MOD_FM as f64),
+        param(mod_amount(0), 0.4),
+        param(mod_type(1), MOD_RM as f64),
+        param(mod_amount(1), 0.7),
+        param(mod_wheel_enabled(1), 1.0),
+        param(PARAM_FILTER_TYPE, 1.0),
+        param(PARAM_FILTER_CUTOFF, 1200.0),
+        param(PARAM_FILTER_RESONANCE, 60.0),
+        param(PARAM_FILTER_KEYTRACK, 50.0),
+        param(PARAM_FILTER_FADE_IN_SEMITONES, 7.0),
+        param(PARAM_FILTER_FADE_OUT_SEMITONES, -12.0),
+        param(PARAM_LFO_PITCH_DEPTH, 40.0),
+        param(PARAM_LFO_FILTER_DEPTH, 30.0),
+        param(PARAM_LFO_AMP_DEPTH, 50.0),
+        param(PARAM_RELEASE, 20.0),
+        param(osc_freedom(0), 0.5),
+        param(osc_freedom(1), 0.3),
         // The LFO -> Osc on every row, Free, with a phase-in and -out.
-        Ev::Param(PARAM_OSC_LFO_SHAPE, 4.0),
-        Ev::Param(PARAM_OSC_LFO_RATE, 6.0),
-        Ev::Param(PARAM_OSC_LFO_RETRIG, 0.0),
-        Ev::Param(PARAM_OSC_LFO_PHASE_IN, 300.0),
-        Ev::Param(PARAM_OSC_LFO_PHASE_OUT, 200.0),
-        Ev::Param(osc_lfo_target(0), 1.0),
-        Ev::Param(osc_lfo_depth(0), 60.0),
-        Ev::Param(osc_lfo_target(1), 3.0),
-        Ev::Param(osc_lfo_depth(1), -80.0),
-        Ev::Param(osc_lfo_target(2), 4.0),
-        Ev::Param(osc_lfo_depth(2), 50.0),
-        Ev::Param(PARAM_OSC_LFO_JITTER, 0.8),
-        Ev::Param(PARAM_FILTER_CHAOS, 0.7),
+        param(PARAM_OSC_LFO_SHAPE, 4.0),
+        param(PARAM_OSC_LFO_RATE, 6.0),
+        param(PARAM_OSC_LFO_RETRIG, 0.0),
+        param(PARAM_OSC_LFO_PHASE_IN, 300.0),
+        param(PARAM_OSC_LFO_PHASE_OUT, 200.0),
+        param(osc_lfo_target(0), 1.0),
+        param(osc_lfo_depth(0), 60.0),
+        param(osc_lfo_target(1), 3.0),
+        param(osc_lfo_depth(1), -80.0),
+        param(osc_lfo_target(2), 4.0),
+        param(osc_lfo_depth(2), 50.0),
+        param(PARAM_OSC_LFO_JITTER, 0.8),
+        param(PARAM_FILTER_CHAOS, 0.7),
     ]
 }
 
@@ -69,37 +79,46 @@ fn busy_blocks() -> Vec<EventList> {
             let mut events = if block == 0 { busy_patch() } else { Vec::new() };
             if block % 3 == 0 {
                 for n in 0..4 {
-                    events.push(Ev::On(
+                    events.push(TimedEvent::On(
+                        0,
                         40 + ((block + n * 5) % 40) as i16,
                         0.3 + 0.1 * n as f64,
                     ));
                 }
             }
             if block % 5 == 0 {
-                events.push(Ev::Off(40 + (block % 40) as i16));
+                events.push(TimedEvent::Off(0, 40 + (block % 40) as i16));
             }
             if block % 10 == 0 {
                 // Every waveform Osc 1 has, the chaos generators included.
                 let wave = (block / 10) as f64 % (NOISE_WAVE + 1.0);
-                events.push(Ev::Param(osc_wave(0), wave));
+                events.push(param(osc_wave(0), wave));
                 // Every filter type, the combs once and twice included.
-                events.push(Ev::Param(PARAM_FILTER_TYPE, (block / 10 % 8) as f64));
-                events.push(Ev::Param(PARAM_FILTER_MIX, (block * 7 % 101) as f64));
+                events.push(param(PARAM_FILTER_TYPE, (block / 10 % 8) as f64));
+                events.push(param(PARAM_FILTER_MIX, (block * 7 % 101) as f64));
             }
             let bend = 8192 + ((block as i32 * 331) % 8000) - 4000;
-            events.push(Ev::Midi([0xE0, (bend & 0x7F) as u8, (bend >> 7) as u8]));
-            events.push(Ev::Midi([0xB0, 1, (block % 128) as u8]));
+            events.push(TimedEvent::Midi(
+                0,
+                0xE0,
+                (bend & 0x7F) as u8,
+                (bend >> 7) as u8,
+            ));
+            events.push(TimedEvent::Midi(0, 0xB0, 1, (block % 128) as u8));
             EventList::new(&events)
         })
         .collect()
 }
 
 fn render(blocks: &[EventList]) -> Vec<f32> {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     let mut out = Vec::new();
     for events in blocks {
-        assert_ne!(synth.process(&mut l, &mut r, events), CLAP_PROCESS_ERROR);
+        assert_ne!(
+            synth.process_events(None, &mut l, &mut r, events),
+            CLAP_PROCESS_ERROR
+        );
         out.extend_from_slice(&l);
         out.extend_from_slice(&r);
     }
@@ -108,14 +127,24 @@ fn render(blocks: &[EventList]) -> Vec<f32> {
 
 #[test]
 fn a_note_sounds_then_releases_to_silence() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    synth.process(&mut l, &mut r, &EventList::new(&[Ev::On(60, 1.0)]));
+    synth.process_events(
+        None,
+        &mut l,
+        &mut r,
+        &EventList::new(&[TimedEvent::On(0, 60, 1.0)]),
+    );
     assert!(l.iter().any(|s| s.abs() > 0.01), "the note sounds");
-    synth.process(&mut l, &mut r, &EventList::new(&[Ev::Off(60)]));
+    synth.process_events(
+        None,
+        &mut l,
+        &mut r,
+        &EventList::new(&[TimedEvent::Off(0, 60)]),
+    );
     // Release is 200 ms by default: 40 blocks is over 200 ms.
     for _ in 0..40 {
-        synth.process(&mut l, &mut r, &EventList::new(&[]));
+        synth.process_events(None, &mut l, &mut r, &EventList::new(&[]));
     }
     assert!(
         l.iter().chain(&r).all(|&s| s == 0.0),
@@ -132,9 +161,9 @@ fn the_busy_scenario_renders_finite_nonsilent_audio() {
 
 #[test]
 fn param_defaults_come_from_the_table() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     for (id, spec) in PARAM_SPECS.iter().enumerate() {
-        assert_eq!(synth.plugin().get_value(id as u32), Some(spec.default));
+        assert_eq!(synth.get_value(id as u32), Some(spec.default));
     }
 }
 
@@ -142,11 +171,11 @@ fn param_defaults_come_from_the_table() {
 /// settled: +12 against the default -9 is 21 dB louder.
 #[test]
 fn output_gain_scales_the_mix_by_its_db() {
-    let patch = [Ev::Param(PARAM_SUSTAIN, 1.0)];
-    let (quiet, _) = hold_c3(&TestSynth::new(), &patch, 40);
+    let patch = [param(PARAM_SUSTAIN, 1.0)];
+    let (quiet, _) = hold_c3(&new_synth(), &patch, 40);
     let mut loud_patch = patch.to_vec();
-    loud_patch.push(Ev::Param(PARAM_OUTPUT_GAIN, 12.0));
-    let (loud, _) = hold_c3(&TestSynth::new(), &loud_patch, 40);
+    loud_patch.push(param(PARAM_OUTPUT_GAIN, 12.0));
+    let (loud, _) = hold_c3(&new_synth(), &loud_patch, 40);
     let settled = 20 * FRAMES;
     let gain = power_db(&loud[settled..]) - power_db(&quiet[settled..]);
     assert!((gain - 21.0).abs() < 1e-3, "{gain} dB");
@@ -157,22 +186,22 @@ fn output_gain_scales_the_mix_by_its_db() {
 /// gain (a step would, by about 40 times).
 #[test]
 fn an_output_gain_jump_does_not_step() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let patch = [
-        Ev::Param(osc_wave(0), SINE_WAVE),
-        Ev::Param(PARAM_SUSTAIN, 1.0),
-        Ev::Param(PARAM_OUTPUT_GAIN, -24.0),
+        param(osc_wave(0), SINE_WAVE),
+        param(PARAM_SUSTAIN, 1.0),
+        param(PARAM_OUTPUT_GAIN, -24.0),
     ];
     let (l, _) = hold_c3(&synth, &patch, 20);
     let mut out = l;
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     for b in 0..20 {
         let events = if b == 0 {
-            EventList::timed(&[(100, Ev::Param(PARAM_OUTPUT_GAIN, 12.0))])
+            EventList::new(&[param(PARAM_OUTPUT_GAIN, 12.0).at(100)])
         } else {
             EventList::new(&[])
         };
-        synth.process(&mut l, &mut r, &events);
+        synth.process_events(None, &mut l, &mut r, &events);
         out.extend_from_slice(&l);
     }
     let step = |x: &[f32]| {
@@ -188,18 +217,37 @@ fn an_output_gain_jump_does_not_step() {
 mod alloc_tests {
     use super::*;
 
+    /// Once warmed up, `process` neither allocates nor frees, with notes
+    /// and every param moving mid-block.
+    #[test]
+    fn process_neither_allocates_nor_frees() {
+        clap_test_host::assert_process_never_allocates(&clap_entry, PLUGIN_ID, true);
+    }
+
+    /// A block of 5000 param events allocates nothing: the event list was
+    /// built with its capacity and the rest is dropped.
+    #[test]
+    fn process_with_5000_param_events_allocates_nothing() {
+        clap_test_host::assert_dense_param_events_never_allocate(
+            &clap_entry,
+            PLUGIN_ID,
+            true,
+            5000,
+        );
+    }
+
     /// Every feature at once, including voice stealing and every event
     /// kind: `process` neither allocates nor frees.
     #[test]
     fn the_busy_scenario_neither_allocates_nor_frees() {
         let blocks = busy_blocks();
-        let synth = TestSynth::new();
+        let synth = new_synth();
         let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-        synth.process(&mut l, &mut r, &blocks[0]);
+        synth.process_events(None, &mut l, &mut r, &blocks[0]);
         let allocs = alloc_counter::thread_alloc_count();
         let frees = alloc_counter::thread_free_count();
         for events in &blocks[1..] {
-            synth.process(&mut l, &mut r, events);
+            synth.process_events(None, &mut l, &mut r, events);
         }
         let allocs = alloc_counter::thread_alloc_count() - allocs;
         let frees = alloc_counter::thread_free_count() - frees;
@@ -207,9 +255,31 @@ mod alloc_tests {
     }
 }
 
+/// Every param survives `clap.state` through the real C ABI.
+#[test]
+fn the_state_round_trips_every_parameter() {
+    let plugin = new_synth();
+    let values: Vec<(u32, f64)> = plugin
+        .params()
+        .into_iter()
+        .map(|(id, min, max)| (id, min + (max - min) * ((id % 7) as f64 + 1.0) / 9.0))
+        .collect();
+    plugin.flush_values(&values);
+    let bytes = plugin.save().expect("save");
+    let other = new_synth();
+    assert!(other.load(&bytes));
+    for (id, value) in values {
+        let loaded = other.get_value(id).unwrap();
+        assert!(
+            (loaded - value).abs() < 1e-5 * value.abs().max(1.0),
+            "param {id}: {loaded} != {value}"
+        );
+    }
+}
+
 mod thread_safety_tests {
     #[test]
-    fn process_runs_safely_while_params_are_flushed_and_read() {
+    fn process_runs_safely_while_state_is_loaded_and_read() {
         clap_test_host::process_while_loading_states(
             &super::clap_entry,
             super::PLUGIN_ID,
@@ -222,21 +292,24 @@ mod thread_safety_tests {
 #[test]
 fn a_panic_in_process_returns_error_silences_and_poisons_the_instance() {
     use super::panic_tests::PANIC_IN_PROCESS;
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    let note = EventList::new(&[Ev::On(60, 1.0)]);
-    assert_eq!(synth.process(&mut l, &mut r, &note), CLAP_PROCESS_CONTINUE);
+    let note = EventList::new(&[TimedEvent::On(0, 60, 1.0)]);
+    assert_eq!(
+        synth.process_events(None, &mut l, &mut r, &note),
+        CLAP_PROCESS_CONTINUE
+    );
 
     PANIC_IN_PROCESS.with(|p| p.set(true));
     l.fill(1.0);
     r.fill(1.0);
-    let status = synth.process(&mut l, &mut r, &EventList::new(&[]));
+    let status = synth.process_events(None, &mut l, &mut r, &EventList::new(&[]));
     PANIC_IN_PROCESS.with(|p| p.set(false));
     assert_eq!(status, CLAP_PROCESS_ERROR);
     assert!(l.iter().chain(&r).all(|&s| s == 0.0), "outputs silenced");
 
     l.fill(1.0);
-    let status = synth.process(&mut l, &mut r, &note);
+    let status = synth.process_events(None, &mut l, &mut r, &note);
     assert_eq!(status, CLAP_PROCESS_ERROR, "poisoned from now on");
     assert!(l.iter().all(|&s| s == 0.0));
 }
@@ -244,9 +317,14 @@ fn a_panic_in_process_returns_error_silences_and_poisons_the_instance() {
 /// A note at frame 100 is silent before it and sounds from there on.
 #[test]
 fn a_note_starts_on_its_own_frame() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    synth.process(&mut l, &mut r, &EventList::timed(&[(100, Ev::On(60, 1.0))]));
+    synth.process_events(
+        None,
+        &mut l,
+        &mut r,
+        &EventList::new(&[TimedEvent::On(100, 60, 1.0)]),
+    );
     assert!(
         l[..100].iter().chain(&r[..100]).all(|&s| s == 0.0),
         "silent before frame 100"
@@ -261,66 +339,48 @@ fn a_note_starts_on_its_own_frame() {
 /// had been split at their frames: the same audio, bit for bit.
 #[test]
 fn mid_block_events_match_a_block_split_at_their_frames() {
-    let setup = EventList::new(&[Ev::Param(PARAM_LFO_PITCH_DEPTH, 40.0), Ev::On(57, 0.8)]);
-    let (off, level) = (Ev::Off(57), Ev::Param(osc_level(0), 0.3));
-    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-
-    let whole = TestSynth::new();
-    whole.process(&mut l, &mut r, &setup);
-    whole.process(
-        &mut l,
-        &mut r,
-        &EventList::timed(&[(70, off), (190, level)]),
-    );
-    let whole_out = (l.clone(), r.clone());
-
-    let split = TestSynth::new();
-    split.process(&mut l, &mut r, &setup);
-    let pieces = [
-        (0, 70, None),
-        (70, 190, Some(off)),
-        (190, FRAMES, Some(level)),
+    let setup = [
+        param(PARAM_LFO_PITCH_DEPTH, 40.0),
+        TimedEvent::On(0, 57, 0.8),
     ];
-    for (from, to, event) in pieces {
-        let events: Vec<Ev> = event.into_iter().collect();
-        split.process(&mut l[from..to], &mut r[from..to], &EventList::new(&events));
-    }
-    assert_eq!(whole_out, (l, r));
+    let events = [TimedEvent::Off(70, 57), param(osc_level(0), 0.3).at(190)];
+    let (whole, split) = whole_and_split(new_synth, &setup, &events);
+    assert_eq!(whole, split);
 }
 
 /// After a reset (the host's Stop), a note sounds exactly as on a fresh
 /// instance: no leftover pitch bend, mod wheel, LFO position or voices.
 #[test]
 fn reset_returns_to_the_start_up_state() {
-    let play = |synth: &TestSynth| {
+    let play = |synth: &TestPlugin| {
         // Params are settings a reset keeps: set every one `busy_blocks`
         // moves, so both instances start from the same patch.
         let mut events = busy_patch();
-        events.push(Ev::Param(osc_wave(0), PARAM_SPECS[osc_wave(0)].default));
-        events.push(Ev::Param(
+        events.push(param(osc_wave(0), PARAM_SPECS[osc_wave(0)].default));
+        events.push(param(
             PARAM_FILTER_MIX,
             PARAM_SPECS[PARAM_FILTER_MIX].default,
         ));
-        events.push(Ev::On(60, 0.9));
+        events.push(TimedEvent::On(0, 60, 0.9));
         let mut blocks = vec![EventList::new(&events)];
         blocks.extend((0..20).map(|_| EventList::new(&[])));
         let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
         let mut out = Vec::new();
         for events in &blocks {
-            synth.process(&mut l, &mut r, events);
+            synth.process_events(None, &mut l, &mut r, events);
             out.extend_from_slice(&l);
             out.extend_from_slice(&r);
         }
         out
     };
-    let fresh = play(&TestSynth::new());
+    let fresh = play(&new_synth());
 
-    let used = TestSynth::new();
+    let used = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     for events in busy_blocks().iter().take(37) {
-        used.process(&mut l, &mut r, events);
+        used.process_events(None, &mut l, &mut r, events);
     }
-    used.plugin().reset();
+    used.reset();
     assert_eq!(play(&used), fresh);
 }
 
@@ -331,14 +391,14 @@ fn zero_fade_semitones_render_like_no_fade_at_all() {
     let run = |fade_ms: f64| {
         let mut blocks: Vec<EventList> = Vec::new();
         blocks.push(EventList::new(&[
-            Ev::Param(PARAM_FILTER_TYPE, 1.0),
-            Ev::Param(PARAM_FILTER_CUTOFF, 1500.0),
-            Ev::Param(PARAM_FILTER_FADE_IN_TIME, fade_ms),
-            Ev::Param(PARAM_FILTER_FADE_OUT_TIME, fade_ms),
-            Ev::On(60, 0.8),
+            param(PARAM_FILTER_TYPE, 1.0),
+            param(PARAM_FILTER_CUTOFF, 1500.0),
+            param(PARAM_FILTER_FADE_IN_TIME, fade_ms),
+            param(PARAM_FILTER_FADE_OUT_TIME, fade_ms),
+            TimedEvent::On(0, 60, 0.8),
         ]));
         blocks.extend((0..20).map(|_| EventList::new(&[])));
-        blocks.push(EventList::new(&[Ev::Off(60)]));
+        blocks.push(EventList::new(&[TimedEvent::Off(0, 60)]));
         blocks.extend((0..20).map(|_| EventList::new(&[])));
         render(&blocks)
     };
@@ -352,16 +412,16 @@ const FADE_OFF_BLOCK: usize = 56;
 
 /// A C4 held from block 0 under `patch`, released on `FADE_OFF_BLOCK`,
 /// with `changes` sent at their block, rendered for 150 blocks.
-fn fade_scenario(patch: &[Ev], changes: &[(usize, Ev)]) -> Vec<f32> {
+fn fade_scenario(patch: &[TimedEvent], changes: &[(usize, TimedEvent)]) -> Vec<f32> {
     let blocks: Vec<EventList> = (0..150)
         .map(|b| {
-            let mut events: Vec<Ev> = if b == 0 { patch.to_vec() } else { Vec::new() };
+            let mut events: Vec<TimedEvent> = if b == 0 { patch.to_vec() } else { Vec::new() };
             events.extend(changes.iter().filter(|c| c.0 == b).map(|c| c.1));
             if b == 0 {
-                events.push(Ev::On(60, 0.8));
+                events.push(TimedEvent::On(0, 60, 0.8));
             }
             if b == FADE_OFF_BLOCK {
-                events.push(Ev::Off(60));
+                events.push(TimedEvent::Off(0, 60));
             }
             EventList::new(&events)
         })
@@ -388,12 +448,12 @@ fn a_zero_fade_out_lets_an_unfinished_fade_in_carry_on() {
         let run = |fade_out_ms: f64, fade_out_st: f64| {
             fade_scenario(
                 &[
-                    Ev::Param(PARAM_FILTER_TYPE, filter_type),
-                    Ev::Param(PARAM_FILTER_CUTOFF, 800.0),
-                    Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, 24.0),
-                    Ev::Param(PARAM_FILTER_FADE_IN_TIME, 1500.0),
-                    Ev::Param(PARAM_FILTER_FADE_OUT_SEMITONES, fade_out_st),
-                    Ev::Param(PARAM_FILTER_FADE_OUT_TIME, fade_out_ms),
+                    param(PARAM_FILTER_TYPE, filter_type),
+                    param(PARAM_FILTER_CUTOFF, 800.0),
+                    param(PARAM_FILTER_FADE_IN_SEMITONES, 24.0),
+                    param(PARAM_FILTER_FADE_IN_TIME, 1500.0),
+                    param(PARAM_FILTER_FADE_OUT_SEMITONES, fade_out_st),
+                    param(PARAM_FILTER_FADE_OUT_TIME, fade_out_ms),
                 ],
                 &[],
             )
@@ -413,18 +473,18 @@ fn zero_fades_follow_a_moving_cutoff_exactly() {
         let run = |fade_ms: f64| {
             fade_scenario(
                 &[
-                    Ev::Param(PARAM_FILTER_TYPE, filter_type),
-                    Ev::Param(PARAM_FILTER_CUTOFF, 1500.0),
-                    Ev::Param(PARAM_FILTER_KEYTRACK, 60.0),
-                    Ev::Param(PARAM_LFO_FILTER_DEPTH, 50.0),
-                    Ev::Param(PARAM_LFO_RATE, 3.0),
-                    Ev::Param(PARAM_FILTER_FADE_IN_TIME, fade_ms),
-                    Ev::Param(PARAM_FILTER_FADE_OUT_TIME, fade_ms),
+                    param(PARAM_FILTER_TYPE, filter_type),
+                    param(PARAM_FILTER_CUTOFF, 1500.0),
+                    param(PARAM_FILTER_KEYTRACK, 60.0),
+                    param(PARAM_LFO_FILTER_DEPTH, 50.0),
+                    param(PARAM_LFO_RATE, 3.0),
+                    param(PARAM_FILTER_FADE_IN_TIME, fade_ms),
+                    param(PARAM_FILTER_FADE_OUT_TIME, fade_ms),
                 ],
                 &[
-                    (10, Ev::Param(PARAM_FILTER_CUTOFF, 400.0)),
-                    (30, Ev::Param(PARAM_FILTER_CUTOFF, 3000.0)),
-                    (70, Ev::Param(PARAM_FILTER_CUTOFF, 600.0)),
+                    (10, param(PARAM_FILTER_CUTOFF, 400.0)),
+                    (30, param(PARAM_FILTER_CUTOFF, 3000.0)),
+                    (70, param(PARAM_FILTER_CUTOFF, 600.0)),
                 ],
             )
         };
@@ -440,11 +500,11 @@ fn a_zero_fade_out_lets_a_comb_s_fade_in_carry_on() {
         let run = |fade_out_ms: f64| {
             fade_scenario(
                 &[
-                    Ev::Param(PARAM_FILTER_TYPE, filter_type as f64),
-                    Ev::Param(PARAM_FILTER_RESONANCE, 60.0),
-                    Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, -48.0),
-                    Ev::Param(PARAM_FILTER_FADE_IN_TIME, 1500.0),
-                    Ev::Param(PARAM_FILTER_FADE_OUT_TIME, fade_out_ms),
+                    param(PARAM_FILTER_TYPE, filter_type as f64),
+                    param(PARAM_FILTER_RESONANCE, 60.0),
+                    param(PARAM_FILTER_FADE_IN_SEMITONES, -48.0),
+                    param(PARAM_FILTER_FADE_IN_TIME, 1500.0),
+                    param(PARAM_FILTER_FADE_OUT_TIME, fade_out_ms),
                 ],
                 &[],
             )
@@ -461,15 +521,15 @@ fn zero_comb_fades_follow_a_moving_filter_mix_exactly() {
         let run = |fade_ms: f64| {
             fade_scenario(
                 &[
-                    Ev::Param(PARAM_FILTER_TYPE, filter_type as f64),
-                    Ev::Param(PARAM_FILTER_RESONANCE, 60.0),
-                    Ev::Param(PARAM_FILTER_MIX, 70.0),
-                    Ev::Param(PARAM_FILTER_FADE_IN_TIME, fade_ms),
-                    Ev::Param(PARAM_FILTER_FADE_OUT_TIME, fade_ms),
+                    param(PARAM_FILTER_TYPE, filter_type as f64),
+                    param(PARAM_FILTER_RESONANCE, 60.0),
+                    param(PARAM_FILTER_MIX, 70.0),
+                    param(PARAM_FILTER_FADE_IN_TIME, fade_ms),
+                    param(PARAM_FILTER_FADE_OUT_TIME, fade_ms),
                 ],
                 &[
-                    (10, Ev::Param(PARAM_FILTER_MIX, 30.0)),
-                    (70, Ev::Param(PARAM_FILTER_MIX, 90.0)),
+                    (10, param(PARAM_FILTER_MIX, 30.0)),
+                    (70, param(PARAM_FILTER_MIX, 90.0)),
                 ],
             )
         };
@@ -478,26 +538,26 @@ fn zero_comb_fades_follow_a_moving_filter_mix_exactly() {
 }
 
 /// Unison: Osc 3 alone, a saw at C3, `voices` deep, plus `extra`.
-fn unison_patch(voices: f64, extra: &[Ev]) -> Vec<Ev> {
+fn unison_patch(voices: f64, extra: &[TimedEvent]) -> Vec<TimedEvent> {
     let mut patch = vec![
-        Ev::Param(osc_level(0), 0.0),
-        Ev::Param(osc_level(2), 1.0),
-        Ev::Param(PARAM_UNISON_VOICES, voices),
-        Ev::Param(PARAM_SUSTAIN, 1.0),
+        param(osc_level(0), 0.0),
+        param(osc_level(2), 1.0),
+        param(PARAM_UNISON_VOICES, voices),
+        param(PARAM_SUSTAIN, 1.0),
     ];
     patch.extend_from_slice(extra);
     patch
 }
 
 /// `blocks` of a C3 held from the first, on `synth`, as (left, right).
-fn hold_c3(synth: &TestSynth, patch: &[Ev], blocks: usize) -> (Vec<f32>, Vec<f32>) {
+fn hold_c3(synth: &TestPlugin, patch: &[TimedEvent], blocks: usize) -> (Vec<f32>, Vec<f32>) {
     let mut first = patch.to_vec();
-    first.push(Ev::On(48, 1.0));
+    first.push(TimedEvent::On(0, 48, 1.0));
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     let (mut out_l, mut out_r) = (Vec::new(), Vec::new());
     for b in 0..blocks {
         let events = EventList::new(if b == 0 { &first } else { &[] });
-        synth.process(&mut l, &mut r, &events);
+        synth.process_events(None, &mut l, &mut r, &events);
         out_l.extend_from_slice(&l);
         out_r.extend_from_slice(&r);
     }
@@ -516,23 +576,24 @@ fn power_db(x: &[f32]) -> f64 {
 #[test]
 fn unison_voices_start_at_new_random_phases_on_every_note() {
     let patch = unison_patch(5.0, &[]);
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let (first, _) = hold_c3(&synth, &patch, 20);
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    synth.process(&mut l, &mut r, &EventList::new(&[Ev::Off(48)]));
+    synth.process_events(
+        None,
+        &mut l,
+        &mut r,
+        &EventList::new(&[TimedEvent::Off(0, 48)]),
+    );
     for _ in 0..100 {
-        synth.process(&mut l, &mut r, &EventList::new(&[]));
+        synth.process_events(None, &mut l, &mut r, &EventList::new(&[]));
     }
     let (second, _) = hold_c3(&synth, &patch, 20);
     assert_ne!(first, second, "each note draws its own phases");
-    assert_eq!(
-        hold_c3(&TestSynth::new(), &patch, 20).0,
-        first,
-        "deterministic"
-    );
+    assert_eq!(hold_c3(&new_synth(), &patch, 20).0, first, "deterministic");
 
     // No in-phase onset: the first 30 ms are no louder than the rest.
-    let (l, r) = hold_c3(&TestSynth::new(), &patch, 400);
+    let (l, r) = hold_c3(&new_synth(), &patch, 400);
     let mid: Vec<f32> = l.iter().zip(&r).map(|(a, b)| (a + b) * 0.5).collect();
     let onset = power_db(&mid[480..1440]);
     let steady = power_db(&mid[24_000..]);
@@ -547,7 +608,7 @@ fn unison_voices_start_at_new_random_phases_on_every_note() {
 #[test]
 fn unison_power_is_steady_across_voice_counts() {
     let power = |voices: f64| {
-        let (l, r) = hold_c3(&TestSynth::new(), &unison_patch(voices, &[]), 400);
+        let (l, r) = hold_c3(&new_synth(), &unison_patch(voices, &[]), 400);
         let both: Vec<f32> = l[24_000..].iter().chain(&r[24_000..]).copied().collect();
         power_db(&both)
     };
@@ -568,12 +629,12 @@ fn unison_power_is_steady_across_voice_counts() {
 fn a_modulated_stack_stays_harmonic() {
     let between_db = |amount: f64| {
         let extra = [
-            Ev::Param(PARAM_UNISON_DETUNE, 7.0),
-            Ev::Param(osc_wave(1), SINE_WAVE),
-            Ev::Param(mod_type(1), MOD_FM as f64),
-            Ev::Param(mod_amount(1), amount),
+            param(PARAM_UNISON_DETUNE, 7.0),
+            param(osc_wave(1), SINE_WAVE),
+            param(mod_type(1), MOD_FM as f64),
+            param(mod_amount(1), amount),
         ];
-        let (l, r) = hold_c3(&TestSynth::new(), &unison_patch(5.0, &extra), 450);
+        let (l, r) = hold_c3(&new_synth(), &unison_patch(5.0, &extra), 450);
         let n = 1 << 16;
         let mid: Vec<f32> = l[24_000..24_000 + n]
             .iter()
@@ -614,11 +675,11 @@ fn a_modulated_stack_stays_harmonic() {
 fn noise_freedom_slopes_the_noise_in_the_synth_at_one_loudness() {
     let play = |freedom: f64| {
         let patch = [
-            Ev::Param(osc_wave(0), NOISE_WAVE),
-            Ev::Param(osc_freedom(0), freedom),
-            Ev::Param(PARAM_SUSTAIN, 1.0),
+            param(osc_wave(0), NOISE_WAVE),
+            param(osc_freedom(0), freedom),
+            param(PARAM_SUSTAIN, 1.0),
         ];
-        let (l, r) = hold_c3(&TestSynth::new(), &patch, 200);
+        let (l, r) = hold_c3(&new_synth(), &patch, 200);
         assert_eq!(l, r, "Osc 1 at the centre is mono");
         l[9600..].to_vec()
     };
@@ -659,11 +720,11 @@ fn noise_freedom_slopes_the_noise_in_the_synth_at_one_loudness() {
 
 /// Osc 1 alone on chaos generator `kind` (its index in `Kind::ALL`), at
 /// `freedom`.
-fn chaos_patch(kind: usize, freedom: f64) -> Vec<Ev> {
+fn chaos_patch(kind: usize, freedom: f64) -> Vec<TimedEvent> {
     vec![
-        Ev::Param(osc_wave(0), chaos_wave(kind)),
-        Ev::Param(osc_freedom(0), freedom),
-        Ev::Param(PARAM_SUSTAIN, 1.0),
+        param(osc_wave(0), chaos_wave(kind)),
+        param(osc_freedom(0), freedom),
+        param(PARAM_SUSTAIN, 1.0),
     ]
 }
 
@@ -705,7 +766,7 @@ fn the_waveforms_are_the_shared_list_and_osc_3_has_five() {
 #[test]
 fn every_chaos_generator_plays_tuned_and_stereo() {
     for kind in 0..Kind::ALL.len() {
-        let (l, r) = hold_c3(&TestSynth::new(), &chaos_patch(kind, 0.0), 80);
+        let (l, r) = hold_c3(&new_synth(), &chaos_patch(kind, 0.0), 80);
         assert!(l.iter().chain(&r).all(|s| s.is_finite() && s.abs() < 2.0));
         assert!(power_db(&l[4800..]) > -30.0, "{:?} sounds", Kind::ALL[kind]);
         assert!(l != r, "{:?} is stereo", Kind::ALL[kind]);
@@ -725,10 +786,20 @@ fn every_chaos_generator_plays_tuned_and_stereo() {
 #[test]
 fn a_chaos_note_starts_on_its_own_frame() {
     for kind in 0..Kind::ALL.len() {
-        let synth = TestSynth::new();
+        let synth = new_synth();
         let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-        synth.process(&mut l, &mut r, &EventList::new(&chaos_patch(kind, 0.4)));
-        synth.process(&mut l, &mut r, &EventList::timed(&[(100, Ev::On(60, 1.0))]));
+        synth.process_events(
+            None,
+            &mut l,
+            &mut r,
+            &EventList::new(&chaos_patch(kind, 0.4)),
+        );
+        synth.process_events(
+            None,
+            &mut l,
+            &mut r,
+            &EventList::new(&[TimedEvent::On(100, 60, 1.0)]),
+        );
         assert!(l[..100].iter().chain(&r[..100]).all(|&s| s == 0.0));
         assert!(
             l[100..].iter().chain(&r[100..]).any(|s| s.abs() > 0.0001),
@@ -744,71 +815,55 @@ fn a_chaos_note_starts_on_its_own_frame() {
 fn mid_block_chaos_events_match_a_block_split_at_their_frames() {
     let mut setup = chaos_patch(0, 0.0);
     setup.extend([
-        Ev::Param(osc_level(1), 0.7),
-        Ev::Param(osc_wave(1), chaos_wave(2)),
-        Ev::Param(mod_type(0), MOD_FM as f64),
-        Ev::Param(mod_amount(0), 0.3),
-        Ev::On(57, 0.8),
+        param(osc_level(1), 0.7),
+        param(osc_wave(1), chaos_wave(2)),
+        param(mod_type(0), MOD_FM as f64),
+        param(mod_amount(0), 0.3),
+        TimedEvent::On(0, 57, 0.8),
     ]);
-    let setup = EventList::new(&setup);
     let events = [
-        (40, Ev::Param(osc_freedom(0), 0.7)),
-        (110, Ev::Param(osc_wave(1), chaos_wave(1))),
-        (170, Ev::Off(57)),
+        param(osc_freedom(0), 0.7).at(40),
+        param(osc_wave(1), chaos_wave(1)).at(110),
+        TimedEvent::Off(170, 57),
     ];
-    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-
-    let whole = TestSynth::new();
-    whole.process(&mut l, &mut r, &setup);
-    whole.process(&mut l, &mut r, &EventList::timed(&events));
-    let whole_out = (l.clone(), r.clone());
-
-    let split = TestSynth::new();
-    split.process(&mut l, &mut r, &setup);
-    let mut from = 0;
-    let mut pending: Option<Ev> = None;
-    for (at, ev) in events
-        .iter()
-        .map(|&(t, e)| (t as usize, Some(e)))
-        .chain([(FRAMES, None)])
-    {
-        let list: Vec<Ev> = pending.into_iter().collect();
-        split.process(&mut l[from..at], &mut r[from..at], &EventList::new(&list));
-        from = at;
-        pending = ev;
-    }
-    assert_eq!(whole_out, (l, r));
+    let (whole, split) = whole_and_split(new_synth, &setup, &events);
+    assert_eq!(whole, split);
 }
 
 /// After a reset, a chaos patch sounds exactly as on a fresh instance: the
 /// generators reseed from the start.
 #[test]
 fn reset_returns_chaos_to_the_start_up_state() {
-    let play = |synth: &TestSynth| {
+    let play = |synth: &TestPlugin| {
         let mut events = chaos_patch(1, 0.5);
         events.extend([
-            Ev::Param(osc_level(1), 0.5),
-            Ev::Param(osc_wave(1), chaos_wave(2)),
-            Ev::On(60, 0.9),
-            Ev::On(64, 0.9),
+            param(osc_level(1), 0.5),
+            param(osc_wave(1), chaos_wave(2)),
+            TimedEvent::On(0, 60, 0.9),
+            TimedEvent::On(0, 64, 0.9),
         ]);
         let mut blocks = vec![EventList::new(&events)];
         blocks.extend((0..20).map(|_| EventList::new(&[])));
         let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
         let mut out = Vec::new();
         for events in &blocks {
-            synth.process(&mut l, &mut r, events);
+            synth.process_events(None, &mut l, &mut r, events);
             out.extend_from_slice(&l);
             out.extend_from_slice(&r);
         }
         out
     };
-    let fresh = play(&TestSynth::new());
-    let used = TestSynth::new();
+    let fresh = play(&new_synth());
+    let used = new_synth();
     play(&used);
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    used.process(&mut l, &mut r, &EventList::new(&[Ev::Off(60), Ev::Off(64)]));
-    used.plugin().reset();
+    used.process_events(
+        None,
+        &mut l,
+        &mut r,
+        &EventList::new(&[TimedEvent::Off(0, 60), TimedEvent::Off(0, 64)]),
+    );
+    used.reset();
     assert_eq!(play(&used), fresh);
 }
 
@@ -819,24 +874,24 @@ fn chaos_cross_mod_into_a_stack_is_finite_and_allocation_free() {
     for kind in [MOD_FM, MOD_AM, MOD_RM] {
         let mut patch = chaos_patch(2, 0.2);
         patch.extend([
-            Ev::Param(osc_level(0), 0.0),
-            Ev::Param(osc_level(2), 1.0),
-            Ev::Param(PARAM_UNISON_VOICES, 5.0),
-            Ev::Param(mod_type(0), MOD_FM as f64),
-            Ev::Param(mod_amount(0), 0.5),
-            Ev::Param(osc_wave(1), chaos_wave(2)),
-            Ev::Param(mod_type(1), kind as f64),
-            Ev::Param(mod_amount(1), 0.6),
+            param(osc_level(0), 0.0),
+            param(osc_level(2), 1.0),
+            param(PARAM_UNISON_VOICES, 5.0),
+            param(mod_type(0), MOD_FM as f64),
+            param(mod_amount(0), 0.5),
+            param(osc_wave(1), chaos_wave(2)),
+            param(mod_type(1), kind as f64),
+            param(mod_amount(1), 0.6),
         ]);
-        let synth = TestSynth::new();
+        let synth = new_synth();
         let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
         let mut first = patch.clone();
-        first.push(Ev::On(48, 1.0));
-        synth.process(&mut l, &mut r, &EventList::new(&first));
+        first.push(TimedEvent::On(0, 48, 1.0));
+        synth.process_events(None, &mut l, &mut r, &EventList::new(&first));
         let empty = EventList::new(&[]);
         let allocs = alloc_counter::thread_alloc_count();
         for _ in 0..40 {
-            synth.process(&mut l, &mut r, &empty);
+            synth.process_events(None, &mut l, &mut r, &empty);
             assert!(l.iter().chain(&r).all(|s| s.is_finite()));
         }
         assert_eq!(alloc_counter::thread_alloc_count(), allocs);
@@ -850,18 +905,28 @@ fn chaos_cross_mod_into_a_stack_is_finite_and_allocation_free() {
 #[test]
 fn chaos_notes_start_somewhere_new_each_time() {
     let play = |kind: usize| {
-        let synth = TestSynth::new();
+        let synth = new_synth();
         let mut patch = chaos_patch(kind, 0.0);
-        patch.push(Ev::Param(PARAM_RELEASE, 1.0));
+        patch.push(param(PARAM_RELEASE, 1.0));
         let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-        synth.process(&mut l, &mut r, &EventList::new(&patch));
+        synth.process_events(None, &mut l, &mut r, &EventList::new(&patch));
         let mut openings = Vec::new();
         for _ in 0..3 {
-            synth.process(&mut l, &mut r, &EventList::new(&[Ev::On(57, 1.0)]));
+            synth.process_events(
+                None,
+                &mut l,
+                &mut r,
+                &EventList::new(&[TimedEvent::On(0, 57, 1.0)]),
+            );
             openings.push(l.clone());
-            synth.process(&mut l, &mut r, &EventList::new(&[Ev::Off(57)]));
+            synth.process_events(
+                None,
+                &mut l,
+                &mut r,
+                &EventList::new(&[TimedEvent::Off(0, 57)]),
+            );
             for _ in 0..8 {
-                synth.process(&mut l, &mut r, &EventList::new(&[]));
+                synth.process_events(None, &mut l, &mut r, &EventList::new(&[]));
             }
             assert!(l.iter().all(|&s| s == 0.0), "the note has ended");
         }
@@ -889,7 +954,9 @@ fn chaos_notes_start_somewhere_new_each_time() {
 #[test]
 fn a_chaos_chord_note_on_block_costs_about_a_later_block() {
     use std::time::{Duration, Instant};
-    let chord: Vec<Ev> = (0..16).map(|i| Ev::On(48 + 2 * i, 0.8)).collect();
+    let chord: Vec<TimedEvent> = (0..16)
+        .map(|i| TimedEvent::On(0, 48 + 2 * i, 0.8))
+        .collect();
     let chord = EventList::new(&chord);
     let empty = EventList::new(&[]);
     let mut report = String::new();
@@ -897,25 +964,25 @@ fn a_chaos_chord_note_on_block_costs_about_a_later_block() {
     for kind in 0..Kind::ALL.len() {
         let mut patch = chaos_patch(kind, 0.5);
         patch.extend([
-            Ev::Param(osc_wave(1), chaos_wave(kind)),
-            Ev::Param(osc_freedom(1), 0.5),
-            Ev::Param(osc_level(1), 0.7),
+            param(osc_wave(1), chaos_wave(kind)),
+            param(osc_freedom(1), 0.5),
+            param(osc_level(1), 0.7),
             // Every note its own voice, none stolen.
-            Ev::Param(PARAM_VOICES, MAX_VOICES as f64),
+            param(PARAM_VOICES, MAX_VOICES as f64),
         ]);
         let setup = EventList::new(&patch);
         let (mut best, mut worst, mut at_best) = (f64::MAX, 0.0f64, (0.0, 0.0));
         for _ in 0..5 {
-            let synth = TestSynth::new();
+            let synth = new_synth();
             let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-            synth.process(&mut l, &mut r, &setup);
+            synth.process_events(None, &mut l, &mut r, &setup);
             let start = Instant::now();
-            synth.process(&mut l, &mut r, &chord);
+            synth.process_events(None, &mut l, &mut r, &chord);
             let note_on = start.elapsed();
             let mut later: Vec<Duration> = (0..9)
                 .map(|_| {
                     let start = Instant::now();
-                    synth.process(&mut l, &mut r, &empty);
+                    synth.process_events(None, &mut l, &mut r, &empty);
                     start.elapsed()
                 })
                 .collect();
@@ -942,18 +1009,18 @@ fn a_chaos_chord_note_on_block_costs_about_a_later_block() {
 
 /// Osc 2 alone on chaos generator `kind` at Freedom 0, frequency-modulated
 /// at `amount` by a silent Osc 1 playing `modulator` at `skew`.
-fn chaos_under_fm(kind: usize, amount: f64, modulator: BasicWave, skew: f64) -> Vec<Ev> {
+fn chaos_under_fm(kind: usize, amount: f64, modulator: BasicWave, skew: f64) -> Vec<TimedEvent> {
     vec![
-        Ev::Param(osc_wave(0), wave_value(OscWave::Basic(modulator))),
-        Ev::Param(osc_freedom(0), skew),
-        Ev::Param(osc_level(0), 0.0),
-        Ev::Param(osc_wave(1), chaos_wave(kind)),
-        Ev::Param(osc_freedom(1), 0.0),
-        Ev::Param(osc_level(1), 1.0),
-        Ev::Param(osc_level(2), 0.0),
-        Ev::Param(mod_type(0), MOD_FM as f64),
-        Ev::Param(mod_amount(0), amount),
-        Ev::Param(PARAM_SUSTAIN, 1.0),
+        param(osc_wave(0), wave_value(OscWave::Basic(modulator))),
+        param(osc_freedom(0), skew),
+        param(osc_level(0), 0.0),
+        param(osc_wave(1), chaos_wave(kind)),
+        param(osc_freedom(1), 0.0),
+        param(osc_level(1), 1.0),
+        param(osc_level(2), 0.0),
+        param(mod_type(0), MOD_FM as f64),
+        param(mod_amount(0), amount),
+        param(PARAM_SUSTAIN, 1.0),
     ]
 }
 
@@ -979,7 +1046,7 @@ fn fm_into_a_chaos_target_keeps_the_note_s_pitch() {
     for kind in 0..Kind::ALL.len() {
         for (amount, modulator, skew) in cases {
             let patch = chaos_under_fm(kind, amount, modulator, skew);
-            let (l, r) = hold_c3(&TestSynth::new(), &patch, 200);
+            let (l, r) = hold_c3(&new_synth(), &patch, 200);
             let mid: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
             let (period, corr) =
                 chaos_osc::analysis::measure_period(&mid[9600..], 48_000.0 / c3, 8);
@@ -1014,23 +1081,23 @@ fn the_sine_correction_is_the_cycle_mean_of_the_bend() {
 #[test]
 fn a_non_finite_param_value_is_dropped() {
     for bad in [f64::NAN, f64::INFINITY] {
-        let clean = TestSynth::new();
-        let sent = TestSynth::new();
+        let clean = new_synth();
+        let sent = new_synth();
         let mut patch = chaos_patch(2, 0.3); // Hénon
-        patch.push(Ev::On(48, 1.0));
+        patch.push(TimedEvent::On(0, 48, 1.0));
         let (mut a, mut b) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
         let (mut c, mut d) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-        clean.process(&mut a, &mut b, &EventList::new(&patch));
-        sent.process(&mut c, &mut d, &EventList::new(&patch));
-        let poison = EventList::timed(&[
-            (10, Ev::Param(osc_freedom(0), bad)),
-            (20, Ev::Param(PARAM_FILTER_CUTOFF, bad)),
+        clean.process_events(None, &mut a, &mut b, &EventList::new(&patch));
+        sent.process_events(None, &mut c, &mut d, &EventList::new(&patch));
+        let poison = EventList::new(&[
+            param(osc_freedom(0), bad).at(10),
+            param(PARAM_FILTER_CUTOFF, bad).at(20),
         ]);
         let empty = EventList::new(&[]);
         for block in 0..20 {
-            clean.process(&mut a, &mut b, &empty);
+            clean.process_events(None, &mut a, &mut b, &empty);
             let events = if block == 3 { &poison } else { &empty };
-            sent.process(&mut c, &mut d, events);
+            sent.process_events(None, &mut c, &mut d, events);
             assert_eq!((&a, &b), (&c, &d), "{bad} in block {block}");
             assert!(c.iter().chain(&d).all(|s| s.is_finite()));
         }
@@ -1041,23 +1108,35 @@ fn a_non_finite_param_value_is_dropped() {
 /// sounds, `CONTINUE` from a note-on until its release has ended.
 #[test]
 fn it_sleeps_only_while_every_voice_is_idle() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     let none = EventList::new(&[]);
-    assert_eq!(synth.process(&mut l, &mut r, &none), CLAP_PROCESS_SLEEP);
-    let on = EventList::new(&[Ev::On(60, 1.0)]);
-    assert_eq!(synth.process(&mut l, &mut r, &on), CLAP_PROCESS_CONTINUE);
-    let off = EventList::new(&[Ev::Off(60)]);
-    assert_eq!(synth.process(&mut l, &mut r, &off), CLAP_PROCESS_CONTINUE);
+    assert_eq!(
+        synth.process_events(None, &mut l, &mut r, &none),
+        CLAP_PROCESS_SLEEP
+    );
+    let on = EventList::new(&[TimedEvent::On(0, 60, 1.0)]);
+    assert_eq!(
+        synth.process_events(None, &mut l, &mut r, &on),
+        CLAP_PROCESS_CONTINUE
+    );
+    let off = EventList::new(&[TimedEvent::Off(0, 60)]);
+    assert_eq!(
+        synth.process_events(None, &mut l, &mut r, &off),
+        CLAP_PROCESS_CONTINUE
+    );
     let mut status = CLAP_PROCESS_CONTINUE;
     let mut blocks = 0;
     while status == CLAP_PROCESS_CONTINUE && blocks < 10_000 {
-        status = synth.process(&mut l, &mut r, &none);
+        status = synth.process_events(None, &mut l, &mut r, &none);
         blocks += 1;
     }
     assert_eq!(status, CLAP_PROCESS_SLEEP, "asleep once released");
     // What the host would render next, had it not slept: silence.
-    assert_eq!(synth.process(&mut l, &mut r, &none), CLAP_PROCESS_SLEEP);
+    assert_eq!(
+        synth.process_events(None, &mut l, &mut r, &none),
+        CLAP_PROCESS_SLEEP
+    );
     assert!(l.iter().chain(&r).all(|&s| s == 0.0), "and silent");
 }
 
@@ -1066,28 +1145,33 @@ fn it_sleeps_only_while_every_voice_is_idle() {
 #[test]
 fn the_lfo_catches_up_on_the_time_it_slept() {
     let patch = EventList::new(&[
-        Ev::Param(PARAM_LFO_RATE, 3.7),
-        Ev::Param(PARAM_LFO_PITCH_DEPTH, 80.0),
-        Ev::Param(PARAM_LFO_AMP_DEPTH, 60.0),
+        param(PARAM_LFO_RATE, 3.7),
+        param(PARAM_LFO_PITCH_DEPTH, 80.0),
+        param(PARAM_LFO_AMP_DEPTH, 60.0),
     ]);
     let none = EventList::new(&[]);
-    let note = EventList::new(&[Ev::On(57, 0.8)]);
-    let awake = TestSynth::new();
-    let sleeper = TestSynth::new();
+    let note = EventList::new(&[TimedEvent::On(0, 57, 0.8)]);
+    let awake = new_synth();
+    let sleeper = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    awake.process_at(&mut l, &mut r, &patch, 0);
-    sleeper.process_at(&mut l, &mut r, &patch, 0);
+    for synth in [&awake, &sleeper] {
+        synth.set_steady_time(0);
+        synth.process_events(None, &mut l, &mut r, &patch);
+    }
     // 37 blocks the one renders and the other sleeps through.
     for block in 1..=37 {
-        awake.process_at(&mut l, &mut r, &none, (block * FRAMES) as i64);
+        awake.set_steady_time((block * FRAMES) as i64);
+        awake.process_events(None, &mut l, &mut r, &none);
     }
     let at = (38 * FRAMES) as i64;
     let (mut l2, mut r2) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     for block in 0..20 {
         let events = if block == 0 { &note } else { &none };
         let t = at + (block * FRAMES) as i64;
-        awake.process_at(&mut l, &mut r, events, t);
-        sleeper.process_at(&mut l2, &mut r2, events, t);
+        awake.set_steady_time(t);
+        sleeper.set_steady_time(t);
+        awake.process_events(None, &mut l, &mut r, events);
+        sleeper.process_events(None, &mut l2, &mut r2, events);
         for (a, b) in l.iter().chain(&r).zip(l2.iter().chain(&r2)) {
             assert!((a - b).abs() < 1e-4, "block {block}: {a} against {b}");
         }

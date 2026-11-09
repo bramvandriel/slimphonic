@@ -8,11 +8,12 @@
 //! fundamental and takes more away; `loudness_diag` has both).
 
 use super::loudness_diag::*;
-use super::test_support::Ev;
+use super::plugin_tests::param;
 use super::*;
 use chaos_osc::basic::BasicWave;
 use chaos_osc::waveform::{OscWave, WAVEFORMS};
 use chaos_osc::Kind;
+use clap_test_host::TimedEvent;
 
 /// Every basic waveform (Noise included) held at C3 at its default Level
 /// and Freedom 0 is within 1.5 dB of the chaos generators' mean (each at
@@ -40,7 +41,7 @@ fn the_basic_waveforms_are_as_loud_as_the_chaos_generators() {
 }
 
 /// `setting` on `source`, in LU from Off: the mean over C3 and C4.
-fn register_relative(source: &[Ev], setting: FilterSetting) -> f64 {
+fn register_relative(source: &[TimedEvent], setting: FilterSetting) -> f64 {
     0.5 * (filter_relative(source, setting, C3) + filter_relative(source, setting, C4))
 }
 
@@ -52,7 +53,7 @@ fn named(name: &str) -> FilterSetting {
 }
 
 /// Each setting `names` on `source` within `tolerance` dB of Off.
-fn assert_near_off(source: &[Ev], what: &str, names: &[&str], tolerance: f64) {
+fn assert_near_off(source: &[TimedEvent], what: &str, names: &[&str], tolerance: f64) {
     let mut report = String::new();
     let mut failed = false;
     for &name in names {
@@ -133,15 +134,15 @@ fn the_default_patch_s_chord_does_not_clip() {
 #[test]
 fn a_resonance_jump_slews_the_makeup() {
     let patch = [
-        Ev::Param(PARAM_SUSTAIN, 1.0),
-        Ev::Param(osc_wave(0), OscWave::Basic(BasicWave::Sine).index() as f64),
-        Ev::Param(PARAM_FILTER_TYPE, FILTER_C1 as f64),
-        Ev::Param(PARAM_FILTER_RESONANCE, 50.0),
+        param(PARAM_SUSTAIN, 1.0),
+        param(osc_wave(0), OscWave::Basic(BasicWave::Sine).index() as f64),
+        param(PARAM_FILTER_TYPE, FILTER_C1 as f64),
+        param(PARAM_FILTER_RESONANCE, 50.0),
     ];
     let jump = SR as usize;
     let notes = [
-        (0, Ev::On(C4, 1.0)),
-        (jump, Ev::Param(PARAM_FILTER_RESONANCE, 90.0)),
+        (0, TimedEvent::On(0, C4, 1.0)),
+        (jump, param(PARAM_FILTER_RESONANCE, 90.0)),
     ];
     let (l, _) = render(&patch, &notes, 2.0);
     let step = |x: &[f32]| {

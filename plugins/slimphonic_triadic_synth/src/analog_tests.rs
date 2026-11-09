@@ -2,29 +2,30 @@
 //! it: independent of the buffer size, replayed exactly after a reset,
 //! clearly heard, and wider.
 
-use super::test_support::{Ev, TestSynth};
+use super::plugin_tests::{new_synth, param};
 use super::*;
 use chaos_osc::basic::BasicWave;
 use chaos_osc::waveform::OscWave;
+use clap_test_host::TimedEvent;
 
 /// A saw on Osc 1, a sine on Osc 2, a three-voice block stack on Osc 3,
 /// each at `chaos`; a chord.
-fn analog_patch(chaos: f64) -> Vec<Ev> {
+fn analog_patch(chaos: f64) -> Vec<TimedEvent> {
     let wave = |w: BasicWave| params::wave_value(OscWave::Basic(w));
     vec![
-        Ev::Param(osc_wave(0), wave(BasicWave::Saw)),
-        Ev::Param(osc_wave(1), wave(BasicWave::Sine)),
-        Ev::Param(osc_wave(2), wave(BasicWave::Block)),
-        Ev::Param(osc_level(0), 0.5),
-        Ev::Param(osc_level(1), 0.5),
-        Ev::Param(osc_level(2), 0.5),
-        Ev::Param(PARAM_UNISON_VOICES, 3.0),
-        Ev::Param(osc_freedom(0), chaos),
-        Ev::Param(osc_freedom(1), chaos),
-        Ev::Param(osc_freedom(2), chaos),
-        Ev::On(45, 0.9),
-        Ev::On(52, 0.9),
-        Ev::On(57, 0.9),
+        param(osc_wave(0), wave(BasicWave::Saw)),
+        param(osc_wave(1), wave(BasicWave::Sine)),
+        param(osc_wave(2), wave(BasicWave::Block)),
+        param(osc_level(0), 0.5),
+        param(osc_level(1), 0.5),
+        param(osc_level(2), 0.5),
+        param(PARAM_UNISON_VOICES, 3.0),
+        param(osc_freedom(0), chaos),
+        param(osc_freedom(1), chaos),
+        param(osc_freedom(2), chaos),
+        TimedEvent::On(0, 45, 0.9),
+        TimedEvent::On(0, 52, 0.9),
+        TimedEvent::On(0, 57, 0.9),
     ]
 }
 
@@ -34,10 +35,10 @@ fn analog_patch(chaos: f64) -> Vec<Ev> {
 fn analog_chaos_does_not_depend_on_the_buffer_size() {
     let patch = analog_patch(0.9);
     let frames = 24_000;
-    let reference = TestSynth::new().play(&patch, frames, 256);
+    let reference = new_synth().render(&patch, frames, 256);
     for block in [64, 1000] {
         assert!(
-            TestSynth::new().play(&patch, frames, block) == reference,
+            new_synth().render(&patch, frames, block) == reference,
             "block {block}"
         );
     }
@@ -48,10 +49,10 @@ fn analog_chaos_does_not_depend_on_the_buffer_size() {
 #[test]
 fn reset_replays_the_analog_character_exactly() {
     let patch = analog_patch(1.0);
-    let synth = TestSynth::new();
-    let first = synth.play(&patch, 12_000, 256);
-    synth.plugin().reset();
-    assert!(synth.play(&patch, 12_000, 256) == first);
+    let synth = new_synth();
+    let first = synth.render(&patch, 12_000, 256);
+    synth.reset();
+    assert!(synth.render(&patch, 12_000, 256) == first);
 }
 
 /// Chaos is heard: 80 % differs clearly from 0, and makes the patch wider
@@ -59,8 +60,8 @@ fn reset_replays_the_analog_character_exactly() {
 #[test]
 fn chaos_is_heard_and_widens_the_sound() {
     let frames = 24_000;
-    let (cl, cr) = TestSynth::new().play(&analog_patch(0.0), frames, 256);
-    let (al, ar) = TestSynth::new().play(&analog_patch(0.8), frames, 256);
+    let (cl, cr) = new_synth().render(&analog_patch(0.0), frames, 256);
+    let (al, ar) = new_synth().render(&analog_patch(0.8), frames, 256);
     let energy = |x: &[f32]| x.iter().map(|&v| v as f64 * v as f64).sum::<f64>();
     let diff: Vec<f32> = cl.iter().zip(&al).map(|(a, b)| a - b).collect();
     let change_db = 10.0 * (energy(&diff) / energy(&cl)).log10();

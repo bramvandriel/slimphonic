@@ -8,12 +8,13 @@
 //! Filter Off on the same source. `loudness_tests.rs` holds the relations
 //! these numbers settled as assertions.
 
-use super::test_support::{Ev, EventList, TestSynth};
+use super::plugin_tests::{new_synth, param};
 use super::*;
 use chaos_osc::basic::BasicWave;
 use chaos_osc::loudness::KWeighting;
 use chaos_osc::waveform::{names, OscWave, WAVEFORMS};
 use chaos_osc::Kind;
+use clap_test_host::{EventList, TimedEvent};
 
 pub(super) const SR: f64 = 48_000.0;
 const BLOCK: usize = 256;
@@ -28,24 +29,28 @@ fn frame(secs: f64) -> usize {
 
 /// Renders `secs` with `patch` set at frame 0 and `notes` (frame, event)
 /// each on its own frame.
-pub(super) fn render(patch: &[Ev], notes: &[(usize, Ev)], secs: f64) -> (Vec<f32>, Vec<f32>) {
-    let synth = TestSynth::new();
+pub(super) fn render(
+    patch: &[TimedEvent],
+    notes: &[(usize, TimedEvent)],
+    secs: f64,
+) -> (Vec<f32>, Vec<f32>) {
+    let synth = new_synth();
     let blocks = frame(secs).div_ceil(BLOCK);
     let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
     let (mut out_l, mut out_r) = (Vec::new(), Vec::new());
     for b in 0..blocks {
         let first = b * BLOCK;
-        let mut events: Vec<(u32, Ev)> = Vec::new();
+        let mut events: Vec<TimedEvent> = Vec::new();
         if b == 0 {
-            events.extend(patch.iter().map(|&ev| (0, ev)));
+            events.extend_from_slice(patch);
         }
         events.extend(
             notes
                 .iter()
                 .filter(|(at, _)| (first..first + BLOCK).contains(at))
-                .map(|&(at, ev)| ((at - first) as u32, ev)),
+                .map(|&(at, ev)| ev.at((at - first) as u32)),
         );
-        synth.process(&mut l, &mut r, &EventList::timed(&events));
+        synth.process_events(None, &mut l, &mut r, &EventList::new(&events));
         out_l.extend_from_slice(&l);
         out_r.extend_from_slice(&r);
     }
@@ -54,15 +59,15 @@ pub(super) fn render(patch: &[Ev], notes: &[(usize, Ev)], secs: f64) -> (Vec<f32
 
 /// `note` held from frame 0 for `secs` at full velocity, Sustain 1 (so the
 /// level is steady), `patch` over that.
-pub(super) fn hold(patch: &[Ev], note: i16, secs: f64) -> (Vec<f32>, Vec<f32>) {
-    let mut full = vec![Ev::Param(PARAM_SUSTAIN, 1.0)];
+pub(super) fn hold(patch: &[TimedEvent], note: i16, secs: f64) -> (Vec<f32>, Vec<f32>) {
+    let mut full = vec![param(PARAM_SUSTAIN, 1.0)];
     full.extend_from_slice(patch);
-    render(&full, &[(0, Ev::On(note, 1.0))], secs)
+    render(&full, &[(0, TimedEvent::On(0, note, 1.0))], secs)
 }
 
 /// The steady loudness of a held note: K-weighted, both channels, from
 /// 0.2 s (past the attack and decay) to the end. LUFS without gating.
-pub(super) fn held_lufs(patch: &[Ev], note: i16) -> f64 {
+pub(super) fn held_lufs(patch: &[TimedEvent], note: i16) -> f64 {
     let (l, r) = hold(patch, note, 1.2);
     lufs(&l[frame(0.2)..], &r[frame(0.2)..])
 }
@@ -81,21 +86,21 @@ pub(super) fn lufs(l: &[f32], r: &[f32]) -> f64 {
 /// The factory presets' phrase (`src/presets/triadic_factory.rs`): C3, E3,
 /// G3, C4 one at a time (0.4 s each, 0.5 s apart), then the four as a
 /// chord for 1.5 s, 5.5 s in all, at `PHRASE_VELOCITY`.
-pub(super) fn phrase(patch: &[Ev]) -> (Vec<f32>, Vec<f32>) {
+pub(super) fn phrase(patch: &[TimedEvent]) -> (Vec<f32>, Vec<f32>) {
     const KEYS: [i16; 4] = [48, 52, 55, 60];
     let mut notes = Vec::new();
     for (i, &key) in KEYS.iter().enumerate() {
         let start = i as f64 * 0.5;
-        notes.push((frame(start), Ev::On(key, PHRASE_VELOCITY)));
-        notes.push((frame(start + 0.4), Ev::Off(key)));
+        notes.push((frame(start), TimedEvent::On(0, key, PHRASE_VELOCITY)));
+        notes.push((frame(start + 0.4), TimedEvent::Off(0, key)));
     }
     for &key in &KEYS {
-        notes.push((frame(2.0), Ev::On(key, PHRASE_VELOCITY)));
+        notes.push((frame(2.0), TimedEvent::On(0, key, PHRASE_VELOCITY)));
     }
     for &key in &KEYS {
-        notes.push((frame(3.5), Ev::Off(key)));
+        notes.push((frame(3.5), TimedEvent::Off(0, key)));
     }
-    notes.sort_by_key(|&(at, ev)| (at, matches!(ev, Ev::On(..))));
+    notes.sort_by_key(|&(at, ev)| (at, matches!(ev, TimedEvent::On(0, ..))));
     render(patch, &notes, 5.5)
 }
 
@@ -127,10 +132,10 @@ pub(super) fn peak_dbfs(l: &[f32], r: &[f32]) -> f64 {
 }
 
 /// Osc 1 alone on `wave` at `freedom`.
-pub(super) fn osc1(wave: OscWave, freedom: f64) -> Vec<Ev> {
+pub(super) fn osc1(wave: OscWave, freedom: f64) -> Vec<TimedEvent> {
     vec![
-        Ev::Param(osc_wave(0), wave.index() as f64),
-        Ev::Param(osc_freedom(0), freedom),
+        param(osc_wave(0), wave.index() as f64),
+        param(osc_freedom(0), freedom),
     ]
 }
 
@@ -173,11 +178,11 @@ pub(super) struct FilterSetting {
 }
 
 impl FilterSetting {
-    pub(super) fn events(self) -> [Ev; 3] {
+    pub(super) fn events(self) -> [TimedEvent; 3] {
         [
-            Ev::Param(PARAM_FILTER_TYPE, self.filter_type as f64),
-            Ev::Param(PARAM_FILTER_CUTOFF, self.cutoff),
-            Ev::Param(PARAM_FILTER_RESONANCE, self.resonance),
+            param(PARAM_FILTER_TYPE, self.filter_type as f64),
+            param(PARAM_FILTER_CUTOFF, self.cutoff),
+            param(PARAM_FILTER_RESONANCE, self.resonance),
         ]
     }
 }
@@ -225,7 +230,7 @@ pub(super) const FILTER_SETTINGS: [FilterSetting; 22] = [
 
 /// The sources the filters are measured on: a saw, and chaos generators
 /// held to the note and half free.
-pub(super) fn filter_sources() -> Vec<(&'static str, Vec<Ev>)> {
+pub(super) fn filter_sources() -> Vec<(&'static str, Vec<TimedEvent>)> {
     let chaos = |kind, freedom| osc1(OscWave::Chaos(kind), freedom);
     vec![
         ("saw", osc1(OscWave::Basic(BasicWave::Saw), 0.0)),
@@ -242,7 +247,7 @@ pub(super) fn filter_sources() -> Vec<(&'static str, Vec<Ev>)> {
 }
 
 /// `setting` on `source` held at `note`, in LU against Filter Off.
-pub(super) fn filter_relative(source: &[Ev], setting: FilterSetting, note: i16) -> f64 {
+pub(super) fn filter_relative(source: &[TimedEvent], setting: FilterSetting, note: i16) -> f64 {
     let off = held_lufs(source, note);
     let mut patch = source.to_vec();
     patch.extend(setting.events());
@@ -289,50 +294,50 @@ fn diag_loudness_patches() {
 }
 
 /// C3, E3, G3 and C4 together from frame 0, held, at `velocity`.
-pub(super) fn chord_notes(velocity: f64) -> Vec<(usize, Ev)> {
+pub(super) fn chord_notes(velocity: f64) -> Vec<(usize, TimedEvent)> {
     [48, 52, 55, 60]
         .iter()
-        .map(|&k| (0, Ev::On(k, velocity)))
+        .map(|&k| (0, TimedEvent::On(0, k, velocity)))
         .collect()
 }
 
 /// The default patch and typical fuller ones.
-pub(super) fn typical_patches() -> Vec<(&'static str, Vec<Ev>)> {
+pub(super) fn typical_patches() -> Vec<(&'static str, Vec<TimedEvent>)> {
     let saw = OscWave::Basic(BasicWave::Saw).index() as f64;
     let triangle = OscWave::Basic(BasicWave::Triangle).index() as f64;
     let block = OscWave::Basic(BasicWave::Block).index() as f64;
     let three_saws = vec![
-        Ev::Param(osc_level(1), 1.0),
-        Ev::Param(osc_level(2), 1.0),
-        Ev::Param(osc_fine(1), 7.0),
-        Ev::Param(osc_fine(2), -7.0),
-        Ev::Param(osc_wave(1), saw),
-        Ev::Param(osc_wave(2), saw),
+        param(osc_level(1), 1.0),
+        param(osc_level(2), 1.0),
+        param(osc_fine(1), 7.0),
+        param(osc_fine(2), -7.0),
+        param(osc_wave(1), saw),
+        param(osc_wave(2), saw),
     ];
     let mut unison = three_saws.clone();
-    unison.push(Ev::Param(PARAM_UNISON_VOICES, 7.0));
+    unison.push(param(PARAM_UNISON_VOICES, 7.0));
     let mixed = vec![
-        Ev::Param(osc_level(0), 0.8),
-        Ev::Param(osc_level(1), 0.6),
-        Ev::Param(osc_level(2), 0.6),
-        Ev::Param(osc_wave(1), OscWave::Chaos(Kind::Rossler).index() as f64),
-        Ev::Param(osc_wave(2), block),
-        Ev::Param(osc_coarse(2), -12.0),
+        param(osc_level(0), 0.8),
+        param(osc_level(1), 0.6),
+        param(osc_level(2), 0.6),
+        param(osc_wave(1), OscWave::Chaos(Kind::Rossler).index() as f64),
+        param(osc_wave(2), block),
+        param(osc_coarse(2), -12.0),
     ];
     let mut lp = three_saws.clone();
     lp.extend([
-        Ev::Param(PARAM_FILTER_TYPE, 1.0),
-        Ev::Param(PARAM_FILTER_CUTOFF, 1500.0),
-        Ev::Param(PARAM_FILTER_RESONANCE, 40.0),
+        param(PARAM_FILTER_TYPE, 1.0),
+        param(PARAM_FILTER_CUTOFF, 1500.0),
+        param(PARAM_FILTER_RESONANCE, 40.0),
     ]);
     let moderate = vec![
-        Ev::Param(osc_level(0), 0.6),
-        Ev::Param(osc_level(1), 0.45),
-        Ev::Param(osc_level(2), 0.35),
-        Ev::Param(osc_wave(1), block),
-        Ev::Param(osc_wave(2), triangle),
-        Ev::Param(osc_fine(1), 5.0),
-        Ev::Param(osc_coarse(2), 12.0),
+        param(osc_level(0), 0.6),
+        param(osc_level(1), 0.45),
+        param(osc_level(2), 0.35),
+        param(osc_wave(1), block),
+        param(osc_wave(2), triangle),
+        param(osc_fine(1), 5.0),
+        param(osc_coarse(2), 12.0),
     ];
     vec![
         ("default (Init)", vec![]),

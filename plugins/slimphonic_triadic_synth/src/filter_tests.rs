@@ -1,11 +1,12 @@
 //! The combs in the synth: what they clean, what they pass, their fades,
 //! Filter Mix, and that no change to them clicks.
 
-use super::test_support::{Ev, EventList, TestSynth};
+use super::plugin_tests::{new_synth, param};
 use super::*;
 use crate::comb::CombKind;
 use chaos_osc::waveform::OscWave;
 use chaos_osc::Kind;
+use clap_test_host::{whole_and_split, EventList, TimedEvent};
 
 const FRAMES: usize = 256;
 const SR: f64 = 48_000.0;
@@ -17,36 +18,36 @@ fn note_hz(note: i16) -> f64 {
 /// `blocks` blocks of `note` held from the first, `patch` set before it
 /// and `at(block)`'s events in each: (left, right).
 fn play(
-    patch: &[Ev],
+    patch: &[TimedEvent],
     note: i16,
     blocks: usize,
-    at: impl Fn(usize) -> Vec<(u32, Ev)>,
+    at: impl Fn(usize) -> Vec<TimedEvent>,
 ) -> (Vec<f32>, Vec<f32>) {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     let (mut out_l, mut out_r) = (Vec::new(), Vec::new());
     for b in 0..blocks {
-        let mut events: Vec<(u32, Ev)> = Vec::new();
+        let mut events: Vec<TimedEvent> = Vec::new();
         if b == 0 {
-            events.extend(patch.iter().map(|&e| (0, e)));
-            events.push((0, Ev::On(note, 1.0)));
+            events.extend_from_slice(patch);
+            events.push(TimedEvent::On(0, note, 1.0));
         }
         events.extend(at(b));
-        synth.process(&mut l, &mut r, &EventList::timed(&events));
+        synth.process_events(None, &mut l, &mut r, &EventList::new(&events));
         out_l.extend_from_slice(&l);
         out_r.extend_from_slice(&r);
     }
     (out_l, out_r)
 }
 
-fn hold(patch: &[Ev], note: i16, blocks: usize) -> Vec<f32> {
+fn hold(patch: &[TimedEvent], note: i16, blocks: usize) -> Vec<f32> {
     play(patch, note, blocks, |_| Vec::new()).0
 }
 
-fn comb(value: i32, resonance: f64) -> [Ev; 2] {
+fn comb(value: i32, resonance: f64) -> [TimedEvent; 2] {
     [
-        Ev::Param(PARAM_FILTER_TYPE, value as f64),
-        Ev::Param(PARAM_FILTER_RESONANCE, resonance),
+        param(PARAM_FILTER_TYPE, value as f64),
+        param(PARAM_FILTER_RESONANCE, resonance),
     ]
 }
 
@@ -80,11 +81,11 @@ fn harmonic_to_rest_db(x: &[f32], f0: f64, wanted: impl Fn(usize) -> bool) -> f6
 }
 
 /// Osc 1 alone on chaos generator `kind`, free running (Freedom 1).
-fn free_chaos(kind: Kind) -> Vec<Ev> {
+fn free_chaos(kind: Kind) -> Vec<TimedEvent> {
     vec![
-        Ev::Param(osc_wave(0), wave_value(OscWave::Chaos(kind))),
-        Ev::Param(osc_freedom(0), 1.0),
-        Ev::Param(PARAM_SUSTAIN, 1.0),
+        param(osc_wave(0), wave_value(OscWave::Chaos(kind))),
+        param(osc_freedom(0), 1.0),
+        param(PARAM_SUSTAIN, 1.0),
     ]
 }
 
@@ -104,7 +105,7 @@ fn the_combs_clean_every_chaos_generator() {
             (FILTER_C1, FILTER_C1_TWICE, (|_| true) as fn(usize) -> bool),
             (FILTER_C2, FILTER_C2_TWICE, |k| k % 2 == 1),
         ] {
-            let ratio = |extra: &[Ev]| {
+            let ratio = |extra: &[TimedEvent]| {
                 let all = [patch.as_slice(), extra].concat();
                 harmonic_to_rest_db(&hold(&all, NOTE, BLOCKS), f0, wanted)
             };
@@ -150,7 +151,7 @@ fn harmonics_db(x: &[f32], f0: f64) -> Vec<f64> {
 fn a_saw_passes_c1_at_unity() {
     const NOTE: i16 = 48;
     let f0 = note_hz(NOTE);
-    let sustain = [Ev::Param(PARAM_SUSTAIN, 1.0)];
+    let sustain = [param(PARAM_SUSTAIN, 1.0)];
     let dry = harmonics_db(&hold(&sustain, NOTE, 400), f0);
     for value in [FILTER_C1, FILTER_C1_TWICE] {
         for resonance in [50.0, 75.0] {
@@ -178,10 +179,10 @@ fn a_saw_passes_c1_at_unity() {
 fn filter_mix_runs_from_dry_to_filtered() {
     let patch = |filter: f64, mix: f64| {
         vec![
-            Ev::Param(PARAM_FILTER_TYPE, filter),
-            Ev::Param(PARAM_FILTER_CUTOFF, 800.0),
-            Ev::Param(PARAM_FILTER_RESONANCE, 40.0),
-            Ev::Param(PARAM_FILTER_MIX, mix),
+            param(PARAM_FILTER_TYPE, filter),
+            param(PARAM_FILTER_CUTOFF, 800.0),
+            param(PARAM_FILTER_RESONANCE, 40.0),
+            param(PARAM_FILTER_MIX, mix),
         ]
     };
     let off = hold(&patch(0.0, 100.0), 48, 20);
@@ -210,10 +211,10 @@ fn the_fades_sweep_the_combs_base_frequency() {
     let f0 = note_hz(NOTE);
     let patch = |semitones: f64| {
         let setup = [
-            Ev::Param(PARAM_SUSTAIN, 1.0),
-            Ev::Param(PARAM_FILTER_CUTOFF, 1000.0),
-            Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, semitones),
-            Ev::Param(PARAM_FILTER_FADE_IN_TIME, 400.0),
+            param(PARAM_SUSTAIN, 1.0),
+            param(PARAM_FILTER_CUTOFF, 1000.0),
+            param(PARAM_FILTER_FADE_IN_SEMITONES, semitones),
+            param(PARAM_FILTER_FADE_IN_TIME, 400.0),
         ];
         [&setup[..], &comb(FILTER_C1, 90.0)].concat()
     };
@@ -258,11 +259,7 @@ fn the_fades_sweep_the_combs_base_frequency() {
 #[test]
 fn a_comb_s_wet_share_ramps_to_filter_mix_in_five_milliseconds() {
     let at_mix = |mix: f64| {
-        let patch = [
-            &comb(FILTER_C1, 75.0)[..],
-            &[Ev::Param(PARAM_FILTER_MIX, mix)],
-        ]
-        .concat();
+        let patch = [&comb(FILTER_C1, 75.0)[..], &[param(PARAM_FILTER_MIX, mix)]].concat();
         hold(&patch, 60, 20)
     };
     let (dry, half, full) = (at_mix(0.0), at_mix(50.0), at_mix(100.0));
@@ -293,19 +290,19 @@ fn max_curvature(x: &[f32], range: std::ops::Range<usize>) -> f64 {
 /// The click test's sound: a C3 sine plus a sine a fifth up (which a comb
 /// at C3 removes, so a switch changes the sound), held, with `events` 0.3 s
 /// in; the left channel and where the events land.
-fn click_take(setup: &[Ev], events: &[Ev]) -> (Vec<f32>, usize) {
+fn click_take(setup: &[TimedEvent], events: &[TimedEvent]) -> (Vec<f32>, usize) {
     let mut patch = vec![
-        Ev::Param(osc_wave(0), SINE_WAVE),
-        Ev::Param(osc_wave(1), SINE_WAVE),
-        Ev::Param(osc_level(1), 0.7),
-        Ev::Param(osc_coarse(1), 7.0),
-        Ev::Param(PARAM_SUSTAIN, 1.0),
+        param(osc_wave(0), SINE_WAVE),
+        param(osc_wave(1), SINE_WAVE),
+        param(osc_level(1), 0.7),
+        param(osc_coarse(1), 7.0),
+        param(PARAM_SUSTAIN, 1.0),
     ];
     patch.extend_from_slice(setup);
     const AT: usize = 56;
     let (l, _) = play(&patch, 48, 120, |b| {
         if b == AT {
-            events.iter().map(|&e| (100, e)).collect()
+            events.iter().map(|e| e.at(100)).collect()
         } else {
             Vec::new()
         }
@@ -317,16 +314,17 @@ fn click_take(setup: &[Ev], events: &[Ev]) -> (Vec<f32>, usize) {
 /// largest of the steady sound's before and after them and of the same
 /// sound unfiltered (with the same pitch changes): every moment of a click-free change is a smooth blend
 /// of sounds like those.
-fn click_ratio(setup: &[Ev], events: &[Ev]) -> f64 {
+fn click_ratio(setup: &[TimedEvent], events: &[TimedEvent]) -> f64 {
     let (l, at) = click_take(setup, events);
     // The unfiltered sound with the same pitch changes (a bend step is a
     // kink the oscillator makes), none of the filter's.
-    let pitch_only: Vec<Ev> = events
+    let pitch_only: Vec<TimedEvent> = events
         .iter()
         .copied()
         .filter(|e| match e {
-            Ev::Param(id, _) => {
-                ![PARAM_FILTER_TYPE, PARAM_FILTER_RESONANCE, PARAM_FILTER_MIX].contains(id)
+            TimedEvent::Param(_, id, _) => {
+                ![PARAM_FILTER_TYPE, PARAM_FILTER_RESONANCE, PARAM_FILTER_MIX]
+                    .contains(&(*id as usize))
             }
             _ => true,
         })
@@ -346,8 +344,8 @@ fn click_ratio(setup: &[Ev], events: &[Ev]) -> f64 {
 #[test]
 fn comb_changes_do_not_click() {
     let c1 = comb(FILTER_C1, 75.0);
-    let to = |value: i32| vec![Ev::Param(PARAM_FILTER_TYPE, value as f64)];
-    let cases: Vec<(&str, Vec<Ev>, Vec<Ev>)> = vec![
+    let to = |value: i32| vec![param(PARAM_FILTER_TYPE, value as f64)];
+    let cases: Vec<(&str, Vec<TimedEvent>, Vec<TimedEvent>)> = vec![
         ("off to C1", vec![], to(FILTER_C1)),
         ("C1 to off", c1.to_vec(), to(0)),
         ("C1 to C2", c1.to_vec(), to(FILTER_C2)),
@@ -367,30 +365,34 @@ fn comb_changes_do_not_click() {
         (
             "R 75 to 100",
             c1.to_vec(),
-            vec![Ev::Param(PARAM_FILTER_RESONANCE, 100.0)],
+            vec![param(PARAM_FILTER_RESONANCE, 100.0)],
         ),
         (
             "R 75 to 0",
             c1.to_vec(),
-            vec![Ev::Param(PARAM_FILTER_RESONANCE, 0.0)],
+            vec![param(PARAM_FILTER_RESONANCE, 0.0)],
         ),
         (
             "Mix 100 to 0",
             c1.to_vec(),
-            vec![Ev::Param(PARAM_FILTER_MIX, 0.0)],
+            vec![param(PARAM_FILTER_MIX, 0.0)],
         ),
         (
             "Mix 0 to 100",
-            [c1.as_slice(), &[Ev::Param(PARAM_FILTER_MIX, 0.0)]].concat(),
-            vec![Ev::Param(PARAM_FILTER_MIX, 100.0)],
+            [c1.as_slice(), &[param(PARAM_FILTER_MIX, 0.0)]].concat(),
+            vec![param(PARAM_FILTER_MIX, 100.0)],
         ),
-        ("bend step", c1.to_vec(), vec![Ev::Midi([0xE0, 0x7F, 0x7F])]),
+        (
+            "bend step",
+            c1.to_vec(),
+            vec![TimedEvent::Midi(0, 0xE0, 0x7F, 0x7F)],
+        ),
         (
             "vibrato",
             c1.to_vec(),
             vec![
-                Ev::Param(PARAM_LFO_PITCH_DEPTH, 100.0),
-                Ev::Param(PARAM_LFO_RATE, 7.0),
+                param(PARAM_LFO_PITCH_DEPTH, 100.0),
+                param(PARAM_LFO_RATE, 7.0),
             ],
         ),
     ];
@@ -419,8 +421,8 @@ fn comb_changes_do_not_click() {
 /// A comb note starts with no more curvature than the same note unfiltered.
 #[test]
 fn a_comb_note_on_does_not_click() {
-    let sine = [Ev::Param(osc_wave(0), SINE_WAVE)];
-    let onset = |extra: &[Ev]| {
+    let sine = [param(osc_wave(0), SINE_WAVE)];
+    let onset = |extra: &[TimedEvent]| {
         let l = hold(&[sine.as_slice(), extra].concat(), 48, 10);
         max_curvature(&l, 7..2_400)
     };
@@ -474,37 +476,20 @@ fn filter_type_values_name_one_filter_each() {
 fn mid_block_comb_events_match_a_block_split_at_their_frames() {
     let mut setup = free_chaos(Kind::Rossler);
     setup.extend([
-        Ev::Param(PARAM_FILTER_TYPE, FILTER_C1_TWICE as f64),
-        Ev::Param(PARAM_FILTER_RESONANCE, 80.0),
-        Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, -30.0),
-        Ev::Param(PARAM_FILTER_FADE_OUT_SEMITONES, -48.0),
-        Ev::Param(PARAM_FILTER_MIX, 70.0),
-        Ev::On(57, 0.8),
+        param(PARAM_FILTER_TYPE, FILTER_C1_TWICE as f64),
+        param(PARAM_FILTER_RESONANCE, 80.0),
+        param(PARAM_FILTER_FADE_IN_SEMITONES, -30.0),
+        param(PARAM_FILTER_FADE_OUT_SEMITONES, -48.0),
+        param(PARAM_FILTER_MIX, 70.0),
+        TimedEvent::On(0, 57, 0.8),
     ]);
-    let setup = EventList::new(&setup);
     let events = [
-        (40, Ev::Midi([0xE0, 0x00, 0x50])),
-        (70, Ev::Off(57)),
-        (120, Ev::Param(PARAM_FILTER_RESONANCE, 30.0)),
-        (190, Ev::Param(PARAM_FILTER_TYPE, FILTER_C2 as f64)),
+        TimedEvent::Midi(40, 0xE0, 0x00, 0x50),
+        TimedEvent::Off(70, 57),
+        param(PARAM_FILTER_RESONANCE, 30.0).at(120),
+        param(PARAM_FILTER_TYPE, FILTER_C2 as f64).at(190),
     ];
-    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    let whole = TestSynth::new();
-    whole.process(&mut l, &mut r, &setup);
-    whole.process(&mut l, &mut r, &EventList::timed(&events));
-    let whole_out = (l.clone(), r.clone());
-
-    let split = TestSynth::new();
-    split.process(&mut l, &mut r, &setup);
-    // Each piece starts with the event at its first frame.
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(events.iter().map(|&(at, _)| at as usize))
-        .collect();
-    for (i, &from) in starts.iter().enumerate() {
-        let to = starts.get(i + 1).copied().unwrap_or(FRAMES);
-        let event: Vec<Ev> = i.checked_sub(1).map(|e| events[e].1).into_iter().collect();
-        split.process(&mut l[from..to], &mut r[from..to], &EventList::new(&event));
-    }
-    assert!(whole_out.0.iter().any(|s| s.abs() > 1e-4));
-    assert_eq!(whole_out, (l, r));
+    let (whole, split) = whole_and_split(new_synth, &setup, &events);
+    assert!(whole.0.iter().any(|s| s.abs() > 1e-4));
+    assert_eq!(whole, split);
 }

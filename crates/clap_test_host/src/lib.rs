@@ -16,7 +16,7 @@
 
 use clap_abi::*;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -156,6 +156,8 @@ pub struct TestPlugin {
     /// no beat timeline.
     transport_pos: AtomicU64,
     transport_inc: AtomicU64,
+    /// The `steady_time` of the next block; -1 is "none".
+    steady_time: AtomicI64,
 }
 
 /// `transport_tempo`'s "no transport" (a NaN pattern no caller sets).
@@ -208,6 +210,7 @@ impl TestPlugin {
                 transport_tempo: AtomicU64::new(TRANSPORT_OFF),
                 transport_pos: AtomicU64::new(TRANSPORT_OFF),
                 transport_inc: AtomicU64::new(0f64.to_bits()),
+                steady_time: AtomicI64::new(-1),
             }
         }
     }
@@ -342,90 +345,51 @@ impl TestPlugin {
         events: &[TimedEvent],
     ) -> i32 {
         assert!(events.len() <= MAX_TIMED_EVENTS, "too many events");
-        let note = |event_type: u16, time: u32, key: i16, velocity: f64| ClapEventNote {
-            header: ClapEventHeader {
-                size: std::mem::size_of::<ClapEventNote>() as u32,
-                time,
-                space_id: CLAP_CORE_EVENT_SPACE_ID,
-                event_type,
-                flags: 0,
-            },
-            note_id: -1,
-            port_index: 0,
-            channel: 0,
-            key,
-            velocity,
-        };
-        let notes: [ClapEventNote; MAX_TIMED_EVENTS] =
-            std::array::from_fn(|i| match events.get(i) {
-                Some(&TimedEvent::On(time, key, velocity)) => {
-                    note(CLAP_EVENT_NOTE_ON, time, key, velocity)
-                }
-                Some(&TimedEvent::Off(time, key)) => note(CLAP_EVENT_NOTE_OFF, time, key, 0.0),
-                Some(&TimedEvent::Choke(time, key)) => note(CLAP_EVENT_NOTE_CHOKE, time, key, 0.0),
-                _ => note(CLAP_EVENT_NOTE_ON, 0, 0, 0.0),
-            });
-        let midis: [ClapEventMidi; MAX_TIMED_EVENTS] =
-            std::array::from_fn(|i| match events.get(i) {
-                Some(&TimedEvent::Midi(time, status, data1, data2)) => ClapEventMidi {
-                    header: ClapEventHeader {
-                        size: std::mem::size_of::<ClapEventMidi>() as u32,
-                        time,
-                        space_id: CLAP_CORE_EVENT_SPACE_ID,
-                        event_type: CLAP_EVENT_MIDI,
-                        flags: 0,
-                    },
-                    port_index: 0,
-                    data: [status, data1, data2],
-                },
-                _ => ClapEventMidi {
-                    header: ClapEventHeader {
-                        size: std::mem::size_of::<ClapEventMidi>() as u32,
-                        time: 0,
-                        space_id: CLAP_CORE_EVENT_SPACE_ID,
-                        event_type: CLAP_EVENT_MIDI,
-                        flags: 0,
-                    },
-                    port_index: 0,
-                    data: [0; 3],
-                },
-            });
-        let params: [ClapEventParamValue; MAX_TIMED_EVENTS] =
-            std::array::from_fn(|i| match events.get(i) {
-                Some(&TimedEvent::Param(time, id, value)) => param_event(time, id, value),
-                _ => param_event(0, 0, 0.0),
-            });
-        let expressions: [ClapEventNoteExpression; MAX_TIMED_EVENTS] = std::array::from_fn(|i| {
-            let (time, key, expression_id, value) = match events.get(i) {
-                Some(&TimedEvent::Expression(time, key, id, value)) => (time, key, id, value),
-                _ => (0, 0, 0, 0.0),
-            };
-            ClapEventNoteExpression {
-                header: ClapEventHeader {
-                    size: std::mem::size_of::<ClapEventNoteExpression>() as u32,
-                    time,
-                    space_id: CLAP_CORE_EVENT_SPACE_ID,
-                    event_type: CLAP_EVENT_NOTE_EXPRESSION,
-                    flags: 0,
-                },
-                expression_id,
-                note_id: -1,
-                port_index: 0,
-                channel: 0,
-                key,
-                value,
-            }
+        let stored: [Option<StoredEvent>; MAX_TIMED_EVENTS] =
+            std::array::from_fn(|i| events.get(i).map(StoredEvent::from));
+        let headers: [*const ClapEventHeader; MAX_TIMED_EVENTS] = std::array::from_fn(|i| {
+            stored[i]
+                .as_ref()
+                .map_or(std::ptr::null(), StoredEvent::header)
         });
-        let headers: [*const ClapEventHeader; MAX_TIMED_EVENTS] =
-            std::array::from_fn(|i| match events.get(i) {
-                Some(TimedEvent::Param(..)) => &params[i].header as *const ClapEventHeader,
-                Some(TimedEvent::Midi(..)) => &midis[i].header as *const ClapEventHeader,
-                Some(TimedEvent::Expression(..)) => {
-                    &expressions[i].header as *const ClapEventHeader
-                }
-                _ => &notes[i].header as *const ClapEventHeader,
-            });
-        let list = HeaderList(&headers[..events.len()]);
+        self.process_headers(input, out_l, out_r, &headers[..events.len()])
+    }
+
+    /// One block like [`TestPlugin::process_timed`] with any number of
+    /// events, built up front in an [`EventList`]. Allocates nothing itself.
+    pub fn process_events(
+        &self,
+        input: Option<(&[f32], &[f32])>,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        events: &EventList,
+    ) -> i32 {
+        self.process_headers(input, out_l, out_r, &events.headers)
+    }
+
+    /// `frames` of audio in blocks of `block` frames, `first` arriving at
+    /// the start of the first block and nothing after.
+    pub fn render(&self, first: &[TimedEvent], frames: usize, block: usize) -> StereoBlock {
+        let (mut out_l, mut out_r) = (Vec::new(), Vec::new());
+        while out_l.len() < frames {
+            let n = block.min(frames - out_l.len());
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            let events = EventList::new(if out_l.is_empty() { first } else { &[] });
+            self.process_events(None, &mut l, &mut r, &events);
+            out_l.extend_from_slice(&l);
+            out_r.extend_from_slice(&r);
+        }
+        (out_l, out_r)
+    }
+
+    fn process_headers(
+        &self,
+        input: Option<(&[f32], &[f32])>,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        headers: &[*const ClapEventHeader],
+    ) -> i32 {
+        let list = HeaderList(headers);
         let in_events = ClapInputEvents {
             ctx: &list as *const HeaderList as *mut c_void,
             size: header_list_size,
@@ -496,7 +460,7 @@ impl TestPlugin {
             tsig_denom: 4,
         };
         let process = ClapProcess {
-            steady_time: -1,
+            steady_time: self.steady_time.load(Ordering::Relaxed),
             frames_count: frames as u32,
             transport: if tempo_bits == TRANSPORT_OFF {
                 std::ptr::null()
@@ -536,6 +500,12 @@ impl TestPlugin {
             .store(song_pos_beats.to_bits(), Ordering::Relaxed);
         self.transport_inc
             .store(tempo_inc.to_bits(), Ordering::Relaxed);
+    }
+
+    /// From the next block on, `process` carries this `steady_time` (the
+    /// host's running sample count; -1 none), so a test can leave gaps in it.
+    pub fn set_steady_time(&self, steady_time: i64) {
+        self.steady_time.store(steady_time, Ordering::Relaxed);
     }
 
     /// `(id, min, max)` of every parameter.
@@ -661,6 +631,32 @@ pub enum TimedEvent {
     Expression(u32, i16, i32, f64),
 }
 
+impl TimedEvent {
+    /// The frame this event is on.
+    pub fn frame(&self) -> u32 {
+        match *self {
+            Self::On(t, ..)
+            | Self::Off(t, _)
+            | Self::Choke(t, _)
+            | Self::Midi(t, ..)
+            | Self::Param(t, ..)
+            | Self::Expression(t, ..) => t,
+        }
+    }
+
+    /// This event moved to frame `time`.
+    pub fn at(self, time: u32) -> Self {
+        match self {
+            Self::On(_, key, velocity) => Self::On(time, key, velocity),
+            Self::Off(_, key) => Self::Off(time, key),
+            Self::Choke(_, key) => Self::Choke(time, key),
+            Self::Midi(_, status, data1, data2) => Self::Midi(time, status, data1, data2),
+            Self::Param(_, id, value) => Self::Param(time, id, value),
+            Self::Expression(_, key, id, value) => Self::Expression(time, key, id, value),
+        }
+    }
+}
+
 struct HeaderList<'a>(&'a [*const ClapEventHeader]);
 unsafe extern "C" fn header_list_size(list: *const ClapInputEvents) -> u32 {
     let list = &*((*list).ctx as *const HeaderList);
@@ -672,6 +668,93 @@ unsafe extern "C" fn header_list_get(
 ) -> *const ClapEventHeader {
     let list = &*((*list).ctx as *const HeaderList);
     list.0[i as usize]
+}
+
+/// One [`TimedEvent`] as the ABI struct the plugin reads.
+enum StoredEvent {
+    Note(ClapEventNote),
+    Midi(ClapEventMidi),
+    Param(ClapEventParamValue),
+    Expression(ClapEventNoteExpression),
+}
+
+impl StoredEvent {
+    fn header(&self) -> *const ClapEventHeader {
+        // Every event struct starts with its header.
+        match self {
+            Self::Note(e) => &e.header,
+            Self::Midi(e) => &e.header,
+            Self::Param(e) => &e.header,
+            Self::Expression(e) => &e.header,
+        }
+    }
+}
+
+impl From<&TimedEvent> for StoredEvent {
+    fn from(event: &TimedEvent) -> Self {
+        let header = |size: usize, event_type: u16, time: u32| ClapEventHeader {
+            size: size as u32,
+            time,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            event_type,
+            flags: 0,
+        };
+        let note = |event_type: u16, time: u32, key: i16, velocity: f64| {
+            Self::Note(ClapEventNote {
+                header: header(std::mem::size_of::<ClapEventNote>(), event_type, time),
+                note_id: -1,
+                port_index: 0,
+                channel: 0,
+                key,
+                velocity,
+            })
+        };
+        match *event {
+            TimedEvent::On(time, key, velocity) => note(CLAP_EVENT_NOTE_ON, time, key, velocity),
+            TimedEvent::Off(time, key) => note(CLAP_EVENT_NOTE_OFF, time, key, 0.0),
+            TimedEvent::Choke(time, key) => note(CLAP_EVENT_NOTE_CHOKE, time, key, 0.0),
+            TimedEvent::Midi(time, status, data1, data2) => Self::Midi(ClapEventMidi {
+                header: header(std::mem::size_of::<ClapEventMidi>(), CLAP_EVENT_MIDI, time),
+                port_index: 0,
+                data: [status, data1, data2],
+            }),
+            TimedEvent::Param(time, id, value) => Self::Param(param_event(time, id, value)),
+            TimedEvent::Expression(time, key, expression_id, value) => {
+                Self::Expression(ClapEventNoteExpression {
+                    header: header(
+                        std::mem::size_of::<ClapEventNoteExpression>(),
+                        CLAP_EVENT_NOTE_EXPRESSION,
+                        time,
+                    ),
+                    expression_id,
+                    note_id: -1,
+                    port_index: 0,
+                    channel: 0,
+                    key,
+                    value,
+                })
+            }
+        }
+    }
+}
+
+/// Any number of time-ordered events for [`TestPlugin::process_events`],
+/// built before the block so that processing it allocates nothing.
+pub struct EventList {
+    _events: Vec<StoredEvent>,
+    headers: Vec<*const ClapEventHeader>,
+}
+
+impl EventList {
+    pub fn new(events: &[TimedEvent]) -> Self {
+        let events: Vec<StoredEvent> = events.iter().map(StoredEvent::from).collect();
+        // The Vec's heap buffer does not move with the list.
+        let headers = events.iter().map(StoredEvent::header).collect();
+        Self {
+            _events: events,
+            headers,
+        }
+    }
 }
 
 /// A `CLAP_EVENT_PARAM_VALUE` for param `id` at frame `time`.
@@ -754,42 +837,31 @@ pub type StereoBlock = (Vec<f32>, Vec<f32>);
 /// (time-ordered, on distinct frames) rendered whole; and on another, the
 /// same with that block split at its events' frames, each piece starting
 /// with its own event. Returns both renders of the block: a plugin that
-/// puts every event on its own frame makes them bit-identical.
+/// puts every event on its own frame makes them bit-identical. Any number
+/// of events.
 pub fn whole_and_split(
     new: impl Fn() -> TestPlugin,
     setup: &[TimedEvent],
     events: &[TimedEvent],
 ) -> (StereoBlock, StereoBlock) {
     const BLOCK: usize = 256;
-    let frame = |event: &TimedEvent| match *event {
-        TimedEvent::On(t, ..)
-        | TimedEvent::Off(t, _)
-        | TimedEvent::Choke(t, _)
-        | TimedEvent::Midi(t, ..)
-        | TimedEvent::Param(t, ..)
-        | TimedEvent::Expression(t, ..) => t as usize,
-    };
-    let at_zero = |event: &TimedEvent| match *event {
-        TimedEvent::On(_, key, velocity) => TimedEvent::On(0, key, velocity),
-        TimedEvent::Off(_, key) => TimedEvent::Off(0, key),
-        TimedEvent::Choke(_, key) => TimedEvent::Choke(0, key),
-        TimedEvent::Midi(_, status, data1, data2) => TimedEvent::Midi(0, status, data1, data2),
-        TimedEvent::Param(_, id, value) => TimedEvent::Param(0, id, value),
-        TimedEvent::Expression(_, key, id, value) => TimedEvent::Expression(0, key, id, value),
-    };
+    let frame = |event: &TimedEvent| event.frame() as usize;
     let render = |split: bool| {
         let plugin = new();
+        let run = |l: &mut [f32], r: &mut [f32], events: &[TimedEvent]| {
+            plugin.process_events(None, l, r, &EventList::new(events));
+        };
         let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
-        plugin.process_timed(None, &mut l, &mut r, setup);
+        run(&mut l, &mut r, setup);
         if !split {
-            plugin.process_timed(None, &mut l, &mut r, events);
+            run(&mut l, &mut r, events);
             return (l, r);
         }
         let first = events.first().map_or(BLOCK, frame);
-        plugin.process_timed(None, &mut l[..first], &mut r[..first], &[]);
+        run(&mut l[..first], &mut r[..first], &[]);
         for (i, event) in events.iter().enumerate() {
             let (from, to) = (frame(event), events.get(i + 1).map_or(BLOCK, frame));
-            plugin.process_timed(None, &mut l[from..to], &mut r[from..to], &[at_zero(event)]);
+            run(&mut l[from..to], &mut r[from..to], &[event.at(0)]);
         }
         (l, r)
     };

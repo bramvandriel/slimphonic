@@ -1,10 +1,11 @@
 //! Glide and the voice modes (Poly, Mono, Legato; see `voice.rs`).
 
-use super::test_support::{Ev, EventList, TestSynth};
+use super::plugin_tests::{new_synth, param};
 use super::*;
 use crate::voice::Voice;
 use chaos_osc::waveform::OscWave;
 use chaos_osc::Kind;
+use clap_test_host::{EventList, TestPlugin, TimedEvent};
 use envelope::Stage;
 
 const SR: f64 = 48_000.0;
@@ -12,25 +13,25 @@ const FRAMES: usize = 256;
 const MONO: f64 = 1.0;
 const LEGATO: f64 = 2.0;
 
-fn audio(synth: &TestSynth) -> &AudioState {
+fn audio(synth: &TestPlugin) -> &AudioState {
     // SAFETY: nothing else processes this instance while it's read here.
-    unsafe { Plugin::audio_of(synth.plugin().ptr()) }
+    unsafe { Plugin::audio_of(synth.ptr()) }
 }
 
 /// One block of `frames` frames with `events` at frame 0; the left channel.
-fn run(synth: &TestSynth, events: &[Ev], frames: usize) -> Vec<f32> {
+fn run(synth: &TestPlugin, events: &[TimedEvent], frames: usize) -> Vec<f32> {
     let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
-    synth.process(&mut l, &mut r, &EventList::new(events));
+    synth.process_events(None, &mut l, &mut r, &EventList::new(events));
     l
 }
 
 /// `n` empty blocks; the left channel.
-fn idle(synth: &TestSynth, n: usize) -> Vec<f32> {
+fn idle(synth: &TestPlugin, n: usize) -> Vec<f32> {
     (0..n).flat_map(|_| run(synth, &[], FRAMES)).collect()
 }
 
 /// The newest sounding voice playing `key`.
-fn voice_on(synth: &TestSynth, key: u8) -> &Voice {
+fn voice_on(synth: &TestPlugin, key: u8) -> &Voice {
     audio(synth)
         .voices
         .iter()
@@ -40,12 +41,12 @@ fn voice_on(synth: &TestSynth, key: u8) -> &Voice {
 }
 
 /// Mono and Legato's one voice.
-fn the_voice(synth: &TestSynth) -> &Voice {
+fn the_voice(synth: &TestPlugin) -> &Voice {
     let a = audio(synth);
     &a.voices[a.mono_voice.expect("a mono voice")]
 }
 
-fn sounding(synth: &TestSynth) -> usize {
+fn sounding(synth: &TestPlugin) -> usize {
     audio(synth)
         .voices
         .iter()
@@ -63,17 +64,17 @@ fn pitch_hz(pitch: f64) -> f64 {
 
 /// Sine on Osc 1 alone, an instant attack and full sustain, so a level is
 /// easy to read and a click stands out.
-fn sine_patch(mode: f64, glide_ms: f64) -> Vec<Ev> {
+fn sine_patch(mode: f64, glide_ms: f64) -> Vec<TimedEvent> {
     vec![
-        Ev::Param(osc_wave(0), SINE_WAVE),
-        Ev::Param(PARAM_ATTACK, 0.0),
-        Ev::Param(PARAM_SUSTAIN, 1.0),
-        Ev::Param(PARAM_VOICE_MODE, mode),
-        Ev::Param(PARAM_GLIDE, glide_ms),
+        param(osc_wave(0), SINE_WAVE),
+        param(PARAM_ATTACK, 0.0),
+        param(PARAM_SUSTAIN, 1.0),
+        param(PARAM_VOICE_MODE, mode),
+        param(PARAM_GLIDE, glide_ms),
     ]
 }
 
-fn with(mut patch: Vec<Ev>, more: &[Ev]) -> Vec<Ev> {
+fn with(mut patch: Vec<TimedEvent>, more: &[TimedEvent]) -> Vec<TimedEvent> {
     patch.extend_from_slice(more);
     patch
 }
@@ -95,16 +96,16 @@ fn peak(x: &[f32]) -> f32 {
 /// Osc 3's unison voices keeping their detune ratios to it.
 #[test]
 fn a_glide_lands_on_its_note_exactly_at_the_glide_time_linear_in_semitones() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let glide = 100.0;
     let n = frames_of(glide);
     run(
         &synth,
         &[
-            Ev::Param(PARAM_GLIDE, glide),
-            Ev::Param(osc_level(2), 0.5),
-            Ev::Param(PARAM_UNISON_VOICES, 3.0),
-            Ev::On(60, 1.0),
+            param(PARAM_GLIDE, glide),
+            param(osc_level(2), 0.5),
+            param(PARAM_UNISON_VOICES, 3.0),
+            TimedEvent::On(0, 60, 1.0),
         ],
         FRAMES,
     );
@@ -112,7 +113,11 @@ fn a_glide_lands_on_its_note_exactly_at_the_glide_time_linear_in_semitones() {
     let mut pitches = Vec::new();
     let mut phases = Vec::new();
     for k in 0..n + 40 {
-        let events: &[Ev] = if k == 0 { &[Ev::On(72, 1.0)] } else { &[] };
+        let events: &[TimedEvent] = if k == 0 {
+            &[TimedEvent::On(0, 72, 1.0)]
+        } else {
+            &[]
+        };
         run(&synth, events, 1);
         let v = voice_on(&synth, 72);
         pitches.push(v.pitch);
@@ -152,25 +157,33 @@ fn a_glide_lands_on_its_note_exactly_at_the_glide_time_linear_in_semitones() {
 /// silent, a note starts on its own pitch.
 #[test]
 fn poly_glide_fans_out_from_the_last_note_and_starts_on_pitch_after_silence() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     run(
         &synth,
-        &[Ev::Param(PARAM_GLIDE, 50.0), Ev::On(60, 1.0)],
+        &[param(PARAM_GLIDE, 50.0), TimedEvent::On(0, 60, 1.0)],
         FRAMES,
     );
-    run(&synth, &[Ev::On(64, 1.0)], 1);
+    run(&synth, &[TimedEvent::On(0, 64, 1.0)], 1);
     assert_eq!(voice_on(&synth, 64).pitch, 60.0);
     idle(&synth, 2);
-    run(&synth, &[Ev::On(67, 1.0)], 1);
+    run(&synth, &[TimedEvent::On(0, 67, 1.0)], 1);
     assert_eq!(voice_on(&synth, 67).pitch, 64.0);
     idle(&synth, 20);
     for key in [60, 64, 67] {
         assert_eq!(voice_on(&synth, key).pitch, key as f64);
     }
-    run(&synth, &[Ev::Off(60), Ev::Off(64), Ev::Off(67)], FRAMES);
+    run(
+        &synth,
+        &[
+            TimedEvent::Off(0, 60),
+            TimedEvent::Off(0, 64),
+            TimedEvent::Off(0, 67),
+        ],
+        FRAMES,
+    );
     let tail = idle(&synth, 60);
     assert!(tail[tail.len() - FRAMES..].iter().all(|&s| s == 0.0));
-    run(&synth, &[Ev::On(72, 1.0)], 1);
+    run(&synth, &[TimedEvent::On(0, 72, 1.0)], 1);
     let v = voice_on(&synth, 72);
     assert_eq!((v.pitch, v.glide_frames), (72.0, 0));
 }
@@ -179,17 +192,17 @@ fn poly_glide_fans_out_from_the_last_note_and_starts_on_pitch_after_silence() {
 /// a release, and retriggers the envelope from its level.
 #[test]
 fn mono_glides_on_every_note_and_after_a_release_from_where_it_was() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let patch = [
-        Ev::Param(PARAM_VOICE_MODE, MONO),
-        Ev::Param(PARAM_GLIDE, 50.0),
-        Ev::On(60, 1.0),
+        param(PARAM_VOICE_MODE, MONO),
+        param(PARAM_GLIDE, 50.0),
+        TimedEvent::On(0, 60, 1.0),
     ];
     run(&synth, &patch, FRAMES);
     idle(&synth, 40);
     assert_eq!(the_voice(&synth).env.stage(), Stage::Sustain);
     let level = the_voice(&synth).env.level();
-    run(&synth, &[Ev::On(64, 0.8)], 1);
+    run(&synth, &[TimedEvent::On(0, 64, 0.8)], 1);
     let v = the_voice(&synth);
     assert_eq!((v.pitch, v.note, v.env.stage()), (60.0, 64, Stage::Attack));
     assert!(v.env.level() >= level, "rises from {level}, not from 0");
@@ -197,13 +210,13 @@ fn mono_glides_on_every_note_and_after_a_release_from_where_it_was() {
     idle(&synth, 40);
     assert_eq!(the_voice(&synth).pitch, 64.0);
     // Letting go of a key that isn't sounding changes nothing.
-    run(&synth, &[Ev::Off(60)], FRAMES);
+    run(&synth, &[TimedEvent::Off(0, 60)], FRAMES);
     assert_eq!(the_voice(&synth).env.stage(), Stage::Sustain);
-    run(&synth, &[Ev::Off(64)], FRAMES);
+    run(&synth, &[TimedEvent::Off(0, 64)], FRAMES);
     assert_eq!(the_voice(&synth).env.stage(), Stage::Release);
     idle(&synth, 60);
     assert_eq!(sounding(&synth), 0);
-    run(&synth, &[Ev::On(67, 1.0)], 1);
+    run(&synth, &[TimedEvent::On(0, 67, 1.0)], 1);
     let v = the_voice(&synth);
     assert_eq!((v.pitch, v.note, v.glide_frames), (64.0, 67, 2400));
     assert_eq!(sounding(&synth), 1);
@@ -214,14 +227,14 @@ fn mono_glides_on_every_note_and_after_a_release_from_where_it_was() {
 /// the envelope retriggered from where the release had it.
 #[test]
 fn legato_glides_only_on_overlap_and_keeps_the_envelope_running() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     run(
         &synth,
         &[
-            Ev::Param(PARAM_VOICE_MODE, LEGATO),
-            Ev::Param(PARAM_GLIDE, 50.0),
-            Ev::Param(PARAM_DECAY, 400.0),
-            Ev::On(60, 1.0),
+            param(PARAM_VOICE_MODE, LEGATO),
+            param(PARAM_GLIDE, 50.0),
+            param(PARAM_DECAY, 400.0),
+            TimedEvent::On(0, 60, 1.0),
         ],
         FRAMES,
     );
@@ -231,7 +244,15 @@ fn legato_glides_only_on_overlap_and_keeps_the_envelope_running() {
     // The amp envelope over the overlap: one decay, uninterrupted.
     let mut levels = vec![v.env.level()];
     for k in 0..4800 {
-        run(&synth, if k == 0 { &[Ev::On(67, 0.3)][..] } else { &[] }, 1);
+        run(
+            &synth,
+            if k == 0 {
+                &[TimedEvent::On(0, 67, 0.3)][..]
+            } else {
+                &[]
+            },
+            1,
+        );
         let v = the_voice(&synth);
         assert_ne!(v.env.stage(), Stage::Attack, "frame {k}");
         levels.push(v.env.level());
@@ -244,12 +265,16 @@ fn legato_glides_only_on_overlap_and_keeps_the_envelope_running() {
     assert_eq!((v.pitch, v.note, v.velocity), (67.0, 67, 1.0));
     assert_eq!(sounding(&synth), 1);
     // All keys up: the release; a note in its tail starts fresh.
-    run(&synth, &[Ev::Off(60), Ev::Off(67)], FRAMES);
+    run(
+        &synth,
+        &[TimedEvent::Off(0, 60), TimedEvent::Off(0, 67)],
+        FRAMES,
+    );
     assert_eq!(the_voice(&synth).env.stage(), Stage::Release);
     idle(&synth, 4);
     let tail = the_voice(&synth).env.level();
     assert!(tail > 0.05, "{tail}");
-    run(&synth, &[Ev::On(64, 0.9)], 1);
+    run(&synth, &[TimedEvent::On(0, 64, 0.9)], 1);
     let v = the_voice(&synth);
     assert_eq!(
         (v.pitch, v.glide_frames, v.env.stage()),
@@ -258,9 +283,9 @@ fn legato_glides_only_on_overlap_and_keeps_the_envelope_running() {
     assert!(v.env.level() >= tail, "picks the tail up, doesn't cut it");
     assert_eq!(sounding(&synth), 1);
     // And after silence, too.
-    run(&synth, &[Ev::Off(64)], FRAMES);
+    run(&synth, &[TimedEvent::Off(0, 64)], FRAMES);
     idle(&synth, 60);
-    run(&synth, &[Ev::On(65, 0.9)], 1);
+    run(&synth, &[TimedEvent::On(0, 65, 0.9)], 1);
     let v = the_voice(&synth);
     assert_eq!(
         (v.pitch, v.glide_frames, v.env.stage()),
@@ -276,18 +301,15 @@ fn the_note_stack_returns_to_the_newest_held_key_without_retriggering() {
     for mode in [MONO, LEGATO] {
         for glide in [0.0, 50.0] {
             let what = format!("mode {mode}, glide {glide}");
-            let synth = TestSynth::new();
-            let set = [
-                Ev::Param(PARAM_VOICE_MODE, mode),
-                Ev::Param(PARAM_GLIDE, glide),
-            ];
+            let synth = new_synth();
+            let set = [param(PARAM_VOICE_MODE, mode), param(PARAM_GLIDE, glide)];
             run(&synth, &set, FRAMES);
             for key in [60, 64, 67] {
-                run(&synth, &[Ev::On(key, 1.0)], FRAMES);
+                run(&synth, &[TimedEvent::On(0, key, 1.0)], FRAMES);
                 idle(&synth, 30);
             }
             assert_eq!(the_voice(&synth).env.stage(), Stage::Sustain, "{what}");
-            run(&synth, &[Ev::Off(67)], 1);
+            run(&synth, &[TimedEvent::Off(0, 67)], 1);
             let v = the_voice(&synth);
             assert_eq!((v.note, v.env.stage()), (64, Stage::Sustain), "{what}");
             let expected = if glide > 0.0 { 67.0 } else { 64.0 };
@@ -295,10 +317,10 @@ fn the_note_stack_returns_to_the_newest_held_key_without_retriggering() {
             idle(&synth, 12);
             assert_eq!(the_voice(&synth).pitch, 64.0, "{what}");
             // 60 is held but not sounding: nothing happens.
-            run(&synth, &[Ev::Off(60)], FRAMES);
+            run(&synth, &[TimedEvent::Off(0, 60)], FRAMES);
             let v = the_voice(&synth);
             assert_eq!((v.note, v.env.stage()), (64, Stage::Sustain), "{what}");
-            run(&synth, &[Ev::Off(64)], FRAMES);
+            run(&synth, &[TimedEvent::Off(0, 64)], FRAMES);
             assert_eq!(the_voice(&synth).env.stage(), Stage::Release, "{what}");
             assert_eq!(sounding(&synth), 1, "{what}");
         }
@@ -311,20 +333,20 @@ fn the_note_stack_returns_to_the_newest_held_key_without_retriggering() {
 #[test]
 fn the_comb_and_the_keytrack_follow_the_gliding_pitch() {
     let glide = 400.0;
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let patch = with(
         sine_patch(MONO, glide),
         &[
-            Ev::Param(PARAM_FILTER_TYPE, 1.0),
-            Ev::Param(PARAM_FILTER_CUTOFF, 100.0),
-            Ev::Param(PARAM_FILTER_KEYTRACK, 100.0),
-            Ev::On(48, 1.0),
+            param(PARAM_FILTER_TYPE, 1.0),
+            param(PARAM_FILTER_CUTOFF, 100.0),
+            param(PARAM_FILTER_KEYTRACK, 100.0),
+            TimedEvent::On(0, 48, 1.0),
         ],
     );
     run(&synth, &patch, FRAMES);
     idle(&synth, 20);
     // Long blocks, so a keytrack set once a block would lag by semitones.
-    let mut out = run(&synth, &[Ev::On(72, 1.0)], 4096);
+    let mut out = run(&synth, &[TimedEvent::On(0, 72, 1.0)], 4096);
     for _ in 0..6 {
         out.extend(run(&synth, &[], 4096));
     }
@@ -338,18 +360,18 @@ fn the_comb_and_the_keytrack_follow_the_gliding_pitch() {
         assert!(db.abs() < 1.0, "window {i}: {db:+.2} dB");
     }
 
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let patch = with(
         sine_patch(MONO, glide),
         &[
-            Ev::Param(PARAM_FILTER_TYPE, FILTER_C1 as f64),
-            Ev::Param(PARAM_FILTER_RESONANCE, 50.0),
-            Ev::On(48, 1.0),
+            param(PARAM_FILTER_TYPE, FILTER_C1 as f64),
+            param(PARAM_FILTER_RESONANCE, 50.0),
+            TimedEvent::On(0, 48, 1.0),
         ],
     );
     run(&synth, &patch, FRAMES);
     idle(&synth, 20);
-    run(&synth, &[Ev::On(72, 1.0)], FRAMES);
+    run(&synth, &[TimedEvent::On(0, 72, 1.0)], FRAMES);
     let (start, end) = (SR / pitch_hz(48.0), SR / pitch_hz(72.0));
     let mut mid_glide = 0;
     for b in 0..100 {
@@ -376,15 +398,15 @@ fn the_comb_and_the_keytrack_follow_the_gliding_pitch() {
 /// the note.
 #[test]
 fn a_chaos_generator_follows_the_glide() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let rossler = wave_value(OscWave::Chaos(Kind::ALL[0]));
     let patch = with(
         sine_patch(MONO, 2000.0),
-        &[Ev::Param(osc_wave(0), rossler), Ev::On(48, 1.0)],
+        &[param(osc_wave(0), rossler), TimedEvent::On(0, 48, 1.0)],
     );
     run(&synth, &patch, FRAMES);
     idle(&synth, 40);
-    let mut out = run(&synth, &[Ev::On(54, 1.0)], FRAMES);
+    let mut out = run(&synth, &[TimedEvent::On(0, 54, 1.0)], FRAMES);
     out.extend(idle(&synth, 470));
     let measure = |from: usize, len: usize, pitch: f64| {
         let expected = SR / pitch_hz(pitch);
@@ -405,25 +427,25 @@ fn a_chaos_generator_follows_the_glide() {
 /// lone note's own at full level.
 #[test]
 fn a_mono_retrigger_does_not_click() {
-    let patch = |more: &[Ev]| {
+    let patch = |more: &[TimedEvent]| {
         with(
             sine_patch(MONO, 0.0),
             &[
-                &[Ev::Param(PARAM_ATTACK, 20.0), Ev::Param(PARAM_SUSTAIN, 0.8)][..],
+                &[param(PARAM_ATTACK, 20.0), param(PARAM_SUSTAIN, 0.8)][..],
                 more,
             ]
             .concat(),
         )
     };
-    let alone = TestSynth::new();
-    let mut reference = run(&alone, &patch(&[Ev::On(64, 1.0)]), FRAMES);
+    let alone = new_synth();
+    let mut reference = run(&alone, &patch(&[TimedEvent::On(0, 64, 1.0)]), FRAMES);
     reference.extend(idle(&alone, 20));
     let bound = max_step(&reference);
 
-    let synth = TestSynth::new();
-    run(&synth, &patch(&[Ev::On(60, 1.0)]), FRAMES);
+    let synth = new_synth();
+    run(&synth, &patch(&[TimedEvent::On(0, 60, 1.0)]), FRAMES);
     idle(&synth, 20);
-    let mut out = run(&synth, &[Ev::On(64, 1.0)], FRAMES);
+    let mut out = run(&synth, &[TimedEvent::On(0, 64, 1.0)], FRAMES);
     out.extend(idle(&synth, 20));
     assert!(peak(&out) > 0.1);
     assert!(
@@ -433,9 +455,9 @@ fn a_mono_retrigger_does_not_click() {
     );
 
     // A new velocity is reached over 3 ms, never in one step.
-    let synth = TestSynth::new();
-    run(&synth, &patch(&[Ev::On(60, 0.3)]), FRAMES);
-    run(&synth, &[Ev::On(64, 1.0)], 1);
+    let synth = new_synth();
+    run(&synth, &patch(&[TimedEvent::On(0, 60, 0.3)]), FRAMES);
+    run(&synth, &[TimedEvent::On(0, 64, 1.0)], 1);
     let first = the_voice(&synth).velocity;
     assert!(first > 0.3 && first < 0.31, "{first}");
     run(&synth, &[], frames_of(3.0));
@@ -446,14 +468,18 @@ fn a_mono_retrigger_does_not_click() {
 /// forgets the held keys.
 #[test]
 fn switching_voice_mode_releases_the_voices_without_a_click() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     run(&synth, &sine_patch(0.0, 0.0), FRAMES);
-    let mut out = run(&synth, &[Ev::On(60, 0.5), Ev::On(64, 0.5)], FRAMES);
+    let mut out = run(
+        &synth,
+        &[TimedEvent::On(0, 60, 0.5), TimedEvent::On(0, 64, 0.5)],
+        FRAMES,
+    );
     out.extend(idle(&synth, 10));
     let before = max_step(&out);
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    let events = EventList::timed(&[(100, Ev::Param(PARAM_VOICE_MODE, MONO))]);
-    synth.process(&mut l, &mut r, &events);
+    let events = EventList::new(&[param(PARAM_VOICE_MODE, MONO).at(100)]);
+    synth.process_events(None, &mut l, &mut r, &events);
     assert!(audio(&synth)
         .voices
         .iter()
@@ -468,9 +494,9 @@ fn switching_voice_mode_releases_the_voices_without_a_click() {
     );
 
     // Mono to Legato with a key held: released, the stack forgotten.
-    run(&synth, &[Ev::On(67, 0.5)], FRAMES);
+    run(&synth, &[TimedEvent::On(0, 67, 0.5)], FRAMES);
     idle(&synth, 4);
-    run(&synth, &[Ev::Param(PARAM_VOICE_MODE, LEGATO)], FRAMES);
+    run(&synth, &[param(PARAM_VOICE_MODE, LEGATO)], FRAMES);
     let a = audio(&synth);
     assert!(a.mono_voice.is_none() && a.note_stack.is_empty());
     assert!(a
@@ -479,7 +505,7 @@ fn switching_voice_mode_releases_the_voices_without_a_click() {
         .filter(|v| !v.env.is_idle())
         .all(|v| v.env.stage() == Stage::Release));
     // A note now is fresh, on its pitch, whatever was held before.
-    run(&synth, &[Ev::On(69, 0.5)], 1);
+    run(&synth, &[TimedEvent::On(0, 69, 0.5)], 1);
     let v = the_voice(&synth);
     assert_eq!((v.pitch, v.env.stage()), (69.0, Stage::Attack));
 }
@@ -488,18 +514,19 @@ fn switching_voice_mode_releases_the_voices_without_a_click() {
 /// out (a Poly cap would steal them).
 #[test]
 fn mono_ignores_the_voices_cap() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     run(&synth, &sine_patch(0.0, 0.0), FRAMES);
-    run(&synth, &[Ev::On(60, 0.5), Ev::On(64, 0.5)], FRAMES);
     run(
         &synth,
-        &[
-            Ev::Param(PARAM_VOICE_MODE, MONO),
-            Ev::Param(PARAM_VOICES, 1.0),
-        ],
+        &[TimedEvent::On(0, 60, 0.5), TimedEvent::On(0, 64, 0.5)],
         FRAMES,
     );
-    run(&synth, &[Ev::On(67, 0.5)], FRAMES);
+    run(
+        &synth,
+        &[param(PARAM_VOICE_MODE, MONO), param(PARAM_VOICES, 1.0)],
+        FRAMES,
+    );
+    run(&synth, &[TimedEvent::On(0, 67, 0.5)], FRAMES);
     let a = audio(&synth);
     assert_eq!(a.voices.iter().filter(|v| v.steal_left > 0).count(), 0);
     assert_eq!(a.voices.iter().filter(|v| !v.env.is_idle()).count(), 3);
@@ -513,22 +540,22 @@ fn glide_blocks() -> Vec<EventList> {
             let mut events = Vec::new();
             if block == 0 {
                 events.extend([
-                    Ev::Param(PARAM_GLIDE, 30.0),
-                    Ev::Param(osc_wave(0), wave_value(OscWave::Chaos(Kind::ALL[1]))),
-                    Ev::Param(osc_level(2), 0.5),
-                    Ev::Param(PARAM_UNISON_VOICES, 4.0),
-                    Ev::Param(PARAM_FILTER_TYPE, FILTER_C2 as f64),
-                    Ev::Param(PARAM_FILTER_KEYTRACK, 40.0),
+                    param(PARAM_GLIDE, 30.0),
+                    param(osc_wave(0), wave_value(OscWave::Chaos(Kind::ALL[1]))),
+                    param(osc_level(2), 0.5),
+                    param(PARAM_UNISON_VOICES, 4.0),
+                    param(PARAM_FILTER_TYPE, FILTER_C2 as f64),
+                    param(PARAM_FILTER_KEYTRACK, 40.0),
                 ]);
             }
             if block % 30 == 0 {
-                events.push(Ev::Param(PARAM_VOICE_MODE, (block / 30) as f64));
+                events.push(param(PARAM_VOICE_MODE, (block / 30) as f64));
             }
             if block % 3 == 0 {
-                events.push(Ev::On(40 + (block * 7 % 30) as i16, 0.7));
+                events.push(TimedEvent::On(0, 40 + (block * 7 % 30) as i16, 0.7));
             }
             if block % 4 == 1 {
-                events.push(Ev::Off(40 + ((block - 1) * 7 % 30) as i16));
+                events.push(TimedEvent::Off(0, 40 + ((block - 1) * 7 % 30) as i16));
             }
             EventList::new(&events)
         })
@@ -538,14 +565,14 @@ fn glide_blocks() -> Vec<EventList> {
 #[test]
 fn glide_and_the_voice_modes_neither_allocate_nor_free() {
     let blocks = glide_blocks();
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    synth.process(&mut l, &mut r, &blocks[0]);
+    synth.process_events(None, &mut l, &mut r, &blocks[0]);
     let allocs = alloc_counter::thread_alloc_count();
     let frees = alloc_counter::thread_free_count();
     let mut heard = 0.0f32;
     for events in &blocks[1..] {
-        synth.process(&mut l, &mut r, events);
+        synth.process_events(None, &mut l, &mut r, events);
         assert!(l.iter().chain(&r).all(|s| s.is_finite()));
         heard = heard.max(peak(&l));
     }
@@ -559,34 +586,34 @@ fn glide_and_the_voice_modes_neither_allocate_nor_free() {
 /// no voice to glide from.
 #[test]
 fn reset_forgets_the_held_keys_and_the_glide_source() {
-    let play = |synth: &TestSynth| {
+    let play = |synth: &TestPlugin| {
         let mut out = run(
             synth,
-            &with(sine_patch(MONO, 40.0), &[Ev::On(62, 0.8)]),
+            &with(sine_patch(MONO, 40.0), &[TimedEvent::On(0, 62, 0.8)]),
             FRAMES,
         );
-        out.extend(run(synth, &[Ev::On(65, 0.8)], FRAMES));
+        out.extend(run(synth, &[TimedEvent::On(0, 65, 0.8)], FRAMES));
         out.extend(idle(synth, 10));
         out
     };
-    let fresh = play(&TestSynth::new());
-    let used = TestSynth::new();
+    let fresh = play(&new_synth());
+    let used = new_synth();
     for events in glide_blocks().iter().take(45) {
         let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-        used.process(&mut l, &mut r, events);
+        used.process_events(None, &mut l, &mut r, events);
     }
     // The patch `glide_blocks` set, back to `sine_patch`'s.
     run(
         &used,
         &[
-            Ev::Param(osc_level(2), 0.0),
-            Ev::Param(PARAM_UNISON_VOICES, 1.0),
-            Ev::Param(PARAM_FILTER_TYPE, 0.0),
-            Ev::Param(PARAM_FILTER_KEYTRACK, 0.0),
+            param(osc_level(2), 0.0),
+            param(PARAM_UNISON_VOICES, 1.0),
+            param(PARAM_FILTER_TYPE, 0.0),
+            param(PARAM_FILTER_KEYTRACK, 0.0),
         ],
         0,
     );
-    used.plugin().reset();
+    used.reset();
     assert_eq!(play(&used), fresh);
 }
 
@@ -594,13 +621,13 @@ fn reset_forgets_the_held_keys_and_the_glide_source() {
 #[test]
 fn a_glide_under_a_millisecond_is_off() {
     let render = |glide: f64| {
-        let synth = TestSynth::new();
+        let synth = new_synth();
         let mut out = run(
             &synth,
-            &[Ev::Param(PARAM_GLIDE, glide), Ev::On(60, 1.0)],
+            &[param(PARAM_GLIDE, glide), TimedEvent::On(0, 60, 1.0)],
             FRAMES,
         );
-        out.extend(run(&synth, &[Ev::On(67, 1.0)], FRAMES));
+        out.extend(run(&synth, &[TimedEvent::On(0, 67, 1.0)], FRAMES));
         out.extend(idle(&synth, 4));
         out
     };

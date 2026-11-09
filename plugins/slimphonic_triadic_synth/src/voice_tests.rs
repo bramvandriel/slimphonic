@@ -1,18 +1,19 @@
 //! Voice stealing, the Voices cap and `clap.voice-info`.
 
-use super::test_support::{Ev, EventList, TestSynth};
+use super::plugin_tests::{new_synth, param};
 use super::*;
+use clap_test_host::{EventList, TestPlugin, TimedEvent};
 use envelope::Stage;
 
 const FRAMES: usize = 256;
 
-fn audio(synth: &TestSynth) -> &AudioState {
+fn audio(synth: &TestPlugin) -> &AudioState {
     // SAFETY: nothing else processes this instance while it's read here.
-    unsafe { Plugin::audio_of(synth.plugin().ptr()) }
+    unsafe { Plugin::audio_of(synth.ptr()) }
 }
 
 /// The notes of the voices that count against the cap, sorted.
-fn sounding(synth: &TestSynth) -> Vec<u8> {
+fn sounding(synth: &TestPlugin) -> Vec<u8> {
     let mut notes: Vec<u8> = audio(synth)
         .voices
         .iter()
@@ -24,7 +25,7 @@ fn sounding(synth: &TestSynth) -> Vec<u8> {
 }
 
 /// How many slots hold any sound at all, fading ones included.
-fn busy(synth: &TestSynth) -> usize {
+fn busy(synth: &TestPlugin) -> usize {
     audio(synth)
         .voices
         .iter()
@@ -34,21 +35,17 @@ fn busy(synth: &TestSynth) -> usize {
 
 /// One block per entry, each entry's events at their frames; the left
 /// channel of all of them.
-fn play(synth: &TestSynth, blocks: &[Vec<(u32, Ev)>]) -> Vec<f32> {
+fn play(synth: &TestPlugin, blocks: &[Vec<TimedEvent>]) -> Vec<f32> {
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     let mut out = Vec::new();
     for events in blocks {
-        synth.process(&mut l, &mut r, &EventList::timed(events));
+        synth.process_events(None, &mut l, &mut r, &EventList::new(events));
         out.extend_from_slice(&l);
     }
     out
 }
 
-fn at0(events: &[Ev]) -> Vec<(u32, Ev)> {
-    events.iter().map(|&e| (0, e)).collect()
-}
-
-fn empty_blocks(n: usize) -> impl Iterator<Item = Vec<(u32, Ev)>> {
+fn empty_blocks(n: usize) -> impl Iterator<Item = Vec<TimedEvent>> {
     (0..n).map(|_| Vec::new())
 }
 
@@ -64,27 +61,24 @@ fn peak(x: &[f32]) -> f32 {
 }
 
 /// Sine on Osc 1, so a click would stand out from the waveform's own steps.
-fn sine_patch(voices: f64) -> Vec<(u32, Ev)> {
-    at0(&[
-        Ev::Param(osc_wave(0), SINE_WAVE),
-        Ev::Param(PARAM_VOICES, voices),
-    ])
+fn sine_patch(voices: f64) -> Vec<TimedEvent> {
+    vec![param(osc_wave(0), SINE_WAVE), param(PARAM_VOICES, voices)]
 }
 
 #[test]
 fn stealing_takes_the_quietest_released_voice_before_any_held_one() {
-    let synth = TestSynth::new();
-    let mut chord = vec![Ev::Param(PARAM_VOICES, MAX_VOICES as f64)];
-    chord.extend((40..56).map(|k| Ev::On(k, 1.0)));
-    let mut blocks = vec![at0(&chord), at0(&[Ev::Off(45)])];
+    let synth = new_synth();
+    let mut chord = vec![param(PARAM_VOICES, MAX_VOICES as f64)];
+    chord.extend((40..56).map(|k| TimedEvent::On(0, k, 1.0)));
+    let mut blocks = vec![chord.to_vec(), vec![TimedEvent::Off(0, 45)]];
     blocks.extend(empty_blocks(1));
-    blocks.push(at0(&[Ev::Off(50)]));
+    blocks.push(vec![TimedEvent::Off(0, 50)]);
     blocks.extend(empty_blocks(1));
     play(&synth, &blocks);
     assert_eq!(sounding(&synth).len(), 16);
 
     // 45 was released first, so it is quieter than 50.
-    play(&synth, &[at0(&[Ev::On(60, 1.0)])]);
+    play(&synth, &[vec![TimedEvent::On(0, 60, 1.0)]]);
     let left = sounding(&synth);
     assert!(
         !left.contains(&45) && left.contains(&50) && left.contains(&60),
@@ -93,9 +87,9 @@ fn stealing_takes_the_quietest_released_voice_before_any_held_one() {
     assert_eq!(busy(&synth), 16, "its fade is over within the block");
 
     // Then the other released one, then the oldest held one.
-    play(&synth, &[at0(&[Ev::On(61, 1.0)])]);
+    play(&synth, &[vec![TimedEvent::On(0, 61, 1.0)]]);
     assert!(!sounding(&synth).contains(&50));
-    play(&synth, &[at0(&[Ev::On(62, 1.0)])]);
+    play(&synth, &[vec![TimedEvent::On(0, 62, 1.0)]]);
     let left = sounding(&synth);
     assert!(!left.contains(&40) && left.contains(&41), "{left:?}");
     assert_eq!(left.len(), 16);
@@ -105,18 +99,23 @@ fn stealing_takes_the_quietest_released_voice_before_any_held_one() {
 /// own frame.
 #[test]
 fn with_every_voice_held_stealing_takes_the_oldest() {
-    let synth = TestSynth::new();
-    let mut blocks = vec![at0(&[Ev::Param(PARAM_VOICES, MAX_VOICES as f64)])];
-    blocks.extend((40..56).map(|k| at0(&[Ev::On(k, 1.0)])));
+    let synth = new_synth();
+    let mut blocks = vec![vec![param(PARAM_VOICES, MAX_VOICES as f64)]];
+    blocks.extend((40..56).map(|k| vec![TimedEvent::On(0, k, 1.0)]));
     // 40 (slot 0) ends; 70 takes slot 0 as the newest note.
-    blocks.push(at0(&[Ev::Off(40)]));
+    blocks.push(vec![TimedEvent::Off(0, 40)]);
     blocks.extend(empty_blocks(60));
-    blocks.push(at0(&[Ev::On(70, 1.0)]));
+    blocks.push(vec![TimedEvent::On(0, 70, 1.0)]);
     play(&synth, &blocks);
     assert_eq!(audio(&synth).voices[0].note, 70);
 
     let (mut l, mut r) = (vec![0.0f32; 100], vec![0.0f32; 100]);
-    synth.process(&mut l, &mut r, &EventList::new(&[Ev::On(71, 1.0)]));
+    synth.process_events(
+        None,
+        &mut l,
+        &mut r,
+        &EventList::new(&[TimedEvent::On(0, 71, 1.0)]),
+    );
     let left = sounding(&synth);
     assert!(!left.contains(&41), "41 was the oldest held: {left:?}");
     assert!(left.contains(&70) && left.contains(&42) && left.contains(&71));
@@ -126,10 +125,10 @@ fn with_every_voice_held_stealing_takes_the_oldest() {
 #[test]
 fn voices_caps_polyphony() {
     for n in [1usize, 3, 8, 16] {
-        let synth = TestSynth::new();
-        let mut blocks = vec![at0(&[Ev::Param(PARAM_VOICES, n as f64)])];
+        let synth = new_synth();
+        let mut blocks = vec![vec![param(PARAM_VOICES, n as f64)]];
         let keys: Vec<i16> = (0..n as i16 + 3).map(|i| 40 + i).collect();
-        blocks.extend(keys.iter().map(|&k| at0(&[Ev::On(k, 1.0)])));
+        blocks.extend(keys.iter().map(|&k| vec![TimedEvent::On(0, k, 1.0)]));
         blocks.extend(empty_blocks(1));
         play(&synth, &blocks);
         let newest: Vec<u8> = keys[3..].iter().map(|&k| k as u8).collect();
@@ -142,15 +141,25 @@ fn voices_caps_polyphony() {
 /// rings on.
 #[test]
 fn a_key_holds_one_voice_and_its_release_rings_on() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     play(
         &synth,
-        &[at0(&[Ev::On(60, 1.0)]), Vec::new(), at0(&[Ev::On(60, 1.0)])],
+        &[
+            vec![TimedEvent::On(0, 60, 1.0)],
+            Vec::new(),
+            vec![TimedEvent::On(0, 60, 1.0)],
+        ],
     );
     assert_eq!(sounding(&synth), vec![60]);
     assert_eq!(busy(&synth), 1, "the first one has faded out");
 
-    play(&synth, &[at0(&[Ev::Off(60)]), at0(&[Ev::On(60, 1.0)])]);
+    play(
+        &synth,
+        &[
+            vec![TimedEvent::Off(0, 60)],
+            vec![TimedEvent::On(0, 60, 1.0)],
+        ],
+    );
     let stages: Vec<Stage> = audio(&synth)
         .voices
         .iter()
@@ -163,9 +172,9 @@ fn a_key_holds_one_voice_and_its_release_rings_on() {
 
 /// `steal`'s output minus the same render without the stolen notes: the
 /// stolen voices alone.
-fn stolen_voices_alone(steal: &[Vec<(u32, Ev)>], without: &[Vec<(u32, Ev)>]) -> Vec<f32> {
-    let a = play(&TestSynth::new(), steal);
-    let b = play(&TestSynth::new(), without);
+fn stolen_voices_alone(steal: &[Vec<TimedEvent>], without: &[Vec<TimedEvent>]) -> Vec<f32> {
+    let a = play(&new_synth(), steal);
+    let b = play(&new_synth(), without);
     a.iter().zip(&b).map(|(a, b)| a - b).collect()
 }
 
@@ -195,12 +204,12 @@ fn assert_fades_without_a_click(old: &[f32], at: usize) {
 #[test]
 fn a_steal_fades_out_without_a_click() {
     let mut first = sine_patch(1.0);
-    first.push((0, Ev::On(45, 1.0)));
+    first.push(TimedEvent::On(0, 45, 1.0));
     let mut steal = vec![first];
     let mut without = vec![sine_patch(1.0)];
     for blocks in [&mut steal, &mut without] {
         blocks.extend(empty_blocks(40));
-        blocks.push(vec![(100, Ev::On(57, 1.0))]);
+        blocks.push(vec![TimedEvent::On(100, 57, 1.0)]);
         blocks.extend(empty_blocks(3));
     }
     let old = stolen_voices_alone(&steal, &without);
@@ -215,17 +224,17 @@ fn lowering_voices_fades_out_the_excess_without_clicks() {
     let keys = [33i16, 36, 38, 40, 43, 45, 48, 50];
     let chord = |keys: &[i16]| {
         let mut events = sine_patch(16.0);
-        events.extend(keys.iter().map(|&k| (0, Ev::On(k, 0.5))));
+        events.extend(keys.iter().map(|&k| TimedEvent::On(0, k, 0.5)));
         events
     };
     let mut steal = vec![chord(&keys)];
     let mut without = vec![chord(&keys[5..])];
     for blocks in [&mut steal, &mut without] {
         blocks.extend(empty_blocks(40));
-        blocks.push(vec![(100, Ev::Param(PARAM_VOICES, 3.0))]);
+        blocks.push(vec![param(PARAM_VOICES, 3.0).at(100)]);
         blocks.extend(empty_blocks(3));
     }
-    let synth = TestSynth::new();
+    let synth = new_synth();
     play(&synth, &steal);
     assert_eq!(sounding(&synth), vec![45, 48, 50]);
     assert_eq!(busy(&synth), 3);
@@ -236,8 +245,8 @@ fn lowering_voices_fades_out_the_excess_without_clicks() {
 
 #[test]
 fn voice_info_reports_the_voices_param_out_of_sixteen() {
-    let synth = TestSynth::new();
-    let plugin = synth.plugin();
+    let synth = new_synth();
+    let plugin = &synth;
     assert_eq!(
         plugin.voice_info(),
         Some(ClapVoiceInfo {
@@ -250,7 +259,10 @@ fn voice_info_reports_the_voices_param_out_of_sixteen() {
     let info = plugin.voice_info().unwrap();
     assert_eq!((info.voice_count, info.voice_capacity), (5, 16));
     // Not a count of sounding voices.
-    play(&synth, &[at0(&[Ev::On(60, 1.0), Ev::On(64, 1.0)])]);
+    play(
+        &synth,
+        &[vec![TimedEvent::On(0, 60, 1.0), TimedEvent::On(0, 64, 1.0)]],
+    );
     assert_eq!(plugin.voice_info().unwrap().voice_count, 5);
 }
 
@@ -258,8 +270,8 @@ fn voice_info_reports_the_voices_param_out_of_sixteen() {
 /// calls the host's `changed`, on the main thread.
 #[test]
 fn a_voices_change_in_process_reaches_changed_on_the_main_thread() {
-    let synth = TestSynth::new();
-    let plugin = synth.plugin();
+    let synth = new_synth();
+    let plugin = &synth;
     play(&synth, &[Vec::new()]);
     plugin.on_main_thread();
     assert_eq!(plugin.voice_info_changed(), (0, 0), "nothing changed yet");
@@ -267,10 +279,7 @@ fn a_voices_change_in_process_reaches_changed_on_the_main_thread() {
     let requests = plugin.callback_requests();
     std::thread::scope(|s| {
         s.spawn(|| {
-            play(
-                &synth,
-                &[vec![(10, Ev::Param(PARAM_VOICES, 4.0))], Vec::new()],
-            );
+            play(&synth, &[vec![param(PARAM_VOICES, 4.0).at(10)], Vec::new()]);
         });
     });
     assert_eq!(plugin.callback_requests(), requests + 1, "one request");

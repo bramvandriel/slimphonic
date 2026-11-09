@@ -1026,6 +1026,25 @@ mod tests {
     use super::*;
     use clap_test_host::{TestPlugin, TimedEvent};
 
+    /// Once warmed up, `process` neither allocates nor frees, with notes
+    /// and every param moving mid-block.
+    #[test]
+    fn process_neither_allocates_nor_frees() {
+        clap_test_host::assert_process_never_allocates(&clap_entry, PLUGIN_ID, true);
+    }
+
+    /// A block of 5000 param events allocates nothing: the event list was
+    /// built with its capacity and the rest is dropped.
+    #[test]
+    fn process_with_5000_param_events_allocates_nothing() {
+        clap_test_host::assert_dense_param_events_never_allocate(
+            &clap_entry,
+            PLUGIN_ID,
+            true,
+            5000,
+        );
+    }
+
     #[test]
     fn process_runs_safely_while_state_is_loaded_and_read() {
         clap_test_host::process_while_loading_states(
@@ -1163,45 +1182,16 @@ mod tests {
     /// block had been split at their frames: the same audio, bit for bit.
     #[test]
     fn mid_block_events_match_a_block_split_at_their_frames() {
-        let setup = [TimedEvent::On(0, 57, 0.8)];
-        let off = TimedEvent::Off(0, 57);
-        let level = TimedEvent::Param(0, params::OUTPUT, -9.0);
-        let at = |event: TimedEvent, frame: u32| match event {
-            TimedEvent::On(_, k, v) => TimedEvent::On(frame, k, v),
-            TimedEvent::Off(_, k) => TimedEvent::Off(frame, k),
-            TimedEvent::Param(_, id, v) => TimedEvent::Param(frame, id, v),
-            TimedEvent::Choke(_, k) => TimedEvent::Choke(frame, k),
-            TimedEvent::Midi(_, s, d1, d2) => TimedEvent::Midi(frame, s, d1, d2),
-            TimedEvent::Expression(_, k, id, v) => TimedEvent::Expression(frame, k, id, v),
-        };
-        let run = |split: bool| {
-            let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
-            let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-            // Several blocks of the note, then the two events.
-            plugin.process_timed(None, &mut l, &mut r, &setup);
-            for _ in 0..8 {
-                plugin.process_timed(None, &mut l, &mut r, &[]);
-            }
-            let mut out = Vec::new();
-            if split {
-                for (from, to, event) in [
-                    (0, 70, None),
-                    (70, 190, Some(at(off, 0))),
-                    (190, FRAMES, Some(at(level, 0))),
-                ] {
-                    let events: Vec<TimedEvent> = event.into_iter().collect();
-                    plugin.process_timed(None, &mut l[from..to], &mut r[from..to], &events);
-                }
-            } else {
-                plugin.process_timed(None, &mut l, &mut r, &[at(off, 70), at(level, 190)]);
-            }
-            out.extend_from_slice(&l);
-            out.extend_from_slice(&r);
-            out
-        };
-        let whole = run(false);
-        assert!(whole.iter().any(|s| s.abs() > 1e-6));
-        assert_eq!(whole, run(true));
+        let (whole, split) = clap_test_host::whole_and_split(
+            || TestPlugin::new(&clap_entry, PLUGIN_ID),
+            &[TimedEvent::On(0, 57, 0.8)],
+            &[
+                TimedEvent::Off(70, 57),
+                TimedEvent::Param(190, params::OUTPUT, -9.0),
+            ],
+        );
+        assert!(whole.0.iter().any(|s| s.abs() > 1e-6));
+        assert_eq!(whole, split);
     }
 
     /// After a reset (the host's Stop) a note sounds exactly as on a fresh
@@ -1707,22 +1697,6 @@ mod tests {
         // build up to ~4 (cap 1-7).
         assert!((1..=16).contains(&r.voice_cap), "cap {}", r.voice_cap);
         assert_eq!(r.hard_cuts, 0);
-    }
-
-    /// Test 13 through the C ABI: after activation, blocks with notes
-    /// allocate nothing (the counting allocator is thread-local).
-    #[test]
-    fn process_does_not_allocate() {
-        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
-        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
-        plugin.process(None, &mut l, &mut r, &[]);
-        let before = alloc_counts();
-        for block in 0..200i16 {
-            let keys = [40 + block % 40, 45 + block % 30];
-            plugin.process(None, &mut l, &mut r, &keys[..(block % 3) as usize]);
-        }
-        let after = alloc_counts();
-        assert_eq!(before, after, "(allocations, frees) in process");
     }
 
     /// A block with no frames (or no outputs) applies its events at

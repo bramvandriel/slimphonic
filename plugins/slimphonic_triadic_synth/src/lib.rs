@@ -8,8 +8,8 @@
 //! every type; one free-running LFO (vibrato, filter,
 //! tremolo); an AHDSR with tension. Raw MIDI pitch bend (±2 semitones)
 //! and mod wheel (CC 1, optionally scaling each cross-mod Amount) arrive
-//! as `CLAP_EVENT_MIDI`. No `clap.state`: the host saves the params. No
-//! native GUI; `ui/triadic_synth_ui.rs` draws the panel.
+//! as `CLAP_EVENT_MIDI`. `clap.state` saves every param (the app saves them
+//! by name itself). No native GUI; `ui/triadic_synth_ui.rs` draws the panel.
 //!
 //! Voices: the Voices param (1..16) caps how many sound at once. A note
 //! past the cap steals one: the quietest released voice, else the oldest
@@ -643,6 +643,8 @@ unsafe extern "C" fn plugin_get_extension(
             &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
         } else if id == CLAP_EXT_PARAMS {
             &PARAMS_EXT as *const ClapPluginParams as *const c_void
+        } else if id == CLAP_EXT_STATE {
+            &STATE_EXT as *const ClapPluginState as *const c_void
         } else if id == CLAP_EXT_VOICE_INFO {
             &VOICE_INFO_EXT as *const ClapPluginVoiceInfo as *const c_void
         } else {
@@ -717,6 +719,14 @@ static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
 
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
+const STATE_MAGIC: u32 = 0x5452_4953; // "TRIS"
+/// Bumped whenever the param list changes: a blob of another layout must
+/// fail cleanly rather than land its values on the wrong params.
+const STATE_VERSION: u32 = 1;
+
+/// The generic f64 state: a host that saves only `clap.state` keeps the patch.
+static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
+
 // clap.voice-info
 
 unsafe extern "C" fn voice_info_get(plugin: *const ClapPlugin, info: *mut ClapVoiceInfo) -> bool {
@@ -755,9 +765,6 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
 };
 
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
-
-#[cfg(test)]
-mod test_support;
 
 #[cfg(test)]
 mod plugin_tests;

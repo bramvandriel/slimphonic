@@ -4,8 +4,9 @@
 //! each render is also written there as a float WAV, its name prefixed by
 //! `SLIMPHONIC_UNISON_DIAG_TAG` (e.g. `before`/`after`) for an A/B.
 
-use super::test_support::{Ev, EventList, TestSynth};
+use super::plugin_tests::{new_synth, param};
 use super::*;
+use clap_test_host::{EventList, TimedEvent};
 
 const SR: f64 = 48_000.0;
 const BLOCK: usize = 256;
@@ -17,10 +18,10 @@ fn f0(note: i16) -> f64 {
 }
 
 /// Renders `secs` of `notes` held from frame 0 with `patch` set first.
-fn render(patch: &[Ev], notes: &[i16], secs: f64) -> (Vec<f32>, Vec<f32>) {
-    let synth = TestSynth::new();
-    let mut first: Vec<Ev> = patch.to_vec();
-    first.extend(notes.iter().map(|&n| Ev::On(n, 1.0)));
+fn render(patch: &[TimedEvent], notes: &[i16], secs: f64) -> (Vec<f32>, Vec<f32>) {
+    let synth = new_synth();
+    let mut first: Vec<TimedEvent> = patch.to_vec();
+    first.extend(notes.iter().map(|&n| TimedEvent::On(0, n, 1.0)));
     let blocks = (secs * SR) as usize / BLOCK;
     let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
     let (mut out_l, mut out_r) = (Vec::new(), Vec::new());
@@ -30,7 +31,7 @@ fn render(patch: &[Ev], notes: &[i16], secs: f64) -> (Vec<f32>, Vec<f32>) {
         } else {
             EventList::new(&[])
         };
-        synth.process(&mut l, &mut r, &events);
+        synth.process_events(None, &mut l, &mut r, &events);
         out_l.extend_from_slice(&l);
         out_r.extend_from_slice(&r);
     }
@@ -146,13 +147,13 @@ fn onset_bump_db(mid: &[f32]) -> f64 {
 }
 
 /// Osc 3 alone, a saw, `n` unison voices (the panel's unison oscillator).
-fn osc3_unison(n: f64, wave: f64) -> Vec<Ev> {
+fn osc3_unison(n: f64, wave: f64) -> Vec<TimedEvent> {
     vec![
-        Ev::Param(osc_level(0), 0.0),
-        Ev::Param(osc_level(2), 1.0),
-        Ev::Param(osc_wave(2), wave),
-        Ev::Param(PARAM_UNISON_VOICES, n),
-        Ev::Param(PARAM_SUSTAIN, 1.0),
+        param(osc_level(0), 0.0),
+        param(osc_level(2), 1.0),
+        param(osc_wave(2), wave),
+        param(PARAM_UNISON_VOICES, n),
+        param(PARAM_SUSTAIN, 1.0),
     ]
 }
 
@@ -161,13 +162,13 @@ fn osc3_unison(n: f64, wave: f64) -> Vec<Ev> {
 fn diag_unison_saw() {
     // Each build's own defaults (what a fresh instance plays), then one
     // fixed setting both builds share, so layout and phases compare alone.
-    let settings: [(&str, Vec<Ev>); 2] = [
+    let settings: [(&str, Vec<TimedEvent>); 2] = [
         ("defaults", vec![]),
         (
             "detune 20 width 70",
             vec![
-                Ev::Param(PARAM_UNISON_DETUNE, 20.0),
-                Ev::Param(PARAM_UNISON_WIDTH, 70.0),
+                param(PARAM_UNISON_DETUNE, 20.0),
+                param(PARAM_UNISON_WIDTH, 70.0),
             ],
         ),
     ];
@@ -211,12 +212,12 @@ fn diag_unison_saw() {
 #[test]
 #[ignore = "diagnostic: run by hand"]
 fn diag_unison_repeat() {
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
     let mut starts = Vec::new();
     for _ in 0..2 {
         let mut ev = osc3_unison(5.0, SAW_WAVE);
-        ev.push(Ev::On(C3, 1.0));
+        ev.push(TimedEvent::On(0, C3, 1.0));
         let mut first = Vec::new();
         for b in 0..20 {
             let events = if b == 0 {
@@ -224,12 +225,17 @@ fn diag_unison_repeat() {
             } else {
                 EventList::new(&[])
             };
-            synth.process(&mut l, &mut r, &events);
+            synth.process_events(None, &mut l, &mut r, &events);
             first.extend_from_slice(&l);
         }
-        synth.process(&mut l, &mut r, &EventList::new(&[Ev::Off(C3)]));
+        synth.process_events(
+            None,
+            &mut l,
+            &mut r,
+            &EventList::new(&[TimedEvent::Off(0, C3)]),
+        );
         for _ in 0..100 {
-            synth.process(&mut l, &mut r, &EventList::new(&[]));
+            synth.process_events(None, &mut l, &mut r, &EventList::new(&[]));
         }
         starts.push(first);
     }
@@ -241,11 +247,11 @@ fn diag_unison_repeat() {
     println!("[diag] 5 voices, two notes' first 107 ms: largest difference {diff:.4}");
 
     // The onset bump over 16 notes in a row (each its own phases).
-    let synth = TestSynth::new();
+    let synth = new_synth();
     let mut bumps = Vec::new();
     for _ in 0..16 {
         let mut ev = osc3_unison(5.0, SAW_WAVE);
-        ev.push(Ev::On(C3, 1.0));
+        ev.push(TimedEvent::On(0, C3, 1.0));
         let mut mid = Vec::new();
         for b in 0..(3.3 * SR) as usize / BLOCK {
             let events = if b == 0 {
@@ -253,12 +259,17 @@ fn diag_unison_repeat() {
             } else {
                 EventList::new(&[])
             };
-            synth.process(&mut l, &mut r, &events);
+            synth.process_events(None, &mut l, &mut r, &events);
             mid.extend(l.iter().zip(&r).map(|(a, b)| (a + b) * 0.5));
         }
-        synth.process(&mut l, &mut r, &EventList::new(&[Ev::Off(C3)]));
+        synth.process_events(
+            None,
+            &mut l,
+            &mut r,
+            &EventList::new(&[TimedEvent::Off(0, C3)]),
+        );
         for _ in 0..100 {
-            synth.process(&mut l, &mut r, &EventList::new(&[]));
+            synth.process_events(None, &mut l, &mut r, &EventList::new(&[]));
         }
         bumps.push(onset_bump_db(&mid));
     }
@@ -285,13 +296,13 @@ fn diag_cross_mod_unison() {
     let base = |n: f64, wave: f64, kind: i32, amount: f64| {
         let mut p = osc3_unison(n, wave);
         p.extend([
-            Ev::Param(osc_level(1), 0.0),
-            Ev::Param(osc_wave(1), SINE_WAVE),
-            Ev::Param(mod_type(1), kind as f64),
-            Ev::Param(mod_amount(1), amount),
+            param(osc_level(1), 0.0),
+            param(osc_wave(1), SINE_WAVE),
+            param(mod_type(1), kind as f64),
+            param(mod_amount(1), amount),
             // The old defaults, fixed so both builds compare like for like.
-            Ev::Param(PARAM_UNISON_DETUNE, 7.0),
-            Ev::Param(PARAM_UNISON_WIDTH, 70.0),
+            param(PARAM_UNISON_DETUNE, 7.0),
+            param(PARAM_UNISON_WIDTH, 70.0),
         ]);
         p
     };
