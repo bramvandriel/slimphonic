@@ -123,7 +123,7 @@ pub(crate) fn clear(row: &mut StepRow) {
 
 /// How likely `randomize` lights a step, by where it falls in its group of four (a beat of
 /// sixteenths): the beat itself, the eighth between beats, the two sixteenths. About four
-/// hits in sixteen steps, most of them on the beat; an even half (Bitwig's) was too busy.
+/// hits in sixteen steps, most of them on the beat; an even half was too busy.
 const RANDOM_HIT_CHANCE: [f32; 4] = [0.5, 0.125, 0.25, 0.125];
 
 /// Share of the lit steps `randomize` makes an accent.

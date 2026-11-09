@@ -17,7 +17,7 @@ look, not one large file.
 | `crates/analog_character/` | Analog imperfections as reusable parts: the Chaos-to-strength law (`Feature`: off below a start, one straight line to its max at 1), per-note `seed`, `Draws`, a mean-reverting `Drift`. |
 | `crates/alloc_counter/` | Test-only: a counting global allocator proving a hot path neither allocates nor frees, per thread. |
 | `crates/test_tmp/` | Test-only: `TestDir`, a unique scratch folder under the temp dir that removes itself on drop, panics included. |
-| `crates/audio_decode/` | Audio file decoding through `symphonia` (`AudioFileDecoder`, `decode_audio_file`) for the app, Sampler and Drum Kit. |
+| `crates/audio_decode/` | Audio file decoding through `symphonia` (`AudioFileDecoder`, `decode_audio_file`) for the app, Sampler and Drum Kit. `symphonia` is MPL-2.0, the one non-permissive dependency of a building block: GPL-compatible, per file, used unmodified. |
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
 | `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |

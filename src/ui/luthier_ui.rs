@@ -2246,7 +2246,7 @@ fn inspector_kind(
 
 const INSPECTOR_TITLE: &str = "Inspector";
 
-/// The inspector (plan 29, Bitwig's): one pane showing whatever the
+/// The inspector (plan 29): one pane showing whatever the
 /// canvas selected, its kind tabs on the heading's line (a click on one
 /// selects that kind's current object), `fixed_width` wide and at least
 /// `min_height` tall whatever the kind, so switching never resizes the

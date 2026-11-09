@@ -164,7 +164,7 @@ impl GeneratorInit {
 }
 
 /// Where a generator's step 1 sits: at the clip's start, or on the song's bars so
-/// a placement anywhere picks the running pattern up mid-way, like Bitwig.
+/// a placement anywhere picks the running pattern up mid-way.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Phase {
     ClipStart,

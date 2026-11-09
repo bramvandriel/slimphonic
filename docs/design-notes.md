@@ -628,8 +628,8 @@ Letters are chronological. **Done** (`plans/done/`):
   `decode_mono_or_stereo` taking its channel count from the last packet.
 - **20261010. MIDI generators / Schrittmacher** — Bram's ask: things that
   drag, place, trim, audition, save and undo like a MIDI clip but whose
-  notes come from an algorithm, and a first one copied from Bitwig's
-  Stepwise, named Schrittmacher. Decision: a generator is a `MidiClip`
+  notes come from an algorithm, and a first one, a step sequencer named
+  Schrittmacher. Decision: a generator is a `MidiClip`
   with a brain (`generator: Option<Generator>`, the rendered notes a
   cache), not a fourth clip kind: that would have meant about 60 match
   sites in ten files and a parallel instance list every lane function

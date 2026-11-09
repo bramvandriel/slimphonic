@@ -46,8 +46,8 @@ pub(crate) fn select_all_text(ctx: &egui::Context, id: egui::Id, char_count: usi
     }
 }
 
-/// Whether this frame's input holds the rename key: F2 (REAPER) or
-/// Ctrl/Cmd+R (Ableton, Bitwig). The one definition every window checks.
+/// Whether this frame's input holds the rename key: F2 or Ctrl/Cmd+R. The one
+/// definition every window checks.
 /// Shift-click never renames: Shift is range selection.
 pub(crate) fn is_rename_shortcut(input: &egui::InputState) -> bool {
     let m = input.modifiers;

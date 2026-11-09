@@ -92,3 +92,12 @@ The building blocks (every crate in `crates/`, every bundled plugin in
 be reused in any project. `crates/vst3_abi` and `crates/clap_abi` are
 transcribed from Steinberg's and the CLAP project's MIT-licensed headers; their
 notices are in `LICENSE-STEINBERG-VST3` and `LICENSE-CLAP` beside them.
+`crates/stretch` implements the design of Signalsmith Stretch (MIT,
+`LICENSE-SIGNALSMITH` beside it). The bundled font is DejaVu (Bitstream Vera
+licence, `assets/fonts/DejaVu-LICENSE`).
+
+One dependency is not permissive: `symphonia`, the audio decoder behind
+`crates/audio_decode` (and so the Sampler and Drum Kit), is MPL-2.0, which is
+GPL-compatible and applies per file; it is used unmodified.
+
+VST is a registered trademark of Steinberg Media Technologies GmbH.

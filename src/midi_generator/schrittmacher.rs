@@ -1,4 +1,4 @@
-//! Schrittmacher: a multi-row step sequencer (after Bitwig's Stepwise), one pitch per row.
+//! Schrittmacher: a multi-row step sequencer, one pitch per row.
 //! Each row is a bank of up to 16 steps with its own rate and length, so rows
 //! of different lengths drift against each other (polymeter).
 
