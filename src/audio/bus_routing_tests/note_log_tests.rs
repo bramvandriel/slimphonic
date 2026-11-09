@@ -19,7 +19,7 @@ fn placed(pitch: u8, start_frame: u32, length_frames: u32) -> PlacedMidiNote {
 }
 
 fn log_of(track: &TrackHandle) -> Vec<TapEvent> {
-    track.note_out.read_ignore_poison().clone()
+    track.note_out.contents()
 }
 
 /// `(kind, key, offset)` of the note events in `log`.
@@ -151,7 +151,11 @@ fn a_muted_track_sends_no_notes() {
     harness.render_block();
     let mut copy = Vec::new();
     assert!(
-        !track.copy_note_log(harness.last_serial(), &mut copy, &AtomicU64::new(0)),
+        !track.copy_note_log(
+            harness.last_serial(),
+            &mut copy,
+            &DropoutCounters::default()
+        ),
         "a muted track writes no log this block"
     );
 }
@@ -236,7 +240,7 @@ fn an_instrument_track_fed_from_another_tracks_log_plays_its_notes() {
         events: receiver_events.clone(),
     };
     let mut copy = Vec::with_capacity(NOTE_LOG_ROOM);
-    assert!(source.copy_note_log(source_serial, &mut copy, &AtomicU64::new(0)));
+    assert!(source.copy_note_log(source_serial, &mut copy, &DropoutCounters::default()));
     for event in &copy {
         event.replay(&mut receiver);
     }
@@ -276,7 +280,7 @@ fn logging_a_block_allocates_nothing() {
 /// Renders one block with the track's log busy, as a failed `try_write`
 /// would leave it.
 fn render_with_busy_log(track: &TrackHandle, harness: &MixHarness) {
-    let _busy = track.note_out.write_ignore_poison();
+    let _busy = track.note_out.hold();
     harness.render_block();
 }
 
@@ -286,7 +290,7 @@ fn a_track_skipped_for_one_core_sends_no_stale_notes() {
     let track = listened_track(&events);
     track.set_midi_notes(vec![placed(60, 100, 10_000)]);
     let harness = playing(track.clone());
-    let misses = AtomicU64::new(0);
+    let misses = DropoutCounters::default();
     let mut copy = Vec::with_capacity(NOTE_LOG_ROOM);
     harness.render_block();
     assert!(track.copy_note_log(harness.last_serial(), &mut copy, &misses));
@@ -310,7 +314,7 @@ fn a_skipped_block_ends_held_notes_once() {
     let harness = playing(track.clone());
     let mut input = NoteInput::new();
     let dropped = AtomicU64::new(0);
-    let misses = AtomicU64::new(0);
+    let misses = DropoutCounters::default();
     let run = |input: &mut NoteInput, frame_clock: u64| -> Vec<(bool, u8, u32)> {
         let block = NoteBlock {
             source: Some(1),
@@ -350,7 +354,7 @@ fn a_stale_note_log_read_allocates_nothing() {
     render_with_busy_log(&track, &harness);
     let serial = harness.last_serial();
     let mut copy = Vec::with_capacity(NOTE_LOG_ROOM);
-    let misses = AtomicU64::new(0);
+    let misses = DropoutCounters::default();
     let before = (
         alloc_counter::thread_alloc_count(),
         alloc_counter::thread_free_count(),

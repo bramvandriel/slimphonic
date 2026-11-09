@@ -395,7 +395,9 @@ U−1 to U4; `docs/design-notes.md` has the record).
   post-compensation), `sidechain_tap` and `note_out` are `RwLock`s taken only
   with `try_write`/`try_read`; the Dag guarantees no overlap, so a miss counts
   `graph_buffer_miss` (0 expected; a count is a scheduling bug or a GUI edit
-  mid-block), never a stall. Each is a `Stamped` buffer carrying the
+  mid-block), never a stall. Stamped buffers are read and written only through `Stamped::read`
+  (`Read::Fresh`/`Stale`/`Busy`), `write`, `try_open` and `resize`, which count a busy lock; a
+  hardware-output buffer lost counts `hardware_out_lost`, its own counter. Each is a `Stamped` buffer carrying the
   `block_serial` that last wrote it, stored only after a successful write; a
   reader gets the data only for its own block's serial, so a muted or skipped
   source never hands over last block's data: a stale tap reads as zeros (still

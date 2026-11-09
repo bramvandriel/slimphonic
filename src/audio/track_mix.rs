@@ -140,48 +140,44 @@ pub(super) fn render_tracks(
                 }
             }
         }
-        if !track.output.is_current(*block_serial) {
-            continue;
-        }
-        let Ok(out) = track.output.try_read_ignore_poison() else {
-            DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
-            continue;
-        };
-        // A render's stem tap: post-fader and delay-compensated, after this
-        // track's own inserts and before its routes.
-        if rendering {
-            shared.render.record_stem(track.id(), &out);
-        }
-        // An Audio Output Bus sends its post-fader sum to its hardware ports and nowhere
-        // else; its Master edge is never staged, and a render has no hardware to feed.
-        if !rendering {
-            if let Some(hw) = track.hardware_out.current().and_then(|g| **g) {
-                hardware_bus::write_extra_outputs(
-                    hw,
-                    &out,
-                    out_channels,
-                    &mut hardware.extra_outputs,
-                    &dropouts.graph_buffer_miss,
-                );
-                continue;
+        // A track that did not render this block (stale) adds nothing; a busy buffer is counted.
+        track.output.read(*block_serial, dropouts, |out| {
+            // A render's stem tap: post-fader and delay-compensated, after this
+            // track's own inserts and before its routes.
+            if rendering {
+                shared.render.record_stem(track.id(), out);
             }
-        }
-        // A through-master stem pass: Master hears only that stem, at its
-        // tap (the Master fader but no route gain), whatever the track
-        // routes to; every other track stays out of Master.
-        let into_master = match through_master_stem {
-            Some(stem) => (track.id() == stem).then_some(1.0),
-            None => direct_to_master[i].then_some(direct_to_master_gain[i]),
-        };
-        if let (Some(edge_gain), true) = (into_master, out.len() == output.len()) {
-            for (frame, &master_g) in master_gain_curve.iter().enumerate() {
-                let g = master_g * edge_gain;
-                let base = frame * out_channels;
-                for o in 0..out_channels {
-                    output[base + o] += out[base + o] * g;
+            // An Audio Output Bus sends its post-fader sum to its hardware ports and nowhere
+            // else; its Master edge is never staged, and a render has no hardware to feed.
+            if !rendering {
+                if let Some(hw) = track.hardware_out.current().and_then(|g| **g) {
+                    hardware_bus::write_extra_outputs(
+                        hw,
+                        out,
+                        out_channels,
+                        &mut hardware.extra_outputs,
+                        &dropouts.hardware_out_lost,
+                    );
+                    return;
                 }
             }
-        }
+            // A through-master stem pass: Master hears only that stem, at its
+            // tap (the Master fader but no route gain), whatever the track
+            // routes to; every other track stays out of Master.
+            let into_master = match through_master_stem {
+                Some(stem) => (track.id() == stem).then_some(1.0),
+                None => direct_to_master[i].then_some(direct_to_master_gain[i]),
+            };
+            if let (Some(edge_gain), true) = (into_master, out.len() == output.len()) {
+                for (frame, &master_g) in master_gain_curve.iter().enumerate() {
+                    let g = master_g * edge_gain;
+                    let base = frame * out_channels;
+                    for o in 0..out_channels {
+                        output[base + o] += out[base + o] * g;
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -261,7 +257,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             ctx.block_serial,
             block_len,
             scratch,
-            &dropouts.graph_buffer_miss,
+            dropouts,
         )
     };
     // A pending Stop/shutdown reset, acknowledged even by a muted
@@ -366,10 +362,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // an instrument, or with its lock missed, the clips' notes still
     // reach the log, so a receiver follows the song.
     let mut log = if track.note_listeners() > 0 {
-        let mut log = track.note_out.try_open();
-        match log.as_mut() {
-            Some(log) => log.clear(),
-            None => DropoutCounters::add(&dropouts.graph_buffer_miss, 1),
+        let mut log = track.note_out.try_open(dropouts);
+        if let Some(log) = log.as_mut() {
+            log.clear();
         }
         log
     } else {
@@ -616,19 +611,16 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         received.resize(track_scratch.len(), 0.0);
         for &(src, g) in ctx.in_edges[i].iter() {
             let source = &tracks[src];
-            if ctx.pos[src] >= ctx.pos[i] || !source.output.is_current(ctx.block_serial) {
+            if ctx.pos[src] >= ctx.pos[i] {
                 continue;
             }
-            match source.output.try_read_ignore_poison() {
-                Ok(out) => {
-                    if out.len() == received.len() {
-                        for (d, s) in received.iter_mut().zip(out.iter()) {
-                            *d += *s * g;
-                        }
+            source.output.read(ctx.block_serial, dropouts, |out| {
+                if out.len() == received.len() {
+                    for (d, s) in received.iter_mut().zip(out.iter()) {
+                        *d += *s * g;
                     }
                 }
-                Err(_) => DropoutCounters::add(&dropouts.graph_buffer_miss, 1),
-            }
+            });
         }
         for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
             *d += *s;
@@ -654,12 +646,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 return false;
             };
             routed_here[src].contains(&i)
-                && copy_note_log(
-                    &tracks[src],
-                    ctx.block_serial,
-                    scratch,
-                    &dropouts.graph_buffer_miss,
-                )
+                && copy_note_log(&tracks[src], ctx.block_serial, scratch, dropouts)
         };
         let missed = track.effects.process_with_notes(
             track_scratch,
@@ -701,15 +688,14 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
 
     // Publish the post-effects, pre-fader signal for sidechain
     // consumers.
-    let published = track.sidechain_tap.write(ctx.block_serial, |tap| {
-        if tap.len() != track_scratch.len() {
-            tap.resize(track_scratch.len(), 0.0);
-        }
-        tap.copy_from_slice(track_scratch);
-    });
-    if !published {
-        DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
-    }
+    track
+        .sidechain_tap
+        .write(ctx.block_serial, dropouts, |tap| {
+            if tap.len() != track_scratch.len() {
+                tap.resize(track_scratch.len(), 0.0);
+            }
+            tap.copy_from_slice(track_scratch);
+        });
 
     // Fader/pan, applied once to the whole strip, ramped (see
     // `ramp_gain`).
@@ -766,15 +752,12 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     }
 
     // This track's final block, for the tracks it feeds and for Master.
-    let published = track.output.write(ctx.block_serial, |out| {
+    track.output.write(ctx.block_serial, dropouts, |out| {
         if out.len() != track_scratch.len() {
             out.resize(track_scratch.len(), 0.0);
         }
         out.copy_from_slice(track_scratch);
     });
-    if !published {
-        DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
-    }
 
     // The mixer's VU meter readings, post-fader, split by channel
     // (see `level_l_dbfs_bits`'s own doc comment). A mono output
@@ -857,7 +840,7 @@ pub(super) fn render_master(
                 &tracks[src],
                 routing_scratch.block_serial,
                 scratch,
-                &dropouts.graph_buffer_miss,
+                dropouts,
             )
     };
     let missed = master_effects.process_with_notes(
@@ -880,7 +863,7 @@ pub(super) fn render_master(
                 routing_scratch.block_serial,
                 block_len,
                 scratch,
-                &dropouts.graph_buffer_miss,
+                dropouts,
             )
         },
         &mut crate::effects::NoteTaps {
@@ -1001,28 +984,40 @@ fn hand_rope_to_input(
     let edge = ctx.in_edges[i]
         .iter()
         .find(|&&(src, _)| ctx.tracks[src].id() == source_id);
-    let block = |edge| crate::audio_input::track_feed::RoutedBlock {
+    fn block<'a>(
+        (out_frame, frames, out_channels, latency): (u64, usize, usize, u32),
+        edge: Option<(&'a [f32], f32)>,
+    ) -> crate::audio_input::track_feed::RoutedBlock<'a> {
+        crate::audio_input::track_feed::RoutedBlock {
+            out_frame,
+            frames,
+            out_channels,
+            edge,
+            latency,
+        }
+    }
+    let shape = (
         out_frame,
-        frames: samples / out_channels.max(1),
+        samples / out_channels.max(1),
         out_channels,
-        edge,
         latency,
-    };
+    );
     let Some(&(src, gain)) = edge else {
-        capture.push_routed(block(None));
+        capture.push_routed(block(shape, None));
         return;
     };
     let source = &ctx.tracks[src];
-    if ctx.pos[src] >= ctx.pos[i] || !source.output.is_current(ctx.block_serial) {
-        capture.push_routed(block(None));
+    if ctx.pos[src] >= ctx.pos[i] {
+        capture.push_routed(block(shape, None));
         return;
     }
-    match source.output.try_read_ignore_poison() {
-        Ok(out) if out.len() == samples => capture.push_routed(block(Some((&out[..], gain)))),
-        Ok(_) => capture.push_routed(block(None)),
-        Err(_) => {
-            DropoutCounters::add(&ctx.shared.dropouts.graph_buffer_miss, 1);
-            capture.push_routed(block(None));
-        }
+    let read = source
+        .output
+        .read(ctx.block_serial, &ctx.shared.dropouts, |out| {
+            let routed = (out.len() == samples).then_some((out, gain));
+            capture.push_routed(block(shape, routed));
+        });
+    if !matches!(read, Read::Fresh(())) {
+        capture.push_routed(block(shape, None));
     }
 }

@@ -14,17 +14,25 @@ pub(super) const FROZEN_WET: u8 = 2;
 /// the `block_serial` of the block that last filled it. A reader gets the
 /// data only when the stamp is its own block's, so a track that did not
 /// render this block (muted, skipped, its write busy) never hands over last
-/// block's data. The stamp is stored only after a successful write.
+/// block's data. The stamp is stored only after a successful write. The
+/// buffer is reached only through `read`, `write`, `try_open` and `resize`,
+/// which count a busy lock in `graph_buffer_miss`.
 pub(super) struct Stamped<T> {
     data: RwLock<Vec<T>>,
     stamp: AtomicU64,
 }
 
-impl<T> std::ops::Deref for Stamped<T> {
-    type Target = RwLock<Vec<T>>;
-    fn deref(&self) -> &Self::Target {
-        &self.data
-    }
+/// What `Stamped::read` found.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Read<R> {
+    /// The buffer is this block's; `f`'s result.
+    Fresh(R),
+    /// The buffer is not this block's (its track did not render): `f` did not run, nothing
+    /// is counted.
+    Stale,
+    /// This block's buffer, but its lock was held: `f` did not run, one
+    /// `graph_buffer_miss` counted.
+    Busy,
 }
 
 impl<T> Stamped<T> {
@@ -35,10 +43,16 @@ impl<T> Stamped<T> {
         }
     }
 
-    /// Runs `f` on the buffer and stamps it with `serial`; `false` (and no
-    /// stamp) when the lock was busy.
-    pub(super) fn write(&self, serial: u64, f: impl FnOnce(&mut Vec<T>)) -> bool {
-        let Ok(mut data) = self.data.try_write_ignore_poison() else {
+    /// Runs `f` on the buffer and stamps it with `serial`; `false` (no stamp, one miss
+    /// counted) when the lock was busy.
+    #[inline]
+    pub(super) fn write(
+        &self,
+        serial: u64,
+        counters: &DropoutCounters,
+        f: impl FnOnce(&mut Vec<T>),
+    ) -> bool {
+        let Some(mut data) = self.try_open(counters) else {
             return false;
         };
         f(&mut data);
@@ -47,29 +61,82 @@ impl<T> Stamped<T> {
         true
     }
 
-    /// The write lock for a writer that fills the buffer over a longer
-    /// stretch; call `mark` once it is dropped.
-    pub(super) fn try_open(&self) -> Option<std::sync::RwLockWriteGuard<'_, Vec<T>>> {
-        self.data.try_write_ignore_poison().ok()
+    /// The write lock for a writer that fills the buffer over a longer stretch; call `mark`
+    /// once it is dropped. `None` (one miss counted) when the lock was busy.
+    #[inline]
+    pub(super) fn try_open(
+        &self,
+        counters: &DropoutCounters,
+    ) -> Option<std::sync::RwLockWriteGuard<'_, Vec<T>>> {
+        let opened = self.data.try_write_ignore_poison().ok();
+        if opened.is_none() {
+            DropoutCounters::add(&counters.graph_buffer_miss, 1);
+        }
+        opened
     }
 
     pub(super) fn mark(&self, serial: u64) {
         self.stamp.store(serial, Ordering::Release);
     }
 
-    /// Whether the buffer was filled for block `serial`.
+    /// Runs `f` on the buffer when it was filled for block `serial` and the lock is free.
+    #[inline]
+    pub(super) fn read<R>(
+        &self,
+        serial: u64,
+        counters: &DropoutCounters,
+        f: impl FnOnce(&[T]) -> R,
+    ) -> Read<R> {
+        if self.stamp.load(Ordering::Acquire) != serial {
+            return Read::Stale;
+        }
+        match self.data.try_read_ignore_poison() {
+            Ok(data) => Read::Fresh(f(&data)),
+            Err(_) => {
+                DropoutCounters::add(&counters.graph_buffer_miss, 1);
+                Read::Busy
+            }
+        }
+    }
+
+    /// Sizes the buffer to `len` without stamping it, so a track that does not render keeps
+    /// reading as stale. A busy lock counts one miss.
+    pub(super) fn resize(&self, len: usize, counters: &DropoutCounters)
+    where
+        T: Default + Clone,
+    {
+        if let Some(mut data) = self.try_open(counters) {
+            if data.len() != len {
+                data.resize(len, T::default());
+            }
+        }
+    }
+
+    /// Test access: a copy of the buffer, whatever its stamp.
+    #[cfg(test)]
+    pub(super) fn contents(&self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        self.data.read_ignore_poison().clone()
+    }
+
+    /// Test access: whether the buffer was filled for block `serial`.
+    #[cfg(test)]
     pub(super) fn is_current(&self, serial: u64) -> bool {
         self.stamp.load(Ordering::Acquire) == serial
     }
 
-    /// Runs `f` on the buffer when it was filled for block `serial` and the
-    /// lock is free; `None` otherwise.
-    pub(super) fn read<R>(&self, serial: u64, f: impl FnOnce(&[T]) -> R) -> Option<R> {
-        if !self.is_current(serial) {
-            return None;
-        }
-        let data = self.data.try_read_ignore_poison().ok()?;
-        Some(f(&data))
+    /// Test access: whether a writer panicked holding the lock.
+    #[cfg(test)]
+    pub(super) fn is_poisoned(&self) -> bool {
+        self.data.is_poisoned()
+    }
+
+    /// Test access: holds the write lock so a reader or writer finds the buffer busy.
+    #[cfg(test)]
+    pub(super) fn hold(&self) -> std::sync::RwLockWriteGuard<'_, Vec<T>> {
+        self.data.write_ignore_poison()
     }
 }
 
@@ -752,19 +819,13 @@ impl TrackHandle {
         &self,
         serial: u64,
         scratch: &mut Vec<crate::note_log::TapEvent>,
-        misses: &AtomicU64,
+        counters: &DropoutCounters,
     ) -> bool {
-        if !self.note_out.is_current(serial) {
-            return false;
-        }
-        let copied = self.note_out.read(serial, |log| {
+        let copied = self.note_out.read(serial, counters, |log| {
             scratch.clear();
             scratch.extend_from_slice(log);
         });
-        if copied.is_none() {
-            DropoutCounters::add(misses, 1);
-        }
-        copied.is_some()
+        matches!(copied, Read::Fresh(()))
     }
 
     /// How many effect slots take this track's notes (GUI-maintained).

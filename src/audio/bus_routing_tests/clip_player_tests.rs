@@ -113,7 +113,7 @@ fn block_left(harness: &MixHarness, track: &TrackHandle, frames: usize) -> Vec<f
     harness.render_frames(frames);
     track
         .sidechain_tap
-        .read_ignore_poison()
+        .contents()
         .chunks(2)
         .map(|f| f[0])
         .collect()

@@ -165,11 +165,11 @@ fn playing_at(tracks: Vec<Arc<TrackHandle>>, playhead: u64) -> MixHarness {
 }
 
 fn tap_of(track: &TrackHandle) -> Vec<f32> {
-    track.sidechain_tap.read_ignore_poison().clone()
+    track.sidechain_tap.contents()
 }
 
 fn output_of(track: &TrackHandle) -> Vec<f32> {
-    track.output.read_ignore_poison().clone()
+    track.output.contents()
 }
 
 /// The buffer's frames for song samples `from..from + frames`, times `gain`.
@@ -481,7 +481,7 @@ fn a_frozen_track_still_carries_its_clip_notes_to_a_midi_route() {
         }
         let harness = playing_at(vec![rig.track.clone()], 0);
         harness.render_block();
-        let log = rig.track.note_out.read_ignore_poison().clone();
+        let log = rig.track.note_out.contents();
         (notes_of(&log), rig.renders.load(Ordering::Relaxed))
     };
     let (live, live_renders) = log_with(None);

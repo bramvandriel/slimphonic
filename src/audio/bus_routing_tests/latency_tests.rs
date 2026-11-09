@@ -71,7 +71,7 @@ fn tap_as_read(track: &Arc<TrackHandle>, harness: &MixHarness, frames: usize) ->
         harness.last_serial(),
         frames * 2,
         &mut scratch,
-        &AtomicU64::new(0),
+        &DropoutCounters::default(),
     );
     assert_eq!(latency, Some(0), "a stale tap still aligns");
     scratch
@@ -111,7 +111,7 @@ fn a_track_skipped_for_one_core_sends_no_stale_sidechain() {
     let (track, harness, tap) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
     assert_eq!(tap_as_read(&track, &harness, 256), tap);
     {
-        let _busy = track.sidechain_tap.write_ignore_poison();
+        let _busy = track.sidechain_tap.hold();
         harness.render_block();
     }
     let skipped = tap_as_read(&track, &harness, 256);
@@ -127,14 +127,14 @@ fn a_track_skipped_for_one_core_sends_no_stale_sidechain() {
 fn a_failed_tap_write_with_a_good_output_write_reads_stale() {
     let (track, harness, _) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
     {
-        let _busy = track.sidechain_tap.write_ignore_poison();
+        let _busy = track.sidechain_tap.hold();
         harness.render_block();
     }
     let serial = harness.last_serial();
     assert!(track.output.is_current(serial));
     assert!(!track.sidechain_tap.is_current(serial));
     {
-        let _busy = track.output.write_ignore_poison();
+        let _busy = track.output.hold();
         harness.render_block();
     }
     let serial = harness.last_serial();
@@ -151,7 +151,7 @@ fn a_stale_sidechain_read_allocates_nothing() {
     let mut scratch = Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2);
     let tracks = [track.clone()];
     let serial = harness.last_serial();
-    let misses = AtomicU64::new(0);
+    let misses = DropoutCounters::default();
     let mut read = || {
         copy_sidechain_tap(&tracks, &[0], 1, serial, 512, &mut scratch, &misses);
     };

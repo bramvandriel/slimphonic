@@ -32,13 +32,14 @@ impl HardwareBlock<'static> {
 
 /// Adds the Bus output `out` (interleaved, post-fader) to the extra-output buffers of `hw`'s
 /// slots. Stereo: left and right to their own slots; one slot: the mean of both. A slot the
-/// backend does not carry, or a buffer of another length, hears nothing (the latter counted).
+/// backend does not carry, or a buffer of another length, hears nothing (the latter counted in
+/// `lost`, `hardware_out_lost`).
 pub(super) fn write_extra_outputs(
     hw: HardwareOut,
     out: &[f32],
     out_channels: usize,
     extra: &mut ExtraOutputs<'_>,
-    misses: &AtomicU64,
+    lost: &AtomicU64,
 ) {
     let stereo_source = out_channels >= 2;
     let (left_weights, right_weights, mono_weights) = if stereo_source {
@@ -51,7 +52,7 @@ pub(super) fn write_extra_outputs(
             return;
         };
         if samples.len() * out_channels != out.len() {
-            DropoutCounters::add(misses, 1);
+            DropoutCounters::add(lost, 1);
             return;
         }
         for (frame, sample) in out.chunks_exact(out_channels).zip(samples.iter_mut()) {
@@ -171,11 +172,7 @@ pub(super) fn forward_roped_notes(
 ) {
     for &(src, _) in ctx.in_edges[i].iter() {
         if ctx.pos[src] >= ctx.pos[i]
-            || !ctx.tracks[src].copy_note_log(
-                ctx.block_serial,
-                scratch,
-                &ctx.shared.dropouts.graph_buffer_miss,
-            )
+            || !ctx.tracks[src].copy_note_log(ctx.block_serial, scratch, &ctx.shared.dropouts)
         {
             continue;
         }

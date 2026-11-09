@@ -452,3 +452,22 @@ fn a_ping_no_slot_had_a_buffer_for_is_not_stamped_as_sent() {
     assert_eq!(ping.started_frames()[0], None, "nothing was written");
     assert_eq!(ping.sent_ns()[0], None, "so nothing was sent");
 }
+
+#[test]
+fn a_hardware_output_loss_counts_in_its_own_counter() {
+    let bus = output_bus(2, 100.0, [Some(3), Some(4)]);
+    let harness = MixHarness::new(vec![source_into(1, 0.5, &bus), bus]);
+    let mut wrong_length = vec![0.0f32; 100];
+    let mut extra = ExtraOutputs::empty();
+    assert!(extra.push(3, &mut wrong_length));
+    let mut hardware = HardwareBlock {
+        extra_outputs: extra,
+        heard_ns: 0,
+        first_frame: 0,
+    };
+    let mut scratch = BlockScratch::new(256);
+    let mut master = vec![0.0f32; 512];
+    harness.mix_with_hardware(&mut master, &mut scratch, &mut hardware);
+    assert_eq!(counter(&harness, "hardware_out_lost"), 1);
+    assert_eq!(counter(&harness, "graph_buffer_miss"), 0);
+}

@@ -199,7 +199,7 @@ fn an_input_pan_move_ramps_across_the_block() {
     let (track, harness, _) = input_stage_tap(half, half, 100.0, crate::DEFAULT_PAN);
     track.set_input_pan(0.0);
     harness.render_block();
-    let tap = track.sidechain_tap.read_ignore_poison().clone();
+    let tap = track.sidechain_tap.contents();
     let right: Vec<f32> = tap.chunks(2).map(|f| f[1]).collect();
     let left: Vec<f32> = tap.chunks(2).map(|f| f[0]).collect();
     let frames = right.len() as f32;

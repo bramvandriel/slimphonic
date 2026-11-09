@@ -53,6 +53,10 @@ pub struct DropoutCounters {
     /// stays 0; a count means a scheduling bug (or a GUI edit mid-block).
     /// Not in `dropout_total`.
     pub graph_buffer_miss: AtomicU64,
+    /// An Audio Output Bus's sum that reached no hardware port: the backend's extra-output
+    /// buffer was not the block's length, or the callback was split into chunks (which
+    /// the extra outputs cannot follow). That port heard silence for the block.
+    pub hardware_out_lost: AtomicU64,
     /// Blocks the mixer rendered on the callback thread alone (the graph is
     /// off, a light song needs no helper, 9+ output channels, or a render).
     /// Not a loss, so not in `dropout_total`.
@@ -74,7 +78,7 @@ pub struct DropoutCounters {
 }
 
 /// How many counters there are; `named` returns exactly this many.
-const COUNTER_COUNT: usize = 19;
+const COUNTER_COUNT: usize = 20;
 
 /// What the CPU popup's four default readings are called and mean.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -236,6 +240,10 @@ impl DropoutCounters {
             (
                 Counter::diagnostic("graph_buffer_miss", "graph buffer misses (not counted)"),
                 &self.graph_buffer_miss,
+            ),
+            (
+                Counter::new("hardware_out_lost", Loss(OtherAudio)),
+                &self.hardware_out_lost,
             ),
             (
                 Counter::diagnostic(

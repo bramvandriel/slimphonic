@@ -158,7 +158,7 @@ fn other_ropes_into_the_recording_track_are_heard_but_not_recorded() {
         take.iter().all(|s| (s - 0.25 * centre).abs() < 1e-6),
         "only the picked rope"
     );
-    let heard = recording.sidechain_tap.read_ignore_poison()[0];
+    let heard = recording.sidechain_tap.contents()[0];
     assert!(
         (heard - 0.75 * centre).abs() < 1e-6,
         "the track still hears both: {heard}"

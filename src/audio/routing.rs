@@ -12,6 +12,7 @@ pub(super) fn plan_routing(
     routing_scratch: &mut RoutingScratch,
     output: &[f32],
     clock: &BlockClock,
+    dropouts: &DropoutCounters,
 ) -> u32 {
     let BlockClock {
         frame_count,
@@ -155,11 +156,7 @@ pub(super) fn plan_routing(
     // Size every track's output for this block; a rendering track fully
     // overwrites it, so nothing is cleared.
     for track in tracks.iter() {
-        if let Ok(mut out) = track.output.try_write_ignore_poison() {
-            if out.len() != output.len() {
-                out.resize(output.len(), 0.0);
-            }
-        }
+        track.output.resize(output.len(), dropouts);
     }
     master_arrival
 }
@@ -168,7 +165,7 @@ pub(super) fn plan_routing(
 /// copied into the caller-owned scratch (no allocation once sized). One
 /// scratch is enough: slots run strictly in sequence, and the topological
 /// order guarantees the source's tap for this block is already written
-/// (Master runs after every track). A busy tap counts in `misses`.
+/// (Master runs after every track). A busy tap counts in `counters`.
 ///
 /// Returns how late the tap is against the song: the source's effective
 /// latency, since the tap is taken after its effects and before the
@@ -180,30 +177,29 @@ pub(super) fn copy_sidechain_tap(
     serial: u64,
     block_len: usize,
     scratch: &mut Vec<f32>,
-    misses: &AtomicU64,
+    counters: &DropoutCounters,
 ) -> Option<u32> {
     let index = tracks.iter().position(|t| t.id() == source_id)?;
     let tap = &tracks[index].sidechain_tap;
     let latency = effective_latency.get(index).copied().unwrap_or(0);
-    if !tap.is_current(serial) {
-        // The source did not publish this block (muted, skipped or busy): it
-        // keys silence, not its last block repeated. Within the scratch's
-        // capacity, so no allocation.
-        scratch.clear();
-        scratch.resize(block_len, 0.0);
-        return Some(latency);
-    }
-    let copied = tap.read(serial, |tap| {
+    let copied = tap.read(serial, counters, |tap| {
         if scratch.len() != tap.len() {
             scratch.resize(tap.len(), 0.0);
         }
         scratch.copy_from_slice(tap);
     });
-    if copied.is_none() {
-        DropoutCounters::add(misses, 1);
-        return None;
+    match copied {
+        Read::Fresh(()) => Some(latency),
+        // The source did not publish this block (muted, skipped or busy): it
+        // keys silence, not its last block repeated. Within the scratch's
+        // capacity, so no allocation.
+        Read::Stale => {
+            scratch.clear();
+            scratch.resize(block_len, 0.0);
+            Some(latency)
+        }
+        Read::Busy => None,
     }
-    Some(latency)
 }
 
 /// Copies the source track's block of notes into the caller-owned
@@ -214,7 +210,7 @@ pub(super) fn copy_note_log(
     source: &TrackHandle,
     serial: u64,
     scratch: &mut Vec<crate::note_log::TapEvent>,
-    misses: &AtomicU64,
+    counters: &DropoutCounters,
 ) -> bool {
-    source.copy_note_log(serial, scratch, misses)
+    source.copy_note_log(serial, scratch, counters)
 }

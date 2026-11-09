@@ -625,7 +625,7 @@ fn input_stage_tap(
     track.set_input_pan(pan);
     let harness = MixHarness::new(vec![track.clone()]);
     harness.render_block();
-    let tap = track.sidechain_tap.read_ignore_poison().clone();
+    let tap = track.sidechain_tap.contents();
     (track, harness, tap)
 }
 

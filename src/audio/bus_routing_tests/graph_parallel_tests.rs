@@ -118,7 +118,7 @@ impl Instrument for FaultyInstrument {
             FAULT_PANIC_OFF_HOME if off_home => std::panic::resume_unwind(Box::new("boom")),
             FAULT_PANIC_UNDER_WRITE_OFF_HOME if off_home => {
                 let track = self.own_track.upgrade().expect("the track lives");
-                let _held = track.output.write_ignore_poison();
+                let _held = track.output.hold();
                 std::panic::resume_unwind(Box::new("boom"));
             }
             _ => {}
@@ -420,7 +420,7 @@ fn a_panic_under_a_write_guard_leaves_a_track_that_renders_the_next_block() {
     let misses = count(engine.dropouts(), "graph_buffer_miss");
     driver.pump(256);
     for (track, _) in &tracks {
-        let output = track.output.read_ignore_poison();
+        let output = track.output.contents();
         assert!(
             output.iter().any(|&s| s != 0.0),
             "track {} rendered",
@@ -1126,4 +1126,32 @@ fn a_known_priority_republishes_the_context_once() {
     assert_eq!(republishes, 1, "once over ten frames");
     // Other tests share the pool, so it grew by at least our one.
     assert!(crate::clap_host::global_thread_pool_context_generation() > before);
+}
+
+#[test]
+fn a_stamped_read_reports_fresh_stale_and_busy_and_counts_each_miss_once() {
+    use crate::audio::track_handle::{Read, Stamped};
+    let buffer = Stamped::<f32>::new(4);
+    let counters = DropoutCounters::default();
+    let misses = || count(&counters, "graph_buffer_miss");
+
+    assert!(buffer.write(7, &counters, |data| data.extend([1.0, 2.0])));
+    assert_eq!(
+        buffer.read(7, &counters, |data| data.to_vec()),
+        Read::Fresh(vec![1.0, 2.0])
+    );
+    assert_eq!(buffer.read(8, &counters, |_| ()), Read::Stale);
+    assert_eq!(misses(), 0, "a stale read is not a miss");
+
+    {
+        let _held = buffer.hold();
+        assert_eq!(buffer.read(7, &counters, |_| ()), Read::Busy);
+        assert_eq!(misses(), 1);
+        assert!(!buffer.write(9, &counters, |data| data.clear()));
+        assert_eq!(misses(), 2);
+        assert!(buffer.try_open(&counters).is_none());
+        assert_eq!(misses(), 3);
+    }
+    assert!(buffer.is_current(7), "a busy write leaves the stamp alone");
+    assert_eq!(buffer.contents(), vec![1.0, 2.0]);
 }

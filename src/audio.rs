@@ -1448,7 +1448,7 @@ impl Process for EngineProcess {
             first_frame: block.first_frame,
         };
         if !single_chunk && !hardware.extra_outputs.is_empty() {
-            DropoutCounters::add(&shared.dropouts.graph_buffer_miss, 1);
+            DropoutCounters::add(&shared.dropouts.hardware_out_lost, 1);
             hardware.extra_outputs = ExtraOutputs::empty();
         }
         let panicked = render_in_blocks(block.output, out_channels, consecutive_panics, |b| {
@@ -1755,8 +1755,14 @@ fn mix_callback(
         // Planned first: automation on a slot is read at the song position
         // its audio carries, which needs the latencies.
         let timer = scratch.phase_start();
-        let master_path_latency =
-            plan_routing(tracks, &graph.routes, &mut scratch.routing, output, &clock);
+        let master_path_latency = plan_routing(
+            tracks,
+            &graph.routes,
+            &mut scratch.routing,
+            output,
+            &clock,
+            &shared.dropouts,
+        );
         scratch.phase_end(timer, |p| &mut p.plan_routing);
         shared
             .master_path_latency
