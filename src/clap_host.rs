@@ -9,6 +9,7 @@
 //! `request_callback` is honoured: the GUI's per-frame pass calls the
 //! plugin's `on_main_thread` (`SlimphonicApp::service_plugin_callbacks`).
 
+#[cfg(test)]
 use crate::lock::LockIgnorePoison;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;

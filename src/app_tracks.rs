@@ -13,7 +13,7 @@ use crate::editor_window::EditorWindow;
 use crate::missing_plugin::MissingPlugin;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::{
-    audio, clap_host, effects, parameters, project, vst3_host, AnyPluginInfo, InstrumentHandle,
+    audio, clap_host, effects, parameters, project, AnyPluginInfo, InstrumentHandle,
     InstrumentKind, InstrumentSlot, RouteTarget, SlimphonicApp, Track, TrackKind,
 };
 #[cfg(test)]
@@ -331,14 +331,14 @@ impl SlimphonicApp {
         }
     }
 
-    /// Walks the plugin directories again (CLAP and VST3; LADSPA stays as
-    /// scanned) and refreshes what the Browser lists, so a plugin copied
+    /// Walks the plugin directories again (every format) and refreshes what the Browser lists, so a plugin copied
     /// in while the app runs shows up without a restart. Tracks already
     /// holding a plugin keep their loaded instance. The Web tab's view of what is installed
     /// follows every rescan.
     pub(crate) fn rescan_plugins(&mut self) {
-        clap_host::invalidate_scan_cache();
-        vst3_host::invalidate_scan_cache();
+        for format in crate::plugin_format::current_formats() {
+            (format.invalidate_scan)();
+        }
         let scan = self.web_catalog.scan_plugins();
         self.available_plugins = scan.plugins;
         self.unloadable_plugins = scan.unloadable;

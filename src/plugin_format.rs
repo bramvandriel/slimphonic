@@ -67,6 +67,8 @@ pub(crate) struct FormatSpec {
     pub scan_roots: fn() -> Vec<PathBuf>,
     /// Every plugin under `scan_roots`.
     pub scan: fn(&ScanSafety) -> PluginScan,
+    /// Forgets the format's cached scan, so the next `scan` walks the disk again.
+    pub invalidate_scan: fn(),
     /// `scan` over exactly these folders, uncached.
     #[cfg(test)]
     pub scan_dirs: fn(&[PathBuf], &ScanSafety) -> PluginScan,
@@ -336,7 +338,8 @@ static LADSPA: FormatSpec = FormatSpec {
     key_prefix: "ladspa",
     canonical_key_id: ladspa_key_id,
     scan_roots: ladspa::search_paths,
-    scan: |_| scanned_libraries(PluginFormat::Ladspa, ladspa::scan_libraries_cached()),
+    scan: |safety| scanned_libraries(PluginFormat::Ladspa, ladspa::scan_libraries_cached(safety)),
+    invalidate_scan: ladspa::invalidate_scan_cache,
     #[cfg(test)]
     scan_dirs: |roots, _| scanned_libraries(PluginFormat::Ladspa, ladspa::scan_libraries(roots)),
     plugins_in_file: |path| ladspa::plugins_in_file(path).map(scanned),
@@ -364,6 +367,7 @@ static CLAP: FormatSpec = FormatSpec {
     canonical_key_id: clap_key_id,
     scan_roots: clap_host::scan_roots,
     scan: |safety| scanned_libraries(PluginFormat::Clap, clap_host::scan_plugins_safely(safety)),
+    invalidate_scan: clap_host::invalidate_scan_cache,
     #[cfg(test)]
     scan_dirs: |roots, safety| {
         scanned_libraries(PluginFormat::Clap, clap_host::scan_libraries(roots, safety))
@@ -417,6 +421,7 @@ static VST3: FormatSpec = FormatSpec {
     canonical_key_id: vst3_key_id,
     scan_roots: vst3_host::scan_roots,
     scan: |safety| scanned_libraries(PluginFormat::Vst3, vst3_host::scan_plugins_safely(safety)),
+    invalidate_scan: vst3_host::invalidate_scan_cache,
     #[cfg(test)]
     scan_dirs: |roots, safety| {
         scanned_libraries(PluginFormat::Vst3, vst3_host::scan_libraries(roots, safety))
@@ -477,6 +482,17 @@ mod tests {
                 .filter(|s| s.key_prefix == spec.key_prefix);
             assert_eq!(same_prefix.count(), 1, "{}", spec.key_prefix);
         }
+    }
+
+    #[test]
+    fn every_format_invalidates_its_own_scan_cache() {
+        let mut invalidators: Vec<usize> = current_formats()
+            .iter()
+            .map(|s| s.invalidate_scan as usize)
+            .collect();
+        invalidators.sort_unstable();
+        invalidators.dedup();
+        assert_eq!(invalidators.len(), current_formats().len());
     }
 
     #[test]

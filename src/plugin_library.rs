@@ -6,6 +6,7 @@
 //! it once per library (`PerLibrary`: CLAP's `init` and factory, VST3's
 //! `ModuleEntry` and factory).
 
+use crate::lock::LockIgnorePoison;
 use crate::platform::dylib::Library;
 use crate::platform::os::Os;
 
@@ -277,6 +278,42 @@ impl<T> LibraryScan<T> {
     }
 }
 
+/// A format's scan, kept for the process: many tests build a `SlimphonicApp`, and a VST3
+/// bundle without a moduleinfo is loaded to be listed. In memory only, so a new
+/// classification rule needs no version; `invalidate` makes the next scan walk the disk.
+pub(crate) struct ScanCache<T> {
+    cached: std::sync::Mutex<Option<LibraryScan<T>>>,
+}
+
+impl<T: Clone> ScanCache<T> {
+    pub(crate) const fn new() -> Self {
+        ScanCache {
+            cached: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// The cached scan, made by `scan` first when there is none. A scan under a skip list is
+    /// never cached or served from the cache: it would hide the skipped libraries from later
+    /// callers.
+    pub(crate) fn get_or_scan(
+        &self,
+        safety: &ScanSafety,
+        scan: impl FnOnce() -> LibraryScan<T>,
+    ) -> LibraryScan<T> {
+        if !safety.skip.is_empty() {
+            return scan();
+        }
+        self.cached
+            .lock_ignore_poison()
+            .get_or_insert_with(scan)
+            .clone()
+    }
+
+    pub(crate) fn invalidate(&self) {
+        *self.cached.lock_ignore_poison() = None;
+    }
+}
+
 /// The `plugins/` folder of the source tree.
 pub(crate) fn bundled_plugins_root() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins")
@@ -540,5 +577,47 @@ mod bundle_tests {
             [mach_o]
         );
         assert!(bundle_binaries_with(Os::Linux, &bundle, Some("so")).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod scan_cache_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn counted(runs: &Cell<u32>) -> LibraryScan<u32> {
+        runs.set(runs.get() + 1);
+        LibraryScan::default()
+    }
+
+    #[test]
+    fn a_scan_with_a_skip_list_is_never_cached() {
+        let cache = ScanCache::new();
+        let runs = Cell::new(0);
+        let skip = [std::path::PathBuf::from("/quarantined")];
+        let skipping = ScanSafety {
+            skip: &skip,
+            arm: ScanSafety::NONE.arm,
+        };
+        cache.get_or_scan(&skipping, || counted(&runs));
+        cache.get_or_scan(&skipping, || counted(&runs));
+        assert_eq!(runs.get(), 2);
+        cache.get_or_scan(&ScanSafety::NONE, || counted(&runs));
+        cache.get_or_scan(&ScanSafety::NONE, || counted(&runs));
+        assert_eq!(
+            runs.get(),
+            3,
+            "a plain scan is cached once, after the skipping ones"
+        );
+    }
+
+    #[test]
+    fn invalidate_makes_the_next_get_scan_again() {
+        let cache = ScanCache::new();
+        let runs = Cell::new(0);
+        cache.get_or_scan(&ScanSafety::NONE, || counted(&runs));
+        cache.invalidate();
+        cache.get_or_scan(&ScanSafety::NONE, || counted(&runs));
+        assert_eq!(runs.get(), 2);
     }
 }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::atomic_value::AtomicF32;
 use crate::effects::{ControlRange, Effect, EffectControl};
 use crate::platform::os::Os;
-use crate::plugin_library::LibraryScan;
+use crate::plugin_library::{LibraryScan, ScanCache, ScanSafety};
 
 type LadspaHandle = *mut c_void;
 
@@ -158,22 +158,24 @@ impl crate::plugin_format::ScannedPlugin for LadspaPluginInfo {
     }
 }
 
-/// Cached for the process; see `scan_libraries_cached`.
-static SCAN_CACHE: std::sync::OnceLock<LibraryScan<LadspaPluginInfo>> = std::sync::OnceLock::new();
+static SCAN_CACHE: ScanCache<LadspaPluginInfo> = ScanCache::new();
 
 /// Every plugin `scan_libraries_cached` found: the tests' scan.
 #[cfg(test)]
 pub fn scan_plugins() -> Vec<LadspaPluginInfo> {
-    scan_libraries_cached().plugins
+    scan_libraries_cached(&ScanSafety::NONE).plugins
 }
 
 /// Every plugin in every search-path `.so`, and the `.so` files that are no LADSPA library,
-/// scanned once per process and cloned from `SCAN_CACHE` afterwards: nothing rescans
-/// mid-session, and the test suite's many short-lived apps each paid for a scan.
-pub(crate) fn scan_libraries_cached() -> LibraryScan<LadspaPluginInfo> {
-    SCAN_CACHE
-        .get_or_init(|| scan_libraries(&search_paths()))
-        .clone()
+/// cloned from `SCAN_CACHE` until `invalidate_scan_cache`. LADSPA opens nothing a skip list
+/// could name, so `safety` only decides whether the result may be cached.
+pub(crate) fn scan_libraries_cached(safety: &ScanSafety) -> LibraryScan<LadspaPluginInfo> {
+    SCAN_CACHE.get_or_scan(safety, || scan_libraries(&search_paths()))
+}
+
+/// Forgets the cached scan; the next one walks the disk again.
+pub fn invalidate_scan_cache() {
+    SCAN_CACHE.invalidate();
 }
 
 /// Every `.so` directly in `roots` (no cache, no environment); one that is no LADSPA

@@ -3,7 +3,7 @@
 use super::*;
 use crate::platform::os::Os;
 use crate::plugin_format::{InFileId, PluginFormat, ScannedPlugin};
-use crate::plugin_library::{LibraryScan, ScanSafety};
+use crate::plugin_library::{LibraryScan, ScanCache, ScanSafety};
 use crate::plugin_source::PluginSource;
 use std::borrow::Cow;
 
@@ -317,8 +317,7 @@ unsafe fn descriptor_features(features: *const *const c_char) -> Vec<String> {
 
 /// Cached process-wide: many tests construct a `SlimphonicApp`, each of
 /// which would otherwise rescan. Clearable, so a rescan sees new files.
-static SCAN_CACHE: std::sync::Mutex<Option<LibraryScan<ClapPluginInfo>>> =
-    std::sync::Mutex::new(None);
+static SCAN_CACHE: ScanCache<ClapPluginInfo> = ScanCache::new();
 
 /// Every plugin under `scan_roots()`, cached until `invalidate_scan_cache`: what a test
 /// that needs a real plugin looks through (the app scans through `scan_plugins_safely`).
@@ -329,21 +328,14 @@ pub fn scan_plugins() -> Vec<ClapPluginInfo> {
 
 /// `scan_plugins` under `safety`: its `skip` libraries not loaded (a quarantined file must
 /// not be loaded again; it is listed as failed), its `arm` held around each load. A scan with
-/// a skip list is never cached: it would hide them from later callers.
+/// a skip list is never cached (`ScanCache`).
 pub(crate) fn scan_plugins_safely(safety: &ScanSafety) -> LibraryScan<ClapPluginInfo> {
-    if safety.skip.is_empty() {
-        SCAN_CACHE
-            .lock_ignore_poison()
-            .get_or_insert_with(|| scan_libraries(&scan_roots(), safety))
-            .clone()
-    } else {
-        scan_libraries(&scan_roots(), safety)
-    }
+    SCAN_CACHE.get_or_scan(safety, || scan_libraries(&scan_roots(), safety))
 }
 
 /// Forgets the cached scan; the next `scan_plugins` walks the disk again.
 pub fn invalidate_scan_cache() {
-    *SCAN_CACHE.lock_ignore_poison() = None;
+    SCAN_CACHE.invalidate();
 }
 
 fn is_clap_name(path: &std::path::Path) -> bool {

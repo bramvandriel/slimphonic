@@ -3,7 +3,7 @@
 use super::*;
 use crate::platform::os::Os;
 use crate::plugin_format::{InFileId, PluginFormat, ScannedPlugin};
-use crate::plugin_library::{LibraryScan, ScanSafety};
+use crate::plugin_library::{LibraryScan, ScanCache, ScanSafety};
 use crate::plugin_source::PluginSource;
 use std::borrow::Cow;
 
@@ -148,12 +148,8 @@ pub(super) fn is_instrument_class(
 /// controller class ("Component Controller Class") is never listed.
 pub(super) const AUDIO_MODULE_CLASS: &str = "Audio Module Class";
 
-/// Every audio-module class under `scan_roots()`, cached for the process until
-/// `invalidate_scan_cache` (in memory only, so a new classification rule needs no version):
-/// a bundle without a moduleinfo is loaded, the most expensive scan of the three formats,
-/// and the test suite builds dozens of short-lived `SlimphonicApp`s.
-static SCAN_CACHE: std::sync::Mutex<Option<LibraryScan<Vst3PluginInfo>>> =
-    std::sync::Mutex::new(None);
+/// Every audio-module class under `scan_roots()`, cached until `invalidate_scan_cache`.
+static SCAN_CACHE: ScanCache<Vst3PluginInfo> = ScanCache::new();
 
 /// Every class under `scan_roots()`, cached; the tests' scan (see the CLAP twin).
 #[cfg(test)]
@@ -161,21 +157,14 @@ pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
     scan_plugins_safely(&ScanSafety::NONE).plugins
 }
 
-/// `scan_plugins` under `safety`; with a skip list never cached (see the CLAP twin).
+/// `scan_plugins` under `safety`; with a skip list never cached (`ScanCache`).
 pub(crate) fn scan_plugins_safely(safety: &ScanSafety) -> LibraryScan<Vst3PluginInfo> {
-    if safety.skip.is_empty() {
-        SCAN_CACHE
-            .lock_ignore_poison()
-            .get_or_insert_with(|| scan_libraries(&scan_roots(), safety))
-            .clone()
-    } else {
-        scan_libraries(&scan_roots(), safety)
-    }
+    SCAN_CACHE.get_or_scan(safety, || scan_libraries(&scan_roots(), safety))
 }
 
 /// Forgets the cached scan; the next `scan_plugins` walks the disk again.
 pub fn invalidate_scan_cache() {
-    *SCAN_CACHE.lock_ignore_poison() = None;
+    SCAN_CACHE.invalidate();
 }
 
 /// Walks exactly `roots` (no cache, no environment). A bundle with a usable moduleinfo is
