@@ -822,7 +822,7 @@ impl crate::SlimphonicApp {
         let told = !notices.is_empty();
         for notice in notices {
             match notice {
-                Notice::Status(line) => self.status_message = Some(line),
+                Notice::Status(line) => self.status.info(line),
                 Notice::Downloaded { site, path } => {
                     let service = {
                         let online = self.online();
@@ -831,8 +831,8 @@ impl crate::SlimphonicApp {
                             .map_or(site.clone(), |t| online.recipes[t].name.clone())
                     };
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    self.status_message =
-                        Some(format!("{name} is in Online libraries / {service}"));
+                    self.status
+                        .info(format!("{name} is in Online libraries / {service}"));
                     // The new file shows, selected, in its service's open row.
                     self.sample_dir_cache.clear();
                     {
@@ -850,19 +850,19 @@ impl crate::SlimphonicApp {
                 }
                 Notice::ForProject { path } => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    self.status_message = Some(match self.find_or_create_sample_clip(&path) {
-                        Ok(_) => format!(
+                    match self.find_or_create_sample_clip(&path) {
+                        Ok(_) => self.status.info(format!(
                             "{name} is in the project's samples: rename it there, and saving \
                              files it in samples/ under that name"
-                        ),
-                        Err(e) => e,
-                    });
+                        )),
+                        Err(e) => self.status.error(e),
+                    }
                 }
             }
         }
         // The window's status line repeats the newest of them.
         if told {
-            let line = self.status_message.clone();
+            let line = self.status.text().map(str::to_string);
             let mut online = self.online();
             online.last_line = line;
             online.window_changed = true;

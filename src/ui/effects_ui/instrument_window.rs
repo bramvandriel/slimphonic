@@ -785,7 +785,7 @@ impl SlimphonicApp {
                 generic_sample_drops.push((track_index, path));
             }
             if let Some(status) = outcome.status {
-                self.status_message = Some(status);
+                self.status.info(status);
             }
             if let Some(pick) = outcome.gui_scale_picked {
                 let key = track.slot.handle().and_then(|h| h.source.key());

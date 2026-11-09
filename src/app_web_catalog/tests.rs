@@ -101,7 +101,7 @@ fn an_install_ends_installed_with_the_record_saved() {
             &crate::plugin_library::ScanSafety::NONE,
         );
         assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
-        assert_eq!(app.status_message.as_deref(), Some("Installed Fake."));
+        assert_eq!(app.status.text(), Some("Installed Fake."));
         // The rescan armed the new file and its guard went away with the scan.
         assert!(Quarantine::in_settings().unwrap().pending().is_empty());
     });
@@ -194,7 +194,7 @@ fn a_refusal_is_a_failed_job_and_sends_nothing() {
         };
         assert!(text.contains("tar"), "{text}");
         app.poll_web_catalog();
-        assert!(app.status_message.as_deref().unwrap().contains("tar"));
+        assert!(app.status.text().unwrap().contains("tar"));
         assert!(!app.web_catalog.worker.is_running());
 
         // A link-only entry of the real catalogue: Vitalium, never installed here (Vital
@@ -417,7 +417,7 @@ fn a_quarantine_marker_shows_at_start_up() {
         .unwrap();
         let app = SlimphonicApp::new(egui::Context::default(), None, None);
         assert_eq!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
-        let message = app.status_message.as_deref().unwrap();
+        let message = app.status.text().unwrap();
         assert_eq!(message.matches("Bad.clap").count(), 1, "{message}");
     });
 }
@@ -453,7 +453,7 @@ fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
             "the quarantined file was loaded"
         );
         assert_eq!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
-        let message = app.status_message.as_deref().unwrap();
+        let message = app.status.text().unwrap();
         assert!(
             message.contains("delay.clap") && message.contains("not loaded"),
             "{message}"
@@ -503,7 +503,7 @@ fn a_left_editor_marker_loads_the_plugin_and_blocks_only_its_editor() {
         assert!(!crate::web_catalog::editor_marks::is_held(Path::new(
             "/x/Other.clap"
         )));
-        let message = app.status_message.as_deref().unwrap();
+        let message = app.status.text().unwrap();
         assert!(
             message.contains("editor crashed while opening last time")
                 && message.contains("press Retry in its window to try again"),
@@ -938,7 +938,7 @@ mod catalogue_refresh {
         let dir = TempDir::new();
         let fakes = fake(manifest, signature);
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        app.status_message = None;
+        app.status.clear();
         app.web_catalog
             .set_refresh_source(source(dir.path(), &fakes));
         app.web_catalog.refresh_catalog_if_due();
@@ -964,14 +964,14 @@ mod catalogue_refresh {
             std::fs::read(dir.path().join("linux.json")).unwrap(),
             bytes("newer.json")
         );
-        assert_eq!(app.status_message, None);
+        assert_eq!(app.status.text(), None);
     }
 
     #[test]
     fn a_refused_catalogue_update_keeps_the_catalogue_and_says_so_on_the_status_bar() {
         let (app, _dir) = checked(served("newer.json"), served("newer.json.other-key.minisig"));
         assert_eq!(app.web_catalog.catalog.generated_at, embedded_date());
-        let message = app.status_message.as_deref().unwrap();
+        let message = app.status.text().unwrap();
         assert!(
             message.starts_with("Catalogue update refused: "),
             "{message}"
@@ -982,7 +982,7 @@ mod catalogue_refresh {
     fn an_unpublished_signature_keeps_the_catalogue_without_a_status_line() {
         let (app, _dir) = checked(served("newer.json"), Serve::Status(404));
         assert_eq!(app.web_catalog.catalog.generated_at, embedded_date());
-        assert_eq!(app.status_message, None);
+        assert_eq!(app.status.text(), None);
     }
 
     #[test]

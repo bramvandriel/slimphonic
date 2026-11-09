@@ -608,7 +608,8 @@ impl SlimphonicApp {
             self.apply_sample_gain_edit(track_id, edit);
         }
         if fade_status.is_some() {
-            self.status_message = fade_status;
+            self.status
+                .set(crate::app_state::Severity::Info, fade_status);
         }
         if let Some(edit) = automation_point_edit {
             self.apply_automation_point_edit(edit);
@@ -932,7 +933,7 @@ impl SlimphonicApp {
                 } else if let Some(track) = self.tracks.get(idx) {
                     // `row_drop_target` never offers this; a sample belongs
                     // on a Samples or Recording track.
-                    self.status_message = Some(format!(
+                    self.status.warn(format!(
                         "{} isn't a Samples track: drop samples on a Samples track's lane.",
                         track.name
                     ));
@@ -1030,7 +1031,7 @@ impl SlimphonicApp {
                         self.loaded_clip =
                             Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(midi_id)))
                     }
-                    Err(e) => self.status_message = Some(e),
+                    Err(e) => self.status.error(e),
                 }
             }
             // The editor stays closed: a drop only places, a double-click opens.
@@ -1097,7 +1098,7 @@ impl SlimphonicApp {
     /// nothing changes, the status bar says why.
     pub(crate) fn refuse_midi_file_drop(&mut self, idx: usize) {
         if let Some(track) = self.tracks.get(idx) {
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "{} takes no MIDI clips: drop a MIDI file on an Instrument or Group track's lane.",
                 track.name
             ));
@@ -1208,10 +1209,10 @@ impl SlimphonicApp {
         };
         // Nothing placed: undo the new track too, keeping the reason.
         if !placed && self.app_undo_stack.len() > undo_depth {
-            let status = self.status_message.take();
+            let status = self.status.take();
             self.undo();
             self.app_redo_stack.pop();
-            self.status_message = status;
+            self.status.restore(status);
         }
     }
 }
@@ -1418,7 +1419,7 @@ pub(super) mod drop_below_tracks_tests {
         let idx = app.add_empty_instrument_track();
         let undo_depth = app.app_undo_stack.len();
         app.drop_on_track(idx, DragPayload::MidiFile(path.clone()), 4.0, true);
-        let msg = app.status_message.clone().unwrap_or_default();
+        let msg = app.status.text().unwrap_or_default().to_string();
         assert!(msg.starts_with("Failed to load"), "{msg}");
         assert!(app.midi_library.is_empty());
         assert!(app.tracks[idx].midi_instances.is_empty());
@@ -1502,7 +1503,7 @@ pub(super) mod drop_below_tracks_tests {
             true,
         );
         assert_eq!(app.tracks.len(), tracks);
-        assert!(app.status_message.unwrap().contains("tempo row"));
+        assert!(app.status.text().unwrap().contains("tempo row"));
     }
 
     #[test]
@@ -1597,11 +1598,7 @@ pub(super) mod drop_below_tracks_tests {
         let idx = app.add_empty_instrument_track();
         app.drop_on_track(idx, DragPayload::NewLfoMacher, 0.0, true);
         assert!(app.automation_library.is_empty());
-        assert!(app
-            .status_message
-            .as_deref()
-            .unwrap()
-            .contains("Automation track"));
+        assert!(app.status.text().unwrap().contains("Automation track"));
         // And a track that is not an Automation track never lights up for it.
         for kind in [TrackKind::Instrument, TrackKind::Sample, TrackKind::Bus] {
             assert_eq!(
@@ -1924,7 +1921,7 @@ pub(super) mod drop_below_tracks_tests {
         assert!(app.tracks.is_empty());
         assert_eq!(app.app_undo_stack.len(), undo_depth);
         assert!(app.app_redo_stack.is_empty());
-        assert!(app.status_message.is_some());
+        assert!(app.status.text().is_some());
     }
 
     /// The Ctrl+drag press (`clip_instance_copy` then

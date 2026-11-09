@@ -360,7 +360,7 @@ fn a_free_automation_track_dragged_onto_an_instrument_links_or_snaps_back() {
     drag(&mut app, &ctx, name_pos(&probe, 3), at(0, 0.5), 0.2);
     assert_eq!(app.track_order(), order, "snapped back");
     assert!(app.app_undo_stack.is_empty());
-    let message = app.status_message.clone().unwrap_or_default();
+    let message = app.status.text().unwrap_or_default().to_string();
     assert!(message.starts_with("Can't link"), "{message}");
 
     drag(&mut app, &ctx, name_pos(&probe, 2), at(0, 0.5), 0.2);
@@ -485,7 +485,7 @@ fn a_frozen_tracks_menu_offers_unfreeze_and_freeze_checks_the_song() {
     let texts = right_click_texts(&mut app, &ctx, name_pos(&probe, 0));
     click_text(&mut app, &ctx, &texts, "Freeze");
     assert_eq!(
-        app.status_message.as_deref(),
+        app.status.text(),
         Some("Nothing to freeze: the song is empty.")
     );
     app.tracks[0].frozen = Some(crate::Frozen {
@@ -561,9 +561,9 @@ fn a_drag_a_trim_and_delete_on_a_frozen_tracks_clip_change_nothing() {
 
         drag_clip(&mut app, &ctx, (0, 4.0), (0, 8.0), egui::Modifiers::NONE);
         assert_eq!(midi_starts(&app, 0), vec![4.0], "no move");
-        assert_eq!(app.status_message.as_deref(), Some(message.as_str()));
+        assert_eq!(app.status.text(), Some(message.as_str()));
 
-        app.status_message = None;
+        app.status.clear();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let view = view_of(&app);
         let edge = lane_point(&view, &probe, 0, 5.99);
@@ -571,13 +571,13 @@ fn a_drag_a_trim_and_delete_on_a_frozen_tracks_clip_change_nothing() {
         drag_with(&mut app, &ctx, edge, beyond, egui::Modifiers::NONE);
         assert_eq!(midi_lengths(&app, 0), lengths, "no trim");
         assert_eq!(midi_starts(&app, 0), vec![4.0]);
-        assert_eq!(app.status_message.as_deref(), Some(message.as_str()));
+        assert_eq!(app.status.text(), Some(message.as_str()));
 
-        app.status_message = None;
+        app.status.clear();
         app.clip_selection.extend([sels[0]]);
         app.delete_selected_clips();
         assert_eq!(app.tracks[0].midi_instances.len(), 1, "no delete");
-        assert_eq!(app.status_message.as_deref(), Some(message.as_str()));
+        assert_eq!(app.status.text(), Some(message.as_str()));
 
         // The unfrozen neighbour still edits, by the same gestures.
         let neighbour = midi_lengths(&app, 1);
@@ -611,11 +611,11 @@ fn nothing_dropped_or_pasted_lands_on_a_frozen_lane() {
             "the drop was refused"
         );
         assert!(app
-            .status_message
-            .as_deref()
+            .status
+            .text()
             .is_some_and(|m| m.starts_with("Unfreeze ")));
 
-        app.status_message = None;
+        app.status.clear();
         app.clip_selection.replace(vec![sels[0]]);
         app.copy_selected_clips();
         app.selection = crate::Selection::None;
@@ -626,8 +626,8 @@ fn nothing_dropped_or_pasted_lands_on_a_frozen_lane() {
             "the paste was refused"
         );
         assert!(app
-            .status_message
-            .as_deref()
+            .status
+            .text()
             .is_some_and(|m| m.starts_with("Unfreeze ")));
 
         app.tracks[0].frozen = None;
@@ -657,8 +657,8 @@ fn a_set_move_with_a_frozen_member_is_refused() {
         assert_eq!(midi_starts(&app, 1), vec![4.0]);
         assert_eq!(midi_starts(&app, 2), vec![4.0]);
         assert!(app
-            .status_message
-            .as_deref()
+            .status
+            .text()
             .is_some_and(|m| m.starts_with("Unfreeze ")));
     });
 }

@@ -126,7 +126,7 @@ impl SlimphonicApp {
         };
         let total = crate::track_hierarchy::midi_destination_uncapped(&self.tracks, track_id).len();
         if total > MAX_MIDI_DESTINATION {
-            self.status_message = Some(format!(
+            self.status.info(format!(
                 "Previewing the first {MAX_MIDI_DESTINATION} of {total} instruments in this Group."
             ));
         }

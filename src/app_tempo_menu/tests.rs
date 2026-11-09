@@ -287,7 +287,7 @@ fn dragging_the_field_over_a_tempo_clip_edits_the_start_tempo_and_the_status_bar
         rig.app.tempo_bpm
     );
     assert_eq!(rig.undo_depth(), depth + 1, "one step per drag");
-    let status = rig.app.status_message.clone().unwrap();
+    let status = rig.app.status.text().unwrap().to_string();
     assert!(
         status.starts_with("Start tempo 1") && status.ends_with("bar 9 on is set by a tempo clip"),
         "{status}"

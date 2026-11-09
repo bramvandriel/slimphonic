@@ -343,7 +343,7 @@ impl SlimphonicApp {
         self.available_plugins = scan.plugins;
         self.unloadable_plugins = scan.unloadable;
         if let Some(notice) = self.web_catalog.set_scanned(&self.available_plugins) {
-            self.status_message = Some(notice);
+            self.status.info(notice);
         }
         self.retry_missing_found_by_scan();
     }
@@ -637,7 +637,8 @@ impl SlimphonicApp {
             }
         });
         if let Err(e) = self.midi.forget_device(from) {
-            self.status_message = Some(format!("Couldn't save the MIDI devices: {e}"));
+            self.status
+                .error(format!("Couldn't save the MIDI devices: {e}"));
         }
     }
 
@@ -717,7 +718,8 @@ impl SlimphonicApp {
         ) {
             Ok(refused) => Some(refused),
             Err(e) => {
-                self.status_message = Some(format!("Failed to load {display_name}: {e}"));
+                self.status
+                    .error(format!("Failed to load {display_name}: {e}"));
                 None
             }
         }
@@ -1145,7 +1147,7 @@ impl SlimphonicApp {
             .find(|t| std::ptr::eq(&t.track.effects, chain))
             .and_then(|t| t.no_effects_reason())
         {
-            self.status_message = Some(reason.to_string());
+            self.status.warn(reason.to_string());
             return None;
         }
         let checkpoint = self.snapshot_tracks();
@@ -1170,7 +1172,8 @@ impl SlimphonicApp {
             Ok(loaded) => Some(loaded),
             Err(EffectLoadFailure::ChainFull) => None,
             Err(EffectLoadFailure::Failed(e)) => {
-                self.status_message = Some(format!("Failed to load {display_name}: {e}"));
+                self.status
+                    .error(format!("Failed to load {display_name}: {e}"));
                 None
             }
         }
@@ -1187,7 +1190,7 @@ impl SlimphonicApp {
         at: Option<usize>,
     ) -> Result<(Arc<effects::EffectSlot>, bool), EffectLoadFailure> {
         if chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "Effect chain is full (max {}).",
                 effects::MAX_CHAIN_LEN
             ));
@@ -1281,8 +1284,8 @@ impl SlimphonicApp {
             Ok(new) => new,
             Err(e) => {
                 // The old instance stays; its editor comes back as it was.
-                self.status_message =
-                    Some(format!("Failed to load {}: {e}", restored.display_name));
+                self.status
+                    .error(format!("Failed to load {}: {e}", restored.display_name));
                 old.show_editor.store(editor_was_open, Ordering::Relaxed);
                 return;
             }
@@ -1297,7 +1300,7 @@ impl SlimphonicApp {
                 slots[at] = new.clone();
             }
         });
-        self.status_message = Some(format!("Reloaded {}", old.display_name));
+        self.status.info(format!("Reloaded {}", old.display_name));
         drop(old);
     }
 
@@ -1338,11 +1341,13 @@ impl SlimphonicApp {
         let track = &mut self.tracks[idx];
         track.view.wrapper_tab = tab;
         track.view.show_editor = editor_was_open;
-        self.status_message = Some(if refused {
-            format!("{display_name} refused its saved state; loaded its saved parameter values.")
+        if refused {
+            self.status.warn(format!(
+                "{display_name} refused its saved state; loaded its saved parameter values."
+            ));
         } else {
-            format!("Reloaded {display_name}")
-        });
+            self.status.info(format!("Reloaded {display_name}"));
+        }
     }
 
     /// The effect chain `id` names, if that track (or, for Master, a
@@ -1414,7 +1419,7 @@ impl SlimphonicApp {
             apply_saved_params(&slot.controls, &restored.params);
         }
         if state_refused {
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "{} refused its saved state; loaded its saved parameter values.",
                 restored.display_name
             ));
@@ -1441,8 +1446,8 @@ impl SlimphonicApp {
         match self.rebuild_effect_slot(&restored) {
             Ok(slot) => slot,
             Err(e) => {
-                self.status_message =
-                    Some(format!("Failed to load {}: {e}", restored.display_name));
+                self.status
+                    .error(format!("Failed to load {}: {e}", restored.display_name));
                 let mut slot = Self::missing_effect_slot(Arc::new(MissingPlugin::failed(
                     &restored.source,
                     &restored.display_name,
@@ -1480,9 +1485,7 @@ impl SlimphonicApp {
         if self.selection.is_master() {
             match self.audio.as_ref().map(|a| a.master_effects.clone()) {
                 Some(chain) => self.add_effect_to_chain(&chain, plugin),
-                None => {
-                    self.status_message = Some("No audio device — effects unavailable.".to_string())
-                }
+                None => self.status.warn("No audio device — effects unavailable."),
             }
         } else if let Some(track) = self
             .focus_track_idx()
@@ -1491,7 +1494,7 @@ impl SlimphonicApp {
         {
             self.add_effect_to_chain(&track.effects, plugin);
         } else {
-            self.status_message = Some("Select a track or Master first.".to_string());
+            self.status.warn("Select a track or Master first.");
         }
     }
 
@@ -1791,7 +1794,7 @@ impl SlimphonicApp {
         // A Bus or Group has no instrument: loading one would turn it into
         // an Instrument track still holding its members.
         if let Some(track) = self.tracks.get(idx).filter(|t| t.kind.is_bus_like()) {
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "{} is a {:?}: drop an instrument on an Instrument track.",
                 track.name, track.kind
             ));
@@ -1855,7 +1858,7 @@ impl SlimphonicApp {
                 self.any_gui_destroyed_at = Some(self.ui_time);
             }
             self.pending_track_removal.push(self.tracks[idx].id);
-            self.status_message = Some("Removing instrument…".to_string());
+            self.status.info("Removing instrument…");
             return;
         }
         self.finish_remove_track(idx);
@@ -1907,7 +1910,7 @@ impl SlimphonicApp {
         // flagged: there's no cable to notice this by.
         let cleared_sidechain_names = self.disconnect_slot_sources_from(track.id);
         for name in cleared_sidechain_names {
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "Sidechain source for '{name}' was disconnected (its track was deleted)."
             ));
         }

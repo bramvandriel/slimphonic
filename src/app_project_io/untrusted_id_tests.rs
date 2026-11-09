@@ -82,7 +82,7 @@ fn a_claim_on_a_samples_track_is_dropped_with_a_line() {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     app.open_project(dir.0.clone()).expect("opens");
     assert!(app.tracks.iter().all(|t| t.midi_claims.is_empty()));
-    let status = app.status_message.clone().unwrap_or_default();
+    let status = app.status.text().unwrap_or_default().to_string();
     assert!(status.contains("MIDI device claim was dropped"), "{status}");
 }
 

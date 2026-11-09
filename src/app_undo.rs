@@ -912,8 +912,8 @@ impl SlimphonicApp {
                         if let Some(state) = cs.instrument_state {
                             stash_outgoing(cs.id, self.capture_instrument_state(&track));
                             if !track.track.load_instrument_state(&state) {
-                                self.status_message =
-                                    Some(format!("{} refused its earlier state.", cs.name));
+                                self.status
+                                    .warn(format!("{} refused its earlier state.", cs.name));
                             }
                         }
                     } else {
@@ -1019,7 +1019,7 @@ impl SlimphonicApp {
             }
             track.track.set_input(None);
             for name in self.disconnect_slot_sources_from(track.id) {
-                self.status_message = Some(format!(
+                self.status.warn(format!(
                     "Sidechain source for '{name}' was disconnected (its track was removed)."
                 ));
             }
@@ -1066,13 +1066,14 @@ impl SlimphonicApp {
             );
             match loaded {
                 Ok(true) => {
-                    self.status_message = Some(format!(
+                    self.status.warn(format!(
                         "{display_name} refused its saved state; loaded its saved parameter values."
                     ));
                 }
                 Ok(false) => {}
                 Err(error) => {
-                    self.status_message = Some(format!("Failed to load {display_name}: {error}"));
+                    self.status
+                        .error(format!("Failed to load {display_name}: {error}"));
                     let saved = RemovedEffect { params, state };
                     let plugin = crate::missing_plugin::MissingPlugin::failed(
                         &source,
@@ -1189,7 +1190,7 @@ impl SlimphonicApp {
         if let Some(snapshot) = self.app_undo_stack.pop() {
             let mut current = self.snapshot_tracks();
             // Before the restore, which may report a problem of its own.
-            self.status_message = Some("Undo".to_string());
+            self.status.info("Undo");
             self.restore_snapshot(snapshot, &mut current);
             // The restored links are read by this frame's gates, before the per-frame pass.
             self.refresh_bus_children();
@@ -1202,7 +1203,7 @@ impl SlimphonicApp {
     pub(crate) fn redo(&mut self) {
         if let Some(snapshot) = self.app_redo_stack.pop() {
             let mut current = self.snapshot_tracks();
-            self.status_message = Some("Redo".to_string());
+            self.status.info("Redo");
             self.restore_snapshot(snapshot, &mut current);
             // The restored links are read by this frame's gates, before the per-frame pass.
             self.refresh_bus_children();

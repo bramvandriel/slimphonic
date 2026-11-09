@@ -81,7 +81,8 @@ impl SlimphonicApp {
     /// in the Status bar. Returns the clip's id.
     pub(crate) fn add_lfo_macher_at(&mut self, track_idx: usize, start_beat: f32) -> Option<u64> {
         if self.tracks.get(track_idx).map(|t| t.kind) != Some(TrackKind::Automation) {
-            self.status_message = Some("An LFO-macher goes on an Automation track.".to_string());
+            self.status
+                .warn("An LFO-macher goes on an Automation track.");
             return None;
         }
         let clip_id = self.as_one_undo_step(|app| {
@@ -860,7 +861,8 @@ impl SlimphonicApp {
     /// is unusable.
     pub(crate) fn commit_editor_rename(&mut self, clip_id: u64, name: &str) {
         if self.rename_automation_clip(clip_id, name).is_err() {
-            self.status_message = Some(format!("\"{}\" isn't a usable name.", name.trim()));
+            self.status
+                .warn(format!("\"{}\" isn't a usable name.", name.trim()));
         }
     }
 
@@ -1066,7 +1068,7 @@ impl SlimphonicApp {
     pub(crate) fn plugin_removed(&mut self, owner: crate::parameters::ParameterOwner) -> usize {
         let dropped = self.drop_targets_matching(|o, _| o == owner);
         if dropped > 0 {
-            self.status_message = Some(if dropped == 1 {
+            self.status.warn(if dropped == 1 {
                 "An automation target on the removed plugin was disconnected.".to_string()
             } else {
                 format!("{dropped} automation targets on the removed plugin were disconnected.")
@@ -1144,7 +1146,7 @@ impl SlimphonicApp {
             freed += 1;
         }
         if freed > 0 {
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "'{name}' can't hold automation tracks: {} now free.",
                 if freed == 1 {
                     "its linked automation track is".to_string()

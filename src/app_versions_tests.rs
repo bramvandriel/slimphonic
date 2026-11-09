@@ -179,7 +179,7 @@ fn revert_leaves_a_manual_version_of_the_current_state_and_reloads_the_chosen_on
         assert_eq!(app.tempo_bpm, 90.0);
         assert_eq!(app.save.home.saved(), Some(rig.0.as_path()));
         assert_eq!(
-            app.status_message.as_deref(),
+            app.status.text(),
             Some(format!("Reverted to {}", chosen.label()).as_str())
         );
         let manual: Vec<_> = app

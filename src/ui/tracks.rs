@@ -203,7 +203,7 @@ impl SlimphonicApp {
                 } else {
                     let (pasted, skipped) = self.paste_clips_at_playhead();
                     if skipped > 0 {
-                        self.status_message = Some(format!(
+                        self.status.warn(format!(
                             "Pasted {pasted} clips, {skipped} skipped: no track of that kind at that row"
                         ));
                     }

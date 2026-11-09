@@ -71,7 +71,7 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.get(idx).filter(|t| t.is_frozen()) else {
             return false;
         };
-        self.status_message = Some(unfreeze_to_edit_message(&track.name));
+        self.status.warn(unfreeze_to_edit_message(&track.name));
         true
     }
 
@@ -503,7 +503,7 @@ impl SlimphonicApp {
             });
         match missing {
             Some(name) => {
-                self.status_message = Some(format!("{name} is missing"));
+                self.status.warn(format!("{name} is missing"));
                 true
             }
             None => false,
@@ -519,8 +519,8 @@ impl SlimphonicApp {
             return;
         }
         if let Some(reason) = self.export_blocked_reason() {
-            self.status_message =
-                Some(reason.replace("exporting", purpose.gerund().to_lowercase().as_str()));
+            self.status
+                .warn(reason.replace("exporting", purpose.gerund().to_lowercase().as_str()));
             return;
         }
         if tracks.is_empty() {
@@ -532,14 +532,14 @@ impl SlimphonicApp {
         }
         let end_beats = self.song_length_beats() as f64;
         if end_beats <= 0.0 {
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "Nothing to {}: the song is empty.",
                 purpose.lower()
             ));
             return;
         }
         if self.audio.is_none() {
-            self.status_message = Some("There is no audio engine to render with.".to_string());
+            self.status.warn("There is no audio engine to render with.");
             return;
         }
         self.stop_all();
@@ -586,13 +586,14 @@ impl SlimphonicApp {
                     cancelling: false,
                 });
                 if render_note.is_some() {
-                    self.status_message = render_note;
+                    self.status
+                        .set(crate::app_state::Severity::Warn, render_note);
                 }
             }
             Err(e) => {
                 self.restore_after_render();
                 self.refresh_frozen_audio();
-                self.status_message = Some(e);
+                self.status.error(e);
             }
         }
     }
@@ -639,11 +640,12 @@ impl SlimphonicApp {
         let edited = self.change_key() != run.generation;
         if run.offline_plugins {
             if let Some(note) = self.restore_after_render() {
-                self.status_message = Some(note);
+                self.status.warn(note);
             }
         }
         if let Some(e) = &end.stream_error {
-            self.status_message = Some(format!("The audio device could not be reopened: {e}"));
+            self.status
+                .error(format!("The audio device could not be reopened: {e}"));
         }
         let lost = end.lost_blocks();
         let message = match end.result {
@@ -672,7 +674,7 @@ impl SlimphonicApp {
                 }
             }
         };
-        self.status_message = Some(message);
+        self.status.error(message);
         if !run.live.is_empty() {
             // A Refreeze or Bake that made nothing new plays the old file again.
             self.refresh_frozen_audio();
@@ -814,7 +816,7 @@ impl SlimphonicApp {
                 track.frozen = None;
             }
         }
-        self.status_message = Some(match names.as_slice() {
+        self.status.info(match names.as_slice() {
             [name] => format!("Unfroze {name}."),
             many => format!("Unfroze {} tracks.", many.len()),
         });
@@ -899,7 +901,7 @@ impl SlimphonicApp {
                     self.tracks[idx].frozen = None;
                     handle.set_frozen(None);
                     self.freeze.published.remove(&id);
-                    self.status_message = Some(format!(
+                    self.status.error(format!(
                         "{} is unfrozen: its frozen audio could not be read ({e}).",
                         self.tracks[idx].name
                     ));
@@ -1745,11 +1747,7 @@ mod tests {
         /// Freezes the track and runs the render to its end.
         fn freeze(&mut self, tap: TapPoint) {
             self.app.begin_freeze(&[self.id], tap);
-            assert!(
-                self.app.freeze.is_running(),
-                "{:?}",
-                self.app.status_message
-            );
+            assert!(self.app.freeze.is_running(), "{:?}", self.app.status.text());
             finish(&mut self.app);
         }
 
@@ -1894,7 +1892,7 @@ mod tests {
             "the stretch is still to render"
         );
         r.app.begin_freeze(&[id], TapPoint::Wet);
-        assert!(r.app.freeze.is_running(), "{:?}", r.app.status_message);
+        assert!(r.app.freeze.is_running(), "{:?}", r.app.status.text());
         assert!(
             r.app.clip_audio.provisional.is_empty(),
             "the render started on the full stretch"
@@ -1967,11 +1965,7 @@ mod tests {
         let mut r = rig();
         r.handle().set_muted(true);
         r.freeze(TapPoint::Dry);
-        assert!(
-            r.app.tracks[r.idx].is_frozen(),
-            "{:?}",
-            r.app.status_message
-        );
+        assert!(r.app.tracks[r.idx].is_frozen(), "{:?}", r.app.status.text());
         assert!(peak(&r.app.frozen_path(r.id, 1)) > 0.05);
     }
 
@@ -2052,12 +2046,7 @@ mod tests {
         assert!(!r.app.tracks[r.idx].is_frozen());
         assert!(r.frozen_files().is_empty());
         assert!(r.app.app_undo_stack.is_empty());
-        assert!(r
-            .app
-            .status_message
-            .as_deref()
-            .unwrap()
-            .contains("cancelled"));
+        assert!(r.app.status.text().unwrap().contains("cancelled"));
     }
 
     #[test]
@@ -2069,7 +2058,7 @@ mod tests {
         audio::FAIL_AFTER_FRAMES.with(|f| f.set(None));
         assert!(!r.app.tracks[r.idx].is_frozen());
         assert!(r.frozen_files().is_empty(), "{:?}", r.frozen_files());
-        assert!(r.app.status_message.as_deref().unwrap().contains("failed"));
+        assert!(r.app.status.text().unwrap().contains("failed"));
         assert!(r.app.app_undo_stack.is_empty());
     }
 
@@ -2081,12 +2070,7 @@ mod tests {
         finish(&mut r.app);
         assert!(!r.app.tracks[r.idx].is_frozen());
         assert!(r.frozen_files().is_empty());
-        assert!(r
-            .app
-            .status_message
-            .as_deref()
-            .unwrap()
-            .contains("discarded"));
+        assert!(r.app.status.text().unwrap().contains("discarded"));
     }
 
     #[test]
@@ -2096,7 +2080,7 @@ mod tests {
         r.freeze(TapPoint::Dry);
         assert!(!r.app.tracks[r.idx].is_frozen());
         assert!(r.frozen_files().is_empty());
-        assert!(r.app.status_message.as_deref().unwrap().contains("silent"));
+        assert!(r.app.status.text().unwrap().contains("silent"));
     }
 
     /// A project saved with a frozen track, in a folder the freeze wrote to.
@@ -2121,7 +2105,7 @@ mod tests {
     /// The rig's effect is a stand-in no plugin file backs, so a reload keeps it as a
     /// placeholder; that is the load's only issue.
     fn assert_loaded_but_for_the_test_effect(app: &SlimphonicApp) {
-        let message = app.status_message.as_deref().unwrap_or_default();
+        let message = app.status.text().unwrap_or_default();
         assert!(
             message.starts_with("Project loaded with issues: effect Halve is missing"),
             "{message}"
@@ -2134,7 +2118,7 @@ mod tests {
         let (dir, id) = saved_frozen("keeps");
         let (app, driver) = reopen(&dir);
         let track = app.tracks.iter().find(|t| t.frozen.is_some());
-        let track = track.unwrap_or_else(|| panic!("{:?}", app.status_message));
+        let track = track.unwrap_or_else(|| panic!("{:?}", app.status.text()));
         assert_eq!(track.frozen.as_ref().unwrap().tap, TapPoint::Wet);
         assert_loaded_but_for_the_test_effect(&app);
         assert_eq!(app.freeze.decodes, 1);
@@ -2150,7 +2134,7 @@ mod tests {
         damage(&dir, id);
         let (app, driver) = reopen(&dir);
         assert!(app.tracks.iter().all(|t| !t.is_frozen()), "{name}");
-        let status = app.status_message.clone().unwrap();
+        let status = app.status.text().unwrap().to_string();
         assert!(
             status.contains("frozen audio not used") && status.contains(&app.tracks[0].name),
             "{name}: {status}"
@@ -2305,10 +2289,7 @@ mod tests {
         app.tracks[0].frozen = Some(frozen_at(TapPoint::Dry));
         app.apply_claim_action(claim(true));
         assert!(app.tracks[0].midi_claims.is_empty());
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some("Unfreeze Lead to edit it")
-        );
+        assert_eq!(app.status.text(), Some("Unfreeze Lead to edit it"));
         assert!(
             !app.midi_lane_is_target(id),
             "a frozen lane records no MIDI"
@@ -2450,10 +2431,10 @@ mod tests {
         let other = add_second_track(&mut r);
         r.app
             .apply_freeze_action(&[r.id, other], FreezeAction::Freeze);
-        assert!(r.app.freeze.is_running(), "{:?}", r.app.status_message);
+        assert!(r.app.freeze.is_running(), "{:?}", r.app.status.text());
         finish(&mut r.app);
         assert!(r.app.tracks.iter().all(|t| t.is_frozen()));
-        assert_eq!(r.app.status_message.as_deref(), Some("Froze 2 tracks."));
+        assert_eq!(r.app.status.text(), Some("Froze 2 tracks."));
         assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
         let first = peak(&r.app.frozen_path(r.id, 1));
         let second = peak(&r.app.frozen_path(other, 1));
@@ -2474,7 +2455,7 @@ mod tests {
         r.app
             .apply_freeze_action(&[r.id, other], FreezeAction::Unfreeze);
         assert!(r.app.tracks.iter().all(|t| !t.is_frozen()));
-        assert_eq!(r.app.status_message.as_deref(), Some("Unfroze 2 tracks."));
+        assert_eq!(r.app.status.text(), Some("Unfroze 2 tracks."));
         assert_eq!(r.app.app_undo_stack.len(), 2);
         r.app.undo();
         assert!(r.app.tracks.iter().all(|t| t.is_frozen()));
@@ -2818,7 +2799,7 @@ mod tests {
         assert!(goes_stale(&mut r.app, r.id));
         let steps = r.app.app_undo_stack.len();
         r.app.apply_freeze_action(&[r.id], FreezeAction::Refreeze);
-        assert!(r.app.freeze.is_running(), "{:?}", r.app.status_message);
+        assert!(r.app.freeze.is_running(), "{:?}", r.app.status.text());
         finish(&mut r.app);
         let frozen = r.app.tracks[r.idx].frozen.clone().unwrap();
         assert!(!frozen.stale);
@@ -2961,21 +2942,30 @@ mod tests {
                 "Halver"
             };
 
-            r.app.status_message = None;
+            r.app.status.clear();
             r.app.begin_refreeze(&[r.id]);
             assert!(!r.app.freeze.is_running());
-            assert_eq!(r.app.status_message, Some(format!("{name} is missing")));
+            assert_eq!(
+                r.app.status.text().map(str::to_string),
+                Some(format!("{name} is missing"))
+            );
 
-            r.app.status_message = None;
+            r.app.status.clear();
             r.app.begin_bake(&[r.id], TapPoint::Dry);
             assert!(!r.app.freeze.is_running());
-            assert_eq!(r.app.status_message, Some(format!("{name} is missing")));
+            assert_eq!(
+                r.app.status.text().map(str::to_string),
+                Some(format!("{name} is missing"))
+            );
 
             r.app.unfreeze_tracks(&[r.id]);
-            r.app.status_message = None;
+            r.app.status.clear();
             r.app.begin_freeze(&[r.id], TapPoint::Wet);
             assert!(!r.app.freeze.is_running());
-            assert_eq!(r.app.status_message, Some(format!("{name} is missing")));
+            assert_eq!(
+                r.app.status.text().map(str::to_string),
+                Some(format!("{name} is missing"))
+            );
             assert!(!r.app.tracks[r.idx].is_frozen());
         }
     }

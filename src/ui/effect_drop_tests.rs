@@ -656,7 +656,7 @@ fn an_automation_row_does_not_highlight_and_refuses_the_drop() {
         r.let_go(target, egui::Modifiers::NONE);
         assert_eq!(r.names(0), ["Gate", "Reverb"]);
         assert_eq!(r.app.app_undo_stack.len(), steps);
-        let msg = r.app.status_message.clone().unwrap_or_default();
+        let msg = r.app.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("takes no effects"), "{msg}");
     });
 }

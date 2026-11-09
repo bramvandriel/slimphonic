@@ -93,7 +93,7 @@ fn clap_and_ladspa_state_round_trips_through_a_project() {
             assert!(slots[1].save_state(None).is_none(), "LADSPA keeps no state");
             assert_eq!(first_value(&slots[1].controls), value);
         }
-        let msg = reopened.status_message.as_deref().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default();
         assert!(!msg.contains("refused"), "got: {msg:?}");
         std::fs::remove_dir_all(&dir).ok();
     });
@@ -195,7 +195,7 @@ fn live_surge_xt_vst3_state_round_trips_through_a_project() {
         let ridx = reopened.tracks.len() - 1;
         assert_eq!(instrument_state(&reopened, ridx), Some(synth_state));
         assert_eq!(effect_state(&reopened, ridx, 0), Some(effect_state_before));
-        let msg = reopened.status_message.as_deref().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default();
         assert!(!msg.contains("refused"), "got: {msg:?}");
         reopened
             .tracks

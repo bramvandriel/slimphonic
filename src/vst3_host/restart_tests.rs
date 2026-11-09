@@ -430,7 +430,7 @@ fn a_project_load_runs_no_cycle() {
         .edit(|chain| chain.push(slot.clone()));
     app.service_plugin_callbacks();
     assert_eq!(state.count("component.setActive(1)"), 1, "the load's only");
-    assert!(!app.status_message.unwrap_or_default().contains("Fake VST3"));
+    assert!(!app.status.text().unwrap_or_default().contains("Fake VST3"));
 }
 
 /// The shared limiter: three cycles in ten seconds, then refused (reported
@@ -476,7 +476,7 @@ fn a_refused_reactivation_leaves_it_inactive_with_a_status_line() {
     state.set_fail("component.setActive(1)");
     state.request_restart(RESTART_LATENCY_CHANGED);
     app.service_plugin_callbacks();
-    let status = app.status_message.clone().unwrap_or_default();
+    let status = app.status.text().unwrap_or_default().to_string();
     assert!(
         status.contains("Fake VST3") && status.contains("refused to restart"),
         "{status}"
@@ -492,7 +492,7 @@ fn a_refused_reactivation_leaves_it_inactive_with_a_status_line() {
     // Past the notice interval the problem line started.
     app.perf.last_restart_notice = None;
     app.service_plugin_callbacks();
-    assert_eq!(app.status_message.as_deref(), Some("Fake VST3 restarted."));
+    assert_eq!(app.status.text(), Some("Fake VST3 restarted."));
     process(&slot, &mut buffer, None);
     assert!(buffer.iter().all(|&s| s == 0.5), "processing again");
 }
@@ -519,7 +519,7 @@ fn a_reload_keeps_the_slot_and_its_automation_targets() {
 
     state.request_restart(RESTART_RELOAD_COMPONENT);
     app.service_plugin_callbacks();
-    assert_eq!(app.status_message.as_deref(), Some("Fake VST3 reloaded."));
+    assert_eq!(app.status.text(), Some("Fake VST3 reloaded."));
     assert_eq!(app.tracks[auto].automation_targets, [target]);
     let chain = app.tracks[idx].track.effects.snapshot();
     assert!(Arc::ptr_eq(&chain[0], &slot), "the same slot");
@@ -642,7 +642,10 @@ fn a_restart_while_the_engine_renders_passes_dry_only_during_the_cycle() {
         } else {
             "restarted"
         };
-        assert_eq!(rig.app.status_message, Some(format!("Fake VST3 {verb}.")));
+        assert_eq!(
+            rig.app.status.text().map(str::to_string),
+            Some(format!("Fake VST3 {verb}."))
+        );
     }
 }
 

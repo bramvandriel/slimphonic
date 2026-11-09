@@ -69,7 +69,7 @@ fn a_missing_plugin_state_file_is_reported_and_the_plugin_loads_its_parameters()
         let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
         app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
         let reopened = reopen(&mut app, &dir, true);
-        let msg = reopened.status_message.as_deref().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default();
         assert!(msg.contains("saved state file"), "got: {msg:?}");
         assert!(msg.contains("track 1: Drum Kit"), "got: {msg:?}");
         assert!(
@@ -94,7 +94,7 @@ fn a_missing_effect_state_file_is_reported() {
         let chain = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::from_arc(Arc::new(gate)));
         let reopened = reopen(&mut app, &dir, true);
-        let msg = reopened.status_message.as_deref().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default();
         assert!(msg.contains("saved state file"), "got: {msg:?}");
         assert!(msg.contains("effect "), "got: {msg:?}");
         assert_eq!(reopened.tracks[0].track.effects.snapshot().len(), 1);

@@ -217,8 +217,8 @@ impl SlimphonicApp {
         }
         if let RouteTarget::Track(to) = target {
             if self.tracks.iter().any(|t| t.id == to && t.is_input_bus()) {
-                self.status_message =
-                    Some("An Input Bus's IN takes only an Output Bus's rope".into());
+                self.status
+                    .warn("An Input Bus's IN takes only an Output Bus's rope");
                 return false;
             }
             if would_create_cycle(&self.connection_edges(), source_id, to) {
@@ -229,7 +229,7 @@ impl SlimphonicApp {
                         .map(|t| t.name.clone())
                         .unwrap_or_default()
                 };
-                self.status_message = Some(if source_id == to {
+                self.status.warn(if source_id == to {
                     format!("'{}' can't be routed to itself.", name(source_id))
                 } else {
                     format!(
@@ -350,7 +350,7 @@ impl SlimphonicApp {
             self.delete_tracks(&ids, false);
             if linked > 0 {
                 let deleted = ids.len() - linked;
-                self.status_message = Some(format!(
+                self.status.info(format!(
                     "Deleted {} with {}.",
                     plural(deleted, "track", "tracks"),
                     plural(
@@ -521,7 +521,7 @@ impl SlimphonicApp {
             app.sync_fold_heights();
             app.refresh_track_layout();
             if let Some(report) = report {
-                app.status_message = Some(reroute_message(report));
+                app.status.info(reroute_message(report));
             }
         });
     }
@@ -704,7 +704,7 @@ mod tests {
             ],
             "the sidechain stays a sidechain"
         );
-        let msg = rig.app.status_message.clone().unwrap_or_default();
+        let msg = rig.app.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("Rerouted 2 connections"), "{msg}");
         assert_eq!(rig.app.app_undo_stack.len(), 1, "one undo step");
 
@@ -827,7 +827,7 @@ mod tests {
         assert!(!rig
             .app
             .connect_route(rig.y, RouteTarget::Track(rig.a), 100.0));
-        let msg = rig.app.status_message.clone().unwrap_or_default();
+        let msg = rig.app.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("loop"), "{msg}");
         // X back into B: B feeds X only by a gain-0 sidechain route, which
         // counts.

@@ -759,7 +759,7 @@ impl SlimphonicApp {
             ctx.request_repaint();
         }
         if frame.refused_output_drop {
-            self.status_message = Some(OUTPUT_DROP_REFUSED.to_string());
+            self.status.warn(OUTPUT_DROP_REFUSED.to_string());
         }
         if let Some((output, input)) = frame.new_hardware_rope.take() {
             if self.connect_hardware_rope(output, input).is_ok() {
@@ -1911,10 +1911,7 @@ mod endpoint_click_tests {
         frame(&mut app, &ctx, Vec::new());
         assert_eq!(master_edge(&app, a), None, "the cable went");
         assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some("1 cable removed (Ctrl+Z undoes)")
-        );
+        assert_eq!(app.status.text(), Some("1 cable removed (Ctrl+Z undoes)"));
         app.undo();
         assert_eq!(master_edge(&app, a), Some(100.0), "undo brings it back");
     }
@@ -2657,7 +2654,7 @@ mod knob_gesture_tests {
         // A plain Bus.
         let to = row_of(&ctx, app.tracks[1].id).center();
         drag_between(&mut app, &ctx, from, to);
-        assert_eq!(app.status_message.as_deref(), Some(OUTPUT_DROP_REFUSED));
+        assert_eq!(app.status.text(), Some(OUTPUT_DROP_REFUSED));
         let b = app.tracks[1].id;
         assert!(!app.routes_between(app.tracks[0].id, RouteTarget::Track(b)));
         // An Input Bus takes it, with no refusal.
@@ -2668,7 +2665,7 @@ mod knob_gesture_tests {
         let from = endpoint_of(&ctx, app.tracks[0].id).output.expect("OUT");
         let to = row_of(&ctx, app.tracks[1].id).center();
         drag_between(&mut app, &ctx, from, to);
-        assert_ne!(app.status_message.as_deref(), Some(OUTPUT_DROP_REFUSED));
+        assert_ne!(app.status.text(), Some(OUTPUT_DROP_REFUSED));
         assert_eq!(app.tracks[1].returns_from, Some(app.tracks[0].id));
     }
 
@@ -3021,7 +3018,7 @@ mod knob_gesture_tests {
         assert!(!app.routes_between(track, RouteTarget::Track(input)));
         assert_eq!(app.tracks[1].returns_from, None);
         assert_eq!(
-            app.status_message.as_deref(),
+            app.status.text(),
             Some("An Input Bus's IN takes only an Output Bus's rope")
         );
     }

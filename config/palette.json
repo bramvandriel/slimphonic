@@ -5,6 +5,7 @@
   "mute_active": "#8C2020",
   "record_active": "#B42828",
   "status_error": "#DC5A5A",
+  "status_warn": "#E6B450",
   "drag_drop_highlight": "#5AA0DC",
   "waveform_selected": "#5AA0DC",
   "active_note": "#3CDC8C",

@@ -853,7 +853,7 @@ fn a_paste_row_that_cannot_hold_the_clip_is_skipped_and_reported() {
         frame_ctrl_key(&mut app, &ctx, egui::Key::V);
         assert_eq!(midi_starts(&app, 2), vec![8.0]);
         assert!(app.tracks[3].midi_instances.is_empty());
-        let message = app.status_message.clone().unwrap_or_default();
+        let message = app.status.text().unwrap_or_default().to_string();
         assert!(message.contains("1 skipped"), "{message}");
     });
 }

@@ -204,7 +204,7 @@ impl SlimphonicApp {
                 .last_touched_parameter
                 .as_ref()
                 .is_some_and(|t| t.id.is_some());
-            self.status_message = Some(
+            self.status.warn(
                 if touched && self.midi.last_moved_cc().is_none() {
                     "Nothing to link: move a hardware knob first, then pick Link again"
                 } else {
@@ -240,7 +240,8 @@ impl SlimphonicApp {
             redetect_after_ns: None,
             active: true,
         });
-        self.status_message = Some(format!("Linked {text} to {label} ({})", mode_label(mode)));
+        self.status
+            .info(format!("Linked {text} to {label} ({})", mode_label(mode)));
     }
 
     /// Ctrl/Cmd+L links the pending pair at once; main window only, never
@@ -520,10 +521,7 @@ mod tests {
         assert_eq!((link.target, link.cc, link.channel), (target, 74, 0));
         assert_eq!(link.device, DeviceId::new("Pad:Pad MIDI 1"));
         assert!(link.active);
-        assert!(app
-            .status_message
-            .as_deref()
-            .is_some_and(|m| m.starts_with("Linked ")));
+        assert!(app.status.text().is_some_and(|m| m.starts_with("Linked ")));
     }
 
     /// Asks for a link in one pass and draws the Top menu in the next, the
@@ -543,10 +541,7 @@ mod tests {
         assert_eq!(app.links.len(), 1);
         assert_eq!((app.links[0].target, app.links[0].cc), (target, 74));
         assert!(!app.dialogs.links_popup_open, "no dialog opens");
-        assert!(app
-            .status_message
-            .as_deref()
-            .is_some_and(|m| m.starts_with("Linked ")));
+        assert!(app.status.text().is_some_and(|m| m.starts_with("Linked ")));
     }
 
     #[test]
@@ -557,15 +552,15 @@ mod tests {
         knob_menu_asks_for_a_link(&mut fresh);
         assert!(fresh.links.is_empty());
         assert_eq!(
-            fresh.status_message.as_deref(),
+            fresh.status.text(),
             Some("Nothing to link: move a hardware knob first, then pick Link again")
         );
         let mut bare = SlimphonicApp::new(egui::Context::default(), None, None);
         knob_menu_asks_for_a_link(&mut bare);
         assert!(bare.links.is_empty());
         assert!(bare
-            .status_message
-            .as_deref()
+            .status
+            .text()
             .is_some_and(|m| m.starts_with("Nothing to link: move a parameter")));
     }
 
@@ -575,8 +570,8 @@ mod tests {
         press_ctrl_l(&mut app, false);
         assert!(app.links.is_empty());
         assert!(app
-            .status_message
-            .as_deref()
+            .status
+            .text()
             .is_some_and(|m| m.starts_with("Nothing to link")));
     }
 

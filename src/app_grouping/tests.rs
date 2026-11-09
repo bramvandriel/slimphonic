@@ -146,10 +146,10 @@ fn group_is_refused_for_a_grouped_track_or_a_group_with_a_reason() {
     let g = group(&mut app, &[ids[0]]);
     let before = (app.track_order(), all_routes(&app));
     assert_eq!(app.group_tracks(&[ids[0], ids[1]]), None);
-    let msg = app.status_message.clone().unwrap_or_default();
+    let msg = app.status.text().unwrap_or_default().to_string();
     assert!(msg.contains("only top-level tracks"), "{msg}");
     assert_eq!(app.group_tracks(&[g]), None);
-    let msg = app.status_message.clone().unwrap_or_default();
+    let msg = app.status.text().unwrap_or_default().to_string();
     assert!(msg.contains("a Group can't go into another Group"), "{msg}");
     assert_eq!((app.track_order(), all_routes(&app)), before);
     assert!(app.app_undo_stack.is_empty());
@@ -348,7 +348,7 @@ fn an_illegal_drop_snaps_back_with_a_reason() {
         before,
         "nothing moved"
     );
-    let msg = app.status_message.clone().unwrap_or_default();
+    let msg = app.status.text().unwrap_or_default().to_string();
     assert!(msg.contains("can't go into another track"), "{msg}");
     assert!(app.app_undo_stack.is_empty());
     assert!(crate::app_grouping::drop_refused(
@@ -368,7 +368,7 @@ fn a_drop_that_would_make_a_loop_is_refused() {
     let before = (app.track_order(), all_routes(&app), parents(&app));
     assert!(!app.drop_tracks(ids[1], DropSlot::Into(g)));
     assert_eq!((app.track_order(), all_routes(&app), parents(&app)), before);
-    let msg = app.status_message.clone().unwrap_or_default();
+    let msg = app.status.text().unwrap_or_default().to_string();
     assert!(msg.contains("loop"), "{msg}");
 }
 

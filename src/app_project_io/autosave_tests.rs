@@ -230,13 +230,10 @@ fn a_failed_autosave_is_reported_once() {
         nudge_first_control(&app);
         tick(&mut app, 10.0);
         tick(&mut app, 16.0);
-        let first = app.status_message.take().expect("the failure is shown");
+        let first = app.status.take().expect("the failure is shown").text;
         assert!(first.starts_with("Autosave failed"), "{first}");
         tick(&mut app, 22.0);
-        assert_eq!(
-            app.status_message, None,
-            "the same cause is not shown again"
-        );
+        assert_eq!(app.status.text(), None, "the same cause is not shown again");
         std::fs::remove_file(rig.0.join("midi")).unwrap();
         tick(&mut app, 28.0);
         assert!(app.save.autosave.failed.is_none(), "a success clears it");

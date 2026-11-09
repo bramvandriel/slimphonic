@@ -100,7 +100,7 @@ fn a_dropped_txt_is_refused_with_a_line() {
     let undo_depth = app.app_undo_stack.len();
     drop_files(&mut app, &[&path]);
     assert_eq!(
-        app.status_message.as_deref(),
+        app.status.text(),
         Some("slimphonic_os_drop_notes.txt: not an audio or MIDI file")
     );
     assert_eq!(app.app_undo_stack.len(), undo_depth);

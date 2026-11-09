@@ -77,7 +77,7 @@ impl SlimphonicApp {
             (Some(_), false, _) | (Some(_), true, None) => {
                 let sweep = self.eraser_sweep.take().expect("matched Some");
                 if let Some(status) = sweep_status(sweep.clips, sweep.points, sweep.cables) {
-                    self.status_message = Some(status);
+                    self.status.info(status);
                 }
             }
             (None, false, _) | (None, true, None) => {}

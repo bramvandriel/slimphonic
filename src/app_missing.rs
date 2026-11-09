@@ -189,13 +189,14 @@ impl SlimphonicApp {
         match result {
             Ok(()) => {
                 if self.missing_at(target).is_none() {
-                    self.status_message = Some(format!("{} is back.", missing.display_name));
+                    self.status
+                        .info(format!("{} is back.", missing.display_name));
                 }
                 true
             }
             Err(why) => {
                 self.cancel_pending_undo();
-                self.status_message = Some(format!(
+                self.status.warn(format!(
                     "{} is still missing ({}).",
                     missing.display_name,
                     MissingReason::of_failure(&source, why).describe()
@@ -241,7 +242,7 @@ impl SlimphonicApp {
                 track.view.wrapper_tab = tab;
                 track.view.show_editor = editor_was_open;
                 if refused {
-                    self.status_message = Some(format!(
+                    self.status.warn(format!(
                         "{} refused its saved state; loaded its saved parameter values.",
                         missing.display_name
                     ));
@@ -467,7 +468,7 @@ impl SlimphonicApp {
         };
         if let Err(why) = loaded {
             self.cancel_pending_undo();
-            self.status_message = Some(format!("Failed to load {name}: {why}"));
+            self.status.error(format!("Failed to load {name}: {why}"));
             return false;
         }
         self.links.retain(|l| {

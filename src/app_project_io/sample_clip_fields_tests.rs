@@ -134,7 +134,7 @@ fn a_bad_ratio_or_tempo_loads_with_a_line() {
             .unwrap()
             .sample_instances[0];
         assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Ratio(4.0));
-        let msg = opened.status_message.clone().unwrap_or_default();
+        let msg = opened.status.text().unwrap_or_default().to_string();
         assert_eq!(msg.matches("invalid tempo").count(), 1, "got: {msg:?}");
         assert_eq!(msg.matches("stretch ratio").count(), 1, "got: {msg:?}");
         std::fs::remove_dir_all(&dir).ok();
@@ -161,7 +161,7 @@ fn a_project_without_the_stretch_fields_loads_unstretched() {
             .unwrap()
             .sample_instances[0];
         assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Off);
-        assert_eq!(opened.status_message.as_deref(), Some("Project ready."));
+        assert_eq!(opened.status.text(), Some("Project ready."));
         std::fs::remove_dir_all(&dir).ok();
         let _ = std::fs::remove_file(wav);
     });
@@ -197,7 +197,7 @@ fn a_hand_edited_invalid_fade_loads_as_the_default_with_one_warning() {
         assert_eq!(inst.fade_in, ClipFade::default());
         assert_eq!(inst.fade_out, ClipFade::default());
         assert_eq!(inst.gain_db, crate::clip_mix::MAX_GAIN_DB, "clamped");
-        let msg = reopened.status_message.clone().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default().to_string();
         assert_eq!(
             msg.matches("invalid fade or gain").count(),
             1,
@@ -243,7 +243,7 @@ fn a_fade_from_before_the_one_curve_loads_with_the_automatic_curve() {
                 tension: None
             }
         );
-        let msg = reopened.status_message.clone().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default().to_string();
         assert!(!msg.contains("invalid fade"), "got: {msg:?}");
         std::fs::remove_dir_all(&dir).ok();
         let _ = std::fs::remove_file(wav);
@@ -280,7 +280,7 @@ fn an_old_project_s_hidden_sampler_is_ignored_with_one_warning() {
             assert!(matches!(reopened.tracks[idx].slot, InstrumentSlot::Empty));
             assert!(reopened.tracks[idx].kind.supports_sample_clips());
         }
-        let msg = reopened.status_message.clone().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default().to_string();
         assert_eq!(msg.matches("hidden Sampler").count(), 1, "got: {msg:?}");
         std::fs::remove_dir_all(&dir).ok();
     });

@@ -207,7 +207,7 @@ fn project_with_claim_loads_without_the_device() {
             }]
         );
         assert!(other.live_routes().claims.is_empty(), "inactive");
-        let message = other.status_message.clone().unwrap_or_default();
+        let message = other.status.text().unwrap_or_default().to_string();
         assert!(!message.contains("MIDI claim"), "{message}");
         std::fs::remove_dir_all(&dir).ok();
     });

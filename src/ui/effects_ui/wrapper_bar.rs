@@ -519,7 +519,8 @@ impl SlimphonicApp {
             return;
         };
         if let Err(e) = self.web_catalog.prefs.set_gui_scale(&key, percent) {
-            self.status_message = Some(format!("Could not save the plugin scale: {e}"));
+            self.status
+                .error(format!("Could not save the plugin scale: {e}"));
         }
     }
 
@@ -534,7 +535,8 @@ impl SlimphonicApp {
             return;
         };
         if let Err(e) = self.web_catalog.prefs.set_keys_to_plugin(&key, on) {
-            self.status_message = Some(format!("Could not save the keys setting: {e}"));
+            self.status
+                .error(format!("Could not save the keys setting: {e}"));
         }
     }
 
@@ -551,7 +553,8 @@ impl SlimphonicApp {
             return;
         };
         if let Err(e) = self.web_catalog.prefs.set_may_sleep(&key, on) {
-            self.status_message = Some(format!("Could not save the sleep setting: {e}"));
+            self.status
+                .error(format!("Could not save the sleep setting: {e}"));
         }
     }
 
@@ -566,7 +569,8 @@ impl SlimphonicApp {
             return;
         };
         if let Err(e) = self.web_catalog.prefs.set_keep_on_one_core(&key, on) {
-            self.status_message = Some(format!("Could not save the Keep on one core setting: {e}"));
+            self.status
+                .error(format!("Could not save the Keep on one core setting: {e}"));
         }
     }
 }

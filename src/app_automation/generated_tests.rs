@@ -369,11 +369,7 @@ fn a_split_of_a_generated_instance_is_refused_with_a_status_line() {
     app.playhead_beats = 4.0;
     assert!(!app.split_selected_clips_at_playhead());
     assert_eq!(app.tracks[track].automation_instances.len(), 1);
-    assert!(app
-        .status_message
-        .as_deref()
-        .unwrap()
-        .contains("cannot be split"));
+    assert!(app.status.text().unwrap().contains("cannot be split"));
 }
 
 #[test]
@@ -538,8 +534,8 @@ fn a_saved_length_shorter_than_the_fades_is_lifted() {
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(clip(&reopened, id).length_beats, 16.0, "lifted to 2+2 bars");
     assert!(reopened
-        .status_message
-        .as_deref()
+        .status
+        .text()
         .is_some_and(|m| m.contains("shorter than its fades")));
 }
 

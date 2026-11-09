@@ -14,7 +14,7 @@ impl SlimphonicApp {
             .midi_sync
             .choose(choice, self.ui_time, ctx, self.audio.as_ref())
         {
-            self.status_message = Some(message);
+            self.status.warn(message);
         }
     }
 
@@ -25,7 +25,7 @@ impl SlimphonicApp {
             .midi_sync
             .keep_connected(self.ui_time, ctx, self.audio.as_ref())
         {
-            self.status_message = Some(message);
+            self.status.warn(message);
         }
         if self.midi_sync.settings().mode != SyncMode::FollowClock {
             return;
@@ -56,7 +56,7 @@ impl SlimphonicApp {
         );
         if lost && self.playing && !self.midi_sync.loss_reported {
             self.midi_sync.loss_reported = true;
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "External MIDI clock lost; playing on at {:.2} BPM.",
                 self.tempo_bpm
             ));

@@ -84,7 +84,7 @@ fn a_stale_marker_reopens_its_project() {
 
         let mut app = new_app();
         assert_eq!(app.save.home.saved(), Some(rig.0.as_path()));
-        let status = app.status_message.clone().unwrap();
+        let status = app.status.text().unwrap().to_string();
         assert!(status.starts_with("Recovered "), "{status}");
         assert!(status.contains("the last few seconds may be missing"));
         assert!(app.title_suffix().contains("recovered"));
@@ -147,7 +147,7 @@ fn a_reopening_marker_starts_blank_with_a_line() {
 
         let app = new_app();
         assert!(app.save.home.is_unsaved());
-        let status = app.status_message.clone().unwrap();
+        let status = app.status.text().unwrap().to_string();
         assert!(status.contains("stopped while reopening"), "{status}");
         assert!(status.contains("File > Open Recent"));
         assert!(marker_files().is_empty());
@@ -164,7 +164,7 @@ fn a_second_open_of_a_live_folder_is_refused() {
         let mut app = new_app();
         assert!(app.open_project(rig.0.clone()).is_err());
         app.request_open_project(rig.0.clone());
-        let status = app.status_message.clone().unwrap();
+        let status = app.status.text().unwrap().to_string();
         assert!(
             status.ends_with("is open in another Slimphonic window"),
             "{status}"
@@ -281,7 +281,7 @@ fn recovery_places_a_take_the_model_does_not_have() {
         assert_eq!(track.sample_instances.len(), 1);
         assert_eq!(track.sample_instances[0].start_beat, 4.0);
         assert!(app.sample_library.iter().any(|c| c.path == wav));
-        let status = app.status_message.clone().unwrap();
+        let status = app.status.text().unwrap().to_string();
         assert!(status.contains("recovered take take"), "{status}");
     });
 }

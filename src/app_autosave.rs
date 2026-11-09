@@ -44,7 +44,7 @@ impl SlimphonicApp {
     fn autosave_write(&mut self, tier: SaveTier) {
         if let Err(message) = self.save_project(tier) {
             if self.save.autosave.note_failure(self.ui_time, &message) {
-                self.status_message = Some(format!("Autosave failed: {message}"));
+                self.status.error(format!("Autosave failed: {message}"));
             }
         }
     }

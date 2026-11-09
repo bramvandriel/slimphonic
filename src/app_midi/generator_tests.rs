@@ -534,7 +534,7 @@ mod save_and_load {
                 assert_eq!(b.generator.as_ref().unwrap().phase(), phase);
                 assert_eq!(note_tuples(b), note_tuples(a));
                 assert_eq!(b.loop_markers(), a.loop_markers());
-                assert_eq!(reopened.status_message.as_deref(), Some("Project ready."));
+                assert_eq!(reopened.status.text(), Some("Project ready."));
                 std::fs::remove_dir_all(&dir).ok();
             });
         }
@@ -564,7 +564,7 @@ mod save_and_load {
                     note_tuples(&reopened.midi_library[0]),
                     note_tuples(&saved.midi_library[0])
                 );
-                assert!(reopened.status_message.is_some(), "the loss is reported");
+                assert!(reopened.status.text().is_some(), "the loss is reported");
             }
             std::fs::remove_dir_all(&dir).ok();
         });

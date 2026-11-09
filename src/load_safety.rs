@@ -10,7 +10,7 @@
 //!   they can be reported to the user as one combined message, instead
 //!   of either being silently dropped or — the bug this was built to
 //!   fix — overwriting each other one at a time when a naive caller
-//!   sets `status_message` fresh on every failure inside a loop. One
+//!   sets `status` fresh on every failure inside a loop. One
 //!   instance per top-level operation (one per `open_project` call, one
 //!   per MIDI import, ...), threaded through every sub-step of that
 //!   operation, flushed exactly once at the end.

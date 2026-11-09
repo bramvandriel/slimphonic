@@ -119,14 +119,14 @@ impl SlimphonicApp {
     ) -> Option<u64> {
         let track = self.tracks.get(track_idx)?;
         if !track.kind.supports_sample_clips() {
-            self.status_message = Some(format!("{} isn't a sample or recording track — drop a sample on one of those, or an instrument track's Sampler.", track.name));
+            self.status.warn(format!("{} isn't a sample or recording track — drop a sample on one of those, or an instrument track's Sampler.", track.name));
             return None;
         }
         self.push_app_undo();
         let sample_id = match self.find_or_create_sample_clip(path) {
             Ok(id) => id,
             Err(e) => {
-                self.status_message = Some(e);
+                self.status.error(e);
                 self.cancel_pending_undo(); // nothing actually changed
                 return None;
             }
@@ -340,8 +340,8 @@ impl SlimphonicApp {
                     }
                 }
                 Err(e) => {
-                    self.status_message =
-                        Some(format!("Failed to compute a waveform overview: {e}"));
+                    self.status
+                        .error(format!("Failed to compute a waveform overview: {e}"));
                 }
             }
         }
@@ -394,7 +394,7 @@ impl SlimphonicApp {
         let sample_id = match self.find_or_create_sample_clip(path) {
             Ok(id) => id,
             Err(e) => {
-                self.status_message = Some(e);
+                self.status.error(e);
                 self.cancel_pending_undo(); // nothing actually changed
                 return;
             }
@@ -516,7 +516,7 @@ impl SlimphonicApp {
         let scaled = tempo * factor;
         if !crate::time::TEMPO_RANGE.contains(&scaled) {
             let range = crate::time::TEMPO_RANGE;
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "{scaled:.1} BPM is outside {} to {} BPM.",
                 range.start(),
                 range.end()
@@ -542,7 +542,7 @@ impl SlimphonicApp {
             self.time_sig(),
         );
         let Some(found) = found else {
-            self.status_message = Some("No tempo found for this sample.".to_string());
+            self.status.warn("No tempo found for this sample.");
             return;
         };
         if self
@@ -625,7 +625,7 @@ impl SlimphonicApp {
                 {
                     inst.gain_db = 0.0;
                 }
-                self.status_message = Some(gain_text(0.0));
+                self.status.info(gain_text(0.0));
             }
             GainEditKind::Shift(delta) => {
                 let dragged = crate::app_clips::SelectedClipInstance::on_track(
@@ -659,7 +659,7 @@ impl SlimphonicApp {
                     }
                 }
                 if let Some(db) = find(self) {
-                    self.status_message = Some(gain_text(db));
+                    self.status.info(gain_text(db));
                 }
             }
         }
@@ -697,9 +697,9 @@ impl SlimphonicApp {
             crate::sample_preview::PlayOutcome::Cached(buffer) => audio.preview_play(buffer),
             crate::sample_preview::PlayOutcome::Pending => {}
             crate::sample_preview::PlayOutcome::Stream(stream) => audio.preview_play_stream(stream),
-            crate::sample_preview::PlayOutcome::Error(e) => {
-                self.status_message = Some(format!("Failed to preview {}: {e}", path.display()))
-            }
+            crate::sample_preview::PlayOutcome::Error(e) => self
+                .status
+                .error(format!("Failed to preview {}: {e}", path.display())),
         }
     }
 
@@ -721,7 +721,7 @@ impl SlimphonicApp {
                     audio.preview_play(buffer);
                 }
             }
-            Some(Err(e)) => self.status_message = Some(format!("Failed to preview: {e}")),
+            Some(Err(e)) => self.status.error(format!("Failed to preview: {e}")),
             None => {}
         }
     }
@@ -741,7 +741,7 @@ impl SlimphonicApp {
             self.load_wav_as_sampler_impl(idx, path);
             Ok(())
         }) {
-            self.status_message = Some(e);
+            self.status.error(e);
         }
     }
 
@@ -750,7 +750,7 @@ impl SlimphonicApp {
             return;
         };
         if track.kind != TrackKind::Instrument {
-            self.status_message = Some(match track.kind {
+            self.status.warn(match track.kind {
                 TrackKind::Bus => format!("{} is a bus — it has no instrument to load a sample into.", track.name),
                 TrackKind::Group => format!("{} is a group — it has no instrument to load a sample into.", track.name),
                 TrackKind::Sample | TrackKind::Recording => format!("Sample clips on {} aren't supported yet — drop on that track's own lane, or an instrument track's Sampler, or the + slot, for now.", track.name),
@@ -767,7 +767,8 @@ impl SlimphonicApp {
             match audio::load_audio_file_resampled_reporting(path, sample_rate, &mut warnings) {
                 Ok(b) => b,
                 Err(e) => {
-                    self.status_message = Some(format!("Failed to load {}: {e}", path.display()));
+                    self.status
+                        .error(format!("Failed to load {}: {e}", path.display()));
                     return;
                 }
             };
@@ -816,7 +817,7 @@ impl SlimphonicApp {
             return;
         };
         if !track.track.instrument_load_sample(buffer) {
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "{} can't load samples — drop a WAV on an empty track or the + slot instead.",
                 track.name
             ));
@@ -874,7 +875,8 @@ impl SlimphonicApp {
         }
 
         self.select_track(idx);
-        self.status_message = load_warning;
+        self.status
+            .set(crate::app_state::Severity::Warn, load_warning);
     }
 }
 
@@ -1566,7 +1568,7 @@ pub(crate) mod sample_clip_instance_tests {
             14.0,
             "the same dB, each from its own gain"
         );
-        assert_eq!(app.status_message.as_deref(), Some("Gain −6.0 dB"));
+        assert_eq!(app.status.text(), Some("Gain −6.0 dB"));
         // Each clamps on its own.
         app.apply_sample_gain_edit(track_id, shift(order[0], 100.0));
         assert_eq!(gain_of(&app, idx, 0), crate::clip_mix::MAX_GAIN_DB);
@@ -1776,7 +1778,7 @@ mod wav_meta_tests {
             let idx = app.add_track(crate::InstrumentKind::Sampler);
             let wav = wav_with_smpl("smpl_status");
             app.load_wav_as_sampler(idx, &wav);
-            let msg = app.status_message.clone().unwrap_or_default();
+            let msg = app.status.text().unwrap_or_default().to_string();
             assert!(
                 msg.contains("root C2") && msg.contains("loop points loaded (Loop off)"),
                 "got: {msg:?}"
@@ -1823,7 +1825,7 @@ mod wav_meta_tests {
             );
             app.load_wav_as_sampler(idx, &a3);
             assert_eq!(param(&app, idx, "Root Key"), 57.0);
-            let msg = app.status_message.clone().unwrap_or_default();
+            let msg = app.status.text().unwrap_or_default().to_string();
             assert!(msg.contains("(detected)"), "got: {msg:?}");
             std::fs::remove_file(&a3).ok();
             std::fs::remove_file(&noise).ok();
@@ -1866,7 +1868,7 @@ mod wav_meta_tests {
             let wav = wav_with_acid("acid_tempo", 2.0, Some(100.0));
             app.load_wav_as_sampler(idx, &wav);
             assert!((param(&app, idx, "Sample Tempo") - 100.0).abs() < 0.01);
-            let msg = app.status_message.clone().unwrap_or_default();
+            let msg = app.status.text().unwrap_or_default().to_string();
             assert!(msg.contains("tempo 100.0 BPM"), "got: {msg:?}");
             std::fs::remove_file(&wav).ok();
         });
@@ -1883,7 +1885,7 @@ mod wav_meta_tests {
             let wav = wav_with_acid("plain_loop", 2.4, None);
             app.load_wav_as_sampler(idx, &wav);
             assert!((param(&app, idx, "Sample Tempo") - 100.0).abs() < 0.01);
-            let msg = app.status_message.clone().unwrap_or_default();
+            let msg = app.status.text().unwrap_or_default().to_string();
             assert!(
                 !msg.contains("tempo"),
                 "an estimate is not announced: {msg:?}"

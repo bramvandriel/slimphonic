@@ -270,12 +270,12 @@ fn deleting_the_source_track_clears_the_input() {
     rig.app.update_recording();
     assert!(
         rig.app
-            .status_message
-            .as_deref()
+            .status
+            .text()
             .unwrap_or_default()
             .contains("input cleared"),
         "{:?}",
-        rig.app.status_message
+        rig.app.status.text()
     );
 }
 
@@ -337,7 +337,7 @@ fn a_track_input_round_trips_through_the_project_file_and_a_missing_source_is_a_
         .find(|t| t.kind == crate::TrackKind::Recording)
         .unwrap();
     assert!(loaded_rec.audio_input.is_none(), "cleared");
-    let message = app.status_message.as_deref().unwrap_or_default();
+    let message = app.status.text().unwrap_or_default();
     assert!(
         message.starts_with("Project loaded with issues:") && message.contains("9999"),
         "{message}"

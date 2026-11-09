@@ -170,13 +170,13 @@ fn a_midi_file_drop_lands_on_an_instrument_lane_and_a_samples_lane_refuses_it() 
         DragPayload::MidiFile(path.clone()),
         on_lane(sample),
     );
-    let msg = app.status_message.clone().unwrap_or_default();
+    let msg = app.status.text().unwrap_or_default().to_string();
     assert!(msg.contains("takes no MIDI clips"), "{msg}");
     assert!(app.midi_library.is_empty());
     assert_eq!(app.app_undo_stack.len(), undo_depth);
     assert!(app.dragging.is_none());
 
-    app.status_message = None;
+    app.status.clear();
     release_drag_at(
         &mut app,
         &ctx,
@@ -186,7 +186,7 @@ fn a_midi_file_drop_lands_on_an_instrument_lane_and_a_samples_lane_refuses_it() 
     assert_eq!(app.midi_library.len(), 1);
     assert_eq!(app.tracks[inst].midi_instances.len(), 1);
     assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
-    assert_eq!(app.status_message, None);
+    assert_eq!(app.status.text(), None);
     std::fs::remove_file(&path).ok();
 }
 

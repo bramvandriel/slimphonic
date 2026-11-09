@@ -136,7 +136,7 @@ impl SlimphonicApp {
         }
         for lane in removed {
             if let Some(take) = self.takes.midi_takes.remove(&lane) {
-                self.status_message = Some(format!(
+                self.status.info(format!(
                     "{} removed: its MIDI take was discarded",
                     take.track_name
                 ));
@@ -266,7 +266,7 @@ impl SlimphonicApp {
         if names.is_empty() && automation_clips == 0 {
             self.cancel_pending_undo();
             if announce_nothing && self.takes.active_takes.is_empty() {
-                self.status_message = Some("Nothing recorded".to_string());
+                self.status.warn("Nothing recorded");
             }
             return;
         }
@@ -284,7 +284,7 @@ impl SlimphonicApp {
             line.push_str(". ");
             line.push_str(&warning);
         }
-        self.status_message = Some(line);
+        self.status.info(line);
     }
 
     /// One take into a library clip, placed at its start on its track.
@@ -468,7 +468,7 @@ mod midi_record_tests {
         stop(&mut app);
         assert!(app.midi_library.is_empty());
         assert_eq!(app.app_undo_stack.len(), undo_depth, "no undo step");
-        assert_eq!(app.status_message.as_deref(), Some("Nothing recorded"));
+        assert_eq!(app.status.text(), Some("Nothing recorded"));
     }
 
     #[test]
@@ -503,7 +503,7 @@ mod midi_record_tests {
         app.update_midi_recording();
         assert!(app.takes.midi_takes.is_empty());
         assert_eq!(app.midi_library.len(), 1);
-        assert_eq!(app.status_message.as_deref(), Some("Keys take 1"));
+        assert_eq!(app.status.text(), Some("Keys take 1"));
     }
 
     #[test]
@@ -679,7 +679,7 @@ mod midi_record_tests {
         app.update_midi_recording();
         assert!(app.takes.midi_takes.is_empty());
         assert_eq!(
-            app.status_message.as_deref(),
+            app.status.text(),
             Some("Keys removed: its MIDI take was discarded")
         );
         stop(&mut app);

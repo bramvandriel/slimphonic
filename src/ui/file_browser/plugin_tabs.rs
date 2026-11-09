@@ -178,12 +178,14 @@ impl SlimphonicApp {
         }
         if let Some((key, hide)) = row_actions.hide.take() {
             if let Err(e) = self.web_catalog.prefs.set_hidden(&key, hide) {
-                self.status_message = Some(format!("Could not save the plugin visibility: {e}"));
+                self.status
+                    .error(format!("Could not save the plugin visibility: {e}"));
             }
         }
         if let Some((key, category)) = row_actions.category.take() {
             if let Err(e) = self.web_catalog.prefs.set_category(&key, category) {
-                self.status_message = Some(format!("Could not save the plugin category: {e}"));
+                self.status
+                    .error(format!("Could not save the plugin category: {e}"));
             }
         }
         if let Some(catalog_id) = row_actions.uninstall.take() {
@@ -406,7 +408,7 @@ impl SlimphonicApp {
                     if response.clicked() {
                         *select = Some(file.clone());
                         if let Err(e) = self.import_midi_file(file) {
-                            self.status_message = Some(e);
+                            self.status.error(e);
                         }
                     }
                 }

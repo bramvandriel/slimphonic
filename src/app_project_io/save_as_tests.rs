@@ -360,7 +360,7 @@ fn a_corrupt_loop_range_is_dropped_with_a_warning() {
             reopened.open_project(dir.clone()).expect("open");
             assert_eq!(reopened.song_loop.range, None);
             assert_eq!(reopened.transport_start.start_beat, 0.0);
-            let msg = reopened.status_message.clone().unwrap_or_default();
+            let msg = reopened.status.text().unwrap_or_default().to_string();
             assert!(msg.contains("loop range"), "{start}..{end}: {msg:?}");
             std::fs::remove_dir_all(&dir).ok();
         }
@@ -433,7 +433,7 @@ fn note_expressions_and_release_velocity_survive_save_and_reload_by_note() {
         );
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(dir.clone()).expect("open");
-        let msg = reopened.status_message.clone().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default().to_string();
         assert!(!msg.contains("issues"), "a clean load: {msg:?}");
         let notes = &reopened.midi_library[0].notes;
         let by_pitch = |p: u8| notes.iter().find(|n| n.note == p).unwrap();
@@ -492,7 +492,7 @@ fn a_bad_note_expression_entry_is_reported_once_and_skipped() {
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(dir.clone()).expect("open");
-        let msg = reopened.status_message.clone().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default().to_string();
         for needle in [
             "\"tuning\" is not",
             "vibrato",

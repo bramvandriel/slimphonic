@@ -39,7 +39,7 @@ fn free_automation(app: &mut SlimphonicApp, targets: Vec<ParameterId>) -> u64 {
 fn settle(app: &mut SlimphonicApp) {
     app.selection = Selection::None;
     app.app_undo_stack.clear();
-    app.status_message = None;
+    app.status.clear();
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn dropping_a_free_automation_track_onto_a_parent_links_it_or_refuses() {
     assert_eq!(app.track_order(), order);
     assert_eq!(track(&app, foreign).linked_to, None);
     assert!(app.app_undo_stack.is_empty());
-    let message = app.status_message.take().unwrap_or_default();
+    let message = app.status.take().map(|n| n.text).unwrap_or_default();
     assert!(message.contains("Can't link"), "{message}");
     assert!(refused(&app, foreign, DropSlot::Into(ins)));
 
@@ -204,7 +204,7 @@ fn dropping_a_free_automation_track_onto_a_parent_links_it_or_refuses() {
     assert_eq!(app.track_order(), vec![ins, fits, bus, foreign]);
     assert_eq!(track(&app, fits).parent_id, Some(ins));
     assert_eq!(track(&app, fits).linked_to, Some(ins));
-    let message = app.status_message.take().unwrap_or_default();
+    let message = app.status.take().map(|n| n.text).unwrap_or_default();
     assert!(message.contains("now linked"), "{message}");
     assert_eq!(app.app_undo_stack.len(), 1);
     // For good: it never moves on its own again.
@@ -240,7 +240,7 @@ fn deleting_a_parent_says_how_many_linked_tracks_go_and_undo_restores_all() {
     );
     assert_eq!(app.track_order(), vec![keep]);
     assert_eq!(
-        app.status_message.as_deref(),
+        app.status.text(),
         Some("Deleted 1 track with 2 linked automation tracks.")
     );
     assert_eq!(app.app_undo_stack.len(), 1);
@@ -252,10 +252,10 @@ fn deleting_a_parent_says_how_many_linked_tracks_go_and_undo_restores_all() {
     assert_eq!(track_hierarchy::check_invariants(&app.tracks), Ok(()));
 
     // A delete without linked tracks says nothing extra.
-    app.status_message = None;
+    app.status.clear();
     let targets = app.menu_targets(idx(&app, keep));
     app.request_delete_tracks(&targets);
-    assert_eq!(app.status_message, None);
+    assert_eq!(app.status.text(), None);
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn a_replaced_instrument_takes_its_targets_and_a_recording_track_frees_its_child
     assert_eq!(track(&app, linked).automation_targets, vec![volume(synth)]);
     assert_eq!(track(&app, free).automation_targets, vec![volume(other)]);
     assert_eq!(track(&app, linked).linked_to, Some(synth));
-    let message = app.status_message.take().unwrap_or_default();
+    let message = app.status.take().map(|n| n.text).unwrap_or_default();
     assert!(message.contains("2 automation targets"), "{message}");
     app.undo();
     assert_eq!(
@@ -298,7 +298,7 @@ fn a_replaced_instrument_takes_its_targets_and_a_recording_track_frees_its_child
     assert_eq!(track(&app, linked).automation_targets, vec![volume(synth)]);
     assert_eq!(app.track_order(), order);
     assert_eq!(track_hierarchy::check_invariants(&app.tracks), Ok(()));
-    let message = app.status_message.take().unwrap_or_default();
+    let message = app.status.take().map(|n| n.text).unwrap_or_default();
     assert!(
         message.contains("linked automation track is now free"),
         "{message}"

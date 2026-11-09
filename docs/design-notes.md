@@ -519,7 +519,7 @@ Letters are chronological. **Done** (`plans/done/`):
   non-networked app — to reliability: no process isolation exists, so
   a panic anywhere while loading foreign content used to kill the
   whole process, and several load paths silently returned an empty or
-  degenerate result on a real failure with no `status_message` at all.
+  degenerate result on a real failure with no the Status line at all.
   `load_safety.rs`'s two primitives (see "Established conventions"
   below) now back every foreign-content entry point: `midi_file.rs`'s
   event parser replaced raw slice indexing with a bounds-checked
@@ -534,7 +534,7 @@ Letters are chronological. **Done** (`plans/done/`):
   while implementing it — every call site already clamped); and
   `open_project` threads one shared `LoadWarnings` through the whole
   load — previously each bad MIDI clip overwrote the previous one's
-  `status_message`, and a successful load's own "Project ready."
+  the Status line, and a successful load's own "Project ready."
   overwrote all of it again one layer up — validating every by-id and
   by-position cross-reference (MIDI/sample/automation instances,
   automation targets, route targets, sidechain sources) instead of

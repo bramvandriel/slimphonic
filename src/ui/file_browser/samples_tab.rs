@@ -266,7 +266,8 @@ impl SlimphonicApp {
             let removed = self.cleanup_unused_samples();
             self.sample_dir_cache.clear();
             self.preview_decoder.clear();
-            self.status_message = Some(format!("Removed {removed} unused sample file(s)."));
+            self.status
+                .info(format!("Removed {removed} unused sample file(s)."));
         }
     }
 

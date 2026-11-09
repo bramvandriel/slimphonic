@@ -85,15 +85,15 @@ impl SlimphonicApp {
             return true;
         };
         if t.kind == TrackKind::Automation {
-            self.status_message = Some(format!("{} takes no effects.", t.name));
+            self.status.warn(format!("{} takes no effects.", t.name));
             return true;
         }
         if let Some(reason) = t.no_effects_reason() {
-            self.status_message = Some(reason.to_string());
+            self.status.warn(reason.to_string());
             return true;
         }
         if t.is_frozen_with_effects() {
-            self.status_message = Some(unfreeze_to_edit_message(&t.name));
+            self.status.warn(unfreeze_to_edit_message(&t.name));
             return true;
         }
         false
@@ -122,7 +122,7 @@ impl SlimphonicApp {
             return false;
         };
         if target_chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "Effect chain is full (max {}).",
                 effects::MAX_CHAIN_LEN
             ));
@@ -157,8 +157,8 @@ impl SlimphonicApp {
             None => match self.rebuild_effect_slot(&restored) {
                 Ok(slot) => slot,
                 Err(e) => {
-                    self.status_message =
-                        Some(format!("Failed to load {}: {e}", restored.display_name));
+                    self.status
+                        .error(format!("Failed to load {}: {e}", restored.display_name));
                     return false;
                 }
             },
@@ -202,14 +202,14 @@ impl SlimphonicApp {
                 }
             };
             // No notice: the drop is the user's own doing (Bram, 2026-10-28).
-            let status = self.status_message.take();
+            let status = self.status.take();
             self.drop_targets_matching(|o, _| o == owner);
             self.links.retain(|l| {
                 let crate::parameters::ParameterId::PluginParam(o, _) = l.target;
                 o != owner
             });
             self.links_dirty = true;
-            self.status_message = status;
+            self.status.restore(status);
         }
         true
     }
@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(r.app.tracks[auto].automation_targets, vec![aimed(&gate)]);
         assert_eq!(r.app.links.len(), 1);
         assert_eq!(r.app.links[0].target, aimed(&gate));
-        assert_eq!(r.app.status_message, None, "no popup, no warning");
+        assert_eq!(r.app.status.text(), None, "no popup, no warning");
         r.app.undo();
         assert_eq!(r.app.tracks[auto].automation_targets.len(), 2);
         assert_eq!(r.app.links.len(), 2);
@@ -496,7 +496,10 @@ mod tests {
         r.app.tracks[1].frozen = Some(frozen(audio::TapPoint::Wet));
         let name = r.app.tracks[1].name.clone();
         assert!(!r.app.copy_effect_to(track(a), delay.id, track(b)));
-        assert_eq!(r.app.status_message, Some(unfreeze_to_edit_message(&name)));
+        assert_eq!(
+            r.app.status.text().map(str::to_string),
+            Some(unfreeze_to_edit_message(&name))
+        );
         r.app.tracks[1].frozen = None;
         assert!(r.app.copy_effect_to(track(a), delay.id, track(b)));
         r.app.tracks[0].frozen = Some(frozen(audio::TapPoint::Wet));
@@ -504,7 +507,10 @@ mod tests {
         assert!(!r.app.move_effect_to(track(b), moved, track(a)));
         let name = r.app.tracks[0].name.clone();
         assert!(!r.app.move_effect_to(track(a), delay.id, track(b)));
-        assert_eq!(r.app.status_message, Some(unfreeze_to_edit_message(&name)));
+        assert_eq!(
+            r.app.status.text().map(str::to_string),
+            Some(unfreeze_to_edit_message(&name))
+        );
         assert_eq!(r.slots(track(a)).len(), 2);
         // A dry freeze leaves the effects editable.
         r.app.tracks[0].frozen = Some(frozen(audio::TapPoint::Dry));

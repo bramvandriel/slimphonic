@@ -64,7 +64,7 @@ impl LiveRig {
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        panic!("the input never connected: {:?}", self.app.status_message);
+        panic!("the input never connected: {:?}", self.app.status.text());
     }
 
     /// Stops the song and runs until every take is placed.

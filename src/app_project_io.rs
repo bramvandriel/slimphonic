@@ -1,7 +1,7 @@
 //! Project file I/O (new/open/save) plus the sample-folder housekeeping
 //! that runs as part of saving.
 
-use crate::app_state::{AutosaveState, SaveTier, StateOwner};
+use crate::app_state::{AutosaveState, SaveTier, Severity, StateOwner};
 use crate::app_undo::RemovedEffect;
 use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
@@ -791,8 +791,8 @@ impl SlimphonicApp {
         let project_file = project::read(&dir)?;
         refuse_oversized_ids(&project_file)?;
         // One instance for the whole load, flushed once at the end into
-        // `self.status_message` -- every sub-step below records into
-        // this instead of writing `status_message` directly, so several
+        // `self.status` -- every sub-step below records into
+        // this instead of writing `status` directly, so several
         // problems in one project don't overwrite each other down to
         // just the last one (see load_safety.rs's own doc comment).
         let mut warnings = LoadWarnings::default();
@@ -1769,9 +1769,13 @@ impl SlimphonicApp {
         self.mark_freezes_stale_for(&changed);
         audit.finish(&mut warnings);
         self.mark_saved();
-        let mut message = warnings
-            .into_status_message("Project loaded with issues")
-            .unwrap_or_else(|| "Project ready.".to_string());
+        let issues = warnings.into_status_message("Project loaded with issues");
+        let severity = if issues.is_some() {
+            Severity::Warn
+        } else {
+            Severity::Info
+        };
+        let mut message = issues.unwrap_or_else(|| "Project ready.".to_string());
         if let Some(warning) = self.decoded_memory_line() {
             message.push(' ');
             message.push_str(&warning);
@@ -1781,7 +1785,7 @@ impl SlimphonicApp {
                 " Deleted {leftover_cleaned} cleaned-up sample file(s) a crash left behind."
             ));
         }
-        self.status_message = Some(message);
+        self.status.set(severity, Some(message));
         Ok(())
     }
 
@@ -2667,7 +2671,7 @@ impl SlimphonicApp {
                         .unwrap_or_default()
                 })
                 .collect();
-            self.status_message = Some(format!(
+            self.status.error(format!(
                 "Couldn't move {} (a file is in the way or it is gone).",
                 names.join(", ")
             ));

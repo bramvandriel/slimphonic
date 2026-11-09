@@ -74,7 +74,12 @@ impl SlimphonicApp {
                 self.save.marker.written_for = Some(home);
                 self.save.marker.written_takes = takes;
             }
-            Err(e) => eprintln!("Session marker not written: {e}"),
+            Err(e) => {
+                eprintln!("Session marker not written: {e}");
+                self.status.error(format!(
+                    "Crash recovery is off: the session marker was not written ({e})"
+                ));
+            }
         }
     }
 
@@ -206,7 +211,7 @@ impl SlimphonicApp {
 
     /// The Status line a refused open shows.
     pub(crate) fn refuse_open_elsewhere(&mut self, dir: &Path) {
-        self.status_message = Some(format!(
+        self.status.warn(format!(
             "{} is open in another Slimphonic window",
             project_label(dir)
         ));
@@ -235,7 +240,7 @@ impl SlimphonicApp {
         let label = project_label(&dir);
         if marker.stage == Stage::Reopening {
             let _ = std::fs::remove_file(&path);
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "Slimphonic stopped while reopening {label}; File > Open Recent to try again"
             ));
             return;
@@ -253,7 +258,7 @@ impl SlimphonicApp {
         if let Err(e) = self.open_project(dir) {
             self.save.marker.reopening_from = None;
             let _ = std::fs::remove_file(&path);
-            self.status_message = Some(format!("Couldn't reopen {label}: {e}"));
+            self.status.error(format!("Couldn't reopen {label}: {e}"));
             return;
         }
         let from = at.as_ref().map_or(String::new(), |t| format!(" from {t}"));
@@ -263,7 +268,7 @@ impl SlimphonicApp {
             1 => format!("; recovered take {}", takes[0]),
             n => format!("; {n} takes placed ({})", takes.join(", ")),
         };
-        self.status_message = Some(format!(
+        self.status.warn(format!(
             "Recovered {label}{from}; the last few seconds may be missing{takes}"
         ));
         self.save.marker.title_suffix = at.map(|t| {
@@ -315,7 +320,7 @@ impl SlimphonicApp {
         let label = project_label(&dir);
         match self.open_project_keeping_safe_mode(dir) {
             Ok(()) => {
-                self.status_message = Some(format!(
+                self.status.warn(format!(
                     "Safe mode: {} plugins kept but not loaded; File > Open loads them again",
                     self.save.safe_mode_kept
                 ));
@@ -323,7 +328,8 @@ impl SlimphonicApp {
             }
             Err(e) => {
                 self.save.safe_mode = false;
-                self.status_message = Some(format!("Couldn't open {label} in safe mode: {e}"));
+                self.status
+                    .error(format!("Couldn't open {label} in safe mode: {e}"));
             }
         }
     }

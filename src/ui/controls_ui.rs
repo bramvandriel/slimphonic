@@ -68,7 +68,7 @@ impl SlimphonicApp {
         });
         self.dialogs.controls_popup_open = open;
         if failed.is_some() {
-            self.status_message = failed;
+            self.status.set(crate::app_state::Severity::Error, failed);
         }
     }
 }

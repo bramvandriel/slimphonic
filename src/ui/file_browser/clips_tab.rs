@@ -102,7 +102,7 @@ impl SlimphonicApp {
                 match self.rename_midi_clip(midi_id, &desired) {
                     Ok(()) => self.renames.midi_rename.finish(),
                     Err(()) => {
-                        self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
+                        self.status.warn("That name (and every auto-numbered variant of it) is already taken — pick something else.")
                     }
                 }
             }
@@ -315,7 +315,7 @@ impl SlimphonicApp {
                     match self.rename_automation_clip(clip_id, &desired) {
                         Ok(()) => self.renames.automation_rename.finish(),
                         Err(()) => {
-                            self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
+                            self.status.warn("That name (and every auto-numbered variant of it) is already taken — pick something else.")
                         }
                     }
                 }
@@ -468,7 +468,7 @@ impl SlimphonicApp {
                 self.browser_selection.generator_template = None;
                 if enter_pressed {
                     if let Err(e) = self.import_midi_file(&file) {
-                        self.status_message = Some(e);
+                        self.status.error(e);
                     }
                     // Otherwise the Enter stays pending.
                     self.browser_selection.midi_browse = None;
@@ -492,7 +492,7 @@ impl SlimphonicApp {
                 self.browser_selection.midi_browse = None;
                 self.browser_selection.automation_clip = None;
                 if enter_pressed {
-                    self.status_message = Some(TEMPLATE_HINT.to_string());
+                    self.status.info(TEMPLATE_HINT.to_string());
                 }
             }
             None => {}

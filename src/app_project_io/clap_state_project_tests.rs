@@ -161,15 +161,11 @@ fn non_finite_samples_in_a_sampler_sample_are_reported_on_open() {
         ));
         wav_writer::write_wav_f32(&wav, 2, 48_000, &[0.5, f32::NAN, 0.25, 0.0]).unwrap();
         app.load_wav_as_sampler(idx, &wav);
-        assert!(app
-            .status_message
-            .as_deref()
-            .unwrap_or_default()
-            .contains("invalid"));
+        assert!(app.status.text().unwrap_or_default().contains("invalid"));
 
         let dir = empty_dir("nan_sample");
         let reopened = save_and_reopen(&mut app, &dir);
-        let msg = reopened.status_message.as_deref().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default();
         assert!(
             msg.contains("track 1") && msg.contains("1 invalid (NaN or infinite) samples"),
             "got: {msg:?}"
@@ -267,7 +263,7 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
             Some(&*kept_stem),
             "pad 1 still loads"
         );
-        let msg = reopened.status_message.as_deref().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default();
         assert!(
             msg.contains(&format!(
                 "track 1: Drum Kit pad 3 sample not found, pad left empty: {}",
@@ -279,7 +275,7 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
 
         // Saving before the file is back keeps the reference.
         let again = save_and_reopen(&mut reopened, &dir);
-        let msg = again.status_message.as_deref().unwrap_or_default();
+        let msg = again.status.text().unwrap_or_default();
         assert!(
             msg.contains(&gone.display().to_string()),
             "the missing path must survive a save: {msg:?}"
@@ -383,7 +379,7 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
         std::fs::remove_dir_all(&dir).unwrap();
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(moved.clone()).expect("open");
-        let msg = reopened.status_message.as_deref().unwrap_or_default();
+        let msg = reopened.status.text().unwrap_or_default();
         assert!(!msg.contains("not found"), "{msg:?}");
         let names = reopened.tracks[0].track.note_names_cached();
         assert_eq!(

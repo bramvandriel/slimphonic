@@ -186,7 +186,7 @@ fn a_broken_hierarchy_in_a_hand_edited_project_is_reported_and_repaired() {
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
         assert_same_structure(&reloaded);
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("parent"), "{msg}");
         assert!(msg.contains("directly below"), "{msg}");
 
@@ -200,7 +200,7 @@ fn a_broken_hierarchy_in_a_hand_edited_project_is_reported_and_repaired() {
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
         assert_same_structure(&reloaded);
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("can't hold"), "{msg}");
 
         std::fs::remove_dir_all(&dir).ok();
@@ -226,7 +226,7 @@ fn unusable_levels_in_a_hand_edited_project_are_reported_and_clamped() {
         let track = &by_name(&reloaded, "Drums").track;
         assert_eq!(track.output_gain(), VOLUME_MAX);
         assert_eq!(track.pan(), 0.0);
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("volume") && msg.contains("99999"), "{msg}");
         assert!(msg.contains("pan"), "{msg}");
         std::fs::remove_dir_all(&dir).ok();
@@ -267,7 +267,7 @@ fn an_unknown_track_kind_is_reported_and_loads_as_an_instrument() {
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("unknown kind \"Group\""), "{msg}");
         assert!(msg.contains("treated as an instrument"), "{msg}");
         std::fs::remove_dir_all(&dir).ok();
@@ -293,7 +293,7 @@ fn a_link_to_a_missing_track_is_reported() {
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("it was linked to doesn't exist"), "{msg}");
         std::fs::remove_dir_all(&dir).ok();
     });
@@ -324,7 +324,7 @@ fn a_duplicate_track_id_gets_a_fresh_one_and_is_reported() {
         reloaded.open_project(dir.clone()).expect("opens anyway");
         let ids: std::collections::HashSet<u64> = reloaded.tracks.iter().map(|t| t.id).collect();
         assert_eq!(ids.len(), 3, "every track has its own id");
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("already taken"), "{msg}");
         assert_eq!(check_invariants(&reloaded.tracks), Ok(()));
 
@@ -362,7 +362,7 @@ fn heights_and_fold_state_round_trip() {
 
         let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
         fresh.open_project(dir.clone()).expect("open");
-        assert_eq!(fresh.status_message.as_deref(), Some("Project ready."));
+        assert_eq!(fresh.status.text(), Some("Project ready."));
         let g = fresh.tracks.iter().find(|t| t.id == group).unwrap();
         assert!(g.folded);
         assert_eq!(by_name(&fresh, "Verb").height_before_fold, Some(expanded));
@@ -423,7 +423,7 @@ fn invalid_heights_in_a_hand_edited_project_are_reported_and_repaired() {
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.starts_with("Project loaded with issues"), "{msg}");
         assert!(msg.contains("holds no tracks to fold"), "{msg}");
         assert!(msg.contains("no folded track holds it"), "{msg}");
@@ -469,7 +469,7 @@ fn a_routing_loop_in_a_hand_edited_project_is_broken_and_reported() {
         let edges = reloaded.connection_edges();
         let drums_id = by_name(&reloaded, "Drums").id;
         assert!(!edges.contains(&(drums_id, by_name(&reloaded, "Verb").id)));
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("routing loop"), "{msg}");
 
         std::fs::remove_dir_all(&dir).ok();

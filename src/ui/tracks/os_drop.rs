@@ -47,8 +47,10 @@ impl SlimphonicApp {
         }
         match skipped.len() {
             0 => {}
-            1 => self.status_message = Some(format!("{}: not an audio or MIDI file", skipped[0])),
-            n => self.status_message = Some(format!("{n} files skipped")),
+            1 => self
+                .status
+                .warn(format!("{}: not an audio or MIDI file", skipped[0])),
+            n => self.status.warn(format!("{n} files skipped")),
         }
     }
 
@@ -115,7 +117,7 @@ impl SlimphonicApp {
                 match self.drop_midi_file(idx, path, beat) {
                     Ok(id) => Some((idx, id)),
                     Err(e) => {
-                        self.status_message = Some(e);
+                        self.status.error(e);
                         None
                     }
                 }

@@ -202,7 +202,7 @@ impl SlimphonicApp {
             .is_none_or(|at| now.saturating_duration_since(at) >= RESTART_NOTICE_INTERVAL);
         let status = problem.or_else(|| restarted_status(&restarted).filter(|_| notice_due));
         if status.is_some() {
-            self.status_message = status;
+            self.status.set(crate::app_state::Severity::Warn, status);
             self.perf.last_restart_notice = Some(now);
         }
     }
@@ -357,7 +357,7 @@ impl SlimphonicApp {
             eprintln!("[plugin log] {dropped} message(s) dropped: the queue was full");
         }
         if let Some(warning) = crate::audio::take_latency_clamp_warning() {
-            self.status_message = Some(warning);
+            self.status.warn(warning);
         }
         let now = std::time::Instant::now();
         while let Some(message) = plugin_log::GLOBAL_LOG.pop() {
@@ -369,7 +369,7 @@ impl SlimphonicApp {
                 eprintln!("{line}");
             }
             if let Some(status) = self.plugin_log.status_for(&message, now) {
-                self.status_message = Some(status);
+                self.status.warn(status);
             }
         }
     }

@@ -1006,7 +1006,7 @@ mod effect_owner_accent {
             for ((name, was), (_, now)) in before.iter().zip(&after) {
                 assert!((was - now).abs() < 1e-4, "{name}: {was} became {now}");
             }
-            assert_eq!(app.status_message.as_deref(), Some("Reloaded Gate"));
+            assert_eq!(app.status.text(), Some("Reloaded Gate"));
         });
     }
 

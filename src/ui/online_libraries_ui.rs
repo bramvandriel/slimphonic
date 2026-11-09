@@ -640,7 +640,7 @@ impl crate::SlimphonicApp {
     pub(crate) fn open_online_library(&mut self, site: &str) {
         let libs = self.online().libs().clone();
         if let Err(why) = libs {
-            self.status_message = Some(child::refusal(&why));
+            self.status.warn(child::refusal(&why));
             return;
         }
         {

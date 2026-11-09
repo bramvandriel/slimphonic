@@ -335,7 +335,7 @@ fn one_load_warning_per_missing_plugin() {
         again
             .open_project(first.path().to_path_buf())
             .expect("open");
-        let message = again.status_message.clone().unwrap_or_default();
+        let message = again.status.text().unwrap_or_default().to_string();
         // The instrument and the two effects.
         assert_eq!(message.matches("is missing").count(), 3, "{message}");
         drop(reopened);
@@ -357,7 +357,7 @@ fn a_project_with_the_removed_recorder_opens_with_a_missing_plugin_warning() {
         reopened
             .open_project(dir.path().to_path_buf())
             .expect("open");
-        let message = reopened.status_message.clone().unwrap_or_default();
+        let message = reopened.status.text().unwrap_or_default().to_string();
         assert_eq!(message.matches("is missing").count(), 3, "{message}");
         let bus = reopened
             .tracks

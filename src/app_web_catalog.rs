@@ -1207,10 +1207,12 @@ impl SlimphonicApp {
         };
         let mut files_changed = false;
         let mut message = None;
+        let mut severity = crate::app_state::Severity::Info;
         for event in &events {
             match event {
                 WebEvent::Installed { catalog_id } => {
                     files_changed = true;
+                    severity = crate::app_state::Severity::Info;
                     message = Some(format!("Installed {}.", name_of(self, catalog_id)));
                 }
                 WebEvent::Uninstalled {
@@ -1220,6 +1222,7 @@ impl SlimphonicApp {
                 } => {
                     files_changed = true;
                     let name = name_of(self, catalog_id);
+                    severity = crate::app_state::Severity::Info;
                     message = Some(uninstalled_message(&name, *unloads_at_restart, kept));
                 }
                 WebEvent::Failed { catalog_id, reason } => {
@@ -1230,6 +1233,7 @@ impl SlimphonicApp {
                     };
                     // The status bar is transient; the terminal keeps the reason.
                     eprintln!("Web catalogue: {text}");
+                    severity = crate::app_state::Severity::Error;
                     message = Some(text);
                 }
                 WebEvent::Cancelled { .. } => {}
@@ -1239,7 +1243,7 @@ impl SlimphonicApp {
             self.rescan_plugins();
         }
         if message.is_some() {
-            self.status_message = message;
+            self.status.set(severity, message);
         }
     }
 

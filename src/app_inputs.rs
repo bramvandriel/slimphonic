@@ -468,7 +468,8 @@ impl SlimphonicApp {
             channels,
         };
         let output_rate = self.input_rate();
-        self.status_message = Some(format!("Connecting to {}…", source.display_name));
+        self.status
+            .info(format!("Connecting to {}…", source.display_name));
 
         if let Some(track) = self.tracks.get_mut(track_idx) {
             if recording {
@@ -586,7 +587,8 @@ impl SlimphonicApp {
                 track.audio_input = None;
                 track.track.set_input(None);
             }
-            self.status_message = Some(format!("{name}: input cleared, its rope is gone"));
+            self.status
+                .warn(format!("{name}: input cleared, its rope is gone"));
         }
     }
 
@@ -789,7 +791,7 @@ impl SlimphonicApp {
             self.tracks[idx].track.set_input(None);
             self.reconnect_track_input(idx);
         }
-        self.status_message = Some(status);
+        self.status.info(status);
     }
 
     /// When the engine's backend is another one than the inputs were last
@@ -812,9 +814,10 @@ impl SlimphonicApp {
         let recording_note = self
             .finish_all_takes("the audio backend changed")
             .or_else(|| {
-                self.status_message
-                    .clone()
+                self.status
+                    .text()
                     .filter(|s| s.starts_with("Recording stopped:"))
+                    .map(str::to_string)
             });
         // A listing still in flight asked the old backend.
         self.input_sources_rx = None;
@@ -829,8 +832,8 @@ impl SlimphonicApp {
                 bound.len()
             ),
         );
-        if let (Some(note), Some(status)) = (recording_note, &mut self.status_message) {
-            *status = format!("{note} {status}");
+        if let Some(note) = recording_note {
+            self.status.amend(|status| format!("{note} {status}"));
         }
     }
 
@@ -880,9 +883,7 @@ impl SlimphonicApp {
             Ok(job) => self
                 .pending_input_connects
                 .push(PendingInputConnect { track_id, job }),
-            Err(_) => {
-                self.status_message = Some("Failed to start the input connection.".to_string())
-            }
+            Err(_) => self.status.error("Failed to start the input connection."),
         }
     }
 
@@ -911,8 +912,8 @@ impl SlimphonicApp {
             match (track, result) {
                 (Some(track), Ok(capture)) => {
                     track.track.set_input(Some(capture));
-                    self.status_message =
-                        Some(note.unwrap_or_else(|| format!("{} connected", track.name)));
+                    self.status
+                        .info(note.unwrap_or_else(|| format!("{} connected", track.name)));
                     if let Some(InputOrigin::Device { source_name, .. }) =
                         track.audio_input.as_ref().map(|b| &b.origin)
                     {
@@ -921,7 +922,8 @@ impl SlimphonicApp {
                     }
                 }
                 (Some(track), Err(e)) => {
-                    self.status_message = Some(format!("Couldn't connect {}: {e}", track.name));
+                    self.status
+                        .error(format!("Couldn't connect {}: {e}", track.name));
                 }
                 (None, _) => {}
             }
@@ -959,7 +961,7 @@ impl SlimphonicApp {
         });
         for outcome in landed {
             if let Some(status) = outcome.status {
-                self.status_message = Some(status);
+                self.status.info(status);
             }
             self.input_state
                 .gains
@@ -1189,7 +1191,7 @@ impl SlimphonicApp {
         }
         for (track_id, error) in ended {
             self.takes.takes_held_off.insert(track_id);
-            self.status_message = Some(match error {
+            self.status.error(match error {
                 Some(error) => take_error_message(&self.track_name_of(track_id), &error),
                 None => "Recording input disconnected — take stopped".to_string(),
             });
@@ -1280,7 +1282,7 @@ impl SlimphonicApp {
             }
         }
         if let Some((track_id, lost, rate)) = grown {
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "Recording: {} ms of audio lost on {} (the disk fell behind; filled with \
                  silence, so the take stays in time)",
                 lost_ms(lost, rate),
@@ -1294,14 +1296,15 @@ impl SlimphonicApp {
     /// (this frame or a later one), from `anchor`.
     fn start_take(&mut self, track_idx: usize, anchor: StartAnchor) {
         if self.audio.as_ref().is_some_and(|a| a.freewheeling()) {
-            self.status_message = Some("Recording is off while JACK freewheels.".to_string());
+            self.status.warn("Recording is off while JACK freewheels.");
             return;
         }
         let Some(track) = self.tracks.get(track_idx) else {
             return;
         };
         let Some(capture) = track.track.input_capture() else {
-            self.status_message = Some(format!("{}: no input connected yet", track.name));
+            self.status
+                .warn(format!("{}: no input connected yet", track.name));
             return;
         };
         // The capture's own rate, not the engine's: the file holds what the
@@ -1350,7 +1353,7 @@ impl SlimphonicApp {
             .map_or(0, |a| a.transport_stamps().play_stops);
         match TakeWriter::start(capture.clone(), path.clone(), channels, sample_rate) {
             Ok(writer) => {
-                self.status_message = Some(format!("Recording {track_name}…"));
+                self.status.info(format!("Recording {track_name}…"));
                 self.takes.active_takes.insert(
                     track_id,
                     ActiveTake {
@@ -1378,7 +1381,7 @@ impl SlimphonicApp {
                 });
                 self.autosave_hook_take_started(track_id);
             }
-            Err(e) => self.status_message = Some(e),
+            Err(e) => self.status.error(e),
         }
     }
 
@@ -1427,7 +1430,7 @@ impl SlimphonicApp {
             return None;
         }
         let note = format!("Recording stopped: {reason}. The takes are kept.");
-        self.status_message = Some(note.clone());
+        self.status.warn(note.clone());
         Some(note)
     }
 
@@ -1615,7 +1618,7 @@ impl SlimphonicApp {
             }
         }
         if let Some(track_id) = changed {
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "Routing into {} changed during the take; its timing may be off by the change.",
                 self.track_name_of(track_id)
             ));
@@ -1659,7 +1662,8 @@ impl SlimphonicApp {
             .iter()
             .position(|t| t.id == track_id && t.kind.supports_sample_clips());
         if let Some(error) = &error {
-            self.status_message = Some(take_error_message(&self.track_name_of(track_id), error));
+            self.status
+                .error(take_error_message(&self.track_name_of(track_id), error));
         }
         if frames == 0 {
             let _ = std::fs::remove_file(&path);
@@ -1704,7 +1708,7 @@ impl SlimphonicApp {
                 Some(ppm) => format!("{lost}; input clock {ppm:+.0} ppm, corrected"),
                 None => lost,
             };
-            self.status_message = Some(format!(
+            self.status.info(format!(
                 "Recording finished: {} ({}ch, {frames} frames{lost})",
                 path.file_name()
                     .map(|n| n.to_string_lossy().to_string())
@@ -1768,7 +1772,7 @@ impl SlimphonicApp {
             false
         });
         if message.is_some() {
-            self.status_message = message;
+            self.status.set(crate::app_state::Severity::Error, message);
         }
     }
 
@@ -2481,8 +2485,8 @@ pub(crate) mod take_tests {
         );
         assert!(!app.playing, "Record now did not start the transport");
         assert_eq!(
-            app.status_message,
-            Some(format!("Unfreeze {name} to edit it"))
+            app.status.text(),
+            Some(format!("Unfreeze {name} to edit it").as_str())
         );
         app.tracks[idx].frozen = None;
         app.set_track_arm(idx, ArmState::ArmedForPlay);
@@ -2570,7 +2574,7 @@ pub(crate) mod take_tests {
             !capture.recording.load(Ordering::Relaxed),
             "the capture stopped feeding the take"
         );
-        let message = app.status_message.clone().unwrap_or_default();
+        let message = app.status.text().unwrap_or_default().to_string();
         assert!(
             message.contains("stopped") && message.contains("No space left"),
             "{message}"
@@ -2798,7 +2802,7 @@ pub(crate) mod take_tests {
             },
         );
         app.update_recording();
-        let message = app.status_message.clone().unwrap_or_default();
+        let message = app.status.text().unwrap_or_default().to_string();
         let name = app.tracks[idx].name.clone();
         assert!(
             message.contains("20 ms of audio lost on") && message.contains(&name),
@@ -2822,7 +2826,7 @@ pub(crate) mod take_tests {
         app.update_recording();
         producer.produce(&[0.5; BLOCK], 0, 0);
         update_until_no_take(&mut app);
-        let message = app.status_message.clone().unwrap_or_default();
+        let message = app.status.text().unwrap_or_default().to_string();
         assert!(
             message.contains("20 ms lost, filled with silence"),
             "{message}"

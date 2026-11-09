@@ -4,6 +4,7 @@
 
 use super::links_ui::{draw_link_readout, draw_links_dialog, link_readout};
 use super::widgets::popup_title;
+use crate::app_state::{Notice, Severity};
 use crate::edit_history::GestureEdge;
 use crate::ui::icons;
 use std::path::PathBuf;
@@ -488,39 +489,46 @@ impl SlimphonicApp {
                         }
                         let readout = link_readout(moved.as_deref(), touched.as_deref());
                         draw_link_readout(ui, &readout, true);
-                    });
-                    if let Some(msg) = &self.status_message {
-                        ui.colored_label(theme::palette().status_error, msg);
-                    } else if let Some(payload) = &self.dragging {
-                        let what = match payload {
-                            DragPayload::Wav(wav) => wav
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string(),
-                            DragPayload::Instance {
-                                kind: crate::ClipKind::Midi,
-                                ..
-                            }
-                            | DragPayload::MidiFromLibrary(_)
-                            | DragPayload::MidiFile(_)
-                            | DragPayload::NewGenerator(_) => self.dragged_midi_name(payload),
-                            DragPayload::Instance {
-                                kind: crate::ClipKind::Sample,
-                                ..
-                            } => "sample clip".to_string(),
-                            DragPayload::Instance {
-                                kind: crate::ClipKind::Automation,
-                                ..
-                            }
-                            | DragPayload::AutomationFromLibrary(_)
-                            | DragPayload::NewLfoMacher => self.dragged_automation_name(payload),
-                            DragPayload::Plugin(plugin) => plugin.name().to_string(),
-                            DragPayload::EffectSlot { name, .. } => name.clone(),
-                            DragPayload::RouteConnection { .. } => "connection".to_string(),
-                            DragPayload::TrackReorder { .. } => "track".to_string(),
-                        };
-                        let hint = match payload {
+                        // What is left of the row, filled from its left edge.
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if let Some(notice) = self.status.notice().cloned() {
+                                if draw_status_notice(ui, &notice, self.status.opacity(&notice)) {
+                                    self.status.clear();
+                                }
+                            } else if let Some(payload) = &self.dragging {
+                                let what = match payload {
+                                    DragPayload::Wav(wav) => wav
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .to_string(),
+                                    DragPayload::Instance {
+                                        kind: crate::ClipKind::Midi,
+                                        ..
+                                    }
+                                    | DragPayload::MidiFromLibrary(_)
+                                    | DragPayload::MidiFile(_)
+                                    | DragPayload::NewGenerator(_) => {
+                                        self.dragged_midi_name(payload)
+                                    }
+                                    DragPayload::Instance {
+                                        kind: crate::ClipKind::Sample,
+                                        ..
+                                    } => "sample clip".to_string(),
+                                    DragPayload::Instance {
+                                        kind: crate::ClipKind::Automation,
+                                        ..
+                                    }
+                                    | DragPayload::AutomationFromLibrary(_)
+                                    | DragPayload::NewLfoMacher => {
+                                        self.dragged_automation_name(payload)
+                                    }
+                                    DragPayload::Plugin(plugin) => plugin.name().to_string(),
+                                    DragPayload::EffectSlot { name, .. } => name.clone(),
+                                    DragPayload::RouteConnection { .. } => "connection".to_string(),
+                                    DragPayload::TrackReorder { .. } => "track".to_string(),
+                                };
+                                let hint = match payload {
                             DragPayload::Plugin(p) if !p.is_instrument() => {
                                 "drop on the selected track or Master's effect chain"
                             }
@@ -535,14 +543,17 @@ impl SlimphonicApp {
                             }
                             _ => "drop on a track row or the + slot",
                         };
-                        ui.weak(format!("Dragging {what} — {hint}"));
-                    } else if let Some(clip_ref) = self.loaded_clip.as_ref().map(|l| l.clip) {
-                        if let Some(name) = self.clip_libraries().name(clip_ref) {
-                            ui.weak(format!(
-                                "Loaded: {name} — click a track to place another instance"
-                            ));
-                        }
-                    }
+                                ui.weak(format!("Dragging {what} — {hint}"));
+                            } else if let Some(clip_ref) = self.loaded_clip.as_ref().map(|l| l.clip)
+                            {
+                                if let Some(name) = self.clip_libraries().name(clip_ref) {
+                                    ui.weak(format!(
+                                        "Loaded: {name} — click a track to place another instance"
+                                    ));
+                                }
+                            }
+                        });
+                    });
                 });
             });
         if let Some(action) = link_action {
@@ -562,7 +573,7 @@ impl SlimphonicApp {
 
     fn start_blank_project(&mut self) {
         self.reset_to_blank_project();
-        self.status_message = Some("New project.".to_string());
+        self.status.info("New project.");
     }
 
     pub(crate) fn file_open(&mut self) {
@@ -572,12 +583,20 @@ impl SlimphonicApp {
     /// Save; a never-saved project chooses where first, then saves.
     pub(crate) fn file_save(&mut self) {
         if !self.save.home.is_unsaved() {
-            self.status_message = match self.save_project(crate::app_state::SaveTier::Manual) {
-                Ok(issues) => Some(issues.unwrap_or_else(|| "Project saved.".to_string())),
-                Err(e) => Some(format!("Save failed: {e}")),
-            };
+            match self.save_project(crate::app_state::SaveTier::Manual) {
+                Ok(issues) => self.post_save_result(issues),
+                Err(e) => self.status.error(format!("Save failed: {e}")),
+            }
         } else {
             self.file_save_as();
+        }
+    }
+
+    /// A save that worked: its load-safety issues as a Warn, else "Project saved.".
+    fn post_save_result(&mut self, issues: Option<String>) {
+        match issues {
+            Some(issues) => self.status.warn(issues),
+            None => self.status.info("Project saved."),
         }
     }
 
@@ -678,7 +697,7 @@ impl SlimphonicApp {
                         // Stat fresh: the file could have been renamed or
                         // deleted since the menu opened.
                         if entry.path.join("project.json").is_file() {
-                            // open_project sets its own status_message on
+                            // open_project sets its own status on
                             // success (a plain "ready" or any load
                             // warnings) -- only its Err case needs
                             // reporting here.
@@ -1058,12 +1077,14 @@ impl SlimphonicApp {
             }
             if let Some((index, on)) = toggled {
                 if let Err(e) = self.midi.set_enabled(index, on) {
-                    self.status_message = Some(format!("Couldn't save the MIDI devices: {e}"));
+                    self.status
+                        .error(format!("Couldn't save the MIDI devices: {e}"));
                 }
             }
             if let Some((index, on)) = mpe_toggled {
                 if let Err(e) = self.midi.set_mpe(index, on) {
-                    self.status_message = Some(format!("Couldn't save the MIDI devices: {e}"));
+                    self.status
+                        .error(format!("Couldn't save the MIDI devices: {e}"));
                 }
             }
             if let Some((from, to)) = reassign {
@@ -1120,12 +1141,12 @@ impl SlimphonicApp {
                     for rate in options {
                         if ui.selectable_label(current == Some(rate), format!("{rate}")).clicked() && current != Some(rate) {
                             if let Some(reason) = stream_change_blocked {
-                                self.status_message = Some(reason.to_string());
+                                self.status.warn(reason.to_string());
                             } else if let Some(audio) = &mut self.audio {
-                                self.status_message = match audio.set_sample_rate(rate) {
-                                    Ok(()) => None,
-                                    Err(e) => Some(format!("Failed to change sample rate: {e}")),
-                                };
+                                match audio.set_sample_rate(rate) {
+                                    Ok(()) => self.status.clear(),
+                                    Err(e) => self.status.error(format!("Failed to change sample rate: {e}")),
+                                }
                             }
                         }
                     }
@@ -1148,19 +1169,20 @@ impl SlimphonicApp {
                         if ui.selectable_label(self.buffer_size_frames == option, label).clicked() && self.buffer_size_frames != option {
                             let rebuilds = self.audio.as_ref().is_none_or(|a| a.buffer_change_needs_rebuild());
                             if let Some(reason) = stream_change_blocked_reason(take_running, rebuilds) {
-                                self.status_message = Some(reason.to_string());
+                                self.status.warn(reason.to_string());
                             } else if let Some(audio) = &mut self.audio {
                                 let force_was_active = audio.buffer_force_active();
                                 match audio.set_buffer_size(option) {
                                     Ok(()) => {
                                         self.buffer_size_frames = audio.buffer_size_frames;
-                                        self.status_message = if rebuilds {
-                                            None
-                                        } else {
-                                            applied_buffer_status(option, force_was_active)
-                                        };
+                                        self.status.set(
+                                            Severity::Info,
+                                            (!rebuilds)
+                                                .then(|| applied_buffer_status(option, force_was_active))
+                                                .flatten(),
+                                        );
                                     }
-                                    Err(e) => self.status_message = Some(format!("Failed to change buffer size: {e}")),
+                                    Err(e) => self.status.error(format!("Failed to change buffer size: {e}")),
                                 }
                             }
                         }
@@ -1211,23 +1233,23 @@ impl SlimphonicApp {
                 }
                 if let Some(option) = backend_choice {
                     if let Some(reason) = stream_change_blocked {
-                        self.status_message = Some(reason.to_string());
+                        self.status.warn(reason.to_string());
                     } else if let Some(audio) = &mut self.audio {
-                        self.status_message = Some(match audio.set_backend_policy(option.policy()) {
+                        match audio.set_backend_policy(option.policy()) {
                             Ok(()) => match crate::settings::save_backend(option) {
-                                Ok(()) => format!("Audio backend: {}", running_backend_label(&audio.backend_name())),
-                                Err(e) => format!("Audio backend switched, but saving the choice failed: {e}"),
+                                Ok(()) => self.status.info(format!("Audio backend: {}", running_backend_label(&audio.backend_name()))),
+                                Err(e) => self.status.warn(format!("Audio backend switched, but saving the choice failed: {e}")),
                             },
-                            Err(e) => format!("Could not switch the audio backend: {e}"),
-                        });
+                            Err(e) => self.status.error(format!("Could not switch the audio backend: {e}")),
+                        }
                     }
                 }
                 if backend_retry {
                     if let Some(audio) = &mut self.audio {
-                        self.status_message = Some(match audio.retry_backend() {
-                            Ok(()) => format!("Audio backend: {}", running_backend_label(&audio.backend_name())),
-                            Err(e) => format!("Could not retry the preferred audio backend: {e}"),
-                        });
+                        match audio.retry_backend() {
+                            Ok(()) => self.status.info(format!("Audio backend: {}", running_backend_label(&audio.backend_name()))),
+                            Err(e) => self.status.error(format!("Could not retry the preferred audio backend: {e}")),
+                        }
                     }
                 }
 
@@ -1288,7 +1310,8 @@ impl SlimphonicApp {
         if threads != self.threads {
             self.threads = threads;
             if let Err(e) = crate::settings::save_threads(threads) {
-                self.status_message = Some(format!("Could not save the Threads setting: {e}"));
+                self.status
+                    .error(format!("Could not save the Threads setting: {e}"));
             }
         }
         if self.threads == crate::settings::Threads::Auto {
@@ -1647,7 +1670,7 @@ impl SlimphonicApp {
             Some(PickerAction::Confirm(dir)) => {
                 self.folder_picker = None;
                 match mode {
-                    // open_project sets its own status_message on
+                    // open_project sets its own status on
                     // success (a plain "ready" or any load warnings) --
                     // only its Err case needs reporting here.
                     PickerMode::Open => {
@@ -1662,16 +1685,11 @@ impl SlimphonicApp {
                         let saved = self.save_project_as(dir);
                         let started =
                             saved.is_ok() && std::mem::take(&mut self.save.new_after_save);
-                        self.status_message = match saved {
-                            Ok(_) if started => {
-                                self.start_blank_project();
-                                self.status_message.take()
-                            }
-                            Ok(issues) => {
-                                Some(issues.unwrap_or_else(|| "Project saved.".to_string()))
-                            }
-                            Err(e) => Some(format!("Save failed: {e}")),
-                        };
+                        match saved {
+                            Ok(_) if started => self.start_blank_project(),
+                            Ok(issues) => self.post_save_result(issues),
+                            Err(e) => self.status.error(format!("Save failed: {e}")),
+                        }
                     }
                 }
             }
@@ -1682,6 +1700,27 @@ impl SlimphonicApp {
             None => {}
         }
     }
+}
+
+/// The Status bar's notice: Info in the text colour, fading out; Warn and Error in their
+/// palette colours. True when it was clicked, which dismisses it.
+fn draw_status_notice(ui: &mut egui::Ui, notice: &Notice, opacity: f32) -> bool {
+    let palette = theme::palette();
+    let color = match notice.severity {
+        Severity::Info => ui.visuals().text_color(),
+        Severity::Warn => palette.status_warn,
+        Severity::Error => palette.status_error,
+    };
+    if notice.severity == Severity::Info {
+        // Nothing else repaints an idle window while the fade runs.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+    }
+    let text = egui::RichText::new(&notice.text).color(color.gamma_multiply(opacity));
+    // not a pill: status text
+    ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 /// One clock mode's row in the sync menu: a radio that switches to the
@@ -1908,7 +1947,7 @@ impl SlimphonicApp {
     /// stays as it was and nothing else would show that anything happened.
     pub(crate) fn report_open_failure(&mut self, name: &str, reason: String) {
         let message = format!("Couldn't open \"{name}\": {reason}");
-        self.status_message = Some(message.clone());
+        self.status.error(message.clone());
         self.dialogs.open_failure = Some(message);
     }
 
@@ -1949,7 +1988,7 @@ impl SlimphonicApp {
         if answer == 0 {
             // Part of the tempo edit's step: one undo takes both back.
             let moved = self.within_last_undo_step(|app| app.restretch_sample_clips(old, new));
-            self.status_message = Some(format!(
+            self.status.info(format!(
                 "Restretched {moved} sample clip(s) to the new tempo"
             ));
         }
@@ -2026,7 +2065,7 @@ impl SlimphonicApp {
         match (self.save.home.is_unsaved(), answer) {
             (false, 0) => match self.save_project(crate::app_state::SaveTier::Manual) {
                 Ok(_) => self.quit_now(ctx),
-                Err(e) => self.status_message = Some(format!("Save failed: {e}")),
+                Err(e) => self.status.error(format!("Save failed: {e}")),
             },
             (true, 0) => {
                 self.discard_unsaved_home();
@@ -2034,8 +2073,8 @@ impl SlimphonicApp {
             }
             (true, 1) => {
                 self.folder_picker = Some(FolderPicker::new(PickerMode::SaveAs, None));
-                self.status_message =
-                    Some("Choose where to save the project, then quit again.".to_string());
+                self.status
+                    .warn("Choose where to save the project, then quit again.");
             }
             _ => {}
         }
@@ -2112,7 +2151,7 @@ impl SlimphonicApp {
         if self.save.home.is_unsaved() {
             self.discard_unsaved_home();
         } else if let Err(e) = self.save_project(crate::app_state::SaveTier::Manual) {
-            self.status_message = Some(format!("Save failed: {e}"));
+            self.status.error(format!("Save failed: {e}"));
             return;
         }
         self.open_project_reporting(dir);
@@ -2139,7 +2178,7 @@ impl SlimphonicApp {
         match (self.save.home.is_unsaved(), answer) {
             (false, 0) => match self.save_project(crate::app_state::SaveTier::Manual) {
                 Ok(_) => self.start_blank_project(),
-                Err(e) => self.status_message = Some(format!("Save failed: {e}")),
+                Err(e) => self.status.error(format!("Save failed: {e}")),
             },
             (true, 0) => {
                 self.discard_unsaved_home();
@@ -2148,8 +2187,8 @@ impl SlimphonicApp {
             (true, 1) => {
                 self.save.new_after_save = true;
                 self.file_save_as();
-                self.status_message =
-                    Some("Choose where to save the project; the new project starts after.".into());
+                self.status
+                    .warn("Choose where to save the project; the new project starts after.");
             }
             _ => {}
         }
@@ -2252,7 +2291,7 @@ mod quit_tests {
         assert!(app.tracks.is_empty() && app.save.home.is_unsaved());
         assert!(app.app_undo_stack.is_empty() && !app.dialogs.new_project_dialog_open);
         assert!(!app.has_unsaved_work());
-        assert_eq!(app.status_message.as_deref(), Some("New project."));
+        assert_eq!(app.status.text(), Some("New project."));
     }
 
     #[test]
@@ -2350,8 +2389,8 @@ mod quit_tests {
             let _ = std::fs::remove_file(&dir.0);
             assert!(!app.save.quit_allowed);
             assert!(app
-                .status_message
-                .as_deref()
+                .status
+                .text()
                 .is_some_and(|m| m.starts_with("Save failed")));
         });
     }
@@ -2539,7 +2578,7 @@ mod cpu_popup_tests {
     }
 
     /// Where the frame painted the text `wanted`.
-    fn text_rect(output: &egui::FullOutput, wanted: &str) -> Option<egui::Rect> {
+    pub(super) fn text_rect(output: &egui::FullOutput, wanted: &str) -> Option<egui::Rect> {
         fn find(shape: &egui::Shape, wanted: &str) -> Option<egui::Rect> {
             match shape {
                 egui::Shape::Text(t) if t.galley.text() == wanted => Some(t.visual_bounding_rect()),
@@ -3091,5 +3130,92 @@ mod stream_change_tests {
         let forced = backend_row_state(BackendPolicy::Only(jack), jack, true, jack);
         assert!(forced.read_only && !forced.retry_shown);
         assert!(backend_row_state(BackendPolicy::Auto, cpal, true, jack).read_only);
+    }
+}
+
+#[cfg(test)]
+mod status_bar_tests {
+    use super::cpu_popup_tests::text_rect;
+    use crate::SlimphonicApp;
+    use eframe::egui;
+
+    static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut SlimphonicApp,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 800.0),
+            )),
+            // Each frame later than the last, so egui sees the press and the release apart.
+            time: Some(FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as f64 * 0.05),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| app.draw_top_bar(ctx))
+    }
+
+    /// The colour the frame painted `wanted` in.
+    fn text_color(output: &egui::FullOutput, wanted: &str) -> egui::Color32 {
+        fn find(shape: &egui::Shape, wanted: &str) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == wanted => {
+                    Some(t.galley.job.sections[0].format.color)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, wanted)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|c| find(&c.shape, wanted))
+            .unwrap_or_else(|| panic!("{wanted:?} was not painted"))
+    }
+
+    #[test]
+    fn the_bar_draws_each_severity_in_its_colour() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let palette = crate::theme::palette();
+        app.status.info("an info");
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert_eq!(
+            text_color(&output, "an info"),
+            ctx.style().visuals.text_color()
+        );
+        app.status.warn("a warning");
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert_eq!(text_color(&output, "a warning"), palette.status_warn);
+        app.status.error("an error");
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert_eq!(text_color(&output, "an error"), palette.status_error);
+    }
+
+    #[test]
+    fn a_click_on_the_status_bar_clears_a_warning() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.status.warn("a warning");
+        let output = (0..4)
+            .map(|_| frame(&ctx, &mut app, Vec::new()))
+            .last()
+            .unwrap();
+        let at = text_rect(&output, "a warning").expect("painted").center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, &mut app, vec![button(true)]);
+        assert!(app.status.text().is_some(), "a press alone keeps it");
+        frame(&ctx, &mut app, vec![button(false)]);
+        assert_eq!(app.status.text(), None);
     }
 }

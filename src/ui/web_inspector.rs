@@ -450,7 +450,7 @@ pub(super) fn run_button(
                 .entry(id)
                 .and_then(|e| e.source.clone());
             if let Some(Err(message)) = url.map(|u| open_url(ctx, &u)) {
-                app.status_message = Some(message);
+                app.status.error(message);
             }
         }
         other => {
@@ -488,7 +488,7 @@ impl SlimphonicApp {
         }
         if clicks.open_license {
             if let Err(message) = open_url(ctx, &entry.license.url) {
-                self.status_message = Some(message);
+                self.status.error(message);
             }
         }
     }

@@ -353,10 +353,7 @@ fn undo_after_repicking_restores_the_state(
             Arc::ptr_eq(&clap_handle(&app, idx), &repicked),
             "instance kept"
         );
-        assert!(app
-            .status_message
-            .as_deref()
-            .is_none_or(|m| !m.contains("refused")));
+        assert!(app.status.text().is_none_or(|m| !m.contains("refused")));
         assert_eq!(encoded(&app, idx), first, "the first state is back");
         app.graceful_shutdown_plugins();
     });

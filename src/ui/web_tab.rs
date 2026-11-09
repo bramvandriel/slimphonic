@@ -546,7 +546,7 @@ pub(super) fn apply(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, acti
         RowAction::OpenLink | RowAction::OpenHomepage => {
             if let Some(url) = url_of(app, action == RowAction::OpenHomepage) {
                 if let Err(message) = open_url(ctx, &url) {
-                    app.status_message = Some(message);
+                    app.status.error(message);
                 }
             }
         }

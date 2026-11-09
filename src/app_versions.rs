@@ -278,7 +278,7 @@ impl SlimphonicApp {
         copy_parts(&version.path, &dir, Durability::Synced, true)?;
         prune(&dir);
         self.open_project(dir)?;
-        self.status_message = Some(format!("Reverted to {}", version.label()));
+        self.status.info(format!("Reverted to {}", version.label()));
         Ok(())
     }
 
@@ -309,7 +309,7 @@ impl SlimphonicApp {
         if let Some(version) = chosen {
             self.dialogs.revert_open = false;
             if let Err(e) = self.revert_to(&version) {
-                self.status_message = Some(format!("Revert failed: {e}"));
+                self.status.error(format!("Revert failed: {e}"));
             }
         } else if close {
             self.dialogs.revert_open = false;

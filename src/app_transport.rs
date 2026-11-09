@@ -416,13 +416,13 @@ impl SlimphonicApp {
 }
 
 impl SlimphonicApp {
-    /// Tells the user, via `status_message`, when the audio thread isn't
+    /// Tells the user, via the Status line, when the audio thread isn't
     /// real-time and when a real-time thread overran its `RLIMIT_RTTIME`
     /// (see `realtime_status_message`).
     pub(crate) fn check_realtime_status(&mut self) {
         let status = crate::rt_priority::rt_status();
         if let Some(message) = realtime_status_message(&status, &mut self.perf.rt_warnings) {
-            self.status_message = Some(message.to_string());
+            self.status.warn(message.to_string());
         }
     }
 
@@ -479,34 +479,35 @@ impl SlimphonicApp {
             let reason = report.attempts.last().map_or("", |(_, e)| e.as_str());
             format!("Fell back to {}: {reason}", report.backend)
         });
-        self.status_message = match rebuilt {
+        match rebuilt {
             Ok(()) => {
                 eprintln!(
                     "[{}] AUDIO WATCHDOG: stream rebuilt successfully",
                     timestamp_str()
                 );
-                Some(if let Some(reason) = &backend_reason {
+                self.status.warn(if let Some(reason) = &backend_reason {
                     format!("Audio stream was reset: {reason} (see terminal)")
                 } else if internal_error {
                     "Audio engine hit an internal error and was restarted (see terminal)."
                         .to_string()
                 } else {
                     "Audio stream stalled — reconnected (see terminal).".to_string()
-                })
+                });
             }
             Err(e) => {
                 eprintln!(
                     "[{}] AUDIO WATCHDOG: stream rebuild FAILED: {e}",
                     timestamp_str()
                 );
-                Some(format!("Audio stream stalled and could not reconnect: {e}"))
+                self.status
+                    .error(format!("Audio stream stalled and could not reconnect: {e}"));
             }
-        };
-        if let (Some(fell_back), Some(status)) = (fell_back, &mut self.status_message) {
-            *status = format!("{status} {fell_back}");
         }
-        if let (Some(note), Some(status)) = (recording_note, &mut self.status_message) {
-            *status = format!("{note} {status}");
+        if let Some(fell_back) = fell_back {
+            self.status.amend(|status| format!("{status} {fell_back}"));
+        }
+        if let Some(note) = recording_note {
+            self.status.amend(|status| format!("{note} {status}"));
         }
         // Fresh window either way, so a failed rebuild retries after a full
         // timeout, not every frame.
@@ -519,7 +520,7 @@ impl SlimphonicApp {
             self.perf.watchdog_failures = self.perf.watchdog_failures.saturating_add(1);
             if self.perf.watchdog_failures >= 2 {
                 let next = watchdog_wait_secs(WATCHDOG_TIMEOUT_SECS, self.perf.watchdog_failures);
-                self.status_message = Some(format!(
+                self.status.warn(format!(
                     "The audio output device sends no audio (unplugged or stuck?). \
                      Retrying every {next:.0} s; reconnecting the device or picking \
                      another output usually helps."

@@ -418,7 +418,7 @@ impl SlimphonicApp {
         }
         self.open_editor(EditorWindow::PianoRoll(id));
         if let Some(msg) = warnings.into_status_message(&format!("Imported {}", path.display())) {
-            self.status_message = Some(msg);
+            self.status.warn(msg);
         }
         Ok(id)
     }
@@ -443,7 +443,7 @@ impl SlimphonicApp {
             });
             if let Some(msg) = warnings.into_status_message(&format!("Imported {}", path.display()))
             {
-                self.status_message = Some(msg);
+                self.status.warn(msg);
             }
             Ok(id)
         })
@@ -782,7 +782,8 @@ impl SlimphonicApp {
             self.set_generator(clip_id, generator);
         }
         if output.status.is_some() {
-            self.status_message = output.status;
+            self.status
+                .set(crate::app_state::Severity::Warn, output.status);
         }
     }
 
@@ -2101,10 +2102,7 @@ mod group_midi_tests {
         let group_idx = app.tracks.iter().position(|t| t.id == group).unwrap();
         app.create_midi_instance(group_idx, 7, 0.0);
         app.start_clip_preview(7);
-        assert!(app
-            .status_message
-            .as_deref()
-            .is_some_and(|m| m.contains("16 of 18")));
+        assert!(app.status.text().is_some_and(|m| m.contains("16 of 18")));
     }
 
     #[test]

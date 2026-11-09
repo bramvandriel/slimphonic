@@ -146,6 +146,8 @@ impl SlimphonicApp {
         // Remembered whether or not the render goes through.
         if let Err(e) = crate::settings::save_export_settings(&dlg.choices.to_settings()) {
             eprintln!("[export] settings not saved: {e}");
+            self.status
+                .error(format!("The export choices were not saved: {e}"));
         }
         if let Err(e) = std::fs::create_dir_all(&request.out_dir) {
             dlg.notice = Some(format!(
@@ -276,20 +278,21 @@ impl SlimphonicApp {
         };
         if run.offline_plugins {
             if let Some(note) = self.restore_after_render() {
-                self.status_message = Some(note);
+                self.status.warn(note);
             }
         }
         if let Some(pass) = run.pass {
             let secs = pass.secs;
             self.end_export_pass(pass);
             if end.result.is_ok() {
-                self.status_message = Some(format!(
+                self.status.info(format!(
                     "Exported with external hardware (real-time pass {secs} s)"
                 ));
             }
         }
         if let Some(e) = &end.stream_error {
-            self.status_message = Some(format!("The audio device could not be reopened: {e}"));
+            self.status
+                .error(format!("The audio device could not be reopened: {e}"));
         }
         let lost_blocks = end.lost_blocks();
         match end.result {

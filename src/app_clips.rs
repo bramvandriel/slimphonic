@@ -1264,7 +1264,7 @@ impl SlimphonicApp {
                 .filter_map(|(owner, sel, _)| Some((owner.track_idx()?, sel)))
                 .any(|(idx, sel)| self.splits_generated_clip(idx, *sel))
             {
-                self.status_message = Some("A generated clip cannot be split yet.".to_string());
+                self.status.warn("A generated clip cannot be split yet.");
             }
             return false;
         }

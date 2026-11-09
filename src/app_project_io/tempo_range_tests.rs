@@ -57,7 +57,7 @@ fn a_project_file_with_a_tempo_of_1000_opens_at_300() {
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(dir.0.clone()).expect("open");
         assert_eq!(reopened.tempo_bpm, 300.0);
-        let message = reopened.status_message.clone().unwrap();
+        let message = reopened.status.text().unwrap().to_string();
         assert!(message.contains("1000 BPM is outside"), "{message}");
     });
 }

@@ -312,7 +312,7 @@ impl SlimphonicApp {
         }
         if targets.is_empty() {
             if !skipped.is_empty() {
-                self.status_message = Some(format!(
+                self.status.warn(format!(
                     "Nothing to bake: {} can't be baked this way.",
                     joined(&skipped)
                 ));
@@ -691,7 +691,7 @@ impl SlimphonicApp {
             (true, None) => self.begin_freeze_run(pending.targets, RunPurpose::Bake),
             (true, Some(baked)) => {
                 let line = self.finish_bake_with(baked, pending.notes);
-                self.status_message = Some(line);
+                self.status.info(line);
             }
             (false, ready) => {
                 for b in ready.iter().flatten() {
@@ -699,7 +699,7 @@ impl SlimphonicApp {
                 }
                 self.bake.skipped.clear();
                 if ready.is_some() {
-                    self.status_message = Some("Bake cancelled.".to_string());
+                    self.status.info("Bake cancelled.");
                 }
             }
         }
@@ -810,11 +810,7 @@ mod tests {
             // What the per-frame pass does.
             self.app.publish_midi_notes(4.0);
             self.app.begin_bake(&[self.id], tap);
-            assert!(
-                self.app.freeze.is_running(),
-                "{:?}",
-                self.app.status_message
-            );
+            assert!(self.app.freeze.is_running(), "{:?}", self.app.status.text());
             finish(&mut self.app);
         }
 
@@ -923,7 +919,7 @@ mod tests {
         assert_eq!(r.track().sample_instances[0].start_beat, expected);
         assert_eq!(r.samples(), vec!["Lead dry baked 1.wav".to_string()]);
         assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
-        assert_eq!(r.app.status_message.as_deref(), Some("Baked Lead dry."));
+        assert_eq!(r.app.status.text(), Some("Baked Lead dry."));
     }
 
     #[test]
@@ -1086,7 +1082,7 @@ mod tests {
                 r.track().kind,
                 TrackKind::Sample,
                 "{:?}",
-                r.app.status_message
+                r.app.status.text()
             );
             let file = only_file(&r);
             let stamp = std::fs::metadata(&file).unwrap().modified().unwrap();
@@ -1148,7 +1144,7 @@ mod tests {
         // The clip player gets the sample from its decode worker.
         r.app.settle_clip_audio();
         r.app.begin_freeze(&[r.id], TapPoint::Wet);
-        assert!(r.app.freeze.is_running(), "{:?}", r.app.status_message);
+        assert!(r.app.freeze.is_running(), "{:?}", r.app.status.text());
         finish(&mut r.app);
         let after = samples_of(&r.app.frozen_path(r.id, 2));
         let baked = samples_of(&only_file(&r));
@@ -1295,7 +1291,7 @@ mod tests {
     /// render.
     fn run_to_the_end(r: &mut Rig) {
         r.app.publish_midi_notes(4.0);
-        assert!(r.app.freeze.is_running(), "{:?}", r.app.status_message);
+        assert!(r.app.freeze.is_running(), "{:?}", r.app.status.text());
         finish(&mut r.app);
     }
 
@@ -1437,7 +1433,7 @@ mod tests {
         r.app.answer_bake(true);
         assert_eq!(r.track().kind, TrackKind::Sample);
         assert!(r.track().midi_claims.is_empty());
-        assert_eq!(r.app.status_message.as_deref(), Some("Baked Grew."));
+        assert_eq!(r.app.status.text(), Some("Baked Grew."));
         assert_eq!(r.app.app_undo_stack.len(), 1);
     }
 
@@ -1533,7 +1529,7 @@ mod tests {
                 "Second baked 1.wav".to_string()
             ]
         );
-        assert_eq!(r.app.status_message.as_deref(), Some("Baked 2 tracks."));
+        assert_eq!(r.app.status.text(), Some("Baked 2 tracks."));
         r.app.undo();
         assert_eq!(r.track().kind, TrackKind::Instrument);
         assert_eq!(r.app.tracks[idx2].kind, TrackKind::Instrument);
@@ -1550,7 +1546,7 @@ mod tests {
         assert_eq!(r.track().kind, TrackKind::Sample);
         assert_eq!(r.app.tracks[idx2].kind, TrackKind::Sample);
         assert_eq!(r.samples(), vec!["Synth baked 1.wav".to_string()]);
-        let message = r.app.status_message.clone().unwrap_or_default();
+        let message = r.app.status.text().unwrap_or_default().to_string();
         assert!(message.starts_with("Baked Synth."), "{message}");
         assert!(message.contains("Skipped Loop"), "{message}");
     }
@@ -1605,7 +1601,7 @@ mod tests {
         assert!(r.track().is_frozen());
         r.app.app_undo_stack.clear();
         r.bake(TapPoint::Wet);
-        assert!(!r.track().is_frozen(), "{:?}", r.app.status_message);
+        assert!(!r.track().is_frozen(), "{:?}", r.app.status.text());
         assert_eq!(r.track().kind, TrackKind::Sample);
         assert!(
             peak(&only_file(&r)) > 0.0,
@@ -1626,7 +1622,7 @@ mod tests {
         r.app.tracks[r.idx].track.set_instrument(None);
         r.bake(TapPoint::Wet);
         assert_eq!(
-            r.app.status_message.as_deref(),
+            r.app.status.text(),
             Some("Nothing to bake: Silent is silent.")
         );
         assert_eq!(r.track().kind, TrackKind::Instrument);

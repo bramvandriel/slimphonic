@@ -1425,7 +1425,8 @@ struct SlimphonicApp {
     /// cleared by clicks elsewhere. Without it, Enter confirming a rename
     /// also fired the still-selected Browser row.
     browser_active: bool,
-    status_message: Option<String>,
+    /// The Status bar's notice.
+    status: app_state::StatusLine,
     /// The right-drag eraser's sweep in progress and this frame's stroke
     /// segment, computed once per frame before the panes draw
     /// (`app_eraser.rs`).
@@ -1659,7 +1660,9 @@ impl SlimphonicApp {
             input_sources_rx: None,
             dialogs: app_state::Dialogs::new(),
             takes: app_state::Takes::new(),
-            status_message: (!start_up_message.is_empty()).then(|| start_up_message.join("  ")),
+            status: app_state::StatusLine::starting_with(
+                (!start_up_message.is_empty()).then(|| start_up_message.join("  ")),
+            ),
             eraser_sweep: None,
             eraser_stroke: None,
             perf: app_state::PerfReadouts::new(),
@@ -1958,7 +1961,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_revert_dialog(ctx);
         self.draw_open_failure(ctx);
         if let Some(notice) = settings::take_write_notice() {
-            self.status_message = Some(notice);
+            self.status.error(notice);
         }
         // Finish a track removal deferred last frame (its editor viewport
         // needed a frame to close).
@@ -1969,6 +1972,7 @@ impl eframe::App for SlimphonicApp {
         }
         self.retired_tracks.clear();
         self.ui_time = ctx.input(|i| i.time);
+        self.status.tick(self.ui_time);
         self.main_window_focused = ctx.input(|i| i.focused);
         self.window_placements
             .begin_frame(ui::window_placement::RootFrame::read(ctx));

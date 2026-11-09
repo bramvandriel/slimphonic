@@ -101,7 +101,7 @@ fn a_route_to_a_track_id_that_no_longer_exists_is_dropped_and_reported() {
             0,
             "the dangling route should have been dropped, not kept or panicked on"
         );
-        let msg = reloaded.status_message.as_deref().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default();
         assert!(
             msg.contains("route"),
             "expected the dropped route to be reported, got: {msg:?}"
@@ -143,7 +143,7 @@ fn a_midi_instance_pointing_at_a_missing_clip_is_dropped_and_reported() {
             0,
             "the dangling instance should have been dropped, not kept or panicked on"
         );
-        let msg = reloaded.status_message.as_deref().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default();
         assert!(
             msg.contains("MIDI clip placement"),
             "expected the dropped instance to be reported, got: {msg:?}"

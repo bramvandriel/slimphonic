@@ -786,7 +786,7 @@ fn the_probe_restarts_through_the_host_while_the_engine_renders() {
     assert_eq!(calls().len(), loaded.len() + 4, "nothing more");
     assert_eq!(counter(&app, "plugin_restarts"), 1);
     assert_eq!(counter(&app, "lost_effect_lock"), 0);
-    assert_eq!(app.status_message.as_deref(), Some("Probe restarted."));
+    assert_eq!(app.status.text(), Some("Probe restarted."));
 }
 
 /// The probe's `clap.render` and `process` marks (its `lib.rs`).

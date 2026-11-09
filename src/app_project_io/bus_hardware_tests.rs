@@ -104,7 +104,7 @@ fn a_missing_port_loads_with_a_warning() {
             Some(gone),
             "the port stays as saved"
         );
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert_eq!(msg.matches("Monitors").count(), 1, "{msg}");
         assert!(msg.contains("Unplugged Card"), "{msg}");
         assert!(msg.contains("not connected"), "{msg}");
@@ -126,7 +126,7 @@ fn hardware_on_a_non_bus_is_dropped_with_a_warning() {
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.0.clone()).expect("opens anyway");
         assert!(reloaded.tracks[0].hardware().is_none());
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("not a Bus"), "{msg}");
     });
 }
@@ -180,7 +180,7 @@ fn a_rope_to_a_missing_bus_loads_with_a_warning() {
             reloaded.tracks[1].latency_base_frames, 480,
             "the latency stays"
         );
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert_eq!(msg.matches("Return").count(), 1, "{msg}");
         assert!(msg.contains("rope dropped"), "{msg}");
     });
@@ -224,7 +224,7 @@ fn a_rope_that_closes_a_loop_through_the_hardware_loads_dropped() {
             reloaded.tracks[1].latency_base_frames, 480,
             "the latency stays"
         );
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("loop through the hardware"), "{msg}");
     });
 }
@@ -253,7 +253,7 @@ fn ropes_into_a_loaded_input_bus_are_dropped_with_a_line() {
                 .all(|e| e.target != RouteTarget::Track(in_id)),
             "the plain rope into the Input Bus is gone"
         );
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(
             msg.contains("removed: an Input Bus's IN takes only the hardware rope"),
             "{msg}"
@@ -282,7 +282,7 @@ fn an_output_bus_with_effects_loads_without_them_and_says_so() {
         app.tracks[bus].set_hardware(Some(BusHardware::new(HardwareKind::Output)));
         let reloaded = saved_and_reloaded(&mut app, &dir);
         assert!(reloaded.tracks[0].track.effects.snapshot().is_empty());
-        let msg = reloaded.status_message.clone().unwrap_or_default();
+        let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("Monitors"), "{msg}");
         assert!(msg.contains("effects were dropped"), "{msg}");
     });
@@ -348,7 +348,7 @@ fn a_linked_track_under_a_plain_bus_is_unlinked_on_load_with_a_line() {
         let track = reloaded.tracks.iter().find(|t| t.id == child).unwrap();
         assert_eq!((track.linked_to, track.parent_id), (None, None));
         assert!(!track.is_send_track() && !track.is_take_track());
-        let message = reloaded.status_message.clone().unwrap_or_default();
+        let message = reloaded.status.text().unwrap_or_default().to_string();
         assert!(
             message.contains("is not its kind: unlinked (clips kept)"),
             "the load says so: {message}"
@@ -383,7 +383,7 @@ fn a_stale_child_is_unlinked_on_load_with_a_line_and_lanes_are_left_alone() {
                 .all(|e| e.target != RouteTarget::Track(bus)),
             "the route into the Bus is cut"
         );
-        let message = reloaded.status_message.clone().unwrap_or_default();
+        let message = reloaded.status.text().unwrap_or_default().to_string();
         assert!(
             message.contains(&format!(
                 "{} was linked to Monitors but is not its kind: unlinked (clips kept)",

@@ -14,6 +14,9 @@ mod perf_readouts;
 mod renames;
 mod save_state;
 pub(crate) mod session_marker;
+mod status_line;
+#[cfg(test)]
+mod status_line_tests;
 mod takes;
 mod tempo_row;
 mod track_view;
@@ -35,6 +38,7 @@ pub(crate) use save_state::{ProjectHome, SaveState};
 pub(crate) use session_marker::{
     SessionMarker, SessionMarkerState, Stage, TakeEntry, TrackedTake, TERMINATE_REQUESTED,
 };
+pub(crate) use status_line::{Notice, Severity, StatusLine};
 pub(crate) use takes::Takes;
 pub(crate) use tempo_row::TempoRowState;
 pub(crate) use track_view::TrackView;

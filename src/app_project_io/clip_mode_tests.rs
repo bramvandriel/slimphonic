@@ -114,7 +114,7 @@ fn an_old_clip_without_a_mode_is_reported_once_and_dropped_with_its_instances_an
             .tracks
             .iter()
             .all(|t| t.automation_instances.is_empty()));
-        let message = reopened.status_message.clone().unwrap();
+        let message = reopened.status.text().unwrap().to_string();
         assert_eq!(
             message.matches("no clip mode").count(),
             2,
@@ -140,7 +140,7 @@ fn an_unknown_mode_string_is_reported_and_dropped() {
         reopened.open_project(dir.0.clone()).expect("open");
         assert!(reopened.automation_library.iter().all(|c| c.id != knob));
         assert!(reopened.automation_library.iter().any(|c| c.id == tempo));
-        let message = reopened.status_message.clone().unwrap();
+        let message = reopened.status.text().unwrap().to_string();
         assert_eq!(message.matches("no clip mode").count(), 1, "{message}");
         assert_eq!(
             reopened.tempo_row.instances.len(),

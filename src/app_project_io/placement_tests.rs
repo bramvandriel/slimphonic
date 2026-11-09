@@ -164,7 +164,7 @@ fn a_nan_or_negative_placement_is_dropped_with_a_line() {
         want[kind] = 0;
         let got = instance_counts(&app);
         assert_eq!([got.0, got.1, got.2, got.3], want, "kind {kind}");
-        let message = app.status_message.clone().unwrap();
+        let message = app.status.text().unwrap().to_string();
         assert!(
             message.contains("clip dropped") && message.contains("start is -3"),
             "{message}"
@@ -181,7 +181,7 @@ fn a_negative_trim_is_clamped_with_a_line() {
     });
     let app = open(&rig);
     assert_eq!(instance_counts(&app), (1, 1, 1, 1), "nothing dropped");
-    let message = app.status_message.clone().unwrap();
+    let message = app.status.text().unwrap().to_string();
     assert!(message.contains("trim -2 clamped to 0"), "{message}");
     assert!(!message.contains("dropped"), "{message}");
     assert!(app
@@ -206,7 +206,7 @@ fn twenty_one_drops_report_twenty_and_one_more() {
         track["midi_instances"] = Value::Array(vec![bad; 21]);
     });
     let app = open(&rig);
-    let message = app.status_message.clone().unwrap();
+    let message = app.status.text().unwrap().to_string();
     assert_eq!(message.matches("clip dropped").count(), 20, "{message}");
     assert!(message.contains("and 1 more"), "{message}");
     assert!(
@@ -237,7 +237,7 @@ fn a_library_entry_with_an_absurd_length_is_clamped_and_its_clips_dropped() {
         json["automation_library"][0]["length_beats"] = json!(-5.0);
     });
     let app = open(&rig);
-    let message = app.status_message.clone().unwrap();
+    let message = app.status.text().unwrap().to_string();
     assert!(message.contains("clamped"), "{message}");
     // The sample follows its clip: 1e6 s is over the bound in beats, so the clip goes.
     assert_eq!(instance_counts(&app).1, 0, "{message}");

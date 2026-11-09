@@ -1002,7 +1002,7 @@ impl SlimphonicApp {
             return;
         }
         if let Some(reason) = self.export_blocked_reason() {
-            self.status_message = Some(reason.to_string());
+            self.status.warn(reason.to_string());
             return;
         }
         let info = self.export_context();
@@ -2288,7 +2288,25 @@ mod tests {
             app.recording = true;
             app.open_export_dialog();
             assert!(app.export_dialog.is_none());
-            assert!(app.status_message.is_some());
+            assert!(app.status.text().is_some());
+        });
+    }
+
+    #[test]
+    fn an_export_failure_reaches_the_status_line() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            let out = temp_out("settings-blocked");
+            start_with(&mut app, &out, &[Family::Wav]);
+            // A file where the settings folder belongs: the choices cannot be saved.
+            std::fs::write(crate::settings::settings_dir().unwrap(), "in the way").unwrap();
+            click_export(&ctx, &mut app);
+            let notice = app.status.notice().expect("the failure is shown").clone();
+            assert_eq!(notice.severity, crate::app_state::Severity::Error);
+            assert!(notice.text.contains("export choices"), "{}", notice.text);
+            pump(&ctx, &mut app);
+            std::fs::remove_dir_all(&out).ok();
         });
     }
 

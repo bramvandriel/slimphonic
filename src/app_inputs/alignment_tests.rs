@@ -917,7 +917,7 @@ fn a_shutdown_at_an_equal_rate_ends_the_take_with_its_frames_intact() {
     rig.driver.shutdown("test server went away");
     // The GUI frame that notices it: the watchdog ends the take, then rebuilds.
     rig.app.check_audio_watchdog();
-    let status = rig.app.status_message.clone().unwrap();
+    let status = rig.app.status.text().unwrap().to_string();
     assert!(
         status.contains("Recording stopped: test server went away. The takes are kept."),
         "{status}"
@@ -1091,7 +1091,7 @@ fn a_backend_change_keeps_the_recording_stopped_note_in_the_status_line() {
     );
     rig.driver = d2;
     rig.advance(1);
-    let status = rig.app.status_message.clone().unwrap();
+    let status = rig.app.status.text().unwrap().to_string();
     assert!(status.contains("Recording stopped"), "{status}");
     assert!(status.contains("Audio backend is now"), "{status}");
 }
@@ -1109,7 +1109,7 @@ fn a_stream_that_loses_its_server_mid_take_ends_the_take_and_follows_the_fallbac
     rig.app.check_audio_watchdog();
     assert_eq!(rig.engine().backend_name(), "second");
     assert_eq!(rig.engine().sample_rate, 44_100, "the fallback's rate");
-    let status = rig.app.status_message.clone().unwrap();
+    let status = rig.app.status.text().unwrap().to_string();
     assert!(status.contains("server gone"), "{status}");
     assert!(
         rig.app
@@ -1132,7 +1132,7 @@ fn freewheel_refuses_a_take_with_a_status_line() {
     assert!(!rig.app.takes.take_running(), "no take started");
     assert!(!rig.app.takes.active_takes.contains_key(&track));
     assert_eq!(
-        rig.app.status_message.as_deref(),
+        rig.app.status.text(),
         Some("Recording is off while JACK freewheels.")
     );
     rig.driver.set_freewheeling(false);
@@ -1408,7 +1408,7 @@ fn a_project_saved_on_pulse_finds_its_input_on_jack_by_name() {
     );
     assert!(wait_for_capture(&mut rig, idx), "found by its name");
     assert_eq!(
-        rig.app.status_message.as_deref(),
+        rig.app.status.text(),
         Some("Input Family 17h found on fake")
     );
     assert_eq!(rig.inputs.devices_opened(), 1);
@@ -1432,7 +1432,7 @@ fn a_project_saved_on_jack_finds_its_input_on_pulse_by_name() {
     );
     assert!(wait_for_capture(&mut rig, idx), "found by the client name");
     assert_eq!(
-        rig.app.status_message.as_deref(),
+        rig.app.status.text(),
         Some("Input Family 17h found on fake")
     );
 }
@@ -1522,7 +1522,7 @@ fn a_first_connect_sets_the_gain_to_zero_and_remembers_it() {
         assert_eq!(rig.inputs.system_gain(), Some(0.0));
         assert_eq!(crate::settings::load_input_gain("mic"), Some(0.0));
         assert_eq!(
-            rig.app.status_message.as_deref(),
+            rig.app.status.text(),
             Some("Input gain of mic set to 0 dB (was +60 dB, the system setting)")
         );
         assert_eq!(
@@ -1542,7 +1542,7 @@ fn a_later_connect_reapplies_the_remembered_gain() {
         settle_gain_work(&mut rig);
         assert_eq!(rig.inputs.system_gain(), Some(3.0));
         assert_eq!(
-            rig.app.status_message.as_deref(),
+            rig.app.status.text(),
             Some("Input gain of mic: +3 dB (remembered)")
         );
     });
@@ -1556,8 +1556,8 @@ fn a_source_without_gain_leaves_the_status_line_alone() {
         settle_gain_work(&mut rig);
         assert!(!rig
             .app
-            .status_message
-            .as_deref()
+            .status
+            .text()
             .is_some_and(|s| s.contains("Input gain")));
         assert_eq!(crate::settings::load_input_gain("mic"), None);
         assert!(rig.app.input_state.gains["mic"].is_err());
@@ -2057,7 +2057,7 @@ fn the_offline_pass_plays_the_new_takes() {
             loud > frames / 8,
             "it fills the middle of the range: {loud}"
         );
-        let status = rig.app.status_message.clone().unwrap_or_default();
+        let status = rig.app.status.text().unwrap_or_default().to_string();
         assert!(
             status.starts_with("Exported with external hardware (real-time pass"),
             "{status}"

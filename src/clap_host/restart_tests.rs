@@ -149,7 +149,7 @@ fn a_requested_restart_runs_one_cycle_while_the_engine_renders() {
     assert_eq!(rig.counter("plugin_restarts"), 1);
     assert!(rig.slot.readouts.attention_pending() & ATTENTION_RESTART == 0);
     assert_eq!(
-        rig.app.status_message.as_deref(),
+        rig.app.status.text(),
         Some("Fake FX restarted."),
         "a plain notice, no problem"
     );
@@ -394,13 +394,13 @@ fn a_restart_is_reported_in_the_status_bar_rate_limited() {
 
     fx.request_restart();
     app.service_plugin_callbacks();
-    assert_eq!(app.status_message.as_deref(), Some("Fake FX restarted."));
+    assert_eq!(app.status.text(), Some("Fake FX restarted."));
 
-    app.status_message = Some("something else".into());
+    app.status.info("something else");
     fx.request_restart();
     app.service_plugin_callbacks();
     assert_eq!(
-        app.status_message.as_deref(),
+        app.status.text(),
         Some("something else"),
         "too soon for another notice"
     );
@@ -412,7 +412,7 @@ fn a_restart_is_reported_in_the_status_bar_rate_limited() {
         .and_then(|at| at.checked_sub(RESTART_NOTICE_INTERVAL));
     fx.request_restart();
     app.service_plugin_callbacks();
-    assert_eq!(app.status_message.as_deref(), Some("Fake FX restarted."));
+    assert_eq!(app.status.text(), Some("Fake FX restarted."));
     no_bad_calls(&fx);
 }
 
@@ -433,7 +433,7 @@ fn a_refused_activate_leaves_it_inactive_and_untouched() {
     fx.fail_activate.store(true, Ordering::Relaxed);
     fx.request_restart();
     app.service_plugin_callbacks();
-    let status = app.status_message.clone().unwrap_or_default();
+    let status = app.status.text().unwrap_or_default().to_string();
     assert!(
         status.contains("Fake FX") && status.contains("refused to restart"),
         "{status}"

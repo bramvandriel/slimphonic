@@ -112,7 +112,7 @@ impl SlimphonicApp {
         if self.rt_raise.is_none() {
             match start_raise(run) {
                 Ok(job) => self.rt_raise = Some(job),
-                Err(_) => self.status_message = Some(RAISE_FAILED.to_string()),
+                Err(_) => self.status.warn(RAISE_FAILED.to_string()),
             }
         }
     }
@@ -137,7 +137,7 @@ impl SlimphonicApp {
             }
             RaiseResult::Cancelled => {}
             RaiseResult::Failed => {
-                self.status_message = Some(RAISE_FAILED.to_string());
+                self.status.warn(RAISE_FAILED.to_string());
             }
         }
     }
@@ -208,7 +208,7 @@ mod tests {
                 app.perf.rt_retry_tried = true;
                 app.start_priority_raise_with(move || Ok(Some(code)));
                 finish(&mut app);
-                assert!(app.status_message.is_none());
+                assert!(app.status.text().is_none());
                 // The Done branch (limits reread, workers rejoined) is the
                 // one that clears this; the pool's generation is global, and
                 // any test opening an engine bumps it, so it cannot witness
@@ -222,11 +222,11 @@ mod tests {
     fn a_failed_raise_says_so_in_the_status_bar() {
         crate::settings::with_temp_config_home(|| {
             let mut app = app();
-            app.status_message = None;
+            app.status.clear();
             app.start_priority_raise_with(|| Ok(Some(1)));
             finish(&mut app);
             assert_eq!(
-                app.status_message.as_deref(),
+                app.status.text(),
                 Some("Could not increase the DAW priority")
             );
         });

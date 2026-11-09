@@ -48,8 +48,13 @@ conversation, not ad hoc descriptions like "the left panel":
   Master's too; LADSPA has no reset). The MIDI button (the Top menu's dialog-button width, `top_menu_button_width`, shared with Audio, Controls and Links) opens the device list: every device
   with its enable switch, presence, connect error and a Reassign for an absent one (rows "to <device>").
 - **Status bar** (`TopBottomPanel::top`, id `"feedback_row"`) — full
-  width, 22px, directly below the Top menu. Transient feedback only:
-  load/connect errors, live drag-and-drop status, and the controller-link
+  width, 22px, directly below the Top menu. Transient feedback only: one
+  notice (`SlimphonicApp::status`, `app_state::StatusLine`) with a severity.
+  An Info (a confirmation or progress line) is drawn in the text colour and
+  fades out after 4 s; a Warn (degraded but working, or an action refused;
+  palette `status_warn`) and an Error (a failure to act on; `status_error`)
+  stay until replaced or until the bar is clicked. A writer picks its
+  severity with `status.info/warn/error`. Beside it: live drag-and-drop status, and the controller-link
   readout ("param (track · plugin) ← device CC n", greyed while half of the
   pair is missing) with the Link button, left of the note monitor
   (`ui/links_ui.rs`; the Link button always opens the Links dialog, Ctrl+L

@@ -44,7 +44,7 @@ impl SlimphonicApp {
     pub(crate) fn edit_start_tempo_from_field(&mut self, bpm: f32, drag: bool) {
         self.set_start_tempo(bpm, drag);
         if let Some(bar) = self.tempo_clip_bar_at_playhead() {
-            self.status_message = Some(format!(
+            self.status.info(format!(
                 "Start tempo {}; bar {bar} on is set by a tempo clip",
                 trimmed_bpm(self.tempo_bpm)
             ));

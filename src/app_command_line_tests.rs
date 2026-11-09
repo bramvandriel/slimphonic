@@ -121,7 +121,7 @@ fn safe_mode_opens_the_folder_with_every_plugin_kept_unloaded() {
         let mut app = safe_app(&rig.0);
         assert_eq!(app.save.home.saved(), Some(rig.0.as_path()));
         assert_eq!(kept_reasons(&app), vec![MissingReason::SafeMode; 2]);
-        let status = app.status_message.clone().unwrap();
+        let status = app.status.text().unwrap().to_string();
         assert_eq!(
             status,
             "Safe mode: 2 plugins kept but not loaded; File > Open loads them again"
@@ -182,7 +182,12 @@ fn safe_mode_skips_crash_recovery() {
         stale.write(&sessions).unwrap();
         let before = std::fs::read(stale.path_in(&sessions)).unwrap();
         let mut app = safe_app(&rig.0);
-        assert!(app.status_message.clone().unwrap().starts_with("Safe mode"));
+        assert!(app
+            .status
+            .text()
+            .unwrap()
+            .to_string()
+            .starts_with("Safe mode"));
         assert!(app.save.marker.reopening_from.is_none());
         assert_eq!(std::fs::read(stale.path_in(&sessions)).unwrap(), before);
         app.remove_session_marker();

@@ -136,7 +136,7 @@ fn opening_a_project_deletes_a_cleaned_folder_a_crash_left() {
             .expect("open should succeed");
 
         assert!(!cleaned.exists());
-        let status = r.app.status_message.clone().unwrap_or_default();
+        let status = r.app.status.text().unwrap_or_default().to_string();
         assert!(status.contains("Deleted 1 cleaned-up"), "{status}");
     });
 }
@@ -152,7 +152,7 @@ fn undo_keeps_both_files_and_reports_when_something_is_at_the_original_path() {
 
         assert_eq!(std::fs::read(stray(&r)).unwrap(), b"new file");
         assert_eq!(std::fs::read(parked(&r)).unwrap(), b"stray bytes");
-        let status = r.app.status_message.clone().unwrap_or_default();
+        let status = r.app.status.text().unwrap_or_default().to_string();
         assert!(status.contains("stray.wav"), "{status}");
     });
 }

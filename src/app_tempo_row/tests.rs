@@ -155,16 +155,16 @@ fn a_knob_clip_is_refused_on_the_row_and_a_tempo_clip_on_a_track_lane() {
     assert!(!app.place_automation_instance(&LaneOwner::TempoRow, knob, 0.0));
     assert!(app.tempo_row.instances.is_empty());
     assert!(app
-        .status_message
-        .as_deref()
+        .status
+        .text()
         .unwrap()
         .contains("tempo clips and adjustment clips only"));
-    app.status_message = None;
+    app.status.clear();
     assert!(!app.place_automation_instance(&LaneOwner::Track(track), tempo, 0.0));
     assert!(app.tracks[track].automation_instances.is_empty());
     assert!(app
-        .status_message
-        .as_deref()
+        .status
+        .text()
         .unwrap()
         .contains("tempo clip goes on the tempo row"));
     // An LFO-macher is a knob clip.
@@ -299,7 +299,7 @@ fn a_tempo_row_round_trips_through_the_project_file() {
         let mut reopened = new_app();
         reopened.open_project(dir.0.clone()).expect("open");
         assert_eq!(
-            reopened.status_message.as_deref(),
+            reopened.status.text(),
             Some("Project ready."),
             "no warnings"
         );
@@ -382,7 +382,7 @@ fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
 
         let mut reopened = new_app();
         reopened.open_project(dir.0.clone()).expect("open");
-        let message = reopened.status_message.clone().expect("warnings");
+        let message = reopened.status.text().expect("warnings").to_string();
         assert!(
             message.contains("tempo or adjustment clip placement"),
             "{message}"
@@ -429,7 +429,7 @@ fn a_tempo_clip_of_an_unknown_mode_is_dropped_with_its_placements() {
         reopened.open_project(dir.0.clone()).expect("open");
         assert!(reopened.automation_library.is_empty());
         assert!(reopened.tempo_row.instances.is_empty());
-        assert!(reopened.status_message.unwrap().contains("no clip mode"));
+        assert!(reopened.status.text().unwrap().contains("no clip mode"));
     });
 }
 
@@ -451,14 +451,10 @@ fn a_row_past_the_segment_limit_says_so_once_in_the_status_bar() {
     }
     on_row(&mut app, clip, 0.0);
     app.refresh_tempo_row();
-    assert!(app
-        .status_message
-        .as_deref()
-        .unwrap()
-        .contains("too many changes"));
-    app.status_message = None;
+    assert!(app.status.text().unwrap().contains("too many changes"));
+    app.status.clear();
     app.refresh_tempo_row();
-    assert!(app.status_message.is_none(), "said once");
+    assert!(app.status.text().is_none(), "said once");
 }
 
 fn saved_json_of(app: &mut SlimphonicApp, dir: &Dir) -> serde_json::Value {
@@ -677,7 +673,7 @@ fn past_1024_segments_the_status_bar_says_so() {
     app.tempo_row.instances[0].placement.length =
         crate::clip_placement::PlacementLength::Pinned(400.0);
     app.refresh_tempo_row();
-    let said = app.status_message.clone().unwrap_or_default();
+    let said = app.status.text().unwrap_or_default().to_string();
     assert!(said.contains("too many changes"), "{said}");
 }
 
@@ -694,7 +690,7 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
 
         let mut reopened = new_app();
         reopened.open_project(dir.0.clone()).expect("open");
-        assert_eq!(reopened.status_message.as_deref(), Some("Project ready."));
+        assert_eq!(reopened.status.text(), Some("Project ready."));
         let clip = library_of(&reopened, id);
         assert_eq!((clip.domain, clip.mode), ADJUSTMENT_CLIP);
         assert_eq!(clip.generator().unwrap().rate, LfoRate::Hz(1.5));
@@ -712,7 +708,8 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
         assert!(refused.automation_library.is_empty());
         assert!(refused.tempo_row.instances.is_empty());
         assert!(refused
-            .status_message
+            .status
+            .text()
             .unwrap()
             .contains("carried an LFO-macher"));
     });

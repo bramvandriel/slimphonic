@@ -707,7 +707,7 @@ impl SlimphonicApp {
                 .as_ref()
                 .is_some_and(|hw| hw.kind == HardwareKind::Output);
         if becomes_output && !self.tracks[idx].track.effects.snapshot().is_empty() {
-            self.status_message = Some("Remove this Bus's effects first".to_string());
+            self.status.warn("Remove this Bus's effects first");
             return;
         }
         let after = match action {
@@ -818,7 +818,7 @@ impl SlimphonicApp {
         if !lines.is_empty() {
             let mut line = lines.join("; ");
             line[..1].make_ascii_uppercase();
-            self.status_message = Some(line);
+            self.status.info(line);
         }
     }
 
@@ -861,7 +861,7 @@ impl SlimphonicApp {
             BusAction::SetLatencyTrim(input, trim) => (input, None, trim.clamp(-1.0, 1.0)),
             BusAction::MeasureLatency(input) => {
                 if let Err(why) = self.begin_latency_measurement(input) {
-                    self.status_message = Some(why);
+                    self.status.warn(why);
                 }
                 return true;
             }
@@ -1021,7 +1021,7 @@ impl SlimphonicApp {
                 _ => None,
             },
         });
-        self.status_message = Some("Measuring latency...".to_string());
+        self.status.info("Measuring latency...");
         Ok(())
     }
 
@@ -1173,7 +1173,7 @@ impl SlimphonicApp {
             }
             Listening::Reading(_) => {}
         }
-        self.status_message = Some(status.to_string());
+        self.status.info(status.to_string());
     }
 
     /// A MIDI Output Bus that turns silent (muted itself, or a track roped into it muted or
@@ -1582,7 +1582,7 @@ impl SlimphonicApp {
     /// the latency was measured for applies it again, any other starts unmeasured (D15).
     pub(crate) fn connect_hardware_rope(&mut self, from: u64, to: u64) -> Result<(), String> {
         let refuse = |app: &mut Self, why: &str| {
-            app.status_message = Some(why.to_string());
+            app.status.warn(why.to_string());
             Err(why.to_string())
         };
         let find = |id: u64| self.tracks.iter().find(|t| t.id == id);
@@ -1956,7 +1956,7 @@ impl SlimphonicApp {
         };
         self.hardware_buses.outputs = outputs;
         if let Err(e) = result {
-            self.status_message = Some(match e {
+            self.status.error(match e {
                 ExtraOutputsError::Unsupported { backend } => {
                     format!(
                         "An Audio Output Bus needs {} on this system",
@@ -2000,7 +2000,7 @@ impl SlimphonicApp {
                         },
                     );
                 }
-                Err(e) => self.status_message = Some(format!("Bus \"{name}\": {e}")),
+                Err(e) => self.status.error(format!("Bus \"{name}\": {e}")),
             }
         }
         for track in &self.tracks {
@@ -2288,10 +2288,7 @@ mod tests {
         );
         app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
         assert_eq!(hardware_of(&app, id), None);
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some("Remove this Bus's effects first")
-        );
+        assert_eq!(app.status.text(), Some("Remove this Bus's effects first"));
         // An Input Bus keeps its chain; only Output refuses.
         app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Input)));
         assert!(hardware_of(&app, id).is_some());
@@ -2305,10 +2302,7 @@ mod tests {
             chain.effects.snapshot().is_empty(),
             "no effect lands on an Output Bus"
         );
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some(OUTPUT_BUS_TAKES_NO_EFFECTS)
-        );
+        assert_eq!(app.status.text(), Some(OUTPUT_BUS_TAKES_NO_EFFECTS));
     }
 
     #[test]
@@ -2363,11 +2357,9 @@ mod tests {
         app.stage_routes();
         assert_eq!(app.tracks[source].track.note_listeners(), 1);
         assert!(
-            app.status_message
-                .as_deref()
-                .is_some_and(|m| m.contains("not found")),
+            app.status.text().is_some_and(|m| m.contains("not found")),
             "a port that cannot open says so: {:?}",
-            app.status_message
+            app.status.text()
         );
     }
 
@@ -2435,7 +2427,7 @@ mod tests {
         assert_eq!(app.returns_into(out), vec![input]);
         assert!(app.connect_hardware_rope(out, second).is_err());
         assert_eq!(
-            app.status_message.as_deref(),
+            app.status.text(),
             Some("An Output Bus returns to one Input Bus for now")
         );
         assert_eq!(bus(&app, second).returns_from, None);
@@ -2446,7 +2438,7 @@ mod tests {
         let (mut app, _, input, track) = rope_rig();
         assert!(!app.connect_route(track, crate::RouteTarget::Track(input), 100.0));
         assert_eq!(
-            app.status_message.as_deref(),
+            app.status.text(),
             Some("An Input Bus's IN takes only an Output Bus's rope")
         );
         assert!(app.tracks.iter().all(|t| t
@@ -2771,7 +2763,7 @@ mod tests {
             assert!(
                 self.app.hardware_buses.measurement.is_some(),
                 "{:?}",
-                self.app.status_message
+                self.app.status.text()
             );
             for _ in 0..4000 {
                 self.block();
@@ -2805,7 +2797,7 @@ mod tests {
         assert_eq!(rig.input_bus().latency_trim, 0.0);
         assert_eq!(rig.input_bus().latency_measured_for, Some(rig.out));
         assert_eq!(
-            rig.app.status_message.as_deref(),
+            rig.app.status.text(),
             Some("Latency 10.8 ms"),
             "an output-clock input is exact, not approximate"
         );
@@ -2844,13 +2836,10 @@ mod tests {
         let mut rig = Loopback::build(Some(delay), Signal::Midi, Signal::Audio);
         rig.measure();
         assert_eq!(
-            rig.app
-                .status_message
-                .as_deref()
-                .map(|m| m.starts_with("Latency")),
+            rig.app.status.text().map(|m| m.starts_with("Latency")),
             Some(true),
             "{:?}",
-            rig.app.status_message
+            rig.app.status.text()
         );
         // The onset is found within one detector hop of the click's first sample.
         let base = rig.input_bus().latency_base_frames as i64;
@@ -2864,7 +2853,7 @@ mod tests {
         let mut rig = Loopback::build(Some(delay), Signal::Audio, Signal::Midi);
         rig.measure();
         assert_eq!(rig.input_bus().latency_base_frames, delay as u32);
-        assert_eq!(rig.app.status_message.as_deref(), Some("Latency 10.0 ms"));
+        assert_eq!(rig.app.status.text(), Some("Latency 10.0 ms"));
         assert_eq!(rig.input_bus().latency_measured_for, Some(rig.out));
     }
 
@@ -2879,7 +2868,7 @@ mod tests {
             .apply_bus_action(rig.input, BusAction::MeasureLatency(rig.input));
         assert!(rig.app.hardware_buses.measurement.is_none());
         assert_eq!(
-            rig.app.status_message.as_deref(),
+            rig.app.status.text(),
             Some("Mute the take track first: a playing take track silences the Output Bus")
         );
     }
@@ -2894,7 +2883,7 @@ mod tests {
             .unwrap()
             .latency_base_frames = 99;
         rig.measure();
-        let said = rig.app.status_message.clone().unwrap();
+        let said = rig.app.status.text().unwrap().to_string();
         assert_eq!(
             said,
             "No signal back on loop: Input 1: 5 of 5 pings unanswered; check the cable"
@@ -2929,7 +2918,7 @@ mod tests {
             .apply_bus_action(rig.input, BusAction::MeasureLatency(rig.input));
         assert!(rig.app.hardware_buses.measurement.is_none());
         assert_eq!(
-            rig.app.status_message.as_deref(),
+            rig.app.status.text(),
             Some("Stop the transport to measure latency")
         );
     }
@@ -2941,7 +2930,7 @@ mod tests {
         rig.audio_in = false;
         rig.measure();
         assert_eq!(
-            rig.app.status_message.as_deref(),
+            rig.app.status.text(),
             Some("No signal back on loop: Input 1: the input delivered no audio")
         );
         assert_eq!(rig.input_bus().latency_measured_for, None);
@@ -3074,7 +3063,7 @@ mod tests {
                 .any(|e| e.target == RouteTarget::Track(bus))),
             "the IN takes only the hardware rope"
         );
-        let said = app.status_message.clone().unwrap_or_default();
+        let said = app.status.text().unwrap_or_default().to_string();
         assert!(said.starts_with("Cut the cables from "), "{said}");
         app.undo();
         assert_eq!(hardware_of(&app, bus), None);
@@ -3148,10 +3137,7 @@ mod tests {
         assert_eq!(send.no_effects_reason(), Some(NO_AUDIO_TAKES_NO_EFFECTS));
         let id = send.id;
         assert!(app.refuse_effect_edit(crate::EffectChainId::Track(id)));
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some(NO_AUDIO_TAKES_NO_EFFECTS)
-        );
+        assert_eq!(app.status.text(), Some(NO_AUDIO_TAKES_NO_EFFECTS));
     }
 
     #[test]
@@ -3496,7 +3482,7 @@ mod tests {
             app.midi_library.iter().any(|c| c.id == clip),
             "the clip stays"
         );
-        let said = app.status_message.clone().unwrap_or_default();
+        let said = app.status.text().unwrap_or_default().to_string();
         assert!(said.starts_with("Deleted "), "{said}");
         assert!(
             said.contains("1 clip, 0 takes stay in the Browser"),
@@ -3603,7 +3589,7 @@ mod tests {
             .clone();
         assert!(app.connect_route(source, RouteTarget::Track(bus), 100.0));
         app.apply_bus_action(bus, BusAction::SetSignal(Signal::Audio));
-        let said = app.status_message.clone().unwrap_or_default();
+        let said = app.status.text().unwrap_or_default().to_string();
         assert!(said.starts_with("Deleted "), "{said}");
         assert!(
             said.contains(&format!(
@@ -3623,7 +3609,7 @@ mod tests {
             .clone();
         assert!(app.connect_route(source, RouteTarget::Track(bus), 100.0));
         app.apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Input)));
-        let said = app.status_message.clone().unwrap_or_default();
+        let said = app.status.text().unwrap_or_default().to_string();
         assert!(said.starts_with("Deleted "), "{said}");
         assert!(
             said.ends_with(&format!("; cut the cables from {name}")),

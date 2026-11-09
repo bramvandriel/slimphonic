@@ -371,10 +371,7 @@ fn a_right_drag_sweeps_placements_away_as_one_undo_step() {
     frame(&mut app, &ctx, Vec::new());
     assert_eq!(placement_count(&app), before - 3, "three placements swept");
     assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
-    assert_eq!(
-        app.status_message.as_deref(),
-        Some("3 clips removed (Ctrl+Z undoes)")
-    );
+    assert_eq!(app.status.text(), Some("3 clips removed (Ctrl+Z undoes)"));
     app.undo();
     assert_eq!(
         placement_count(&app),

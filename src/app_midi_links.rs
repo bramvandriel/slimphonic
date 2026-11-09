@@ -216,7 +216,7 @@ impl SlimphonicApp {
         }
         if lost > 0 {
             self.links_dirty = true;
-            self.status_message = Some(if lost == 1 {
+            self.status.warn(if lost == 1 {
                 "A controller link on the removed plugin went inactive.".to_string()
             } else {
                 format!("{lost} controller links on the removed plugin went inactive.")
@@ -249,7 +249,7 @@ impl SlimphonicApp {
         let dropped = self.midi.linked_cc_dropped();
         if dropped > self.linked_cc_dropped_reported {
             self.linked_cc_dropped_reported = dropped;
-            self.status_message = Some(format!(
+            self.status.warn(format!(
                 "{dropped} controller messages were dropped (the app fell behind)."
             ));
         }
@@ -266,10 +266,14 @@ impl SlimphonicApp {
                 continue;
             }
             let label = entry.id.short_label().to_string();
-            self.status_message = Some(match self.midi.set_mpe(index, true) {
-                Ok(()) => format!("{label} sent an MPE configuration: MPE on"),
-                Err(e) => format!("{label} sent an MPE configuration: MPE on, but {e}"),
-            });
+            match self.midi.set_mpe(index, true) {
+                Ok(()) => self
+                    .status
+                    .info(format!("{label} sent an MPE configuration: MPE on")),
+                Err(e) => self.status.warn(format!(
+                    "{label} sent an MPE configuration: MPE on, but {e}"
+                )),
+            }
         }
     }
 
@@ -609,8 +613,8 @@ mod tests {
             app.update_links();
             assert!(app.midi.devices().entry(index).unwrap().mpe);
             assert!(app
-                .status_message
-                .as_deref()
+                .status
+                .text()
                 .unwrap()
                 .ends_with("sent an MPE configuration: MPE on"));
             assert!(crate::settings::load_midi_devices().iter().any(|d| d.mpe));
@@ -958,7 +962,7 @@ mod tests {
             let mut damaged = app_with_ports(&[PAD_PORT]);
             damaged.open_project(dir.clone()).expect("open");
             assert!(damaged.links.is_empty());
-            let message = damaged.status_message.clone().unwrap_or_default();
+            let message = damaged.status.text().unwrap_or_default().to_string();
             assert!(message.contains("no longer resolves"), "{message}");
             assert!(message.contains("unknown mode"), "{message}");
             std::fs::remove_dir_all(&dir).ok();
@@ -978,7 +982,7 @@ mod tests {
             let mut reopened = app_with_ports(&[]);
             reopened.open_project(dir.clone()).expect("open");
             assert_eq!(reopened.links.len(), 1);
-            let message = reopened.status_message.clone().unwrap_or_default();
+            let message = reopened.status.text().unwrap_or_default().to_string();
             assert!(
                 !message.contains("link"),
                 "an absent device is no warning: {message}"
@@ -1042,7 +1046,7 @@ mod tests {
         }
         assert_eq!(app.midi.linked_cc_dropped(), 1100 - 1024);
         app.update_links();
-        let message = app.status_message.clone().unwrap_or_default();
+        let message = app.status.text().unwrap_or_default().to_string();
         assert!(
             message.contains("76 controller messages were dropped"),
             "{message}"
@@ -1187,7 +1191,7 @@ mod automation_record_tests {
         stop(&mut r.app);
         assert_eq!(r.app.automation_library.len(), 1);
         assert!(r.app.midi_library.is_empty(), "no note was played");
-        let said = r.app.status_message.clone().unwrap_or_default();
+        let said = r.app.status.text().unwrap_or_default().to_string();
         assert!(said.contains("1 automation clip"), "{said}");
     }
 
@@ -1237,7 +1241,7 @@ mod automation_record_tests {
             r.app.tracks[idx].automation_instances.is_empty(),
             "left as is"
         );
-        let said = r.app.status_message.clone().unwrap_or_default();
+        let said = r.app.status.text().unwrap_or_default().to_string();
         assert!(
             said.contains("also drives other targets, left as is"),
             "{said}"
@@ -1409,7 +1413,7 @@ mod automation_record_tests {
         assert_eq!(r.app.app_undo_stack.len(), depth + 1, "one undo step");
         assert_eq!(r.app.midi_library.len(), 1);
         assert_eq!(r.app.automation_library.len(), 1);
-        let said = r.app.status_message.clone().unwrap_or_default();
+        let said = r.app.status.text().unwrap_or_default().to_string();
         assert_eq!(said, "Keys take 1, 1 automation clip");
         r.app.undo();
         assert!(r

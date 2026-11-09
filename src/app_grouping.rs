@@ -249,7 +249,7 @@ impl SlimphonicApp {
         let edit = match track_hierarchy::plan_group(&self.tracks, ids, group_id) {
             Ok(edit) => edit,
             Err(refusal) => {
-                self.status_message = Some(self.refusal_message(refusal));
+                self.status.warn(self.refusal_message(refusal));
                 return None;
             }
         };
@@ -257,7 +257,7 @@ impl SlimphonicApp {
         let routes = match self.routes_after(&changes, LeaveMode::Reroute) {
             Ok(routes) => routes,
             Err(message) => {
-                self.status_message = Some(message);
+                self.status.warn(message);
                 return None;
             }
         };
@@ -303,14 +303,15 @@ impl SlimphonicApp {
         }
         let edit = track_hierarchy::plan_ungroup(&self.tracks, &leaving);
         if edit.moves.is_empty() && groups.is_empty() {
-            self.status_message = Some("Nothing to ungroup: no grouped track selected.".into());
+            self.status
+                .warn("Nothing to ungroup: no grouped track selected.");
             return false;
         }
         let changes = self.membership_changes(&edit, None);
         let routes = match self.routes_after(&changes, leave) {
             Ok(routes) => routes,
             Err(message) => {
-                self.status_message = Some(message);
+                self.status.warn(message);
                 return false;
             }
         };
@@ -464,7 +465,7 @@ impl SlimphonicApp {
             Ok(Some(edit)) => edit,
             Ok(None) => return false,
             Err(refusal) => {
-                self.status_message = Some(self.refusal_message(refusal));
+                self.status.warn(self.refusal_message(refusal));
                 return false;
             }
         };
@@ -472,7 +473,7 @@ impl SlimphonicApp {
         let routes = match self.routes_after(&changes, LeaveMode::Reroute) {
             Ok(routes) => routes,
             Err(message) => {
-                self.status_message = Some(message);
+                self.status.warn(message);
                 return false;
             }
         };
@@ -490,7 +491,7 @@ impl SlimphonicApp {
             linking.first(),
             slot.parent().filter(|_| !linking.is_empty()),
         ) {
-            self.status_message = Some(if linking.len() == 1 {
+            self.status.info(if linking.len() == 1 {
                 format!(
                     "'{}' is now linked to '{}' and automates only its parameters.",
                     self.name_of(*first),

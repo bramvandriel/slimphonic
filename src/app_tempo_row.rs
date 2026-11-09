@@ -143,7 +143,7 @@ impl SlimphonicApp {
         .editable;
         let widened = self.compiled_song_map().1;
         if widened && !self.tempo_row.widening_reported {
-            self.status_message = Some(
+            self.status.warn(
                 "The tempo row has too many changes: the tempo curve is played coarser."
                     .to_string(),
             );
@@ -405,7 +405,7 @@ impl SlimphonicApp {
                 // A lone clip from a track never fits the row (a tempo kind cannot sit on a
                 // track); a lone row clip moves live, not by a drop.
                 if !moved_set && !source.drag_may_cross_to(&LaneOwner::TempoRow) {
-                    self.status_message = Some(REFUSED_ON_THE_ROW.to_string());
+                    self.status.warn(REFUSED_ON_THE_ROW.to_string());
                 }
             }
             _ => {}
@@ -428,7 +428,7 @@ impl SlimphonicApp {
         if crate::automation::clip_fits(domain, mode, owner) {
             return true;
         }
-        self.status_message = Some(
+        self.status.warn(
             match owner {
                 LaneOwner::TempoRow => REFUSED_ON_THE_ROW,
                 _ => "A tempo clip goes on the tempo row, not on a track.",

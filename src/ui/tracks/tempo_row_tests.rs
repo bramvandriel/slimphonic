@@ -278,11 +278,7 @@ fn a_tempo_clip_dropped_on_the_empty_row_is_placed_and_on_a_track_lane_refused()
     let on_track = egui::pos2(view_of(&app).beat_to_x(lane, 4.0), lane.center().y);
     drop_at(&mut app, &ctx, on_track);
     assert!(app.tracks[track].automation_instances.is_empty());
-    assert!(app
-        .status_message
-        .as_deref()
-        .unwrap_or("")
-        .contains("tempo row"));
+    assert!(app.status.text().unwrap_or("").contains("tempo row"));
     assert!(app.tempo_row.instances.is_empty());
 
     app.dragging = Some(DragPayload::AutomationFromLibrary(clip));
@@ -752,7 +748,7 @@ fn a_lone_track_clip_dropped_on_the_row_is_refused_with_a_status_line() {
     assert_eq!(app.tempo_row.instances.len(), 1);
     assert_eq!(app.tempo_row.instances[0].start_beat, 4.0);
     assert_eq!(
-        app.status_message.as_deref(),
+        app.status.text(),
         Some(crate::app_tempo_row::REFUSED_ON_THE_ROW)
     );
     assert_eq!(app.app_undo_stack.len(), depth, "no undo step");

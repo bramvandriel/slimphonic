@@ -126,7 +126,7 @@ impl SlimphonicApp {
     /// elsewhere since.
     pub(crate) fn step_groovebox_pattern(&mut self, track_id: u64, step: UndoStep) {
         if !self.top_step_changes_groovebox(track_id, step) {
-            self.status_message = Some(
+            self.status.warn(
                 "The newest change was made outside the Groovebox: undo it in the main window."
                     .to_string(),
             );
@@ -237,7 +237,7 @@ impl SlimphonicApp {
                 audio.seek(end);
             }
         }
-        self.status_message = Some(format!("Baked {name} onto the track."));
+        self.status.info(format!("Baked {name} onto the track."));
     }
 
     /// One pass of slot `slot` of track `idx`'s pattern, the pads in Run read off its kit.
@@ -423,7 +423,7 @@ mod tests {
             app.save_project_as(dir.clone()).expect("save as");
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
             reopened.open_project(dir.clone()).expect("open");
-            let msg = reopened.status_message.clone().unwrap_or_default();
+            let msg = reopened.status.text().unwrap_or_default().to_string();
             assert!(!msg.contains("issues"), "a clean load: {msg:?}");
             assert_eq!(reopened.tracks[0].groovebox.as_ref(), Some(&g));
             std::fs::remove_dir_all(&dir).ok();
@@ -445,7 +445,7 @@ mod tests {
 
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
             reopened.open_project(dir.clone()).expect("open");
-            let msg = reopened.status_message.clone().unwrap_or_default();
+            let msg = reopened.status.text().unwrap_or_default().to_string();
             for needle in [
                 "Length 13",
                 "row count 40 clamped to 16",
@@ -557,8 +557,8 @@ mod tests {
         );
         assert_eq!(app.tracks[idx].name, "Renamed");
         assert!(app
-            .status_message
-            .as_deref()
+            .status
+            .text()
             .is_some_and(|m| m.contains("outside the Groovebox")));
     }
 

@@ -330,7 +330,7 @@ impl SlimphonicApp {
                                 // `self` during the walk.
                                 remap_paths_under(expanded, child, &new_dir);
                             }
-                            Err(e) => self.status_message = Some(e),
+                            Err(e) => self.status.error(e),
                         }
                     }
                 });
@@ -450,7 +450,7 @@ impl SlimphonicApp {
                             self.sample_dir_cache.clear();
                             self.preview_decoder.clear();
                         }
-                        Err(e) => self.status_message = Some(e),
+                        Err(e) => self.status.error(e),
                     }
                 }
                 return;
@@ -527,7 +527,8 @@ impl SlimphonicApp {
             })
             .collect();
         if let Err(e) = settings::save_sample_libraries(&entries) {
-            self.status_message = Some(format!("Failed to save sample library settings: {e}"));
+            self.status
+                .error(format!("Failed to save sample library settings: {e}"));
         }
     }
 

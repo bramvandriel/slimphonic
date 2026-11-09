@@ -408,8 +408,8 @@ impl SlimphonicApp {
             }
             DecodeResult::Err(e) => {
                 if full {
-                    self.status_message =
-                        Some(format!("Could not read {}: {e}", decoded.path.display()));
+                    self.status
+                        .error(format!("Could not read {}: {e}", decoded.path.display()));
                     audio.failed.insert(decoded.sample_id, decoded.path);
                 }
                 false
@@ -523,9 +523,9 @@ mod tests {
             .position(|t| !t.sample_instances.is_empty());
         let before = app.tracks[idx.unwrap()].sample_instances.clone();
         std::fs::remove_file(&path).unwrap();
-        app.status_message = None;
+        app.status.clear();
         app.settle_clip_audio();
-        let message = app.status_message.take().expect("one Status line");
+        let message = app.status.take().expect("one Status line").text;
         assert!(message.contains("Could not read"), "{message}");
         assert!(
             schedule_of(&app).clips.is_empty(),
@@ -533,7 +533,7 @@ mod tests {
         );
         app.settle_clip_audio();
         app.settle_clip_audio();
-        assert!(app.status_message.is_none(), "said once");
+        assert!(app.status.text().is_none(), "said once");
         assert_eq!(app.clip_audio.requests, 1, "and not asked again");
         let after = &app.tracks[idx.unwrap()].sample_instances;
         assert_eq!(before.len(), after.len());

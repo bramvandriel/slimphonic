@@ -108,7 +108,7 @@ impl SlimphonicApp {
         if !matches!(self.tracks[idx].slot, crate::InstrumentSlot::Plugin(_)) {
             return Err(format!(
                 "TriadicSynth didn't load: {:?}",
-                self.status_message
+                self.status.text()
             ));
         }
         let reverb_path = bundled_reverb_path();
@@ -120,7 +120,7 @@ impl SlimphonicApp {
         let handle = self.tracks[idx].track.clone();
         self.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(reverb)));
         if handle.effects.snapshot().is_empty() {
-            return Err(format!("Reverb didn't load: {:?}", self.status_message));
+            return Err(format!("Reverb didn't load: {:?}", self.status.text()));
         }
         // Behind the Reverb, with its lookahead delay and Transient gain up, so the run covers a
         // latency-reporting effect on the chain.
@@ -136,7 +136,7 @@ impl SlimphonicApp {
             .iter()
             .flat_map(|slot| slot.controls.iter())
             .find(|c| c.has_name("Transient gain") && c.max() > 50.0 && c.min() < -50.0)
-            .ok_or_else(|| format!("Transient Shaper didn't load: {:?}", self.status_message))?;
+            .ok_or_else(|| format!("Transient Shaper didn't load: {:?}", self.status.text()))?;
         attack.value.set(50.0);
         let clip_id = self.ids.fresh_midi_clip();
         self.midi_library.push(smoke_clip(clip_id));
