@@ -1034,7 +1034,7 @@ fn set_dirty_bumps_the_dirty_epoch() {
         assert_eq!((vtbl2.set_dirty)(handler2, 1), K_RESULT_OK);
         assert_eq!(readouts.state_dirty_epoch(), 1, "counted at once");
         (vtbl2.set_dirty)(handler2, 0);
-        gui.latency_if_due();
+        gui.tick();
         assert_eq!(
             readouts.state_dirty_epoch(),
             1,
@@ -1062,10 +1062,10 @@ fn set_dirty_during_a_host_state_load_is_ignored() {
         gui.while_host_loads_state(|_| {
             (vtbl2.set_dirty)(handler2, 1);
         });
-        gui.latency_if_due();
+        gui.tick();
         assert_eq!(readouts.state_dirty_epoch(), 0, "the load's own setDirty");
         (vtbl2.set_dirty)(handler2, 1);
-        gui.latency_if_due();
+        gui.tick();
         assert_eq!(readouts.state_dirty_epoch(), 1, "a later one counts");
         (vtbl2.release)(handler2);
     }

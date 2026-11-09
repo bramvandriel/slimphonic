@@ -745,8 +745,8 @@ pub struct EffectSlot {
     /// change of source (or a re-pick of the same one) by it.
     pub midi_epoch: std::sync::atomic::AtomicU32,
     /// The slot's notes in flight (the delay queue and the held notes),
-    /// made with the first MIDI pick. Audio thread `try_lock`s it; the GUI
-    /// only creates it.
+    /// made with the first MIDI pick. The audio thread `try_lock`s it; the
+    /// GUI takes a blocking lock only in `set_midi_source`, to create it.
     pub note_input: Mutex<Option<Box<crate::note_input::NoteInput>>>,
     /// The audio thread's last word on whether `note_input` still has
     /// notes to end, so a slot without a pick and without notes in flight
@@ -778,8 +778,9 @@ pub struct EffectSlot {
     pub latency: AtomicU32,
     /// Delays this slot's sidechain tap to line up with the slot's own
     /// audio (see `EffectChain::process`). Sized when a source is chosen,
-    /// so the audio thread never allocates; audio thread only, a `Mutex`
-    /// to keep the slot `Sync`.
+    /// so the audio thread never allocates. The audio thread `try_lock`s it;
+    /// the GUI takes a blocking lock only in `set_sidechain_source`, to
+    /// replace it with a fresh delay.
     sidechain_delay: Mutex<Option<crate::audio::stereo_delay::StereoDelay>>,
     /// Set when the plugin was not found or failed to start: the slot is a
     /// pass-through (`NoopEffect`, no controls, latency 0) that keeps the
@@ -1069,9 +1070,9 @@ impl EffectSlot {
         })
     }
 
-    /// Main thread, once per frame: see `NativeGui::latency_if_due`.
+    /// Main thread, once per frame: see `PluginHost::tick`.
     pub fn refresh_latency(&self) {
-        if let Some(latency) = self.host.latency_if_due() {
+        if let Some(latency) = self.host.tick() {
             self.latency.store(
                 crate::audio::clamp_plugin_latency(latency, &self.display_name),
                 Ordering::Relaxed,

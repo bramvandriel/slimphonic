@@ -156,9 +156,12 @@ graph" below):
   `// not a tempo bound: <why>`); the played tempo of a map is kept within a quarter of the
   range's start and four times its end (`tempo_map::PLAYED_BPM_FLOOR`/`CEILING`).
 - Every value the audio thread reads live (volume, pan, mute, ...)
-  is a plain atomic (`AtomicU32`/`AtomicBool`, with `f32` values stored via
-  their bit pattern, `store_f32`/`load_f32`), owned by `TrackHandle`. The
-  GUI thread writes these directly; there is no command queue.
+  is a plain atomic owned by `TrackHandle` or `EngineShared`. A value the GUI writes and the
+  audio thread reads (volume, pan, the master levels, `cpu_load`) is an `AtomicF32`
+  (`atomic_value.rs`); a value the audio thread writes for itself or the GUI (the level and
+  `last_*_gain` readings, latencies) is an `AtomicU32`/`AtomicBool` holding an `f32` by its
+  bit pattern (`store_f32`/`load_f32` in `audio.rs`). The GUI thread writes these directly;
+  there is no command queue.
 - **A heard value is a stamp, never a write.** An Add or Multiply automation lane does not
   move the knob: the pass (`audio/automation.rs`) stamps `(block serial, heard)` into the
   control's `AtomicF32` (`stamp_heard`) and every reader that hands a control to a plugin or

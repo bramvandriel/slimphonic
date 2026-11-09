@@ -792,17 +792,19 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         unsafe { ((*core.processor_vtbl).get_latency_samples)(core.processor_obj) }
     }
 
-    /// A `kLatencyChanged` goes through a restart cycle (`restart.rs`),
-    /// which re-queries; this is the poll for plugins that never say.
-    fn latency_if_due(&mut self) -> Option<u32> {
-        // `pump` only runs while the editor is open; edits can arrive at
-        // any time, so drain the handler here too.
+    /// `pump` only runs while the editor is open, and edits can arrive at any time.
+    fn tick(&mut self) {
         unsafe { self.apply_pending_component_edits() };
         // Frees a MIDI table the audio half replaced; until then it
         // can't take a newer one (`Vst3Core::midi_map`).
         if let Some(core) = &self.core {
             core.midi_map.collect_retired();
         }
+    }
+
+    /// A `kLatencyChanged` goes through a restart cycle (`restart.rs`),
+    /// which re-queries; this is the poll for plugins that never say.
+    fn latency_if_due(&mut self) -> Option<u32> {
         let due = self
             .last_latency_query
             .is_none_or(|at| at.elapsed() >= LATENCY_POLL_INTERVAL);

@@ -66,10 +66,14 @@ impl PluginHost {
         self.with_native_gui_mut(|gui| gui.query_latency())
     }
 
-    /// Main thread, once per frame: see `NativeGui::latency_if_due`.
-    pub fn latency_if_due(&self) -> Option<u32> {
-        self.with_native_gui_mut(|gui| gui.latency_if_due())
-            .flatten()
+    /// Main thread, once per frame: `NativeGui::tick`, then the latency if
+    /// `NativeGui::latency_if_due` says it changed.
+    pub fn tick(&self) -> Option<u32> {
+        self.with_native_gui_mut(|gui| {
+            gui.tick();
+            gui.latency_if_due()
+        })
+        .flatten()
     }
 
     /// Runs `f` on the main-thread half with a `RestartContext` that takes `audio`'s lock as

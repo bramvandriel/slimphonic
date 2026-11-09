@@ -17,9 +17,10 @@
 //! - [`load_guarded`] is the *backstop*, not the headline: it catches a
 //!   genuinely unexpected panic during a load and turns it into a clean
 //!   `Err` instead of taking the whole process down (this app has no
-//!   process isolation, and until now `catch_unwind` only protected the
-//!   real-time audio callback in `audio.rs` — the only other site in
-//!   the whole `src/` tree). Its own wording is deliberately different
+//!   process isolation). `catch_unwind` belongs at a boundary where a
+//!   panic would otherwise unwind into foreign code or take down a
+//!   thread the app cannot restart: the audio callback, plugin calls
+//!   and loads of untrusted content. Its own wording is deliberately different
 //!   from a validated rejection, so a real internal bug doesn't read to
 //!   the user as if their file were simply invalid. It should never be
 //!   what a user actually sees for a known-malformed file — that's what

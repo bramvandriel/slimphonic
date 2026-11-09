@@ -154,7 +154,7 @@ mod tests {
 /// A mutex the audio thread locks to render: `TrackHandle::instrument`,
 /// `EffectChain::slots` and `EffectSlot::processor`. Everything else the
 /// GUI hands the audio thread goes through `published::Published`, so
-/// these are the only locks two threads share, and the type makes the two
+/// these are the only locks the type guards, and it makes the two
 /// allowed uses explicit:
 /// - `try_lock_audio`: the audio thread (or a thread standing in for it
 ///   while nothing renders, inside `as_audio_thread`). Never waits.

@@ -1,6 +1,6 @@
-//! `NativeGui`: the format-agnostic native-GUI surface `TrackHandle::
-//! native_gui`/`effects::EffectSlot::native_gui` hold, and
-//! `ui/effects_ui.rs`'s `PluginGuiAccess` drives. `clap_host::
+//! `NativeGui`: the format-agnostic native-GUI surface that
+//! `plugin_host::PluginHost` (shared by `TrackHandle` and `EffectSlot`) holds,
+//! and `ui/effects_ui.rs`'s `PluginGuiAccess` drives. `clap_host::
 //! ClapMainThread` and `vst3_host::Vst3Gui` are the two implementations;
 //! everything above this trait (the companion X11 window, the wrapper's
 //! Native/Generic tab, the recreate cooldown, the focus dance, the Space
@@ -162,6 +162,10 @@ pub(crate) trait NativeGui: Send {
     /// `query_latency`, if the plugin announced a change or a poll is due
     /// (about 4 times a second); `None` otherwise. Once per GUI frame.
     fn latency_if_due(&mut self) -> Option<u32>;
+    /// The main-thread chores a plugin needs once per GUI frame whether or not its editor is
+    /// open (VST3: drain host-handler edits, free a replaced MIDI table). Runs before
+    /// `latency_if_due`.
+    fn tick(&mut self) {}
 
     /// The plugin's own text for `value` of the control at `index` ("Saw",
     /// "440 Hz": CLAP `value_to_text`, VST3 `getParamStringByValue`), or

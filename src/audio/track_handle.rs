@@ -304,7 +304,9 @@ pub struct TrackHandle {
     pub(super) level_r_dbfs_bits: AtomicU32,
     /// Plugin-delay-compensation delay lines, sized once to
     /// `MAX_COMPENSATION_SAMPLES` (resizing on the audio thread would
-    /// allocate). See `mix_callback`'s pre-pass. Audio thread only.
+    /// allocate). See `mix_callback`'s pre-pass. The audio thread `try_lock`s
+    /// them; `clear_compensation_delays` locks them blocking, only while no
+    /// stream runs.
     pub(super) compensation_delay_l: Mutex<delay_line::DelayLine>,
     pub(super) compensation_delay_r: Mutex<delay_line::DelayLine>,
     /// Holds the track's input back until the slowest sidechain source of
@@ -987,7 +989,6 @@ impl TrackHandle {
         self.instrument_latency.load(Ordering::Relaxed)
     }
 
-    /// Main thread, once per frame: see `NativeGui::latency_if_due`.
     /// See `AudioEngine::reactivate_plugins`: re-activates the instrument
     /// at `rate`, standing in for the audio thread (no stream runs), then
     /// re-queries its latency. `false` if the plugin refused.
@@ -1051,7 +1052,7 @@ impl TrackHandle {
     }
 
     pub fn refresh_instrument_latency(&self) {
-        if let Some(latency) = self.host.latency_if_due() {
+        if let Some(latency) = self.host.tick() {
             self.instrument_latency.store(
                 clamp_plugin_latency(latency, "Instrument"),
                 Ordering::Relaxed,
