@@ -158,6 +158,19 @@ fn build_visuals(
     visuals.widgets.noninteractive.bg_stroke.color = pane_stroke;
     visuals.selection.bg_fill = accent;
     visuals.hyperlink_color = accent;
+    visuals.window_stroke.width = BORDER_WIDTH;
+    visuals.selection.stroke.width = BORDER_WIDTH;
+    for state in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        if state.bg_stroke.width > 0.0 {
+            state.bg_stroke.width = BORDER_WIDTH;
+        }
+    }
     if let Some(fg) = fg_stroke_accent {
         // Plugin panels: labels as bright as a plain button's text (the
         // preset bar's Init/Load), readable on the grey panes.
@@ -180,6 +193,10 @@ pub fn plain_text_color() -> Color32 {
 pub fn wrapper_bar_fill() -> Color32 {
     palette().pane_fill
 }
+
+/// The width of every border: pane, field, clip and note outlines, knob rims, window frames.
+/// A line that is not a border (curve, grid, playhead, cable) keeps its own width.
+pub const BORDER_WIDTH: f32 = 1.0;
 
 static DAW_VISUALS: OnceLock<egui::Visuals> = OnceLock::new();
 

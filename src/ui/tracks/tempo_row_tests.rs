@@ -912,7 +912,7 @@ fn a_tempo_clip_is_the_daw_accent_in_the_row() {
     let drawn = shapes(&mut app, &ctx);
     assert!(
         drawn.iter().any(|s| matches!(s,
-            egui::Shape::Rect(r) if r.stroke.color == accent && r.stroke.width == 1.5)),
+            egui::Shape::Rect(r) if r.stroke.color == accent && r.stroke.width == crate::theme::BORDER_WIDTH)),
         "the clip's border is the accent"
     );
 }

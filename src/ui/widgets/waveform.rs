@@ -150,7 +150,7 @@ pub(crate) fn waveform_playhead_ui(
             egui::pos2(x, plot_rect.top()),
             egui::pos2(x, plot_rect.bottom()),
         ],
-        egui::Stroke::new(2.0f32, color),
+        egui::Stroke::new(2.0f32, color), // line, not a border: the waveform
     );
 }
 
@@ -226,7 +226,7 @@ pub(crate) fn waveform_marker_in_band(
             egui::pos2(x, plot_rect.top()),
             egui::pos2(x, plot_rect.bottom()),
         ],
-        egui::Stroke::new(1.5f32, stroke_color),
+        egui::Stroke::new(1.5f32, stroke_color), // line, not a border: the waveform
     );
     let y = if band == MarkerBand::Upper {
         plot_rect.top()
@@ -610,7 +610,7 @@ pub(crate) fn envelope_curve_overlay_ui(
     // Clipped a stroke's width outside the box, so an edge lying on the
     // box's border (a zero Attack at the sample start, full level at the
     // top) draws whole rather than half-cut.
-    let stroke = egui::Stroke::new(1.5f32, color);
+    let stroke = egui::Stroke::new(1.5f32, color); // line, not a border: the waveform
     ui.painter()
         .with_clip_rect(plot_rect.expand(stroke.width))
         .add(egui::Shape::line(pts, stroke));

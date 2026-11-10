@@ -170,7 +170,7 @@ fn combo_button(ui: &mut egui::Ui, text: egui::RichText, open: bool, width: f32)
             visuals.corner_radius,
             visuals.weak_bg_fill,
             visuals.bg_stroke,
-            egui::StrokeKind::Middle,
+            egui::StrokeKind::Inside,
         );
         let inner = rect.shrink2(ui.spacing().button_padding);
         let icon = egui::Vec2::splat(ui.spacing().icon_width);

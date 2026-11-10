@@ -1136,7 +1136,7 @@ fn draw_graph(
     for db in [-16.0, -8.0, 0.0, 8.0, 16.0] {
         let y = db_to_y(db, rect);
         let stroke = if db == 0.0 {
-            egui::Stroke::new(1.2_f32, visuals.weak_text_color())
+            egui::Stroke::new(1.2_f32, visuals.weak_text_color()) // line, not a border: the 0 dB gridline
         } else {
             egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.35))
         };
@@ -1203,14 +1203,14 @@ fn draw_graph(
         .collect();
     painter.add(egui::Shape::line(
         points,
-        egui::Stroke::new(2.0_f32, theme::palette().clip_fill),
+        egui::Stroke::new(2.0_f32, theme::palette().clip_fill), // line, not a border: the response curve
     ));
 
     painter.rect_stroke(
         rect,
         2.0,
         egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
-        egui::StrokeKind::Middle,
+        egui::StrokeKind::Inside,
     );
 
     // One draggable token per band, drawn after the curve so tokens
@@ -1272,10 +1272,7 @@ fn draw_graph(
         painter.circle_stroke(
             egui::pos2(x, y),
             token_size / 2.0,
-            egui::Stroke::new(
-                if *selected == band { 2.0_f32 } else { 1.0_f32 },
-                visuals.extreme_bg_color,
-            ),
+            egui::Stroke::new(theme::BORDER_WIDTH, visuals.extreme_bg_color),
         );
         painter.text(
             egui::pos2(x, y),

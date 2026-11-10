@@ -225,7 +225,7 @@ fn saturation_curve_graph(
                 .collect();
             ui.painter().add(egui::Shape::line(
                 curve_line,
-                egui::Stroke::new(2.0_f32, theme::palette().active_note),
+                egui::Stroke::new(2.0_f32, theme::palette().active_note), // line, not a border: the transfer curve
             ));
         }
     }
@@ -233,8 +233,8 @@ fn saturation_curve_graph(
     ui.painter().rect_stroke(
         rect,
         2.0,
-        egui::Stroke::new(1.0_f32, border_color),
-        egui::StrokeKind::Middle,
+        egui::Stroke::new(theme::BORDER_WIDTH, border_color),
+        egui::StrokeKind::Inside,
     );
 }
 

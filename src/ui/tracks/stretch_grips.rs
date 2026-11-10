@@ -52,7 +52,7 @@ pub(crate) fn paint_grip(
     near: bool,
     color: egui::Color32,
 ) {
-    let stroke = egui::Stroke::new(if near { 2.0_f32 } else { 1.0 }, color);
+    let stroke = egui::Stroke::new(if near { 2.0_f32 } else { 1.0 }, color); // line, not a border: the grip handle
     let (x_edge, dir) = match side {
         GripSide::Right => (rect.right() - 1.0, -1.0),
         GripSide::Left => (rect.left() + 1.0, 1.0),

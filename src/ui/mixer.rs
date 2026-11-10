@@ -265,9 +265,10 @@ fn connector_pair_ui(
     let dark = visuals.extreme_bg_color;
     let in_color = color_of(in_center, gain_drag && response.dragged());
     let painter = ui.painter();
-    let stroke = |color| egui::Stroke::new(1.2_f32, color);
+    let stroke = |color| egui::Stroke::new(1.2_f32, color); // line, not a border: the chevron
+    let rim = |color| egui::Stroke::new(theme::BORDER_WIDTH, color);
     // A circle of radius `r` leaves its outline inside the allocated width.
-    let r = radius - 0.6;
+    let r = radius - theme::BORDER_WIDTH / 2.0;
     let chevron = |center: egui::Pos2, pointing_left: bool, color| {
         let (w, h) = (r * 0.3, r * 0.4);
         let (tail, tip) = if pointing_left { (w, -w) } else { (-w, w) };
@@ -279,7 +280,7 @@ fn connector_pair_ui(
         painter.line_segment([points[0], points[1]], stroke(color));
         painter.line_segment([points[1], points[2]], stroke(color));
     };
-    painter.circle_stroke(in_center, r, stroke(in_color));
+    painter.circle_stroke(in_center, r, rim(in_color));
     match in_look {
         InLook::Needle => {
             // Start 0.75 pi, sweep 1.5 pi: the knob's own travel.
@@ -288,7 +289,7 @@ fn connector_pair_ui(
             let dir = egui::vec2(angle.cos(), angle.sin());
             painter.line_segment(
                 [in_center, in_center + dir * r * 0.85],
-                egui::Stroke::new(1.5_f32, in_color),
+                egui::Stroke::new(1.5_f32, in_color), // line, not a border: the needle
             );
         }
         InLook::Chevron => chevron(in_center, true, in_color),
@@ -299,7 +300,7 @@ fn connector_pair_ui(
         if look.out_connected {
             painter.circle_filled(out_center, r, send_color);
         }
-        painter.circle_stroke(out_center, r, stroke(out_color));
+        painter.circle_stroke(out_center, r, rim(out_color));
         let mark = if look.out_connected { dark } else { out_color };
         chevron(out_center, false, mark);
     }
@@ -850,10 +851,10 @@ impl SlimphonicApp {
                 egui::Id::new("mixer_effect_drop"),
             ))
             .rect_stroke(
-                rect.shrink(1.0),
+                rect,
                 2.0,
-                egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
-                egui::StrokeKind::Middle,
+                egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().drag_drop_highlight),
+                egui::StrokeKind::Inside,
             );
         } else {
             ctx.set_cursor_icon(egui::CursorIcon::NoDrop);

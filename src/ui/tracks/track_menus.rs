@@ -61,7 +61,7 @@ pub(crate) fn change_color_menu(ui: &mut egui::Ui, menu: ColorMenu) -> Option<Co
                         ui.painter().rect_stroke(
                             rect,
                             2.0,
-                            egui::Stroke::new(2.0_f32, theme::palette().clip_text),
+                            egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().clip_text),
                             egui::StrokeKind::Inside,
                         );
                     }

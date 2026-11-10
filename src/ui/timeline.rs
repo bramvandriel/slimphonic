@@ -220,7 +220,7 @@ pub(crate) fn draw_playhead(
     }
     painter.line_segment(
         [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-        egui::Stroke::new(2.0_f32, color),
+        egui::Stroke::new(2.0_f32, color), // line, not a border: the playhead
     );
 }
 
@@ -548,7 +548,7 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
         for x in [x0, x1] {
             painter.line_segment(
                 [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                egui::Stroke::new(1.5_f32, colors.edge),
+                egui::Stroke::new(1.5_f32, colors.edge), // line, not a border: a loop marker
             );
             let (center, off) = pinned_handle(rect, x, y, RANGE_HANDLE_RADIUS);
             // Unclipped, so the arrow of a pinned handle shows whole.

@@ -208,3 +208,75 @@ fn no_add_enabled_ui_in_the_ui() {
         bad.join("\n")
     );
 }
+
+/// Marks a stroke that is a line (curve, grid, playhead, cable, icon art) and so keeps its own
+/// width. It sits on the stroke's line, the one after it (a width on its own line) or one of
+/// the three above, and names what the line is.
+const LINE_MARKER: &str = "// line, not a border:";
+
+/// The literal width of a `Stroke::new(` on `lines[i]`, when it is one and not 1.0: the width
+/// may sit on the next line (a call rustfmt split).
+fn wide_literal_stroke(lines: &[&str], i: usize) -> Option<f32> {
+    let code = lines[i].split("//").next().unwrap_or("");
+    let at = code.find("Stroke::new(")? + "Stroke::new(".len();
+    let mut rest = code[at..].trim_start();
+    if rest.is_empty() {
+        rest = lines.get(i + 1)?.trim_start();
+    }
+    let literal: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    literal.parse::<f32>().ok().filter(|w| *w != 1.0)
+}
+
+fn unmarked_wide_stroke(lines: &[&str], i: usize) -> bool {
+    wide_literal_stroke(lines, i).is_some()
+        && !lines[i.saturating_sub(3)..=(i + 1).min(lines.len() - 1)]
+            .iter()
+            .any(|l| l.contains(LINE_MARKER))
+}
+
+#[test]
+fn no_border_wider_than_one_pixel() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    collect(&root.join("src/ui"), &mut files);
+    files.extend(OUTSIDE_UI.iter().map(|f| root.join(f)));
+    let mut bad = Vec::new();
+    for path in files {
+        let rel = crate::source_audit::rel_slash(&path, &root);
+        if rel.ends_with("button_audit.rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let numbered = crate::source_audit::production_lines(&source);
+        let lines: Vec<&str> = numbered.iter().map(|l| l.1).collect();
+        for i in 0..lines.len() {
+            if unmarked_wide_stroke(&lines, i) {
+                bad.push(format!("{rel}:{}: {}", numbered[i].0, lines[i].trim()));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "a border is `theme::BORDER_WIDTH`; a line that is not a border carries \
+         `{LINE_MARKER} <what>`:\n{}",
+        bad.join("\n")
+    );
+}
+
+#[test]
+fn the_border_audit_finds_a_wide_stroke_and_honours_the_marker() {
+    let planted = ["    painter.rect_stroke(r, 2.0, Stroke::new(2.0_f32, c), kind);"];
+    assert!(unmarked_wide_stroke(&planted, 0));
+    let split = ["Stroke::new(", "    1.5_f32,"];
+    assert!(unmarked_wide_stroke(&split, 0));
+    let thin = [
+        "Stroke::new(1.0_f32, c)",
+        "Stroke::new(theme::BORDER_WIDTH, c)",
+    ];
+    assert!(!unmarked_wide_stroke(&thin, 0) && !unmarked_wide_stroke(&thin, 1));
+    let marked = ["Stroke::new(2.0_f32, c) // line, not a border: a curve"];
+    assert!(!unmarked_wide_stroke(&marked, 0));
+}

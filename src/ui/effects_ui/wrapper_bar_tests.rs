@@ -38,10 +38,10 @@ fn bar_segments(
 }
 
 fn horizontal_below_the_strip(segs: &[(egui::Pos2, egui::Pos2)]) -> usize {
-    // The strip's baseline is at 4 + TAB_STRIP_HEIGHT - 0.75; the bar ends 2 pt lower.
+    // The strip's baseline is at 4 + TAB_STRIP_HEIGHT - 0.5 (rounded to a pixel); the bar ends 2 pt lower.
     let limit = WRAPPER_BAR_HEIGHT - 2.0;
     segs.iter()
-        .filter(|(a, b)| a.y == b.y && a.y > limit - 1.0 && (b.x - a.x).abs() > 50.0)
+        .filter(|(a, b)| a.y == b.y && a.y > limit && (b.x - a.x).abs() > 50.0)
         .count()
 }
 

@@ -382,7 +382,7 @@ pub(crate) fn draw_automation_instances(
         painter.rect_stroke(
             clip_rect,
             2.0,
-            egui::Stroke::new(1.5_f32, fill),
+            egui::Stroke::new(theme::BORDER_WIDTH, fill),
             egui::StrokeKind::Inside,
         );
         if show_curves && clip_rect.width() > 6.0 {

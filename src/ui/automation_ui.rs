@@ -509,7 +509,7 @@ pub(crate) fn paint_curve(
     let color = theme::palette().waveform_selected;
     for w in points.windows(2) {
         let pts = segment_screen_points(&w[0], &w[1], time_to_x, value_to_y);
-        painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, color)));
+        painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, color))); // line, not a border: the automation curve
     }
     for point in points {
         let center = egui::pos2(time_to_x(point.time_beats), value_to_y(point.value));

@@ -750,11 +750,11 @@ const CHOKE_GROUP_BUTTON_SIZE: f32 = 22.0;
 /// The outline of a selected pad or choke-group button, and of an
 /// unselected one.
 const SELECTED_OUTLINE: egui::Stroke = egui::Stroke {
-    width: 2.0,
+    width: crate::theme::BORDER_WIDTH,
     color: egui::Color32::from_gray(220),
 };
 const UNSELECTED_OUTLINE: egui::Stroke = egui::Stroke {
-    width: 1.0,
+    width: crate::theme::BORDER_WIDTH,
     color: egui::Color32::from_gray(20),
 };
 
@@ -1327,7 +1327,7 @@ pub(crate) fn draw_pad(
     };
     let border = if is_drag_target && drag.hovering {
         // A thick bright "drop here" cue, distinct from the other states.
-        egui::Stroke::new(3.0_f32, egui::Color32::WHITE)
+        egui::Stroke::new(crate::theme::BORDER_WIDTH, egui::Color32::WHITE)
     } else if is_selected {
         SELECTED_OUTLINE
     } else {

@@ -643,14 +643,14 @@ fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
                         rect,
                         3.0,
                         egui::Stroke::new(
-                            1.5_f32,
+                            theme::BORDER_WIDTH,
                             if current {
                                 accent
                             } else {
                                 accent.gamma_multiply(0.5)
                             },
                         ),
-                        egui::StrokeKind::Middle,
+                        egui::StrokeKind::Inside,
                     );
                 }
                 let plot = rect.shrink2(egui::vec2(3.0, 4.0));
@@ -663,7 +663,7 @@ fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
                         )
                     })
                     .collect();
-                painter.add(egui::Shape::line(line, egui::Stroke::new(1.25_f32, accent)));
+                painter.add(egui::Shape::line(line, egui::Stroke::new(1.25_f32, accent))); // line, not a border: the thumbnail curve
                 let caption_width = thumb.x;
                 ui.allocate_ui_with_layout(
                     egui::vec2(caption_width, 12.0),
@@ -903,7 +903,7 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
         painter.hline(
             rect.x_range(),
             y_of(level),
-            egui::Stroke::new(0.5_f32, faint),
+            egui::Stroke::new(0.5_f32, faint), // line, not a border: a grid line
         );
     }
     // The middle as bright as a bar line; the wave's own baseline fainter, while it is not
@@ -967,7 +967,7 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
         .collect();
     painter.add(egui::Shape::line(
         curve,
-        egui::Stroke::new(1.75_f32, theme::palette().waveform_selected),
+        egui::Stroke::new(1.75_f32, theme::palette().waveform_selected), // line, not a border: the envelope curve
     ));
     for (fade, line) in &lines {
         if line.len() < 2 {
@@ -976,7 +976,7 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
         let bright = grabbed == Some(*fade) || hovered_fade == Some(*fade);
         painter.add(egui::Shape::line(
             line.clone(),
-            egui::Stroke::new(if bright { 3.0_f32 } else { 2.0_f32 }, accent),
+            egui::Stroke::new(if bright { 3.0_f32 } else { 2.0_f32 }, accent), // line, not a border: the fade curves
         ));
     }
     // The phases' dividers and names.
@@ -994,7 +994,7 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
             painter.vline(
                 x_of(*from),
                 rect.y_range(),
-                egui::Stroke::new(1.5_f32, label_color),
+                egui::Stroke::new(1.5_f32, label_color), // line, not a border: a phase divider
             );
         }
         let (x0, x1) = (x_of(*from).max(rect.left()), x_of(*to).min(rect.right()));

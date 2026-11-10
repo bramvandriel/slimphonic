@@ -212,7 +212,7 @@ fn part_box(
         2.0,
         visuals.extreme_bg_color,
         stroke,
-        egui::StrokeKind::Middle,
+        egui::StrokeKind::Inside,
     );
     ui.painter().text(
         rect.center(),

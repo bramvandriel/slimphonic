@@ -649,8 +649,8 @@ fn paint_row(
         painter.rect_stroke(
             cell_body(cell_rect(rect, step)),
             2.0,
-            egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
-            egui::StrokeKind::Middle,
+            egui::Stroke::new(theme::BORDER_WIDTH, egui::Color32::WHITE),
+            egui::StrokeKind::Inside,
         );
     }
 }

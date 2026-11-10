@@ -716,13 +716,13 @@ pub(super) fn draw(painter: &egui::Painter, view: &View, model: &Model, l: &Layo
     let edge = if board_selected { BRASS } else { INK };
     painter.add(egui::Shape::closed_line(
         l.outline.clone(),
-        egui::Stroke::new(if board_selected { 2.0_f32 } else { 1.5 }, edge),
+        egui::Stroke::new(if board_selected { 2.0_f32 } else { 1.5 }, edge), // line, not a border: the instrument drawing
     ));
     for &(at, r) in &l.holes {
         painter.circle_filled(at, r, HOLE_INK);
     }
     // The bridge, as long as the keyboard's places along it.
-    painter.line_segment([l.bridge.0, l.bridge.1], egui::Stroke::new(3.0_f32, INK));
+    painter.line_segment([l.bridge.0, l.bridge.1], egui::Stroke::new(3.0_f32, INK)); // line, not a border: the instrument drawing
     for &(s, a, b) in &l.syms {
         let hot = marks.hovered == Some(Target::Sym(s)) || marks.selected == Inspected::Sym(s);
         let stroke = egui::Stroke::new(1.0_f32, if hot { BRASS } else { STRING_INK });
@@ -744,7 +744,7 @@ pub(super) fn draw(painter: &egui::Painter, view: &View, model: &Model, l: &Layo
         let hot = marks.hovered == Some(Target::String(s));
         painter.line_segment(
             [a, b],
-            egui::Stroke::new(if hot { 2.0_f32 } else { 1.2 }, colour),
+            egui::Stroke::new(if hot { 2.0_f32 } else { 1.2 }, colour), // line, not a border: the instrument drawing
         );
     }
     if let Some(at) = l.damper {
@@ -788,7 +788,7 @@ pub(super) fn draw(painter: &egui::Painter, view: &View, model: &Model, l: &Layo
     if let Some(lid) = &l.lid {
         // The hinge on the spine, the raised lid's outline from above,
         // and which way it opens.
-        painter.line_segment([lid.hinge.0, lid.hinge.1], egui::Stroke::new(3.0_f32, INK));
+        painter.line_segment([lid.hinge.0, lid.hinge.1], egui::Stroke::new(3.0_f32, INK)); // line, not a border: the instrument drawing
         if lid.open {
             let mut ring = lid.outline.clone();
             ring.push(ring[0]);
@@ -820,7 +820,7 @@ pub(super) fn draw(painter: &egui::Painter, view: &View, model: &Model, l: &Layo
     let x0 = view.rect.left() + 8.0;
     painter.line_segment(
         [egui::pos2(x0, y), egui::pos2(x0 + bar, y)],
-        egui::Stroke::new(1.5_f32, INK),
+        egui::Stroke::new(1.5_f32, INK), // line, not a border: the instrument drawing
     );
     for x in [x0, x0 + bar] {
         painter.line_segment(

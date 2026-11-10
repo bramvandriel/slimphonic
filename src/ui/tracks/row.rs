@@ -788,7 +788,7 @@ fn draw_groovebox_ghost(
         rect,
         2.0,
         egui::Stroke::new(1.0_f32, color.gamma_multiply(0.8)),
-        egui::StrokeKind::Middle,
+        egui::StrokeKind::Inside,
     );
 }
 
@@ -814,8 +814,8 @@ pub(super) fn draw_landing_preview(
     preview_painter.rect_stroke(
         preview_rect,
         2.0,
-        egui::Stroke::new(1.5_f32, theme::palette().midi_clip_fill),
-        egui::StrokeKind::Middle,
+        egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().midi_clip_fill),
+        egui::StrokeKind::Inside,
     );
 }
 
@@ -881,8 +881,8 @@ pub(super) fn draw_row_drop_targets(
             ui.painter().rect_stroke(
                 lane_rect,
                 2.0,
-                egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
-                egui::StrokeKind::Middle,
+                egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().drag_drop_highlight),
+                egui::StrokeKind::Inside,
             );
             // The dragged clip's exact landing spot, computed
             // as `app_clips::move_placed_clip` will on release.
@@ -910,8 +910,8 @@ pub(super) fn draw_row_drop_targets(
             ui.painter().rect_stroke(
                 row_rect,
                 2.0,
-                egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
-                egui::StrokeKind::Middle,
+                egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().drag_drop_highlight),
+                egui::StrokeKind::Inside,
             );
         }
         None => {}

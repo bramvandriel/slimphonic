@@ -375,8 +375,8 @@ pub(super) fn draw_below_tracks_drop_zones(
     ui.painter().rect_stroke(
         highlight.shrink(3.0),
         4.0,
-        egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
-        egui::StrokeKind::Middle,
+        egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().drag_drop_highlight),
+        egui::StrokeKind::Inside,
     );
     if pointer_released {
         actions.drop_below_tracks = Some((drop, beat));

@@ -282,7 +282,7 @@ fn draw_preset_strip(ui: &mut egui::Ui, strip: egui::Rect, shape: &ShapeControls
         let box_rect =
             egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), PRESET_CURVE_HEIGHT));
         let border = if selected {
-            egui::Stroke::new(1.5_f32, visuals.selection.bg_fill)
+            egui::Stroke::new(theme::BORDER_WIDTH, visuals.selection.bg_fill)
         } else if response.hovered() {
             egui::Stroke::new(1.0_f32, visuals.widgets.hovered.bg_stroke.color)
         } else {
@@ -298,7 +298,7 @@ fn draw_preset_strip(ui: &mut egui::Ui, strip: egui::Rect, shape: &ShapeControls
             let line = segment_screen_points(&w[0], &w[1], &time_to_x, &value_to_y);
             painter.add(egui::Shape::line(
                 line,
-                egui::Stroke::new(1.5_f32, curve_color),
+                egui::Stroke::new(1.5_f32, curve_color), // line, not a border: the preset curve
             ));
         }
         for p in &points {
@@ -308,7 +308,7 @@ fn draw_preset_strip(ui: &mut egui::Ui, strip: egui::Rect, shape: &ShapeControls
                 curve_color,
             );
         }
-        painter.rect_stroke(box_rect, 2.0, border, egui::StrokeKind::Middle);
+        painter.rect_stroke(box_rect, 2.0, border, egui::StrokeKind::Inside);
         let name_color = if selected {
             visuals.strong_text_color()
         } else {
@@ -411,7 +411,7 @@ fn draw_cycle_view(
         rect,
         2.0,
         egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
-        egui::StrokeKind::Middle,
+        egui::StrokeKind::Inside,
     );
 }
 
@@ -568,7 +568,7 @@ fn paint_wrapped_curve(
             if let Some(visible) = clip_line_to_x(&moved, plot.left(), plot.right()) {
                 painter.add(egui::Shape::line(
                     visible,
-                    egui::Stroke::new(2.0_f32, color),
+                    egui::Stroke::new(2.0_f32, color), // line, not a border: the envelope curve
                 ));
             }
         }

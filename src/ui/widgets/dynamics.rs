@@ -131,7 +131,7 @@ pub(crate) fn transfer_curve_graph(
         .collect();
     ui.painter().add(egui::Shape::line(
         curve_points,
-        egui::Stroke::new(2.0_f32, accent),
+        egui::Stroke::new(2.0_f32, accent), // line, not a border: the curve
     ));
 
     // The threshold handle sits on the curve at the threshold; the ratio
@@ -205,7 +205,7 @@ pub(crate) fn transfer_curve_graph(
         rect,
         2.0,
         egui::Stroke::new(1.0_f32, border_color),
-        egui::StrokeKind::Middle,
+        egui::StrokeKind::Inside,
     );
     // Under the handles, so a dot sitting on the threshold never hides it.
     if let Some(pos) = level_pos {
@@ -444,7 +444,7 @@ pub(crate) fn dynamics_waveform_overlay_ui(
             .collect();
         ui.painter().add(egui::Shape::line(
             points,
-            egui::Stroke::new(1.5_f32, ui.visuals().selection.bg_fill),
+            egui::Stroke::new(1.5_f32, ui.visuals().selection.bg_fill), // line, not a border: the curve
         ));
     }
 }
@@ -651,18 +651,18 @@ fn amplitude_ui(
     )));
     painter.add(egui::Shape::line(
         points(&columns.post_db),
-        egui::Stroke::new(1.5_f32, colors.output),
+        egui::Stroke::new(1.5_f32, colors.output), // line, not a border: a meter trace
     ));
     if let Some(gain) = &columns.gain_db {
         painter.add(egui::Shape::line(
             points(gain),
-            egui::Stroke::new(1.5_f32, colors.gain),
+            egui::Stroke::new(1.5_f32, colors.gain), // line, not a border: a meter trace
         ));
     }
     if let Some(&latest) = columns.lufs_db.last() {
         painter.add(egui::Shape::line(
             points_from(&columns.lufs_db, columns.lufs_from),
-            egui::Stroke::new(1.5_f32, colors.lufs),
+            egui::Stroke::new(1.5_f32, colors.lufs), // line, not a border: a meter trace
         ));
         let text = if latest.is_finite() {
             format!("{latest:.1} LUFS")
@@ -1121,7 +1121,7 @@ pub(crate) fn draw_scroll_scope(
     // knob arcs' colour inside the panel's `plugin_visuals` scope.
     ui.painter().add(egui::Shape::line(
         points,
-        egui::Stroke::new(1.5_f32, accent),
+        egui::Stroke::new(1.5_f32, accent), // line, not a border: the curve
     ));
 }
 

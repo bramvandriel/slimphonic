@@ -1588,7 +1588,7 @@ pub(crate) fn vu_light_ui(
     painter.circle_stroke(
         center,
         radius,
-        egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
+        egui::Stroke::new(theme::BORDER_WIDTH, egui::Color32::WHITE),
     );
     if overloaded {
         let time = ui.input(|i| i.time);
@@ -2108,7 +2108,6 @@ fn knob_at_rect(
         // white pointer. The arc is a polyline (no native arc primitive in
         // this egui version).
         let track_color = ui.visuals().text_color();
-        const RIM_WIDTH: f32 = 1.5; // the Mixer knobs' outline width
         const ARC_WIDTH: f32 = 2.5;
         let arc_radius = radius - ARC_WIDTH / 2.0;
 
@@ -2130,7 +2129,11 @@ fn knob_at_rect(
                 egui::Stroke::new(ARC_WIDTH, accent),
             ));
         }
-        painter.circle_stroke(center, radius, egui::Stroke::new(RIM_WIDTH, track_color));
+        painter.circle_stroke(
+            center,
+            radius,
+            egui::Stroke::new(crate::theme::BORDER_WIDTH, track_color),
+        );
 
         // A thin white pointer line at the value's own current angle --
         // always drawn, even when the accent arc itself is empty
@@ -2141,15 +2144,19 @@ fn knob_at_rect(
         let pointer_dir = egui::vec2(end_angle.cos(), end_angle.sin());
         painter.line_segment(
             [center, center + pointer_dir * radius * 0.85],
-            egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
+            egui::Stroke::new(1.5_f32, egui::Color32::WHITE), // line, not a border: the pointer
         );
     } else {
-        painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, color));
+        painter.circle_stroke(
+            center,
+            radius,
+            egui::Stroke::new(theme::BORDER_WIDTH, color),
+        );
         let angle = start_angle + t * sweep;
         let dir = egui::vec2(angle.cos(), angle.sin());
         painter.line_segment(
             [center, center + dir * radius * 0.85],
-            egui::Stroke::new(2.0_f32, color),
+            egui::Stroke::new(2.0_f32, color), // line, not a border: the pointer
         );
     }
 

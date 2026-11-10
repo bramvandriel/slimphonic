@@ -278,6 +278,11 @@ gradient as a translucent tint on top (`look::fill_rect`), never an outline: a 1
 once cut the corner dots to a third of a text field's. Do not unify the styles; do not
 add a fourth.
 
+**Borders** (Bram, 2026-11-10): every outline is `theme::BORDER_WIDTH` (1 px), drawn
+`StrokeKind::Inside` on a filled face so it never grows the shape; a line that is not a
+border (curve, grid, playhead, cable) says so with `// line, not a border: <what>`
+(`no_border_wider_than_one_pixel`).
+
 **The hover rule.** Hover draws a square in the hovered-stroke colour behind the rounded
 face, so only the four corner dots show. No outlines, ever. The square is exactly the face's
 rect: any bigger and it pops out behind the face as a visible frame; any smaller and the

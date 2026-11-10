@@ -356,7 +356,7 @@ pub(super) fn draw_effect_chain_ui(
                         // "another pane behind it," not one changed
                         // border).
                         let border = if *selected_slot == Some(slot.id) {
-                            egui::Stroke::new(2.0_f32, accent)
+                            egui::Stroke::new(theme::BORDER_WIDTH, accent)
                         } else {
                             ui.visuals().widgets.noninteractive.bg_stroke
                         };
@@ -725,7 +725,10 @@ pub(super) fn draw_effect_chain_ui(
                     ui.painter().with_clip_rect(row_rect).vline(
                         x,
                         rows,
-                        egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+                        egui::Stroke::new(
+                            theme::BORDER_WIDTH,
+                            theme::palette().drag_drop_highlight,
+                        ),
                     );
                     if pointer_released {
                         result = Some((dragged.clone(), Some(index)));

@@ -433,8 +433,8 @@ pub(crate) fn draw_panel(
                     ui.painter().rect_stroke(
                         plus,
                         4.0,
-                        egui::Stroke::new(3.0_f32, egui::Color32::WHITE),
-                        egui::StrokeKind::Middle,
+                        egui::Stroke::new(crate::theme::BORDER_WIDTH, egui::Color32::WHITE),
+                        egui::StrokeKind::Inside,
                     );
                 }
                 if let Some(path) = drag.dropped_path() {

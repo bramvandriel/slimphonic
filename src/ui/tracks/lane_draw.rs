@@ -342,8 +342,8 @@ pub(super) fn draw_lane(
         painter.rect_stroke(
             clip_rect,
             2.0,
-            egui::Stroke::new(1.5_f32, border),
-            egui::StrokeKind::Middle,
+            egui::Stroke::new(theme::BORDER_WIDTH, border),
+            egui::StrokeKind::Inside,
         );
         if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
             painter.text(
@@ -449,7 +449,7 @@ pub(super) fn draw_lane(
                 sel_rect,
                 2.0,
                 egui::Stroke::new(1.0_f32, theme::palette().selection_stroke),
-                egui::StrokeKind::Middle,
+                egui::StrokeKind::Inside,
             );
         }
     }

@@ -188,13 +188,13 @@ fn draw(ui: &egui::Ui, rect: egui::Rect, cx: Ctx<'_>, resp: &egui::Response) {
     let (bridge, nut) = (x_of(rect, 0.0), x_of(rect, span_cm()));
     painter.line_segment(
         [egui::pos2(bridge, y), egui::pos2(nut, y)],
-        egui::Stroke::new(1.5_f32, ink),
+        egui::Stroke::new(1.5_f32, ink), // line, not a border: the instrument drawing
     );
     // The bridge's and the nut's blocks, and the cm ticks.
     for (x, label) in [(bridge, "bridge"), (nut, "nut")] {
         painter.line_segment(
             [egui::pos2(x, y - 6.0), egui::pos2(x, y + 6.0)],
-            egui::Stroke::new(3.0_f32, ink),
+            egui::Stroke::new(3.0_f32, ink), // line, not a border: the instrument drawing
         );
         let align = if x == bridge {
             egui::Align2::LEFT_BOTTOM

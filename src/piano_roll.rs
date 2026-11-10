@@ -1020,7 +1020,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             egui::pos2(keys_rect.right(), full_rect.top()),
             egui::pos2(keys_rect.right(), full_rect.bottom()),
         ],
-        egui::Stroke::new(1.5_f32, egui::Color32::from_gray(90)),
+        egui::Stroke::new(1.5_f32, egui::Color32::from_gray(90)), // line, not a border: the key edge divider
     );
 
     // Everything from here is confined to the note area.
@@ -1094,10 +1094,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     continue;
                 }
                 grid_painter.rect_stroke(
-                    r.shrink(1.0),
+                    r,
                     2.0,
-                    egui::Stroke::new(1.0_f32, ghost_color.gamma_multiply(0.35)),
-                    egui::StrokeKind::Middle,
+                    egui::Stroke::new(crate::theme::BORDER_WIDTH, ghost_color.gamma_multiply(0.35)),
+                    egui::StrokeKind::Inside,
                 );
             }
         }
@@ -1130,8 +1130,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         grid_painter.rect_stroke(
             r,
             2.0,
-            egui::Stroke::new(1.0_f32, stroke_color),
-            egui::StrokeKind::Middle,
+            egui::Stroke::new(crate::theme::BORDER_WIDTH, stroke_color),
+            egui::StrokeKind::Inside,
         );
         let label = note_name_override(n.note, note_name_overrides)
             .map(str::to_string)
@@ -1202,7 +1202,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     egui::pos2(x, grid_rect.top()),
                     egui::pos2(x, grid_rect.bottom()),
                 ],
-                egui::Stroke::new(1.5_f32, color),
+                egui::Stroke::new(1.5_f32, color), // line, not a border: a grid line
             );
         }
     }
@@ -2210,7 +2210,7 @@ fn draw_note_value_lane(
         } else if secondary_held {
             ui.painter().with_clip_rect(grid_rect).line_segment(
                 [from, to],
-                egui::Stroke::new(1.5_f32, ui.visuals().strong_text_color()),
+                egui::Stroke::new(1.5_f32, ui.visuals().strong_text_color()), // line, not a border: the ramp line
             );
             let end = lane_value_at(lane, to.y, grid_rect, precise);
             ui.painter().text(
@@ -2443,7 +2443,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             egui::pos2(lane_keys_rect.right(), lane_rect.top()),
             egui::pos2(lane_keys_rect.right(), lane_rect.bottom()),
         ],
-        egui::Stroke::new(1.5_f32, egui::Color32::from_gray(90)),
+        egui::Stroke::new(1.5_f32, egui::Color32::from_gray(90)), // line, not a border: the key edge divider
     );
 
     match *lower_lane {

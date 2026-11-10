@@ -15,7 +15,7 @@ const TAB_CORNER_RADIUS: f32 = 6.0;
 /// The padding a tab had before the breathing room was added on top (Bram: "two spaces
 /// ... just a bit extra"), so the room is extra, not a replacement.
 const TAB_BASE_PAD: f32 = 14.0;
-const STROKE_WIDTH: f32 = 1.5;
+const STROKE_WIDTH: f32 = crate::theme::BORDER_WIDTH;
 /// Room kept for rounding the borders to whole pixels (half a pixel at most, at 1x).
 const SNAP_SLACK: f32 = 1.0;
 /// Points on each rounded corner's quarter arc.

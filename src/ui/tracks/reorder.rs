@@ -108,11 +108,11 @@ pub(super) fn draw_track_drop_indicator(
     } else {
         theme::palette().drag_drop_highlight
     };
-    let stroke = egui::Stroke::new(2.0_f32, color);
+    let stroke = egui::Stroke::new(theme::BORDER_WIDTH, color);
     match slot_mark(tracks, rows, slot, config.track_spacing) {
         Some(SlotMark::Header(rect)) => {
             ui.painter()
-                .rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Middle);
+                .rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
         }
         Some(SlotMark::Line { y, depth }) => {
             let left = line_left(x_range.min, depth, config.indent_bar_width);
