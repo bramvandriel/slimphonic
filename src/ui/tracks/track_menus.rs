@@ -59,9 +59,10 @@ pub(crate) fn change_color_menu(ui: &mut egui::Ui, menu: ColorMenu) -> Option<Co
                     ui.painter().rect_filled(rect, 2.0, color);
                     if color == menu.current || response.hovered() {
                         ui.painter().rect_stroke(
-                            rect.shrink(0.5),
+                            rect,
                             2.0,
                             egui::Stroke::new(2.0_f32, theme::palette().clip_text),
+                            egui::StrokeKind::Inside,
                         );
                     }
                     if response.clicked() {

@@ -420,7 +420,7 @@ impl SlimphonicApp {
             const TRACKS_SCROLLBAR_PADDING: f32 = 3.0;
             let footer_rect = egui::TopBottomPanel::bottom("tracks_scrollbar_panel")
                 .exact_height(TRACKS_SCROLLBAR_HEIGHT + TRACKS_SCROLLBAR_PADDING * 2.0)
-                .frame(egui::Frame::none())
+                .frame(egui::Frame::new())
                 .show_separator_line(false)
                 .show_inside(ui, |ui| {
                     // A filled, bordered footer strip so it reads as a fixed

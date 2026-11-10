@@ -20,9 +20,10 @@ pub(crate) fn font_definitions() -> FontDefinitions {
             &include_bytes!("../assets/fonts/DejaVuSansMono.ttf")[..],
         ),
     ] {
-        fonts
-            .font_data
-            .insert(name.to_owned(), FontData::from_static(bytes));
+        fonts.font_data.insert(
+            name.to_owned(),
+            std::sync::Arc::new(FontData::from_static(bytes)),
+        );
         fonts.families.insert(family, vec![name.to_owned()]);
     }
     fonts

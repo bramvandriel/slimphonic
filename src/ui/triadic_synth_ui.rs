@@ -1269,7 +1269,9 @@ mod osc_row_width_regression_probe {
                 egui::Shape::Vec(v) => walk.extend(v),
                 egui::Shape::Text(t) if t.galley.text() == "O" => name_top = Some(t.pos.y),
                 egui::Shape::Rect(r)
-                    if (r.rounding.nw - crate::ui::widgets::SCOPE_ROUNDING).abs() < 0.01 =>
+                    if (f32::from(r.corner_radius.nw) - crate::ui::widgets::SCOPE_ROUNDING)
+                        .abs()
+                        < 0.01 =>
                 {
                     grid_top = grid_top.min(r.rect.top());
                 }

@@ -68,10 +68,7 @@ impl Window {
             .iter()
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::LineSegment { points, stroke } => {
-                    let color = match stroke.color {
-                        egui::epaint::ColorMode::Solid(color) => color,
-                        _ => egui::Color32::TRANSPARENT,
-                    };
+                    let color = stroke.color;
                     Some((points[0], points[1], stroke.width, color))
                 }
                 _ => None,

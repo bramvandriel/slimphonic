@@ -85,6 +85,7 @@ pub(crate) fn loudness_chart(
         rect,
         2.0,
         egui::Stroke::new(1.0_f32, egui::Color32::from_gray(90)),
+        egui::StrokeKind::Inside,
     );
 
     let db_to_y = |db: f32| -> f32 {

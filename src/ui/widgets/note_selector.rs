@@ -207,8 +207,13 @@ fn part_box(
     } else {
         visuals.widgets.inactive.bg_stroke
     };
-    ui.painter()
-        .rect(rect, 2.0, visuals.extreme_bg_color, stroke);
+    ui.painter().rect(
+        rect,
+        2.0,
+        visuals.extreme_bg_color,
+        stroke,
+        egui::StrokeKind::Middle,
+    );
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,

@@ -2330,7 +2330,7 @@ mod panel_tests {
             for s in shapes {
                 walk(&s.shape, &mut |shape| {
                     if let egui::Shape::LineSegment { stroke, .. } = shape {
-                        n += (stroke.color == egui::epaint::ColorMode::Solid(color)) as usize;
+                        n += (stroke.color == color) as usize;
                     }
                 });
             }

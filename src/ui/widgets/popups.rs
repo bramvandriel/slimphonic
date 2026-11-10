@@ -1040,7 +1040,9 @@ mod dropdown_tests {
             .shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Rect(r) if r.fill == hover && r.rounding == egui::Rounding::ZERO => {
+                egui::Shape::Rect(r)
+                    if r.fill == hover && r.corner_radius == egui::CornerRadius::ZERO =>
+                {
                     Some(r.rect)
                 }
                 _ => None,

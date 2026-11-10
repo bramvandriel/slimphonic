@@ -9,6 +9,7 @@
 //! line.
 
 use super::*;
+use egui::emath::GuiRounding as _;
 
 const TAB_CORNER_RADIUS: f32 = 6.0;
 /// The padding a tab had before the breathing room was added on top (Bram: "two spaces
@@ -149,12 +150,12 @@ pub(crate) fn tab_strip_styled(
     // Border x positions (line centres), snapped once: tab i runs from border i to
     // border i + 1, so neighbours draw the one same line.
     let mut exact = strip_rect.left() + STROKE_WIDTH / 2.0;
-    let mut border = ui.painter().round_to_pixel(exact);
+    let mut border = exact.round_to_pixels(ui.painter().pixels_per_point());
     let mut tabs = Vec::with_capacity(labels.len());
     for (i, ((galley, color), pitch)) in galleys.into_iter().zip(pitches).enumerate() {
         // Rounded from the exact running sum, so the error never accumulates.
         exact += pitch;
-        let next = ui.painter().round_to_pixel(exact);
+        let next = exact.round_to_pixels(ui.painter().pixels_per_point());
         let rect = egui::Rect::from_min_max(
             egui::pos2(border - STROKE_WIDTH / 2.0, strip_rect.top()),
             egui::pos2(next + STROKE_WIDTH / 2.0, strip_rect.bottom()),
@@ -174,7 +175,7 @@ pub(crate) fn tab_strip_styled(
         .map_or(row.bottom(), |(rect, ..)| rect.bottom())
         - STROKE_WIDTH / 2.0;
     let painter = ui.painter();
-    let baseline_y = painter.round_to_pixel(bottom);
+    let baseline_y = bottom.round_to_pixels(painter.pixels_per_point());
     let line = egui::Stroke::new(STROKE_WIDTH, style.line);
     let mut gap = egui::Rangef::NOTHING;
     let order = (0..tabs.len())
@@ -238,7 +239,7 @@ fn tab_outline(painter: &egui::Painter, rect: egui::Rect, baseline_y: f32) -> Ve
     // The rect's sides are the borders' outer edges, already snapped by `tab_strip`.
     let left = rect.left() + STROKE_WIDTH / 2.0;
     let right = rect.right() - STROKE_WIDTH / 2.0;
-    let top = painter.round_to_pixel(rect.top()) + STROKE_WIDTH / 2.0;
+    let top = rect.top().round_to_pixels(painter.pixels_per_point()) + STROKE_WIDTH / 2.0;
     let mut points = Vec::with_capacity(2 * ARC_STEPS + 4);
     points.push(egui::pos2(left, baseline_y));
     points.push(egui::pos2(left, top + r));
@@ -430,7 +431,7 @@ mod tests {
         let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::SidePanel::left("probe")
                 .exact_width(width)
-                .frame(egui::Frame::none().inner_margin(egui::Margin::same(8.0)))
+                .frame(egui::Frame::new().inner_margin(egui::Margin::same(8)))
                 .show(ctx, |ui| {
                     let row = ui.max_rect();
                     let strip = ui

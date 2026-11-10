@@ -1980,7 +1980,7 @@ fn knob_at_rect(
     let popup_frame = |style: &egui::Style| match popups {
         KnobPopups::Below => egui::Frame::popup(style),
         KnobPopups::Left => egui::Frame::popup(style)
-            .inner_margin(egui::Margin::same(1.0))
+            .inner_margin(egui::Margin::same(1))
             .shadow(egui::epaint::Shadow::NONE),
     };
     // The menu, while open: a pick, Escape or a press elsewhere closes it.
@@ -2843,7 +2843,7 @@ mod ring_layer_tests {
             .expect("the rim");
         let pointer = shapes
             .iter()
-            .position(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == egui::epaint::ColorMode::Solid(egui::Color32::WHITE)))
+            .position(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == egui::Color32::WHITE))
             .expect("the pointer");
         assert!(
             arc < rim && rim < pointer,

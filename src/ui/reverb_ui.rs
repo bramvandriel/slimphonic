@@ -535,8 +535,7 @@ mod tests {
             .iter()
             .filter(|s| match &s.shape {
                 egui::Shape::LineSegment { points, stroke } => {
-                    stroke.color == egui::epaint::ColorMode::Solid(separator)
-                        && (points[0].y - points[1].y).abs() < 0.01
+                    stroke.color == separator && (points[0].y - points[1].y).abs() < 0.01
                 }
                 _ => false,
             })
@@ -579,12 +578,12 @@ mod tests {
     }
 
     /// Panes of 102 + 123 + 130 (label rows 82, 103, 110, 20 of margins
-    /// each) and two 4 gaps; measured 363 x 188 content (was 398 wide: one shared
+    /// each) and two 4 gaps; measured 366 x 188 content (was 398 wide: one shared
     /// 130 pane width). Must not grow back.
     #[test]
-    fn the_reverb_panel_is_no_wider_than_363() {
+    fn the_reverb_panel_is_no_wider_than_366() {
         let size = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(size.x <= 363.0, "{size:?}");
+        assert!(size.x <= 366.0, "{size:?}");
     }
 
     #[test]

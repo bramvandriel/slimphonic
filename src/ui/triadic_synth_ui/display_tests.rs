@@ -37,9 +37,9 @@ fn drawn(out: &egui::FullOutput) -> Drawn {
         match shape {
             egui::Shape::Vec(v) => walk.extend(v),
             egui::Shape::Rect(r) if r.fill == SCOPE_SCREEN => {
-                if (r.rounding.nw - SCOPE_ROUNDING).abs() < 0.01 {
+                if (f32::from(r.corner_radius.nw) - SCOPE_ROUNDING).abs() < 0.01 {
                     d.screens.push(r.rect);
-                } else if (r.rounding.nw - SCROLLBAR_THICKNESS / 2.0).abs() < 0.01 {
+                } else if (f32::from(r.corner_radius.nw) - SCROLLBAR_THICKNESS / 2.0).abs() < 0.01 {
                     if r.rect.width() > r.rect.height() {
                         d.waveform_bars.push(r.rect);
                     } else {

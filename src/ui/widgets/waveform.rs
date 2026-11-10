@@ -70,6 +70,7 @@ pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, width: f32, height: f32) -> e
         rect,
         2.0,
         egui::Stroke::new(1.0f32, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::StrokeKind::Inside,
     );
     response
 }

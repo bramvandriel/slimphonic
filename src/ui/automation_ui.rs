@@ -266,7 +266,7 @@ fn changed_name(typed: &str, name: &str) -> Option<String> {
 /// The frame of both the value axis and the grid: the same vertical margin, so the two
 /// rects span the same y range and the top and bottom labels have room to show whole.
 fn axis_frame() -> egui::Frame {
-    egui::Frame::none().inner_margin(egui::Margin::symmetric(0.0, 8.0))
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8))
 }
 
 /// What an open editor asks the app to commit once the library is no longer borrowed.
@@ -402,7 +402,7 @@ fn draw_automation_clip_editor(
     const SCROLLBAR_HEIGHT: f32 = 12.0;
     egui::TopBottomPanel::bottom("automation_editor_scrollbar")
         .exact_height(SCROLLBAR_HEIGHT + 4.0)
-        .frame(egui::Frame::none())
+        .frame(egui::Frame::new())
         .show_separator_line(false)
         .show_inside(ui, |ui| {
             ui.add_space(2.0);

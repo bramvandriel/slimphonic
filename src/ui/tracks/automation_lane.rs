@@ -379,7 +379,12 @@ pub(crate) fn draw_automation_instances(
         // (`sample_instances` above): the *fill* dimmed/translucent, the
         // border stroke left at full strength for contrast.
         painter.rect_filled(clip_rect, 2.0, fill.gamma_multiply(0.35));
-        painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, fill));
+        painter.rect_stroke(
+            clip_rect,
+            2.0,
+            egui::Stroke::new(1.5_f32, fill),
+            egui::StrokeKind::Inside,
+        );
         if show_curves && clip_rect.width() > 6.0 {
             // The exact curve, not an approximation: the placement's own
             // window (trimmed from `trim_start`, holding its last value

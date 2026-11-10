@@ -100,10 +100,10 @@ fn styled_pane_in_state<R>(
         ui.visuals().selection.bg_fill
     };
     let margin = egui::Margin {
-        left: PANE_LEFT_MARGIN,
-        right: PANE_MARGIN,
-        top: PANE_MARGIN,
-        bottom: PANE_MARGIN,
+        left: PANE_LEFT_MARGIN as i8,
+        right: PANE_MARGIN as i8,
+        top: PANE_MARGIN as i8,
+        bottom: PANE_MARGIN as i8,
     };
     // Two placeholders, reserved before `add_contents` runs, so both end up
     // behind the real widgets it draws — `plate_idx` first (bottom),
@@ -617,8 +617,7 @@ pub(crate) fn assert_heading_rules_fit_their_panes(
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, accent, plates, rules)),
             egui::Shape::Rect(r) if r.fill == accent => plates.push(r.rect),
             egui::Shape::LineSegment { points, stroke }
-                if stroke.color == egui::epaint::ColorMode::Solid(accent)
-                    && (points[0].y - points[1].y).abs() < 0.01 =>
+                if stroke.color == accent && (points[0].y - points[1].y).abs() < 0.01 =>
             {
                 rules.push(*points)
             }

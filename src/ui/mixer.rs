@@ -543,7 +543,7 @@ impl SlimphonicApp {
         // reach the window's bottom edge exactly like the effects pane.
         let side_panel_frame =
             egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::ZERO);
-        let inner_frame = egui::Frame::none().inner_margin(egui::Margin::same(8.0));
+        let inner_frame = egui::Frame::new().inner_margin(egui::Margin::same(8));
 
         // Every endpoint's screen position, for the rope pass after the
         // panel (which paints on an unclipped layer).
@@ -853,6 +853,7 @@ impl SlimphonicApp {
                 rect.shrink(1.0),
                 2.0,
                 egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+                egui::StrokeKind::Middle,
             );
         } else {
             ctx.set_cursor_icon(egui::CursorIcon::NoDrop);

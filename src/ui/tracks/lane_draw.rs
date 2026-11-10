@@ -339,7 +339,12 @@ pub(super) fn draw_lane(
             curve_clips.push((clip_rect, resolved));
         }
 
-        painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, border));
+        painter.rect_stroke(
+            clip_rect,
+            2.0,
+            egui::Stroke::new(1.5_f32, border),
+            egui::StrokeKind::Middle,
+        );
         if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
             painter.text(
                 clip_rect.left_top() + egui::vec2(3.0, 1.0),
@@ -444,6 +449,7 @@ pub(super) fn draw_lane(
                 sel_rect,
                 2.0,
                 egui::Stroke::new(1.0_f32, theme::palette().selection_stroke),
+                egui::StrokeKind::Middle,
             );
         }
     }

@@ -817,7 +817,7 @@ fn draw_window_frame(
     let status = status_line(&online_cell.lock_ignore_poison());
     egui::TopBottomPanel::bottom("online_libraries_status")
         .exact_height(status_line_height(status.rows.len()))
-        .frame(egui::Frame::none())
+        .frame(egui::Frame::new())
         .show(ctx, |ui| draw_status_line(ui, &status));
     egui::CentralPanel::default().show(ctx, |ui| {
         let (mut embedded, mut hidden_since, show_page) = {
@@ -1072,7 +1072,7 @@ mod tests {
             let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                 egui::TopBottomPanel::bottom("s")
                     .exact_height(STATUS_LINE_HEIGHT)
-                    .frame(egui::Frame::none())
+                    .frame(egui::Frame::new())
                     .show(ctx, |ui| draw_status_line(ui, line));
             });
         };
@@ -1108,7 +1108,7 @@ mod tests {
         let output = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::TopBottomPanel::bottom("s")
                 .exact_height(status_line_height(line.rows.len()))
-                .frame(egui::Frame::none())
+                .frame(egui::Frame::new())
                 .show(ctx, |ui| {
                     screen = ui.max_rect();
                     draw_status_line(ui, &line)

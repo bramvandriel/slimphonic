@@ -308,7 +308,7 @@ fn draw_preset_strip(ui: &mut egui::Ui, strip: egui::Rect, shape: &ShapeControls
                 curve_color,
             );
         }
-        painter.rect_stroke(box_rect, 2.0, border);
+        painter.rect_stroke(box_rect, 2.0, border, egui::StrokeKind::Middle);
         let name_color = if selected {
             visuals.strong_text_color()
         } else {
@@ -411,6 +411,7 @@ fn draw_cycle_view(
         rect,
         2.0,
         egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::StrokeKind::Middle,
     );
 }
 

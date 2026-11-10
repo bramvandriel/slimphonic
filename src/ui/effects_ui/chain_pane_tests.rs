@@ -547,15 +547,17 @@ mod mini_curve_slot {
                 );
             });
         });
-        let solid = |stroke: &egui::epaint::PathStroke| match stroke.color {
-            egui::epaint::ColorMode::Solid(c) if stroke.width > 0.0 => Some(c),
+        let solid = |color: egui::epaint::ColorMode, width: f32| match color {
+            egui::epaint::ColorMode::Solid(c) if width > 0.0 => Some(c),
             _ => None,
         };
         out.shapes
             .iter()
             .filter_map(|s| match &s.shape {
-                egui::Shape::LineSegment { stroke, .. } => solid(stroke),
-                egui::Shape::Path(path) => solid(&path.stroke),
+                egui::Shape::LineSegment { stroke, .. } => {
+                    solid(egui::epaint::ColorMode::Solid(stroke.color), stroke.width)
+                }
+                egui::Shape::Path(path) => solid(path.stroke.color.clone(), path.stroke.width),
                 _ => None,
             })
             .collect()

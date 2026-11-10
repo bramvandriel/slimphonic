@@ -168,7 +168,7 @@ pub(crate) fn assert_pills_are_borderless(at_least: usize, draw: impl FnMut(&mut
         walk(&shape, &mut |shape| {
             if let egui::Shape::Rect(r) = shape {
                 if r.rect.height() == crate::ui::widgets::PILL_HEIGHT {
-                    pills.push(*r);
+                    pills.push(r.clone());
                 }
             }
         });
@@ -258,13 +258,17 @@ pub(crate) fn find_text(shapes: &[egui::epaint::ClippedShape], text: &str) -> Op
 /// Every colour a shape strokes or fills with.
 #[cfg(test)]
 pub(crate) fn shape_colours(shape: &egui::Shape) -> Vec<egui::Color32> {
-    let path = |stroke: &egui::epaint::PathStroke| match stroke.color {
-        egui::epaint::ColorMode::Solid(c) if stroke.width > 0.0 => vec![c],
+    let solid = |color: egui::epaint::ColorMode, width: f32| match color {
+        egui::epaint::ColorMode::Solid(c) if width > 0.0 => vec![c],
         _ => vec![],
     };
     match shape {
-        egui::Shape::LineSegment { stroke, .. } => path(stroke),
-        egui::Shape::Path(p) => [path(&p.stroke), vec![p.fill]].concat(),
+        egui::Shape::LineSegment { stroke, .. } => {
+            solid(egui::epaint::ColorMode::Solid(stroke.color), stroke.width)
+        }
+        egui::Shape::Path(p) => {
+            [solid(p.stroke.color.clone(), p.stroke.width), vec![p.fill]].concat()
+        }
         egui::Shape::Circle(c) => vec![c.fill, c.stroke.color],
         egui::Shape::Rect(r) => vec![r.fill, r.stroke.color],
         egui::Shape::Text(t) => t

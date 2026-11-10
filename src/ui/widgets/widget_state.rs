@@ -242,9 +242,7 @@ mod tests {
                     title = Some(t.galley.job.sections[0].format.color);
                 }
                 egui::Shape::LineSegment { stroke, .. } => {
-                    if let egui::epaint::ColorMode::Solid(c) = stroke.color {
-                        rule = Some(c);
-                    }
+                    rule = Some(stroke.color);
                 }
                 _ => {}
             }
@@ -405,7 +403,7 @@ mod tests {
             })
             .collect();
         assert_eq!(rects.len(), 1, "{rects:?}");
-        rects[0]
+        rects[0].clone()
     }
 
     /// The pill's label colour.

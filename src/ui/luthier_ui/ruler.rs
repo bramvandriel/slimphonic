@@ -250,6 +250,7 @@ fn draw(ui: &egui::Ui, rect: egui::Rect, cx: Ctx<'_>, resp: &egui::Response) {
                     1.0,
                     fill,
                     egui::Stroke::new(1.0_f32, ink),
+                    egui::StrokeKind::Middle,
                 );
             }
         }

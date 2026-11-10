@@ -395,6 +395,7 @@ fn metronome_shapes(
             egui::Rect::from_min_max(p(0.20, 0.88), p(0.80, 1.0)),
             0.03 * side,
             stroke,
+            egui::StrokeKind::Middle,
         ),
         Shape::circle_stroke(p(0.5, 0.06), 0.05 * side, stroke),
     ];
@@ -435,7 +436,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
             color,
         );
     }
-    painter.rect_stroke(body, 1.0, stroke);
+    painter.rect_stroke(body, 1.0, stroke, egui::StrokeKind::Middle);
 }
 
 #[cfg(test)]
@@ -707,7 +708,7 @@ mod tests {
         let coloured = shapes
             .iter()
             .filter(|s| match s {
-                egui::Shape::LineSegment { stroke, .. } => stroke.color == solid(red),
+                egui::Shape::LineSegment { stroke, .. } => stroke.color == red,
                 egui::Shape::Circle(c) => c.fill == red,
                 _ => false,
             })
@@ -762,7 +763,7 @@ mod tests {
                     points[0].y,
                     points[1].x,
                     points[1].y,
-                    col_mode(stroke.color),
+                    col(stroke.color),
                     stroke.width
                 )),
                 egui::Shape::Circle(c) => svg.push_str(&format!(
@@ -798,7 +799,7 @@ mod tests {
                     r.rect.min.y,
                     r.rect.width(),
                     r.rect.height(),
-                    r.rounding.nw,
+                    f32::from(r.corner_radius.nw),
                     col(r.stroke.color),
                     r.stroke.width
                 )),

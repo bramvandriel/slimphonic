@@ -445,7 +445,7 @@ impl SlimphonicApp {
     ) -> Option<AnyPluginInfo> {
         if crate::web_catalog::available_here() {
             egui::TopBottomPanel::bottom(egui::Id::new(("manage_plugins_button", instruments)))
-                .frame(egui::Frame::none())
+                .frame(egui::Frame::new())
                 .show_separator_line(false)
                 .show_inside(ui, |ui| {
                     ui.add_space(4.0);
@@ -461,7 +461,7 @@ impl SlimphonicApp {
                 });
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::none())
+            .frame(egui::Frame::new())
             .show_inside(ui, |ui| self.draw_plugin_tab(ui, instruments))
             .inner
     }

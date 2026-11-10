@@ -1995,7 +1995,12 @@ fn material_pad(
     }
     let painter = ui.painter();
     painter.rect_filled(rect, 3.0, WALNUT.gamma_multiply(0.6));
-    painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0_f32, BRASS));
+    painter.rect_stroke(
+        rect,
+        3.0,
+        egui::Stroke::new(1.0_f32, BRASS),
+        egui::StrokeKind::Inside,
+    );
     let small = egui::TextStyle::Small.resolve(ui.style());
     for (label, align) in MATERIAL_CORNERS {
         let at = align.pos_in_rect(&rect.shrink(3.0));
@@ -2117,7 +2122,12 @@ fn top_strip(
             egui::Sense::hover(),
         );
         let painter = ui.painter();
-        painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, BRASS));
+        painter.rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(1.0_f32, BRASS),
+            egui::StrokeKind::Middle,
+        );
         let mut filled = rect;
         filled.set_width(rect.width() * fraction.min(1.0));
         let fill = if fraction > 1.0 { OVER_BUDGET } else { BRASS };
@@ -3390,7 +3400,7 @@ mod tests {
                         r.rect.min.y,
                         r.rect.max.x,
                         r.rect.max.y,
-                        r.rounding.nw,
+                        f32::from(r.corner_radius.nw),
                         rgba(r.fill),
                         r.stroke.width,
                         rgba(r.stroke.color)
@@ -3409,10 +3419,7 @@ mod tests {
                     );
                 }
                 egui::Shape::LineSegment { points, stroke } => {
-                    let color = match &stroke.color {
-                        egui::epaint::ColorMode::Solid(c) => *c,
-                        _ => egui::Color32::GRAY,
-                    };
+                    let color = stroke.color;
                     let _ = writeln!(
                         out,
                         "line {} {} {} {} {} {}",

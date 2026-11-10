@@ -130,7 +130,12 @@ pub(crate) fn piano_strip(
             tint(base)
         };
         painter.rect_filled(key, 0.0, fill);
-        painter.rect_stroke(key, 0.0, egui::Stroke::new(1.0_f32, tint(BLACK_KEY)));
+        painter.rect_stroke(
+            key,
+            0.0,
+            egui::Stroke::new(1.0_f32, tint(BLACK_KEY)),
+            egui::StrokeKind::Inside,
+        );
         if Some(note) == root {
             painter.text(
                 egui::pos2(key.center().x, key.bottom() - 2.0),

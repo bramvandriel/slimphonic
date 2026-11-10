@@ -434,6 +434,7 @@ pub(crate) fn draw_panel(
                         plus,
                         4.0,
                         egui::Stroke::new(3.0_f32, egui::Color32::WHITE),
+                        egui::StrokeKind::Middle,
                     );
                 }
                 if let Some(path) = drag.dropped_path() {

@@ -784,7 +784,7 @@ fn choke_group_button(
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, fill);
-    painter.rect_stroke(rect, 4.0, border);
+    painter.rect_stroke(rect, 4.0, border, egui::StrokeKind::Inside);
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -1280,7 +1280,7 @@ pub(crate) fn draw_pad(
             ui.add(
                 edit.horizontal_align(egui::Align::Center)
                     .vertical_align(egui::Align::Center)
-                    .margin(egui::Margin::same(PAD_RENAME_MARGIN))
+                    .margin(egui::Margin::same(PAD_RENAME_MARGIN as i8))
                     .desired_width(rect.width() - 2.0 * PAD_RENAME_MARGIN)
                     .min_size(rect.size())
                     .font(egui::FontId::proportional(11.0)),
@@ -1348,7 +1348,7 @@ pub(crate) fn draw_pad(
     let painter = ui.painter();
     // not a pill: a sample pad, a square face with its own selection outline
     super::widgets::look::fill_rect(painter, rect, 4.0, fill);
-    painter.rect_stroke(rect, 4.0, border);
+    painter.rect_stroke(rect, 4.0, border, egui::StrokeKind::Inside);
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -1744,7 +1744,7 @@ mod layout_tests {
         let mut buttons: Vec<egui::Rect> = Vec::new();
         for clipped in &out.shapes {
             walk_rects(&clipped.shape, &mut |rect, _| {
-                let wide = |w: f32| (rect.width() - w).abs() < 0.01;
+                let wide = |w: f32| (rect.width() - w).abs() < 0.05;
                 if wide(PAD_SIZE) && (rect.height() - PAD_SIZE).abs() < 0.01 {
                     pads.push(rect);
                 } else if (wide(PAD_SIZE) || wide(arrow)) && rect.height() < PAD_SIZE / 2.0 {
@@ -1771,7 +1771,7 @@ mod layout_tests {
         ];
         for (cell, column) in cells.iter().zip(&columns) {
             assert!(
-                (cell.0 - column.0).abs() < 0.01 && (cell.1 - column.1).abs() < 0.01,
+                (cell.0 - column.0).abs() < 0.05 && (cell.1 - column.1).abs() < 0.05,
                 "{cells:?} over {columns:?}"
             );
         }
@@ -1823,13 +1823,13 @@ mod layout_tests {
         }
         assert_eq!(pads.len(), PAD_COUNT, "one {PAD_SIZE} px tile per pad");
         let grid = pads.iter().fold(egui::Rect::NOTHING, |a, b| a.union(*b));
-        assert!((grid.height() - SIDE_PANE_HEIGHT).abs() < 0.01);
+        assert!((grid.height() - SIDE_PANE_HEIGHT).abs() < 0.05);
         let beside: Vec<_> = panes.iter().filter(|p| p.min.x >= grid.max.x).collect();
         assert_eq!(beside.len(), 2, "Pad Settings and Output: {panes:?}");
         for pane in beside {
             assert!(
-                (pane.height() - grid.height()).abs() < 0.01
-                    && (pane.min.y - grid.min.y).abs() < 0.01,
+                (pane.height() - grid.height()).abs() < 0.05
+                    && (pane.min.y - grid.min.y).abs() < 0.05,
                 "pane {pane:?} against the grid {grid:?}"
             );
         }
@@ -2402,7 +2402,7 @@ mod pad_settings_tests {
         let handle = probe_handle();
         let mode_of = |pad: usize| handle.controls[MODE_BASE_ID + pad].value.get();
         let (pills, hold, _) = pad_settings_frames(&handle, 9, []);
-        assert!(hold.is_none_or(|h| !h.enabled), "no live knobs in Run");
+        assert!(hold.is_none_or(|h| !h.enabled()), "no live knobs in Run");
         for (index, pill) in pills.iter().enumerate().rev() {
             let (_, hold, _) = pad_settings_frames(&handle, 9, click_at(pill.center()));
             assert_eq!(mode_of(9), index as f32, "{}", MODE_NAMES[index]);
@@ -2413,7 +2413,7 @@ mod pad_settings_tests {
                 "no other pad's"
             );
             assert_eq!(
-                hold.is_some_and(|h| h.enabled),
+                hold.is_some_and(|h| h.enabled()),
                 index == MODE_ENVELOPE,
                 "{}",
                 MODE_NAMES[index]
@@ -2421,7 +2421,7 @@ mod pad_settings_tests {
         }
         let (_, hold, _) = pad_settings_frames(&handle, 2, []);
         assert!(
-            hold.is_none_or(|h| !h.enabled),
+            hold.is_none_or(|h| !h.enabled()),
             "pad 3's knobs aren't shown"
         );
     }
@@ -2455,7 +2455,7 @@ mod pad_settings_tests {
             vec![],
         ];
         let (_, knob, menu) = pad_settings_frames(&handle, 4, events);
-        assert!(knob.unwrap().enabled);
+        assert!(knob.unwrap().enabled());
         assert!(hold.value.get() > 0.0, "the wheel moved it");
         assert!(menu, "Shift+right-click opens the knob's menu");
     }

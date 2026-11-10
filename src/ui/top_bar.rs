@@ -227,10 +227,10 @@ pub(crate) fn top_menu_button_width(ui: &egui::Ui) -> f32 {
 impl SlimphonicApp {
     pub(crate) fn draw_top_bar(&mut self, ctx: &egui::Context) {
         let top_bar_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
-            left: 10.0,
-            right: 10.0,
-            top: 10.0,
-            bottom: 8.0,
+            left: 10,
+            right: 10,
+            top: 10,
+            bottom: 8,
         });
         let (touched, moved) = self.pending_texts();
         let links_view = self.links_view();

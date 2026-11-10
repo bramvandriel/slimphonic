@@ -201,8 +201,12 @@ pub(crate) fn transfer_curve_graph(
         }
     }
 
-    ui.painter()
-        .rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
+    ui.painter().rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0_f32, border_color),
+        egui::StrokeKind::Middle,
+    );
     // Under the handles, so a dot sitting on the threshold never hides it.
     if let Some(pos) = level_pos {
         ui.painter().circle_filled(pos, LEVEL_DOT_RADIUS, accent);

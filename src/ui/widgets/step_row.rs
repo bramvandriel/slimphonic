@@ -186,7 +186,12 @@ fn paint_drag_readout(ui: &egui::Ui, id: egui::Id, pointer: egui::Pos2, text: &s
     let at = pointer + egui::vec2(14.0, -galley.size().y - 10.0);
     let frame = egui::Rect::from_min_size(at, galley.size()).expand(4.0);
     painter.rect_filled(frame, 3.0, ui.visuals().window_fill);
-    painter.rect_stroke(frame, 3.0, ui.visuals().window_stroke);
+    painter.rect_stroke(
+        frame,
+        3.0,
+        ui.visuals().window_stroke,
+        egui::StrokeKind::Inside,
+    );
     painter.galley(at, galley, ui.visuals().text_color());
 }
 
@@ -590,14 +595,14 @@ fn paint_row(
     while i < steps.len() {
         let cell = cell_rect(rect, i);
         if i >= length {
-            painter.rect_stroke(cell_body(cell), 2.0, past_length);
+            painter.rect_stroke(cell_body(cell), 2.0, past_length, egui::StrokeKind::Inside);
             i += 1;
             continue;
         }
         let velocity = steps[i];
         if velocity == 0 {
             painter.rect_filled(cell_body(cell), 2.0, style.off_fill);
-            painter.rect_stroke(cell_body(cell), 2.0, outline);
+            painter.rect_stroke(cell_body(cell), 2.0, outline, egui::StrokeKind::Inside);
             i += 1;
             continue;
         }
@@ -611,7 +616,7 @@ fn paint_row(
         let bar =
             egui::Rect::from_min_max(cell_body(cell).min, cell_body(cell_rect(rect, last)).max);
         painter.rect_filled(bar, 2.0, cell_fill(velocity, default, style));
-        painter.rect_stroke(bar, 2.0, outline);
+        painter.rect_stroke(bar, 2.0, outline, egui::StrokeKind::Inside);
         // Cell edges inside a bar keep the cells countable.
         for inner in i..last {
             let x = (cell_rect(rect, inner).right() + cell_rect(rect, inner + 1).left()) / 2.0;
@@ -645,6 +650,7 @@ fn paint_row(
             cell_body(cell_rect(rect, step)),
             2.0,
             egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
+            egui::StrokeKind::Middle,
         );
     }
 }

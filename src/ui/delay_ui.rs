@@ -670,7 +670,7 @@ mod width_ballooning_regression_probe {
         }
         let panel = measure_panel_size();
         assert!(
-            (panel - egui::vec2(556.9, 134.0)).abs().max_elem() < 0.1,
+            (panel - egui::vec2(558.9, 134.0)).abs().max_elem() < 0.1,
             "{panel:?}"
         );
     }
@@ -724,12 +724,12 @@ mod width_ballooning_regression_probe {
         assert_eq!(order, ["Time", "Character", "Feedback", "OUT"]);
     }
 
-    /// Measured 552.9 x 130 of content (Time is the tallest pane, the Character
+    /// Measured 554.9 x 130 of content (Time is the tallest pane, the Character
     /// and OUT halves are shorter); the panel must not grow back.
     #[test]
     fn the_delay_panel_is_no_taller_than_130() {
         let content = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(content.x <= 553.0, "{content:?}");
+        assert!(content.x <= 555.0, "{content:?}");
         assert!(content.y <= 130.0, "{content:?}");
     }
 

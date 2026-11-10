@@ -1121,6 +1121,7 @@ fn draw_graph(
             pill,
             ZONE_PILL_HEIGHT / 2.0,
             egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
+            egui::StrokeKind::Inside,
         );
         let text_pos = pill.center() - galley.size() / 2.0;
         painter.galley(text_pos, galley.clone(), zone_text_color);
@@ -1209,6 +1210,7 @@ fn draw_graph(
         rect,
         2.0,
         egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
+        egui::StrokeKind::Middle,
     );
 
     // One draggable token per band, drawn after the curve so tokens
@@ -1332,6 +1334,7 @@ fn draw_token_readout(ui: &egui::Ui, pointer: egui::Pos2, b: BandValues) {
         rect,
         3.0,
         egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::StrokeKind::Inside,
     );
     let mut y = rect.top() + 4.0;
     for galley in galleys {
@@ -1713,9 +1716,7 @@ mod gain_state_tests {
                     matches!(p.stroke.color, egui::epaint::ColorMode::Solid(c) if c == ACCENT)
                 }
                 egui::Shape::Circle(c) => c.fill == ACCENT || c.stroke.color == ACCENT,
-                egui::Shape::LineSegment { stroke, .. } => {
-                    matches!(stroke.color, egui::epaint::ColorMode::Solid(c) if c == ACCENT)
-                }
+                egui::Shape::LineSegment { stroke, .. } => stroke.color == ACCENT,
                 _ => false,
             };
             accented && column.intersects(shape.visual_bounding_rect())

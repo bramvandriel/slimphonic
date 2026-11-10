@@ -436,7 +436,7 @@ pub(crate) fn flat_field(
             ] {
                 v.bg_stroke = egui::Stroke::NONE;
                 v.expansion = 0.0;
-                v.rounding = egui::Rounding::same(PILL_ROUNDING);
+                v.corner_radius = egui::CornerRadius::same(PILL_ROUNDING as u8);
             }
             add(ui)
         })
@@ -731,7 +731,9 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Rect(r) if r.fill == hover && r.rounding == egui::Rounding::ZERO => {
+                egui::Shape::Rect(r)
+                    if r.fill == hover && r.corner_radius == egui::CornerRadius::ZERO =>
+                {
                     Some(r.rect)
                 }
                 _ => None,
@@ -784,8 +786,8 @@ mod corner_tests {
     fn faces(draw: impl Fn(&mut egui::Ui)) -> (Vec<egui::epaint::RectShape>, bool) {
         fn walk(shape: &egui::Shape, rects: &mut Vec<egui::epaint::RectShape>, lines: &mut bool) {
             match shape {
-                egui::Shape::Rect(r) if r.rounding != egui::Rounding::ZERO => {
-                    rects.push(*r);
+                egui::Shape::Rect(r) if r.corner_radius != egui::CornerRadius::ZERO => {
+                    rects.push(r.clone());
                     *lines |= r.stroke.width > 0.0;
                 }
                 egui::Shape::Path(p) => *lines |= p.stroke.width > 0.0,
@@ -819,8 +821,11 @@ mod corner_tests {
         });
         assert_eq!(tempo.len(), 1, "{tempo:?}");
         assert!(!tempo_lines);
-        let reference = tempo[0].rounding;
-        assert_eq!(reference, egui::Rounding::same(super::PILL_ROUNDING));
+        let reference = tempo[0].corner_radius;
+        assert_eq!(
+            reference,
+            egui::CornerRadius::same(super::PILL_ROUNDING as u8)
+        );
         let accent = egui::Color32::from_rgb(200, 80, 40);
         let size = egui::vec2(80.0, 28.0);
         for style in [
@@ -840,7 +845,7 @@ mod corner_tests {
                 );
             });
             assert_eq!(rects.len(), 1, "{rects:?}");
-            assert_eq!(rects[0].rounding, reference);
+            assert_eq!(rects[0].corner_radius, reference);
             assert_eq!(rects[0].rect.size(), size);
             assert!(!lines, "a pill face drew an outline");
         }

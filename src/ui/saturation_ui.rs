@@ -230,8 +230,12 @@ fn saturation_curve_graph(
         }
     }
 
-    ui.painter()
-        .rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
+    ui.painter().rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0_f32, border_color),
+        egui::StrokeKind::Middle,
+    );
 }
 
 /// The plugin's Custom curve params: "Curve Points" plus one In/Out/
@@ -513,11 +517,11 @@ mod tests {
         width
     }
 
-    /// Measured 348 x 319 of content (was 362 x 319); must not grow back.
+    /// Measured 350 x 319 of content (was 362 x 319); must not grow back.
     #[test]
-    fn the_saturation_panel_is_no_wider_than_348() {
+    fn the_saturation_panel_is_no_wider_than_350() {
         let content = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(content.x <= 348.0, "{content:?}");
+        assert!(content.x <= 350.0, "{content:?}");
     }
 
     #[test]

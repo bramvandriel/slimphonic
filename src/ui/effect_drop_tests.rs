@@ -97,8 +97,7 @@ fn drop_lines(output: &egui::FullOutput) -> Vec<f32> {
         .iter()
         .filter_map(|clipped| match &clipped.shape {
             egui::Shape::LineSegment { points, stroke }
-                if points[0].x == points[1].x
-                    && stroke.color == egui::epaint::ColorMode::Solid(color) =>
+                if points[0].x == points[1].x && stroke.color == color =>
             {
                 Some(points[0].x)
             }

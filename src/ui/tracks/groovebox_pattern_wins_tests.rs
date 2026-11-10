@@ -147,7 +147,7 @@ fn the_lane_draws_the_song_pattern_with_its_loop_points() {
         .count();
     let marks = shapes
         .iter()
-        .filter(|s| matches!(s, egui::Shape::LineSegment { stroke, points } if stroke.color == egui::epaint::ColorMode::Solid(loop_color) && lane.contains(points[0])))
+        .filter(|s| matches!(s, egui::Shape::LineSegment { stroke, points } if stroke.color == loop_color && lane.contains(points[0])))
         .count();
     assert_eq!(boxes, 1, "one faint box over the song");
     assert_eq!(marks, 1, "a loop point where the second pass begins");

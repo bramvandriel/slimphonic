@@ -788,6 +788,7 @@ fn draw_groovebox_ghost(
         rect,
         2.0,
         egui::Stroke::new(1.0_f32, color.gamma_multiply(0.8)),
+        egui::StrokeKind::Middle,
     );
 }
 
@@ -814,6 +815,7 @@ pub(super) fn draw_landing_preview(
         preview_rect,
         2.0,
         egui::Stroke::new(1.5_f32, theme::palette().midi_clip_fill),
+        egui::StrokeKind::Middle,
     );
 }
 
@@ -880,6 +882,7 @@ pub(super) fn draw_row_drop_targets(
                 lane_rect,
                 2.0,
                 egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+                egui::StrokeKind::Middle,
             );
             // The dragged clip's exact landing spot, computed
             // as `app_clips::move_placed_clip` will on release.
@@ -908,6 +911,7 @@ pub(super) fn draw_row_drop_targets(
                 row_rect,
                 2.0,
                 egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+                egui::StrokeKind::Middle,
             );
         }
         None => {}

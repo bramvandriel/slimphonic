@@ -23,7 +23,7 @@ impl SlimphonicApp {
         // Always visible: the one way besides the tab's right-click
         // menu to open the add flow.
         egui::TopBottomPanel::bottom("sample_libraries_add_button")
-            .frame(egui::Frame::none())
+            .frame(egui::Frame::new())
             .show_separator_line(false)
             .show_inside(ui, |ui| {
                 ui.add_space(4.0);
@@ -38,7 +38,7 @@ impl SlimphonicApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none())
+            .frame(egui::Frame::new())
             .show_inside(ui, |ui| {
                 if self.sample_libraries.is_empty() && self.online().recipes.is_empty() {
                     // An empty Samples tab shows only the button.

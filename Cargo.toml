@@ -5,8 +5,8 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 
 [dependencies]
-eframe = { version = "0.29", default-features = false, features = ["glow", "wayland", "x11"] }
-egui = { version = "0.29", default-features = false }
+eframe = { version = "0.31", default-features = false, features = ["glow", "wayland", "x11"] }
+egui = { version = "0.31", default-features = false }
 cpal = "0.18"
 audio_decode = { path = "crates/audio_decode" }
 wav_writer = { path = "crates/wav_writer" }

@@ -52,6 +52,11 @@ impl SelectBox {
     pub(crate) fn paint(painter: &egui::Painter, rect: egui::Rect) {
         let highlight = crate::theme::palette().drag_drop_highlight;
         painter.rect_filled(rect, 0.0, highlight.gamma_multiply(0.15));
-        painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32, highlight));
+        painter.rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.0_f32, highlight),
+            egui::StrokeKind::Inside,
+        );
     }
 }

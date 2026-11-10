@@ -307,7 +307,7 @@ fn the_start_tempo_is_a_triangle_with_a_dotted_hold_line_at_its_height() {
     assert!((mid - y).abs() < 0.01);
     let dotted = drawn.iter().any(|s| match s {
         egui::Shape::LineSegment { points, stroke }
-            if stroke.color == egui::epaint::ColorMode::Solid(playhead) && stroke.width == 1.0 =>
+            if stroke.color == playhead && stroke.width == 1.0 =>
         {
             points[0].y == y && points[1].y == y
         }

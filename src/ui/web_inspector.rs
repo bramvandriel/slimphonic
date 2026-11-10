@@ -198,10 +198,10 @@ fn kind_label(kind: PluginKind) -> &'static str {
 }
 
 fn chip(ui: &mut egui::Ui, text: &str) {
-    egui::Frame::none()
+    egui::Frame::new()
         .fill(ui.visuals().widgets.noninteractive.weak_bg_fill)
-        .rounding(8.0)
-        .inner_margin(egui::Margin::symmetric(6.0, 1.0))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(6, 1))
         .show(ui, |ui| ui.label(egui::RichText::new(text).small().weak()));
 }
 
@@ -741,7 +741,15 @@ mod tests {
             let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                 run_button(ctx, &mut app, &entry.catalog_id, button)
             });
-            let opened = output.platform_output.open_url.expect("a url was queued");
+            let opened = output
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|command| match command {
+                    egui::OutputCommand::OpenUrl(open) => Some(open),
+                    _ => None,
+                })
+                .expect("a url was queued");
             assert_eq!(opened.url, url);
             assert!(opened.new_tab);
         }

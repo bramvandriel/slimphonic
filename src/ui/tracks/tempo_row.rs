@@ -294,6 +294,7 @@ fn draw_selection_outlines(painter: &egui::Painter, v: &TempoRowView<'_>, lane: 
             rect,
             2.0,
             egui::Stroke::new(1.0_f32, theme::palette().selection_stroke),
+            egui::StrokeKind::Middle,
         );
     }
 }
@@ -415,6 +416,7 @@ fn drop_target(
             lane,
             2.0,
             egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+            egui::StrokeKind::Middle,
         );
         if v.pointer_released {
             out.drop_at = Some(beat);
@@ -432,6 +434,7 @@ fn drop_target(
             lane,
             2.0,
             egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+            egui::StrokeKind::Middle,
         );
     }
     if let Some(clip) = tempo_clip {
@@ -439,6 +442,7 @@ fn drop_target(
             lane,
             2.0,
             egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+            egui::StrokeKind::Middle,
         );
         let snapped = crate::clip_placement::snapped_place(beat, v.grid, v.snap);
         row::draw_landing_preview(ui, v.view, lane, snapped, clip.length_beats);

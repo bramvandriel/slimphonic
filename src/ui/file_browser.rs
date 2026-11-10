@@ -287,7 +287,7 @@ impl SlimphonicApp {
     /// The Browser: Samples/Instruments/Effects/Clips tabs.
     pub(crate) fn draw_file_browser(&mut self, ctx: &egui::Context) {
         let side_panel_frame =
-            egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::same(8.0));
+            egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::same(8));
 
         let browser_panel_response = egui::SidePanel::left("file_browser")
             .resizable(true)

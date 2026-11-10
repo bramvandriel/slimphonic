@@ -598,9 +598,7 @@ mod layout_tests {
                 if let egui::Shape::LineSegment { points, stroke } = shape {
                     let under = points[0].y > rect.bottom() && points[0].y < rect.bottom() + 4.0;
                     if under && (points[0].x - rect.left()).abs() < 0.5 {
-                        if let egui::epaint::ColorMode::Solid(c) = stroke.color {
-                            rule = Some(c);
-                        }
+                        rule = Some(stroke.color);
                     }
                 }
             });

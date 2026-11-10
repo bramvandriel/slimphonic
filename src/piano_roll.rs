@@ -1097,6 +1097,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     r.shrink(1.0),
                     2.0,
                     egui::Stroke::new(1.0_f32, ghost_color.gamma_multiply(0.35)),
+                    egui::StrokeKind::Middle,
                 );
             }
         }
@@ -1126,7 +1127,12 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         } else {
             visuals.extreme_bg_color
         };
-        grid_painter.rect_stroke(r, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
+        grid_painter.rect_stroke(
+            r,
+            2.0,
+            egui::Stroke::new(1.0_f32, stroke_color),
+            egui::StrokeKind::Middle,
+        );
         let label = note_name_override(n.note, note_name_overrides)
             .map(str::to_string)
             .unwrap_or_else(|| pitch_class_name_in_key(n.note, note_key));

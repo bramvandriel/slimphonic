@@ -168,8 +168,9 @@ fn slot_menu_target(
         });
     if right_click_inside && !knob_took_right_click(ui.ctx()) {
         // `context_menu` reads exactly these two (with the raw click).
-        target.clicked = true;
-        target.hovered = true;
+        target
+            .flags
+            .insert(egui::response::Flags::CLICKED | egui::response::Flags::HOVERED);
     }
     target
 }
@@ -772,10 +773,10 @@ const HEADER_TO_SLOTS_GAP: f32 = 6.0;
 /// stay level whatever the slot height becomes.
 pub(crate) fn effects_pane_height(ctx: &egui::Context) -> f32 {
     let margin = egui::Frame::side_top_panel(&ctx.style()).inner_margin;
-    margin.top
+    margin.topf()
         + EFFECTS_PANE_HEADER_HEIGHT
         + EFFECT_SLOT_HEIGHT
-        + margin.bottom
+        + margin.bottomf()
         + HORIZONTAL_SCROLLBAR_ROOM
 }
 
@@ -929,8 +930,8 @@ impl SlimphonicApp {
             .show(ctx, |ui| {
                 // The whole pane, margins included: where a reorder drag stays a reorder.
                 let pane_rect = egui::Rect::from_min_max(
-                    ui.max_rect().min - egui::vec2(panel_margin.left, panel_margin.top),
-                    ui.max_rect().max + egui::vec2(panel_margin.right, panel_margin.bottom),
+                    ui.max_rect().min - panel_margin.left_top(),
+                    ui.max_rect().max + panel_margin.right_bottom(),
                 );
                 // Registered before the header and the slots, so every widget
                 // drawn later wins its own click and this one only sees the
@@ -950,10 +951,10 @@ impl SlimphonicApp {
                     // Deliberately shorter than the header's own layout
                     // height: the tint stops just under the title line.
                     let header_rect = egui::Rect::from_min_size(
-                        ui.max_rect().min - egui::vec2(panel_margin.left, panel_margin.top),
+                        ui.max_rect().min - panel_margin.left_top(),
                         egui::vec2(
-                            ui.available_width() + panel_margin.left + panel_margin.right,
-                            (header_height + panel_margin.top) * HEADER_TINT_HEIGHT_FACTOR
+                            ui.available_width() + panel_margin.leftf() + panel_margin.rightf(),
+                            (header_height + panel_margin.topf()) * HEADER_TINT_HEIGHT_FACTOR
                                 - HEADER_TINT_TRIM_PX,
                         ),
                     );

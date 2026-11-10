@@ -874,6 +874,7 @@ fn exciter_glyph(painter: &egui::Painter, at: egui::Pos2, exciter: usize, hot: b
                 1.0,
                 fill,
                 stroke,
+                egui::StrokeKind::Middle,
             );
         }
         _ => {
@@ -882,6 +883,7 @@ fn exciter_glyph(painter: &egui::Painter, at: egui::Pos2, exciter: usize, hot: b
                 1.0,
                 fill,
                 stroke,
+                egui::StrokeKind::Middle,
             );
         }
     }

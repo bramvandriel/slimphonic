@@ -9,10 +9,10 @@ pub(in crate::ui) fn wrapper_bar_panel(
     id: &'static str,
 ) -> egui::TopBottomPanel {
     let frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
-        left: 8.0,
-        right: 8.0,
-        top: 4.0,
-        bottom: 2.0,
+        left: 8,
+        right: 8,
+        top: 4,
+        bottom: 2,
     });
     egui::TopBottomPanel::top(id)
         .exact_height(WRAPPER_BAR_HEIGHT)

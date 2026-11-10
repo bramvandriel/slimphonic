@@ -343,7 +343,8 @@ fn shape_pane(
             #[cfg(test)]
             test_geometry::note(ui.ctx(), "curve outline".to_string(), rect);
             let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-            ui.painter().rect_stroke(rect.shrink(0.5), 3.0, stroke);
+            ui.painter()
+                .rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
         }
     })
 }
@@ -649,6 +650,7 @@ fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
                                 accent.gamma_multiply(0.5)
                             },
                         ),
+                        egui::StrokeKind::Middle,
                     );
                 }
                 let plot = rect.shrink2(egui::vec2(3.0, 4.0));

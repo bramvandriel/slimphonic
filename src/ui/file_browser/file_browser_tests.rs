@@ -70,7 +70,7 @@ fn the_strip_top_is_level_with_the_tracks_separator_line() {
     let ctx = crate::fonts::context();
     let (mut line_y, mut strip_top) = (0.0, 0.0);
     let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-        let margin = egui::Margin::same(8.0);
+        let margin = egui::Margin::same(8);
         egui::SidePanel::left("file_browser")
             .frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(margin))
             .show(ctx, |ui| {

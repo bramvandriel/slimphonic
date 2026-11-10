@@ -163,7 +163,7 @@ fn feathered_gradient(
             mesh.add_triangle(i, n + j, j);
         }
     }
-    painter.add(egui::Shape::Mesh(mesh));
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// `rect_filled(rect, radius, fill)`, as a gentle gradient when rich: 14 % toward white at
