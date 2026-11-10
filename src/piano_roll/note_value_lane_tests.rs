@@ -455,3 +455,119 @@ fn lengthening_keeps_the_points() {
     l.notes[0].set_length(0.0);
     assert_eq!(curve_values(&l.notes[0]), vec![2.0]);
 }
+
+impl Lane {
+    /// A right-drag from `from` to `to`, released at the end when `release`.
+    fn right_drag(&mut self, from: egui::Pos2, to: egui::Pos2, release: bool) {
+        let modifiers = self.mods;
+        let button = move |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers,
+        };
+        self.frame(Vec::new());
+        self.frame(vec![egui::Event::PointerMoved(from), button(from, true)]);
+        self.frame(vec![egui::Event::PointerMoved(to)]);
+        if release {
+            self.frame(vec![button(to, false)]);
+        }
+    }
+}
+
+/// Three notes at x = 100, 200 and 300, and a velocity line from the bottom to the top of the
+/// lane across x = 90..310.
+fn ramped_lane() -> (Lane, egui::Pos2, egui::Pos2) {
+    let mut l = Lane::new(LowerLane::Velocity);
+    l.notes.push(note(3, 67, 2.0, 1.0));
+    (l, egui::pos2(100.0, 164.0), egui::pos2(300.0, 100.0))
+}
+
+#[test]
+fn a_ramp_sets_only_the_selected_notes_in_its_span() {
+    let (mut l, from, to) = ramped_lane();
+    l.selected = HashSet::from([1, 3]);
+    l.right_drag(from, to, true);
+    assert_eq!(l.notes[0].velocity, 0, "the line's start");
+    assert_eq!(l.notes[1].velocity, 100, "unselected: untouched");
+    assert_eq!(l.notes[2].velocity, 127, "the line's end");
+    assert_eq!(l.default_velocity, 100, "a ramp never writes the default");
+    assert_eq!(l.undo_steps(), 1);
+}
+
+#[test]
+fn a_ramp_with_nothing_selected_sets_every_note_in_its_span() {
+    let (mut l, from, to) = ramped_lane();
+    // Ends at x = 250: the note at x = 300 lies outside the span.
+    l.right_drag(from, egui::pos2(250.0, to.y), true);
+    assert_eq!(l.notes[0].velocity, 0);
+    let mid = l.notes[1].velocity;
+    // Halfway along a line from the floor to the top, 100 px of its 150 px.
+    assert!((mid as i32 - 85).abs() <= 1, "{mid}");
+    assert_eq!(l.notes[2].velocity, 100, "outside the span");
+    assert_eq!(l.undo_steps(), 1);
+}
+
+#[test]
+fn escape_cancels_a_ramp() {
+    let (mut l, from, to) = ramped_lane();
+    l.right_drag(from, to, false);
+    l.frame(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    l.frame(vec![egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: l.mods,
+    }]);
+    assert!(l.notes.iter().all(|n| n.velocity == 100));
+    assert_eq!(l.undo_steps(), 0);
+}
+
+#[test]
+fn a_right_click_without_a_drag_does_nothing() {
+    let (mut l, from, _) = ramped_lane();
+    l.right_drag(from, from, true);
+    assert!(l.notes.iter().all(|n| n.velocity == 100));
+    assert_eq!(l.undo_steps(), 0);
+}
+
+#[test]
+fn alt_shift_wheel_with_the_delta_swapped_to_x_still_steps_finely() {
+    let mut l = Lane::new(LowerLane::Velocity);
+    l.mods = egui::Modifiers {
+        alt: true,
+        shift: true,
+        ..Default::default()
+    };
+    let precise = crate::controls::current().precision().held(&l.mods);
+    l.frame(Vec::new());
+    l.frame(vec![egui::Event::PointerMoved(egui::pos2(150.0, 120.0))]);
+    l.frame(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        modifiers: l.mods,
+    }]);
+    let step = if precise {
+        1
+    } else {
+        VELOCITY_SCROLL_STEP as u8
+    };
+    assert_eq!(l.notes[0].velocity, 100 + step);
+}
+
+#[test]
+fn a_ramp_is_one_undo_step() {
+    for lane in [LowerLane::Release, PAN, TUNING, PRESSURE] {
+        let (mut l, from, to) = ramped_lane();
+        l.lane = lane;
+        l.right_drag(from, to, true);
+        assert!(l.notes[2] != note(3, 67, 2.0, 1.0), "{lane:?} changed");
+        assert_eq!(l.undo_steps(), 1, "{lane:?}");
+    }
+}

@@ -75,6 +75,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("{copy}", "Drag the selected notes as a copy"),
             ("{value_drag}", "Drag a note up / down to set its velocity, left / right its pan (the whole selection by the same amount); Esc cancels"),
             ("Alt + Scroll over a note", "Its velocity, 5 per notch (1 with the precision modifier); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value"),
+            ("Right-drag in the lower lane", "Draw a straight line; on release it sets the selected notes it spans (every note when none is selected) to the line's value at their start; Esc cancels"),
             ("{snap}", "Ignore the grid while dragging"),
             ("Alt + V", "Toggle ghost notes"),
             ("Alt + S", "Toggle snap to grid (Option + S on a Mac); the same Snap as the Tracks pane"),
@@ -1359,7 +1360,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     let (alt, scroll, precise) = ui.input(|i| {
         (
             i.modifiers.alt && !i.modifiers.command,
-            i.raw_scroll_delta.y,
+            crate::ui::widgets::wheel_delta(i),
             crate::controls::current().precision().held(&i.modifiers),
         )
     });
@@ -1827,6 +1828,8 @@ fn nudge_by_wheel(
 struct NoteLaneGesture {
     /// The primary button went down in the lane and is still held: every frame paints.
     sweeping: bool,
+    /// Where the right button went down in the lane and is still held: the ramp's start.
+    ramp_from: Option<egui::Pos2>,
     /// The gesture's undo step is on the history.
     pushed: bool,
     /// When the last press began, to tell a double-click's second press from a new gesture.
@@ -1834,6 +1837,9 @@ struct NoteLaneGesture {
     /// When the wheel last moved a value, so a burst of notches is one undo step.
     scrolled: Option<f64>,
 }
+
+/// A ramp shorter than this (pixels along x) is a click and does nothing.
+const RAMP_MIN_SPAN: f32 = 4.0;
 
 /// egui's default `max_double_click_delay`.
 const DOUBLE_CLICK_WINDOW_SECS: f64 = 0.3;
@@ -1846,6 +1852,32 @@ fn reached_notes(notes: &[MidiNote], selected: &HashSet<u64>, beat: f32) -> Vec<
         .filter(|n| beat >= n.start_beat && beat < n.start_beat + n.length_beats)
         .filter(|n| selected.is_empty() || selected.contains(&n.id))
         .map(|n| n.id)
+        .collect()
+}
+
+/// The notes a ramp from `from` to `to` sets: those starting within its x-span, only the
+/// selected ones among them when a selection exists, each with the line's value at its start.
+fn ramp_targets(
+    lane: LowerLane,
+    notes: &[MidiNote],
+    selected: &HashSet<u64>,
+    (from, to): (egui::Pos2, egui::Pos2),
+    grid_rect: egui::Rect,
+    view: TimelineView,
+    precise: bool,
+) -> Vec<MidiNote> {
+    let (left, right) = (from.x.min(to.x), from.x.max(to.x));
+    notes
+        .iter()
+        .filter(|n| selected.is_empty() || selected.contains(&n.id))
+        .filter_map(|n| {
+            let x = view.beat_to_x(grid_rect, n.start_beat);
+            let t = (x - from.x) / (to.x - from.x);
+            let y = from.y + t * (to.y - from.y);
+            let value = lane_value_at(lane, y, grid_rect, precise);
+            ((left..=right).contains(&x)).then(|| painted(lane, n, value))
+        })
+        .filter(|new| notes.iter().any(|n| n.id == new.id && n != new))
         .collect()
 }
 
@@ -1968,6 +2000,7 @@ fn lane_readout(lane: LowerLane, value: f32) -> String {
 /// The six note lanes (Velocity, Release, Pan, Tuning, Pressure, Brightness): one value per
 /// note, drawn as a bar. A drag sweeps the pointer's absolute value onto every note it
 /// crosses (`reached_notes`), the wheel nudges, a double-click resets to the lane's default.
+/// A right-drag draws a line that sets the notes it spans on release (`ramp_targets`).
 /// Only the Velocity lane writes `default_velocity`.
 #[allow(clippy::too_many_arguments)]
 fn draw_note_value_lane(
@@ -2069,7 +2102,7 @@ fn draw_note_value_lane(
             i.pointer.button_pressed(egui::PointerButton::Primary),
             i.pointer.button_down(egui::PointerButton::Primary),
             crate::controls::current().precision().held(&i.modifiers),
-            i.raw_scroll_delta.y,
+            crate::ui::widgets::wheel_delta(i),
             i.time,
         )
     });
@@ -2132,6 +2165,59 @@ fn draw_note_value_lane(
                 egui::FontId::proportional(11.0),
                 ui.visuals().strong_text_color(),
             );
+        }
+    }
+
+    // A right-drag draws a ramp; the notes change on release, Escape cancels.
+    let (secondary_pressed, secondary_held, latest, escape) = ui.input(|i| {
+        (
+            i.pointer.button_pressed(egui::PointerButton::Secondary),
+            i.pointer.button_down(egui::PointerButton::Secondary),
+            i.pointer.latest_pos(),
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+    if secondary_pressed && lane_response.is_pointer_button_down_on() {
+        gesture.ramp_from = pos.filter(|p| in_grid(*p));
+    }
+    if let (Some(from), Some(to)) = (gesture.ramp_from, latest) {
+        if escape {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            gesture.ramp_from = None;
+        } else if secondary_held {
+            ui.painter().with_clip_rect(grid_rect).line_segment(
+                [from, to],
+                egui::Stroke::new(1.5_f32, ui.visuals().strong_text_color()),
+            );
+            let end = lane_value_at(lane, to.y, grid_rect, precise);
+            ui.painter().text(
+                to + egui::vec2(14.0, -16.0),
+                egui::Align2::LEFT_BOTTOM,
+                lane_readout(lane, end),
+                egui::FontId::proportional(11.0),
+                ui.visuals().strong_text_color(),
+            );
+        } else {
+            gesture.ramp_from = None;
+            if (to.x - from.x).abs() >= RAMP_MIN_SPAN {
+                let ramped = ramp_targets(
+                    lane,
+                    notes,
+                    selected_notes,
+                    (from, to),
+                    grid_rect,
+                    view,
+                    precise,
+                );
+                if !ramped.is_empty() {
+                    push_undo(notes, selected_notes, history);
+                    for new in ramped {
+                        if let Some(n) = notes.iter_mut().find(|n| n.id == new.id) {
+                            *n = new;
+                        }
+                    }
+                }
+            }
         }
     }
 

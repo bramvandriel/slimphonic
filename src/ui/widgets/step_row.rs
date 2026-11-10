@@ -495,7 +495,7 @@ pub(crate) fn step_row(
     let (alt, scroll, fine) = ui.input(|i| {
         (
             i.modifiers.alt && !i.modifiers.command,
-            i.raw_scroll_delta.y,
+            wheel_delta(i),
             crate::controls::current().precision().held(&i.modifiers),
         )
     });

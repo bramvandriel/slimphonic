@@ -1868,6 +1868,17 @@ pub(crate) fn knob_took_right_click(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(egui::Id::new(KNOB_RIGHT_CLICK_PASS_ID))) == Some(pass)
 }
 
+/// The wheel's vertical travel this frame. egui turns a wheel into a horizontal one while Shift
+/// is held, and Shift is the precision key in several schemes, so x counts when y is zero.
+pub(crate) fn wheel_delta(i: &egui::InputState) -> f32 {
+    let d = i.raw_scroll_delta;
+    if d.y == 0.0 && i.modifiers.shift {
+        d.x
+    } else {
+        d.y
+    }
+}
+
 pub(crate) fn claim_wheel(ui: &egui::Ui) {
     ui.ctx().input_mut(|i| i.smooth_scroll_delta.y = 0.0);
 }
