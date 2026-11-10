@@ -51,6 +51,15 @@ pub(crate) const PILL_SPACING: f32 = 2.0;
 /// and the Luthier use 4.0 of their own).
 pub(crate) const PANEL_ROW_GAP: f32 = 3.0;
 
+/// The scroll area a dedicated plugin panel sits in: its window is sized to the panel, so the
+/// area only matters when the screen is smaller, and its scroll bars never show (Bram,
+/// 2026-11-10: egui's floating bars appeared on hover over a sub-pixel overflow). The wheel and
+/// a drag still scroll.
+pub(crate) fn panel_scroll_area() -> egui::ScrollArea {
+    egui::ScrollArea::both()
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+}
+
 /// The shared box for a dedicated plugin panel: the pane's own flat fill
 /// (from `widgets.noninteractive`, the plugin theme's pane tone) sits on
 /// top of a full accent-colored "backing plate". The fill is bigger than

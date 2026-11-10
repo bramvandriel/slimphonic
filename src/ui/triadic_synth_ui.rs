@@ -204,7 +204,7 @@ pub(crate) fn draw_triadic_synth_panel(
         envelope_width,
     } = panel_layout(ui, handle, salt);
 
-    let scroll_size = egui::ScrollArea::both()
+    let scroll_size = crate::ui::widgets::panel_scroll_area()
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
             ui.horizontal(|ui| {

@@ -134,7 +134,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
         })
         .fold(0.0, f32::max);
 
-    egui::ScrollArea::both()
+    crate::ui::widgets::panel_scroll_area()
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
             ui.horizontal(|ui| {

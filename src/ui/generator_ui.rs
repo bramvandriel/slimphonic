@@ -88,7 +88,7 @@ pub(crate) fn window_body(
     ctx: &GeneratorPanelCtx<'_>,
 ) -> WindowOutput {
     // Scrolls only if the user makes the window smaller than its measured size.
-    let panel = egui::ScrollArea::both()
+    let panel = crate::ui::widgets::panel_scroll_area()
         .id_salt(("generator_editor_scroll", clip.id))
         .auto_shrink([false, false])
         .scroll_source(egui::scroll_area::ScrollSource {

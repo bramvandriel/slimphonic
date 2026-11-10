@@ -151,7 +151,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
 /// `probe_controls`.
 fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Vec2 {
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
-    egui::ScrollArea::both()
+    crate::ui::widgets::panel_scroll_area()
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(PANE_GAP, PANEL_ROW_GAP);
             let layout = PaneLayout::new(ui);
