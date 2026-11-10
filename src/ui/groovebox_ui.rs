@@ -1032,6 +1032,10 @@ const SHORTCUTS: super::ShortcutGroups = &[
             ("Right-click", "Clear a step"),
             ("Drag up / down", "A step's velocity"),
             (
+                "Alt + wheel",
+                "A lit step's velocity, 5 per notch (1 with the precision modifier)",
+            ),
+            (
                 "Shift + drag up / down",
                 "A step's pitch, a semitone at a time (fixed)",
             ),

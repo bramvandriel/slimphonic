@@ -1544,19 +1544,28 @@ pub(crate) fn knob_gesture_edge(
     if open {
         ui.data_mut(|d| d.insert_temp(open_id, false));
     }
-    let (now, scrolled) = ui.input(|i| (i.time, i.raw_scroll_delta.y != 0.0));
+    let scrolled = ui.input(|i| i.raw_scroll_delta.y != 0.0);
     if response.double_clicked() || !(scrolled && response.hovered()) {
         return Some(GestureEdge::Instant);
     }
+    Some(scroll_gesture_edge(ui, scroll_id))
+}
+
+/// The edge of one wheel notch that changed a value: `Begin` when no notch did within
+/// `SCROLL_SETTLE_SECS`, else `Continue`, the settle clock kept under `scroll_id`.
+pub(crate) fn scroll_gesture_edge(
+    ui: &egui::Ui,
+    scroll_id: egui::Id,
+) -> crate::edit_history::GestureEdge {
+    use crate::edit_history::GestureEdge;
+    let now = ui.input(|i| i.time);
     let last = ui.data(|d| d.get_temp::<f64>(scroll_id));
     ui.data_mut(|d| d.insert_temp(scroll_id, now));
-    Some(
-        if last.is_some_and(|t| now - t < crate::param_undo::SCROLL_SETTLE_SECS) {
-            GestureEdge::Continue
-        } else {
-            GestureEdge::Begin
-        },
-    )
+    if last.is_some_and(|t| now - t < crate::param_undo::SCROLL_SETTLE_SECS) {
+        GestureEdge::Continue
+    } else {
+        GestureEdge::Begin
+    }
 }
 
 /// A bare round light (the disc `vu_knob_ui` paints behind a knob) for a

@@ -10,6 +10,8 @@ struct Harness {
     snap_enabled: bool,
     modifiers: egui::Modifiers,
     ons: RefCell<Vec<u8>>,
+    /// Whether an editor window reporting Escape after the panel drew would have seen one.
+    escape_reported: bool,
 }
 
 impl Harness {
@@ -20,6 +22,7 @@ impl Harness {
             snap_enabled: true,
             modifiers: egui::Modifiers::NONE,
             ons: RefCell::new(Vec::new()),
+            escape_reported: false,
         }
     }
 
@@ -57,6 +60,7 @@ impl Harness {
                     |_pitch: u8| {},
                 );
             });
+            self.escape_reported = crate::app_tracks::EditorEscape::report_if_pressed(ctx);
         });
         result
     }
@@ -963,4 +967,83 @@ fn escape_cancels_a_value_drag() {
         steps_before,
         "and no undo step was added"
     );
+}
+
+fn alt_notch(up: bool) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, if up { 1.0 } else { -1.0 }),
+        modifiers: egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn alt_wheel_over_a_note_changes_velocity_and_does_not_scroll() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    let over = egui::pos2(540.0, 200.0);
+    h.frame(&mut clip, vec![egui::Event::PointerMoved(over)]);
+    h.modifiers = egui::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    // A view that scrolled under the wheel would carry the note away from the pointer, so
+    // the later notches would miss it.
+    for _ in 0..3 {
+        h.frame(&mut clip, vec![alt_notch(true)]);
+    }
+    assert_eq!(
+        velocities(&clip),
+        vec![115, 100],
+        "+5 a notch, the note alone"
+    );
+    let top = clip.history.peek_undo().expect("an undo step").clone();
+    let restored = clip.history.undo(top).expect("undoes");
+    assert_eq!(
+        restored
+            .notes
+            .iter()
+            .map(|n| n.velocity)
+            .collect::<Vec<_>>(),
+        vec![100, 100],
+        "the three notches were one step"
+    );
+    h.modifiers.shift = true;
+    h.frame(&mut clip, vec![alt_notch(false)]);
+    assert_eq!(
+        velocities(&clip),
+        vec![114, 100],
+        "1 with the precision modifier"
+    );
+
+    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+    h.modifiers.shift = false;
+    h.frame(&mut clip, vec![alt_notch(true)]);
+    assert_eq!(
+        velocities(&clip),
+        vec![119, 105],
+        "a selected note moves its selection"
+    );
+}
+
+#[test]
+fn escape_mid_value_drag_cancels_without_closing_the_editor() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    h.modifiers = value_mods();
+    let from = egui::pos2(540.0, 200.0);
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(from), button(true, from)],
+    );
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(from + egui::vec2(0.0, -30.0))],
+    );
+    h.frame(&mut clip, vec![key(egui::Key::Escape)]);
+    assert_eq!(velocities(&clip), vec![100, 100], "the drag was cancelled");
+    assert!(!h.escape_reported, "and Escape was spent on it");
 }

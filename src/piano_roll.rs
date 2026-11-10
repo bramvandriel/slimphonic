@@ -15,7 +15,7 @@ use eframe::egui;
 
 use crate::ui::tracks::{edge_grab_inside, EdgeGrab};
 use crate::ui::undo_redo_controls;
-use crate::ui::widgets::{pick_drag_axis, DragAxis};
+use crate::ui::widgets::{pick_drag_axis, DragAxis, PIXELS_PER_PAN_STEP};
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
     draw_playhead, grid_snap_controls, preserve_zoom_across_resize, TimelineView, OVERSCROLL_BARS,
@@ -74,6 +74,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl + U", "Quick chop: split by the grid"),
             ("{copy}", "Drag the selected notes as a copy"),
             ("{value_drag}", "Drag a note up / down to set its velocity, left / right its pan (the whole selection by the same amount); Esc cancels"),
+            ("Alt + Scroll over a note", "Its velocity, 5 per notch (1 with the precision modifier); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value"),
             ("{snap}", "Ignore the grid while dragging"),
             ("Alt + V", "Toggle ghost notes"),
             ("Alt + S", "Toggle snap to grid (Option + S on a Mac); the same Snap as the Tracks pane"),
@@ -308,8 +309,6 @@ enum DragState {
 
 /// Velocity moves one step per this many pixels, fine ones slower by `FINE_DIVISOR`.
 const PIXELS_PER_VELOCITY: f32 = 2.0;
-/// Pan moves one 5 % step per this many pixels.
-const PIXELS_PER_PAN_STEP: f32 = 4.0;
 const PAN_STEP: f32 = 0.05;
 /// What the precision modifier divides a value drag's rate by.
 const FINE_DIVISOR: f32 = 4.0;
@@ -1343,13 +1342,57 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     }
 
     // egui ends the drag itself on Escape (`response.dragged()` turns false), so the cancel is
-    // read here, outside that branch.
+    // read here, outside that branch. The key is consumed so the editor window, which closes
+    // on an Escape it still sees, stays open.
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         if let Some(Some(DragState::Value { originals, .. })) =
             ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id))
         {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             restore_notes(notes, &originals);
             ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
+        }
+    }
+
+    // Alt + wheel over a note sets its velocity (or its selection's), in every scheme. The
+    // wheel is claimed on every such frame so the scroll area never scrolls under it.
+    let (alt, scroll, precise) = ui.input(|i| {
+        (
+            i.modifiers.alt && !i.modifiers.command,
+            i.raw_scroll_delta.y,
+            crate::controls::current().precision().held(&i.modifiers),
+        )
+    });
+    if let (true, Some(idx)) = (
+        alt,
+        response
+            .hover_pos()
+            .filter(|p| p.x >= grid_rect.left())
+            .and_then(|pos| hit_test(pos, notes)),
+    ) {
+        crate::ui::widgets::claim_wheel(ui);
+        if scroll != 0.0 {
+            let hovered = notes[idx].id;
+            let targets = if selected_notes.contains(&hovered) {
+                selected_notes.iter().copied().collect()
+            } else {
+                vec![hovered]
+            };
+            let scrolled_id = ui.id().with("note_grid_wheel_at");
+            let mut scrolled = ui
+                .memory(|m| m.data.get_temp::<Option<f64>>(scrolled_id))
+                .flatten();
+            nudge_by_wheel(
+                LowerLane::Velocity,
+                &targets,
+                wheel_step(LowerLane::Velocity, precise, scroll),
+                notes,
+                selected_notes,
+                history,
+                &mut scrolled,
+                now,
+            );
+            ui.memory_mut(|m| m.data.insert_temp(scrolled_id, scrolled));
         }
     }
 
@@ -1735,6 +1778,50 @@ struct LowerLaneCtx<'a> {
     meter: TimeSignature,
 }
 
+/// The change one wheel frame makes to `lane`'s value: `VELOCITY_SCROLL_STEP` notches of the
+/// lane's 1/127th (one with the precision modifier), up for a positive `scroll`.
+fn wheel_step(lane: LowerLane, precise: bool, scroll: f32) -> f32 {
+    let (lo, hi) = lane_range(lane);
+    let notches = if precise { 1 } else { VELOCITY_SCROLL_STEP };
+    (hi - lo) / 127.0 * notches as f32 * scroll.signum()
+}
+
+/// Moves `lane`'s value of each of `targets` by `step`. A burst of notches is one undo step,
+/// as a knob's is: `scrolled` holds when the last one changed a value.
+#[allow(clippy::too_many_arguments)]
+fn nudge_by_wheel(
+    lane: LowerLane,
+    targets: &[u64],
+    step: f32,
+    notes: &mut [MidiNote],
+    selected_notes: &HashSet<u64>,
+    history: &mut crate::edit_history::EditHistory<UndoSnapshot>,
+    scrolled: &mut Option<f64>,
+    now: f64,
+) {
+    let nudged: Vec<MidiNote> = notes
+        .iter()
+        .filter(|n| targets.contains(&n.id))
+        .map(|n| painted(lane, n, lane_value(lane, n) + step))
+        .collect();
+    if !nudged
+        .iter()
+        .any(|new| notes.iter().any(|n| n.id == new.id && n != new))
+    {
+        return;
+    }
+    let in_burst = scrolled.is_some_and(|t| now - t < crate::param_undo::SCROLL_SETTLE_SECS);
+    if !in_burst {
+        push_undo(notes, selected_notes, history);
+    }
+    *scrolled = Some(now);
+    for new in nudged {
+        if let Some(n) = notes.iter_mut().find(|n| n.id == new.id) {
+            *n = new;
+        }
+    }
+}
+
 /// The lane gesture under way and the one before it, kept between frames.
 #[derive(Clone, Default)]
 struct NoteLaneGesture {
@@ -2048,36 +2135,22 @@ fn draw_note_value_lane(
         }
     }
 
-    // The wheel nudges the notes under the pointer (`velocity_scroll_targets`), a burst of
-    // notches being one undo step as a knob's is.
+    // The wheel nudges the notes under the pointer (`velocity_scroll_targets`).
     if scroll != 0.0 && lane_response.hovered() {
         if let Some(pos) = ui.input(|i| i.pointer.hover_pos()).filter(|p| in_grid(*p)) {
             let beat = view.x_to_beat(grid_rect, pos.x);
             let targets = velocity_scroll_targets(notes, selected_notes, beat);
-            let notches = if precise { 1 } else { VELOCITY_SCROLL_STEP };
-            let step = (hi - lo) / 127.0 * notches as f32 * scroll.signum();
-            let nudged: Vec<MidiNote> = notes
-                .iter()
-                .filter(|n| targets.contains(&n.id))
-                .map(|n| painted(lane, n, lane_value(lane, n) + step))
-                .collect();
-            if nudged
-                .iter()
-                .any(|new| notes.iter().any(|n| n.id == new.id && n != new))
-            {
-                let in_burst = gesture
-                    .scrolled
-                    .is_some_and(|t| now - t < crate::param_undo::SCROLL_SETTLE_SECS);
-                if !in_burst {
-                    push_undo(notes, selected_notes, history);
-                }
-                gesture.scrolled = Some(now);
-                for new in nudged {
-                    if let Some(n) = notes.iter_mut().find(|n| n.id == new.id) {
-                        *n = new;
-                    }
-                }
-            }
+            let step = wheel_step(lane, precise, scroll);
+            nudge_by_wheel(
+                lane,
+                &targets,
+                step,
+                notes,
+                selected_notes,
+                history,
+                &mut gesture.scrolled,
+                now,
+            );
         }
     }
     ui.memory_mut(|m| m.data.insert_temp(gesture_id, gesture));

@@ -321,6 +321,35 @@ fn a_vertical_drag_on_a_step_sets_its_velocity_as_one_undo_step() {
 }
 
 #[test]
+fn alt_wheel_over_a_step_changes_its_level_in_groovebox_and_schrittmacher() {
+    let mut w = Window::new();
+    let bank = w.rect("bank1");
+    let step = crate::ui::widgets::step_row_size(16, 4).x / 16.0;
+    let at = egui::pos2(bank.left() + step * 2.5, bank.center().y);
+    let alt = egui::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let notch = |up: bool| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, if up { 1.0 } else { -1.0 }),
+        modifiers: alt,
+    };
+    w.plain(vec![egui::Event::PointerMoved(at)]);
+    w.frame(vec![notch(true)], alt);
+    assert_eq!(w.generator().rows[1].steps, [OFF; 16], "unlit: nothing");
+    w.plain(vec![button(true, at)]);
+    w.plain(vec![button(false, at)]);
+    let lit = w.generator().rows[1].steps[2];
+    assert!(lit > 0 && lit < 127, "{lit}");
+    w.frame(vec![notch(true)], alt);
+    assert_eq!(w.generator().rows[1].steps[2], lit + 5);
+    w.frame(vec![notch(true)], alt);
+    w.ctrl_z();
+    assert_eq!(w.generator().rows[1].steps[2], lit, "one burst, one step");
+}
+
+#[test]
 fn clicking_a_step_in_gate_mode_still_edits_the_row() {
     let mut w = Window::new();
     let g = {

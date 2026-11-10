@@ -4,7 +4,9 @@
 //! alone, so the same colour is a proportionally quieter hit in a quieter row. The DAW's
 //! mouse conventions: a left click cycles a cell off, normal, accent, off; a right click
 //! clears it (no menu); a vertical left-drag sets that one cell's level like turning a knob,
-//! the readouts showing the velocity it plays. With pitch and pan lanes (`StepLanes`), Shift
+//! the readouts showing the velocity it plays; Alt + wheel over a lit cell does the same, five
+//! levels a notch (one with the scheme's precision modifier). With pitch and pan lanes
+//! (`StepLanes`), Shift
 //! changes a step's pitch (up/down, a semitone per 6 px) or pan (left/right, 5 % per 4 px),
 //! the axis picked from the first 4 px of motion and then kept; Shift + click resets both.
 //! That Shift is fixed, whatever the control scheme: a step has no fine mode, copy or
@@ -28,8 +30,11 @@ const CELL_HEIGHT: f32 = 16.0;
 /// A cell's drag moves its velocity by this share of the range per pixel: the knob's.
 const DRAG_FRACTION_PER_PIXEL: f32 = 0.6 / 100.0;
 const MAX_VELOCITY: u8 = 127;
+/// Level units per Alt + wheel notch; the precision modifier gives one.
+const WHEEL_LEVEL_STEP: i32 = 5;
 const PIXELS_PER_SEMITONE: f32 = 6.0;
-const PIXELS_PER_PAN_STEP: f32 = 4.0;
+/// A pan drag moves one 5 % step per this many pixels, on a step and on a note.
+pub(crate) const PIXELS_PER_PAN_STEP: f32 = 4.0;
 const CROSS_DOT_RADIUS: f32 = 1.5;
 
 /// A row's per-step pitch (semitones, ±`PITCH_RANGE`) and pan (5 % steps, ±`PAN_STEPS`),
@@ -484,6 +489,28 @@ pub(crate) fn step_row(
     }
     if out.hovered_cell.is_none() {
         out.hovered_cell = response.hover_pos().and_then(cell_under);
+    }
+    // Alt + wheel over a step: a lit step's level, in every control scheme. The wheel is
+    // claimed on every such frame so no enclosing scroll area scrolls under it.
+    let (alt, scroll, fine) = ui.input(|i| {
+        (
+            i.modifiers.alt && !i.modifiers.command,
+            i.raw_scroll_delta.y,
+            crate::controls::current().precision().held(&i.modifiers),
+        )
+    });
+    if let (true, Some(cell)) = (alt, out.hovered_cell) {
+        claim_wheel(ui);
+        if scroll != 0.0 && steps[cell] > 0 {
+            let notches = if fine { 1 } else { WHEEL_LEVEL_STEP };
+            let level = (i32::from(steps[cell]) + notches * scroll.signum() as i32)
+                .clamp(1, i32::from(MAX_VELOCITY)) as u8;
+            if level != steps[cell] {
+                steps[cell] = level;
+                out.changed = true;
+                out.gesture = scroll_gesture_edge(ui, id.with("wheel_at"));
+            }
+        }
     }
     if let Some(cell) = out.hovered_cell {
         let (pitch, pan) = lanes
