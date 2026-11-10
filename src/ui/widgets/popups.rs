@@ -644,8 +644,9 @@ impl BrowseDialog {
         let mut done = None;
         let mut close_requested = false;
         ui.ctx()
-            .show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            .show_viewport_immediate(viewport_id, builder, |ui, _class| {
+                let ctx = &ui.ctx().clone();
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     if let Some(add) = add.take() {
                         done = add(ui);
                     }
@@ -791,8 +792,8 @@ mod dialog_popup_tests {
                 events,
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     let anchor = ui.button("Audio");
                     dialog_popup_with(ui, egui::Id::new("dialog"), open, &anchor, 100.0, |ui| {
                         ui.label("content");
@@ -855,8 +856,8 @@ mod scale_keyboard_picker_tests {
                 ..Default::default()
             };
             let mut icon = egui::Rect::NOTHING;
-            let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     icon = scale_keyboard_picker_button(ui, layout).rect;
                 });
             });
@@ -897,8 +898,8 @@ mod dropdown_tests {
             )),
             ..Default::default()
         };
-        let draw = |ctx: &egui::Context| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 // Near the window's foot: egui opens the list above.
                 ui.add_space(80.0);
                 dropdown(ui, "ours", DropdownOpts::new("Gate"), |ui| {
@@ -932,8 +933,8 @@ mod dropdown_tests {
             ..Default::default()
         };
         let boxed = std::cell::Cell::new(egui::Rect::NOTHING);
-        let draw = |ctx: &egui::Context| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 if plugin {
                     *ui.visuals_mut() = crate::theme::plugin_visuals(egui::Color32::RED);
                 }
@@ -994,8 +995,8 @@ mod dropdown_tests {
                     )),
                     ..Default::default()
                 };
-                let draw = |ctx: &egui::Context| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                let draw = |ui: &mut egui::Ui| {
+                    egui::CentralPanel::default().show_inside(ui, |ui| {
                         if plugin {
                             *ui.visuals_mut() = crate::theme::plugin_visuals(egui::Color32::RED);
                         }
@@ -1078,8 +1079,8 @@ mod dropdown_tests {
                 events,
                 ..Default::default()
             };
-            crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     let r =
                         super::super::flat_field(ui, |ui| ui.add(egui::DragValue::new(&mut value)));
                     field.set(r.rect);
@@ -1089,7 +1090,7 @@ mod dropdown_tests {
         let _ = frame(None);
         let _ = frame(Some(field.get().center()));
         let out = frame(Some(field.get().center()));
-        let hover = ctx.style().visuals.widgets.hovered.bg_stroke.color;
+        let hover = ctx.global_style().visuals.widgets.hovered.bg_stroke.color;
         let squares: Vec<egui::Rect> = out
             .shapes
             .iter()

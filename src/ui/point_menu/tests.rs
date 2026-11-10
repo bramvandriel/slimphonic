@@ -69,8 +69,8 @@ impl Rig {
         };
         let rect = self.rect;
         let (points, history, edit) = (&mut self.points, &mut self.history, &mut self.edit);
-        let _ = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let time_to_x = |t: f32| rect.left() + t / 8.0 * rect.width();
                 let x_to_time = |x: f32| (x - rect.left()) / rect.width() * 8.0;
                 let value_to_y = |v: f32| rect.bottom() - v / 100.0 * rect.height();

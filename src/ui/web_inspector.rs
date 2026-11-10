@@ -525,18 +525,19 @@ impl SlimphonicApp {
         let mut close = false;
         let mut clicks = Clicks::default();
         let placements = &mut self.window_placements;
-        ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
+        ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
+            let ctx = &ui.ctx().clone();
             placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
             if running || waiting {
                 // The job's progress is read from the catalogue each frame.
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
-            egui::TopBottomPanel::bottom("web_inspector_buttons").show(ctx, |ui| {
+            egui::Panel::bottom("web_inspector_buttons").show_inside(ui, |ui| {
                 ui.add_space(4.0);
                 clicked = draw_buttons(ui, &entry, &buttons, uninstall_note.as_deref());
                 ui.add_space(4.0);
             });
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| clicks = draw_content(ui, &entry, &status, &extras));
@@ -708,7 +709,10 @@ mod tests {
             )),
             ..Default::default()
         };
-        crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_web_inspector(ctx))
+        crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            app.draw_web_inspector(ctx)
+        })
     }
 
     #[test]
@@ -738,7 +742,8 @@ mod tests {
             (Homepage, entry.homepage.clone()),
             (Source, entry.source.clone().unwrap()),
         ] {
-            let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+            let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                let ctx = &ui.ctx().clone();
                 run_button(ctx, &mut app, &entry.catalog_id, button)
             });
             let opened = output

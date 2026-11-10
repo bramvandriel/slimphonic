@@ -653,15 +653,15 @@ mod titled_pane_tests {
     ) -> (Vec<egui::epaint::ClippedShape>, egui::Color32) {
         let ctx = crate::fonts::context();
         let mut draw = Some(draw);
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.set_width(3000.0);
                 if let Some(draw) = draw.take() {
                     ui.horizontal(draw);
                 }
             });
         });
-        (out.shapes, ctx.style().visuals.selection.bg_fill)
+        (out.shapes, ctx.global_style().visuals.selection.bg_fill)
     }
 
     /// The bug this widget fixes: in a content-sized pane, a rule as wide
@@ -714,8 +714,8 @@ mod titled_pane_tests {
         );
         let ctx = crate::fonts::context();
         let mut rows = Vec::new();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.set_width(3000.0);
                 let width = label_knob_row_width(ui, &["Size", "Modulation"], KnobSize::M);
                 for label in ["Size", "Modulation"] {
@@ -1019,8 +1019,8 @@ mod pane_switch_tests {
             egui::Pos2::ZERO,
             egui::vec2(width, 600.0),
         ));
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     let mut live = true;
                     let (rect, resp, ()) =
@@ -1066,8 +1066,8 @@ mod pane_switch_tests {
                 },
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.horizontal(|ui| {
                         let (_, resp, ()) =
                             titled_pane_with_switch(ui, "Env", false, 0.0, Some(200.0), |_| {});

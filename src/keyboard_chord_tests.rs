@@ -72,15 +72,17 @@ impl Rig {
         let (main_raw, wrapper_raw) = (raw(main), raw(wrapper));
         let app = &mut self.app;
         let enabled = app.computer_keys.keyboard_as_midi_enabled;
-        let _ = crate::headless_frame::run_frame(&self.ctx, main_raw, |ctx| {
+        let _ = crate::headless_frame::run_frame(&self.ctx, main_raw, |ui| {
+            let ctx = &ui.ctx().clone();
             app.computer_keys
                 .keyboard_feed
                 .feed(ctx, enabled, main_focused);
         });
         let mut wrapper_feed = computer_keyboard::KeyboardFeed::default();
         let mut text = String::new();
-        let _ = crate::headless_frame::run_frame(&self.wrapper, wrapper_raw, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&self.wrapper, wrapper_raw, |ui| {
+            let ctx = &ui.ctx().clone();
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let response = ui.text_edit_singleline(&mut text);
                 if wrapper_text_focus {
                     response.request_focus();

@@ -371,7 +371,7 @@ fn draw_toolbar(
             let shown = egui::TextEdit::singleline(&mut *name_edit)
                 .desired_width(160.0)
                 .show(ui);
-            let response = shown.response.clone();
+            let response = shown.response.response.clone();
             output = Some(shown);
             response
         });
@@ -459,7 +459,7 @@ fn handle_edit_shortcuts(
     } = clip;
     // Typing in the name field must not edit notes: Backspace there would
     // otherwise delete the selection, the arrows would nudge it.
-    if ui.ctx().wants_keyboard_input() {
+    if ui.ctx().egui_wants_keyboard_input() {
         return;
     }
     let (

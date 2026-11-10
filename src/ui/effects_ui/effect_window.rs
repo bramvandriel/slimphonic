@@ -114,7 +114,8 @@ pub(super) fn draw_effect_editor_window(
     let mut playing_keys = false;
     let mut notes = Vec::new();
     let mut keys_feed = crate::computer_keyboard::KeyboardFeed::default();
-    ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+    ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+        let ctx = &ui.ctx().clone();
         window_placements.observe(
             placement_key,
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
@@ -146,7 +147,7 @@ pub(super) fn draw_effect_editor_window(
             crate::embedded_gui::set_transient_for_main,
         );
         // The same wrapper bar every editor gets (`wrapper_first_tab`).
-        wrapper_bar_panel(ctx, "effect_wrapper_bar").show(ctx, |ui| {
+        wrapper_bar_panel(ctx, "effect_wrapper_bar").show_inside(ui, |ui| {
             let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
                 slot.with_native_gui_mut(|g| f(g));
             };
@@ -208,7 +209,7 @@ pub(super) fn draw_effect_editor_window(
                         ui,
                         param_undo.can_undo(),
                         param_undo.can_redo(),
-                        !ctx.wants_keyboard_input(),
+                        !ctx.egui_wants_keyboard_input(),
                     );
                 }
                 // Flush right, level with the tabs; the strip above sets the row's height.
@@ -229,7 +230,7 @@ pub(super) fn draw_effect_editor_window(
             any_gui_destroyed_at
         };
         let values_before = ParamUndo::snapshot(&slot.controls);
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             // Host-drawn panel content gets `theme::plugin_visuals()` in
             // the owner's accent; a plugin's own native GUI is unaffected.
             ui.scope(|ui| {
@@ -343,7 +344,7 @@ pub(super) fn draw_effect_editor_window(
         if ctx.input(|i| i.viewport().close_requested()) {
             close_requested = true;
         }
-        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+        if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
             space_toggled = true;
         }
     });
@@ -459,7 +460,7 @@ impl SlimphonicApp {
         // The sidechain dropdowns' source list, built once.
         let track_picker = sidechain_picks(&self.tracks);
         let grid = self.snap_grid();
-        let visuals = ctx.style().visuals.clone();
+        let visuals = ctx.global_style().visuals.clone();
         // The GUI mirror, never the audio thread's lock, so every open editor
         // is shown every frame (egui tears down a viewport skipped for even
         // one frame: visible flicker).

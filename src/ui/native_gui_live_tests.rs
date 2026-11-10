@@ -262,9 +262,10 @@ fn kill(other_app: &mut Option<std::process::Child>) {
 }
 
 impl eframe::App for LiveApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         self.frame += 1;
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             ui.label("Slimphonic native GUI live test");
         });
         let viewport_id = egui::ViewportId::from_hash_of("native_gui_live_wrapper");
@@ -279,13 +280,14 @@ impl eframe::App for LiveApp {
         let embedded = &mut self.embedded;
         let mut wrapper_pos = None;
         // Kept alive while hidden, as the instrument editor does.
-        ctx.show_viewport_immediate(viewport_id, builder, |ctx, _| {
+        ctx.show_viewport_immediate(viewport_id, builder, |ui, _| {
+            let ctx = &ui.ctx().clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(wrapper_visible));
             if !wrapper_visible {
                 return;
             }
             wrapper_pos = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_native_gui_or_fallback(
                     ctx,
                     ui,
@@ -560,9 +562,10 @@ fn instrument_swap_live_gives_each_plugin_its_own_view() {
     const SWAP_FRAMES: u32 = 150;
 
     impl eframe::App for SwapApp {
-        fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            let ctx = &ui.ctx().clone();
             self.frame += 1;
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.label("Slimphonic instrument swap live test");
             });
             if self.done {
@@ -823,9 +826,10 @@ fn hidden_editor_live_reopens_the_same_gui() {
         crate::app_tracks::GUI_DESTROY_AFTER_HIDDEN_SECS - HIDDEN_SECS - 5.0;
 
     impl eframe::App for HideApp {
-        fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            let ctx = &ui.ctx().clone();
             self.frame += 1;
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.label("Slimphonic hidden editor live test");
             });
             if self.done {
@@ -1082,9 +1086,10 @@ fn wrapper_sizes_live() {
     }
     const SETTLE_FRAMES: u32 = 90;
     impl eframe::App for SizesApp {
-        fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            let ctx = &ui.ctx().clone();
             self.frame += 1;
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.label("Slimphonic wrapper sizes live test");
             });
             if self.done {
@@ -1143,11 +1148,12 @@ fn wrapper_sizes_live() {
                 .with_position([100.0, 100.0]);
             let embedded = &mut self.embedded;
             let mut inner = None;
-            ctx.show_viewport_immediate(viewport_id, builder, |ctx, _| {
+            ctx.show_viewport_immediate(viewport_id, builder, |ui, _| {
+                let ctx = &ui.ctx().clone();
                 inner = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size());
                 // The bar every editor window has: the content rect depends on it.
-                wrapper_bar_panel(ctx, "sizes_bar").show(ctx, |_ui| {});
-                egui::CentralPanel::default().show(ctx, |ui| {
+                wrapper_bar_panel(ctx, "sizes_bar").show_inside(ui, |_ui| {});
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     draw_native_gui_or_fallback(
                         ctx,
                         ui,
@@ -1434,7 +1440,8 @@ fn native_gui_idle_cost_live() {
     }
 
     impl eframe::App for CostApp {
-        fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+            let ctx = &ui.ctx().clone();
             self.frames += 1;
             for cause in ctx.repaint_causes() {
                 *self
@@ -1462,7 +1469,7 @@ fn native_gui_idle_cost_live() {
                 self.step = Step::Closed;
                 self.step_at += std::time::Duration::from_secs(1);
             }
-            eframe::App::update(self.app.as_mut().unwrap(), ctx, frame);
+            eframe::App::ui(self.app.as_mut().unwrap(), ui, frame);
             let companion = self.app.as_ref().unwrap().tracks[0]
                 .view
                 .embedded_gui
@@ -2042,7 +2049,8 @@ fn destroyed_editor_live_recreates() {
     }
 
     impl eframe::App for DestroyApp {
-        fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+            let ctx = &ui.ctx().clone();
             if self.step == Step::Done {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
@@ -2051,7 +2059,7 @@ fn destroyed_editor_live_recreates() {
                 self.app = Some(SlimphonicApp::new(ctx.clone(), self.engine.take(), None));
                 self.load_current();
             }
-            eframe::App::update(self.app.as_mut().unwrap(), ctx, frame);
+            eframe::App::ui(self.app.as_mut().unwrap(), ui, frame);
             let elapsed = self.step_at.elapsed();
             let mut repaint = Duration::from_millis(16);
             match self.step {

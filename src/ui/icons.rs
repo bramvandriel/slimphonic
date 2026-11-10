@@ -531,7 +531,8 @@ mod tests {
         // An area is hidden for the frame that sizes it.
         let mut output = Default::default();
         for _ in 0..2 {
-            output = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+            output = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                let ctx = &ui.ctx().clone();
                 crate::ui::draw_icon_drag_ghost(
                     ctx,
                     Some(egui::pos2(50.0, 50.0)),
@@ -586,8 +587,8 @@ mod tests {
     fn the_flat_keyboard_stays_in_its_rect() {
         let ctx = crate::fonts::context();
         let cell = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(14.0, 16.0));
-        let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 paint_keyboard(ui.painter(), cell, egui::Color32::WHITE);
             });
         });

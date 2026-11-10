@@ -427,8 +427,8 @@ mod probe_tests {
                 .set(gain);
             let ctx = crate::fonts::context();
             let mut size = egui::Vec2::ZERO;
-            let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     size = draw_panel(ui, slot);
                 });
             });
@@ -507,8 +507,8 @@ mod size_tests {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 used = draw_panel(ui, &slot);
             });
         });
@@ -558,12 +558,12 @@ mod size_tests {
             )),
             ..Default::default()
         };
-        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_panel(ui, &slot);
             });
         });
-        let accent = ctx.style().visuals.selection.bg_fill;
+        let accent = ctx.global_style().visuals.selection.bg_fill;
         let mut plates: Vec<egui::Rect> = out
             .shapes
             .iter()
@@ -614,8 +614,8 @@ mod row_tests {
             )),
             ..Default::default()
         };
-        crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_panel(ui, slot);
             });
         })
@@ -674,7 +674,7 @@ mod row_tests {
         let ctx = crate::fonts::context();
         let slot = probe_effect_slot("Transient Shaper", probe_controls());
         let out = run_panel(&slot, &ctx);
-        let accent = ctx.style().visuals.selection.bg_fill;
+        let accent = ctx.global_style().visuals.selection.bg_fill;
         let mut plates: Vec<egui::Rect> = Vec::new();
         for s in &out.shapes {
             walk(&s.shape, &mut |shape| {
@@ -720,7 +720,7 @@ mod row_tests {
     #[test]
     fn the_bipolar_knobs_draw_no_arc_at_their_default() {
         let ctx = crate::fonts::context();
-        let accent = ctx.style().visuals.selection.bg_fill;
+        let accent = ctx.global_style().visuals.selection.bg_fill;
         let slot = probe_effect_slot("Transient Shaper", probe_controls());
         let bipolar: Vec<&str> = DETECT_ROWS
             .iter()

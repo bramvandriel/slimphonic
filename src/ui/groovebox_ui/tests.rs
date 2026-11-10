@@ -70,8 +70,8 @@ impl Window {
         let track_name = self.app.tracks[self.idx].name.clone();
         let values_before = crate::param_undo::ParamUndo::snapshot(&handle.controls);
         let pushed_before = self.app.tracks[self.idx].view.param_undo.pushed();
-        let full = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let full = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let panel = GrooveboxCtx {
                     meter: TimeSignature::COMMON,
                     tempo_bpm: 120.0,
@@ -280,6 +280,7 @@ fn a_step_click_lights_it_in_one_undo_step_and_sounds_it_while_stopped() {
 fn wheel(up: bool, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
+        phase: egui::TouchPhase::Move,
         delta: egui::vec2(0.0, if up { 1.0 } else { -1.0 }),
         modifiers,
     }
@@ -566,8 +567,8 @@ fn the_row_menu_puts_the_fills_on_one_line_and_has_no_invert() {
     let ctx = crate::fonts::context();
     let mut texts = Vec::new();
     let mut fill_rows = Vec::new();
-    let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             let _ = step_tools_menu(ui, true);
         });
     });
@@ -620,8 +621,8 @@ fn columns(w: &Window) -> Columns {
             )),
             ..Default::default()
         },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 cols = Some(Columns::new(ui, 16, TimeSignature::COMMON));
             });
         },

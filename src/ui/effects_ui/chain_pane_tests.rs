@@ -169,8 +169,8 @@ fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
         eprintln!("skipping: no bundled effect with a tapered knob loaded");
         return;
     }
-    let _ = crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let _ = crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             draw_effect_chain_ui(
                 ui,
                 &handle.effects,
@@ -224,8 +224,8 @@ fn the_effect_chain_pane_keeps_the_panels_tapers_under_automation() {
     let editor = crate::fonts::context();
     let pane = crate::fonts::context();
     for frame in 0..3 {
-        let _ = crate::headless_frame::run_frame(&editor, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&editor, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 super::super::parametric_eq_ui::draw_panel(
                     ui,
                     slot.id,
@@ -236,8 +236,8 @@ fn the_effect_chain_pane_keeps_the_panels_tapers_under_automation() {
             });
         });
         assert_eq!(automate(), at_20_percent, "frame {frame}, after the editor");
-        let _ = crate::headless_frame::run_frame(&pane, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&pane, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_effect_chain_ui(
                     ui,
                     &handle.effects,
@@ -293,8 +293,9 @@ fn a_middle_drag_pans_the_effect_row_and_it_stays() {
             ..Default::default()
         };
         let mut read = 0.0;
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_effect_chain_ui(
                     ui,
                     chain,
@@ -440,8 +441,8 @@ mod mini_curve_slot {
     /// One frame of `chain` in the pane; the row's height.
     fn draw(ctx: &egui::Context, chain: &effects::EffectChain) -> f32 {
         let mut height = 0.0;
-        let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let top = ui.cursor().top();
                 draw_effect_chain_ui(
                     ui,
@@ -530,8 +531,8 @@ mod mini_curve_slot {
         chain: &effects::EffectChain,
         accent: egui::Color32,
     ) -> Vec<egui::Color32> {
-        let out = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_effect_chain_ui(
                     ui,
                     chain,
@@ -573,7 +574,7 @@ mod mini_curve_slot {
         let chain = effects::EffectChain::new();
         chain.edit(|slots| slots.push(slot.clone()));
         let accent = egui::Color32::from_rgb(250, 10, 200);
-        let knob_accent = ctx.style().visuals.selection.bg_fill;
+        let knob_accent = ctx.global_style().visuals.selection.bg_fill;
         draw(&ctx, &chain);
         let active = stroke_colors(&ctx, &chain, accent);
         assert!(
@@ -606,8 +607,8 @@ mod mini_curve_slot {
         chain: &effects::EffectChain,
         accent: egui::Color32,
     ) -> Vec<egui::Color32> {
-        let out = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_effect_chain_ui(
                     ui,
                     chain,
@@ -646,7 +647,7 @@ mod mini_curve_slot {
         draw(&ctx, &chain);
         for bypassed in [false, true] {
             slot.set_bypassed(bypassed);
-            let curve = slot_look(bypassed, accent, &ctx.style().visuals).curve;
+            let curve = slot_look(bypassed, accent, &ctx.global_style().visuals).curve;
             let fill = curve.gamma_multiply(crate::ui::widgets::CURVE_FILL_SHARE);
             assert!(
                 fill_colors(&ctx, &chain, accent).contains(&fill),
@@ -890,8 +891,8 @@ mod mini_curve_slot {
     fn a_strip_out_of_view_asks_nothing() {
         let ctx = crate::fonts::context();
         let (state, slot) = fake_slot(Some(1));
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.set_clip_rect(egui::Rect::from_min_size(
                     egui::pos2(-500.0, -500.0),
                     egui::vec2(10.0, 10.0),

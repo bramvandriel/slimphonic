@@ -56,14 +56,14 @@ pub(super) fn hover_text(
     }
     let now = ctx.input(|i| i.time);
     let since = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(since_id, || now));
-    let delay = f64::from(ctx.style().interaction.tooltip_delay);
+    let delay = f64::from(ctx.global_style().interaction.tooltip_delay);
     if now - since < delay {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay - (now - since)));
         return response;
     }
     let text = text.into();
-    let font = egui::TextStyle::Body.resolve(&ctx.style());
-    let wrap = ctx.style().spacing.tooltip_width;
+    let font = egui::TextStyle::Body.resolve(&ctx.global_style());
+    let wrap = ctx.global_style().spacing.tooltip_width;
     let galley = ctx.fonts_mut(|f| f.layout(text.clone(), font, egui::Color32::WHITE, wrap));
     // A point of slack, so the label never wraps one word early.
     let size = galley.size() + egui::vec2(1.0, 0.0);
@@ -184,7 +184,7 @@ pub(super) fn overlay_list(
     let mut picked = None;
     if !close {
         super::widgets::keep_popup_open(ctx, popup_id);
-        let mut style = (*ctx.style()).clone();
+        let mut style = (*ctx.global_style()).clone();
         super::widgets::apply_menu_style(&mut style);
         let size = picker_size(ctx, &style, items, min_width);
         let out = overlay_window(ctx, popup_id, pos, size, OverlayKind::Dropdown, |ui| {
@@ -318,7 +318,7 @@ fn overlay_window<R>(
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
     let id = overlay_id(id);
-    let frame = egui::Frame::popup(&ctx.style()).shadow(egui::epaint::Shadow::NONE);
+    let frame = egui::Frame::popup(&ctx.global_style()).shadow(egui::epaint::Shadow::NONE);
     let size =
         content_size + frame.inner_margin.sum() + egui::Vec2::splat(2.0 * frame.stroke.width);
     // The calling viewport's content origin on screen; unknown headless.
@@ -340,22 +340,22 @@ fn overlay_window<R>(
         .with_position(origin + anchor.to_vec2())
         .with_inner_size(size);
     let mut add_contents = Some(add_contents);
-    ctx.show_viewport_immediate(egui::ViewportId(id), builder, |ctx, class| {
+    ctx.show_viewport_immediate(egui::ViewportId(id), builder, |ui, class| {
         let add = add_contents.take()?;
         let inner = |ui: &mut egui::Ui| {
             ui.set_width(content_size.x);
             add(ui)
         };
-        Some(if class == egui::ViewportClass::Embedded {
+        Some(if class == egui::ViewportClass::EmbeddedWindow {
             egui::Area::new(id)
                 .order(egui::Order::Tooltip)
                 .fixed_pos(anchor)
-                .show(ctx, |ui| frame.show(ui, inner).inner)
+                .show(&ui.ctx().clone(), |ui| frame.show(ui, inner).inner)
                 .inner
         } else {
             egui::CentralPanel::default()
                 .frame(frame)
-                .show(ctx, inner)
+                .show_inside(ui, inner)
                 .inner
         })
     })
@@ -391,8 +391,8 @@ mod tests {
             ..Default::default()
         };
         let mut out = (egui::Rect::NOTHING, egui::Id::NULL);
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let response = ui.button("Bar");
                 out = (response.rect, response.id);
                 hover_text(response, layer, "What it does.");

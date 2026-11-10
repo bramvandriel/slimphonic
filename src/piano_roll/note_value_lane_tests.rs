@@ -48,8 +48,8 @@ impl Lane {
             self.lane,
             &mut self.default_velocity,
         );
-        let out = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let response = ui.interact(
                     grid(),
                     ui.id().with("test_lane"),
@@ -234,6 +234,7 @@ fn three_wheel_notches_undo_as_one_step() {
     for _ in 0..3 {
         l.frame(vec![egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Line,
+            phase: egui::TouchPhase::Move,
             delta: egui::vec2(0.0, 1.0),
             modifiers: l.mods,
         }]);
@@ -251,6 +252,7 @@ fn the_wheel_nudges_pan_by_the_same_share_of_its_range() {
     l.frame(vec![egui::Event::PointerMoved(pos)]);
     l.frame(vec![egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
+        phase: egui::TouchPhase::Move,
         delta: egui::vec2(0.0, 1.0),
         modifiers: l.mods,
     }]);
@@ -550,6 +552,7 @@ fn alt_shift_wheel_with_the_delta_swapped_to_x_still_steps_finely() {
     l.frame(vec![egui::Event::PointerMoved(egui::pos2(150.0, 120.0))]);
     l.frame(vec![egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
+        phase: egui::TouchPhase::Move,
         delta: egui::vec2(0.0, 1.0),
         modifiers: l.mods,
     }]);

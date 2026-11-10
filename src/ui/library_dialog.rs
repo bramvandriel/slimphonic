@@ -200,8 +200,9 @@ pub(crate) fn show_window(
     let viewport_id = egui::ViewportId::from_hash_of(id_salt);
     let mut edits = Vec::new();
     let mut close = false;
-    ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+        let ctx = &ui.ctx().clone();
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             edits = dialog.show(ui, noun, libraries);
             // The Add tab's Close sits beside Use This Folder; the Manage
             // tab has its own under the list.
@@ -254,8 +255,8 @@ mod tests {
         raw: egui::RawInput,
     ) -> Vec<LibraryEdit> {
         let mut edits = Vec::new();
-        let _ = crate::headless_frame::run_frame(ctx, raw, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(ctx, raw, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 edits = dialog.show(ui, "sample", &rows());
             });
         });
@@ -283,8 +284,8 @@ mod tests {
         let ctx = crate::fonts::context();
         let mut dialog = LibraryDialog::new_adding(PathBuf::from("/tmp"));
         let shapes =
-            crate::headless_frame::run_frame(&ctx, pointer(egui::pos2(1.0, 1.0), None), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            crate::headless_frame::run_frame(&ctx, pointer(egui::pos2(1.0, 1.0), None), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     dialog.show(ui, "sample", &rows());
                 });
             })

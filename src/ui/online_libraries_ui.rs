@@ -786,18 +786,19 @@ impl crate::SlimphonicApp {
         self.online_io.lock_ignore_poison().destroyed_at = self.any_gui_destroyed_at;
         let online = Arc::clone(&self.online);
         let io = Arc::clone(&self.online_io);
-        ctx.show_viewport_deferred(viewport, builder, move |ctx, _class| {
-            draw_window_frame(ctx, &online, &io);
+        ctx.show_viewport_deferred(viewport, builder, move |ui, _class| {
+            draw_window_frame(ui, &online, &io);
         });
     }
 }
 
 /// One frame of the window, in its own viewport pass.
 fn draw_window_frame(
-    ctx: &egui::Context,
+    ui: &mut egui::Ui,
     online_cell: &Arc<Mutex<OnlineLibraries>>,
     io: &Mutex<OnlineWindowIo>,
 ) {
+    let ctx = &ui.ctx().clone();
     let destroyed_at = io.lock_ignore_poison().destroyed_at;
     let mut out = OnlineWindowOutput {
         position: ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
@@ -809,17 +810,17 @@ fn draw_window_frame(
         let online = online_cell.lock_ignore_poison();
         BarLayer::for_wrapper(!online.settings_tab && online.embedded.is_some(), false)
     };
-    wrapper_bar_panel(ctx, "online_libraries_bar").show(ctx, |ui| {
+    wrapper_bar_panel(ctx, "online_libraries_bar").show_inside(ui, |ui| {
         clicks = draw_bar(ui, &online_cell.lock_ignore_poison(), layer);
     });
     apply_bar(&mut online_cell.lock_ignore_poison(), &clicks);
     // Before the page, so the page's area (and the docked view) ends above it.
     let status = status_line(&online_cell.lock_ignore_poison());
-    egui::TopBottomPanel::bottom("online_libraries_status")
-        .exact_height(status_line_height(status.rows.len()))
+    egui::Panel::bottom("online_libraries_status")
+        .exact_size(status_line_height(status.rows.len()))
         .frame(egui::Frame::new())
-        .show(ctx, |ui| draw_status_line(ui, &status));
-    egui::CentralPanel::default().show(ctx, |ui| {
+        .show_inside(ui, |ui| draw_status_line(ui, &status));
+    egui::CentralPanel::default().show_inside(ui, |ui| {
         let (mut embedded, mut hidden_since, show_page) = {
             let mut online = online_cell.lock_ignore_poison();
             (
@@ -995,8 +996,8 @@ mod tests {
     fn the_bar_draws_every_service_and_info() {
         let online = OnlineLibraries::with_folders("/tmp/x".into(), "/tmp/y".into());
         let ctx = crate::fonts::context();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 assert_eq!(draw_bar(ui, &online, BarLayer::Plain), BarClicks::default());
             });
         });
@@ -1069,11 +1070,11 @@ mod tests {
         let mut online = OnlineLibraries::with_folders("/tmp/x".into(), "/tmp/y".into());
         let ctx = crate::fonts::context();
         let draw = |line: &StatusLine| {
-            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-                egui::TopBottomPanel::bottom("s")
-                    .exact_height(STATUS_LINE_HEIGHT)
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                egui::Panel::bottom("s")
+                    .exact_size(STATUS_LINE_HEIGHT)
                     .frame(egui::Frame::new())
-                    .show(ctx, |ui| draw_status_line(ui, line));
+                    .show_inside(ui, |ui| draw_status_line(ui, line));
             });
         };
         draw(&status_line(&online));
@@ -1105,11 +1106,11 @@ mod tests {
             )),
             ..Default::default()
         };
-        let output = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::TopBottomPanel::bottom("s")
-                .exact_height(status_line_height(line.rows.len()))
+        let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::Panel::bottom("s")
+                .exact_size(status_line_height(line.rows.len()))
                 .frame(egui::Frame::new())
-                .show(ctx, |ui| {
+                .show_inside(ui, |ui| {
                     screen = ui.max_rect();
                     draw_status_line(ui, &line)
                 });

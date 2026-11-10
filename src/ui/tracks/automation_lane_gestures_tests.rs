@@ -131,8 +131,8 @@ impl PianoRollRig {
         let _ = crate::headless_frame::run_frame(
             &self.ctx,
             raw_input(self.time, events, modifiers),
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     lane_id = ui.id().with("piano_roll_velocity_lane");
                     let clip = app
                         .midi_library
@@ -292,8 +292,8 @@ fn the_piano_rolls_lane_and_the_tracks_lane_return_the_same_actions_for_the_same
                 let _ = crate::headless_frame::run_frame(
                     &ctx,
                     raw_input(time, events.clone(), *modifiers),
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                    |ui| {
+                        egui::CentralPanel::default().show_inside(ui, |ui| {
                             let rect = egui::Rect::from_min_size(
                                 egui::pos2(0.0, 0.0),
                                 egui::vec2(800.0, 100.0),
@@ -505,8 +505,8 @@ fn set_value_on_the_tracks_lane() {
     let mut run = |app: &mut SlimphonicApp, events: Vec<egui::Event>, modifiers| {
         time += 0.05;
         let mut actions = Vec::new();
-        let _ = crate::headless_frame::run_frame(&ctx, raw_input(time, events, modifiers), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, raw_input(time, events, modifiers), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let response =
                     ui.interact(rect, egui::Id::new("lane"), egui::Sense::click_and_drag());
                 let geo = LaneGeometry {

@@ -599,8 +599,8 @@ mod width_ballooning_regression_probe {
         let ctx = crate::fonts::context();
         let mut width = 0.0_f32;
         let mut draw = Some(draw);
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.set_width(3000.0);
                 if let Some(draw) = draw.take() {
                     width = ui.horizontal(draw).response.rect.width();
@@ -626,8 +626,8 @@ mod width_ballooning_regression_probe {
     #[test]
     fn the_sync_pills_fit_their_labels_with_room_to_breathe() {
         let ctx = crate::fonts::context();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let width = sync_pill_width(ui);
                 let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
                 let room = crate::fonts::text_breathing_room(ui.ctx(), &font);
@@ -658,8 +658,8 @@ mod width_ballooning_regression_probe {
             find(&controls, "Sync").unwrap().value.set(synced);
             let ctx = crate::fonts::context();
             let mut size = egui::Vec2::ZERO;
-            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     size = draw_time_pane(ui, &controls, 1, 0.0).size();
                 });
             });
@@ -670,7 +670,7 @@ mod width_ballooning_regression_probe {
         }
         let panel = measure_panel_size();
         assert!(
-            (panel - egui::vec2(558.9, 134.0)).abs().max_elem() < 0.1,
+            (panel - egui::vec2(559.9, 134.0)).abs().max_elem() < 0.1,
             "{panel:?}"
         );
     }
@@ -682,8 +682,8 @@ mod width_ballooning_regression_probe {
         let controls = delay_controls();
         let ctx = crate::fonts::context();
         let mut rects = Vec::new();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
                 let height = PANE_ORDER
                     .into_iter()
@@ -724,12 +724,12 @@ mod width_ballooning_regression_probe {
         assert_eq!(order, ["Time", "Character", "Feedback", "OUT"]);
     }
 
-    /// Measured 554.9 x 130 of content (Time is the tallest pane, the Character
+    /// Measured 555.9 x 130 of content (554.9 before egui 0.34's font renderer) (Time is the tallest pane, the Character
     /// and OUT halves are shorter); the panel must not grow back.
     #[test]
     fn the_delay_panel_is_no_taller_than_130() {
         let content = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(content.x <= 555.0, "{content:?}");
+        assert!(content.x <= 556.0, "{content:?}");
         assert!(content.y <= 130.0, "{content:?}");
     }
 
@@ -742,8 +742,8 @@ mod width_ballooning_regression_probe {
         let ctx = crate::fonts::context();
         let mut rows = Vec::new();
         let mut pane = egui::Rect::NOTHING;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
                 let row_width = character_row_width(ui);
                 let width = row_width + pane_horizontal_margins();
@@ -779,8 +779,8 @@ mod width_ballooning_regression_probe {
         let controls = delay_controls();
         let ctx = crate::fonts::context();
         let (mut pane, mut rects, mut time) = (egui::Rect::NOTHING, None, egui::Rect::NOTHING);
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
                 time = draw_time_pane(ui, &controls, 1, 0.0);
                 let (p, r) = draw_out_pane_rects(ui, &controls, 1, time.height());
@@ -838,8 +838,8 @@ mod width_ballooning_regression_probe {
         let controls = delay_controls();
         let ctx = crate::fonts::context();
         let (mut pill, mut knobs) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
                 titled_pane(ui, "Feedback", 0.0, None, |ui| {
                     let want = ping_pong_pill_width(ui);
@@ -884,8 +884,8 @@ mod width_ballooning_regression_probe {
         let controls = delay_controls();
         let ctx = crate::fonts::context();
         let (mut pane, mut rects, mut time) = (egui::Rect::NOTHING, None, egui::Rect::NOTHING);
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
                 time = draw_time_pane(ui, &controls, 1, 0.0);
                 let (p, r) = draw_character_pane_rects(ui, &controls, 1, time.height());
@@ -942,8 +942,8 @@ mod width_ballooning_regression_probe {
     fn the_ducking_label_matches_the_mix_label() {
         let controls = delay_controls();
         let ctx = crate::fonts::context();
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_out_pane(ui, &controls, 1, 0.0);
             });
         });
@@ -959,8 +959,8 @@ mod width_ballooning_regression_probe {
         let controls = delay_controls();
         let ctx = crate::fonts::context();
         let (mut rects, mut gap, mut spacing) = (None, 0.0, 0.0);
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 gap = cuts_to_list_gap(ui);
                 spacing = ui.spacing().item_spacing.x;
                 rects = Some(draw_character_pane_rects(ui, &controls, 1, 0.0).1);
@@ -988,8 +988,8 @@ mod width_ballooning_regression_probe {
         let id = egui::Id::new(1);
         let raw_id = id.with("stepped_raw");
         ctx.memory_mut(|m| m.data.insert_temp(raw_id, 3.5_f32));
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 time_knob(ui, "L", 1, find(&controls, "Time L").unwrap(), div_l, true);
             });
         });
@@ -1012,8 +1012,8 @@ mod width_ballooning_regression_probe {
         for raw in [0.0f32, 3.2, 3.6, 7.9, 12.0] {
             div_l.value.set(raw);
             let ctx = crate::fonts::context();
-            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     time_knob(ui, "L", 1, find(&controls, "Time L").unwrap(), div_l, true);
                 });
             });

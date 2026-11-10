@@ -99,15 +99,15 @@ pub(crate) fn probe_frame_styled<R>(
     draw: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let ctx = crate::fonts::context();
-    ctx.set_style(style);
+    ctx.set_global_style(style);
     probe_frame_in(ctx, draw)
 }
 
 pub(crate) fn probe_frame_in<R>(ctx: egui::Context, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let mut draw = Some(draw);
     let mut out = None;
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             if let Some(draw) = draw.take() {
                 out = Some(draw(ui));
             }
@@ -137,10 +137,10 @@ pub(crate) fn heading_rules_in(
     let ctx = crate::fonts::context();
     // Every pass draws: a panel may ask egui for a second (sizing) pass,
     // and the shapes are the last pass's.
-    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| draw(ui));
     });
-    let accent = accent.unwrap_or(ctx.style().visuals.selection.bg_fill);
+    let accent = accent.unwrap_or(ctx.global_style().visuals.selection.bg_fill);
     crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent)
 }
 
@@ -149,8 +149,8 @@ pub(crate) fn heading_rules_in(
 #[cfg(test)]
 pub(crate) fn painted_shapes(mut draw: impl FnMut(&mut egui::Ui)) -> Vec<egui::Shape> {
     let ctx = crate::fonts::context();
-    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| draw(ui));
     });
     out.shapes
         .into_iter()
@@ -303,8 +303,8 @@ pub(crate) fn accent_frame(
             events,
             ..Default::default()
         },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.visuals_mut().selection.bg_fill = PROBE_ACCENT;
                 draw(ui);
             });

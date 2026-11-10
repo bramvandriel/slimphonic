@@ -1,8 +1,8 @@
 //! Per-item double-click detection for list rows.
 //!
 //! egui's `Response::double_clicked` only checks that two clicks landed
-//! within `max_double_click_delay` of each other *anywhere*, so clicking
-//! row A and then row B quickly reads as a double-click on B. Every list
+//! within `max_double_click_delay` and `max_click_dist` of each other, so clicking
+//! row A and then the row next to it quickly reads as a double-click on B. Every list
 //! where a double-click acts on its item (Browser rows, the file pickers,
 //! track names, effect slots, the automation-target tree) goes through
 //! [`list_click`] instead, which only counts the second click when it hit
@@ -158,8 +158,9 @@ mod tests {
     #[test]
     fn list_click_ignores_egui_double_clicks_across_rows() {
         let ctx = crate::fonts::context();
-        let rect_a = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 20.0));
-        let rect_b = egui::Rect::from_min_size(egui::pos2(0.0, 20.0), egui::vec2(100.0, 20.0));
+        // Rows closer than egui's `max_click_dist`, which it also demands of a double-click.
+        let rect_a = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 4.0));
+        let rect_b = egui::Rect::from_min_size(egui::pos2(0.0, 4.0), egui::vec2(100.0, 4.0));
         let mut time = 0.0;
         // Each click is a hover frame (egui hit-tests against the previous
         // frame's widgets), then a press frame and a release frame at `pos`.
@@ -185,8 +186,8 @@ mod tests {
                     events,
                     ..Default::default()
                 };
-                let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                    egui::CentralPanel::default().show_inside(ui, |ui| {
                         let a = ui.interact(rect_a, id("row A"), egui::Sense::click());
                         let b = ui.interact(rect_b, id("row B"), egui::Sense::click());
                         let (ca, cb) = (list_click(ui, id("A"), &a), list_click(ui, id("B"), &b));
@@ -240,8 +241,8 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     let row = ui.interact(rect, id("row"), egui::Sense::click_and_drag());
                     let click = list_click(ui, id("row"), &row);
                     renamed |= rename_click(ui, click, &row);

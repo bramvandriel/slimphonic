@@ -226,22 +226,24 @@ pub(crate) fn top_menu_button_width(ui: &egui::Ui) -> f32 {
 }
 
 impl SlimphonicApp {
-    pub(crate) fn draw_top_bar(&mut self, ctx: &egui::Context) {
-        let top_bar_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
-            left: 10,
-            right: 10,
-            top: 10,
-            bottom: 8,
-        });
+    pub(crate) fn draw_top_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = &ui.ctx().clone();
+        let top_bar_frame =
+            egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin {
+                left: 10,
+                right: 10,
+                top: 10,
+                bottom: 8,
+            });
         let (touched, moved) = self.pending_texts();
         let links_view = self.links_view();
         let mut link_action = None;
         if crate::ui::widgets::take_knob_link_request(ctx) {
             self.link_pending_pair(None);
         }
-        egui::TopBottomPanel::top("top_bar")
+        egui::Panel::top("top_bar")
             .frame(top_bar_frame)
-            .show(ctx, |ui| {
+            .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     self.draw_file_menu(ui);
 
@@ -265,7 +267,7 @@ impl SlimphonicApp {
                     // unless a widget wants the keyboard; the Samples tab used to
                     // be an exception, which read as "the spacebar sometimes
                     // doesn't control playback".
-                    let space_toggled = !ctx.wants_keyboard_input()
+                    let space_toggled = !ctx.egui_wants_keyboard_input()
                         && self.export_dialog.is_none()
                         && !self.freeze.is_running()
                         && ctx.input(|i| i.key_pressed(egui::Key::Space));
@@ -472,9 +474,9 @@ impl SlimphonicApp {
             });
 
         // A slim row for transient feedback, separate from the bottom panel.
-        egui::TopBottomPanel::top("feedback_row")
-            .exact_height(22.0)
-            .show(ctx, |ui| {
+        egui::Panel::top("feedback_row")
+            .exact_size(22.0)
+            .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     // Right-aligned and claimed first so the left-aligned
                     // messages get what's left; `right_to_left` adds the
@@ -983,7 +985,7 @@ impl SlimphonicApp {
         let mut open = self.dialogs.midi_devices_popup_open;
         let id = egui::Id::new("midi_devices_popup");
         dialog_popup_with(ui, id, &mut open, &button, 260.0, |ui| {
-            *ui.style_mut() = (*ui.ctx().style()).clone();
+            *ui.style_mut() = (*ui.ctx().global_style()).clone();
             popup_title(ui, "MIDI Devices");
             // Collected first: the checkbox needs `&mut self.midi`.
             let rows: Vec<_> = self
@@ -1120,7 +1122,7 @@ impl SlimphonicApp {
         dialog_popup_with(ui, id, &mut open, &button, 220.0, |ui| {
             // The plain theme, not the popup's menu look: these are combos
             // and labels, not menu entries.
-            *ui.style_mut() = (*ui.ctx().style()).clone();
+            *ui.style_mut() = (*ui.ctx().global_style()).clone();
             ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
             ui.set_min_width(220.0);
             popup_title(ui, "Audio Settings");
@@ -1623,8 +1625,9 @@ impl SlimphonicApp {
 
         let mut action: Option<PickerAction> = None;
 
-        ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+            let ctx = &ui.ctx().clone();
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 // The shared folder-browser widget (`file_browser.rs`,
                 // originally the Samples browser's own "Manage sample
                 // libraries" -> "+ Add Library…" flow) -- this was the
@@ -1886,7 +1889,8 @@ mod audio_settings_popup_tests {
             let popup_id = egui::Id::new("cpu_test_popup");
             let mut width = 0.0;
             for _ in 0..3 {
-                let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+                let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                    let ctx = &ui.ctx().clone();
                     egui::Area::new(popup_id).show(ctx, |ui| {
                         // The popup's own width: its min width, room to grow a little.
                         ui.set_min_width(280.0);
@@ -1915,8 +1919,8 @@ mod audio_settings_popup_tests {
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.dialogs.audio_settings_popup_open = true;
         for _ in 0..3 {
-            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-                app.draw_top_bar(ctx)
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                app.draw_top_bar(ui)
             });
         }
         for c in ['·', '…'] {
@@ -2221,7 +2225,10 @@ mod quit_tests {
                 .events
                 .push(egui::ViewportEvent::Close);
         }
-        crate::headless_frame::run_frame(ctx, input, |ctx| app.handle_quit_request(ctx))
+        crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            app.handle_quit_request(ctx)
+        })
     }
 
     fn cancels_close(output: &egui::FullOutput) -> bool {
@@ -2266,7 +2273,10 @@ mod quit_tests {
             repeat: false,
             modifiers: Default::default(),
         });
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| app.handle_quit_request(ctx));
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            app.handle_quit_request(ctx)
+        });
         assert!(!app.dialogs.quit_dialog_open && !app.save.quit_allowed);
         assert!(cancels_close(&frame(&mut app, &ctx, true)), "asks again");
     }
@@ -2282,8 +2292,10 @@ mod quit_tests {
                 modifiers: Default::default(),
             });
         }
-        let _ =
-            crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_new_project_question(ctx));
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            app.draw_new_project_question(ctx)
+        });
     }
 
     #[test]
@@ -2460,9 +2472,12 @@ mod quit_tests {
                 repeat: false,
                 modifiers: Default::default(),
             });
-            let _ =
-                crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_open_question(ctx));
-            let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                let ctx = &ui.ctx().clone();
+                app.draw_open_question(ctx)
+            });
+            let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+                let ctx = &ui.ctx().clone();
                 app.draw_open_question(ctx)
             });
             assert!(app.dialogs.open_question.is_none() && app.tracks.len() == 1);
@@ -2603,7 +2618,7 @@ mod cpu_popup_tests {
             screen_rect: Some(screen),
             ..Default::default()
         };
-        crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_top_bar(ctx))
+        crate::headless_frame::run_frame(ctx, input, |ui| app.draw_top_bar(ui))
     }
 
     /// Every filled rectangle the frame painted, with its fill.
@@ -2625,7 +2640,7 @@ mod cpu_popup_tests {
         ctx: &egui::Context,
         output: &egui::FullOutput,
     ) -> Vec<(egui::Rect, egui::Color32)> {
-        let height = ctx.style().spacing.interact_size.y;
+        let height = ctx.global_style().spacing.interact_size.y;
         let mut rects: Vec<_> = filled_rects(output)
             .into_iter()
             .filter(|(r, _)| (r.width() - 28.0).abs() < 0.01 && (r.height() - height).abs() < 0.01)
@@ -2651,7 +2666,7 @@ mod cpu_popup_tests {
                         events,
                         ..Default::default()
                     };
-                    crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_top_bar(ctx))
+                    crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_top_bar(ui))
                 };
                 let output = frame(&mut app, Vec::new());
                 let play = transport_rects(&ctx, &output)[0].0.center();
@@ -2717,7 +2732,7 @@ mod cpu_popup_tests {
                     events,
                     ..Default::default()
                 };
-                crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_top_bar(ctx))
+                crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_top_bar(ui))
             };
             let output = frame(&mut app, Vec::new());
             let play = transport_rects(&ctx, &output)[0].0.center();
@@ -2797,7 +2812,7 @@ mod cpu_popup_tests {
             app.metronome_enabled = false;
             let output = top_bar_frame(&ctx, &mut app);
             let off = transport_rects(&ctx, &output)[3].1;
-            assert_eq!(off, ctx.style().visuals.widgets.inactive.bg_fill);
+            assert_eq!(off, ctx.global_style().visuals.widgets.inactive.bg_fill);
             app.metronome_enabled = true;
             let output = top_bar_frame(&ctx, &mut app);
             assert_eq!(
@@ -2877,7 +2892,7 @@ mod cpu_popup_tests {
                     events,
                     ..Default::default()
                 };
-                crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_top_bar(ctx))
+                crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_top_bar(ui))
             };
             let click = |pos| {
                 let button = |pressed| egui::Event::PointerButton {
@@ -3021,8 +3036,8 @@ mod tempo_field_tests {
             ..Default::default()
         };
         let mut rect = egui::Rect::NOTHING;
-        let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 rect = ui.horizontal(|ui| app.draw_tempo_field(ui)).response.rect;
             });
         });
@@ -3164,7 +3179,7 @@ mod status_bar_tests {
             events,
             ..Default::default()
         };
-        crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_top_bar(ctx))
+        crate::headless_frame::run_frame(ctx, input, |ui| app.draw_top_bar(ui))
     }
 
     /// The colour the frame painted `wanted` in.
@@ -3194,7 +3209,7 @@ mod status_bar_tests {
         let output = frame(&ctx, &mut app, Vec::new());
         assert_eq!(
             text_color(&output, "an info"),
-            ctx.style().visuals.text_color()
+            ctx.global_style().visuals.text_color()
         );
         app.status.warn("a warning");
         let output = frame(&ctx, &mut app, Vec::new());

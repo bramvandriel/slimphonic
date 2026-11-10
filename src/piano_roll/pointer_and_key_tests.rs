@@ -41,8 +41,9 @@ impl Harness {
         let mut result = PanelResult::default();
         let ons = &self.ons;
         let snap_enabled = &mut self.snap_enabled;
-        let _ = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 result = draw_panel(
                     ui,
                     clip,
@@ -110,8 +111,8 @@ fn the_key_column_labels_its_c_rows_by_the_key() {
             ..Default::default()
         };
         // The first pass lays out; the labels are the last pass's.
-        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_panel(
                     ui,
                     &mut clip,
@@ -173,8 +174,8 @@ fn a_note_shows_its_name_inside_its_rect_and_a_pad_its_pad_name() {
             )),
             ..Default::default()
         };
-        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_panel(
                     ui,
                     &mut clip,
@@ -804,8 +805,8 @@ fn painted_rects(clip: &mut MidiClip) -> Vec<egui::epaint::RectShape> {
             )),
             ..Default::default()
         };
-        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_panel(
                     ui,
                     clip,
@@ -1017,6 +1018,7 @@ fn escape_cancels_a_value_drag() {
 fn alt_notch(up: bool) -> egui::Event {
     egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
+        phase: egui::TouchPhase::Move,
         delta: egui::vec2(0.0, if up { 1.0 } else { -1.0 }),
         modifiers: egui::Modifiers {
             alt: true,

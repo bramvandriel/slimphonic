@@ -2027,7 +2027,10 @@ mod wav_meta_tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| app.draw_tempo_restretch_dialog(ctx),
+                |ui| {
+                    let ctx = &ui.ctx().clone();
+                    app.draw_tempo_restretch_dialog(ctx)
+                },
             )
         };
         // A new window sizes itself on its first frame and shows on the second.

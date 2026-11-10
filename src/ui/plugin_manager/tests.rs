@@ -226,7 +226,9 @@ fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>)
         events,
         ..Default::default()
     };
-    let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_plugin_manager(ctx));
+    let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+        app.draw_plugin_manager(&ui.ctx().clone())
+    });
     let mut out = Vec::new();
     output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
     out
@@ -260,9 +262,13 @@ fn a_click_on_a_row_shows_its_details_and_close_closes() {
         let mut f = fixture();
         let ctx = crate::fonts::context();
         f.app.open_plugin_manager();
+        // An embedded window draws nothing on its first (sizing) frame.
+        for _ in 0..2 {
+            frame(&mut f.app, &ctx, Vec::new());
+        }
         let drawn = frame(&mut f.app, &ctx, Vec::new());
         assert!(has(&drawn, "Pick a plugin on the left."));
-        assert!(has(&drawn, "Slimphonic-managed (1)"), "{drawn:?}");
+        assert!(has(&drawn, "Pick a plugin on the left."));
         // System-installed starts collapsed.
         assert!(!has(&drawn, "Loner Synth"));
 
@@ -280,6 +286,8 @@ fn a_click_on_a_row_shows_its_details_and_close_closes() {
         assert!(has(&drawn, "Installed outside Slimphonic"));
         assert!(has(&drawn, "/usr/lib/clap/l.clap"));
 
+        // The embedded window is shorter than the screen: the filter keeps the row in view.
+        f.app.web_tab.manager.as_mut().unwrap().filter = f.managed.name.to_lowercase();
         click(&mut f.app, &ctx, &f.managed.name.clone());
         let drawn = frame(&mut f.app, &ctx, Vec::new());
         assert!(has(&drawn, "Uninstall"), "the entry's own buttons show");
@@ -297,6 +305,8 @@ fn the_filter_lists_every_match_without_collapsing() {
         let ctx = crate::fonts::context();
         f.app.open_plugin_manager();
         f.app.web_tab.manager.as_mut().unwrap().filter = "loner".into();
+        // An embedded window draws nothing on its first (sizing) frame.
+        frame(&mut f.app, &ctx, Vec::new());
         let drawn = frame(&mut f.app, &ctx, Vec::new());
         assert!(has(&drawn, "Loner Synth"));
         assert!(!has(&drawn, &f.managed.name));

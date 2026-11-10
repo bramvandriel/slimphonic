@@ -60,8 +60,8 @@ fn no_row_draws_a_reorder_handle() {
             )),
             ..Default::default()
         },
-        |ctx| {
-            app.draw_central_panel(ctx);
+        |ui| {
+            app.draw_central_panel(ui);
         },
     );
     assert!(
@@ -90,8 +90,8 @@ fn mute_shows_a_dimmer_red_when_only_another_tracks_solo_silences_it() {
                 )),
                 ..Default::default()
             },
-            |ctx| {
-                app.draw_central_panel(ctx);
+            |ui| {
+                app.draw_central_panel(ui);
             },
         );
         let fills: Vec<_> = flat_shapes(&output.shapes)
@@ -142,8 +142,8 @@ fn a_highlighted_group_row_paints_the_dim_background_and_an_unlit_pill() {
             )),
             ..Default::default()
         },
-        |ctx| {
-            app.draw_central_panel(ctx);
+        |ui| {
+            app.draw_central_panel(ui);
         },
     );
     let shapes = flat_shapes(&output.shapes);
@@ -255,8 +255,8 @@ fn a_depth_two_row_paints_two_bars_and_nothing_moves() {
             )),
             ..Default::default()
         },
-        |ctx| {
-            app.draw_central_panel(ctx);
+        |ui| {
+            app.draw_central_panel(ui);
         },
     );
     let shapes = flat_shapes(&output.shapes);
@@ -358,9 +358,10 @@ fn right_click_with(
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
             app.update_eraser(ctx);
-            app.draw_central_panel(ctx);
+            app.draw_central_panel(ui);
         });
     };
     run(app, vec![egui::Event::PointerMoved(pos), press(true)]);

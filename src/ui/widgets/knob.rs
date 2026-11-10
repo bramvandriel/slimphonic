@@ -700,8 +700,8 @@ mod stepped_knob_tests {
         let smooth = control(2.25);
         let stepped = control(3.2);
         let ctx = crate::fonts::context();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 knob_control_ui(
                     ui,
                     egui::Id::new("smooth"),
@@ -742,8 +742,8 @@ mod stepped_knob_tests {
             1.0,
         );
         let ctx = crate::fonts::context();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 knob_control_ui_in_range(
                     ui,
                     egui::Id::new("q"),
@@ -778,8 +778,8 @@ mod stepped_knob_tests {
         let id = egui::Id::new("stepped_probe");
         let raw_after = |ctx: &egui::Context| -> f32 {
             let mut raw = f32::NAN;
-            let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     knob_control_ui(
                         ui,
                         id,
@@ -838,8 +838,8 @@ mod stepped_knob_tests {
         // Frame 0: draw once, untouched, just to find the knob's own
         // screen rect (a headless pass still lays it out deterministically).
         let mut knob_rect = egui::Rect::NOTHING;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let resp = pan_knob_control_ui(ui, id, &control, KnobSize::L, format);
                 knob_rect = resp.rect;
             });
@@ -861,8 +861,8 @@ mod stepped_knob_tests {
                 ],
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     pan_knob_control_ui(ui, id, &control, KnobSize::L, format);
                 });
             },
@@ -880,8 +880,8 @@ mod stepped_knob_tests {
                     events: vec![egui::Event::PointerMoved(pos)],
                     ..Default::default()
                 },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                |ui| {
+                    egui::CentralPanel::default().show_inside(ui, |ui| {
                         pan_knob_control_ui(ui, id, &control, KnobSize::L, format);
                     });
                 },
@@ -1546,7 +1546,7 @@ pub(crate) fn knob_gesture_edge(
     if open {
         ui.data_mut(|d| d.insert_temp(open_id, false));
     }
-    let scrolled = ui.input(|i| i.raw_scroll_delta.y != 0.0);
+    let scrolled = ui.input(|i| raw_scroll_delta(i).y != 0.0);
     if response.double_clicked() || !(scrolled && response.hovered()) {
         return Some(GestureEdge::Instant);
     }
@@ -1870,10 +1870,43 @@ pub(crate) fn knob_took_right_click(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(egui::Id::new(KNOB_RIGHT_CLICK_PASS_ID))) == Some(pass)
 }
 
+/// This frame's wheel travel in points, unsmoothed: one notch is one spike, then zero. egui
+/// 0.34 only keeps the smoothed delta, so this sums the frame's wheel events the way egui
+/// does (lines and pages to points; Shift makes it horizontal, Alt vertical).
+pub(crate) fn raw_scroll_delta(i: &egui::InputState) -> egui::Vec2 {
+    let options = egui::InputOptions::default();
+    let mut total = egui::Vec2::ZERO;
+    for event in &i.events {
+        let egui::Event::MouseWheel {
+            unit,
+            delta,
+            modifiers,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        let mut delta = match unit {
+            egui::MouseWheelUnit::Point => *delta,
+            egui::MouseWheelUnit::Line => options.line_scroll_speed * *delta,
+            egui::MouseWheelUnit::Page => i.viewport_rect().height() * *delta,
+        };
+        let horizontal = modifiers.matches_any(options.horizontal_scroll_modifier);
+        let vertical = modifiers.matches_any(options.vertical_scroll_modifier);
+        if horizontal && !vertical {
+            delta = egui::vec2(delta.x + delta.y, 0.0);
+        } else if vertical && !horizontal {
+            delta = egui::vec2(0.0, delta.x + delta.y);
+        }
+        total += delta;
+    }
+    total
+}
+
 /// The wheel's vertical travel this frame. egui turns a wheel into a horizontal one while Shift
 /// is held, and Shift is the precision key in several schemes, so x counts when y is zero.
 pub(crate) fn wheel_delta(i: &egui::InputState) -> f32 {
-    let d = i.raw_scroll_delta;
+    let d = raw_scroll_delta(i);
     if d.y == 0.0 && i.modifiers.shift {
         d.x
     } else {
@@ -1916,7 +1949,7 @@ fn knob_at_rect(
     }
 
     if response.hovered() {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        let scroll = ui.input(|i| raw_scroll_delta(i).y);
         if scroll != 0.0 {
             *value = step_knob_value(*value, min, max, scroll * 0.1 / 100.0, format);
             response.mark_changed();
@@ -2549,9 +2582,9 @@ mod width_ballooning_regression_probe {
         let ctx = crate::fonts::context();
         let indices: Vec<usize> = (0..8).collect();
         let mut width = 0.0_f32;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             // A huge central panel: the unbounded width an Osc card hands down.
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.set_width(3000.0);
                 width = ui
                     .horizontal(|ui| {
@@ -2712,8 +2745,8 @@ mod knob_wheel_tests {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let out = egui::ScrollArea::vertical()
                     .max_height(60.0)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -2764,6 +2797,7 @@ mod knob_wheel_tests {
         );
         let wheel = egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
+            phase: egui::TouchPhase::Move,
             delta: egui::vec2(0.0, -5.0),
             modifiers: egui::Modifiers::NONE,
         };
@@ -2824,8 +2858,8 @@ mod ring_layer_tests {
         );
         let ctx = crate::fonts::context();
         let accent = egui::Color32::from_rgb(0, 180, 160);
-        let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.visuals_mut().selection.bg_fill = accent;
                 knob_control_ui(
                     ui,
@@ -2884,8 +2918,8 @@ mod nested_right_click_tests {
             ..Default::default()
         };
         let mut rects = (egui::Rect::NOTHING, egui::Rect::NOTHING);
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let (mut outer, mut inner) = (0.5, 0.5);
                 let (o, i) = nested_knob_ui(
                     ui,
@@ -2965,8 +2999,8 @@ mod nested_right_click_tests {
             )),
             ..Default::default()
         };
-        let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let (mut outer, mut inner) = (0.5, 0.5);
                 let raw = KnobFormat::Raw {
                     decimals: 2,

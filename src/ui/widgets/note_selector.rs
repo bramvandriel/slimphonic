@@ -261,7 +261,7 @@ fn part_box(
         });
     }
     if response.hovered() {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        let scroll = ui.input(|i| raw_scroll_delta(i).y);
         if scroll != 0.0 {
             event = Some(BoxEvent::Steps(
                 scroll.signum() as i32,
@@ -359,8 +359,8 @@ mod tests {
             };
             let mut out = None;
             let note = self.note;
-            let _ = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.add_space(ORIGIN.y - ui.cursor().top());
                     ui.horizontal(|ui| {
                         ui.add_space(ORIGIN.x - ui.cursor().left());
@@ -442,6 +442,7 @@ mod tests {
         h.frame(vec![egui::Event::PointerMoved(h.octave_box())]);
         let edit = h.frame(vec![egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Line,
+            phase: egui::TouchPhase::Move,
             delta: egui::vec2(0.0, 1.0),
             modifiers: egui::Modifiers::NONE,
         }]);
@@ -449,6 +450,7 @@ mod tests {
         h.frame(vec![egui::Event::PointerMoved(h.pitch_box())]);
         let edit = h.frame(vec![egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Line,
+            phase: egui::TouchPhase::Move,
             delta: egui::vec2(0.0, -1.0),
             modifiers: egui::Modifiers::NONE,
         }]);

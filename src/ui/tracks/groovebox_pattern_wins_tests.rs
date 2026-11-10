@@ -19,11 +19,11 @@ fn dimmed_rects_where(
             screen_rect: Some(screen),
             ..Default::default()
         },
-        |ctx| {
-            app.draw_central_panel(ctx);
+        |ui| {
+            app.draw_central_panel(ui);
         },
     );
-    let tint = crate::ui::widgets::inactive_look(&ctx.style().visuals)
+    let tint = crate::ui::widgets::inactive_look(&ctx.global_style().visuals)
         .pill
         .gamma_multiply(0.6);
     flat_shapes(&output.shapes)
@@ -135,8 +135,8 @@ fn the_lane_draws_the_song_pattern_with_its_loop_points() {
             screen_rect: Some(screen),
             ..Default::default()
         },
-        |ctx| {
-            app.draw_central_panel(ctx);
+        |ui| {
+            app.draw_central_panel(ui);
         },
     );
     let shapes = flat_shapes(&output.shapes);

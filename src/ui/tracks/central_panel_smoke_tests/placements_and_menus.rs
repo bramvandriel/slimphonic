@@ -405,9 +405,10 @@ fn shift_right_click_opens_the_placement_menu_instead_of_deleting() {
             modifiers: egui::Modifiers::SHIFT,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
             app.update_eraser(ctx);
-            app.draw_central_panel(ctx);
+            app.draw_central_panel(ui);
         });
     };
     let secondary = egui::PointerButton::Secondary;
@@ -515,9 +516,10 @@ fn the_automation_lanes_menu_starts_a_new_lfo_macher() {
             modifiers: egui::Modifiers::SHIFT,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
             app.update_eraser(ctx);
-            app.draw_central_panel(ctx);
+            app.draw_central_panel(ui);
         });
     };
     let open = |app: &mut SlimphonicApp| {
@@ -920,8 +922,8 @@ fn every_track_kind_survives_a_hover_and_click_sweep() {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            app.draw_central_panel(ctx);
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            app.draw_central_panel(ui);
         });
     };
     for &pos in &points {

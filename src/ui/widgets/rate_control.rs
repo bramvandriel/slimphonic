@@ -137,8 +137,8 @@ mod tests {
 
     fn frame(ctx: &egui::Context, state: RateState) -> RateOutput {
         let mut out = None;
-        let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 out = Some(rate_control(
                     ui,
                     egui::Id::new("rate"),

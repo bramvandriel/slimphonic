@@ -201,7 +201,7 @@ fn the_headers_hint_sits_centred_below_the_add_button() {
 fn the_headers_hint_wraps_to_the_header_column() {
     let ctx = crate::fonts::context();
     let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |_| {});
-    let font = egui::TextStyle::Body.resolve(&ctx.style());
+    let font = egui::TextStyle::Body.resolve(&ctx.global_style());
     let wrap = SPLIT - 10.0 - 2.0 * DROP_HINT_MARGIN;
     let job = drop_hint_job(EMPTY_HEADERS_HINT, font, egui::Color32::GRAY, wrap);
     let galley = ctx.fonts_mut(|f| f.layout_job(job));

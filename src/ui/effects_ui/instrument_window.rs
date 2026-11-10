@@ -309,7 +309,8 @@ fn draw_instrument_window(
     // since only there is its own current outer rect known —
     // see `root_global_cursor_pos`'s own doc comment above.
 
-    ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+    ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+        let ctx = &ui.ctx().clone();
         // `with_visible` only sets the initial state; keep it in
         // sync, sending only a change: every viewport command also
         // requests a repaint, so a per-frame send kept the app
@@ -409,7 +410,7 @@ fn draw_instrument_window(
             Some(gui) => BarLayer::for_wrapper(native_shown, gui.has_input_focus()),
             None => BarLayer::Plain,
         };
-        wrapper_bar_panel(ctx, "instrument_wrapper_bar").show(ctx, |ui| {
+        wrapper_bar_panel(ctx, "instrument_wrapper_bar").show_inside(ui, |ui| {
             let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
                 track.track.with_native_gui_mut(|g| f(g));
             };
@@ -469,7 +470,7 @@ fn draw_instrument_window(
                         param_undo.can_redo()
                             || (is_groovebox
                                 && groovebox_lanes.can(crate::edit_history::UndoStep::Redo)),
-                        !ctx.wants_keyboard_input(),
+                        !ctx.egui_wants_keyboard_input(),
                     );
                 }
             });
@@ -497,7 +498,7 @@ fn draw_instrument_window(
         let values_before = ParamUndo::snapshot(controls);
         // Same nested theme scope as the effect editor, this
         // instrument's own accent (its owning track's color).
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             ui.scope(|ui| {
                 *ui.visuals_mut() = theme::plugin_visuals(accent);
                 draw_plugin_error(ui, &track_handle.instrument_readouts());
@@ -587,7 +588,7 @@ fn draw_instrument_window(
         }
         // Plain Space toggles the main transport, as everywhere; in a Groovebox window it
         // plays the pattern (Groovebox Play).
-        if !ctx.wants_keyboard_input()
+        if !ctx.egui_wants_keyboard_input()
             && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl)
         {
             if is_groovebox {

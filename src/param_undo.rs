@@ -119,10 +119,10 @@ pub(crate) struct GestureInput {
 impl GestureInput {
     /// This viewport's own input (`ctx` is the editor window's context).
     pub(crate) fn from_ctx(ctx: &egui::Context) -> Self {
-        let typing = ctx.wants_keyboard_input();
+        let typing = ctx.egui_wants_keyboard_input();
         ctx.input(|i| Self {
             pointer_down: i.pointer.any_down(),
-            scrolling: i.raw_scroll_delta != egui::Vec2::ZERO
+            scrolling: crate::ui::widgets::raw_scroll_delta(i) != egui::Vec2::ZERO
                 || i.smooth_scroll_delta != egui::Vec2::ZERO,
             typing,
             now: i.time,

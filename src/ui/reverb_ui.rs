@@ -363,8 +363,8 @@ mod tests {
     ];
 
     fn run_panel(ctx: &egui::Context, c: &[effects::EffectControl]) -> egui::FullOutput {
-        crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        crate::headless_frame::run_frame(ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_panel_contents(ui, c, 1);
             });
         })
@@ -377,8 +377,8 @@ mod tests {
         for (name, draw) in PANES {
             let ctx = crate::fonts::context();
             let mut width = 0.0;
-            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.set_width(3000.0);
                     let layout = PaneLayout::new(ui);
                     width = ui
@@ -395,7 +395,7 @@ mod tests {
     fn every_heading_rule_fits_inside_its_pane() {
         let ctx = crate::fonts::context();
         let out = run_panel(&ctx, &probe_controls());
-        let accent = ctx.style().visuals.selection.bg_fill;
+        let accent = ctx.global_style().visuals.selection.bg_fill;
         assert_eq!(assert_heading_rules_fit_their_panes(&out.shapes, accent), 3);
     }
 
@@ -409,8 +409,8 @@ mod tests {
         let mut rects: Vec<egui::Rect> = Vec::new();
         let mut rows: Vec<(&str, LabelKnobRow)> = Vec::new();
         let mut layout = None;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = PANE_GAP;
                 let l = PaneLayout::new(ui);
                 let height = tallest_pane_height(ui, &controls, 1, &l);
@@ -529,7 +529,13 @@ mod tests {
         let controls = probe_controls();
         let out = run_panel(&ctx, &controls);
         // Two separators (Shimmer | ducking | Mix), none elsewhere.
-        let separator = ctx.style().visuals.widgets.noninteractive.bg_stroke.color;
+        let separator = ctx
+            .global_style()
+            .visuals
+            .widgets
+            .noninteractive
+            .bg_stroke
+            .color;
         let separators = out
             .shapes
             .iter()
@@ -551,8 +557,8 @@ mod tests {
         let ctx = crate::fonts::context();
         let mut natural = 0.0;
         let mut shared = 0.0;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let l = PaneLayout::new(ui);
                 natural = ui
                     .horizontal_top(|ui| draw_output_pane(ui, &controls, 7, &l, 0.0))
@@ -578,12 +584,12 @@ mod tests {
     }
 
     /// Panes of 102 + 123 + 130 (label rows 82, 103, 110, 20 of margins
-    /// each) and two 4 gaps; measured 368 x 188 content (366 before egui 0.33's even kerning) (was 398 wide: one shared
+    /// each) and two 4 gaps; measured 369 x 184 content (368 before egui 0.34's font renderer, 366 before 0.33's even kerning) (was 398 wide: one shared
     /// 130 pane width). Must not grow back.
     #[test]
-    fn the_reverb_panel_is_no_wider_than_368() {
+    fn the_reverb_panel_is_no_wider_than_369() {
         let size = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(size.x <= 368.0, "{size:?}");
+        assert!(size.x <= 369.0, "{size:?}");
     }
 
     #[test]

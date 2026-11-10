@@ -226,20 +226,23 @@ fn a_new_sidechain_input_adds_a_silent_route_and_the_source_in_one_undo_step() {
 }
 
 fn click_frames(ctx: &egui::Context, pos: egui::Pos2, mut frame: impl FnMut(&egui::Context)) {
-    for pressed in [true, false] {
+    // A hover frame first: egui hit-tests a press against the previous frame's widgets.
+    for pressed in [None, Some(true), Some(false)] {
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }));
         let input = egui::RawInput {
-            events: vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                },
-            ],
+            events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| frame(ctx));
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            frame(ctx)
+        });
     }
 }
 
@@ -288,7 +291,7 @@ fn picking_a_source_in_the_editor_bar_sets_it_and_master_lists_tracks_routed_to_
             crate::span_edit::SnapGrid::new(4, crate::time_signature::TimeSignature::COMMON),
             None,
             owner,
-            effect_owner_accent(None, &ctx.style().visuals),
+            effect_owner_accent(None, &ctx.global_style().visuals),
             &picks,
             &mut placements,
             &PluginFacts::default(),
@@ -307,12 +310,18 @@ fn picking_a_source_in_the_editor_bar_sets_it_and_master_lists_tracks_routed_to_
     };
 
     let bass_t = RouteTarget::Track(bass_id);
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| draw(ctx, bass_t));
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        let ctx = &ui.ctx().clone();
+        draw(ctx, bass_t)
+    });
     let combo = combo_rect(&ctx).expect("the picker in the wrapper bar");
     click_frames(&ctx, combo.center(), |ctx| draw(ctx, bass_t));
     // A popup's first frame is an invisible sizing pass; read the
     // entries where the next one draws them.
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| draw(ctx, bass_t));
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        let ctx = &ui.ctx().clone();
+        draw(ctx, bass_t)
+    });
     let listed = entries(&ctx);
     let listed_ids: Vec<Option<u64>> = listed.iter().map(|(id, _)| *id).collect();
     assert_eq!(

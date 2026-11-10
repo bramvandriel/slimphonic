@@ -7,8 +7,8 @@ use crate::ui::panel_probe::{probe_controls_from, probe_effect_slot};
 fn a_click_on_the_power_toggle_turns_the_chain_off_and_back_on() {
     let ctx = crate::fonts::context();
     let chain = effects::EffectChain::new();
-    let frame = |ctx: &egui::Context| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let frame = |ui: &mut egui::Ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.strong("Filters & Effects");
                 chain_power_toggle(ui, &chain, false, None);
@@ -17,7 +17,7 @@ fn a_click_on_the_power_toggle_turns_the_chain_off_and_back_on() {
     };
     // The pill sits at the row's right end; find it from a first frame.
     let screen = ctx.content_rect();
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| frame(ctx));
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| frame(ui));
     let pos = egui::pos2(screen.right() - 20.0, 12.0);
     let click = |pos: egui::Pos2| {
         for pressed in [true, false] {
@@ -33,7 +33,7 @@ fn a_click_on_the_power_toggle_turns_the_chain_off_and_back_on() {
                 ],
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| frame(ctx));
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| frame(ui));
         }
     };
     assert!(chain.is_enabled());
@@ -55,8 +55,8 @@ fn toggle_texts(
             _ => {}
         }
     }
-    let output = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let output = crate::headless_frame::run_frame(ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.strong("Filters & Effects");
                 chain_power_toggle(ui, chain, frozen_wet, None);
@@ -96,8 +96,8 @@ fn a_track_frozen_with_effects_shows_a_snowflake_in_the_toggles_place_and_a_dry_
             ],
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.horizontal(|ui| chain_power_toggle(ui, &chain, true, None));
             });
         });
@@ -135,7 +135,7 @@ fn texts_with_colors(out: &egui::FullOutput) -> Vec<(String, Vec<egui::Color32>)
 fn the_missing_slot_and_track_name_show_the_warning_and_reason() {
     crate::settings::with_temp_config_home(|| {
         let ctx = crate::fonts::context();
-        let warn = ctx.style().visuals.warn_fg_color;
+        let warn = ctx.global_style().visuals.warn_fg_color;
         let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
         let idx = app.add_track(crate::InstrumentKind::Sampler);
         let source = crate::plugin_source::PluginSource::clap(
@@ -162,8 +162,8 @@ fn the_missing_slot_and_track_name_show_the_warning_and_reason() {
         };
         let chain = effects::EffectChain::new();
         chain.edit(|slots| slots.push(effects::EffectSlot::new_missing(plugin.clone())));
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_effect_chain_ui(
                     ui,
                     &chain,
@@ -192,8 +192,8 @@ fn the_missing_slot_and_track_name_show_the_warning_and_reason() {
                 screen_rect: Some(screen),
                 ..Default::default()
             },
-            |ctx| {
-                app.draw_central_panel(ctx);
+            |ui| {
+                app.draw_central_panel(ui);
             },
         );
         let texts = texts_with_colors(&out);
@@ -276,8 +276,8 @@ fn header(slot: &effects::EffectSlot, width: f32) -> (HeaderRects, f32, f32) {
             time: Some(frame as f64 * 0.05),
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.set_width(width);
                 let right = ui.max_rect().right();
                 let row = ui.horizontal(|ui| {
@@ -332,8 +332,8 @@ fn the_generic_list_drops_the_promoted_control() {
     let promoted = header_knob_index(&list);
     let ctx = crate::fonts::context();
     let mut drawn = DrawnRows::default();
-    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             drawn = generic_control_list(ui, &list, &|i| promoted == Some(i), None, false);
         });
     });

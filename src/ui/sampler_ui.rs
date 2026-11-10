@@ -1820,8 +1820,8 @@ mod panel_tests {
         };
         let seen = std::cell::RefCell::new(Vec::new());
         let ctx = crate::fonts::context();
-        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 on_floor(ui, &panes, |_, _, p| {
                     seen.borrow_mut().push(Arc::as_ptr(p.handle));
                 });
@@ -1909,8 +1909,8 @@ mod panel_tests {
             let mut status = None;
             let (handle, track, cache, picker) =
                 (&self.handle, &self.track, &mut self.cache, self.picker);
-            let out = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let out = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     let (_, p) =
                         draw_panel(ui, handle, track, cache, 120.0, Default::default(), picker);
                     picked = picked.take().or(p.browse);
@@ -2000,7 +2000,11 @@ mod panel_tests {
     /// The pane plates (accent-filled, taller than a pill), top row first,
     /// each row left to right.
     fn plates(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
-        let accent = crate::fonts::context().style().visuals.selection.bg_fill;
+        let accent = crate::fonts::context()
+            .global_style()
+            .visuals
+            .selection
+            .bg_fill;
         let mut plates = Vec::new();
         for s in shapes {
             walk(&s.shape, &mut |shape| {

@@ -133,7 +133,8 @@ fn a_waveform_fills_a_taller_clip() {
     let span = |height: f32| {
         let ctx = crate::fonts::context();
         let clip = egui::Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(200.0, height));
-        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
+        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             let painter = ctx.layer_painter(egui::LayerId::background());
             draw_clip_waveform(
                 &painter,
@@ -194,7 +195,8 @@ fn a_clip_zoomed_in_past_its_overview_draws_its_frames() {
     let tallest = |visible_beats: f32| {
         let view = TimelineView::new(visible_beats / 4.0, 0.5, 4.0);
         let ctx = crate::fonts::context();
-        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
+        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             let painter = ctx.layer_painter(egui::LayerId::background());
             draw_clip_waveform(
                 &painter,
@@ -259,8 +261,8 @@ fn a_waveform_fills_its_untrimmed_clip_at_any_tempo() {
                 screen_rect: Some(screen),
                 ..Default::default()
             },
-            |ctx| {
-                app.draw_central_panel(ctx);
+            |ui| {
+                app.draw_central_panel(ui);
             },
         );
         assert!(
@@ -317,8 +319,8 @@ fn a_waveform_stops_where_a_cropped_longer_clip_stops_playing() {
             screen_rect: Some(screen),
             ..Default::default()
         },
-        |ctx| {
-            app.draw_central_panel(ctx);
+        |ui| {
+            app.draw_central_panel(ui);
         },
     );
     let last = flat_shapes(&output.shapes)
@@ -350,8 +352,8 @@ fn texts_in(app: &mut SlimphonicApp, ctx: &egui::Context, area: egui::Rect) -> V
         )),
         ..Default::default()
     };
-    let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
-        app.draw_central_panel(ctx);
+    let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+        app.draw_central_panel(ui);
     });
     flat_shapes(&output.shapes)
         .iter()
@@ -431,8 +433,8 @@ fn a_bus_rows_lane_area_paints_no_placeholder() {
             )),
             ..Default::default()
         },
-        |ctx| {
-            app.draw_central_panel(ctx);
+        |ui| {
+            app.draw_central_panel(ui);
         },
     );
     let row = probe.rows[0].0;
@@ -806,8 +808,8 @@ fn frame_ctrl_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) 
         events: vec![event(true), event(false)],
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+        app.draw_central_panel(ui);
     });
 }
 

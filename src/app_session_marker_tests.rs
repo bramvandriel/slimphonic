@@ -214,7 +214,8 @@ fn a_terminate_request_writes_removes_the_marker_and_closes() {
         app.save.marker.terminate_requested = true;
 
         let ctx = egui::Context::default();
-        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
+        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             app.handle_terminate_request(ctx);
         });
         let saved = crate::project::read(&rig.0).expect("project.json");

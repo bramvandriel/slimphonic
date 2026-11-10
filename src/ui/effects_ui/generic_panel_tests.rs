@@ -21,8 +21,8 @@ fn draw(
             time: Some(frame as f64 * 0.05),
             ..Default::default()
         };
-        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 drawn = draw_generic_panel(
                     ui,
                     controls,
@@ -171,8 +171,8 @@ fn the_parameter_rows_are_drawn_below_the_test_note_row() {
             time: Some(frame as f64 * 0.05),
             ..Default::default()
         };
-        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_generic_panel(
                     ui,
                     &controls,
@@ -235,8 +235,8 @@ fn the_generic_head_runs_facts_then_reload_and_test_note_then_the_sleep_checkbox
             time: Some(frame as f64 * 0.05),
             ..Default::default()
         };
-        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_generic_panel(
                     ui,
                     &controls,
@@ -324,8 +324,8 @@ fn the_list_scrollbar_stays_at_the_panels_right_edge_with_every_module_collapsed
             time: Some(frame as f64 * 0.05),
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 bar = ui.max_rect();
                 list =
                     draw_generic_panel(ui, &controls, None, &facts, None, true, None, false, None)
@@ -393,8 +393,8 @@ mod generic_control_list {
                 time: Some(frame as f64 * 0.05),
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     drawn = generic_control_list(
                         ui,
                         controls,
@@ -552,8 +552,8 @@ fn a_long_value_keeps_the_rows_lined_up() {
     let mut value_width = 0.0;
     for _ in 0..2 {
         rects.clear();
-        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 value_width = generic_value_width(ui);
                 for c in &controls {
                     rects.push(generic_control_row(ui, c, None));
@@ -571,7 +571,7 @@ fn a_long_value_keeps_the_rows_lined_up() {
     }
     assert!(
         first.widget.width()
-            <= GENERIC_SLIDER_WIDTH + ctx.style().spacing.item_spacing.x + value_width + 0.5,
+            <= GENERIC_SLIDER_WIDTH + ctx.global_style().spacing.item_spacing.x + value_width + 0.5,
         "the column holds the rail and one fixed box: {first:?}"
     );
 }
@@ -611,8 +611,8 @@ fn right_click_row(with_menu: bool) -> usize {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let plugin = PluginRow {
                     index: 3,
                     call_main: &call_main,
@@ -657,8 +657,8 @@ fn a_four_step_param_reaches_all_five_values() {
             ..Default::default()
         };
         let mut rects = None;
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 rects = Some(generic_control_row(ui, &control, None));
             });
         });
@@ -721,8 +721,8 @@ fn the_generic_list_draws_only_the_rows_in_view() {
                 )),
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     drawn = draw_generic_panel(
                         ui, &controls, None, &facts, None, true, None, false, None,
                     );
@@ -748,8 +748,8 @@ fn click_row(one_core: OneCore) -> Vec<Option<bool>> {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 *at = ui.cursor().min + egui::vec2(8.0, 8.0);
                 picks.push(keep_on_one_core_row(ui, one_core));
             });
@@ -813,8 +813,8 @@ fn the_generic_tab_row_glows_behind_its_handle() {
             time: Some(frame as f64 * 0.05),
             ..Default::default()
         };
-        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_generic_panel(ui, &controls, None, &facts, None, true, None, false, None);
             });
         });

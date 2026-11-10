@@ -97,11 +97,15 @@ pub(crate) fn apply_span_zoom_gesture(
     if !area.contains(pos) || !ctx.input(|i| i.modifiers.ctrl) {
         return;
     }
-    let scroll_y = ctx.input(|i| i.raw_scroll_delta.y);
+    let scroll_y = ctx.input(|i| crate::ui::widgets::raw_scroll_delta(i).y);
     if scroll_y == 0.0 {
         return;
     }
-    ctx.input_mut(|i| i.raw_scroll_delta.y = 0.0);
+    // Taking the wheel events keeps the other raw readers from also acting on this notch.
+    ctx.input_mut(|i| {
+        i.events
+            .retain(|e| !matches!(e, egui::Event::MouseWheel { .. }));
+    });
 
     let frac = ((pos.x - area.left()) / area.width().max(1.0)).clamp(0.0, 1.0);
     let anchor = *scroll + frac * *visible;
@@ -691,7 +695,7 @@ pub(crate) fn snap_shortcut_pressed(events: &[egui::Event]) -> bool {
 /// Toggles `snap_enabled` when the focused window of `ctx` got the snap
 /// shortcut, unless a text field has the keyboard.
 pub(crate) fn apply_snap_shortcut(ctx: &egui::Context, snap_enabled: &mut bool) {
-    if !ctx.wants_keyboard_input() && ctx.input(|i| snap_shortcut_pressed(&i.events)) {
+    if !ctx.egui_wants_keyboard_input() && ctx.input(|i| snap_shortcut_pressed(&i.events)) {
         *snap_enabled = !*snap_enabled;
     }
 }
@@ -901,8 +905,8 @@ mod ruler_band_tests {
             )),
             ..Default::default()
         };
-        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 24.0));
                 let meter = TimeSignature::COMMON;
                 draw_ruler(

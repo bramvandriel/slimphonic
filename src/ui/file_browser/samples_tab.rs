@@ -23,7 +23,7 @@ impl SlimphonicApp {
         self.sample_dir_cache.refresh(ui.input(|i| i.time));
         // Always visible: the one way besides the tab's right-click
         // menu to open the add flow.
-        egui::TopBottomPanel::bottom("sample_libraries_add_button")
+        egui::Panel::bottom("sample_libraries_add_button")
             .frame(egui::Frame::new())
             .show_separator_line(false)
             .show_inside(ui, |ui| {

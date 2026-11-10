@@ -349,8 +349,8 @@ mod tests {
         std::fs::write(root.0.join("notes.txt"), b"x").unwrap();
         let ctx = egui::Context::default();
         let mut dir = root.0.clone();
-        let full = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let full = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_plugin_file_list(ui, &mut dir, "clap");
             });
         });

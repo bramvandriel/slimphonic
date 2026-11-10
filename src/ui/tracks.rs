@@ -144,7 +144,8 @@ impl TracksLayoutProbe {
 
 impl SlimphonicApp {
     /// The Tracks pane.
-    pub(crate) fn draw_central_panel(&mut self, ctx: &egui::Context) {
+    pub(crate) fn draw_central_panel(&mut self, ui: &mut egui::Ui) {
+        let ctx = &ui.ctx().clone();
         self.ensure_track_layout();
         let config = self.tracks_view.track_layout_config;
         let pointer_released = ctx.input(|i| i.pointer.any_released());
@@ -156,7 +157,7 @@ impl SlimphonicApp {
         };
         let os_drag = self.take_os_file_drop(ctx);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             super::widgets::main_pane_header(ui, "Tracks");
 
             // The precision modifier (`controls`, Shift by default) bypasses
@@ -173,14 +174,14 @@ impl SlimphonicApp {
                 i.focused
                     && (i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
             });
-            if delete_pressed && !ctx.wants_keyboard_input() && self.dragging.is_none() {
+            if delete_pressed && !ctx.egui_wants_keyboard_input() && self.dragging.is_none() {
                 self.delete_selected_clips();
             }
             // Ctrl+D duplicates the selected placement right after itself
             // (a piano roll's own Ctrl+D acts on its notes in its window).
             let duplicate_pressed =
                 ctx.input(|i| i.focused && i.modifiers.command && i.key_pressed(egui::Key::D));
-            if duplicate_pressed && !ctx.wants_keyboard_input() && self.dragging.is_none() {
+            if duplicate_pressed && !ctx.egui_wants_keyboard_input() && self.dragging.is_none() {
                 self.duplicate_selected_clip();
             }
             // Ctrl+C / X / V: the clip clipboard, main window only (a piano
@@ -193,7 +194,7 @@ impl SlimphonicApp {
                 clipboard_key(egui::Key::X),
                 clipboard_key(egui::Key::V),
             );
-            if (copy || cut || paste) && !ctx.wants_keyboard_input() && self.dragging.is_none() {
+            if (copy || cut || paste) && !ctx.egui_wants_keyboard_input() && self.dragging.is_none() {
                 if copy {
                     self.copy_selected_clips();
                 } else if cut {
@@ -419,8 +420,8 @@ impl SlimphonicApp {
             // to the pane's floor rather than sitting under the last row.
             const TRACKS_SCROLLBAR_HEIGHT: f32 = 10.0;
             const TRACKS_SCROLLBAR_PADDING: f32 = 3.0;
-            let footer_rect = egui::TopBottomPanel::bottom("tracks_scrollbar_panel")
-                .exact_height(TRACKS_SCROLLBAR_HEIGHT + TRACKS_SCROLLBAR_PADDING * 2.0)
+            let footer_rect = egui::Panel::bottom("tracks_scrollbar_panel")
+                .exact_size(TRACKS_SCROLLBAR_HEIGHT + TRACKS_SCROLLBAR_PADDING * 2.0)
                 .frame(egui::Frame::new())
                 .show_separator_line(false)
                 .show_inside(ui, |ui| {

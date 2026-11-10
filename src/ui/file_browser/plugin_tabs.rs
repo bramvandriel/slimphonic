@@ -444,7 +444,7 @@ impl SlimphonicApp {
         instruments: bool,
     ) -> Option<AnyPluginInfo> {
         if crate::web_catalog::available_here() {
-            egui::TopBottomPanel::bottom(egui::Id::new(("manage_plugins_button", instruments)))
+            egui::Panel::bottom(egui::Id::new(("manage_plugins_button", instruments)))
                 .frame(egui::Frame::new())
                 .show_separator_line(false)
                 .show_inside(ui, |ui| {

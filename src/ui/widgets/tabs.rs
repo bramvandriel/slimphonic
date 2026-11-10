@@ -271,8 +271,8 @@ mod tests {
     fn draw(selected: usize) -> (TabStrip, egui::Rect) {
         let ctx = crate::fonts::context();
         let mut out = None;
-        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let row = ui.max_rect();
                 let strip = ui
                     .horizontal(|ui| {
@@ -301,8 +301,8 @@ mod tests {
         let ctx = crate::fonts::context();
         super::super::look::Look::set(&ctx, super::super::look::Look::Rich);
         let mut label_width = 0.0;
-        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 label_width = ui
                     .painter()
                     .layout_no_wrap(
@@ -389,10 +389,10 @@ mod tests {
     fn the_browser_row_has_four_tabs_that_do_not_overlap_in_a_narrow_pane() {
         let ctx = crate::fonts::context();
         let mut out = None;
-        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::SidePanel::left("probe")
-                .exact_width(crate::ui::file_browser::BROWSER_MIN_WIDTH)
-                .show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::Panel::left("probe")
+                .exact_size(crate::ui::file_browser::BROWSER_MIN_WIDTH)
+                .show_inside(ui, |ui| {
                     let row = ui.max_rect();
                     let strip = ui
                         .horizontal(|ui| {
@@ -428,11 +428,11 @@ mod tests {
     fn browser_strip(width: f32, labels: &[&str]) -> (Vec<egui::Rect>, egui::Rect) {
         let ctx = crate::fonts::context();
         let mut out = None;
-        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::SidePanel::left("probe")
-                .exact_width(width)
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::Panel::left("probe")
+                .exact_size(width)
                 .frame(egui::Frame::new().inner_margin(egui::Margin::same(8)))
-                .show(ctx, |ui| {
+                .show_inside(ui, |ui| {
                     let row = ui.max_rect();
                     let strip = ui
                         .horizontal(|ui| tab_strip(ui, labels, 0, TAB_STRIP_HEIGHT, None))
@@ -535,8 +535,8 @@ mod tests {
     ) -> (Vec<egui::Rect>, Vec<Vec<egui::Pos2>>, Vec<egui::Color32>) {
         let ctx = crate::fonts::context();
         let mut rects = Vec::new();
-        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let strip = ui
                     .horizontal(|ui| {
                         tab_strip(ui, &["Tab A", "Tab B", "Tab C"], selected, 26.0, accent)
@@ -594,8 +594,8 @@ mod tests {
         let ctx = crate::fonts::context();
         let fill = egui::Color32::from_rgb(1, 2, 3);
         let mut line = egui::Color32::TRANSPARENT;
-        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 line = ui.visuals().widgets.noninteractive.bg_stroke.color;
                 let row = ui.max_rect();
                 ui.horizontal(|ui| {

@@ -74,7 +74,8 @@ mod wrapper_one_bar {
                 events: events.clone(),
                 ..Default::default()
             };
-            out = Some(crate::headless_frame::run_frame(ctx, input, |ctx| {
+            out = Some(crate::headless_frame::run_frame(ctx, input, |ui| {
+                let ctx = &ui.ctx().clone();
                 draw(app, ctx)
             }));
         }
@@ -126,6 +127,7 @@ mod wrapper_one_bar {
         // The size pill reads the remembered GUI scale; another test may set one.
         crate::settings::with_temp_config_home(|| {
             let ctx = crate::fonts::context();
+            crate::headless_frame::draw_viewports_in_the_frame(&ctx);
             let frames = [vec![], vec![]];
             let mut bars = Vec::new();
             for tab in [crate::WrapperTab::Native, crate::WrapperTab::Generic] {
@@ -148,6 +150,7 @@ mod wrapper_one_bar {
         // The size pill reads the remembered GUI scale; another test may set one.
         crate::settings::with_temp_config_home(|| {
             let ctx = crate::fonts::context();
+            crate::headless_frame::draw_viewports_in_the_frame(&ctx);
             let frames = [vec![], vec![]];
             let mut bars = Vec::new();
             for tab in [crate::WrapperTab::Native, crate::WrapperTab::Generic] {
@@ -232,8 +235,8 @@ mod wrapper_one_bar {
                     events,
                     ..Default::default()
                 },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                |ui| {
+                    egui::CentralPanel::default().show_inside(ui, |ui| {
                         let mut claim = |ui: &mut egui::Ui| {
                             action = draw_claim_picker(ui, 7, &[], &devices, BarLayer::Plain)
                                 .or(action.take());
@@ -286,8 +289,8 @@ mod wrapper_one_bar {
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     let controls =
                         probe_controls_from((0..60).map(|i| (["P"; 60][i], 0.0, 1.0, 0.5)));
                     let drawn = draw_generic_panel(
@@ -367,8 +370,8 @@ mod wrapper_one_bar {
         let ctx = crate::fonts::context();
         let mut drawn = DrawnRows::default();
         let mut used = egui::Rect::NOTHING;
-        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 drawn = draw_generic_panel(
                     ui,
                     &probe_controls_from([("A", 0.0, 1.0, 0.5)]),
@@ -411,8 +414,8 @@ mod wrapper_one_bar {
                 )),
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.horizontal(|ui| {
                         draw_claim_picker(ui, 1, &long, &[], BarLayer::Plain);
                         right = ui.min_rect().right();
@@ -490,7 +493,8 @@ mod wrapper_consistency {
             out = Some(crate::headless_frame::run_frame(
                 &ctx,
                 Default::default(),
-                |ctx| {
+                |ui| {
+                    let ctx = &ui.ctx().clone();
                     let _ = draw_effect_editor_window(
                         ctx,
                         slot,
@@ -502,7 +506,7 @@ mod wrapper_consistency {
                         ),
                         None,
                         crate::RouteTarget::Master,
-                        effect_owner_accent(None, &ctx.style().visuals),
+                        effect_owner_accent(None, &ctx.global_style().visuals),
                         &[],
                         &mut placements,
                         facts,
@@ -583,8 +587,8 @@ mod wrapper_consistency {
                 events,
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.set_width(150.0);
                     ui.horizontal(|ui| {
                         ui.label("Name");
@@ -645,8 +649,8 @@ mod wrapper_consistency {
                 time: Some(frame as f64 * 0.05),
                 ..Default::default()
             };
-            out = Some(crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            out = Some(crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.scope(|ui| {
                         *ui.visuals_mut() = theme::plugin_visuals(ACCENT);
                         panel = ui.max_rect();
@@ -870,7 +874,8 @@ mod wrapper_modal_hide {
             time: Some(1.0),
             ..Default::default()
         };
-        let out = crate::headless_frame::run_frame(ctx, input, |ctx| {
+        let out = crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
             app.any_gui_destroyed_at = Some(1.0);
             if modal {
                 super::super::super::window_placement::note_modal_dialog(ctx);
@@ -959,7 +964,8 @@ mod effect_owner_accent {
             out = Some(crate::headless_frame::run_frame(
                 &ctx,
                 Default::default(),
-                |ctx| {
+                |ui| {
+                    let ctx = &ui.ctx().clone();
                     let _ = app.draw_effect_windows(ctx);
                 },
             ));
@@ -1066,7 +1072,7 @@ mod effect_owner_accent {
             master.snapshot()[0]
                 .show_editor
                 .store(true, Ordering::Relaxed);
-            let visuals = crate::fonts::context().style().visuals.clone();
+            let visuals = crate::fonts::context().global_style().visuals.clone();
             let accent = visuals.selection.bg_fill;
             assert_eq!(effect_owner_accent(None, &visuals), accent);
             assert_eq!(open_tab_colour(&mut app, "Slimphonic"), accent);

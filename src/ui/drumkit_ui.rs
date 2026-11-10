@@ -1082,8 +1082,8 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
         let track = crate::audio::TrackHandle::new(1);
         let mut size = egui::Vec2::ZERO;
         let _ =
-            crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     size = ui
                         .scope(|ui| draw_panel(ui, &handle, &track, None, None))
                         .response
@@ -1481,8 +1481,8 @@ mod pad_rename_tests {
         let drag = no_drag();
         let ctx = crate::fonts::context();
         let mut pad_origin = egui::Pos2::ZERO;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 pad_origin = ui.cursor().min;
                 draw_pad(
                     ui,
@@ -1513,8 +1513,8 @@ mod pad_rename_tests {
                 events,
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     draw_pad(
                         ui,
                         &handle,
@@ -1570,8 +1570,8 @@ mod pad_rename_tests {
                 }],
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     draw_panel(ui, &handle, &track, None, None);
                 });
             });
@@ -1654,8 +1654,8 @@ mod layout_tests {
             .set(MODE_ENVELOPE as f32);
         let (mut pane, mut content) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
         let ctx = crate::fonts::context();
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 (pane, content) = titled_pane(
                     ui,
                     &pad_settings_title(0),
@@ -1734,8 +1734,8 @@ mod layout_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let ctx = crate::fonts::context();
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_panel(ui, &handle, &track, None, None);
             });
         });
@@ -1789,16 +1789,17 @@ mod layout_tests {
         let ctx = crate::fonts::context();
         let mut panel = egui::Rect::NOTHING;
         let mut screen = egui::Rect::NOTHING;
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             screen = ctx.content_rect();
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 panel = ui
                     .scope(|ui| draw_panel(ui, &handle, &track, None, None))
                     .response
                     .rect;
             });
         });
-        let accent = ctx.style().visuals.selection.bg_fill;
+        let accent = ctx.global_style().visuals.selection.bg_fill;
         let mut pads: Vec<egui::Rect> = Vec::new();
         let mut panes: Vec<egui::Rect> = Vec::new();
         for clipped in &out.shapes {
@@ -1848,12 +1849,12 @@ mod layout_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let ctx = crate::fonts::context();
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_panel(ui, &handle, &track, None, None);
             });
         });
-        let accent = ctx.style().visuals.selection.bg_fill;
+        let accent = ctx.global_style().visuals.selection.bg_fill;
         let mut output_pane = egui::Rect::NOTHING;
         let mut texts: Vec<(String, egui::Rect)> = Vec::new();
         fn walk_texts(shape: &egui::Shape, texts: &mut Vec<(String, egui::Rect)>) {
@@ -2119,7 +2120,8 @@ mod drag_state_tests {
         let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/kick.wav");
         let mut captured: Option<DragState> = None;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             captured = Some(DragState::capture(
                 ctx,
                 Some(AppDrag {
@@ -2156,7 +2158,8 @@ mod drag_state_tests {
         let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/snare.wav");
         let mut captured: Option<DragState> = None;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             captured = Some(DragState::capture(
                 ctx,
                 Some(AppDrag {
@@ -2185,7 +2188,8 @@ mod drag_state_tests {
         let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/hat.wav");
         let mut captured: Option<DragState> = None;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             assert!(!ctx.input(|i| i.pointer.primary_down()));
             captured = Some(DragState::capture(
                 ctx,
@@ -2208,7 +2212,8 @@ mod drag_state_tests {
     fn no_app_drag_never_resolves_or_drops_anything() {
         let ctx = crate::fonts::context();
         let mut captured: Option<DragState> = None;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             captured = Some(DragState::capture(ctx, None));
         });
         let drag = captured.unwrap();
@@ -2225,7 +2230,8 @@ mod drag_state_tests {
         let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/crash.wav");
         let mut captured: Option<DragState> = None;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             captured = Some(DragState::capture(
                 ctx,
                 Some(AppDrag {
@@ -2255,7 +2261,8 @@ mod drag_state_tests {
                 }],
                 ..Default::default()
             },
-            |ctx| {
+            |ui| {
+                let ctx = &ui.ctx().clone();
                 captured = Some(DragState::capture(ctx, None));
             },
         );
@@ -2352,8 +2359,8 @@ mod pad_settings_tests {
                 events,
                 ..Default::default()
             };
-            let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     pad_settings_contents(ui, handle, &crate::audio::TrackHandle::new(1), pad);
                 });
             });
@@ -2447,6 +2454,7 @@ mod pad_settings_tests {
             vec![egui::Event::PointerMoved(at)],
             vec![egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
                 delta: egui::vec2(0.0, 5.0),
                 modifiers: egui::Modifiers::NONE,
             }],
@@ -2495,8 +2503,8 @@ mod pad_settings_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let ctx = crate::fonts::context();
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 *ui.visuals_mut() = crate::theme::plugin_visuals(egui::Color32::GOLD);
                 draw_panel(ui, &handle, &track, None, None);
             });
@@ -2564,8 +2572,8 @@ mod pad_grid_tests {
     ) -> (egui::FullOutput, egui::Id) {
         let mut id = egui::Id::NULL;
         let mut app_drag = app_drag;
-        let out = crate::headless_frame::run_frame(ctx, raw, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(ctx, raw, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 id = ui.id();
                 draw_panel(ui, handle, track, app_drag.take(), None);
             });

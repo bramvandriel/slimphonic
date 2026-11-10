@@ -611,7 +611,7 @@ pub(super) fn draw_effect_chain_ui(
                                 .order(egui::Order::Tooltip)
                                 .interactable(false)
                                 .show(ui.ctx(), |ui| {
-                                    egui::Frame::popup(&ui.ctx().style()).show(ui, |ui| {
+                                    egui::Frame::popup(&ui.ctx().global_style()).show(ui, |ui| {
                                         crate::ui::widgets::icon_label(
                                             ui,
                                             crate::ui::icons::PaintedIcon::Plug,
@@ -752,8 +752,8 @@ pub(super) fn draw_effect_chain_ui(
 impl SlimphonicApp {
     /// The Filters & Effects pane: the selected track's (or Master's)
     /// chain plus a read-only routing summary.
-    pub(crate) fn draw_bottom_panel(&mut self, ctx: &egui::Context) {
-        self.draw_bottom_panel_inner(ctx);
+    pub(crate) fn draw_bottom_panel(&mut self, ui: &mut egui::Ui) {
+        self.draw_bottom_panel_inner(ui);
     }
 }
 
@@ -776,7 +776,7 @@ const HEADER_TO_SLOTS_GAP: f32 = 6.0;
 /// scrollbar room. Also the Mixer's Master pane's height, so the two
 /// stay level whatever the slot height becomes.
 pub(crate) fn effects_pane_height(ctx: &egui::Context) -> f32 {
-    let margin = egui::Frame::side_top_panel(&ctx.style()).inner_margin;
+    let margin = egui::Frame::side_top_panel(&ctx.global_style()).inner_margin;
     margin.topf()
         + EFFECTS_PANE_HEADER_HEIGHT
         + EFFECT_SLOT_HEIGHT
@@ -832,7 +832,8 @@ pub(crate) fn instrument_editor_view(track: &crate::Track) -> InstrumentEditorVi
 }
 
 impl SlimphonicApp {
-    fn draw_bottom_panel_inner(&mut self, ctx: &egui::Context) {
+    fn draw_bottom_panel_inner(&mut self, ui: &mut egui::Ui) {
+        let ctx = &ui.ctx().clone();
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
 
@@ -912,26 +913,26 @@ impl SlimphonicApp {
         } else {
             shown_track
                 .and_then(|i| self.tracks.get(i))
-                .map(|c| blend_color(ctx.style().visuals.panel_fill, track_color(c), 0.15))
+                .map(|c| blend_color(ctx.global_style().visuals.panel_fill, track_color(c), 0.15))
         };
         // The slots' accent: the owner's, as in its editor windows.
         let slot_selection_accent = effect_owner_accent(
             shown_track.and_then(|i| self.tracks.get(i)),
-            &ctx.style().visuals,
+            &ctx.global_style().visuals,
         );
 
-        let panel_frame = egui::Frame::side_top_panel(&ctx.style());
+        let panel_frame = egui::Frame::side_top_panel(&ctx.global_style());
         // Reverse the frame's inner margin so the tint reaches the pane's
         // outer edges.
         let panel_margin = panel_frame.inner_margin;
         let header_height = EFFECTS_PANE_HEADER_HEIGHT;
         let panel_height = effects_pane_height(ctx);
 
-        egui::TopBottomPanel::bottom("bottom_panel")
+        egui::Panel::bottom("bottom_panel")
             .frame(panel_frame)
             .resizable(false)
-            .exact_height(panel_height)
-            .show(ctx, |ui| {
+            .exact_size(panel_height)
+            .show_inside(ui, |ui| {
                 // The whole pane, margins included: where a reorder drag stays a reorder.
                 let pane_rect = egui::Rect::from_min_max(
                     ui.max_rect().min - panel_margin.left_top(),

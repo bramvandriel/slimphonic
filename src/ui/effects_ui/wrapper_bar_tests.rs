@@ -5,12 +5,13 @@ use super::*;
 /// Every line segment one frame of the bar emits, as (from, to), with `extra` run
 /// after the strip and the undo/redo buttons (a control for the assertions).
 fn bar_segments(
-    panel: impl Fn(&egui::Context) -> egui::TopBottomPanel,
+    panel: impl Fn(&egui::Context) -> egui::Panel,
     extra: impl Fn(&mut egui::Ui),
 ) -> Vec<(egui::Pos2, egui::Pos2)> {
     let ctx = crate::fonts::context();
-    let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-        panel(ctx).show(ctx, |ui| {
+    let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        let ctx = &ui.ctx().clone();
+        panel(ctx).show_inside(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
                 wrapper_tab_strip(
@@ -88,8 +89,9 @@ fn bar_frame() -> (WrapperStrip, egui::Rect, BarShapes) {
             screen_rect: Some(screen),
             ..Default::default()
         },
-        |ctx| {
-            wrapper_bar_panel(ctx, "bar").show(ctx, |ui| {
+        |ui| {
+            let ctx = &ui.ctx().clone();
+            wrapper_bar_panel(ctx, "bar").show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     strip = Some(wrapper_tab_strip(
@@ -209,7 +211,8 @@ mod gui_scale {
             events,
             ..Default::default()
         };
-        crate::headless_frame::run_frame(ctx, input, |ctx| {
+        crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
             let _ = app.draw_effect_windows(ctx);
         })
     }
@@ -292,6 +295,7 @@ mod gui_scale {
     fn picking_a_scale_saves_it_for_the_plugin_and_creates_the_gui_again_at_it() {
         crate::settings::with_temp_config_home(|| {
             let ctx = crate::fonts::context();
+            crate::headless_frame::draw_viewports_in_the_frame(&ctx);
             let ppp = f64::from(ctx.pixels_per_point());
             let (mut app, state, slot) = app_with_fake_gui();
             *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
@@ -434,8 +438,9 @@ mod gui_scale {
                     )),
                     ..Default::default()
                 },
-                |ctx| {
-                    wrapper_bar_panel(ctx, "bar").show(ctx, |ui| {
+                |ui| {
+                    let ctx = &ui.ctx().clone();
+                    wrapper_bar_panel(ctx, "bar").show_inside(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.add_space(4.0);
                             wrapper_tab_strip(
@@ -508,8 +513,8 @@ mod gui_scale {
     fn text_width_in_pill(text: &str) -> f32 {
         let ctx = crate::fonts::context();
         let mut w = 0.0;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 w = super::super::super::widgets::text_width_in_font(
                     ui,
                     text,
@@ -545,8 +550,8 @@ mod gui_scale {
             assert_eq!(lit, typing_here, "accent only while typing here");
         }
         let ctx = crate::fonts::context();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 assert!(keyboard_pill(ui, false, BarLayer::Plain, false, accent).is_none());
             });
         });
@@ -559,6 +564,7 @@ mod gui_scale {
     fn clicking_an_effect_s_keyboard_pill_hands_its_keys_to_the_plugin() {
         crate::settings::with_temp_config_home(|| {
             let ctx = crate::fonts::context();
+            crate::headless_frame::draw_viewports_in_the_frame(&ctx);
             let (mut app, _state, slot) = app_with_fake_gui();
             let key = crate::plugin_key::PluginKey::parse(FAKE_KEY).unwrap();
             *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
@@ -629,7 +635,8 @@ mod gui_scale {
             time: Some(time),
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
             app.play_effect_wrapper_keys(ctx, playing, notes)
         });
     }
@@ -699,8 +706,8 @@ mod gui_scale {
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     pill = gui_scale_pill(ui, 1u64, true, layer, Some(100), false);
                 });
             },
@@ -822,8 +829,8 @@ mod gui_scale {
     #[test]
     fn no_pill_without_a_native_gui_shown() {
         let ctx = crate::fonts::context();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 assert!(gui_scale_pill(ui, 1u64, false, BarLayer::Plain, None, false).is_none());
             });
         });
@@ -880,8 +887,8 @@ mod gui_scale {
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     let name = match kind {
                         SlotInput::Sidechain => "sidechain_source",
                         SlotInput::Midi => "midi_source",
@@ -1081,10 +1088,10 @@ mod gui_scale {
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                egui::TopBottomPanel::top("bar")
-                    .exact_height(32.0)
-                    .show(ctx, |ui| {
+            |ui| {
+                egui::Panel::top("bar")
+                    .exact_size(32.0)
+                    .show_inside(ui, |ui| {
                         popup_id = ui.id().with("menu").with("overlay_menu");
                         let call_main =
                             |_: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {};
@@ -1221,8 +1228,9 @@ mod gui_scale {
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                let bar = wrapper_bar_panel(ctx, "bar").show(ctx, |ui| {
+            |ui| {
+                let ctx = &ui.ctx().clone();
+                let bar = wrapper_bar_panel(ctx, "bar").show_inside(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Tabs");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1360,8 +1368,8 @@ mod editor_retry {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     editor_retry_pill(ui, Some(plugin));
                     rect = ui.min_rect();
@@ -1448,8 +1456,9 @@ mod external_window_button {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 rect = external_window_button(ctx, ui, &NativeGuiAccess(slot, None), "Fake");
             });
         });

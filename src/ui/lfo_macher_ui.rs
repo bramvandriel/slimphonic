@@ -224,7 +224,7 @@ fn header_row(
         let (mode, mode_rect) = mode_dropdown(ui, clip, &ctx.offers);
         out.mode = mode;
         let history = &clip.generator_history;
-        let keys = !ui.ctx().wants_keyboard_input();
+        let keys = !ui.ctx().egui_wants_keyboard_input();
         out.history_step = undo_redo_request(ui, history.can_undo(), history.can_redo(), keys);
         #[cfg(test)]
         {

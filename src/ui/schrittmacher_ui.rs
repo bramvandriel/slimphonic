@@ -203,7 +203,7 @@ fn top_bars(
     let mut step = None;
     let host = GeneratorPresetHost::new(GeneratorKind::Schrittmacher, &ed.working);
     let bar = ui.horizontal(|ui| {
-        let keys = !ui.ctx().wants_keyboard_input();
+        let keys = !ui.ctx().egui_wants_keyboard_input();
         step = undo_redo_request(
             ui,
             clip.generator_history.can_undo(),
@@ -381,7 +381,7 @@ const SHORTCUTS: super::ShortcutGroups = &[
 fn shortcuts_help(ctx: &egui::Context, clip_id: u64) {
     let open_id = egui::Id::new(("schrittmacher_shortcuts_open", clip_id));
     let mut open: bool = ctx.data(|d| d.get_temp(open_id)).unwrap_or(false);
-    if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+    if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::F1)) {
         open = !open;
     }
     super::shortcuts_window(

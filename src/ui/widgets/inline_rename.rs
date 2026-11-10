@@ -59,7 +59,7 @@ pub(crate) fn is_rename_shortcut(input: &egui::InputState) -> bool {
 /// The rename key in `ctx`'s window, never while a widget (a text field)
 /// has keyboard focus: there F2 and Ctrl+R belong to the field.
 pub(crate) fn rename_shortcut_pressed(ctx: &egui::Context) -> bool {
-    !ctx.wants_keyboard_input() && ctx.input(is_rename_shortcut)
+    !ctx.egui_wants_keyboard_input() && ctx.input(is_rename_shortcut)
 }
 
 /// Where a floating rename popup of `size` goes for the item at `anchor`:
@@ -205,8 +205,8 @@ mod tests {
         raw: egui::RawInput,
     ) -> RenameEvent {
         let mut event = RenameEvent::Editing;
-        let _ = crate::headless_frame::run_frame(ctx, raw, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(ctx, raw, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 event = rename.show(ui, |ui, edit| ui.add(edit));
             });
         });
@@ -316,7 +316,8 @@ mod tests {
             *m = modifiers;
         }
         let mut pressed = false;
-        let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+            let ctx = &ui.ctx().clone();
             pressed = rename_shortcut_pressed(ctx)
         });
         pressed
@@ -344,8 +345,9 @@ mod tests {
         let mut text = String::new();
         let mut pressed = None;
         for raw in [Default::default(), key(egui::Key::F2)] {
-            let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+                let ctx = &ui.ctx().clone();
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.text_edit_singleline(&mut text).request_focus();
                 });
                 pressed = Some(rename_shortcut_pressed(ctx));

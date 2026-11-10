@@ -40,8 +40,8 @@ fn the_instrument_picker_lists_only_the_instrument_plugins() {
         plugin("Reverb", "audio-effect"),
     ];
     let ctx = crate::fonts::context();
-    let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             instrument_picker_ui(ui, &plugins, |_| {});
         });
     });

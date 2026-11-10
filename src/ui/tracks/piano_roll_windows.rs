@@ -132,7 +132,7 @@ impl SlimphonicApp {
                         .iter()
                         .find(|t| t.midi_instances.iter().any(|i| i.midi_id == c.id))
                         .map(track_color)
-                        .unwrap_or_else(|| ctx.style().visuals.selection.bg_fill);
+                        .unwrap_or_else(|| ctx.global_style().visuals.selection.bg_fill);
                     // Clip play's cursor is placement-relative for a repeating clip, so
                     // while the song drives, the in-cycle song beat is the marker.
                     let song_beat = song_beat_for.get(&c.id).copied();
@@ -220,7 +220,8 @@ impl SlimphonicApp {
                 .map(|(_, beat)| beat)
                 .or_else(|| song_beat_for.get(&midi_id).copied());
 
-            ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+            ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+                let ctx = &ui.ctx().clone();
                 window_placements.observe(
                     placement_key,
                     ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
@@ -228,7 +229,7 @@ impl SlimphonicApp {
                 // Keep redrawing while open so notes lighting up from
                 // live playback/MIDI input show up promptly.
                 ctx.request_repaint();
-                egui::CentralPanel::default().show(ctx, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     if let Some(panel_ctx) = generator_ctxs.get(&midi_id) {
                         let panel_ctx = generator_ui::GeneratorPanelCtx {
                             audition_tracks: &preview_tracks,
@@ -348,7 +349,7 @@ impl SlimphonicApp {
                 // sees this. Space stops the song, or plays it from the loop
                 // range's start, else from this clip's placement
                 // (`toggle_clip_play`); Ctrl+Space previews the clip alone.
-                if !ctx.wants_keyboard_input() {
+                if !ctx.egui_wants_keyboard_input() {
                     ctx.input(|i| {
                         if i.key_pressed(egui::Key::Space) {
                             if i.modifiers.command {

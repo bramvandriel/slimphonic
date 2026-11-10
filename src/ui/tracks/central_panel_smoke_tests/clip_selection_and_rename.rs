@@ -26,9 +26,10 @@ fn key_frame(
         }],
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
+    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+        let ctx = &ui.ctx().clone();
         app.handle_rename_shortcut(ctx);
-        app.draw_central_panel(ctx);
+        app.draw_central_panel(ui);
     });
 }
 
@@ -94,8 +95,8 @@ fn shift_click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            app.draw_central_panel(ctx);
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            app.draw_central_panel(ui);
         });
     };
     run(app, t0, vec![egui::Event::PointerMoved(pos)]);
@@ -301,12 +302,13 @@ fn the_rename_shortcut_waits_while_a_text_field_has_focus() {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
             egui::Window::new("field").show(ctx, |ui| {
                 ui.text_edit_singleline(&mut text).request_focus();
             });
             app.handle_rename_shortcut(ctx);
-            app.draw_central_panel(ctx);
+            app.draw_central_panel(ui);
         });
     }
     assert!(app.renames.track_rename.target().is_none());
@@ -848,8 +850,8 @@ fn shapes_of(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
             )),
             ..Default::default()
         },
-        |ctx| {
-            app.draw_central_panel(ctx);
+        |ui| {
+            app.draw_central_panel(ui);
         },
     );
     flat_shapes(&output.shapes)
@@ -883,7 +885,7 @@ fn a_collapsed_instrument_row_is_its_lane_at_three_pixels() {
     assert_eq!(row.height(), 3.0);
     let on_row = rects_on_row(&shapes, row);
     assert!(
-        on_row.contains(&(lane, ctx.style().visuals.extreme_bg_color)),
+        on_row.contains(&(lane, ctx.global_style().visuals.extreme_bg_color)),
         "the lane's dark background, 3 px high"
     );
     let clip = &track.midi_instances[0];
@@ -926,7 +928,7 @@ fn a_collapsed_bus_paints_only_its_tint() {
     let (row, _) = probe.rows[bus];
     assert_eq!(row.height(), 3.0);
     let tint = blend_color(
-        ctx.style().visuals.panel_fill,
+        ctx.global_style().visuals.panel_fill,
         track_color(&app.tracks[bus]),
         0.15,
     );
@@ -989,9 +991,9 @@ fn an_expanded_row_scales_its_lane_and_keeps_header_and_strip_in_place() {
                 )),
                 ..Default::default()
             },
-            |ctx| {
-                app.draw_mixer(ctx);
-                app.draw_central_panel(ctx);
+            |ui| {
+                app.draw_mixer(ui);
+                app.draw_central_panel(ui);
             },
         );
         // Every text in the row's header: the name, M and S.

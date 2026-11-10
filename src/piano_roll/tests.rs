@@ -189,8 +189,8 @@ fn one_click_on_empty_space_deselects_and_places_a_note() {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_panel(
                     ui,
                     clip,
@@ -263,8 +263,8 @@ fn hover_click_and_drag_sweep_survives_both_lower_lane_modes() {
                 events,
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     draw_panel(
                         ui,
                         clip,
@@ -343,8 +343,8 @@ fn ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_note_through_real_input_event
     clip.selected_notes = [99u64].into_iter().collect();
     let mut snap_enabled = true;
 
-    let draw = |ctx: &egui::Context, clip: &mut MidiClip, snap_enabled: &mut bool| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let draw = |ui: &mut egui::Ui, clip: &mut MidiClip, snap_enabled: &mut bool| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             draw_panel(
                 ui,
                 clip,
@@ -370,8 +370,8 @@ fn ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_note_through_real_input_event
         events: vec![egui::Event::Copy],
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(&ctx, copy_input, |ctx| {
-        draw(ctx, &mut clip, &mut snap_enabled)
+    let _ = crate::headless_frame::run_frame(&ctx, copy_input, |ui| {
+        draw(ui, &mut clip, &mut snap_enabled)
     });
 
     let clipboard: Vec<MidiNote> = ctx
@@ -396,8 +396,8 @@ fn ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_note_through_real_input_event
         events: vec![egui::Event::Paste(String::new())],
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(&ctx, paste_input, |ctx| {
-        draw(ctx, &mut clip, &mut snap_enabled)
+    let _ = crate::headless_frame::run_frame(&ctx, paste_input, |ui| {
+        draw(ui, &mut clip, &mut snap_enabled)
     });
 
     assert_eq!(

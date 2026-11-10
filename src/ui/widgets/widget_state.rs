@@ -215,8 +215,8 @@ mod tests {
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.visuals_mut().selection.bg_fill = ACCENT;
                     draw(ui);
                 });

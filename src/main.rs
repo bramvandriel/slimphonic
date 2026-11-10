@@ -1956,7 +1956,8 @@ impl SlimphonicApp {
 }
 
 impl eframe::App for SlimphonicApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         fonts::sync_button_padding(ctx);
         fonts::set_probe_pixels_per_point(ctx.pixels_per_point());
         self.drive_smoke_run(ctx);
@@ -2108,7 +2109,7 @@ impl eframe::App for SlimphonicApp {
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
 
         // App-level undo/redo, main window only (a piano roll has its own).
-        if !ctx.wants_keyboard_input() {
+        if !ctx.egui_wants_keyboard_input() {
             let (undo_pressed, redo_pressed) = ctx.input(|i| {
                 let ctrl = i.modifiers.command;
                 (
@@ -2218,12 +2219,12 @@ impl eframe::App for SlimphonicApp {
             ctx.request_repaint();
         }
         self.update_eraser(ctx);
-        self.draw_top_bar(ctx);
-        self.draw_file_browser(ctx);
-        self.draw_mixer(ctx);
-        self.draw_bottom_panel(ctx);
+        self.draw_top_bar(ui);
+        self.draw_file_browser(ui);
+        self.draw_mixer(ui);
+        self.draw_bottom_panel(ui);
         self.take_slot_editor_request(ctx);
-        self.draw_central_panel(ctx);
+        self.draw_central_panel(ui);
         self.draw_shortcuts_help(ctx);
         // The one editor policy (`app_tracks.rs`): Escape in the root window is read here,
         // applied after every window drew, so an open this frame wins over it.

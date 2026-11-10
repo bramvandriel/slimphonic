@@ -236,8 +236,8 @@ fn release_wav_with_editor(
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                app.draw_central_panel(ctx);
+            |ui| {
+                app.draw_central_panel(ui);
             },
         );
     }
@@ -365,7 +365,7 @@ fn the_headers_hint_shows_under_the_add_button_on_the_real_layout() {
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let zone = below_tracks_headers_rect(probe.add_slot, probe.split_x, probe.footer.top());
-    let font = egui::TextStyle::Body.resolve(&ctx.style());
+    let font = egui::TextStyle::Body.resolve(&ctx.global_style());
     let wrap = zone.width() - 2.0 * DROP_HINT_MARGIN;
     let job = drop_hint_job(EMPTY_HEADERS_HINT, font, egui::Color32::GRAY, wrap);
     let size = ctx.fonts_mut(|f| f.layout_job(job)).size();
@@ -454,7 +454,7 @@ fn the_input_knobs_sit_side_by_side_pan_first_inside_the_row() {
     let (mut app, path) = populated_app();
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
-    assert_eq!(ctx.style().spacing.item_spacing.x, ITEM_SPACING);
+    assert_eq!(ctx.global_style().spacing.item_spacing.x, ITEM_SPACING);
     let mut with_knobs = 0;
     for (i, track) in app.tracks.iter().enumerate() {
         let rects: Option<(egui::Rect, egui::Rect)> =

@@ -548,8 +548,8 @@ pub(crate) fn renaming_a_track_to_a_colliding_name_is_uniquified_not_left_duplic
     app.renames
         .track_rename
         .start(app.tracks[idx_a].id, "Triadic Synth".to_string());
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        app.draw_central_panel(ui);
     });
 
     // Frame 2: set a colliding name and press Enter for real.
@@ -562,8 +562,8 @@ pub(crate) fn renaming_a_track_to_a_colliding_name_is_uniquified_not_left_duplic
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+        app.draw_central_panel(ui);
     });
 
     assert_eq!(
@@ -593,8 +593,8 @@ pub(crate) fn renaming_a_track_accepts_spaces_and_digits() {
     app.renames
         .track_rename
         .start(app.tracks[idx].id, "Triadic Synth".to_string());
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        app.draw_central_panel(ui);
     });
 
     *app.renames.track_rename.buffer_mut() = "  Lead Synth 2 (DI)  ".to_string();
@@ -606,8 +606,8 @@ pub(crate) fn renaming_a_track_accepts_spaces_and_digits() {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+        app.draw_central_panel(ui);
     });
 
     assert_eq!(app.tracks[idx].name, "Lead Synth 2 (DI)");
@@ -638,9 +638,9 @@ pub(crate) fn confirming_a_track_rename_does_not_also_add_a_track_from_a_stale_b
     app.renames
         .track_rename
         .start(app.tracks[idx_a].id, "Triadic Synth".to_string());
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        app.draw_file_browser(ctx);
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        app.draw_file_browser(ui);
+        app.draw_central_panel(ui);
     });
 
     // Frame 2: confirm with Enter, drawing the Browser too.
@@ -653,9 +653,9 @@ pub(crate) fn confirming_a_track_rename_does_not_also_add_a_track_from_a_stale_b
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
-        app.draw_file_browser(ctx);
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+        app.draw_file_browser(ui);
+        app.draw_central_panel(ui);
     });
 
     assert_eq!(
@@ -689,8 +689,8 @@ pub(crate) fn renaming_a_bus_track_to_a_colliding_name_is_uniquified_not_duplica
     app.renames
         .track_rename
         .start(app.tracks[idx_a].id, "Bus".to_string());
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        app.draw_central_panel(ui);
     });
 
     *app.renames.track_rename.buffer_mut() = "Bus 1".to_string();
@@ -702,8 +702,8 @@ pub(crate) fn renaming_a_bus_track_to_a_colliding_name_is_uniquified_not_duplica
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+        app.draw_central_panel(ui);
     });
 
     assert_eq!(
@@ -740,8 +740,8 @@ pub(crate) fn renaming_an_automation_track_to_a_colliding_name_is_uniquified_not
     app.renames
         .track_rename
         .start(app.tracks[idx_a].id, "Automation".to_string());
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        app.draw_central_panel(ui);
     });
 
     *app.renames.track_rename.buffer_mut() = "Automation 1".to_string();
@@ -753,8 +753,8 @@ pub(crate) fn renaming_an_automation_track_to_a_colliding_name_is_uniquified_not
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+        app.draw_central_panel(ui);
     });
 
     assert_eq!(

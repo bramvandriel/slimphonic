@@ -128,8 +128,8 @@ impl Harness {
         let before = ParamUndo::snapshot(&self.handle.controls);
         let input = self.input(events);
         let (handle, track) = (&self.handle, &self.track);
-        let out = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_triadic_synth_panel(ui, handle, track, &mut false, None);
             });
         });
@@ -144,8 +144,8 @@ impl Harness {
     /// A frame that draws nothing of the panel (its window hidden).
     fn frame_without_panel(&mut self) {
         let input = self.input(vec![]);
-        let _ = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |_| {});
+        let _ = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |_| {});
         });
     }
 
@@ -629,8 +629,8 @@ fn the_layout_is_measured_once_and_never_depends_on_values_or_room() {
         ..Default::default()
     };
     let mut fresh = None;
-    let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             // The panel's own spacing, as it measures in.
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
             fresh = Some(measure_layout(ui, &h.handle, salt));
@@ -775,8 +775,8 @@ fn the_osc_rows_end_level_with_the_output_pane() {
     let salt = Arc::as_ptr(&h.handle) as usize;
     let ctx = crate::fonts::context();
     let mut heights = None;
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
             let layout = measure_layout(ui, &h.handle, salt);
             let rows = 3.0 * layout.pane_height + 2.0 * ROW_GAP;
@@ -855,7 +855,7 @@ fn the_comb_buttons_cycle_off_once_twice_and_light_up() {
     );
     assert!((c1.center().y - bp.center().y).abs() < 1.0);
     let (c1, c2, lp) = (c1.center(), c2.center(), lp.center());
-    let accent = h.ctx.style().visuals.selection.bg_fill;
+    let accent = h.ctx.global_style().visuals.selection.bg_fill;
     let unlit = pill_fill(&out, c1).expect("C1's pill");
     let step = |h: &mut Harness, pos: egui::Pos2, want: f32| {
         h.click(pos);

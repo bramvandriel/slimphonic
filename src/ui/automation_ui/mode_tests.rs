@@ -56,7 +56,8 @@ impl Rig {
             ..Default::default()
         };
         let app = &mut self.app;
-        let output = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
+        let output = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
             app.draw_automation_editor_windows(ctx)
         });
         output

@@ -128,7 +128,9 @@ pub(crate) fn restore_bar(ctx: &egui::Context, snapshot: &BarSnapshot) {
             return;
         };
         match &snapshot.0 {
-            Some(last) => m.data.insert_temp(id, last.clone()),
+            Some(last) => {
+                m.data.insert_temp(id, last.clone());
+            }
             None => {
                 m.data.remove::<LastPreset>(id);
             }
@@ -149,7 +151,9 @@ fn replace_bar(
         return;
     }
     ui.memory_mut(|m| match after {
-        Some(last) => m.data.insert_temp(last_id, last),
+        Some(last) => {
+            m.data.insert_temp(last_id, last);
+        }
         None => {
             m.data.remove::<LastPreset>(last_id);
         }
@@ -993,8 +997,8 @@ pub(crate) fn painted_texts(draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
     }
     let mut draw = draw;
     let ctx = crate::fonts::context();
-    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| draw(ui));
     });
     let mut texts = Vec::new();
     for clipped in &out.shapes {
@@ -1260,8 +1264,8 @@ mod tests {
     #[test]
     fn step_glyphs_are_in_the_font() {
         let ctx = crate::fonts::context();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |_| {});
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |_| {});
         });
         for glyph in [PREVIOUS_GLYPH, NEXT_GLYPH] {
             let c = glyph.chars().next().unwrap();
@@ -1310,8 +1314,8 @@ mod tests {
         let mut step = |forward: bool| {
             let before = ParamUndo::snapshot(target.controls);
             let mut loaded = false;
-            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     loaded = step_and_load(ui, &target, open_id, last_id, forward);
                 });
             });
@@ -1336,8 +1340,8 @@ mod tests {
         let empty = temp_dir("arrows_empty");
         let ctx = crate::fonts::context();
         ctx.memory_mut(|m| m.data.insert_temp(open_id.with("dir"), empty.clone()));
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 assert!(!step_and_load(ui, &target, open_id, last_id, true));
             });
         });
@@ -1471,8 +1475,8 @@ mod tests {
         };
         let before = ParamUndo::snapshot(controls);
         let mut action = Some(action);
-        let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 preset_bar(ui, &target, BAR_SALT, None);
                 if let Some(action) = action.take() {
                     action(ui, &target, egui::Id::new((BAR_SALT, "preset_last")));

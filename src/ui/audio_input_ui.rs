@@ -681,8 +681,8 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let output = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     widest = stack_pill_width(ui);
                     size = ui.scope(|ui| arm_choices(ui, arm)).response.rect.size();
                 });
@@ -754,8 +754,8 @@ mod tests {
         };
         let mut action = None;
         let mut rect = egui::Rect::NOTHING;
-        let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let scope = ui.scope(|ui| draw_track_rows(ui, None, offers));
                 rect = scope.response.rect;
                 action = scope.inner;
@@ -801,8 +801,8 @@ mod tests {
             )),
             ..Default::default()
         };
-        let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_source_column(ui, &view, 3, None);
             });
         });
@@ -860,8 +860,8 @@ mod tests {
     fn the_arm_pills_and_go_wild_share_one_width() {
         let ctx = crate::fonts::context();
         let mut widths = Vec::new();
-        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 widths.clear();
                 let stack = ui.scope(|ui| arm_choices(ui, ArmState::Off)).response.rect;
                 let wild = go_wild_pill(ui, true).rect;

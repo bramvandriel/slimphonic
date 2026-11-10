@@ -108,7 +108,8 @@ fn inactive_ignores_enter_and_arrows_and_leaves_selection_untouched() {
         modifiers: egui::Modifiers::NONE,
     });
     let mut result = (false, false);
-    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+        let ctx = &ui.ctx().clone();
         result = handle_list_navigation(ctx, &order, &mut selected, false);
     });
     assert_eq!(result, (false, false), "an inactive Browser must report neither Enter nor a move, regardless of what was actually pressed");
@@ -141,7 +142,8 @@ fn active_still_reports_enter_and_moves_the_selection() {
         modifiers: egui::Modifiers::NONE,
     });
     let mut result = (false, false);
-    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+        let ctx = &ui.ctx().clone();
         result = handle_list_navigation(ctx, &order, &mut selected, true);
     });
     assert_eq!(result, (true, true));
@@ -204,7 +206,7 @@ pub(super) fn frame(
         events,
         ..Default::default()
     };
-    let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_file_browser(ctx));
+    let output = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_file_browser(ui));
     let mut texts = Vec::new();
     output
         .shapes

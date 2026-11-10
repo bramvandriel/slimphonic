@@ -549,7 +549,7 @@ impl KeyboardFeed {
     /// arrives by both paths.
     pub fn feed(&mut self, ctx: &egui::Context, enabled: bool, window_focused: bool) {
         self.time = self.time.max(ctx.input(|i| i.time));
-        if !(enabled && window_focused && !ctx.wants_keyboard_input()) {
+        if !(enabled && window_focused && !ctx.egui_wants_keyboard_input()) {
             return;
         }
         self.eligible = true;

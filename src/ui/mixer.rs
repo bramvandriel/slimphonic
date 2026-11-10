@@ -242,7 +242,7 @@ fn connector_pair_ui(
         }
     }
     if needle && !pulling_cable && cur.is_some_and(on_in) {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        let scroll = ui.input(|i| crate::ui::widgets::raw_scroll_delta(i).y);
         if scroll != 0.0 {
             *value = (*value + scroll * 0.1).clamp(0.0, crate::VOLUME_MAX);
         }
@@ -532,7 +532,8 @@ struct MixerFrame {
 }
 
 impl SlimphonicApp {
-    pub(crate) fn draw_mixer(&mut self, ctx: &egui::Context) {
+    pub(crate) fn draw_mixer(&mut self, ui: &mut egui::Ui) {
+        let ctx = &ui.ctx().clone();
         self.ensure_track_layout();
         let config = self.tracks_view.track_layout_config;
         // Whether any VU meter still has something to animate; once dark
@@ -544,7 +545,7 @@ impl SlimphonicApp {
         // strips, the Master pane) carry their own, so the Master pane can
         // reach the window's bottom edge exactly like the effects pane.
         let side_panel_frame =
-            egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::ZERO);
+            egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::ZERO);
         let inner_frame = egui::Frame::new().inner_margin(egui::Margin::same(8));
 
         // Every endpoint's screen position, for the rope pass after the
@@ -628,16 +629,16 @@ impl SlimphonicApp {
         let mut effect_rows: Vec<(u64, crate::TrackKind, egui::Rect)> = Vec::new();
         let mut rows_viewport = egui::Rect::NOTHING;
 
-        let mixer_panel_response = egui::SidePanel::right("mixer")
+        let mixer_panel_response = egui::Panel::right("mixer")
             .resizable(false)
-            .exact_width(140.0)
+            .exact_size(140.0)
             .frame(side_panel_frame)
-            .show(ctx, |ui| {
+            .show_inside(ui, |ui| {
                 // Master in its own frameless bottom pane: level with the
                 // Filters & Effects pane (same height, same bottom edge),
                 // yet still part of the Mixer to the eye -- no box, only
                 // the pane's own separator line above it.
-                egui::TopBottomPanel::bottom("mixer_master_pane")
+                egui::Panel::bottom("mixer_master_pane")
                     .frame(inner_frame)
                     .resizable(false)
                     // The pane's own line runs edge to edge and read as a
@@ -647,7 +648,7 @@ impl SlimphonicApp {
                     // Taller than the effects pane by exactly what puts the
                     // inset separator's line level with that pane's own top
                     // line: the pane margin plus half the separator's spacing.
-                    .exact_height(
+                    .exact_size(
                         super::effects_ui::effects_pane_height(ctx) + MASTER_PANE_LINE_OFFSET,
                     )
                     .show_inside(ui, |ui| self.draw_master_row(ui, &mut frame));
@@ -1716,9 +1717,10 @@ mod endpoint_click_tests {
             events,
             ..Default::default()
         };
-        crate::headless_frame::run_frame(ctx, input, |ctx| {
+        crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
             app.update_eraser(ctx);
-            app.draw_mixer(ctx);
+            app.draw_mixer(ui);
         })
     }
 
@@ -2050,7 +2052,7 @@ mod endpoint_click_tests {
                     events,
                     ..Default::default()
                 };
-                let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_mixer(ctx));
+                let _ = crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_mixer(ui));
             };
             let button = |pressed| egui::Event::PointerButton {
                 pos,
@@ -2102,7 +2104,7 @@ mod endpoint_click_tests {
             )),
             ..Default::default()
         };
-        let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_mixer(ctx));
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_mixer(ui));
         output.shapes.iter().map(|s| count(&s.shape)).sum()
     }
 
@@ -2126,7 +2128,7 @@ mod endpoint_click_tests {
             )),
             ..Default::default()
         };
-        let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_mixer(ctx));
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_mixer(ui));
         let mut centres = Vec::new();
         output
             .shapes
@@ -2309,7 +2311,7 @@ mod knob_gesture_tests {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_mixer(ctx));
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_mixer(ui));
     }
 
     fn button(pos: egui::Pos2, pressed: bool, which: egui::PointerButton) -> egui::Event {
@@ -2400,6 +2402,7 @@ mod knob_gesture_tests {
         let notch = |app: &mut SlimphonicApp, t: f64| {
             let event = egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
                 delta: egui::vec2(0.0, 30.0),
                 modifiers: egui::Modifiers::NONE,
             };
@@ -2732,7 +2735,7 @@ mod knob_gesture_tests {
             )),
             ..Default::default()
         };
-        let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_mixer(ctx));
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_mixer(ui));
         let mut shapes = Vec::new();
         for clipped in output.shapes {
             flatten(clipped.shape, &mut shapes);
@@ -2939,7 +2942,7 @@ mod knob_gesture_tests {
             )),
             ..Default::default()
         };
-        let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_mixer(ctx));
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_mixer(ui));
         output
             .shapes
             .iter()

@@ -1374,13 +1374,13 @@ mod overlay_tests {
         };
         let height = 120.0;
         let ctx = crate::fonts::context();
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.set_width(300.0);
                 dynamics_waveform_overlay_ui(ui, height, &slot, &tap, overlay);
             });
         });
-        let accent = ctx.style().visuals.selection.bg_fill;
+        let accent = ctx.global_style().visuals.selection.bg_fill;
         let mut frame = None;
         let mut lines = Vec::new();
         for clipped in &out.shapes {
@@ -1481,12 +1481,12 @@ mod overlay_tests {
             )),
             ..Default::default()
         };
-        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 dynamics_waveform_overlay_ui(ui, 120.0, &slot, &tap, overlay);
             });
         });
-        let visuals = ctx.style().visuals.clone();
+        let visuals = ctx.global_style().visuals.clone();
         let input_color = name_color::lighten_toward_white(visuals.panel_fill, 0.2);
         let output_color = visuals.widgets.noninteractive.fg_stroke.color;
         let accent = visuals.selection.bg_fill;

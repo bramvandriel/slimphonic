@@ -134,13 +134,14 @@ impl SlimphonicApp {
                 .iter()
                 .find(|(id, _)| *id == clip.id)
                 .map(|(_, name)| name.as_str());
-            ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+            ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+                let ctx = &ui.ctx().clone();
                 window_placements.observe(
                     placement_key,
                     ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
                 );
                 ctx.request_repaint();
-                egui::CentralPanel::default().show(ctx, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     let offers = mode_offers
                         .iter()
                         .find(|(id, _)| *id == clip.id)
@@ -179,7 +180,9 @@ impl SlimphonicApp {
                 // Its own OS window, so the main window's Space check never
                 // sees this; Space stops or plays the song as in the piano
                 // roll (`toggle_song_from_automation_clip`).
-                if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+                if !ctx.egui_wants_keyboard_input()
+                    && ctx.input(|i| i.key_pressed(egui::Key::Space))
+                {
                     space_pressed_for = Some(clip.id);
                 }
                 // Last, so a widget that wants Escape (the name field) took it first.
@@ -400,8 +403,8 @@ fn draw_automation_clip_editor(
     }
 
     const SCROLLBAR_HEIGHT: f32 = 12.0;
-    egui::TopBottomPanel::bottom("automation_editor_scrollbar")
-        .exact_height(SCROLLBAR_HEIGHT + 4.0)
+    egui::Panel::bottom("automation_editor_scrollbar")
+        .exact_size(SCROLLBAR_HEIGHT + 4.0)
         .frame(egui::Frame::new())
         .show_separator_line(false)
         .show_inside(ui, |ui| {
@@ -421,8 +424,8 @@ fn draw_automation_clip_editor(
         });
 
     const VALUE_AXIS_WIDTH: f32 = 36.0;
-    egui::SidePanel::left("automation_value_axis")
-        .exact_width(VALUE_AXIS_WIDTH)
+    egui::Panel::left("automation_value_axis")
+        .exact_size(VALUE_AXIS_WIDTH)
         .resizable(false)
         .frame(axis_frame())
         .show_inside(ui, |ui| {
@@ -1935,8 +1938,8 @@ mod tests {
                 events: vec![event],
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     handle_point_and_curve_interaction(
                         ui, rect, &view, &mut clip, None, value_to_y, y_to_value,
                     );
@@ -2003,8 +2006,8 @@ mod tests {
                     events,
                     ..Default::default()
                 };
-                let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                    egui::CentralPanel::default().show_inside(ui, |ui| {
                         handle_point_and_curve_interaction(
                             ui,
                             rect,
@@ -2038,6 +2041,7 @@ mod tests {
     #[test]
     fn a_generated_clip_opens_the_lfo_editor_window() {
         let ctx = crate::fonts::context();
+        crate::headless_frame::draw_viewports_in_the_frame(&ctx);
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let id = app.create_generated_automation_clip(Default::default());
         app.automation_library
@@ -2053,7 +2057,8 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let full = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+            let full = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                let ctx = &ui.ctx().clone();
                 app.draw_automation_editor_windows(ctx)
             });
             texts = full
@@ -2107,7 +2112,8 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                let ctx = &ui.ctx().clone();
                 app.draw_automation_editor_windows(ctx)
             });
         };
@@ -2155,7 +2161,8 @@ mod tests {
                 screen_rect: Some(screen),
                 ..Default::default()
             };
-            let output = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+            let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                let ctx = &ui.ctx().clone();
                 app.draw_automation_editor_windows(ctx)
             });
             labels.clear();

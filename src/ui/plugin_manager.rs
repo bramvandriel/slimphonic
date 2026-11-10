@@ -373,12 +373,13 @@ impl SlimphonicApp {
         let mut clicks = Clicks::default();
         let mut answer = None;
         let mut close = false;
-        ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
+        ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
+            let ctx = &ui.ctx().clone();
             if waiting {
                 // A running job's progress and a fetched picture are read each frame.
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
-            egui::TopBottomPanel::bottom("plugin_manager_buttons").show(ctx, |ui| {
+            egui::Panel::bottom("plugin_manager_buttons").show_inside(ui, |ui| {
                 ui.add_space(4.0);
                 // One row's height, given: a centred layout takes all the height it is
                 // offered, and in a panel sized by its content that grows every frame.
@@ -403,10 +404,10 @@ impl SlimphonicApp {
                 });
                 ui.add_space(4.0);
             });
-            egui::SidePanel::left("plugin_manager_tree")
+            egui::Panel::left("plugin_manager_tree")
                 .resizable(true)
-                .default_width(TREE_WIDTH)
-                .show(ctx, |ui| {
+                .default_size(TREE_WIDTH)
+                .show_inside(ui, |ui| {
                     ui.add_space(4.0);
                     super::widgets::flat_field(ui, |ui| {
                         ui.add(
@@ -424,7 +425,7 @@ impl SlimphonicApp {
                                 draw_tree(ui, &items, manager.selected.as_ref(), &manager.filter);
                         });
                 });
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("plugin_manager_detail_scroll")
                     .auto_shrink([false, false])

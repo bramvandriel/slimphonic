@@ -39,8 +39,8 @@ fn editing_one_tabs_filter_never_touches_another_tabs() {
 fn the_tab_strip_starts_one_separator_below_the_heading() {
     let ctx = crate::fonts::context();
     let mut out = None;
-    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-        egui::SidePanel::left("file_browser").show(ctx, |ui| {
+    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        egui::Panel::left("file_browser").show_inside(ui, |ui| {
             let (heading, strip) = browser_heading_and_tabs(ui, 0);
             out = Some((heading, strip.responses[0].rect, ui.min_rect()));
         });
@@ -69,14 +69,15 @@ fn the_tab_strip_starts_one_separator_below_the_heading() {
 fn the_strip_top_is_level_with_the_tracks_separator_line() {
     let ctx = crate::fonts::context();
     let (mut line_y, mut strip_top) = (0.0, 0.0);
-    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        let ctx = &ui.ctx().clone();
         let margin = egui::Margin::same(8);
-        egui::SidePanel::left("file_browser")
-            .frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(margin))
-            .show(ctx, |ui| {
+        egui::Panel::left("file_browser")
+            .frame(egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(margin))
+            .show_inside(ui, |ui| {
                 strip_top = browser_heading_and_tabs(ui, 0).1.responses[0].rect.top();
             });
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             line_y = super::super::widgets::main_pane_header(ui, "Tracks");
         });
     });
@@ -90,8 +91,8 @@ fn the_strip_top_is_level_with_the_tracks_separator_line() {
 fn the_filter_box_has_equal_padding_above_and_below() {
     let ctx = crate::fonts::context();
     let (mut above, mut below) = (0.0, 0.0);
-    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             let (_, strip) = browser_heading_and_tabs(ui, 0);
             let mut text = String::new();
             let (filter, sep) = browser_filter_box(ui, &mut text);
@@ -139,8 +140,8 @@ mod truncating_label {
                 time: Some(0.0),
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     rect = add_in_30px_child(ui, &add_widget).rect;
                 });
             },
@@ -152,8 +153,8 @@ mod truncating_label {
                 events: vec![egui::Event::PointerMoved(rect.center())],
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     add_in_30px_child(ui, &add_widget);
                 });
             },
@@ -164,8 +165,8 @@ mod truncating_label {
                 time: Some(1.0),
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     add_in_30px_child(ui, &add_widget);
                 });
             },
@@ -293,9 +294,10 @@ mod rename {
         ctx: &egui::Context,
         input: egui::RawInput,
     ) -> Vec<egui::epaint::ClippedShape> {
-        crate::headless_frame::run_frame(ctx, input, |ctx| {
+        crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
             app.handle_rename_shortcut(ctx);
-            app.draw_file_browser(ctx);
+            app.draw_file_browser(ui);
         })
         .shapes
     }

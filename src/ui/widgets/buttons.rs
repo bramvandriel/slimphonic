@@ -56,7 +56,7 @@ fn draw_ghost_with(
         .order(egui::Order::Tooltip)
         .interactable(false)
         .show(ctx, |ui| {
-            egui::Frame::popup(&ctx.style()).show(ui, add_contents);
+            egui::Frame::popup(&ctx.global_style()).show(ui, add_contents);
         });
 }
 
@@ -607,8 +607,8 @@ mod tests {
     #[test]
     fn the_buttons_are_wide_enough_for_their_glyph() {
         let ctx = crate::fonts::context();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let r = ui.add(
                     egui::Button::new(crate::ui::icons::UNDO).min_size(super::UNDO_REDO_MIN_SIZE),
                 );
@@ -623,8 +623,8 @@ mod tests {
     #[test]
     fn the_pair_is_narrow_and_close_together() {
         let ctx = crate::fonts::context();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 // The app's breathing room widens every button's padding.
                 ui.spacing_mut().button_padding.x = 16.0;
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -658,8 +658,8 @@ mod tests {
             events: hover.map(egui::Event::PointerMoved).into_iter().collect(),
             ..Default::default()
         };
-        crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     let panel = crate::ui::widgets::button_pill(ui, "Init", false, 60.0);
                     let daw = super::pill(ui, "Mute", Some(60.0), false, egui::Color32::RED, true);
@@ -687,7 +687,7 @@ mod tests {
         let _ = two_pills(&ctx, None, &rects);
         // The core alone records a fill under this key: both pills went through it.
         let fills = recorded_fills(&ctx);
-        let visuals = ctx.style().visuals.clone();
+        let visuals = ctx.global_style().visuals.clone();
         assert_eq!(fills[0], Some(visuals.extreme_bg_color));
         assert_eq!(fills[1], Some(visuals.widgets.inactive.bg_fill));
     }
@@ -726,7 +726,7 @@ mod tests {
         let panel_rect = rects.get()[0];
         let _ = two_pills(&ctx, Some(panel_rect.center()), &rects);
         let out = two_pills(&ctx, Some(panel_rect.center()), &rects);
-        let hover = ctx.style().visuals.widgets.hovered.bg_stroke.color;
+        let hover = ctx.global_style().visuals.widgets.hovered.bg_stroke.color;
         let squares: Vec<egui::Rect> = out
             .shapes
             .iter()
@@ -761,8 +761,8 @@ mod tests {
         );
         let ctx = crate::fonts::context();
         let mut fill = None;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let r = super::daw_toggle_button(
                     ui,
                     egui::vec2(20.0, 16.0),
@@ -800,8 +800,8 @@ mod corner_tests {
         // Flat: the face is the rect itself; rich, it is `look::fill_rect`'s feathered mesh
         // with the same corners (`look.rs`'s tests pin that).
         super::super::look::Look::set(&ctx, super::super::look::Look::Flat);
-        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| draw(ui));
         });
         let (mut rects, mut lines) = (Vec::new(), false);
         for s in &out.shapes {

@@ -205,8 +205,8 @@ mod tests {
                 ..Default::default()
             };
             let mut out = PianoStripResponse::default();
-            let _ = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.add_space(ORIGIN.y - ui.cursor().top());
                     ui.horizontal(|ui| {
                         ui.add_space(ORIGIN.x - ui.cursor().left());

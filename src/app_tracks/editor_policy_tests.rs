@@ -25,8 +25,10 @@ fn click_at(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
         ..Default::default()
     };
     let mut asked = false;
-    let _ =
-        crate::headless_frame::run_frame(ctx, input, |ctx| asked = app.editor_close_requests(ctx));
+    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+        let ctx = &ui.ctx().clone();
+        asked = app.editor_close_requests(ctx)
+    });
     app.apply_editor_close_policy(ctx, asked);
 }
 
@@ -43,8 +45,10 @@ fn escape(app: &SlimphonicApp, ctx: &egui::Context, focused: bool) -> bool {
         ..Default::default()
     };
     let mut asked = false;
-    let _ =
-        crate::headless_frame::run_frame(ctx, input, |ctx| asked = app.editor_close_requests(ctx));
+    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+        let ctx = &ui.ctx().clone();
+        asked = app.editor_close_requests(ctx)
+    });
     asked
 }
 
@@ -120,7 +124,8 @@ fn escape_reported_by_the_editor_window_closes_it() {
         }],
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+        let ctx = &ui.ctx().clone();
         EditorEscape::report_if_pressed(ctx);
     });
     app.apply_editor_close_policy(&ctx, false);
@@ -181,7 +186,8 @@ fn escape_in_a_viewport(app: &mut SlimphonicApp, ctx: &egui::Context) {
         }],
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
+    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+        let ctx = &ui.ctx().clone();
         EditorEscape::report_if_pressed(ctx);
     });
     app.apply_editor_close_policy(ctx, false);
@@ -267,7 +273,8 @@ fn a_main_window_focus_change_keeps_a_piano_roll_open() {
             ..Default::default()
         };
         let mut asked = false;
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
             asked = app.editor_close_requests(ctx)
         });
         app.apply_editor_close_policy(&ctx, asked);
@@ -339,7 +346,8 @@ fn focus_sent(
     app.ui_time = ui_time;
     // Real windows, so a command to one is reported (embedded ones have no output).
     ctx.set_embed_viewports(false);
-    let output = crate::headless_frame::run_frame(ctx, egui::RawInput::default(), |ctx| {
+    let output = crate::headless_frame::run_frame(ctx, egui::RawInput::default(), |ui| {
+        let ctx = &ui.ctx().clone();
         // The window is drawn before the retry runs, as in `update`.
         ctx.show_viewport_deferred(viewport, egui::ViewportBuilder::default(), |_, _| {});
         app.send_editor_focus(ctx);

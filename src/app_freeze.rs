@@ -1103,7 +1103,7 @@ impl SlimphonicApp {
         self.poll_freeze();
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if let Some(notice) = &self.freeze.notice {
-            let mut close = escape && !ctx.wants_keyboard_input();
+            let mut close = escape && !ctx.egui_wants_keyboard_input();
             egui::Window::new("Frozen")
                 .id(egui::Id::new("frozen_editor_notice"))
                 .collapsible(false)

@@ -12,8 +12,9 @@ fn the_name_pill_and_the_add_pill_share_one_height() {
     let highlight = egui::Color32::from_rgb(200, 90, 40);
     let mut rects = Vec::new();
     let mut fills = Vec::new();
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        let ctx = &ui.ctx().clone();
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             for selected in [false, true] {
                 let r = draw_track_name_button(ui, selected, highlight, "Bass", None, None);
                 fills.push(fill_of(ctx, &r));
@@ -39,6 +40,6 @@ fn the_name_pill_and_the_add_pill_share_one_height() {
     assert!(rects[2].width() < NAME_COL_WIDTH, "{:?}", rects[2]);
     assert_eq!(fills[0], Some(egui::Color32::TRANSPARENT));
     assert_eq!(fills[1], Some(highlight));
-    let daw_base = ctx.style().visuals.widgets.inactive.bg_fill;
+    let daw_base = ctx.global_style().visuals.widgets.inactive.bg_fill;
     assert_eq!(fills[2], Some(daw_base));
 }

@@ -329,7 +329,8 @@ mod tests {
                 salt: 1,
                 live: true,
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                let ctx = &ui.ctx().clone();
                 egui::Area::new(egui::Id::new("ruler_rig"))
                     .fixed_pos(origin)
                     .show(ctx, |ui| ruler(ui, cx, 368.0));

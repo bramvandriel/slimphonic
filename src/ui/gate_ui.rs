@@ -363,8 +363,8 @@ mod layout_tests {
                 )),
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     draw_panel(ui, slot);
                 });
             },
@@ -548,7 +548,7 @@ mod layout_tests {
     #[test]
     fn the_sidechain_pane_is_inactive_without_a_source_and_active_with_one() {
         let ctx = crate::fonts::context();
-        let visuals = ctx.style().visuals.clone();
+        let visuals = ctx.global_style().visuals.clone();
         let look = crate::ui::widgets::inactive_look(&visuals);
         let without = run_panel(&ctx, &slot(false));
         assert_eq!(sidechain_title_colour(&without), look.text);

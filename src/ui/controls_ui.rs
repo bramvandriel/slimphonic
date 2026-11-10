@@ -53,7 +53,7 @@ impl SlimphonicApp {
         dialog_popup_with(ui, id, &mut open, &button, DIALOG_WIDTH, |ui| {
             // The plain theme, not the popup's menu look: pills and labels,
             // not menu entries.
-            *ui.style_mut() = (*ui.ctx().style()).clone();
+            *ui.style_mut() = (*ui.ctx().global_style()).clone();
             ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                 ui.set_min_width(DIALOG_WIDTH);
                 popup_title(ui, "Controls");
@@ -345,8 +345,8 @@ mod tests {
             events,
             ..Default::default()
         };
-        let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 draw_controls_dialog(ui, scheme);
             });
         });
@@ -518,8 +518,8 @@ mod tests {
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.dialogs.controls_popup_open = true;
         for _ in 0..3 {
-            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-                app.draw_top_bar(ctx)
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                app.draw_top_bar(ui)
             });
         }
         let rect = ctx
@@ -536,8 +536,8 @@ mod tests {
     #[test]
     fn the_tight_pills_are_narrower_than_the_generous_ones() {
         let ctx = crate::fonts::context();
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let labels = ["Shift+click", "Double-click", "Shift+RMB"];
                 let old = pill_width_for(ui, &labels);
                 let tight = pill_width_tight(ui, &["Double-click"]);
@@ -571,7 +571,7 @@ mod tests {
             let pos = *alt + egui::vec2(4.0, 4.0);
             // One move, then rest: a move every frame never lets the hover delay pass, and the
             // frames' clock is too slow for the delay itself.
-            ctx.style_mut(|s| s.interaction.tooltip_delay = 0.0);
+            ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
             let mut drawn = frame(&ctx, &mut scheme, vec![egui::Event::PointerMoved(pos)]);
             for _ in 0..5 {
                 drawn = frame(&ctx, &mut scheme, Vec::new());

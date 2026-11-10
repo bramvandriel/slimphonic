@@ -720,7 +720,7 @@ fn canvas_gestures(
     });
     // Keys, while the canvas has the pointer or was pressed last and no
     // text field takes them.
-    let keys = (state.focused || resp.hovered()) && !ui.ctx().wants_keyboard_input();
+    let keys = (state.focused || resp.hovered()) && !ui.ctx().egui_wants_keyboard_input();
     if keys {
         let delete = ui.input_mut(|i| {
             i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
@@ -960,7 +960,8 @@ pub(super) mod tests {
                 &mut self.inspected,
                 self.typing,
             );
-            let _ = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+                let ctx = &ui.ctx().clone();
                 egui::Area::new(egui::Id::new("rig"))
                     .fixed_pos(egui::pos2(10.0, 10.0))
                     .show(ctx, |ui| {
@@ -1113,6 +1114,7 @@ pub(super) mod tests {
         for _ in 0..6 {
             rig.frame(vec![egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
                 delta: egui::vec2(0.0, 30.0),
                 modifiers: egui::Modifiers::NONE,
             }]);

@@ -143,7 +143,7 @@ pub(super) fn frame(
         events,
         ..Default::default()
     };
-    let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_file_browser(ctx));
+    let output = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_file_browser(ui));
     let mut out = Vec::new();
     output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
     out
@@ -338,7 +338,7 @@ fn colors_of(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) -> Vec<
         time: Some(ctx.input(|i| i.time) + 0.1),
         ..Default::default()
     };
-    let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_file_browser(ctx));
+    let output = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_file_browser(ui));
     let mut out = Vec::new();
     output
         .shapes
@@ -1444,7 +1444,7 @@ mod plugin_tab {
             events: all,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_file_browser(ctx));
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_file_browser(ui));
     }
 
     fn enter() -> egui::Event {

@@ -4,18 +4,15 @@ use super::*;
 
 /// The wrapper bar's panel: the default top panel's frame with 2 pt more room above the
 /// tabs, and no separator line under it (the tab strip's own baseline is the only line).
-pub(in crate::ui) fn wrapper_bar_panel(
-    ctx: &egui::Context,
-    id: &'static str,
-) -> egui::TopBottomPanel {
-    let frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
+pub(in crate::ui) fn wrapper_bar_panel(ctx: &egui::Context, id: &'static str) -> egui::Panel {
+    let frame = egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin {
         left: 8,
         right: 8,
         top: 4,
         bottom: 2,
     });
-    egui::TopBottomPanel::top(id)
-        .exact_height(WRAPPER_BAR_HEIGHT)
+    egui::Panel::top(id)
+        .exact_size(WRAPPER_BAR_HEIGHT)
         .frame(frame)
         .show_separator_line(false)
 }

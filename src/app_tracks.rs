@@ -124,7 +124,7 @@ impl EditorEscape {
     /// Whether it reported one.
     pub(crate) fn report_if_pressed(ctx: &egui::Context) -> bool {
         let pressed =
-            !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if pressed {
             ctx.data_mut(|d| d.insert_temp(Self::id(), true));
         }
@@ -1041,7 +1041,8 @@ impl SlimphonicApp {
     /// edit. (Escape in an editor window is reported by the window itself,
     /// `EditorEscape`. No click and no focus change ever closes an editor.)
     pub(crate) fn editor_close_requests(&self, ctx: &egui::Context) -> bool {
-        !ctx.wants_keyboard_input() && ctx.input(|i| i.focused && i.key_pressed(egui::Key::Escape))
+        !ctx.egui_wants_keyboard_input()
+            && ctx.input(|i| i.focused && i.key_pressed(egui::Key::Escape))
     }
 
     /// Run once per frame after every window drew: applies

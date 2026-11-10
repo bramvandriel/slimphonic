@@ -74,7 +74,8 @@ mod tests {
             ..Default::default()
         };
         let mut seen = None;
-        let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+            let ctx = &ui.ctx().clone();
             seen = Some(OsFileDrop::capture(ctx))
         });
         let drop = seen.unwrap();

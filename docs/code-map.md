@@ -83,7 +83,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `lock_discipline_tests.rs` | Test-only: proves the GUI never takes an audio lock and structural edits hold one only for a pointer swap. | `src/audio/CLAUDE.md` |
 | `lock.rs` | Poison-tolerant `Mutex` access and `AudioMutex` (`try_lock_audio` / `lock_structural`). | `src/audio/CLAUDE.md` |
 | `loop_range.rs` | The song's loop range: a content-free placed clip on the timeline, and where Play starts. | `docs/session-model.md` |
-| `main.rs` | Type definitions (`SlimphonicApp`, `Track`, `TrackKind`, ...) and the top-level `eframe::App::update` glue. | `docs/session-model.md` |
+| `main.rs` | Type definitions (`SlimphonicApp`, `Track`, `TrackKind`, ...) and the top-level `eframe::App::ui` glue. | `docs/session-model.md` |
 | `metering.rs` | Allocation-free level metering: peak/RMS dBFS, A-weighted RMS, momentary LUFS, VU ballistics. | `src/audio/CLAUDE.md` |
 | `lane_owner.rs` | `LaneOwner` (a track, one clip-bound automation lane of a MIDI clip, or the tempo row): who owns a lane of clip instances; the drag payload, the move/remove/duplicate helpers and `all_automation_instances()` / `instances_mut(owner)` go through it. A drag never crosses owner kinds (`drag_may_cross_to`). | `docs/session-model.md` |
 | `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (with release velocity and per-note expressions), clip-bound automation lanes, per-clip view state, the editor's runtime fields (placement, play range, playhead; not saved). | `docs/session-model.md` |

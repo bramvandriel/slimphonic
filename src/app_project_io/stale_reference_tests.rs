@@ -44,10 +44,12 @@ fn an_unreadable_project_fails_with_a_dialog_and_keeps_the_open_one() {
         }
         // A new egui window lays itself out on its first frame and
         // paints from the second.
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             app.draw_open_failure(ctx)
         });
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             app.draw_open_failure(ctx)
         });
         assert!(out
@@ -63,7 +65,10 @@ fn an_unreadable_project_fails_with_a_dialog_and_keeps_the_open_one() {
             repeat: false,
             modifiers: Default::default(),
         });
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_open_failure(ctx));
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            app.draw_open_failure(ctx)
+        });
         assert!(app.dialogs.open_failure.is_none(), "dismissed");
         let _ = std::fs::remove_dir_all(&dir);
     });

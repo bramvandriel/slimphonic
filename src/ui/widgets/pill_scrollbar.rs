@@ -14,7 +14,7 @@
 
 use eframe::egui;
 
-use super::{claim_wheel, commit_control_edit};
+use super::{claim_wheel, commit_control_edit, raw_scroll_delta};
 use crate::effects::EffectControl;
 
 /// The gutter's thickness: the pill's too.
@@ -192,7 +192,10 @@ pub(crate) fn control_pill_scrollbar(
         }
     }
     if response.hovered() {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y + i.raw_scroll_delta.x);
+        let scroll = ui.input(|i| {
+            let d = raw_scroll_delta(i);
+            d.y + d.x
+        });
         if scroll != 0.0 {
             after = match entries {
                 // One entry per wheel event, like the note selector.
@@ -286,8 +289,8 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     control_pill_scrollbar(
                         ui,
                         egui::Id::new("bar"),

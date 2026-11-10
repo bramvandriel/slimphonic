@@ -541,7 +541,8 @@ fn the_lead_in_runs_from_the_song_start_to_the_first_clip_at_its_first_value() {
     let view = crate::ui::timeline::TimelineView::new(4.0, 0.0, 4.0);
     let ctx = crate::fonts::context();
     let mut shapes = Vec::new();
-    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        let ctx = &ui.ctx().clone();
         let painter = ctx.layer_painter(egui::LayerId::background());
         draw_automation_instances(
             &painter,
@@ -556,7 +557,8 @@ fn the_lead_in_runs_from_the_song_start_to_the_first_clip_at_its_first_value() {
             None,
         );
     });
-    let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
+    let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        let ctx = &ui.ctx().clone();
         let painter = ctx.layer_painter(egui::LayerId::background());
         draw_automation_instances(
             &painter,
@@ -607,7 +609,8 @@ fn a_placed_automation_clip_is_drawn_in_the_colour_it_is_given() {
     let color = egui::Color32::from_rgb(10, 200, 30);
     let mut found = false;
     for _ in 0..2 {
-        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let ctx = &ui.ctx().clone();
             let painter = ctx.layer_painter(egui::LayerId::background());
             draw_automation_instances(
                 &painter,

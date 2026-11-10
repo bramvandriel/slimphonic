@@ -22,8 +22,8 @@ fn drop_files(app: &mut SlimphonicApp, files: &[&PathBuf]) {
             .collect(),
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+        app.draw_central_panel(ui);
     });
 }
 

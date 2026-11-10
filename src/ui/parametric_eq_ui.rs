@@ -1655,8 +1655,8 @@ mod gain_state_tests {
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.visuals_mut().selection.bg_fill = ACCENT;
                     ui.set_width(PANEL_WIDTH);
                     draw_band_readout(ui, 0, controls, 0, read_band(controls, 0));
@@ -1787,8 +1787,8 @@ mod polish_tests {
         bands[1].kind = BandType::Off;
         let history = HeatmapHistory::new();
         let columns = vec![-30.0_f32; DISPLAY_COLUMNS];
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.visuals_mut().selection.bg_fill = ACCENT;
                 let rect =
                     egui::Rect::from_min_size(egui::pos2(10.0, 30.0), egui::vec2(700.0, 300.0));
@@ -1895,8 +1895,8 @@ mod polish_tests {
         band_control(&controls, 0, SLOT_TYPE)
             .value
             .set(kind.to_param_value());
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.set_width(PANEL_WIDTH);
                 draw_band_readout(ui, 0, &controls, 0, read_band(&controls, 0));
             });

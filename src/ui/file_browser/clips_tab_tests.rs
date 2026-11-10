@@ -32,7 +32,7 @@ fn frame(
         events,
         ..Default::default()
     };
-    let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_file_browser(ctx));
+    let output = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_file_browser(ui));
     texts(&output.shapes)
 }
 
@@ -390,8 +390,8 @@ fn dot_of(app: &SlimphonicApp, id: u64) -> egui::Color32 {
     let _ = crate::headless_frame::run_frame(
         &crate::fonts::context(),
         egui::RawInput::default(),
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 out = automation_clip_color(ui, &app.tracks, &app.tempo_row.instances, id);
             });
         },

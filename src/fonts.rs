@@ -32,11 +32,11 @@ pub(crate) fn font_definitions() -> FontDefinitions {
 /// Every text style at the app's one font size (`UI_FONT_SIZE`), as the window sets it at start-up:
 /// egui's defaults (12.5 body, 18 heading, ...) lay a panel out narrower than it really is.
 pub(crate) fn apply_text_style_sizes(ctx: &egui::Context) {
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.global_style()).clone();
     for font_id in style.text_styles.values_mut() {
         font_id.size = crate::UI_FONT_SIZE;
     }
-    ctx.set_style(style);
+    ctx.set_global_style(style);
 }
 
 /// The scale the window runs at, for the headless contexts below: a glyph's advance snaps to a
@@ -97,8 +97,8 @@ pub(crate) fn ui_breathing_room(ctx: &egui::Context) -> f32 {
 /// one pass after they are set.
 pub(crate) fn sync_button_padding(ctx: &egui::Context) {
     let padding = BUTTON_BASE_PAD + ui_breathing_room(ctx);
-    if (ctx.style().spacing.button_padding.x - padding).abs() > 1e-3 {
-        ctx.style_mut(|s| s.spacing.button_padding.x = padding);
+    if (ctx.global_style().spacing.button_padding.x - padding).abs() > 1e-3 {
+        ctx.global_style_mut(|s| s.spacing.button_padding.x = padding);
     }
 }
 
@@ -113,7 +113,8 @@ pub(crate) fn missing_glyphs(fonts: FontDefinitions, chars: &[char]) -> Vec<char
     // Fonts are applied at the start of the next pass.
     let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |_| {});
     let mut missing = Vec::new();
-    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        let ctx = &ui.ctx().clone();
         missing = chars
             .iter()
             .copied()
@@ -157,7 +158,10 @@ mod tests {
         });
         assert!((room - two_spaces).abs() < 0.01, "{room} vs {two_spaces}");
         assert!(room > 4.0 && room < 14.0, "implausible room {room}");
-        assert_eq!(ctx.style().spacing.button_padding.x, BUTTON_BASE_PAD + room);
+        assert_eq!(
+            ctx.global_style().spacing.button_padding.x,
+            BUTTON_BASE_PAD + room
+        );
     }
 
     #[test]

@@ -494,8 +494,8 @@ mod layout_tests {
     ) -> (egui::FullOutput, egui::Vec2) {
         let mut size = egui::Vec2::ZERO;
         let out =
-            crate::headless_frame::run_frame(ctx, egui::RawInput { events, ..screen() }, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            crate::headless_frame::run_frame(ctx, egui::RawInput { events, ..screen() }, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     size = draw_panel(ui, slot);
                 });
             });
@@ -627,7 +627,7 @@ mod layout_tests {
         };
 
         let ctx = crate::fonts::context();
-        let visuals = ctx.style().visuals.clone();
+        let visuals = ctx.global_style().visuals.clone();
         let look = crate::ui::widgets::inactive_look(&visuals);
         let slot = slot();
         let (out, _) = run_panel(&ctx, &slot, Vec::new());
@@ -679,7 +679,7 @@ mod layout_tests {
     fn the_graph_is_as_wide_as_the_compress_pane() {
         let ctx = crate::fonts::context();
         let (out, _) = run_panel(&ctx, &slot(), Vec::new());
-        let accent = ctx.style().visuals.selection.bg_fill;
+        let accent = ctx.global_style().visuals.selection.bg_fill;
         let compress = plates(&out, accent)
             .into_iter()
             .find(|p| p.contains(find_text(&out.shapes, "COMPRESS").unwrap().center()))
@@ -800,8 +800,8 @@ mod layout_tests {
         );
 
         let gate = tapped_slot("Gate", crate::ui::gate_ui::probe_controls());
-        let out = crate::headless_frame::run_frame(&ctx, screen(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let out = crate::headless_frame::run_frame(&ctx, screen(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 crate::ui::gate_ui::draw_panel(ui, &gate);
             });
         });

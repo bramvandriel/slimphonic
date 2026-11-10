@@ -1012,7 +1012,7 @@ impl SlimphonicApp {
 
     /// Ctrl+Shift+E, unless a text field has the keyboard.
     pub(crate) fn handle_export_shortcut(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() {
             return;
         }
         let pressed =
@@ -1726,8 +1726,8 @@ mod tests {
                 events: pointer.map(egui::Event::PointerMoved).into_iter().collect(),
                 ..Default::default()
             };
-            crate::headless_frame::run_frame(ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            crate::headless_frame::run_frame(ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     ui.horizontal(|ui| {
                         pill_choices(ui, &["One", "Two"], &[false, false], &enabled);
                     });
@@ -1932,7 +1932,10 @@ mod tests {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_export_dialog(ctx));
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            app.draw_export_dialog(ctx)
+        });
     }
 
     fn test_app() -> SlimphonicApp {
@@ -2121,8 +2124,8 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     *rect = lufs_field(ui, target, 150.0).rect;
                 });
             });
@@ -2218,7 +2221,8 @@ mod tests {
                 events: vec![key(egui::Key::E, both)],
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                let ctx = &ui.ctx().clone();
                 app.handle_export_shortcut(ctx)
             });
             assert!(app.export_dialog.is_some());
@@ -2247,7 +2251,8 @@ mod tests {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
                         ..Default::default()
                     };
-                    let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+                    let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                        let ctx = &ui.ctx().clone();
                         app.draw_export_dialog(ctx)
                     });
                     text = painted_text(&out);

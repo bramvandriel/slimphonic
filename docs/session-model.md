@@ -120,7 +120,7 @@ Paths are relative to `src/`.
 | `app_undo/effect_chain_undo_tests.rs` | Test-only: effect-chain add, remove and reorder as undo steps, on a track and on Master. |
 | `app_web_catalog.rs` | The plugin catalogue's session model: catalogue, one `InstallJob` per entry, `status_of`; also in `src/web_catalog/CLAUDE.md`. |
 | `app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`; no network. |
-| `main.rs` | Type definitions (`Track`, `TrackKind`, `SlimphonicApp`, ...), shared UI constants and the top-level `eframe::App::update` glue. |
+| `main.rs` | Type definitions (`Track`, `TrackKind`, `SlimphonicApp`, ...), shared UI constants and the top-level `eframe::App::ui` glue. |
 
 ### Session modules
 
@@ -189,7 +189,7 @@ shapes almost everything here is built from. `main.rs` itself now
 holds only type *definitions* (`Track`/`TrackKind`, `SlimphonicApp`,
 `InstrumentSlot`, `RouteEdge`/`RouteTarget`, `ClipRef`,
 `DragPayload`, the per-kind clip/instance structs, ...) plus
-`SlimphonicApp`'s own top-level `eframe::App::update`/generic glue —
+`SlimphonicApp`'s own top-level `eframe::App::ui`/generic glue —
 the actual *behavior*, split by domain into `app_*.rs` (`plans/
 S.MainRsRefactor.md`, a pure file move with no behavior change):
 - `app_tracks.rs` — track/instrument/effect lifecycle: add/remove/

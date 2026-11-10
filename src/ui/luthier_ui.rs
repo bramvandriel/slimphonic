@@ -2644,8 +2644,8 @@ mod tests {
     ) -> egui::Vec2 {
         let ctx = crate::fonts::context();
         let mut size = egui::Vec2::ZERO;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 ui.set_width(width);
                 let mut shown = workshop;
                 let mut sel = selection;
@@ -2700,7 +2700,8 @@ mod tests {
                             output = Some(crate::headless_frame::run_frame(
                                 &ctx,
                                 input.clone(),
-                                |ctx| {
+                                |ui| {
+                                    let ctx = &ui.ctx().clone();
                                     egui::Area::new(egui::Id::new("luthier_test"))
                                         .fixed_pos(egui::Pos2::ZERO)
                                         .show(ctx, |ui| {
@@ -2772,7 +2773,8 @@ mod tests {
                             output = Some(crate::headless_frame::run_frame(
                                 &ctx,
                                 input.clone(),
-                                |ctx| {
+                                |ui| {
+                                    let ctx = &ui.ctx().clone();
                                     egui::Area::new(egui::Id::new("luthier_test"))
                                         .fixed_pos(egui::Pos2::ZERO)
                                         .show(ctx, |ui| {
@@ -3128,8 +3130,8 @@ mod tests {
         let ctx = crate::fonts::context();
         assert!(!workshop_on(&ctx, 7));
         let mut toggled = None;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 toggled = draw_luthier_panel(ui, &controls, None, 7, None);
             });
         });
@@ -3171,8 +3173,8 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     draw_luthier_panel(ui, &controls, None, 4, None);
                 });
             });
@@ -3339,7 +3341,7 @@ mod tests {
     fn panel_size_in_app(ppp: f32) -> egui::Vec2 {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(ppp);
-        ctx.style_mut(|s| {
+        ctx.global_style_mut(|s| {
             s.text_styles
                 .values_mut()
                 .for_each(|f| f.size = crate::UI_FONT_SIZE)
@@ -3349,8 +3351,8 @@ mod tests {
         crate::fonts::sync_button_padding(&ctx);
         let controls = controls();
         let mut size = egui::Vec2::ZERO;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let mut workshop = false;
                 let mut selection = Selection::default();
                 size = draw_panel(ui, &controls, None, 0, None, &mut workshop, &mut selection)
@@ -3506,8 +3508,8 @@ mod tests {
                 out = Some(crate::headless_frame::run_frame(
                     &ctx,
                     input.clone(),
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                    |ui| {
+                        egui::CentralPanel::default().show_inside(ui, |ui| {
                             draw_luthier_panel(ui, &handle.controls, None, 1, None);
                         });
                     },
@@ -3556,7 +3558,7 @@ mod tests {
             let placed = count == 3;
             assert_eq!(paints_accent_in(&shapes, pill), placed, "{count} strings");
             // The inactive look's pill grey, not egui's disabled fade.
-            let grey = crate::ui::widgets::inactive_look(&ctx.style().visuals).pill;
+            let grey = crate::ui::widgets::inactive_look(&ctx.global_style().visuals).pill;
             let greyed = shapes.iter().any(|shape| {
                 matches!(shape, egui::Shape::Rect(r) if r.rect.contains(pill.center()) && r.fill == grey)
             });

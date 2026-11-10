@@ -1055,7 +1055,7 @@ const SHORTCUTS: super::ShortcutGroups = &[
 fn shortcuts_help(ctx: &egui::Context, salt: usize) {
     let open_id = egui::Id::new(("groovebox_shortcuts_open", salt));
     let mut open: bool = ctx.data(|d| d.get_temp(open_id)).unwrap_or(false);
-    if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+    if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::F1)) {
         open = !open;
     }
     super::shortcuts_window(
@@ -1430,8 +1430,8 @@ pub(crate) fn measure_panel_size(groovebox: &Groovebox, meter: TimeSignature) ->
     // Two passes: combo boxes and the bar settle their widths on the second.
     let fonts = crate::fonts::context();
     for _ in 0..2 {
-        let _ = crate::headless_frame::run_frame(&fonts, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&fonts, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let panel = GrooveboxCtx {
                     meter,
                     tempo_bpm: 120.0,

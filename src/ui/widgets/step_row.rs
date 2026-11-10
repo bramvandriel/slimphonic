@@ -389,8 +389,12 @@ pub(crate) fn step_row(
             begun: false,
         });
         ui.memory_mut(|m| match drag {
-            Some(d) => m.data.insert_temp(drag_id, d),
-            None => m.data.remove::<CellDrag>(drag_id),
+            Some(d) => {
+                m.data.insert_temp(drag_id, d);
+            }
+            None => {
+                m.data.remove::<CellDrag>(drag_id);
+            }
         });
     }
     if response.dragged_by(egui::PointerButton::Primary) {
@@ -833,8 +837,8 @@ mod tests {
             let (steps, length, group, gate) =
                 (&mut self.steps, self.length, self.group, self.gate);
             let lanes = &mut self.lanes;
-            let output = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let output = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     let rect = egui::Rect::from_min_size(ORIGIN, step_row_size(steps.len(), group));
                     let lanes = lanes.as_mut().map(|(pitch, pan)| StepLanes { pitch, pan });
                     response = Some(step_row(

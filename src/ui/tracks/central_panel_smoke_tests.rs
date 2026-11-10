@@ -39,9 +39,10 @@ pub(super) fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<eg
         events,
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
+    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+        let ctx = &ui.ctx().clone();
         app.update_eraser(ctx);
-        app.draw_central_panel(ctx);
+        app.draw_central_panel(ui);
     });
 }
 
@@ -142,9 +143,9 @@ pub(super) fn both_panes(
             screen_rect: Some(screen),
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            app.draw_mixer(ctx);
-            app.draw_central_panel(ctx);
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            app.draw_mixer(ui);
+            app.draw_central_panel(ui);
         });
     }
     let mixer = ctx
@@ -174,8 +175,8 @@ pub(super) fn painted_texts(
         events,
         ..Default::default()
     };
-    let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
-        app.draw_central_panel(ctx);
+    let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+        app.draw_central_panel(ui);
     });
     let mut texts = Vec::new();
     for clipped in &output.shapes {
@@ -196,8 +197,8 @@ pub(super) fn frame_ctrl_d(app: &mut SlimphonicApp, ctx: &egui::Context) {
         events: ctrl_d(),
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+        app.draw_central_panel(ui);
     });
 }
 
@@ -225,8 +226,8 @@ pub(super) fn layout_at(
             screen_rect: Some(screen),
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            app.draw_central_panel(ctx);
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            app.draw_central_panel(ui);
         });
     }
     TracksLayoutProbe::last(ctx)
@@ -271,8 +272,8 @@ pub(super) fn click_with(
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            app.draw_central_panel(ctx);
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            app.draw_central_panel(ui);
         });
     };
     let event = |pressed| egui::Event::PointerButton {
@@ -320,8 +321,8 @@ pub(super) fn frame_at(
         events,
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-        app.draw_central_panel(ctx);
+    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+        app.draw_central_panel(ui);
     });
 }
 
@@ -429,8 +430,8 @@ pub(super) fn drag_with(
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
-            app.draw_central_panel(ctx);
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            app.draw_central_panel(ui);
         });
     };
     let t0 = ctx.input(|i| i.time) + 1.0;

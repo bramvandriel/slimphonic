@@ -83,8 +83,8 @@ impl Window {
             ..self.panel
         };
         let mut output = WindowOutput::default();
-        let full = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let full = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 output = generator_ui::window_body(ui, clip, &panel);
             });
         });
@@ -352,6 +352,7 @@ fn alt_wheel_over_a_step_changes_its_level_in_groovebox_and_schrittmacher() {
     };
     let notch = |up: bool| egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
+        phase: egui::TouchPhase::Move,
         delta: egui::vec2(0.0, if up { 1.0 } else { -1.0 }),
         modifiers: alt,
     };
@@ -557,7 +558,10 @@ fn the_piano_roll_window_loop_draws_a_generator_editor_and_applies_its_edits() {
                 )),
                 ..Default::default()
             },
-            |ctx| app.draw_piano_roll_windows(ctx),
+            |ui| {
+                let ctx = &ui.ctx().clone();
+                app.draw_piano_roll_windows(ctx)
+            },
         );
         texts = output
             .shapes
@@ -617,8 +621,8 @@ fn the_panel_fits_its_measured_size_and_never_balloons() {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
                 ..Default::default()
             };
-            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     used = generator_ui::draw_panel(
                         ui,
                         &clip,
@@ -661,8 +665,8 @@ fn the_rows_set_the_width_and_the_preset_bar_has_room_for_a_name() {
         clip.generator = Some(GeneratorKind::Schrittmacher.init());
         clip.rerender_generator(TimeSignature::COMMON);
         let mut found = None;
-        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let size = generator_ui::draw_panel(
                     ui,
                     &clip,

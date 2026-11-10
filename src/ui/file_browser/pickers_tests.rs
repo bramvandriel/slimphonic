@@ -23,8 +23,8 @@ fn a_pickable_folder_selects_on_click_and_confirms_on_double_click() {
         };
         let mut pick = FolderPick::None;
         let mut name = String::new();
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 pick = draw_folder_browser(
                     ui,
                     &root,

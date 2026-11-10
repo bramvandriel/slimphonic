@@ -415,7 +415,7 @@ impl SlimphonicApp {
     /// Ctrl/Cmd+G and Ctrl/Cmd+Shift+G on the selected tracks, main window
     /// only, never while a text field has keyboard focus.
     pub(crate) fn handle_group_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() {
             return;
         }
         let Some(key) = ctx.input(group_key) else {

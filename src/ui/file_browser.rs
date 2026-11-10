@@ -181,8 +181,8 @@ fn browser_filter_box(ui: &mut egui::Ui, text: &mut String) -> (egui::Response, 
 pub(crate) const BROWSER_TAB_LABELS: [&str; 4] = ["Samples", "Instruments", "Effects", "Clips"];
 
 /// The Browser's narrowest width: the tab strip squeezed to one space of padding each side
-/// (233 pt measured by `widgets/tabs.rs`, plus 4 pt of margin).
-pub(crate) const BROWSER_MIN_WIDTH: f32 = 237.0;
+/// (234 pt measured by `widgets/tabs.rs`, plus 4 pt of margin).
+pub(crate) const BROWSER_MIN_WIDTH: f32 = 238.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum LeftTab {
@@ -286,16 +286,17 @@ pub(crate) fn row_text_color(
 
 impl SlimphonicApp {
     /// The Browser: Samples/Instruments/Effects/Clips tabs.
-    pub(crate) fn draw_file_browser(&mut self, ctx: &egui::Context) {
+    pub(crate) fn draw_file_browser(&mut self, ui: &mut egui::Ui) {
+        let ctx = &ui.ctx().clone();
         let side_panel_frame =
-            egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::same(8));
+            egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::same(8));
 
-        let browser_panel_response = egui::SidePanel::left("file_browser")
+        let browser_panel_response = egui::Panel::left("file_browser")
             .resizable(true)
-            .default_width(200.0)
-            .width_range(BROWSER_MIN_WIDTH..=400.0)
+            .default_size(200.0)
+            .size_range(BROWSER_MIN_WIDTH..=400.0)
             .frame(side_panel_frame)
-            .show(ctx, |ui| {
+            .show_inside(ui, |ui| {
                 let tabs = [
                     LeftTab::Samples,
                     LeftTab::Instruments,

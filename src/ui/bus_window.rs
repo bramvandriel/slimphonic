@@ -572,9 +572,10 @@ pub(crate) fn draw_bus_window(
         .with_active(true);
     let builder = placements.place(builder, key, viewport, WINDOW_SIZE);
     let mut action = None;
-    ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
+    ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
+        let ctx = &ui.ctx().clone();
         placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
             action = bus_window_body(ui, view);
         });
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -716,8 +717,8 @@ mod tests {
             arm: None,
         };
         let order = |view: &BusView, wanted: &[&str]| -> Vec<String> {
-            let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
                     bus_window_body(ui, view);
                 });
             });
@@ -765,8 +766,8 @@ mod tests {
             arm: None,
         };
         let mut rows = Vec::new();
-        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 assert_eq!(bus_window_body(ui, &view), None);
                 rows.push(ui.min_rect());
             });
@@ -863,8 +864,8 @@ mod tests {
             }
         }
         let ctx = crate::fonts::context();
-        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
                 let _ = bus_window_body(ui, view);
             });
         });

@@ -23,9 +23,9 @@ fn bench_gui_frame() {
             screen_rect: Some(screen),
             ..Default::default()
         };
-        let output = crate::headless_frame::run_frame(&ctx, input, |ctx| {
-            app.draw_mixer(ctx);
-            app.draw_central_panel(ctx);
+        let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            app.draw_mixer(ui);
+            app.draw_central_panel(ui);
         });
         let meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
         std::hint::black_box(meshes.len());
