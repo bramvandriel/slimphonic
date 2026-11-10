@@ -1125,7 +1125,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         let stroke_color = if selected {
             crate::theme::palette().selection_stroke
         } else {
-            visuals.extreme_bg_color
+            accent
         };
         grid_painter.rect_stroke(
             r,

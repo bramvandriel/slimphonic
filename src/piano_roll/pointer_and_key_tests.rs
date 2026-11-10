@@ -791,17 +791,11 @@ fn the_piano_roll_refuses_a_generator_clip() {
     Harness::new().frame(&mut clip, Vec::new());
 }
 
-#[test]
-fn a_selected_note_keeps_its_velocity_fill() {
+/// The rects the panel paints for `clip` in a real frame (the second pass, after layout).
+fn painted_rects(clip: &mut MidiClip) -> Vec<egui::epaint::RectShape> {
     let ctx = crate::fonts::context();
-    let mut clip = MidiClip::new(1, "Keys".to_string());
-    let mut loud = note(1, 60, 0.0, 1.0);
-    loud.velocity = 127;
-    clip.notes = vec![loud];
-    clip.selected_notes = [1].into_iter().collect();
     let mut snap_enabled = true;
     let mut rects = Vec::new();
-    // The first pass lays out; the shapes are the last pass's.
     for _ in 0..2 {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -814,7 +808,7 @@ fn a_selected_note_keeps_its_velocity_fill() {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_panel(
                     ui,
-                    &mut clip,
+                    clip,
                     TimeSignature::COMMON,
                     &[],
                     None,
@@ -839,7 +833,24 @@ fn a_selected_note_keeps_its_velocity_fill() {
             })
             .collect();
     }
-    let palette = crate::theme::palette();
+    rects
+}
+
+/// A velocity-127 note, whose fill is near-white and so identifies its rect in the shapes.
+fn loud_clip(selected: bool) -> MidiClip {
+    let mut clip = MidiClip::new(1, "Keys".to_string());
+    let mut loud = note(1, 60, 0.0, 1.0);
+    loud.velocity = 127;
+    clip.notes = vec![loud];
+    if selected {
+        clip.selected_notes = [1].into_iter().collect();
+    }
+    clip
+}
+
+#[test]
+fn a_selected_note_keeps_its_velocity_fill() {
+    let rects = painted_rects(&mut loud_clip(true));
     let filled = rects
         .iter()
         .find(|r| r.fill == egui::Color32::WHITE)
@@ -847,9 +858,43 @@ fn a_selected_note_keeps_its_velocity_fill() {
     assert!(
         rects
             .iter()
-            .any(|r| r.rect == filled.rect && r.stroke.color == palette.selection_stroke),
+            .any(|r| r.rect == filled.rect
+                && r.stroke.color == crate::theme::palette().selection_stroke),
         "and outlined as selected"
     );
+}
+
+#[test]
+fn the_outline_never_draws_outside_the_note() {
+    let rects = painted_rects(&mut loud_clip(false));
+    let filled = rects
+        .iter()
+        .find(|r| r.fill == egui::Color32::WHITE)
+        .expect("the note is filled");
+    let outline = rects
+        .iter()
+        .find(|r| r.rect == filled.rect && r.stroke.width > 0.0)
+        .expect("and outlined");
+    assert_eq!(outline.stroke_kind, egui::StrokeKind::Inside);
+    assert_eq!(outline.stroke.width, crate::theme::BORDER_WIDTH);
+}
+
+#[test]
+fn a_selected_note_is_outlined_near_white_and_an_unselected_one_in_the_accent() {
+    let palette = crate::theme::palette();
+    for (selected, colour) in [(true, palette.selection_stroke), (false, palette.clip_fill)] {
+        let rects = painted_rects(&mut loud_clip(selected));
+        let filled = rects
+            .iter()
+            .find(|r| r.fill == egui::Color32::WHITE)
+            .expect("the note is filled");
+        assert!(
+            rects
+                .iter()
+                .any(|r| r.rect == filled.rect && r.stroke.color == colour),
+            "selected {selected}: outline colour"
+        );
+    }
 }
 
 /// The keys of the scheme's value drag held down, whatever the scheme and desktop.

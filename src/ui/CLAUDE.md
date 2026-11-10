@@ -328,7 +328,8 @@ comment on the line.
 ## Selection visuals
 
 A selected clip or note is outlined 1 px in `palette().selection_stroke` (the brightest
-grey, the clip-text tone); a selected note is only outlined (its fill shows its velocity by
+grey, the clip-text tone); a note's outline is drawn inside its edge (`StrokeKind::Inside`), near-white
+when selected and the pure accent (`clip_fill`) when not, no glow; a selected note is only outlined (its fill shows its velocity by
 `widgets::level_fill`, the Groovebox colour law); its velocity bar and the selected EQ band
 fill with `selection_fill` (the five note lanes' bars too). There is no yellow `selected_note` any more. The Tracks
 ruler's clip-range band is `daw_accent` at 0.35.
