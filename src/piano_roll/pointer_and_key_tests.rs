@@ -1146,3 +1146,98 @@ fn double_click_on_empty_space_leaves_one_new_note() {
         assert_eq!(clip.notes.len(), 3, "the first click's note stays");
     });
 }
+
+/// Draws the panel into `size` of a larger screen, so anything past the window's bottom is still
+/// painted (and found), twice (the second frame has settled sizes). Returns the lowest painted
+/// bottom (each shape cut to its clip) and the bottom of the space the panel used.
+fn panel_bottoms(lane: LowerLane, size: egui::Vec2) -> (f32, f32) {
+    let ctx = crate::fonts::context();
+    let mut clip = MidiClip::new(1, "fit".into());
+    clip.lower_lane = lane;
+    let mut snap = true;
+    let mut used_bottom = 0.0;
+    let mut shapes = Vec::new();
+    for frame in 0..2 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 1000.0),
+            )),
+            time: Some(frame as f64 * 0.05),
+            ..Default::default()
+        };
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let used = ui.scope_builder(egui::UiBuilder::new().max_rect(window), |ui| {
+                draw_panel(
+                    ui,
+                    &mut clip,
+                    TimeSignature::COMMON,
+                    &[],
+                    None,
+                    EditorTime::default(),
+                    &[],
+                    &[],
+                    4,
+                    None,
+                    &mut snap,
+                    |_| false,
+                    |_, _| {},
+                    |_| {},
+                );
+            });
+            used_bottom = used.response.rect.bottom();
+        });
+        shapes = out.shapes;
+    }
+    let lowest = shapes
+        .iter()
+        .map(|s| {
+            s.shape
+                .visual_bounding_rect()
+                .bottom()
+                .min(s.clip_rect.bottom())
+        })
+        .fold(0.0, f32::max);
+    (lowest, used_bottom)
+}
+
+fn every_lower_lane() -> Vec<LowerLane> {
+    use crate::midi_clip::NoteExpressionKind::{Brightness, Pan, Pressure, Tuning};
+    vec![
+        LowerLane::Velocity,
+        LowerLane::Release,
+        LowerLane::Expression(Pan),
+        LowerLane::Expression(Tuning),
+        LowerLane::Expression(Pressure),
+        LowerLane::Expression(Brightness),
+        LowerLane::Automation(MidiAutomationTarget::PitchBend),
+        LowerLane::Automation(MidiAutomationTarget::Cc(11)),
+    ]
+}
+
+#[test]
+fn every_lower_lane_and_its_row_fit_inside_the_window() {
+    for size in [WINDOW_SIZE, egui::vec2(700.0, 420.0)] {
+        for lane in every_lower_lane() {
+            let (lowest, _) = panel_bottoms(lane, size);
+            assert!(
+                lowest <= size.y + 0.5,
+                "{lane:?} at {size:?}: painted down to {lowest}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_note_grid_gets_the_rest_of_the_height() {
+    for size in [WINDOW_SIZE, egui::vec2(700.0, 420.0)] {
+        for lane in every_lower_lane() {
+            let (_, used) = panel_bottoms(lane, size);
+            assert!(
+                (used - size.y).abs() <= 1.0,
+                "{lane:?} at {size:?}: the panel used down to {used}"
+            );
+        }
+    }
+}

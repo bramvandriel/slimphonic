@@ -1780,6 +1780,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
 /// Everything the lower lane reads or writes; unpacks into the same names
 /// `draw_panel` uses (see `NoteGridCtx`).
 struct LowerLaneCtx<'a> {
+    /// The lane's interaction id, made from the panel's own `Ui` (the layout below nests it).
+    lane_id: egui::Id,
     notes: &'a mut Vec<MidiNote>,
     selected_notes: &'a mut HashSet<u64>,
     history: &'a mut crate::edit_history::EditHistory<UndoSnapshot>,
@@ -2267,6 +2269,7 @@ fn draw_note_value_lane(
 /// point editing, reused).
 fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
     let LowerLaneCtx {
+        lane_id,
         notes,
         selected_notes,
         history,
@@ -2284,16 +2287,10 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
         grid_bars,
         meter,
     } = ctx;
-    // The velocity lane: same horizontal mapping, a fixed strip outside
-    // the vertical scroll area.
-    ui.separator();
+    // The lower lane: same horizontal mapping, a fixed strip outside the vertical scroll area.
     let (lane_rect, _) =
         ui.allocate_exact_size(egui::vec2(content_width, lane_height), egui::Sense::hover());
-    let lane_response = ui.interact(
-        lane_rect,
-        ui.id().with("piano_roll_velocity_lane"),
-        egui::Sense::click_and_drag(),
-    );
+    let lane_response = ui.interact(lane_rect, lane_id, egui::Sense::click_and_drag());
     let lane_keys_rect =
         egui::Rect::from_min_size(lane_rect.min, egui::vec2(KEY_COL_WIDTH, lane_height));
     let lane_grid_rect = egui::Rect::from_min_max(
@@ -2784,44 +2781,6 @@ pub fn draw_panel(
     } else {
         VELOCITY_LANE_HEIGHT
     };
-    let mut scroll_area = egui::ScrollArea::vertical()
-        .id_salt("piano_roll_scroll")
-        .max_height(ui.available_height() - lane_height - 34.0);
-    if *needs_scroll_reset {
-        // Centre the initial view on the first notes. An empty clip opens with
-        // the C of the keyboard's root octave (or of the lowest named note's
-        // octave) as its bottom row.
-        let named: Vec<u8> = note_name_overrides
-            .iter()
-            .filter(|e| (0..=127).contains(&e.key))
-            .map(|e| e.key as u8)
-            .collect();
-        let viewport_h = ui.available_height();
-        let default_offset = if let Some(bottom) =
-            initial_bottom_note(notes.is_empty(), &named, root_octave)
-        {
-            bottom_row_offset(bottom, viewport_h)
-        } else {
-            let center_note = notes
-                .iter()
-                .map(|n| n.start_beat)
-                .fold(None, |min: Option<f32>, s| {
-                    Some(min.map_or(s, |m| m.min(s)))
-                })
-                .map(|min_start| {
-                    let first: Vec<u8> = notes
-                        .iter()
-                        .filter(|n| (n.start_beat - min_start).abs() < 1e-3)
-                        .map(|n| n.note)
-                        .collect();
-                    (first.iter().map(|&n| n as u32).sum::<u32>() / first.len().max(1) as u32) as u8
-                })
-                .unwrap_or(67);
-            ((HIGH_NOTE as i32 - center_note as i32) as f32 * ROW_H - viewport_h / 2.0).max(0.0)
-        };
-        scroll_area = scroll_area.vertical_scroll_offset(default_offset);
-        *needs_scroll_reset = false;
-    }
 
     // A window resize must reveal more/less of the timeline at the same
     // zoom, not restretch the current view across the new width — see
@@ -2928,95 +2887,142 @@ pub fn draw_panel(
             }
         }
     }
+    // Laid out bottom-up: the scrollbar row and the lower lane claim their height first and the
+    // note grid takes exactly what is left, so no hand-typed reserve can fall out of step with
+    // egui's spacing or fonts.
+    let lane_id = ui.id().with("piano_roll_velocity_lane");
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+        // A draggable indicator of where the view sits in the clip, offset
+        // past the key column.
+        const PIANO_ROLL_SCROLLBAR_HEIGHT: f32 = 10.0;
+        let (scrollbar_row_rect, _) = ui.allocate_exact_size(
+            egui::vec2(content_width, PIANO_ROLL_SCROLLBAR_HEIGHT),
+            egui::Sense::hover(),
+        );
+        let scrollbar_rect = egui::Rect::from_min_max(
+            egui::pos2(
+                scrollbar_row_rect.left() + KEY_COL_WIDTH,
+                scrollbar_row_rect.top(),
+            ),
+            scrollbar_row_rect.max,
+        );
+        draw_horizontal_scrollbar(
+            ui,
+            scrollbar_rect,
+            total_bars,
+            beats_per_bar_f,
+            *visible_bars,
+            scroll_beats,
+        );
 
-    result.held_piano_key = scroll_area
-        .show(ui, |ui| {
-            draw_note_grid(
-                ui,
-                NoteGridCtx {
-                    notes: &mut *notes,
-                    selected_notes: &mut *selected_notes,
-                    history: &mut *history,
-                    default_length: &mut *default_length,
-                    default_velocity: &mut *default_velocity,
-                    grid_division: &mut *grid_division,
-                    next_note_id: &mut *next_note_id,
-                    show_ghost_notes: &mut *show_ghost_notes,
-                    loop_start: *loop_start,
-                    loop_end: *loop_end,
-                    snap_enabled: &mut *snap_enabled,
-                    lower_lane: &mut *lower_lane,
-                    content_width,
-                    view,
-                    grid_bars,
-                    meter,
-                    loop_color,
-                    ghost_clips,
-                    playhead_beat,
-                    editor_playhead: *editor_playhead,
-                    audible: editor_time.audible,
-                    note_name_overrides,
-                    note_key,
-                    is_note_active: &is_note_active,
-                    preview_note_on: &mut preview_note_on,
-                    preview_note_off: &mut preview_note_off,
-                    now,
-                    sounding: &mut sounding,
-                    release_at: &mut release_at,
-                },
-            )
-        })
-        .inner;
+        draw_lower_lane(
+            ui,
+            LowerLaneCtx {
+                lane_id,
+                notes: &mut *notes,
+                selected_notes: &mut *selected_notes,
+                history: &mut *history,
+                default_velocity: &mut *default_velocity,
+                grid_division: &mut *grid_division,
+                snap_enabled: &mut *snap_enabled,
+                midi_clip_id: clip.id,
+                automation_lanes: &mut *automation_lanes,
+                lower_lane: &mut *lower_lane,
+                automation_library,
+                result: &mut result,
+                content_width,
+                lane_height,
+                view,
+                grid_bars,
+                meter,
+            },
+        );
+        ui.separator();
 
-    draw_lower_lane(
-        ui,
-        LowerLaneCtx {
-            notes: &mut *notes,
-            selected_notes: &mut *selected_notes,
-            history: &mut *history,
-            default_velocity: &mut *default_velocity,
-            grid_division: &mut *grid_division,
-            snap_enabled: &mut *snap_enabled,
-            midi_clip_id: clip.id,
-            automation_lanes: &mut *automation_lanes,
-            lower_lane: &mut *lower_lane,
-            automation_library,
-            result: &mut result,
-            content_width,
-            lane_height,
-            view,
-            grid_bars,
-            meter,
-        },
-    );
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            let mut scroll_area = egui::ScrollArea::vertical().id_salt("piano_roll_scroll");
+            if *needs_scroll_reset {
+                // Centre the initial view on the first notes. An empty clip opens with
+                // the C of the keyboard's root octave (or of the lowest named note's
+                // octave) as its bottom row.
+                let named: Vec<u8> = note_name_overrides
+                    .iter()
+                    .filter(|e| (0..=127).contains(&e.key))
+                    .map(|e| e.key as u8)
+                    .collect();
+                let viewport_h = ui.available_height();
+                let default_offset = if let Some(bottom) =
+                    initial_bottom_note(notes.is_empty(), &named, root_octave)
+                {
+                    bottom_row_offset(bottom, viewport_h)
+                } else {
+                    let center_note = notes
+                        .iter()
+                        .map(|n| n.start_beat)
+                        .fold(None, |min: Option<f32>, s| {
+                            Some(min.map_or(s, |m| m.min(s)))
+                        })
+                        .map(|min_start| {
+                            let first: Vec<u8> = notes
+                                .iter()
+                                .filter(|n| (n.start_beat - min_start).abs() < 1e-3)
+                                .map(|n| n.note)
+                                .collect();
+                            (first.iter().map(|&n| n as u32).sum::<u32>()
+                                / first.len().max(1) as u32) as u8
+                        })
+                        .unwrap_or(67);
+                    ((HIGH_NOTE as i32 - center_note as i32) as f32 * ROW_H - viewport_h / 2.0)
+                        .max(0.0)
+                };
+                scroll_area = scroll_area.vertical_scroll_offset(default_offset);
+                *needs_scroll_reset = false;
+            }
+            result.held_piano_key = scroll_area
+                .show(ui, |ui| {
+                    draw_note_grid(
+                        ui,
+                        NoteGridCtx {
+                            notes: &mut *notes,
+                            selected_notes: &mut *selected_notes,
+                            history: &mut *history,
+                            default_length: &mut *default_length,
+                            default_velocity: &mut *default_velocity,
+                            grid_division: &mut *grid_division,
+                            next_note_id: &mut *next_note_id,
+                            show_ghost_notes: &mut *show_ghost_notes,
+                            loop_start: *loop_start,
+                            loop_end: *loop_end,
+                            snap_enabled: &mut *snap_enabled,
+                            lower_lane: &mut *lower_lane,
+                            content_width,
+                            view,
+                            grid_bars,
+                            meter,
+                            loop_color,
+                            ghost_clips,
+                            playhead_beat,
+                            editor_playhead: *editor_playhead,
+                            audible: editor_time.audible,
+                            note_name_overrides,
+                            note_key,
+                            is_note_active: &is_note_active,
+                            preview_note_on: &mut preview_note_on,
+                            preview_note_off: &mut preview_note_off,
+                            now,
+                            sounding: &mut sounding,
+                            release_at: &mut release_at,
+                        },
+                    )
+                })
+                .inner;
+        });
+    });
 
     ui.memory_mut(|m| {
         m.data.insert_temp(preview_id, sounding);
         m.data.insert_temp(preview_id.with("release"), release_at);
     });
-
-    // A draggable indicator of where the view sits in the clip, offset
-    // past the key column.
-    const PIANO_ROLL_SCROLLBAR_HEIGHT: f32 = 10.0;
-    let (scrollbar_row_rect, _) = ui.allocate_exact_size(
-        egui::vec2(content_width, PIANO_ROLL_SCROLLBAR_HEIGHT),
-        egui::Sense::hover(),
-    );
-    let scrollbar_rect = egui::Rect::from_min_max(
-        egui::pos2(
-            scrollbar_row_rect.left() + KEY_COL_WIDTH,
-            scrollbar_row_rect.top(),
-        ),
-        scrollbar_row_rect.max,
-    );
-    draw_horizontal_scrollbar(
-        ui,
-        scrollbar_rect,
-        total_bars,
-        beats_per_bar_f,
-        *visible_bars,
-        scroll_beats,
-    );
 
     result
 }
