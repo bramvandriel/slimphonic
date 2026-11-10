@@ -75,7 +75,7 @@ chaos_osc = { path = "crates/chaos_osc" }
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
 libc = "0.2"
-zbus = { version = "5.19.0", features = ["blocking-api"] }
+zbus = { version = "6.2.1", default-features = false, features = ["default-rt"] }
 libpulse-binding = "2.30"
 libpulse-simple-binding = "2.29"
 # The same winit eframe already builds, not a new one: its X error hook

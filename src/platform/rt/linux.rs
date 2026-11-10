@@ -100,12 +100,31 @@ impl RtkitLimits {
     };
 }
 
+/// The system bus, connected on the calling thread. zbus 6 is async only; the calls here
+/// are rare one-shot round trips, so each blocks on its future (`zbus::block_on`).
+fn system_bus() -> zbus::Result<zbus::Connection> {
+    zbus::block_on(zbus::Connection::system())
+}
+
+/// One method call on rtkit's object, blocking until the reply.
+fn rtkit_call<B>(
+    conn: &zbus::Connection,
+    interface: &str,
+    member: &str,
+    body: &B,
+) -> zbus::Result<zbus::Message>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    zbus::block_on(conn.call_method(Some(RTKIT_DEST), RTKIT_PATH, Some(interface), member, body))
+}
+
 /// Reads rtkit's limits once per process, until `reset_rtkit_limits`.
 /// Every thread that asks for priority (the audio thread's helper plus
 /// each pool worker, possibly at the same time) shares the one result;
 /// the mutex makes concurrent first callers wait for the single set of
 /// D-Bus reads.
-fn rtkit_limits(conn: &zbus::blocking::Connection) -> RtkitLimits {
+fn rtkit_limits(conn: &zbus::Connection) -> RtkitLimits {
     *RTKIT_LIMITS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -126,7 +145,7 @@ pub(crate) fn reset_rtkit_limits() {
     *RTKIT_LIMITS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-fn read_rtkit_limits(conn: &zbus::blocking::Connection) -> RtkitLimits {
+fn read_rtkit_limits(conn: &zbus::Connection) -> RtkitLimits {
     let fallback = RtkitLimits::FALLBACK;
     RtkitLimits {
         max_realtime_priority: rtkit_property(conn, "MaxRealtimePriority")
@@ -138,22 +157,20 @@ fn read_rtkit_limits(conn: &zbus::blocking::Connection) -> RtkitLimits {
 
 /// One `org.freedesktop.DBus.Properties.Get` on rtkit, converted to the
 /// property's own integer type. Logs why and returns `None` on failure.
-fn rtkit_property<T>(conn: &zbus::blocking::Connection, name: &str) -> Option<T>
+fn rtkit_property<T>(conn: &zbus::Connection, name: &str) -> Option<T>
 where
-    T: TryFrom<zbus::zvariant::OwnedValue>,
+    T: TryFrom<zbus::OwnedVariant>,
     T::Error: std::fmt::Display,
 {
-    let result = conn
-        .call_method(
-            Some(RTKIT_DEST),
-            RTKIT_PATH,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(RTKIT_DEST, name),
-        )
-        .and_then(|reply| reply.body().deserialize::<zbus::zvariant::OwnedValue>())
-        .map_err(|e| e.to_string())
-        .and_then(|value| T::try_from(value).map_err(|e| e.to_string()));
+    let result = rtkit_call(
+        conn,
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        &(RTKIT_DEST, name),
+    )
+    .and_then(|reply| reply.body().deserialize::<zbus::OwnedVariant>())
+    .map_err(|e| e.to_string())
+    .and_then(|value| T::try_from(value).map_err(|e| e.to_string()));
     match result {
         Ok(v) => Some(v),
         Err(e) => {
@@ -217,7 +234,7 @@ static RTTIME_HARD_USEC: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn init_process_limits() {
     static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     DONE.get_or_init(|| {
-        let rttime_max = match zbus::blocking::Connection::system() {
+        let rttime_max = match system_bus() {
             Ok(conn) => rtkit_limits(&conn).rttime_usec_max,
             Err(e) => {
                 eprintln!(
@@ -354,7 +371,7 @@ fn request_priority(tid: i32, label: &str, fifo_priority: i32, rtkit_priority: u
     }
     let fifo_error = std::io::Error::last_os_error();
 
-    let conn = match zbus::blocking::Connection::system() {
+    let conn = match system_bus() {
         Ok(conn) => conn,
         Err(e) => {
             return RtOutcome::Normal {
@@ -369,10 +386,9 @@ fn request_priority(tid: i32, label: &str, fifo_priority: i32, rtkit_priority: u
     let tid = tid as u64;
 
     let priority = clamp_rtkit_priority(rtkit_priority, &limits);
-    let realtime = conn.call_method(
-        Some(RTKIT_DEST),
-        RTKIT_PATH,
-        Some(RTKIT_DEST),
+    let realtime = rtkit_call(
+        &conn,
+        RTKIT_DEST,
         "MakeThreadRealtimeWithPID",
         &(pid, tid, priority),
     );
@@ -382,10 +398,9 @@ fn request_priority(tid: i32, label: &str, fifo_priority: i32, rtkit_priority: u
     };
 
     let nice = clamp_rtkit_nice(RTKIT_NICE, &limits);
-    let high_priority = conn.call_method(
-        Some(RTKIT_DEST),
-        RTKIT_PATH,
-        Some(RTKIT_DEST),
+    let high_priority = rtkit_call(
+        &conn,
+        RTKIT_DEST,
         "MakeThreadHighPriorityWithPID",
         &(pid, tid, nice),
     );
