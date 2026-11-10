@@ -1,14 +1,14 @@
 //! The Controls dialog (`plans/20261019.ControlSchemes.md`, C5): the
 //! "Controls" button beside "Audio" in the Top menu opens the preset row and
-//! the five choices, in the user's order. Every pick goes through the
+//! the six choices, in the user's order. Every pick goes through the
 //! model's setters (`controls.rs`), which keep the rules (precision and copy
 //! differ, Shift+click never both renames and toggles, Alt stays off the
 //! press-time roles on a reserving desktop), then becomes the current scheme
 //! and is saved; a dialog can never save a clash.
 
 use crate::controls::{
-    self, capitalized, Controls, Intention, Modifier, Preset, RenameGesture, RmbAction,
-    ALT_MOUSE_RESERVED_HERE,
+    self, capitalized, Controls, Intention, Modifier, NoteDoubleClick, Preset, RenameGesture,
+    RmbAction, ALT_MOUSE_RESERVED_HERE,
 };
 use crate::settings::StoredId;
 use crate::ui::widgets::{
@@ -73,7 +73,7 @@ impl SlimphonicApp {
     }
 }
 
-/// The dialog's rows on `scheme`: the preset row, then the five choices.
+/// The dialog's rows on `scheme`: the preset row, then the six choices.
 /// Returns whether anything changed.
 pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> bool {
     let before = *scheme;
@@ -155,6 +155,27 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 .clicked()
                 {
                     scheme.set_rename(RenameGesture::DoubleClick);
+                }
+            });
+            ui.end_row();
+
+            ui.label("Double-click a note")
+                .on_hover_text("In the piano roll only: what a double-click on a note does");
+            ui.horizontal(|ui| {
+                for (label, action) in [
+                    ("Delete", NoteDoubleClick::Delete),
+                    ("Nothing", NoteDoubleClick::Nothing),
+                ] {
+                    if button_pill(
+                        ui,
+                        label,
+                        scheme.note_double_click() == action,
+                        option_width,
+                    )
+                    .clicked()
+                    {
+                        scheme.set_note_double_click(action);
+                    }
                 }
             });
             ui.end_row();
@@ -272,7 +293,7 @@ fn preset_description(preset: Preset) -> &'static str {
         }
         Preset::Ableton => {
             "Live: Alt = grid off, Ctrl-drag copies, Ctrl+click toggles, right-click is the menu, \
-             double-click renames"
+             double-click renames, double-click on a note deletes it"
         }
         Preset::FlStudio => {
             "FL: Alt = snap off, Shift-drag clones, Ctrl+click selects, right-click deletes, \

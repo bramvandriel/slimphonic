@@ -1136,8 +1136,11 @@ while dragging, fine knob moves), the *copy* modifier (a drag starting on a
 clip or note moves a copy), the *selection* modifier (a click toggles one
 item; held when a box starts on empty space, the box adds), the right-click
 action on a placed item (*delete* or *menu*; Shift+right-click does the
-other) and the rename gesture (*Shift+click* or *double-click*; F2 and
-Ctrl+R rename in every scheme, as does an item's menu). Presets spell the
+other), the rename gesture (*Shift+click* or *double-click*; F2 and
+Ctrl+R rename in every scheme, as does an item's menu) and *double-click a note*
+(*Delete* in the Ableton preset only, else *Nothing*; piano roll notes only, by
+`list_click` so both clicks hit the same note, and only a note that existed before
+the first press). Presets spell the
 habits of Slimphonic (the default: Shift, Ctrl, Ctrl, delete, Shift+click),
 Ableton, FL Studio, Bitwig and Cubase; any edited row is Custom. The setters
 keep the rules: precision and copy differ (picking a taken key swaps), Shift

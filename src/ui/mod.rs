@@ -30,7 +30,7 @@ pub(crate) mod lfo_macher_ui;
 mod library_dialog;
 mod limiter_ui;
 pub(crate) mod links_ui;
-mod list_click;
+pub(crate) mod list_click;
 mod luthier_ui;
 mod missing_plugin_ui;
 mod mixer;

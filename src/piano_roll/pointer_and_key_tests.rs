@@ -1047,3 +1047,55 @@ fn escape_mid_value_drag_cancels_without_closing_the_editor() {
     assert_eq!(velocities(&clip), vec![100, 100], "the drag was cancelled");
     assert!(!h.escape_reported, "and Escape was spent on it");
 }
+
+/// Two quick clicks at `at`, a frame apart each.
+fn double_click(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
+    h.frame(clip, vec![egui::Event::PointerMoved(at)]);
+    for _ in 0..2 {
+        h.frame(clip, vec![button(true, at)]);
+        h.frame(clip, vec![button(false, at)]);
+    }
+}
+
+fn with_double_click(action: crate::controls::NoteDoubleClick, f: impl FnOnce()) {
+    let mut scheme = crate::controls::Controls::default();
+    scheme.set_note_double_click(action);
+    crate::controls::with_scheme(scheme, f);
+}
+
+#[test]
+fn double_click_on_a_note_deletes_it_in_one_undo_step() {
+    with_double_click(crate::controls::NoteDoubleClick::Delete, || {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        let before = clip.notes.clone();
+        let gone = before[0].id;
+        double_click(&mut h, &mut clip, egui::pos2(540.0, 200.0));
+        assert_eq!(clip.notes.len(), 1, "only the double-clicked note goes");
+        assert_ne!(clip.notes[0].id, gone);
+        let top = clip.history.peek_undo().expect("an undo step").clone();
+        let restored = clip.history.undo(top).expect("undoes");
+        assert_eq!(restored.notes, before, "one undo brings it back unmoved");
+    });
+}
+
+#[test]
+fn double_click_on_a_note_does_nothing_in_the_default_scheme() {
+    with_double_click(crate::controls::NoteDoubleClick::Nothing, || {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        let before = clip.notes.clone();
+        double_click(&mut h, &mut clip, egui::pos2(540.0, 200.0));
+        assert_eq!(clip.notes, before);
+    });
+}
+
+#[test]
+fn double_click_on_empty_space_leaves_one_new_note() {
+    with_double_click(crate::controls::NoteDoubleClick::Delete, || {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        double_click(&mut h, &mut clip, egui::pos2(300.0, 320.0));
+        assert_eq!(clip.notes.len(), 3, "the first click's note stays");
+    });
+}

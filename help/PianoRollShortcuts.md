@@ -56,6 +56,7 @@ current binding, this file the Slimphonic defaults.
 | Alt + S | Toggle snap to grid (Option + S on a Mac) |
 | Right-click / Right-drag (or with Shift, per the Controls dialog) | Delete note(s), clear selection |
 | The other right-click | A note's menu (Delete note) |
+| Double-click a note | Delete it, where the Controls dialog's "Double-click a note" row says Delete (the Ableton preset); a double-click on empty space leaves the one note the first click placed |
 | Delete / Backspace | Delete the whole selection |
 
 ## Undo & history

@@ -1,7 +1,7 @@
 //! The control scheme (`plans/20261019.ControlSchemes.md`): which modifier
 //! bypasses snap, which one copies on a drag, which one adds to the
 //! selection, what a right-click on a placed item does, and how a name is
-//! renamed with the mouse. Five choices; everything else a pane needs is a
+//! renamed with the mouse, and whether a double-click deletes a note. Six choices; everything else a pane needs is a
 //! query on them (`snap`, `copy_drag`, `click_mods`, `rmb_on_item`, ...), so
 //! no call site reads `modifiers.alt` itself and a preset changes every
 //! gesture at once. Read everywhere through [`current`], the way the theme's
@@ -82,6 +82,25 @@ impl StoredId for RmbAction {
         match self {
             RmbAction::Delete => "delete",
             RmbAction::Menu => "menu",
+        }
+    }
+}
+
+/// What a double-click on a note in the piano roll does. A clip never takes it: a
+/// double-click there opens its editor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NoteDoubleClick {
+    Delete,
+    Nothing,
+}
+
+impl StoredId for NoteDoubleClick {
+    const ALL: &'static [NoteDoubleClick] = &[NoteDoubleClick::Delete, NoteDoubleClick::Nothing];
+
+    fn id(self) -> &'static str {
+        match self {
+            NoteDoubleClick::Delete => "delete",
+            NoteDoubleClick::Nothing => "nothing",
         }
     }
 }
@@ -172,9 +191,10 @@ pub(crate) enum Intention {
     ItemMenu,
     Eraser,
     ValueDrag,
+    NoteDoubleClick,
 }
 
-/// The five choices. Always valid: see the module doc for the rules the
+/// The six choices. Always valid: see the module doc for the rules the
 /// setters keep.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Controls {
@@ -183,6 +203,7 @@ pub(crate) struct Controls {
     select: Modifier,
     rmb: RmbAction,
     rename: RenameGesture,
+    note_double_click: NoteDoubleClick,
     /// The user confirmed Alt+mouse reaches the app (the desktop's
     /// window-move binding was changed); only read on Linux.
     alt_mouse_ok: bool,
@@ -218,22 +239,25 @@ impl Controls {
 
     /// The column as the table spells it, Alt where the product uses it.
     fn preset_unrepaired(preset: Preset) -> Controls {
-        let (precision, copy, select, rmb, rename) = match preset {
+        let (precision, copy, select, rmb, rename, note_double_click) = match preset {
             Preset::Slimphonic | Preset::Custom => (
                 Modifier::Shift,
                 Modifier::Ctrl,
                 Modifier::Ctrl,
                 RmbAction::Delete,
                 RenameGesture::ShiftClick,
+                NoteDoubleClick::Nothing,
             ),
             // Live: Alt = grid off, Ctrl+drag copies, Ctrl+click toggles,
-            // right-click is the context menu, Ctrl+R renames.
+            // right-click is the context menu, Ctrl+R renames, a double-click
+            // deletes a note.
             Preset::Ableton => (
                 Modifier::Alt,
                 Modifier::Ctrl,
                 Modifier::Ctrl,
                 RmbAction::Menu,
                 RenameGesture::DoubleClick,
+                NoteDoubleClick::Delete,
             ),
             // FL: Alt = snap off, Shift+drag clones, Ctrl+click selects,
             // right-click deletes.
@@ -243,6 +267,7 @@ impl Controls {
                 Modifier::Ctrl,
                 RmbAction::Delete,
                 RenameGesture::DoubleClick,
+                NoteDoubleClick::Nothing,
             ),
             // Bitwig: Shift inverts snap, Ctrl+drag copies (Alt = alias),
             // Ctrl+click toggles, right-click is the menu.
@@ -252,6 +277,7 @@ impl Controls {
                 Modifier::Ctrl,
                 RmbAction::Menu,
                 RenameGesture::DoubleClick,
+                NoteDoubleClick::Nothing,
             ),
             // Cubase: Ctrl disables snap, Alt+drag copies, Shift+click adds.
             Preset::Cubase => (
@@ -260,6 +286,7 @@ impl Controls {
                 Modifier::Shift,
                 RmbAction::Menu,
                 RenameGesture::DoubleClick,
+                NoteDoubleClick::Nothing,
             ),
         };
         Controls {
@@ -268,6 +295,7 @@ impl Controls {
             select,
             rmb,
             rename,
+            note_double_click,
             alt_mouse_ok: false,
             picked: preset,
         }
@@ -324,6 +352,9 @@ impl Controls {
     }
     pub(crate) fn rename(&self) -> RenameGesture {
         self.rename
+    }
+    pub(crate) fn note_double_click(&self) -> NoteDoubleClick {
+        self.note_double_click
     }
     pub(crate) fn alt_mouse_ok(&self) -> bool {
         self.alt_mouse_ok
@@ -399,6 +430,10 @@ impl Controls {
         true
     }
 
+    pub(crate) fn set_note_double_click(&mut self, action: NoteDoubleClick) {
+        self.edited(|c| c.note_double_click = action);
+    }
+
     /// Ticking or unticking re-repairs a lit preset from its own column, so
     /// it gets its Alt back (or loses it again); other schemes are repaired
     /// where they stand.
@@ -422,13 +457,23 @@ impl Controls {
         }
     }
 
-    fn rows(&self) -> (Modifier, Modifier, Modifier, RmbAction, RenameGesture) {
+    fn rows(
+        &self,
+    ) -> (
+        Modifier,
+        Modifier,
+        Modifier,
+        RmbAction,
+        RenameGesture,
+        NoteDoubleClick,
+    ) {
         (
             self.precision,
             self.copy,
             self.select,
             self.rmb,
             self.rename,
+            self.note_double_click,
         )
     }
 
@@ -607,6 +652,10 @@ impl Controls {
             },
             Intention::DeleteItem => rmb_other.0.to_string(),
             Intention::ItemMenu => rmb_other.1.to_string(),
+            Intention::NoteDoubleClick => match self.note_double_click {
+                NoteDoubleClick::Delete => "double-click".to_string(),
+                NoteDoubleClick::Nothing => "double-click (off in this scheme)".to_string(),
+            },
             Intention::Eraser => match self.rmb {
                 RmbAction::Delete => "right-drag".to_string(),
                 RmbAction::Menu => "Shift+right-drag".to_string(),
@@ -626,6 +675,7 @@ pub(crate) fn shortcut_keys(keys: &str) -> String {
         "{copy}" => capitalized(&scheme.describe(Intention::CopyDrag)),
         "{snap}" => capitalized(&scheme.describe(Intention::SnapBypass)),
         "{value_drag}" => capitalized(&scheme.describe(Intention::ValueDrag)),
+        "{note_double_click}" => capitalized(&scheme.describe(Intention::NoteDoubleClick)),
         "{delete}" => format!(
             "{} / {}",
             capitalized(&scheme.describe(Intention::DeleteItem)),
@@ -653,6 +703,7 @@ static CURRENT: RwLock<Controls> = RwLock::new(Controls {
     select: Modifier::Ctrl,
     rmb: RmbAction::Delete,
     rename: RenameGesture::ShiftClick,
+    note_double_click: NoteDoubleClick::Nothing,
     alt_mouse_ok: false,
     picked: Preset::Slimphonic,
 });
@@ -697,6 +748,9 @@ pub(crate) struct ControlsSetting {
     pub select: String,
     pub rmb: String,
     pub rename: String,
+    /// Absent in a file from before the row existed: the saved preset's own value then.
+    #[serde(default)]
+    pub note_double_click: Option<String>,
     #[serde(default)]
     pub alt_mouse_ok: bool,
 }
@@ -710,6 +764,7 @@ impl Controls {
             select: self.select.id().to_string(),
             rmb: self.rmb.id().to_string(),
             rename: self.rename.id().to_string(),
+            note_double_click: Some(self.note_double_click.id().to_string()),
             alt_mouse_ok: self.alt_mouse_ok,
         }
     }
@@ -719,14 +774,20 @@ impl Controls {
     /// hand-edited file can't produce a clash.
     pub(crate) fn from_setting(s: &ControlsSetting) -> Controls {
         let base = Controls::default();
+        let picked = stored_choice("controls.preset", Some(&s.preset), Preset::Custom);
         let mut c = Controls {
             precision: stored_choice("controls.precision", Some(&s.precision), base.precision),
             copy: stored_choice("controls.copy", Some(&s.copy), base.copy),
             select: stored_choice("controls.select", Some(&s.select), base.select),
             rmb: stored_choice("controls.rmb", Some(&s.rmb), base.rmb),
             rename: stored_choice("controls.rename", Some(&s.rename), base.rename),
+            note_double_click: stored_choice(
+                "controls.note_double_click",
+                s.note_double_click.as_deref(),
+                Controls::preset_unrepaired(picked).note_double_click,
+            ),
             alt_mouse_ok: s.alt_mouse_ok,
-            picked: stored_choice("controls.preset", Some(&s.preset), Preset::Custom),
+            picked,
         };
         c.repair();
         c
@@ -816,6 +877,37 @@ mod tests {
         let mut c = Controls::preset(Preset::Bitwig);
         c.set_rmb(RmbAction::Delete);
         assert_eq!(c.preset_of(), Preset::Custom);
+    }
+
+    #[test]
+    fn ableton_and_bitwig_presets_now_differ() {
+        let ableton = Controls::preset(Preset::Ableton);
+        let bitwig = Controls::preset(Preset::Bitwig);
+        assert_eq!(ableton.note_double_click(), NoteDoubleClick::Delete);
+        assert_eq!(bitwig.note_double_click(), NoteDoubleClick::Nothing);
+        for p in Preset::NAMED {
+            let on = Controls::preset(p).note_double_click() == NoteDoubleClick::Delete;
+            assert_eq!(on, p == Preset::Ableton, "{p:?}");
+        }
+        // With Alt usable the two columns differ in more than that row; editing it by hand
+        // makes the scheme Custom.
+        let mut c = Controls::preset_with(Preset::Ableton, true);
+        c.set_note_double_click(NoteDoubleClick::Nothing);
+        assert_eq!(c.preset_of(), Preset::Custom);
+        // Without it Ableton repairs to Bitwig's choices, and the row alone tells them apart.
+        let mut c = bitwig;
+        c.set_note_double_click(NoteDoubleClick::Delete);
+        assert_eq!(c.preset_of(), Preset::Ableton);
+    }
+
+    #[test]
+    fn a_settings_file_without_the_row_keeps_the_scheme() {
+        let json = r#"{"preset":"ableton","precision":"alt","copy":"ctrl","select":"ctrl",
+            "rmb":"menu","rename":"double-click","alt_mouse_ok":true}"#;
+        let parsed: ControlsSetting = serde_json::from_str(json).unwrap();
+        let c = Controls::from_setting(&parsed);
+        assert_eq!(c, Controls::preset_with(Preset::Ableton, true));
+        assert_eq!(c.preset_of(), Preset::Ableton);
     }
 
     #[test]
@@ -1070,6 +1162,7 @@ mod tests {
             select: "shift".into(),
             rmb: "delete".into(),
             rename: "shift-click".into(),
+            note_double_click: None,
             alt_mouse_ok: false,
         };
         let c = Controls::from_setting(&bad);

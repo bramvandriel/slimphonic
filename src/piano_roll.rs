@@ -81,6 +81,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Alt + S", "Toggle snap to grid (Option + S on a Mac); the same Snap as the Tracks pane"),
             ("{delete}", "Delete whatever note(s) it touches, and clears the selection"),
             ("{menu}", "A note's menu (Delete note)"),
+            ("{note_double_click}", "Delete the note (a Controls setting, on in the Ableton preset)"),
             ("Delete / Backspace", "Delete the whole selection"),
         ],
     ),
@@ -1636,10 +1637,26 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     if response.clicked() {
         if let Some(pos) = response.interact_pointer_pos() {
             if pos.x >= grid_rect.left() {
-                if let Some(idx) = hit_test(pos, notes) {
+                let hit = hit_test(pos, notes);
+                // Per target, so the second click of a pair must land on the same note; a
+                // click on empty space (which places a note) is its own target and ends a pair.
+                let target = match hit {
+                    Some(idx) => ui.id().with(("note_double_click", notes[idx].id)),
+                    None => ui.id().with("note_double_click_empty"),
+                };
+                let double = crate::ui::list_click::list_click(ui, target, &response).is_double();
+                if let Some(idx) = hit {
                     *default_length = notes[idx].length_beats;
                     let id = notes[idx].id;
-                    if toggle_held {
+                    if double
+                        && !toggle_held
+                        && crate::controls::current().note_double_click()
+                            == crate::controls::NoteDoubleClick::Delete
+                    {
+                        push_undo(notes, selected_notes, history);
+                        notes.remove(idx);
+                        selected_notes.remove(&id);
+                    } else if toggle_held {
                         if !selected_notes.remove(&id) {
                             selected_notes.insert(id);
                         }
