@@ -27,8 +27,9 @@ foreign file decoding and third-party plugin loading, this project's
 actual attack surface (7); dead code, stale `allow(dead_code)`
 reasons and irrelevant comments across the whole repo (8); whether
 each feature and each of the user's decisions still earns its cost (9); and
-whether the code keeps a later port to Windows and macOS possible (10); and the cost of
-work the GUI repeats every frame (11). Read chapter
+whether the code keeps a later port to Windows and macOS possible (10); and the work each
+trigger repeats (every sample, block, frame, timer, edit, save, worker job, render and
+start-up), plus what grows over a long session (11). Read chapter
 0 before running any review at all — it's the part that makes the rest
 trustworthy.
 
@@ -94,6 +95,20 @@ external spec), and what NOT to do (no fixing, no scope creep into
 unrelated files). Every review this session ran gave its reviewer an exact
 commit range (`git log --oneline 2c63e82..HEAD`) and an exact list of
 dimensions to check, not "look this over."
+
+**A whole-repo review covers every file, and proves it.** Area pointers (the area
+`CLAUDE.md` files, the chapters below) aim reviewers well, but they leave gaps. A file that sits
+in no area, or between two, is read by nobody. Many files directly in `src/` load no area doc.
+
+The lead therefore builds the assignment from the file list, not from the areas:
+- every source file (`src/`, `crates/*`, `plugins/*`, `scripts/`, `tools/`) is in **exactly one**
+  reviewer's list, taken from `docs/code-map.md` and each area file's Map table, then checked
+  against `git ls-files`;
+- every reviewer ends with the files it did not open;
+- the lead's report ends with **the files no reviewer opened**, and either covers them or says
+  why each one is skipped.
+
+A review that cannot show its coverage list did not review the whole code base.
 
 **Report what's fine, not just what's broken.** `U.ThreadingAudioFindings.md`
 states this explicitly and it's worth repeating: "this codebase is
@@ -348,6 +363,12 @@ order:**
   end-user CPUs — a real illegal-instruction crash risk) or a blanket
   `-ffast-math` (changes float/NaN/denormal semantics, needs
   case-by-case justification, not a default).
+
+**Safe is not the same as cheap.** The checks above find work that is not real-time safe.
+Chapter 11 asks the other question for the same code: does per-sample or per-block work depend
+on inputs that did not change? For example, filter coefficients, tables or smoothing targets
+recomputed while their parameter stands still. Run both chapters over the audio path,
+including the bundled plugins' `process`.
 
 **Report the CPU budget in context, not in isolation.** A finding like
 "this loop is O(n²)" means nothing without relating it to the actual
@@ -746,71 +767,117 @@ Severity: a new OS call outside a seam, or a non-portable dependency in shared c
 systems would need is fine and not a finding.
 
 
-## 11. GUI per-frame cost: work an immediate-mode UI repeats for nothing
+## 11. Work per trigger: what runs, how often, and what it costs
 
 Why this chapter exists (Bram, 2026-11-10): the Samples tab lagged while a filter was set and
 nothing changed. Every frame, it walked every library folder, copied every path, sorted all
 paths in full natural order, lowercased every name, and then sorted the matches a second time,
-which made the first sort pure waste. The first search also listed uncached folders on the GUI
-thread. Many reviews had passed over this code without catching it:
+which made the first sort pure waste. A once-a-second check also re-read the metadata of every
+searched folder on the GUI thread. Many reviews had passed over this code without catching it:
 - chapter 3 looks at cost only on the audio thread;
 - the consistency review looks for the same thing done in several ways, not one thing done
   twice in a row;
 - the tests checked what the Browser shows, with six-file libraries, not how much work each
-  frame does at a realistic size.
+  trigger does at a realistic size.
 
-The trap is egui's immediate mode. Every draw function runs on every frame: during playback,
-ten times a second with a plugin loaded, and on every pointer move. So code that reads as
-"build the list, then show it" is really "build the list 10–60 times a second".
+The lesson is wider than the GUI. **Every piece of work runs on some trigger.** A review that
+only asks about one trigger misses waste on all the others.
 
-**For every function reached from a draw path** (`draw_*`, `*_ui`, `*_contents`, anything called
-from `SlimphonicApp::update` or inside a viewport closure), trace down to the leaves and ask:
+### The trigger inventory (build it first)
 
-1. **Does it do work whose inputs did not change since the last frame?** Walking a tree,
+Fill this table from the code before judging anything. One row per trigger; each cell records
+what runs on that trigger and what its cost grows with.
+
+| Trigger | Where it starts | Reviewed for |
+|---|---|---|
+| Per sample, per block | the audio callback, the parallel graph's workers, every plugin's `process` | chapter 3 (real-time safety); this chapter (repeated work) |
+| Per GUI frame | `SlimphonicApp::update` and everything it reaches: `ui/`, `piano_roll.rs`, **and** the per-frame passes in `app_*.rs` and `main.rs` (publishing notes and automation, the plugin service, song-length and layout passes) | this chapter |
+| Per viewport frame | each editor window's closure (immediate viewports also redraw with the root) | this chapter |
+| Timers and sweeps | `request_repaint_after` callers, the plugin service interval, folder sweeps, `fd_waker`, pollers of any kind | this chapter |
+| Per edit | undo snapshots, re-derived data (stretch, onsets, peaks), re-publishing after a change | this chapter |
+| Per save | continuous save, versions, sweeps of unused files | this chapter, chapter 7 for safety |
+| Per worker job | decode, derive, the web catalogue, the take writer, probes, `one_shot` jobs | this chapter |
+| Offline renders | export, freeze, bake, bounce | this chapter |
+| At start-up | plugin scans, catalogue load, quarantine re-check, settings and project load | this chapter |
+
+### Questions for every row
+
+1. **Does it do work whose inputs did not change since the last time it ran?** Walking a tree,
    sorting, ranking, lowercasing, `format!` per item, collecting into a new `Vec`, cloning
-   paths, rebuilding a layout that depends only on data.
+   paths or whole clips, recomputing filter coefficients, re-rendering an unchanged track.
    - Such work must be **memoized on its inputs**: a key of the query, a generation counter, or
      whatever the result depends on. Or it must be **done when the inputs change**: on the
      edit, the load, or a worker's result.
    - Per-frame work should scale with what is visible, not with what exists.
-2. **Does it touch the filesystem or the OS on the GUI thread per frame?**
+2. **Does it touch the filesystem or the OS where it shouldn't?**
    - `read_dir`, `metadata`, `is_dir`, `exists`, `canonicalize`, opening a file, a process or
      library probe.
-   - These never run per frame. They run on an event, or on a worker through
-     `one_shot::OneShot`.
+   - These never run per frame or per block. On the GUI thread they run on an event, or on a
+     worker through `one_shot::OneShot`.
    - A periodic check has an explicit interval, says why it needs that interval, and checks
      only what is on screen.
-3. **Does its cost grow with the size of the data rather than the visible rows?** Then state the
-   data size it was designed and tested for (a 10,000-file library, a 5,000-note clip, 100
-   tracks). A list that can grow unbounded needs memoization or `show_rows`.
+3. **Does its cost grow with the size of the data rather than with what changed or what is
+   visible?** Then state the data size it was designed and tested for (a 10,000-file library, a
+   5,000-note clip, 100 tracks, a three-hour project). A list that can grow unbounded needs
+   memoization, incremental updates or `show_rows`.
 4. **Is a result ordered and then reordered?** Sorted by path, then re-sorted by rank; filtered
-   twice; a stable sort undone by a later one. The first ordering is waste. Remove it, or let
-   the later step rely on it.
-5. **How often does this frame actually run?** Check what requests repaints around it:
-   playback (every frame), plugin service (10 Hz), timers (`request_repaint_after`), pointer
-   movement. A 5 ms cost per frame that is harmless once costs 30 % of a core at 60 fps.
+   twice; a stable sort undone by a later one; a value computed and then recomputed downstream.
+   The first one is waste. Remove it, or let the later step rely on it.
+5. **How often does this trigger actually fire?** Check what drives it. GUI frames come every
+   frame during playback, at 10 Hz with a plugin loaded, and on pointer movement. Saves can come
+   every few seconds with continuous save. A 5 ms cost that is harmless once costs 30 % of a
+   core at 60 fps.
 
-**The counting pass (cheap, first):** grep the draw paths for the usual suspects, then read only
-those call sites:
+### Long sessions
+
+No short test notices what grows over hours. For every cache, history, log, ring, queue and
+per-instance table, ask:
+- **What bounds it?** A capacity, an eviction rule, a trim, or nothing.
+- **What empties it?** Project close or reopen, a plugin swap, a track delete, or nothing.
+- **Does reopening a project, or swapping a plugin many times, leak** a thread, an fd, a mapped
+  library, or memory?
+
+A cache with no bound that the user can grow (folder listings, image thumbnails, waveform
+peaks, undo history) is a finding. **Proof:** the long smoke run
+(`SLIMPHONIC_SMOKE=1 SLIMPHONIC_SMOKE_SECS=600`), with the process's resident memory sampled at
+the start and at the end (through `platform::memory`). It must not grow after warm-up.
+
+### The counting pass (cheap, first)
+
+Grep everything the triggers above reach for the usual suspects, then read only those call
+sites. That means **all of `src/`**, not just the UI folders: the per-frame passes live in
+`app_*.rs` and `main.rs` too.
 
     grep -rnE --include='*.rs' --exclude='*tests*.rs' \
-      '\.sort(_by|_unstable|_by_key)?\(|to_lowercase\(|read_dir\(|\.metadata\(|\.is_dir\(|canonicalize\(|\.collect::<Vec' \
-      src/ui src/piano_roll.rs
+      '\.sort(_by|_unstable|_by_key)?\(|to_lowercase\(|read_dir\(|\.metadata\(|\.is_dir\(|canonicalize\(|\.collect::<Vec|\.clone\(\)' \
+      src
 
-For each hit, establish whether it runs per frame (follow the callers up to a draw function),
-and whether its inputs can change between frames.
+For each hit:
+- establish which trigger reaches it (follow the callers up to a draw function, `update`, a
+  timer, an edit, a save, a worker or the callback);
+- establish whether its inputs can change between two firings of that trigger.
 
-**Proof a fix holds:**
+For the bundled plugins (`plugins/*`, `crates/*`), the same question applies per block and per
+sample: does a coefficient, a table or a smoothing target get recomputed while its parameter
+stands still?
+
+### Proof a fix holds
+
 - **A test hook that counts the expensive call.** For example a counter on the cache, or a
-  `#[cfg(test)]` call counter. Assert that it runs **once** over several frames while nothing
+  `#[cfg(test)]` call counter. Assert that it runs **once** over several firings while nothing
   changes, and again only after an input change. This is the regression guard; a timing alone
   is not.
 - **Realistic fixture sizes** for anything whose cost grows with data. Generate them in the
   test's temp folder (thousands of files, thousands of notes), never on the user's libraries.
+  **A test at toy size proves correctness only, not cost, anywhere in this guide.**
 - Where the cost matters, a line in `bench_gui_frame`, or a sibling `bench_*` test, old vs new.
 
-**Severity:**
-- A filesystem call per frame on the GUI thread, or per-frame work that grows with data the user
-  can make large (libraries, clips, tracks, a plugin's parameter list), is a **Major**.
-- A redundant ordering or per-frame allocation over a small fixed set is a **Minor**.
-- Work that is cheap and bounded by what is visible is fine, and not a finding.
+### Severity
+
+- **Major:**
+  - a filesystem call per frame on the GUI thread;
+  - per-trigger work that grows with data the user can make large (libraries, clips, tracks, a
+    plugin's parameter list, session length);
+  - an unbounded cache the user can grow.
+- **Minor:** a redundant ordering, or per-trigger allocation over a small fixed set.
+- **Not a finding:** work that is cheap and bounded by what is visible or what changed.
