@@ -27,6 +27,8 @@ use crate::{truncate_label, ArmState, AudioInputBinding};
 const COLUMN_WIDTH: f32 = 220.0;
 /// The source tree's height: fixed, it scrolls.
 const SOURCE_LIST_HEIGHT: f32 = 480.0;
+/// The Hidden category's folder for what the computer plays.
+const INTERNAL_AUDIO_LABEL: &str = "Internal / computer audio";
 /// Room around a pill's words, each side.
 const PILL_PADDING: f32 = 24.0;
 
@@ -51,10 +53,6 @@ pub(crate) enum InputDialogAction {
     ConnectTrack {
         source_track_id: u64,
         channels: InputChannels,
-    },
-    /// A track not yet roped in: add a rope and bind it.
-    ConnectNewTrack {
-        source_track_id: u64,
     },
     Disconnect,
     SetArm(ArmState),
@@ -235,7 +233,7 @@ fn draw_source_column(
                     .default_open(open)
             };
             folder("Connected tracks", true).show(ui, |ui| {
-                if let Some(a) = draw_track_rows(ui, current, offers) {
+                if let Some(a) = draw_track_rows(ui, this_track_id, current, offers) {
                     action = Some(a);
                 }
             });
@@ -259,7 +257,7 @@ fn draw_source_column(
                 }
             });
             folder("Hidden", false).show(ui, |ui| {
-                folder("Internal outputs (what the computer plays)", false).show(ui, |ui| {
+                folder(INTERNAL_AUDIO_LABEL, false).show(ui, |ui| {
                     let monitors = of_kind(InputSourceKind::DesktopMonitor);
                     if monitors.is_empty() {
                         ui.weak("None");
@@ -290,10 +288,56 @@ fn draw_source_column(
     action
 }
 
-/// The "Connected tracks" folder: each track already roped into this one with its Mono and
-/// Stereo picks, then "Connect a track:" with the tracks a new rope could come from.
+/// One pick under a source: its label, whether it is the track's current input, and who else
+/// holds it, if anyone.
+struct Pick {
+    label: String,
+    lit: bool,
+    taken_by: Option<String>,
+    action: InputDialogAction,
+}
+
+/// A source (a connected track or an interface) as a folder, closed until opened, over its
+/// picks: the one row look both kinds share.
+fn draw_pick_folder(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    header: String,
+    hover: Option<String>,
+    picks: Vec<Pick>,
+) -> Option<InputDialogAction> {
+    let mut action = None;
+    let folder = egui::CollapsingHeader::new(header)
+        .id_salt(id)
+        .default_open(false)
+        .show(ui, |ui| {
+            for pick in picks {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    let response = ui.add_enabled(
+                        pick.taken_by.is_none(),
+                        egui::Button::selectable(pick.lit, &pick.label),
+                    );
+                    if response.clicked() {
+                        action = Some(pick.action);
+                    }
+                    if let Some(other) = &pick.taken_by {
+                        ui.weak(format!("(used by {other})"));
+                    }
+                });
+            }
+        });
+    if let Some(text) = hover {
+        folder.header_response.on_hover_text(text);
+    }
+    action
+}
+
+/// The "Connected tracks" folder: each track already roped into this one, with its Mono and
+/// Stereo picks. A new one comes from pulling a rope in the Mixer.
 fn draw_track_rows(
     ui: &mut egui::Ui,
+    this_track_id: u64,
     current: Option<&AudioInputBinding>,
     offers: &TrackInputOffers,
 ) -> Option<InputDialogAction> {
@@ -302,47 +346,32 @@ fn draw_track_rows(
         ui.weak("No track is roped into this one");
     }
     for (id, name) in &offers.roped {
-        ui.label(truncate_label(name, SOURCE_LABEL_MAX_CHARS));
-        for (label, channels) in [
+        let picks = [
             ("Mono", InputChannels::Mono(0)),
             ("Stereo", InputChannels::Stereo(0, 1)),
-        ] {
-            let bound_here =
-                current.is_some_and(|c| c.source_track_id() == Some(*id) && c.channels == channels);
-            ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                if ui
-                    .add(egui::Button::selectable(bound_here, label))
-                    .clicked()
-                {
-                    action = Some(InputDialogAction::ConnectTrack {
-                        source_track_id: *id,
-                        channels,
-                    });
-                }
-            });
-        }
-    }
-    if !offers.connectable.is_empty() {
-        ui.add_space(4.0);
-        ui.label("Connect a track:");
-        for (id, name) in &offers.connectable {
-            ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                if super::widgets::pill_button(ui, &truncate_label(name, SOURCE_LABEL_MAX_CHARS))
-                    .clicked()
-                {
-                    action = Some(InputDialogAction::ConnectNewTrack {
-                        source_track_id: *id,
-                    });
-                }
-            });
+        ]
+        .into_iter()
+        .map(|(label, channels)| Pick {
+            label: label.to_string(),
+            lit: current
+                .is_some_and(|c| c.source_track_id() == Some(*id) && c.channels == channels),
+            taken_by: None,
+            action: InputDialogAction::ConnectTrack {
+                source_track_id: *id,
+                channels,
+            },
+        })
+        .collect();
+        let header = truncate_label(name, SOURCE_LABEL_MAX_CHARS);
+        let id = ("connected_track", id, this_track_id);
+        if let Some(a) = draw_pick_folder(ui, id, header, None, picks) {
+            action = Some(a);
         }
     }
     action
 }
 
-/// One source as a collapsible device header over its mono/stereo pick rows.
+/// One interface (or monitor) as a folder over its mono/stereo picks.
 fn draw_source_rows(
     ui: &mut egui::Ui,
     source: &InputSource,
@@ -350,56 +379,27 @@ fn draw_source_rows(
     current: Option<&AudioInputBinding>,
     bound: &HashMap<(String, InputChannels), (u64, String)>,
 ) -> Option<InputDialogAction> {
-    let mut action = None;
-    let folder = egui::CollapsingHeader::new(source_row_label(source))
-        .id_salt(("source_device", &source.id, this_track_id))
-        .default_open(true)
-        .show(ui, |ui| {
-            if let Some(a) = draw_channel_rows(ui, source, this_track_id, current, bound) {
-                action = Some(a);
-            }
-        });
-    folder
-        .header_response
-        .on_hover_text(source_hover_text(source));
-    action
-}
-
-/// A source's mono/stereo pick rows.
-fn draw_channel_rows(
-    ui: &mut egui::Ui,
-    source: &InputSource,
-    this_track_id: u64,
-    current: Option<&AudioInputBinding>,
-    bound: &HashMap<(String, InputChannels), (u64, String)>,
-) -> Option<InputDialogAction> {
-    let mut action = None;
-    for (label, channels) in channel_picks(source.channels) {
-        let bound_here = current
-            .is_some_and(|c| c.device_source_id() == Some(&source.id) && c.channels == channels);
-        let taken_by = bound
-            .get(&(source.id.clone(), channels))
-            .filter(|(id, _)| *id != this_track_id)
-            .map(|(_, name)| name.clone());
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            let response = ui.add_enabled(
-                taken_by.is_none(),
-                egui::Button::selectable(bound_here, &label),
-            );
-            if response.clicked() {
-                action = Some(InputDialogAction::Connect {
-                    source: source.clone(),
-                    channel_label: label,
-                    channels,
-                });
-            }
-            if let Some(other) = &taken_by {
-                ui.weak(format!("(used by {other})"));
-            }
-        });
-    }
-    action
+    let picks = channel_picks(source.channels)
+        .into_iter()
+        .map(|(label, channels)| Pick {
+            lit: current.is_some_and(|c| {
+                c.device_source_id() == Some(&source.id) && c.channels == channels
+            }),
+            taken_by: bound
+                .get(&(source.id.clone(), channels))
+                .filter(|(id, _)| *id != this_track_id)
+                .map(|(_, name)| name.clone()),
+            action: InputDialogAction::Connect {
+                source: source.clone(),
+                channel_label: label.clone(),
+                channels,
+            },
+            label,
+        })
+        .collect();
+    let id = ("source_device", &source.id, this_track_id);
+    let hover = Some(source_hover_text(source));
+    draw_pick_folder(ui, id, source_row_label(source), hover, picks)
 }
 
 /// The arm choices a user picks between, in order.
@@ -737,7 +737,7 @@ mod tests {
         assert!(source_hover_text(&monitor).contains("feedback"));
     }
 
-    /// One frame of the "From tracks" section with `events` as input: the action it returned and
+    /// One frame of the "Connected tracks" section with `events` as input: the action it returned and
     /// the section's rectangle.
     fn run_section(
         ctx: &egui::Context,
@@ -756,7 +756,7 @@ mod tests {
         let mut rect = egui::Rect::NOTHING;
         let output = crate::headless_frame::run_frame(ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                let scope = ui.scope(|ui| draw_track_rows(ui, None, offers));
+                let scope = ui.scope(|ui| draw_track_rows(ui, 3, None, offers));
                 rect = scope.response.rect;
                 action = scope.inner;
             });
@@ -810,10 +810,7 @@ mod tests {
     }
 
     fn no_offers() -> TrackInputOffers {
-        TrackInputOffers {
-            roped: Vec::new(),
-            connectable: Vec::new(),
-        }
+        TrackInputOffers::default()
     }
 
     #[test]
@@ -846,14 +843,15 @@ mod tests {
     }
 
     #[test]
-    fn internal_outputs_are_folded_under_hidden() {
+    fn hidden_is_folded_and_labelled_internal_computer_audio() {
         let ctx = crate::fonts::context();
         let mut monitor = source(InputSourceKind::DesktopMonitor);
         monitor.product_name = Some("Speakers".to_string());
         let shapes = tree_shapes(&ctx, &[monitor], &no_offers());
         assert!(shapes.contains("Hidden"));
-        assert!(!shapes.contains("Internal outputs"), "folded by default");
+        assert!(!shapes.contains(INTERNAL_AUDIO_LABEL), "Hidden is folded");
         assert!(!shapes.contains("Speakers"));
+        assert_eq!(INTERNAL_AUDIO_LABEL, "Internal / computer audio");
     }
 
     #[test]
@@ -876,38 +874,65 @@ mod tests {
     }
 
     #[test]
-    fn the_dialog_lists_roped_tracks_and_connect_a_track_offers_the_others() {
+    fn the_dialog_opens_with_categories_and_sources_shown_and_channels_folded() {
         let ctx = crate::fonts::context();
         let offers = TrackInputOffers {
             roped: vec![(7, "Piano".to_string())],
-            connectable: vec![(9, "Drums".to_string())],
+        };
+        let shapes = tree_shapes(&ctx, &[source(InputSourceKind::Interface)], &offers);
+        for shown in [
+            "Connected tracks",
+            "Piano",
+            "Audio interfaces",
+            "Realtek ALC285",
+        ] {
+            assert!(shapes.contains(shown), "{shown}");
+        }
+        for folded in ["Mono", "Stereo", "In 1", "Hidden"] {
+            let hidden = folded == "Hidden";
+            assert_eq!(shapes.contains(folded), hidden, "{folded}");
+        }
+    }
+
+    #[test]
+    fn a_connected_track_unfolds_to_mono_and_stereo_like_an_interface() {
+        let ctx = crate::fonts::context();
+        let offers = TrackInputOffers {
+            roped: vec![(7, "Piano".to_string())],
         };
         let (_, rect, shapes) = run_section(&ctx, Vec::new(), &offers);
-        assert!(shapes.contains("Piano"));
-        assert!(shapes.contains("Connect a track:") && shapes.contains("Drums"));
+        assert!(shapes.contains("Piano") && !shapes.contains("Mono"));
+        let header = egui::pos2(rect.left() + 30.0, rect.top() + 8.0);
+        click(&ctx, header, &offers);
+        let (_, rect, shapes) = run_section(&ctx, Vec::new(), &offers);
+        assert!(shapes.contains("Mono") && shapes.contains("Stereo"));
         let mut found = Vec::new();
-        let mut y = rect.top();
+        // Below the header row, whose click would fold the picks again.
+        let mut y = rect.top() + 24.0;
         while y < rect.bottom() {
-            let pos = egui::pos2(rect.left() + 20.0, y);
+            let pos = egui::pos2(rect.left() + 45.0, y);
             if let Some(action) = click(&ctx, pos, &offers) {
-                if !found
-                    .iter()
-                    .any(|f| format!("{f:?}") == format!("{action:?}"))
-                {
+                let action = format!("{action:?}");
+                if !found.contains(&action) {
                     found.push(action);
                 }
             }
             y += 3.0;
         }
-        let found: Vec<String> = found.iter().map(|a| format!("{a:?}")).collect();
         assert_eq!(
             found,
             [
                 "ConnectTrack { source_track_id: 7, channels: Mono(0) }",
                 "ConnectTrack { source_track_id: 7, channels: Stereo(0, 1) }",
-                "ConnectNewTrack { source_track_id: 9 }",
             ]
         );
+    }
+
+    #[test]
+    fn no_connect_a_track_buttons_are_drawn() {
+        let ctx = crate::fonts::context();
+        let (_, _, shapes) = run_section(&ctx, Vec::new(), &no_offers());
+        assert!(!shapes.contains("Connect a track"));
     }
 
     #[test]

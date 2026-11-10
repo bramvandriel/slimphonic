@@ -898,9 +898,8 @@ is kept. **The rope is the route** (as for MIDI picks): `sync_track_inputs`, onc
 source deleted), finishing its take; the erasing edit's undo snapshot holds the binding, so undo
 brings rope and input back together. A missing source (or rope) on load is a `LoadWarnings` line
 and the input is cleared. The dialog ("From tracks" in `ui/audio_input_ui.rs`) lists the roped
-tracks with Mono/Stereo picks and "Connect a track:" for the others not downstream
-(`track_input_offers`, `would_create_cycle`); a pick adds a unity rope and binds it as one undo
-step (`connect_track_via_new_rope`). A rope drawn in the Mixer into a Recording track that has
+tracks with Mono/Stereo picks (`track_input_offers`); a track is connected by pulling a rope in
+the Mixer, the one way. A rope drawn in the Mixer into a Recording track that has
 no input yet becomes its input, Stereo, silently and in the rope's own undo step (`draw_rope`,
 `adopt_new_rope_as_input`; Bram, 2026-11-05); a sidechain rope (gain 0) does not. A render
 records no live input, as before.

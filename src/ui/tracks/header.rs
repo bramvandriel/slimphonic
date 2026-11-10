@@ -959,9 +959,6 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             }) => {
                 row.actions.connect_track_input_action = Some((i, source_track_id, channels));
             }
-            Some(InputDialogAction::ConnectNewTrack { source_track_id }) => {
-                row.actions.connect_new_rope_action = Some((i, source_track_id));
-            }
             Some(InputDialogAction::Disconnect) => {
                 row.actions.disconnect_input_for = Some(i);
             }

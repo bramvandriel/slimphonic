@@ -345,10 +345,10 @@ fn a_track_input_round_trips_through_the_project_file_and_a_missing_source_is_a_
 }
 
 #[test]
-fn connect_a_track_offers_no_track_downstream_of_the_recording_track() {
+fn the_input_offers_are_the_tracks_roped_into_the_recording_track() {
     let mut rig = Rig::new("offers");
     let roped = rig.source("Roped", 0);
-    let free = rig.source("Free", 0);
+    rig.source("Free", 0);
     let downstream = rig.source("Downstream", 0);
     let rec = rig.recording();
     let rec_id = rig.app.tracks[rec].id;
@@ -359,43 +359,8 @@ fn connect_a_track_offers_no_track_downstream_of_the_recording_track() {
         .app
         .connect_route(rec_id, RouteTarget::Track(downstream), 100.0));
     let offers = rig.app.track_input_offers(rec);
-    let ids = |list: &[(u64, String)]| list.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-    assert_eq!(ids(&offers.roped), vec![roped]);
-    assert_eq!(
-        ids(&offers.connectable),
-        vec![free],
-        "not the track it feeds, nor itself"
-    );
-}
-
-#[test]
-fn connect_a_track_adds_a_unity_rope_and_binds_it_as_one_undo_step() {
-    let mut rig = Rig::new("connect");
-    let source = rig.source("Source", 0);
-    let rec = rig.recording();
-    let target = RouteTarget::Track(rig.app.tracks[rec].id);
-    rig.app.connect_track_via_new_rope(rec, source);
-    assert!(rig.app.routes_between(source, target));
-    let edge_gain = rig.app.tracks[rig.index_of(source)]
-        .route_targets
-        .iter()
-        .find(|e| e.target == target)
-        .unwrap()
-        .gain;
-    assert_eq!(edge_gain, 100.0);
-    let track = &rig.app.tracks[rec];
-    assert_eq!(
-        track.audio_input.as_ref().and_then(|b| b.source_track_id()),
-        Some(source)
-    );
-    assert!(track.track.input_capture().is_some());
-
-    rig.app.undo();
-    assert!(
-        !rig.app.routes_between(source, target),
-        "one step takes the rope back"
-    );
-    assert!(rig.app.tracks[rec].audio_input.is_none(), "and the input");
+    let ids: Vec<u64> = offers.roped.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, vec![roped], "not an unroped track, nor one it feeds");
 }
 
 #[test]

@@ -20,7 +20,6 @@ use crate::audio_input::{
     InputSource, SourceGain,
 };
 use crate::clock_drift::{relative_drift, DriftFit, RelativeDrift};
-use crate::routing_graph::would_create_cycle;
 use crate::take_drift::{self, DeviceTakeMap, DriftCorrection, TakeStopFrame};
 use crate::take_timing::{self, StartAnchor, StopAnchor, TransportStamps};
 use crate::take_writer::{self, TakeWriter};
@@ -34,8 +33,6 @@ use crate::{
 pub(crate) struct TrackInputOffers {
     /// Tracks with a rope into it: `(id, name)`.
     pub(crate) roped: Vec<(u64, String)>,
-    /// Tracks a new rope could come from.
-    pub(crate) connectable: Vec<(u64, String)>,
 }
 
 /// How long a take's stop waits for the transport stop to show in the
@@ -505,46 +502,19 @@ impl SlimphonicApp {
     }
 
     /// The tracks a Recording track `track_idx` can take its input from: the ones with a rope
-    /// into it already, and the audio-producing others a new rope could come from (not
-    /// downstream of it, which would make a loop).
+    /// into it. A new one comes from drawing a rope in the Mixer (`adopt_new_rope_as_input`).
     pub(crate) fn track_input_offers(&self, track_idx: usize) -> TrackInputOffers {
         let Some(this) = self.tracks.get(track_idx) else {
             return TrackInputOffers::default();
         };
-        let edges = self.connection_edges();
-        let mut offers = TrackInputOffers::default();
-        for source in &self.tracks {
-            if source.id == this.id || source.kind == TrackKind::Automation {
-                continue;
-            }
-            let entry = (source.id, source.name.clone());
-            if self.routes_between(source.id, RouteTarget::Track(this.id)) {
-                offers.roped.push(entry);
-            } else if !would_create_cycle(&edges, source.id, this.id) {
-                offers.connectable.push(entry);
-            }
-        }
-        offers
-    }
-
-    /// "Connect a track": adds a unity rope from `source_id` into Recording track `track_idx`
-    /// and binds the input to it (Stereo), as one undo step. A loop is refused by
-    /// `connect_route`.
-    pub(crate) fn connect_track_via_new_rope(&mut self, track_idx: usize, source_id: u64) {
-        let Some(this) = self.tracks.get(track_idx) else {
-            return;
-        };
-        if this.kind != TrackKind::Recording {
-            return;
-        }
-        let target = RouteTarget::Track(this.id);
-        let checkpoint = self.snapshot_tracks();
-        if !self.connect_route(source_id, target, 100.0) {
-            return;
-        }
-        self.bind_track_source(track_idx, source_id, InputChannels::Stereo(0, 1));
-        self.push_app_undo_snapshot(checkpoint);
-        self.show_new_rope(source_id, target);
+        let roped = self
+            .tracks
+            .iter()
+            .filter(|t| t.id != this.id && t.kind != TrackKind::Automation)
+            .filter(|t| self.routes_between(t.id, RouteTarget::Track(this.id)))
+            .map(|t| (t.id, t.name.clone()))
+            .collect();
+        TrackInputOffers { roped }
     }
 
     /// A rope just drawn into a Recording track that has no input yet becomes its input (Stereo):

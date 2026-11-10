@@ -146,8 +146,6 @@ pub(super) struct TracksPaneActions {
     pub connect_input_action: Option<(usize, InputSource, String, InputChannels)>,
     /// A track already roped in, taken as the input: `(row, source track id, pick)`.
     pub connect_track_input_action: Option<(usize, u64, InputChannels)>,
-    /// A track picked under "Connect a track:": `(row, source track id)`.
-    pub connect_new_rope_action: Option<(usize, u64)>,
     pub disconnect_input_for: Option<usize>,
     pub set_arm_action: Option<(usize, ArmState)>,
     /// The input dialog's Gain knob settled: the Recording track and the dB.
@@ -307,7 +305,6 @@ impl SlimphonicApp {
             clear_incoming_connections_for,
             connect_input_action,
             connect_track_input_action,
-            connect_new_rope_action,
             disconnect_input_for,
             set_arm_action,
             set_input_gain,
@@ -465,9 +462,6 @@ impl SlimphonicApp {
         }
         if let Some((idx, source, channels)) = connect_track_input_action {
             self.connect_track_source(idx, source, channels);
-        }
-        if let Some((idx, source)) = connect_new_rope_action {
-            self.connect_track_via_new_rope(idx, source);
         }
         if let Some(idx) = disconnect_input_for {
             self.disconnect_track_input(idx);
