@@ -5,6 +5,7 @@ use super::*;
 use crate::midi_clip::MidiNote;
 use crate::InstrumentKind;
 use eframe::egui;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 /// A temp folder, removed on drop (permissions restored first so the removal can work).
@@ -21,6 +22,7 @@ impl Rig {
 
 impl Drop for Rig {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -56,6 +58,8 @@ fn the_mid_file(dir: &Path) -> PathBuf {
         .expect("a .mid file")
 }
 
+// Mode bits are what refuse the write; Windows has no equivalent.
+#[cfg(unix)]
 #[test]
 fn a_failed_project_write_leaves_the_old_project_readable() {
     crate::settings::with_temp_config_home(|| {

@@ -5,13 +5,13 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 
 [dependencies]
-eframe = { version = "0.29", default-features = false, features = ["accesskit", "glow", "wayland", "web_screen_reader", "x11"] }
+eframe = { version = "0.29", default-features = false, features = ["glow", "wayland", "x11"] }
 egui = { version = "0.29", default-features = false }
 cpal = "0.15"
 audio_decode = { path = "crates/audio_decode" }
 wav_writer = { path = "crates/wav_writer" }
 wav_meta = { path = "crates/wav_meta" }
-midir = "0.10"
+midir = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libloading = "0.8"
@@ -21,10 +21,10 @@ palette = "0.7"
 # builds for Linux only today, but avoids Linux-specific conventions
 # with no clear Windows/Mac equivalent even before those platforms are
 # actually built for (plans/20260922.PresetManagement.md section 7).
-dirs = "5"
+dirs = "7"
 # SHA-256 of a downloaded plugin archive (web_catalog/download.rs), the one hash the
 # catalogue needs.
-sha2 = "0.10"
+sha2 = "0.11"
 # Decodes the catalogue plugin images (web_catalog/images.rs); png + jpeg only.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # Verifies the signed catalogue refresh (web_catalog/refresh.rs): minisign signatures,

@@ -1366,6 +1366,22 @@ mod tests {
         assert!(settings_dir().unwrap().starts_with(std::env::temp_dir()));
     }
 
+    /// The settings, state and data folders are where users' files already are; a `dirs` bump
+    /// that moved one would orphan them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_data_folder_and_settings_path_do_not_move() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let xdg = |var: &str, fallback: &str| match std::env::var_os(var) {
+            Some(v) if Path::new(&v).is_absolute() => PathBuf::from(v),
+            _ => home.join(fallback),
+        };
+        assert_eq!(dirs::config_dir(), Some(xdg("XDG_CONFIG_HOME", ".config")));
+        assert_eq!(dirs::data_dir(), Some(xdg("XDG_DATA_HOME", ".local/share")));
+        assert_eq!(dirs::cache_dir(), Some(xdg("XDG_CACHE_HOME", ".cache")));
+        assert_eq!(dirs::home_dir(), Some(home.clone()));
+    }
+
     fn device_setting(id: &str, enabled: bool) -> MidiDeviceSetting {
         MidiDeviceSetting {
             id: id.to_string(),

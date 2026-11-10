@@ -442,6 +442,18 @@ fn a_checksum_mismatch_deletes_the_file_and_names_the_cause() {
     assert_eq!(why, "checksum mismatch: the catalogue may be out of date");
 }
 
+/// `sha_of` uses the same crate as the code under test, so only a literal catches a change.
+#[test]
+fn sha256_of_abc_is_the_known_vector() {
+    let dir = TempDir::new();
+    let file = dir.path().join("abc");
+    std::fs::write(&file, b"abc").unwrap();
+    assert_eq!(
+        download::sha256_file(&file).unwrap(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
 #[test]
 fn verify_sha256_accepts_the_right_hash_and_keeps_the_file() {
     let dir = TempDir::new();
