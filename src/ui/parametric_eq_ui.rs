@@ -1099,10 +1099,11 @@ fn draw_graph(
     // Zone names as floating pills along the top edge, each spanning its
     // own range less a gap so neighbours never touch: indicative only, so
     // no boundary lines; the bottom axis keeps the frequency labels.
-    // Black text on a light grey pill, and bold: egui's bundled fonts have
-    // no bold face, so each name is drawn twice, a fraction of a pixel apart.
+    // Black text, bold, on a pill in the wrapper bar's own fill with no outline, so the
+    // zones recede (Bram, 2026-11-10: hard to read is fine). The fonts have no bold face,
+    // so each name is drawn twice, a fraction of a pixel apart.
     let zone_text_color = egui::Color32::BLACK;
-    let zone_pill_fill = visuals.text_color();
+    let zone_pill_fill = crate::theme::wrapper_bar_fill();
     for (i, &(name, low)) in FREQ_ZONES.iter().enumerate() {
         let high = FREQ_ZONES.get(i + 1).map_or(FREQ_MAX_HZ, |z| z.1);
         let galley = painter.layout_no_wrap(
@@ -1118,12 +1119,6 @@ fn draw_graph(
             ),
         );
         painter.rect_filled(pill, ZONE_PILL_HEIGHT / 2.0, zone_pill_fill);
-        painter.rect_stroke(
-            pill,
-            ZONE_PILL_HEIGHT / 2.0,
-            egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
-            egui::StrokeKind::Inside,
-        );
         let text_pos = pill.center() - galley.size() / 2.0;
         painter.galley(text_pos, galley.clone(), zone_text_color);
         painter.galley(
