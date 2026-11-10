@@ -3,7 +3,6 @@
 //! are one libpulse capture per bound track (`pulse_input.rs`); elsewhere
 //! there are none yet (`no_inputs.rs`). The default backend.
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -59,9 +58,11 @@ impl AudioBackend for CpalBackend {
     fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
         let device = default_output_device()?;
         let range = pick_output_config(&device)?;
-        let (min_rate, max_rate) = (range.min_sample_rate().0, range.max_sample_rate().0);
+        let (min_rate, max_rate) = (range.min_sample_rate(), range.max_sample_rate());
         Ok(vec![DeviceInfo {
-            name: device.name().unwrap_or_else(|_| "<unknown>".to_string()),
+            name: device
+                .description()
+                .map_or_else(|_| "<unknown>".to_string(), |d| d.name().to_string()),
             rates: super::known_rates_in(min_rate, max_rate),
             preferred_rate: pick_target_sample_rate(min_rate, max_rate),
         }])
@@ -76,7 +77,7 @@ impl AudioBackend for CpalBackend {
     ) -> Result<Box<dyn AudioStream>, String> {
         let device = default_output_device()?;
         let range = pick_output_config(&device)?;
-        let supported = range.with_sample_rate(cpal::SampleRate(request.sample_rate));
+        let supported = range.with_sample_rate(request.sample_rate);
         let mut config: cpal::StreamConfig = supported.config();
         config.buffer_size = match request.buffer_frames {
             Some(n) => match range.buffer_size() {
@@ -88,7 +89,7 @@ impl AudioBackend for CpalBackend {
             None => cpal::BufferSize::Default,
         };
         let out_channels = config.channels as usize;
-        let sample_rate = config.sample_rate.0;
+        let sample_rate = config.sample_rate;
         let device_buffer_frames = match config.buffer_size {
             cpal::BufferSize::Fixed(n) => n,
             cpal::BufferSize::Default => 0,
@@ -100,7 +101,7 @@ impl AudioBackend for CpalBackend {
         let format = StreamFormat {
             sample_rate,
             out_channels,
-            rates: super::known_rates_in(range.min_sample_rate().0, range.max_sample_rate().0),
+            rates: super::known_rates_in(range.min_sample_rate(), range.max_sample_rate()),
             rate_fixed_by_server: false,
         };
 
@@ -110,8 +111,6 @@ impl AudioBackend for CpalBackend {
             clock,
         } = callbacks;
         let mut process = make_process(&format);
-        let observed = Arc::new(AtomicU32::new(0));
-        let callback_observed = observed.clone();
         let error_events = events.clone();
         let mut priority_tid_sent = false;
         // Priority escalation happens on the helper thread; here it's one
@@ -125,7 +124,7 @@ impl AudioBackend for CpalBackend {
 
         let stream = device
             .build_output_stream(
-                &config,
+                config,
                 move |output: &mut [f32], info: &cpal::OutputCallbackInfo| {
                     // First, so the reported latency is measured from about
                     // the same instant.
@@ -136,26 +135,28 @@ impl AudioBackend for CpalBackend {
                         enable_flush_denormals();
                     }
                     let frames = output.len() / out_channels.max(1);
-                    callback_observed.store(frames as u32, Ordering::Relaxed);
-                    // cpal 0.15's ALSA backend, measured here: playback
+                    // cpal's ALSA backend, measured here: playback
                     // timestamps advance by frames/rate per callback (jitter
                     // well under 0.1 ms), so a longer step is a real gap.
                     let playback = info.timestamp().playback;
                     if let Some((previous, previous_frames)) = previous_callback {
-                        if playback
-                            .duration_since(&previous)
-                            .is_some_and(|d| is_timeline_gap(d, previous_frames, sample_rate))
-                        {
+                        if is_timeline_gap(
+                            playback.duration_since(previous),
+                            previous_frames,
+                            sample_rate,
+                        ) {
                             events.xrun();
                         }
                     }
                     previous_callback = Some((playback, frames));
                     // cpal's own output latency, or one buffer if it has none
                     // to report.
-                    let latency_ns = playback.duration_since(&info.timestamp().callback).map_or(
-                        frames as u64 * 1_000_000_000 / sample_rate.max(1) as u64,
-                        |d| d.as_nanos() as u64,
-                    );
+                    let latency_ns = playback
+                        .checked_duration_since(info.timestamp().callback)
+                        .map_or(
+                            frames as u64 * 1_000_000_000 / sample_rate.max(1) as u64,
+                            |d| d.as_nanos() as u64,
+                        );
                     // Inputs come through the per-device captures, not here.
                     run_block(
                         &mut *process,
@@ -181,7 +182,6 @@ impl AudioBackend for CpalBackend {
         Ok(Box::new(CpalStream {
             stream,
             format,
-            observed,
             worker_context: WorkerContext::new(next_generation(), WorkerContextKind::realtime()),
         }))
     }
@@ -201,9 +201,6 @@ impl AudioBackend for CpalBackend {
 struct CpalStream {
     stream: cpal::Stream,
     format: StreamFormat,
-    /// Frames per callback as actually observed (cpal doesn't report what
-    /// `BufferSize::Default` resolves to); zero until the first callback.
-    observed: Arc<AtomicU32>,
     worker_context: WorkerContext,
 }
 
@@ -221,10 +218,7 @@ impl AudioStream for CpalStream {
     }
 
     fn observed_block_frames(&self) -> Option<u32> {
-        match self.observed.load(Ordering::Relaxed) {
-            0 => None,
-            n => Some(n),
-        }
+        self.stream.buffer_size().ok().filter(|&n| n > 0)
     }
 
     fn start(&mut self) -> Result<(), String> {
@@ -291,6 +285,7 @@ fn is_timeline_gap(elapsed: std::time::Duration, prev_frames: usize, sample_rate
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     #[test]
@@ -302,6 +297,79 @@ mod tests {
         // 2048 frames = 42.7 ms; tolerance a quarter block, 10.7 ms.
         assert!(!is_timeline_gap(Duration::from_millis(53), 2048, 48_000));
         assert!(is_timeline_gap(Duration::from_millis(54), 2048, 48_000));
+    }
+
+    /// Records each block's start and reported latency; renders silence.
+    struct Stopwatch {
+        log: Arc<std::sync::Mutex<Vec<(u64, usize, u64)>>>,
+    }
+
+    impl crate::audio_backend::Process for Stopwatch {
+        fn process(&mut self, block: &mut crate::audio_backend::DuplexBlock<'_>) {
+            block.output.fill(0.0);
+            if let Ok(mut log) = self.log.try_lock() {
+                log.push((block.callback_ns, block.frames, block.output_latency_ns));
+            }
+        }
+    }
+
+    fn median<T: Ord + Copy>(mut v: Vec<T>) -> T {
+        v.sort();
+        v[v.len() / 2]
+    }
+
+    #[test]
+    #[ignore = "opens the default output device (silent); run by hand"]
+    fn cpal_timestamp_step_matches_the_block() {
+        use crate::audio_backend::fake::CountingEvents;
+        use crate::audio_backend::FrameClock;
+
+        let log = Arc::new(std::sync::Mutex::new(Vec::with_capacity(4096)));
+        let for_process = log.clone();
+        let events = Arc::new(CountingEvents::default());
+        let rate = 48_000;
+        let mut stream = CpalBackend::new()
+            .open(
+                StreamRequest {
+                    sample_rate: rate,
+                    buffer_frames: Some(512),
+                },
+                StreamCallbacks {
+                    make_process: Box::new(move |_| Box::new(Stopwatch { log: for_process })),
+                    events: events.clone(),
+                    clock: Arc::new(FrameClock::default()),
+                },
+            )
+            .expect("the default output opens");
+        stream.start().expect("starts");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        stream.stop().expect("stops");
+        let observed = stream.observed_block_frames();
+        let format_rate = stream.format().sample_rate;
+        drop(stream);
+
+        let log = log.lock().unwrap().clone();
+        assert!(log.len() > 100, "only {} callbacks", log.len());
+        let frames = median(log.iter().map(|e| e.1).collect());
+        let step_ns = median(log.windows(2).map(|w| w[1].0 - w[0].0).collect());
+        let block_ns = frames as u64 * 1_000_000_000 / format_rate as u64;
+        let latency_ns = median(log.iter().map(|e| e.2).collect());
+        eprintln!(
+            "[cpal-timestamps] rate {format_rate}, observed {observed:?}, median frames {frames}, \
+             median step {step_ns} ns vs block {block_ns} ns, median latency {latency_ns} ns \
+             ({:.2} buffers), xruns {}",
+            latency_ns as f64 / block_ns as f64,
+            events.xruns.load(Ordering::Relaxed)
+        );
+        assert_eq!(observed, Some(frames as u32));
+        assert!(
+            step_ns.abs_diff(block_ns) <= 100_000,
+            "step {step_ns} vs {block_ns}"
+        );
+        assert!(
+            (block_ns..=4 * block_ns).contains(&latency_ns),
+            "latency {latency_ns}"
+        );
     }
 
     #[test]
