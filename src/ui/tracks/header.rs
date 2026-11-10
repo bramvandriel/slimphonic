@@ -1169,14 +1169,18 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
 
 /// Mute and Solo, stacked in one column; an Automation track reserves the
 /// space and draws nothing.
+/// Mute and Solo in a pair: two equal whole-pixel buttons and a gap that together fill
+/// `KNOB_SIZE`, exactly the height of a take track's lone Mute (Bram, 2026-11-10).
+pub(super) const MUTE_SOLO_GAP: f32 = 2.0;
+pub(super) const MUTE_BTN_HEIGHT: f32 = (KNOB_SIZE - MUTE_SOLO_GAP) / 2.0;
+pub(super) const SOLO_BTN_HEIGHT: f32 = MUTE_BTN_HEIGHT;
+
 fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowCtx<'_>) {
     // Mute (top) and Solo (bottom) stacked into the footprint
     // the single Mute button used to have. Mute lights red
     // whenever the track is silent for either reason
     // (`Track::effective_muted`); Solo lights green only
     // while this track's own toggle is on.
-    const MUTE_BTN_HEIGHT: f32 = 15.0; // ~45% shorter than KNOB_SIZE (28px)
-    const SOLO_BTN_HEIGHT: f32 = KNOB_SIZE - MUTE_BTN_HEIGHT - 1.0;
     const MUTE_SOLO_FONT_SIZE: f32 = 8.0; // ~40% smaller than the default button text
                                           // `allocate_ui_with_layout`, not `ui.scope`: the row's
                                           // `horizontal_centered` can only center a child whose rect
@@ -1199,7 +1203,7 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                     egui::Id::new(("mute_solo_drag_guard", track.id)),
                     egui::Sense::drag(),
                 );
-                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.spacing_mut().item_spacing.y = MUTE_SOLO_GAP;
                 // A plain `Button` floors its size at `interact_size`
                 // and pads by `button_padding`, so the stacked pair
                 // grew past `KNOB_SIZE` and broke row alignment.
