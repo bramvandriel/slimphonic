@@ -113,8 +113,9 @@ conversation, not ad hoc descriptions like "the left panel":
   submenu on a non-bundled instrument (every category, the current one checked, and "Use
   default (<label>)" while the user's own choice is set; a deferred `PluginRowActions`
   action like Hide), plus Uninstall when Slimphonic installed it (`WebCatalog::record_for_path`); the Manual/Website/Support
-  links left these tabs. "Browse for more" belongs to the Effects tab alone (its Left/Right
-  folder keys too). The pickers list `visible_plugins`; `plugin_facts` and a track already
+  links left these tabs. Neither tab browses folders: the scan, the catalogue installer and
+  Rescan cover every installed plugin (a file elsewhere goes into `~/.clap`, or `CLAP_PATH`).
+  The pickers list `visible_plugins`; `plugin_facts` and a track already
   using a hidden plugin read the raw scan. A row's "Details…", or a double-click on an installed
   entry, opens the inspector (`ui/web_inspector.rs`) as its own OS
   viewport, placed through `WindowPlacements` under a per-entry key

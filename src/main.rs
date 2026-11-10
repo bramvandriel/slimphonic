@@ -1518,11 +1518,6 @@ struct SlimphonicApp {
     /// pad's sample), each to its copy: the plugin still names the original.
     plugin_file_copies: plugin_files::FileCopies,
 
-    /// A directory browser for finding plugins anywhere on disk.
-    plugin_browser: ui::FileBrowser,
-    /// Plugins in `plugin_browser.current_dir`, recomputed only on a
-    /// directory change (dlopen is expensive).
-    plugin_browser_cache: (PathBuf, Vec<AnyPluginInfo>),
     /// Every folder listing the Samples tab draws; see its own doc comment.
     sample_dir_cache: ui::SampleDirCache,
     /// The Samples tab's off-thread preview decoder; see `sample_preview.rs`.
@@ -1712,8 +1707,6 @@ impl SlimphonicApp {
             available_plugins,
             unloadable_plugins,
             plugin_file_copies: plugin_files::FileCopies::new(),
-            plugin_browser: ui::FileBrowser::new(),
-            plugin_browser_cache: (PathBuf::new(), Vec::new()),
             sample_dir_cache: ui::SampleDirCache::default(),
             preview_decoder: sample_preview::PreviewDecoder::new(),
             waveform_overview_worker: waveform_overview::WaveformOverviewWorker::new(),

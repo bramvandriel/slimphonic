@@ -15,7 +15,7 @@ use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_web_catalog::WebCatalog;
 use crate::midi_generator::GeneratorTemplate;
 use crate::plugin_category::PluginCategory;
-use crate::plugin_format::{PluginFormat, UnloadablePlugin};
+use crate::plugin_format::UnloadablePlugin;
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::HiddenBy;
 use crate::{settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp};
@@ -45,8 +45,7 @@ use navigation::*;
 use pickers::*;
 use plugin_rows::*;
 
-/// Browses the real filesystem from the launch directory, for the
-/// Instruments/Effects "find a plugin anywhere" section and the Clips tab's
+/// Browses the real filesystem from the launch directory, for the Clips tab's
 /// MIDI-file import browser. The Samples tab browses configured
 /// `SampleLibrary` roots instead.
 pub(crate) struct FileBrowser {
@@ -58,25 +57,6 @@ impl FileBrowser {
         Self {
             current_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
-    }
-
-    /// (subdirectories, plugin files) in the current directory, sorted.
-    fn plugin_entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        let mut dirs = Vec::new();
-        let mut plugins = Vec::new();
-        if let Ok(read_dir) = std::fs::read_dir(&self.current_dir) {
-            for entry in read_dir.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if is_supported_plugin_file(&path) {
-                    plugins.push(path);
-                }
-            }
-        }
-        crate::natural_order::sort_paths(&mut dirs);
-        crate::natural_order::sort_paths(&mut plugins);
-        (dirs, plugins)
     }
 
     /// (subdirectories, MIDI files) in the current directory, sorted.
@@ -109,23 +89,10 @@ pub(crate) fn is_supported_audio_file(path: &Path) -> bool {
     )
 }
 
-/// Whether `path`'s extension is one a format lists here (`FormatSpec::browse_extensions`).
-fn is_supported_plugin_file(path: &Path) -> bool {
-    PluginFormat::for_browse_file(path).is_some()
-}
-
 /// Whether `path`'s extension is a Standard MIDI File format `midi_file`
 /// (this project's own hand-rolled SMF reader) can load.
 pub(crate) fn is_supported_midi_file(path: &Path) -> bool {
     matches!(path.extension().and_then(|e| e.to_str()), Some(ext) if ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"))
-}
-
-/// Every plugin exported by one file, through the `plugins_in_file` of the format its
-/// extension names.
-fn any_plugins_in_file(path: &Path) -> Vec<AnyPluginInfo> {
-    PluginFormat::for_browse_file(path)
-        .and_then(|format| (format.spec().plugins_in_file)(path).ok())
-        .unwrap_or_default()
 }
 
 /// The "Browser" heading, then the tab strip with its top level with the separator line the

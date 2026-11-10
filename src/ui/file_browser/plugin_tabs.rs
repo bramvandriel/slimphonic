@@ -1,37 +1,12 @@
-//! The Instruments and Effects tabs: `draw_plugin_tab`, the plugin and MIDI file browsers.
+//! The Instruments and Effects tabs: `draw_plugin_tab`, and the Clips tab's MIDI file browser.
 
 use super::*;
 use crate::ui::widgets::icon_label;
 
 impl SlimphonicApp {
-    /// After entering a folder, what the selection should land on: its
-    /// first subfolder, else its first matching plugin (refreshing the
-    /// cache now). `None` if empty.
-    fn first_item_in_current_plugin_dir(
-        &mut self,
-        want_instruments: bool,
-    ) -> Option<NavItem<AnyPluginInfo>> {
-        let (dirs, _) = self.plugin_browser.plugin_entries();
-        if let Some(dir) = dirs.into_iter().next() {
-            return Some(NavItem::Dir(dir));
-        }
-        let current_dir = self.plugin_browser.current_dir.clone();
-        if self.plugin_browser_cache.0 != current_dir {
-            let (_, files) = self.plugin_browser.plugin_entries();
-            let plugins = files.iter().flat_map(|f| any_plugins_in_file(f)).collect();
-            self.plugin_browser_cache = (current_dir, plugins);
-        }
-        self.plugin_browser_cache
-            .1
-            .iter()
-            .find(|p| p.is_instrument() == want_instruments)
-            .cloned()
-            .map(NavItem::Item)
-    }
-
     /// The Instruments (`instruments`) or Effects tab: the "Native" and
-    /// "Discovered" lists, "Browse for more", and keyboard navigation
-    /// across all three. Returns the plugin a double-click or Enter
+    /// "Discovered" lists and keyboard navigation
+    /// across them. Returns the plugin a double-click or Enter
     /// activated (the selection is then cleared, so the Enter doesn't
     /// stay pending and re-add on the next press); adding it is the
     /// caller's.
@@ -43,14 +18,9 @@ impl SlimphonicApp {
         });
         let mut order: Vec<NavItem<AnyPluginInfo>> = Vec::new();
         let mut select: Option<AnyPluginInfo> = None;
-        let mut select_dir: Option<PathBuf> = None;
         let mut activate: Option<AnyPluginInfo> = None;
         let selected_item = match &selection {
             Some(NavItem::Item(p)) => Some(p.clone()),
-            _ => None,
-        };
-        let selected_dir = match &selection {
-            Some(NavItem::Dir(d)) => Some(d.clone()),
             _ => None,
         };
 
@@ -159,23 +129,6 @@ impl SlimphonicApp {
             &mut cx,
         );
 
-        // Browse for more is the Effects tab's: the Instruments tab lists what is installed.
-        let browse = !instruments;
-        if browse {
-            ui.separator();
-            ui.strong("Browse for more");
-            self.draw_plugin_browser(
-                ui,
-                instruments,
-                selected_item.as_ref(),
-                selected_dir.as_deref(),
-                &mut order,
-                &mut select,
-                &mut select_dir,
-                &mut activate,
-                &mut row_actions,
-            );
-        }
         if let Some((key, hide)) = row_actions.hide.take() {
             if let Err(e) = self.web_catalog.prefs.set_hidden(&key, hide) {
                 self.status
@@ -199,41 +152,15 @@ impl SlimphonicApp {
         if let Some(plugin) = select {
             selection = Some(NavItem::Item(plugin));
         }
-        if let Some(dir) = select_dir {
-            selection = Some(NavItem::Dir(dir));
-        }
 
         let (enter_pressed, _moved) =
             handle_list_navigation(ui.ctx(), &order, &mut selection, self.browser_active);
-        let (left_pressed, right_pressed) = if self.browser_active && browse {
-            ui.ctx().input(|i| {
-                (
-                    i.key_pressed(egui::Key::ArrowLeft),
-                    i.key_pressed(egui::Key::ArrowRight),
-                )
-            })
-        } else {
-            (false, false)
-        };
         match selection.clone() {
-            Some(NavItem::Dir(dir)) if browse && (enter_pressed || right_pressed) => {
-                self.plugin_browser.current_dir = dir;
-                // Land on the entered folder's first row.
-                selection = self.first_item_in_current_plugin_dir(instruments);
-            }
             Some(NavItem::Item(plugin)) if enter_pressed => activate = Some(plugin),
             Some(NavItem::Web(id)) if enter_pressed => {
                 super::super::web_tab::activate_entry(ui.ctx(), self, &id);
             }
             _ => {}
-        }
-        if left_pressed {
-            // Step back out onto the folder just left.
-            let previous_dir = self.plugin_browser.current_dir.clone();
-            if let Some(parent) = previous_dir.parent() {
-                self.plugin_browser.current_dir = parent.to_path_buf();
-                selection = Some(NavItem::Dir(previous_dir));
-            }
         }
         if activate.is_some() {
             selection = None;
@@ -244,102 +171,6 @@ impl SlimphonicApp {
             &mut self.browser_selection.effect
         }) = selection;
         activate
-    }
-
-    /// The "browse anywhere on disk" section shared by the Instruments and
-    /// Effects tabs, filtered by `want_instruments`. Rows go onto `order`;
-    /// a click writes `select`, a double-click `activate`, for the caller.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_plugin_browser(
-        &mut self,
-        ui: &mut egui::Ui,
-        want_instruments: bool,
-        selected: Option<&AnyPluginInfo>,
-        selected_dir: Option<&Path>,
-        order: &mut Vec<NavItem<AnyPluginInfo>>,
-        select: &mut Option<AnyPluginInfo>,
-        select_dir: &mut Option<PathBuf>,
-        activate: &mut Option<AnyPluginInfo>,
-        row_actions: &mut PluginRowActions,
-    ) {
-        let in_use = self.plugin_paths_in_use();
-        dir_up_header(ui, &mut self.plugin_browser.current_dir);
-
-        if self.plugin_browser_cache.0 != self.plugin_browser.current_dir {
-            let (_, files) = self.plugin_browser.plugin_entries();
-            let plugins = files.iter().flat_map(|f| any_plugins_in_file(f)).collect();
-            self.plugin_browser_cache = (self.plugin_browser.current_dir.clone(), plugins);
-        }
-        let (dirs, _) = self.plugin_browser.plugin_entries();
-        let matching: Vec<AnyPluginInfo> = self
-            .plugin_browser_cache
-            .1
-            .iter()
-            .filter(|p| p.is_instrument() == want_instruments)
-            .cloned()
-            .collect();
-        let matching: Vec<AnyPluginInfo> =
-            filter_and_rank(&matching, self.browser_filters.get(self.left_tab), |p| {
-                p.name()
-            })
-            .into_iter()
-            .cloned()
-            .collect();
-
-        let scroll_salt = if want_instruments {
-            "plugin_browse_scroll_insts"
-        } else {
-            "plugin_browse_scroll_effects"
-        };
-        egui::ScrollArea::vertical()
-            .id_salt(scroll_salt)
-            // See the sibling comment on the Instruments/Effects list's own
-            // `ScrollArea` for why this matters.
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for dir in &dirs {
-                    order.push(NavItem::Dir(dir.clone()));
-                    let name = dir
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
-                    let is_selected = selected_dir == Some(dir.as_path());
-                    let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                        icon_label(ui, icons::PaintedIcon::Folder, &name, egui::Sense::click())
-                            .on_hover_text(&name)
-                    });
-                    if response.clicked() {
-                        self.plugin_browser.current_dir = dir.clone();
-                        *select_dir = Some(dir.clone());
-                    }
-                }
-                if matching.is_empty() && dirs.is_empty() {
-                    ui.weak("Nothing here.");
-                }
-                let mut env = PluginRowEnv {
-                    catalog: &self.web_catalog,
-                    actions: row_actions,
-                    in_use: &in_use,
-                };
-                for plugin in matching {
-                    order.push(NavItem::Item(plugin.clone()));
-                    let is_selected = selected == Some(&plugin);
-                    let response = plugin_row_ui(
-                        ui,
-                        &plugin,
-                        is_selected,
-                        self.browser_active,
-                        &mut self.dragging,
-                        &mut env,
-                    );
-                    match list_click(ui, egui::Id::new(("plugin_folder_row", &plugin)), &response) {
-                        ListClick::Double => *activate = Some(plugin),
-                        ListClick::Single => *select = Some(plugin),
-                        ListClick::None => {}
-                    }
-                }
-            });
     }
 
     /// The Clips tab's on-disk `.mid` browser; clicking a file imports it
@@ -420,7 +251,7 @@ impl SlimphonicApp {
     pub(super) fn draw_instruments_tab(&mut self, ui: &mut egui::Ui) {
         // Instruments only (Bus/Sample quick-adds live in the
         // track menus). A click selects; double-click or Enter adds
-        // a track. Up/Down walk "Discovered" + "Browse for more".
+        // a track. Up/Down walk "Native" + "Discovered".
         if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, true) {
             if plugin.is_instrument() {
                 self.add_track_with_plugin(&plugin.source(), plugin.name());

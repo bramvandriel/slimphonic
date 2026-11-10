@@ -74,8 +74,6 @@ pub(crate) struct FormatSpec {
     pub scan_dirs: fn(&[PathBuf], &ScanSafety) -> PluginScan,
     /// Every plugin one library file holds.
     pub plugins_in_file: fn(&Path) -> Result<Vec<AnyPluginInfo>, String>,
-    /// The file extensions the Browser's "Browse for more" lists as this format's plugins.
-    pub browse_extensions: &'static [&'static str],
     /// The binary inside a bundle directory (`plugin_library::bundle_binaries`); `None` for a
     /// format without bundles.
     pub bundle_binary_extension: Option<fn(Os) -> Option<&'static str>>,
@@ -137,19 +135,6 @@ impl PluginFormat {
             .iter()
             .position(|s| s.format == self)
             .unwrap_or(usize::MAX)
-    }
-
-    /// The format the Browser's "Browse for more" lists `path` as, by extension.
-    pub(crate) fn for_browse_file(path: &Path) -> Option<PluginFormat> {
-        let ext = path.extension()?.to_str()?;
-        current_formats()
-            .iter()
-            .find(|s| {
-                s.browse_extensions
-                    .iter()
-                    .any(|e| e.eq_ignore_ascii_case(ext))
-            })
-            .map(|s| s.format)
     }
 }
 
@@ -343,7 +328,6 @@ static LADSPA: FormatSpec = FormatSpec {
     #[cfg(test)]
     scan_dirs: |roots, _| scanned_libraries(PluginFormat::Ladspa, ladspa::scan_libraries(roots)),
     plugins_in_file: |path| ladspa::plugins_in_file(path).map(scanned),
-    browse_extensions: &["so"],
     bundle_binary_extension: None,
     facts_note: None,
     has_own_gui: false,
@@ -373,7 +357,6 @@ static CLAP: FormatSpec = FormatSpec {
         scanned_libraries(PluginFormat::Clap, clap_host::scan_libraries(roots, safety))
     },
     plugins_in_file: |path| clap_host::plugins_in_file(path).map(scanned),
-    browse_extensions: &["clap"],
     bundle_binary_extension: Some(|_| Some("clap")),
     facts_note: None,
     has_own_gui: true,
@@ -427,7 +410,6 @@ static VST3: FormatSpec = FormatSpec {
         scanned_libraries(PluginFormat::Vst3, vst3_host::scan_libraries(roots, safety))
     },
     plugins_in_file: |path| vst3_host::plugins_in_file(&vst3_binary(path)?).map(scanned),
-    browse_extensions: &[],
     bundle_binary_extension: Some(|os| crate::plugin_library::bundle_binary(os).extension),
     facts_note: Some("VST3 reports no version to the host."),
     has_own_gui: true,
@@ -522,17 +504,6 @@ mod tests {
         let formats: Vec<PluginFormat> = PluginFormat::catalogue_formats().collect();
         assert_eq!(formats, [PluginFormat::Clap, PluginFormat::Vst3]);
         assert!(PluginFormat::Clap.rank() < PluginFormat::Vst3.rank());
-    }
-
-    #[test]
-    // Linux only: LADSPA exists on Linux only (docs/windows-port.md, decision 3).
-    #[cfg(target_os = "linux")]
-    fn the_browser_opens_ladspa_and_clap_files_by_extension() {
-        let format = |p: &str| PluginFormat::for_browse_file(Path::new(p));
-        assert_eq!(format("/x/a.so"), Some(PluginFormat::Ladspa));
-        assert_eq!(format("/x/a.CLAP"), Some(PluginFormat::Clap));
-        assert_eq!(format("/x/a.vst3"), None);
-        assert_eq!(format("/x/a"), None);
     }
 
     /// Every format's scan of one folder: a `.clap` that is no library, a `.so` without

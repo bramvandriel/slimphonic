@@ -178,16 +178,6 @@ pub(super) fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool
     }
 }
 
-fn key(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
 /// Clicks the text `needle` with the left button.
 pub(super) fn click_text(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) {
     let pos = rect_of(&frame(app, ctx, Vec::new()), needle).center();
@@ -558,41 +548,15 @@ fn clicking_hide_and_unhide_moves_the_row_and_saves() {
 }
 
 #[test]
-fn browse_for_more_is_the_effects_tabs_alone() {
+fn the_effects_tab_has_no_browse_for_more() {
     with_temp_config_home(|| {
         let ctx = crate::fonts::context();
         let mut app = app();
-        app.left_tab = LeftTab::Effects;
-        let texts = frame(&mut app, &ctx, Vec::new());
-        assert!(lists(&texts, "Browse for more"), "{texts:?}");
-        // Control: Left on the Effects tab steps the folder browser up.
-        let start = app.plugin_browser.current_dir.clone();
-        assert!(start.parent().is_some());
-        frame(
-            &mut app,
-            &ctx,
-            vec![egui::Event::PointerMoved(egui::pos2(40.0, 300.0))],
-        );
-        frame(&mut app, &ctx, vec![key(egui::Key::ArrowLeft)]);
-        assert_ne!(app.plugin_browser.current_dir, start);
-
-        app.plugin_browser.current_dir = start.clone();
-        app.left_tab = LeftTab::Instruments;
-        let texts = frame(&mut app, &ctx, Vec::new());
-        assert!(!lists(&texts, "Browse for more"), "{texts:?}");
-        frame(
-            &mut app,
-            &ctx,
-            vec![egui::Event::PointerMoved(egui::pos2(40.0, 300.0))],
-        );
-        for k in [
-            egui::Key::ArrowLeft,
-            egui::Key::ArrowRight,
-            egui::Key::Enter,
-        ] {
-            frame(&mut app, &ctx, vec![key(k)]);
+        for tab in [LeftTab::Effects, LeftTab::Instruments] {
+            app.left_tab = tab;
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(!lists(&texts, "Browse for more"), "{tab:?}: {texts:?}");
         }
-        assert_eq!(app.plugin_browser.current_dir, start);
     });
 }
 
@@ -1507,7 +1471,7 @@ mod plugin_tab {
         frame(&mut app, &ctx, vec![down]);
         match &app.browser_selection.effect {
             Some(NavItem::Item(p)) => assert!(!p.is_instrument(), "{} is an instrument", p.name()),
-            Some(NavItem::Dir(_) | NavItem::Web(_)) => {}
+            Some(NavItem::Web(_)) => {}
             None => panic!("ArrowDown selects the first row"),
         }
         assert!(

@@ -80,7 +80,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   VST3: scan order, and preference order where a plugin comes in two),
   holds what the format-neutral code differs on: the label, the
   `PluginKey` prefix and id rule, scan roots and scan, `plugins_in_file`,
-  the Browser's "Browse for more" extensions, the bundle binary's
+  the bundle binary's
   extension, the facts-line note, whether the plugin has its own GUI (the
   param poll) and, for a catalogue format, a `CatalogueSpec` (the entry's
   ids and globs, the install folder, "loaded", the probe's extensions and

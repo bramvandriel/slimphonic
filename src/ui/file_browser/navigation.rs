@@ -3,19 +3,16 @@
 
 use super::*;
 
-/// One row of a folder-plus-items browser's flattened keyboard-nav
-/// `order`: a folder, a catalogue entry or an actionable item. Generic so the Instruments and
-/// Effects tabs share it.
+/// One row of a plugin tab's flattened keyboard-nav `order`: a catalogue entry or an
+/// actionable item. Generic so the Instruments and Effects tabs share it.
 #[derive(Clone, PartialEq)]
 pub(crate) enum NavItem<T> {
-    Dir(PathBuf),
     Item(T),
     /// A "From web" row: a catalogue entry, by id.
     Web(String),
 }
 
-/// The Instruments or Effects tab's selection: one plugin row, one "From web" row, or one
-/// folder row of its "Browse for more" section, never two.
+/// The Instruments or Effects tab's selection: one plugin row or one "From web" row, never two.
 pub(crate) type PluginTabSelection = Option<NavItem<AnyPluginInfo>>;
 
 /// What each Browser tab has selected; a click or Up/Down moves it,
