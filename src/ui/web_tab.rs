@@ -11,6 +11,7 @@ use super::list_click::list_click;
 use crate::app_web_catalog::{draggable_plugins, EntryStatus, JobState};
 use crate::theme;
 use crate::ui::icons;
+use crate::ui::widgets::MenuUntilClosedExt;
 use crate::web_catalog::install::CONFIRM_BYTES;
 use crate::web_catalog::manifest::{Entry, PluginKind};
 use crate::SlimphonicApp;
@@ -334,7 +335,7 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, selected: bool, active: bool) -> (egui
                 size,
             );
             button_clicked = ui
-                .allocate_new_ui(egui::UiBuilder::new().max_rect(button), |ui| {
+                .scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
                     super::widgets::pill(
                         ui,
                         text,
@@ -488,11 +489,11 @@ pub(in crate::ui) fn draw_one(
             intents.push(Intent::Select(row.id.clone()));
         }
     }
-    response.context_menu(|ui| {
+    response.context_menu_until_closed(|ui| {
         // not a pill: menu entry
         if ui.button("Details…").clicked() {
             intents.push(Intent::Details(row.id.clone()));
-            ui.close_menu();
+            ui.close();
         }
         for action in &row.actions {
             // not a pill: menu entry
@@ -502,7 +503,7 @@ pub(in crate::ui) fn draw_one(
             }
             if button.clicked() {
                 intents.push(Intent::Do(row.id.clone(), *action));
-                ui.close_menu();
+                ui.close();
             }
         }
     });

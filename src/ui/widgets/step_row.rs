@@ -676,7 +676,7 @@ pub(crate) fn step_tools_menu(ui: &mut egui::Ui, can_paste: bool) -> Option<Step
     let mut entry = |ui: &mut egui::Ui, text: &str, tool: StepTool, enabled: bool| {
         if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
             picked = Some(tool);
-            ui.close_menu();
+            ui.close();
         }
     };
     // "Fill" over its spacings on one line, so the menu stays short enough for a small
@@ -973,7 +973,7 @@ mod tests {
         assert_eq!(h.steps[3], 0);
         assert_eq!(h.steps[4], 90, "the neighbour is untouched");
         // A menu would be an Area on the context; the row opens none.
-        assert!(!h.ctx.memory(|m| m.any_popup_open()));
+        assert!(!egui::Popup::is_any_open(&h.ctx));
     }
 
     #[test]

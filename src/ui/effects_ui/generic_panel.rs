@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::ui::widgets::GlowSlot;
+use crate::ui::widgets::MenuUntilClosedExt;
 
 /// Renders a `clap.context-menu` item list into an open egui menu,
 /// calling `on_click(action_id)`. Flattened: submenus become an italic
@@ -18,7 +19,7 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
                 // not a pill: menu entry
                 if ui.add_enabled(*enabled, egui::Button::new(label)).clicked() {
                     on_click(*action_id);
-                    ui.close_menu();
+                    ui.close();
                 }
             }
             ClapMenuItem::CheckEntry {
@@ -33,7 +34,7 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
                     .clicked()
                 {
                     on_click(*action_id);
-                    ui.close_menu();
+                    ui.close();
                 }
             }
             ClapMenuItem::Separator => {
@@ -401,7 +402,9 @@ pub(super) fn generic_control_row(
     if let Some(plugin) = plugin.filter(|p| p.context_menu) {
         // The name and the widget take the pointer over the row itself.
         for response in [&label, &widget, &row.response] {
-            response.context_menu(|ui| clap_param_menu(ui, plugin.index, plugin.call_main));
+            response.context_menu_until_closed(|ui| {
+                clap_param_menu(ui, plugin.index, plugin.call_main)
+            });
         }
     }
     rects
@@ -564,7 +567,7 @@ pub(super) fn wrapper_bar_global_menu(
     let id = ui.id().with(id_salt);
     let bar = ui.interact(ui.max_rect(), id, egui::Sense::click());
     let BarLayer::Overlay { plugin_focused } = layer else {
-        bar.context_menu(|ui| clap_global_menu(ui, call_main));
+        bar.context_menu_until_closed(|ui| clap_global_menu(ui, call_main));
         return;
     };
     let popup_id = id.with("overlay_menu");
@@ -572,10 +575,10 @@ pub(super) fn wrapper_bar_global_menu(
     if bar.secondary_clicked() {
         if let Some(pos) = bar.interact_pointer_pos() {
             ui.ctx().data_mut(|d| d.insert_temp(pos_id, pos));
-            ui.memory_mut(|m| m.open_popup(popup_id));
+            egui::Popup::open_id(ui.ctx(), popup_id);
         }
     }
-    if !ui.memory(|m| m.is_popup_open(popup_id)) {
+    if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
         return;
     }
     let Some(pos) = ui.ctx().data(|d| d.get_temp::<egui::Pos2>(pos_id)) else {

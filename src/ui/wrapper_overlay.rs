@@ -129,7 +129,7 @@ pub(super) fn bar_picker(
     items: &[PickerItem],
 ) -> Option<usize> {
     let BarLayer::Overlay { plugin_focused } = layer else {
-        return super::widgets::picker_popup(ui, popup_id, anchor, min_width, |ui| {
+        return super::widgets::picker_popup(popup_id, anchor, min_width, |ui| {
             picker_rows(ui, popup_id, items)
         })
         .flatten();
@@ -160,7 +160,7 @@ pub(super) fn overlay_list(
     min_width: f32,
     items: &[PickerItem],
 ) -> Option<usize> {
-    if !ctx.memory(|m| m.is_popup_open(popup_id)) {
+    if !egui::Popup::is_id_open(ctx, popup_id) {
         return None;
     }
     // Headless the overlay is an area in this window; a press there is its own.
@@ -183,6 +183,7 @@ pub(super) fn overlay_list(
     let mut close = focus_taken || pressed_elsewhere || consume_escape(ctx);
     let mut picked = None;
     if !close {
+        super::widgets::keep_popup_open(ctx, popup_id);
         let mut style = (*ctx.style()).clone();
         super::widgets::apply_menu_style(&mut style);
         let size = picker_size(ctx, &style, items, min_width);
@@ -197,7 +198,7 @@ pub(super) fn overlay_list(
         }
     }
     if close {
-        ctx.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ctx);
         ctx.data_mut(|d| d.remove::<bool>(focus_id));
     }
     picked

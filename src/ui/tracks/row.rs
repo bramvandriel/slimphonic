@@ -241,7 +241,7 @@ pub(super) fn draw_row_content(
             row.layout_config.standard_height.min(rect.height()),
         ),
     );
-    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(band), |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(band), |ui| {
         row_frame(ui, band.height(), |ui| {
             draw_row_header(ui, i, track, row);
         });
@@ -251,7 +251,7 @@ pub(super) fn draw_row_content(
     // widgets round to the pixel grid differently per kind, which put an
     // Instrument or Automation lane a pixel right of a Samples lane.
     let lane_area = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
-    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(lane_area), |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(lane_area), |ui| {
         draw_track_lane(ui, i, track, row)
     })
     .inner

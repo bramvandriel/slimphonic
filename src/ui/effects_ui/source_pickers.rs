@@ -54,10 +54,10 @@ pub(super) fn draw_slot_source_picker(
     };
     ui.label(bar_text(label));
     let popup_id = ui.make_persistent_id((popup_name, slot.id));
-    let open = ui.memory(|m| m.is_popup_open(popup_id));
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let combo = combo_button(ui, selected_text, open, SIDECHAIN_COMBO_WIDTH);
     if combo.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
     let items: Vec<PickerItem> = rows
         .iter()
@@ -104,7 +104,7 @@ pub(super) fn draw_slot_source_picker(
         let probed = ui.ctx().data(|d| {
             d.get_temp::<Vec<egui::Rect>>(super::super::wrapper_overlay::row_probe_id(popup_id))
         });
-        if ui.memory(|m| m.is_popup_open(popup_id)) {
+        if egui::Popup::is_id_open(ui.ctx(), popup_id) {
             for (row, rect) in rows.iter().zip(probed.unwrap_or_default()) {
                 match row {
                     SidechainRow::None => record_sidechain_probe(ui.ctx(), None, rect),
@@ -277,7 +277,7 @@ pub(super) fn draw_claim_picker(
 ) -> Option<crate::midi::routing::ClaimAction> {
     ui.label(bar_text("Claim MIDI:"));
     let popup_id = ui.make_persistent_id(("midi_claims", track_id));
-    let open = ui.memory(|m| m.is_popup_open(popup_id));
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let summary = crate::midi::routing::claim_summary(claims);
     let combo = combo_button(
         ui,
@@ -291,7 +291,7 @@ pub(super) fn draw_claim_picker(
         "Devices this track always hears. A claimed device no longer follows the focus track.",
     );
     if combo.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
     let weak = ui.visuals().weak_text_color();
     let entries = claim_entries(devices, claims);

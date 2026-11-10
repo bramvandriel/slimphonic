@@ -1,6 +1,7 @@
 //! The track header's context menu and its colour, freeze, bake and group entries, plus the voice readout.
 
 use super::*;
+use crate::ui::widgets::MenuUntilClosedExt;
 
 /// What the "Change color" swatch grid picked.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -67,7 +68,7 @@ pub(crate) fn change_color_menu(ui: &mut egui::Ui, menu: ColorMenu) -> Option<Co
                     }
                     if response.clicked() {
                         pick = Some(ColorPick::Set(color));
-                        ui.close_menu();
+                        ui.close();
                     }
                 }
             });
@@ -79,7 +80,7 @@ pub(crate) fn change_color_menu(ui: &mut egui::Ui, menu: ColorMenu) -> Option<Co
             .clicked()
         {
             pick = Some(ColorPick::Reset);
-            ui.close_menu();
+            ui.close();
         }
     });
     pick
@@ -164,7 +165,7 @@ pub(super) fn draw_track_context_menu(
     on_freeze: impl FnOnce(FreezeAction),
     extra: impl FnOnce(&mut egui::Ui),
 ) {
-    response.context_menu(|ui| {
+    response.context_menu_until_closed(|ui| {
         let lines = info_lines();
         for (label, tooltip) in &lines {
             ui.add(egui::Label::new(egui::RichText::new(label).weak()).selectable(false))
@@ -180,20 +181,20 @@ pub(super) fn draw_track_context_menu(
         // not a pill: menu entry
         if ui.button("Rename").clicked() {
             on_rename();
-            ui.close_menu();
+            ui.close();
         }
         // not a pill: menu entry
         if ui.button("Delete").clicked() {
             on_remove();
-            ui.close_menu();
+            ui.close();
         }
         if let Some(action) = group_menu_entries(ui, grouping) {
             on_group(action);
-            ui.close_menu();
+            ui.close();
         }
         if let Some(action) = freeze_menu_entries(ui, freeze) {
             on_freeze(action);
-            ui.close_menu();
+            ui.close();
         }
         extra(ui);
     });

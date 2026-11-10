@@ -764,7 +764,7 @@ fn cell<R>(
     let builder = egui::UiBuilder::new()
         .max_rect(rect)
         .layout(egui::Layout::left_to_right(egui::Align::Center));
-    ui.allocate_new_ui(builder, |ui| {
+    ui.scope_builder(builder, |ui| {
         ui.set_min_size(rect.size());
         add(ui)
     })
@@ -803,7 +803,7 @@ fn draw_row(
     let builder = egui::UiBuilder::new()
         .max_rect(row_rect)
         .layout(egui::Layout::left_to_right(egui::Align::Center));
-    ui.allocate_new_ui(builder, |ui| {
+    ui.scope_builder(builder, |ui| {
         cell(ui, row_rect, 0.0, cols.pad, |ui| {
             if draw_pad(
                 ui,
@@ -980,22 +980,23 @@ fn draw_row(
                     state.bg_fill = fill;
                     state.bg_stroke = egui::Stroke::NONE;
                 }
-                let menu = ui.menu_button(super::icons::ROW_MENU, |ui| {
-                    let tool =
-                        step_tools_menu(ui, clipboard(ui.ctx()).is_some()).map(RowAction::Tool);
-                    if row.last && i > 0 {
-                        ui.separator();
-                        if ui
-                            .button("Remove row")
-                            .on_hover_text(format!("Remove this row and empty pad {}", i + 1))
-                            .clicked()
-                        {
-                            ui.close_menu();
-                            return Some(RowAction::Remove);
+                let menu =
+                    super::widgets::menu_button_until_closed(ui, super::icons::ROW_MENU, |ui| {
+                        let tool =
+                            step_tools_menu(ui, clipboard(ui.ctx()).is_some()).map(RowAction::Tool);
+                        if row.last && i > 0 {
+                            ui.separator();
+                            if ui
+                                .button("Remove row")
+                                .on_hover_text(format!("Remove this row and empty pad {}", i + 1))
+                                .clicked()
+                            {
+                                ui.close();
+                                return Some(RowAction::Remove);
+                            }
                         }
-                    }
-                    tool
-                });
+                        tool
+                    });
                 super::widgets::look::sheen(ui.painter(), menu.response.rect, 2.0);
                 menu
             })

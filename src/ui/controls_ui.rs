@@ -569,9 +569,12 @@ mod tests {
         assert_eq!(positions.len(), 3);
         for alt in positions.iter() {
             let pos = *alt + egui::vec2(4.0, 4.0);
-            let mut drawn = Vec::new();
-            for _ in 0..6 {
-                drawn = frame(&ctx, &mut scheme, vec![egui::Event::PointerMoved(pos)]);
+            // One move, then rest: a move every frame never lets the hover delay pass, and the
+            // frames' clock is too slow for the delay itself.
+            ctx.style_mut(|s| s.interaction.tooltip_delay = 0.0);
+            let mut drawn = frame(&ctx, &mut scheme, vec![egui::Event::PointerMoved(pos)]);
+            for _ in 0..5 {
+                drawn = frame(&ctx, &mut scheme, Vec::new());
             }
             assert!(
                 drawn.iter().any(|(t, _)| t == ALT_RESERVED_HINT),

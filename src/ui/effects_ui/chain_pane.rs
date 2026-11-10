@@ -1,6 +1,7 @@
 //! The Filters & Effects pane: the effect-chain widget, the slot look, drop index and line, the slot editor request and the bottom panel.
 
 use super::*;
+use crate::ui::widgets::MenuUntilClosedExt;
 
 pub(super) const FROZEN_CHAIN_HINT: &str = "Frozen with effects: Unfreeze from the track menu";
 
@@ -537,7 +538,7 @@ pub(super) fn draw_effect_chain_ui(
                         // curve, a row's label, empty space), after the content so
                         // a knob that took it for its value box keeps it.
                         let menu_target = slot_menu_target(ui, &drag_response, slot_response.rect);
-                        menu_target.context_menu(|ui| {
+                        menu_target.context_menu_until_closed(|ui| {
                             #[cfg(test)]
                             ui.ctx().data_mut(|d| {
                                 d.insert_temp(egui::Id::new(EFFECT_SLOT_MENU_PROBE_ID), slot.id)
@@ -548,7 +549,7 @@ pub(super) fn draw_effect_chain_ui(
                                     .is_some();
                                 if let Some(action) = missing_menu_items(ui, missing, install) {
                                     missing_action = Some((slot.id, action));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 ui.separator();
                             }
@@ -556,7 +557,7 @@ pub(super) fn draw_effect_chain_ui(
                             // not a pill: menu entry
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(i);
-                                ui.close_menu();
+                                ui.close();
                             }
                         });
                         slot_spans.push(slot_response.rect.x_range());
@@ -674,9 +675,9 @@ pub(super) fn draw_effect_chain_ui(
                         chain as *const effects::EffectChain as usize,
                     ));
                     if response.clicked() {
-                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                        egui::Popup::toggle_id(ui.ctx(), popup_id);
                     }
-                    picker_popup(ui, popup_id, &response, 160.0, |ui| {
+                    picker_popup(popup_id, &response, 160.0, |ui| {
                         if available_effects.is_empty() {
                             ui.weak("No effects found.");
                         } else {

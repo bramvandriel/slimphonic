@@ -4,6 +4,7 @@ use super::row::{selection_click, start_track_drag, RowCtx};
 use super::*;
 use crate::track_selection::{ClickMods, RowVisual};
 use crate::ui::icons;
+use crate::ui::widgets::MenuUntilClosedExt;
 use crate::ui::widgets::{round_step_button, widget_state_scope, WidgetState};
 
 /// Width of the dark line between the Tracks pane's headers and its
@@ -120,7 +121,7 @@ pub(super) fn instrument_picker_ui(
                 source: plugin.source(),
                 name: plugin.name().to_string(),
             });
-            ui.close_menu();
+            ui.close();
         }
     }
 }
@@ -242,7 +243,7 @@ pub(super) fn draw_tempo_label(ui: &mut egui::Ui, row: egui::Rect, selected: boo
     let builder = egui::UiBuilder::new()
         .max_rect(row)
         .layout(egui::Layout::left_to_right(egui::Align::Center));
-    ui.allocate_new_ui(builder, |ui| {
+    ui.scope_builder(builder, |ui| {
         // The same strips a track row leaves before its name (`draw_row_header`).
         ui.allocate_exact_size(
             egui::vec2(HEADER_GUTTER_WIDTH, KNOB_SIZE),
@@ -399,7 +400,7 @@ fn draw_linked_automation_menu(
     target_count: usize,
     on_remove: impl FnOnce(),
 ) {
-    response.context_menu(|ui| {
+    response.context_menu_until_closed(|ui| {
         if let Some((label, tooltip)) = selection_line(target_count) {
             ui.add(egui::Label::new(egui::RichText::new(label).weak()).selectable(false))
                 .on_hover_text(tooltip);
@@ -408,7 +409,7 @@ fn draw_linked_automation_menu(
         // not a pill: menu entry
         if ui.button("Delete").clicked() {
             on_remove();
-            ui.close_menu();
+            ui.close();
         }
     });
 }
@@ -816,9 +817,9 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 SelectOpen::Open => {
                     row.actions.focus_track_idx = Some(i);
                     if click.is_double() {
-                        ui.memory_mut(|m| m.open_popup(popup_id));
+                        egui::Popup::open_id(ui.ctx(), popup_id);
                     } else {
-                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                        egui::Popup::toggle_id(ui.ctx(), popup_id);
                     }
                 }
                 SelectOpen::Select => row.actions.click_track_idx = Some((i, ClickMods::Plain)),
@@ -841,7 +842,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         if draw_lost_targets_glyph(ui, track, &name_response) {
             row.actions.focus_track_idx = Some(i);
-            ui.memory_mut(|m| m.open_popup(popup_id));
+            egui::Popup::open_id(ui.ctx(), popup_id);
         }
         let targets = menu_targets(&name_response, i, track, row);
         let target_count = targets.len();
@@ -912,9 +913,9 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                     row.actions.focus_track_idx = Some(i);
                     row.actions.refresh_sources_requested = true;
                     if click.is_double() {
-                        ui.memory_mut(|m| m.open_popup(input_popup_id));
+                        egui::Popup::open_id(ui.ctx(), input_popup_id);
                     } else {
-                        ui.memory_mut(|m| m.toggle_popup(input_popup_id));
+                        egui::Popup::toggle_id(ui.ctx(), input_popup_id);
                     }
                 }
                 SelectOpen::Select => row.actions.click_track_idx = Some((i, ClickMods::Plain)),
@@ -1061,7 +1062,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         } else if is_empty_instrument {
             if name_response.clicked() {
                 row.actions.click_track_idx = Some((i, ClickMods::Plain));
-                ui.memory_mut(|m| m.open_popup(instrument_popup_id));
+                egui::Popup::open_id(ui.ctx(), instrument_popup_id);
             }
         } else if !matches!(
             track.kind,
@@ -1085,7 +1086,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             }
         }
         if is_empty_instrument {
-            picker_popup(ui, instrument_popup_id, &name_response, 160.0, |ui| {
+            picker_popup(instrument_popup_id, &name_response, 160.0, |ui| {
                 instrument_picker_ui(ui, row.available_plugins, |slot| {
                     row.actions.change_instrument_action = Some((i, slot))
                 });
@@ -1125,7 +1126,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                         .clicked()
                     {
                         row.actions.record_midi_now_for = Some(track.id);
-                        ui.close_menu();
+                        ui.close();
                     }
                 }
                 match track.kind {
@@ -1148,7 +1149,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                             .clicked()
                         {
                             row.actions.clear_incoming_connections_for = Some(track.id);
-                            ui.close_menu();
+                            ui.close();
                         }
                     }
                     _ => {}
@@ -1158,7 +1159,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                     // not a pill: menu entry
                     if ui.button("Add Automation").on_hover_text(hover).clicked() {
                         row.actions.add_automation_for = Some(track.id);
-                        ui.close_menu();
+                        ui.close();
                     }
                 }
             },

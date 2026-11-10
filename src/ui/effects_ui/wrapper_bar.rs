@@ -299,7 +299,7 @@ pub(super) fn gui_scale_pill(
     let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
     let width = super::super::widgets::pill_width_for(ui, &label_refs);
     let popup_id = ui.make_persistent_id(("gui_scale_popup", id_salt));
-    let open = ui.memory(|m| m.is_popup_open(popup_id));
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let display = (ui.ctx().pixels_per_point() * 100.0).round();
     let response = super::super::wrapper_overlay::hover_text(
         super::super::widgets::button_pill(ui, &gui_scale_label(current), open, width),
@@ -307,7 +307,7 @@ pub(super) fn gui_scale_pill(
         gui_scale_hover(display, size_fallback),
     );
     if response.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
     let items: Vec<PickerItem> = crate::plugin_prefs::GUI_SCALE_CHOICES
         .iter()

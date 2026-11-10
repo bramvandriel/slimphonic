@@ -261,7 +261,7 @@ dropdown and field is ours, built on one primitive, and a test fails on a stray 
 | DAW toggle | `pill_toggle`, or `daw_toggle_button` (Mute/Solo style) |
 | Dropdown | `widgets::dropdown(ui, id, DropdownOpts, add)`, never `egui::ComboBox` |
 | Text or number field | wrap it in `widgets::flat_field` |
-| Menu entry (context menu, `menu_button`, `picker_popup`) | stays a flat egui entry, marked `// not a pill: <why>` |
+| Menu entry (context menu, `menu_button`, `picker_popup`) | stays a flat egui entry, marked `// not a pill: <why>`; a top-level menu opens through `context_menu_until_closed` / `menu_button_until_closed` (closes on `ui.close()` or a click outside; egui 0.32 closes on every click otherwise) |
 | Plugin-panel button or toggle | `button_pill` / `toggle_pill` / `pill_button_lit` (`control_pills` for a stepped param) |
 
 **Two families, one primitive.** `widgets::pill_core` (`buttons.rs`) paints every pill.

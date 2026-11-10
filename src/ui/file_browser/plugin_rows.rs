@@ -2,6 +2,7 @@
 
 use super::super::web_tab::{draw_one, Intent, Row};
 use super::*;
+use crate::ui::widgets::MenuUntilClosedExt;
 
 /// Opens a plugin's web page in the system browser through egui's own
 /// `open_url` (egui-winit's `webbrowser`, already compiled in), so there
@@ -100,12 +101,12 @@ pub(super) fn plugin_row_ui(
         .on_hover_text(plugin_row_hover(plugin, hidden_by))
     });
     begin_plugin_drag(&response, plugin, dragging);
-    response.context_menu(|ui| {
+    response.context_menu_until_closed(|ui| {
         let hide = hidden_by.is_none();
         // not a pill: menu entry
         if ui.button(if hide { "Hide" } else { "Unhide" }).clicked() {
             env.actions.hide = Some((plugin.key(), hide));
-            ui.close_menu();
+            ui.close();
         }
         if plugin.is_instrument() && !is_native(plugin) {
             category_menu(ui, plugin, env);
@@ -124,7 +125,7 @@ pub(super) fn plugin_row_ui(
                     .clicked()
             {
                 env.actions.uninstall = Some(record.catalog_id.clone());
-                ui.close_menu();
+                ui.close();
             }
         }
     });
@@ -203,7 +204,7 @@ fn category_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowE
             // not a pill: Category submenu entry
             if ui.radio(category == current, category.label()).clicked() {
                 env.actions.category = Some((plugin.key(), Some(category)));
-                ui.close_menu();
+                ui.close();
             }
         }
         if chosen.is_some() {
@@ -214,7 +215,7 @@ fn category_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowE
                 .clicked()
             {
                 env.actions.category = Some((plugin.key(), None));
-                ui.close_menu();
+                ui.close();
             }
         }
     });

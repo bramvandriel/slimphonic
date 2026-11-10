@@ -7,6 +7,7 @@
 //! reorder `FILTER_KIND_ORDER` here without reordering it there.
 
 use crate::lock::LockIgnorePoison;
+use crate::ui::widgets::MenuUntilClosedExt;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -1350,7 +1351,7 @@ fn draw_type_menu(
     current: BandType,
     controls: &[EffectControl],
 ) {
-    response.context_menu(|ui| {
+    response.context_menu_until_closed(|ui| {
         ui.set_min_width(140.0);
         if ui
             .selectable_label(current == BandType::Off, "Off")

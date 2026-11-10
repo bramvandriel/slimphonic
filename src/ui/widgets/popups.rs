@@ -4,20 +4,18 @@ use super::*;
 
 /// A pick-one-item popup below `anchor`, in the look of an egui menu:
 /// flat, full-width items with a hover highlight and no button frames,
-/// exactly as a track's "Change Instrument" submenu. `popup_below_widget`
+/// exactly as a track's "Change Instrument" submenu. egui's own popup
 /// alone draws its items as ordinary framed grey buttons, which every
 /// Add menu ("+ Add" under the tracks, the effect chain's "+", an Automation
 /// track's connect list) used to look like. `add_contents` draws plain
 /// `ui.button`s; the popup closes on any click. `None` while closed.
 pub(crate) fn picker_popup<R>(
-    ui: &egui::Ui,
     popup_id: egui::Id,
     anchor: &egui::Response,
     min_width: f32,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
     picker_popup_with(
-        ui,
         popup_id,
         anchor,
         min_width,
@@ -29,18 +27,88 @@ pub(crate) fn picker_popup<R>(
 /// `picker_popup` with its own close rule: `CloseOnClickOutside` for a
 /// dialog the user browses inside of (the Automation targets dialog).
 pub(crate) fn picker_popup_with<R>(
-    ui: &egui::Ui,
     popup_id: egui::Id,
     anchor: &egui::Response,
     min_width: f32,
     close_behavior: egui::PopupCloseBehavior,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
-    egui::popup_below_widget(ui, popup_id, anchor, close_behavior, |ui| {
+    popup_below(popup_id, anchor, close_behavior, |ui| {
         apply_menu_style(ui.style_mut());
         ui.set_min_width(min_width);
         add_contents(ui)
     })
+}
+
+/// A popup under `anchor`, at least as wide as it, open while `popup_id` is open in egui's
+/// memory (`egui::Popup::toggle_id` and friends). `None` while closed.
+pub(crate) fn popup_below<R>(
+    popup_id: egui::Id,
+    anchor: &egui::Response,
+    close_behavior: egui::PopupCloseBehavior,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    egui::Popup::from_response(anchor)
+        .id(popup_id)
+        .open_memory(None)
+        .align(egui::RectAlign::BOTTOM_START)
+        .layout(egui::Layout::top_down_justified(egui::Align::LEFT))
+        .width(anchor.rect.width())
+        .close_behavior(close_behavior)
+        .show(|ui| {
+            ui.set_min_width(ui.available_width());
+            add_contents(ui)
+        })
+        .map(|shown| shown.inner)
+}
+
+/// Our menus close through `ui.close()` or a click outside, never on any click inside:
+/// entries such as Tap, a checkbox or a radio keep the menu open (egui 0.32 closes on every
+/// click by default). Submenus inherit this from the menu they hang off.
+fn menu_config() -> egui::containers::menu::MenuConfig {
+    egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
+/// The menu openers with the house close rule ([`menu_config`]).
+pub(crate) trait MenuUntilClosedExt {
+    /// A right-click menu on this response.
+    fn context_menu_until_closed(
+        &self,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) -> Option<egui::InnerResponse<()>>;
+}
+
+impl MenuUntilClosedExt for egui::Response {
+    fn context_menu_until_closed(
+        &self,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) -> Option<egui::InnerResponse<()>> {
+        let config = menu_config();
+        egui::Popup::context_menu(self)
+            .close_behavior(config.close_behavior)
+            .show(add_contents)
+    }
+}
+
+/// A button that opens a menu below it, with the house close rule. For a submenu inside a
+/// menu use `ui.menu_button`, which inherits the rule.
+pub(crate) fn menu_button_until_closed<R>(
+    ui: &mut egui::Ui,
+    atoms: impl for<'a> egui::IntoAtoms<'a>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    let (response, inner) = egui::containers::menu::MenuButton::new(atoms)
+        .config(menu_config())
+        .ui(ui, add_contents);
+    egui::InnerResponse::new(inner.map(|i| i.inner), response)
+}
+
+/// Keeps `popup_id` open for another frame. egui drops an open popup that nothing kept alive
+/// for a frame; `egui::Popup::show` does it itself, a popup drawn by our own `Area` calls this.
+pub(crate) fn keep_popup_open(ctx: &egui::Context, popup_id: egui::Id) {
+    #[allow(deprecated)] // egui has no other keep-alive for a popup it does not draw
+    ctx.memory_mut(|m| m.keep_popup_open(popup_id));
 }
 
 /// What a [`dropdown`] shows and how wide it is.
@@ -172,7 +240,6 @@ fn paint_flat_down_triangle(
     rect: egui::Rect,
     _visuals: &egui::style::WidgetVisuals,
     _is_open: bool,
-    _above_or_below: egui::AboveOrBelow,
 ) {
     let rect = egui::Rect::from_center_size(
         rect.center(),
@@ -221,7 +288,7 @@ pub(crate) fn popup_title(ui: &mut egui::Ui, text: &str) {
 /// practice). `egui::Memory` only ever tracks ONE open popup globally
 /// (`Memory::popup: Option<Id>`, "only one can be open at a time" per
 /// its own doc comment) — `picker_popup_with` above is built on that
-/// single slot (via `egui::popup_below_widget`), so a `ComboBox` opening
+/// single slot (via `popup_below`), so a `ComboBox` opening
 /// its own dropdown *inside* a `picker_popup_with` dialog steals the
 /// slot out from under the dialog itself, and the whole dialog vanishes
 /// the instant that inner dropdown opens (reported live: TriadicSynth's
@@ -248,7 +315,7 @@ pub(crate) fn dialog_popup_with<R>(
     // Before `add_contents`: a nested combo closes its own popup in the
     // frame its option is clicked, so checked only afterwards, that click
     // (on a dropdown hanging outside this dialog) would close the dialog.
-    let nested_popup_was_open = ui.ctx().memory(|m| m.any_popup_open());
+    let nested_popup_was_open = egui::Popup::is_any_open(ui.ctx());
     let area = egui::Area::new(id)
         .kind(egui::UiKind::Popup)
         // `Order::Tooltip`, not the more usual `Order::Foreground`: the
@@ -293,7 +360,7 @@ pub(crate) fn dialog_popup_with<R>(
     // check while that's the case, since its own dropdown commonly
     // extends past this dialog's own rect, and a click inside IT would
     // otherwise read as "outside" this dialog and close it too.
-    let nested_popup_open = nested_popup_was_open || ui.ctx().memory(|m| m.any_popup_open());
+    let nested_popup_open = nested_popup_was_open || egui::Popup::is_any_open(ui.ctx());
     if !nested_popup_open && (escape || clicked_outside) {
         *open = false;
     }
@@ -731,14 +798,14 @@ mod dialog_popup_tests {
                         ui.label("content");
                         // The combo's option click closes its popup.
                         if ui.input(|i| i.pointer.any_click()) {
-                            ui.memory_mut(|m| m.close_popup());
+                            egui::Popup::close_all(ui.ctx());
                         }
                     });
                 });
             });
         };
         frame(Vec::new(), &mut open);
-        ctx.memory_mut(|m| m.open_popup(nested));
+        egui::Popup::open_id(&ctx, nested);
         let press = |pressed| egui::Event::PointerButton {
             pos: outside,
             button: egui::PointerButton::Primary,
@@ -821,7 +888,7 @@ mod dropdown_tests {
     use super::*;
 
     /// The triangles a frame paints, each as (base y, tip y), and the hover square's rect.
-    fn triangles(plain: bool) -> Vec<(f32, f32)> {
+    fn triangles() -> Vec<(f32, f32)> {
         let ctx = crate::fonts::context();
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -832,19 +899,11 @@ mod dropdown_tests {
         };
         let draw = |ctx: &egui::Context| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                // Near the window's foot: egui would open the list above.
+                // Near the window's foot: egui opens the list above.
                 ui.add_space(80.0);
-                if plain {
-                    egui::ComboBox::from_id_salt("plain")
-                        .selected_text("Gate")
-                        .show_ui(ui, |ui| {
-                            ui.label("Gate");
-                        });
-                } else {
-                    dropdown(ui, "ours", DropdownOpts::new("Gate"), |ui| {
-                        ui.label("Gate");
-                    });
-                }
+                dropdown(ui, "ours", DropdownOpts::new("Gate"), |ui| {
+                    ui.label("Gate");
+                });
             });
         };
         let _ = crate::headless_frame::run_frame(&ctx, input(), draw);
@@ -996,12 +1055,7 @@ mod dropdown_tests {
 
     #[test]
     fn a_dropdown_points_down_even_where_its_list_opens_above() {
-        let plain = triangles(true);
-        assert!(
-            matches!(plain[..], [(base, tip)] if tip < base),
-            "egui's own icon must turn up here, or this test proves nothing: {plain:?}"
-        );
-        let ours = triangles(false);
+        let ours = triangles();
         assert!(matches!(ours[..], [(base, tip)] if tip > base), "{ours:?}");
     }
 
@@ -1097,6 +1151,25 @@ mod dropdown_tests {
             .filter(|l| l.1.contains("ComboBox::"))
             .count();
         assert_eq!(combo_boxes, 1);
+    }
+
+    /// A right-click menu keeps the house close rule (egui 0.32 closes a menu on any click).
+    #[test]
+    fn every_right_click_menu_closes_the_house_way() {
+        let bare = [".context", "_menu("].concat();
+        let mut offenders = Vec::new();
+        for path in rust_files() {
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (n, line) in crate::source_audit::production_lines(&text) {
+                if line.contains(&bare) {
+                    offenders.push(format!("{}:{n}", path.display()));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "use context_menu_until_closed: {offenders:?}"
+        );
     }
 
     /// Files and the reasons their fields keep a look of their own.

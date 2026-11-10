@@ -858,7 +858,7 @@ fn the_add_track_button_opens_its_picker_without_touching_the_browser_tab() {
     app.left_tab = crate::ui::LeftTab::Samples;
     click(&mut app, &ctx, probe.add_slot.center());
     assert_eq!(app.left_tab, crate::ui::LeftTab::Samples);
-    assert!(ctx.memory(|m| m.any_popup_open()), "the picker opened");
+    assert!(egui::Popup::is_any_open(&ctx), "the picker opened");
     assert_eq!(app.tracks.len(), 1);
 }
 

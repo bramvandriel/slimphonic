@@ -171,7 +171,6 @@ pub(crate) fn draw_input_dialog_popup(
         level.key = key;
     }
     picker_popup_with(
-        ui,
         popup_id,
         anchor,
         COLUMN_WIDTH * 2.0 + 24.0,
@@ -313,7 +312,7 @@ fn draw_track_rows(
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 if ui
-                    .add(egui::SelectableLabel::new(bound_here, label))
+                    .add(egui::Button::selectable(bound_here, label))
                     .clicked()
                 {
                     action = Some(InputDialogAction::ConnectTrack {
@@ -386,7 +385,7 @@ fn draw_channel_rows(
             ui.add_space(12.0);
             let response = ui.add_enabled(
                 taken_by.is_none(),
-                egui::SelectableLabel::new(bound_here, &label),
+                egui::Button::selectable(bound_here, &label),
             );
             if response.clicked() {
                 action = Some(InputDialogAction::Connect {
@@ -491,7 +490,7 @@ fn draw_arm_column(
         // transport -- closing the dialog behind it, rather than
         // leaving it open to be dismissed separately, matches what a
         // user expects a "go" button to do.
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ui.ctx());
     }
     if !connected {
         ui.weak("Connect a source first");

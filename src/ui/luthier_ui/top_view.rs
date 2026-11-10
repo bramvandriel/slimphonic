@@ -11,6 +11,7 @@
 //! what the info line says) are functions of the model, tested directly;
 //! the gestures are tested frame by frame through the real widget.
 
+use crate::ui::widgets::MenuUntilClosedExt;
 use eframe::egui;
 use physmod_core::canvas::{self as geo, Outline, Zone};
 use physmod_core::params as lp;
@@ -710,10 +711,10 @@ fn canvas_gestures(
             state.menu = Some((canvas::hit(&l, p, *inspected), p));
         }
     }
-    resp.context_menu(|ui| {
+    resp.context_menu_until_closed(|ui| {
         if let Some((target, at)) = state.menu {
             if context_menu(ui, controls, &view, &model, target, at, inspected) {
-                ui.close_menu();
+                ui.close();
             }
         }
     });

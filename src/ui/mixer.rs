@@ -2,6 +2,7 @@
 //! knobs and an IN/OUT connector pair, and the "rope" cables between them — 1-to-N
 //! routing, drawn only for the focus track (the last-clicked selected one).
 
+use crate::ui::widgets::MenuUntilClosedExt;
 use eframe::egui;
 
 use crate::{
@@ -708,7 +709,7 @@ impl SlimphonicApp {
                                         .id_salt(("mixer_row", track.id))
                                         .max_rect(rect);
                                     let _row_rect = ui
-                                        .allocate_new_ui(builder, |ui| {
+                                        .scope_builder(builder, |ui| {
                                             draw_mixer_row(
                                                 ui,
                                                 i,
@@ -1570,16 +1571,16 @@ fn connector_route_menu(
         return false;
     }
     let response = ui.interact(endpoint_rect, id, egui::Sense::click());
-    response.context_menu(|ui| {
+    response.context_menu_until_closed(|ui| {
         // not a pill: menu entry
         if ui.button(format!("Route to {label}")).clicked() {
             frame.new_connection = Some((source_id, target, 100.0));
-            ui.close_menu();
+            ui.close();
         }
         // not a pill: menu entry
         if ui.button(format!("Sidechain to {label}")).clicked() {
             frame.new_connection = Some((source_id, target, 0.0));
-            ui.close_menu();
+            ui.close();
         }
     });
     response.clicked()
@@ -1702,7 +1703,11 @@ mod endpoint_click_tests {
     use super::*;
     use crate::InstrumentKind;
 
-    fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+    fn frame(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1711,10 +1716,10 @@ mod endpoint_click_tests {
             events,
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
+        crate::headless_frame::run_frame(ctx, input, |ctx| {
             app.update_eraser(ctx);
             app.draw_mixer(ctx);
-        });
+        })
     }
 
     fn click(app: &mut SlimphonicApp, ctx: &egui::Context, track_idx: usize) {
@@ -1797,11 +1802,23 @@ mod endpoint_click_tests {
     }
 
     /// Opens the menu on `pos` and clicks its `n`th entry (0 = Route,
-    /// 1 = Sidechain); the popup opens at the pointer.
-    fn pick_entry(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2, n: usize) {
+    /// 1 = Sidechain), found by its text; whether the menu offered it.
+    fn pick_entry(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2, n: usize) -> bool {
         press(app, ctx, pos, true);
-        let at = pos + egui::vec2(20.0, 14.0 + 24.0 * n as f32);
+        let prefix = ["Route to", "Sidechain to"][n];
+        let mut at = None;
+        for clipped in &frame(app, ctx, Vec::new()).shapes {
+            crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text().starts_with(prefix) {
+                        at = Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center());
+                    }
+                }
+            });
+        }
+        let Some(at) = at else { return false };
         press(app, ctx, at, false);
+        true
     }
 
     /// A rig: track `a` selected and not routed to Master.
@@ -1832,12 +1849,12 @@ mod endpoint_click_tests {
     fn the_master_connector_menu_routes_and_sidechains() {
         let (ctx, mut app, a) = master_menu_rig();
         let pos = master_connector(&ctx);
-        pick_entry(&mut app, &ctx, pos, 0);
+        assert!(pick_entry(&mut app, &ctx, pos, 0));
         assert_eq!(master_edge(&app, a), Some(100.0));
 
         let (ctx, mut app, a) = master_menu_rig();
         let pos = master_connector(&ctx);
-        pick_entry(&mut app, &ctx, pos, 1);
+        assert!(pick_entry(&mut app, &ctx, pos, 1));
         assert_eq!(master_edge(&app, a), Some(0.0));
     }
 
@@ -1852,7 +1869,7 @@ mod endpoint_click_tests {
         });
         frame(&mut app, &ctx, Vec::new());
         let pos = master_connector(&ctx);
-        pick_entry(&mut app, &ctx, pos, 1);
+        assert!(!pick_entry(&mut app, &ctx, pos, 1), "connected: no menu");
         // A right-click on a connected knob unplugs it (existing
         // behaviour); the menu's entries must not have added an edge.
         assert_eq!(master_edge(&app, a), None, "connected: no menu entry ran");
@@ -1863,7 +1880,10 @@ mod endpoint_click_tests {
         assert_eq!(app.selection, crate::Selection::Master);
         app.tracks[a].route_targets.clear();
         let pos = master_connector(&ctx);
-        pick_entry(&mut app, &ctx, pos, 0);
+        assert!(
+            !pick_entry(&mut app, &ctx, pos, 0),
+            "Master selected: no menu"
+        );
         assert_eq!(master_edge(&app, a), None, "Master selected: no menu");
     }
 
@@ -1988,7 +2008,7 @@ mod endpoint_click_tests {
             })
             .and_then(|m| m.get(&b_id).map(|p| p.input))
             .expect("the endpoint was drawn");
-        pick_entry(&mut app, &ctx, pos, 1);
+        assert!(pick_entry(&mut app, &ctx, pos, 1));
         let edge = app.tracks[a]
             .route_targets
             .iter()

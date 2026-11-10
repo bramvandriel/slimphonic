@@ -274,7 +274,11 @@ mod tests {
         let mut texts = Vec::new();
         for frame in 0..6 {
             let input = egui::RawInput {
-                events: vec![egui::Event::PointerMoved(pointer)],
+                // Only the first frame moves the pointer: a move every frame never lets it rest.
+                events: vec![egui::Event::PointerMoved(pointer)]
+                    .into_iter()
+                    .filter(|_| frame == 0)
+                    .collect(),
                 time: Some(frame as f64 * 0.5),
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

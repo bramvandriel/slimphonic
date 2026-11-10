@@ -7,6 +7,7 @@ use super::widgets::popup_title;
 use crate::app_state::{Notice, Severity};
 use crate::edit_history::GestureEdge;
 use crate::ui::icons;
+use crate::ui::widgets::MenuUntilClosedExt;
 use std::path::PathBuf;
 
 use eframe::egui;
@@ -280,7 +281,7 @@ impl SlimphonicApp {
                     let off_fill = theme::palette().daw_accent;
                     let play = transport_button(ui, transport_button_size, false, icon, off_fill)
                         .on_hover_text(hover);
-                    play.context_menu(|ui| self.draw_play_menu(ui));
+                    play.context_menu_until_closed(|ui| self.draw_play_menu(ui));
                     if play.clicked() {
                         self.toggle_playback();
                     } else if space_toggled {
@@ -613,10 +614,9 @@ impl SlimphonicApp {
         let button = crate::ui::widgets::pill_button(ui, "File");
         let id = ui.make_persistent_id("file_menu_popup");
         if button.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(id));
+            egui::Popup::toggle_id(ui.ctx(), id);
         }
-        egui::popup::popup_below_widget(
-            ui,
+        crate::ui::widgets::popup_below(
             id,
             &button,
             egui::PopupCloseBehavior::CloseOnClick,
@@ -635,22 +635,22 @@ impl SlimphonicApp {
             let shortcut = |text: &str| egui::Button::new(text);
             if ui.add(shortcut("New").shortcut_text("Ctrl+N")).clicked() {
                 self.file_new();
-                ui.close_menu();
+                ui.close();
             }
             if ui.add(shortcut("Open…").shortcut_text("Ctrl+O")).clicked() {
                 self.file_open();
-                ui.close_menu();
+                ui.close();
             }
             if ui.add(shortcut("Save").shortcut_text("Ctrl+S")).clicked() {
                 self.file_save();
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .add(shortcut("Save As…").shortcut_text("Ctrl+Shift+S"))
                 .clicked()
             {
                 self.file_save_as();
-                ui.close_menu();
+                ui.close();
             }
             let blocked = self.export_blocked_reason();
             // not a pill: menu entry
@@ -664,7 +664,7 @@ impl SlimphonicApp {
             };
             if export.clicked() {
                 self.open_export_dialog();
-                ui.close_menu();
+                ui.close();
             }
 
             let has_versions = !self.list_versions().is_empty();
@@ -677,7 +677,7 @@ impl SlimphonicApp {
             };
             if revert.clicked() {
                 self.dialogs.revert_open = true;
-                ui.close_menu();
+                ui.close();
             }
 
             ui.separator();
@@ -693,7 +693,7 @@ impl SlimphonicApp {
                         .on_hover_text(entry.path.display().to_string())
                         .clicked()
                     {
-                        ui.close_menu();
+                        ui.close();
                         // Stat fresh: the file could have been renamed or
                         // deleted since the menu opened.
                         if entry.path.join("project.json").is_file() {
@@ -715,7 +715,7 @@ impl SlimphonicApp {
     }
 
     /// The "Audio" button and its Sample Rate / Buffer popup. Not
-    /// `popup_below_widget`/`menu_button`: both share `Memory::popup`'s
+    /// `popup_below`/`menu_button`: both share `Memory::popup`'s
     /// single "open popup" slot, and the nested `ComboBox`es use the same
     /// slot, so clicking either evicted this panel immediately (reported
     /// twice, confirmed with a standalone repro; `PopupCloseBehavior`
@@ -801,11 +801,13 @@ impl SlimphonicApp {
             );
             response = response.union(marker);
         }
-        response.on_hover_text(view.tooltip).context_menu(|ui| {
-            self.draw_tempo_menu(ui, editable);
-            ui.separator();
-            self.draw_sync_menu(ui);
-        });
+        response
+            .on_hover_text(view.tooltip)
+            .context_menu_until_closed(|ui| {
+                self.draw_tempo_menu(ui, editable);
+                ui.separator();
+                self.draw_sync_menu(ui);
+            });
     }
 
     /// The tempo field's right-click menu above the sync entries: Tap (the menu stays open
@@ -819,7 +821,7 @@ impl SlimphonicApp {
         // not a pill: tempo menu entry
         if ui.checkbox(&mut shown, "Show tempo row").changed() {
             self.set_tempo_row_shown(shown);
-            ui.close_menu();
+            ui.close();
         }
     }
 
@@ -840,7 +842,7 @@ impl SlimphonicApp {
             if ui.radio(self.tracks_view.follow == mode, label).clicked() {
                 self.tracks_view.follow = mode;
                 self.tracks_view.follow_animation = None;
-                ui.close_menu();
+                ui.close();
             }
         }
         ui.separator();
@@ -862,7 +864,7 @@ impl SlimphonicApp {
                 }
             }
             if closes {
-                ui.close_menu();
+                ui.close();
             }
         });
         ui.separator();
@@ -911,7 +913,7 @@ impl SlimphonicApp {
             &mut choice,
         );
         if let Some(choice) = choice {
-            ui.close_menu();
+            ui.close();
             self.choose_midi_sync(choice, &ui.ctx().clone());
         }
     }
@@ -1481,8 +1483,8 @@ impl SlimphonicApp {
         let button = crate::ui::widgets::pill_button(ui, "CPU")
             .on_hover_text("Click to break this down by plugin and see audio dropouts");
         if button.clicked() {
-            let was_open = ui.memory(|m| m.is_popup_open(popup_id));
-            ui.memory_mut(|m| m.toggle_popup(popup_id));
+            let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+            egui::Popup::toggle_id(ui.ctx(), popup_id);
             if !was_open {
                 self.perf.plugin_cpu_averages.clear();
                 self.perf.cpu_total_average.reset();
@@ -1500,17 +1502,16 @@ impl SlimphonicApp {
         )
         .on_hover_text(format!("CPU load: {held_cpu_load:.0}%"));
 
-        let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+        let is_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         if !is_open {
             // Closed: the next open averages from nothing.
             self.perf.plugin_cpu_averages.clear();
             self.perf.cpu_total_average.reset();
         }
-        egui::popup::popup_below_widget(
-            ui,
+        crate::ui::widgets::popup_below(
             popup_id,
             &button,
-            egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
                 ui.set_min_width(280.0);
                 let total = self.perf.cpu_total_average.update(cpu_load, cpu_dt);
@@ -1843,7 +1844,8 @@ fn tempo_field_width(ui: &egui::Ui) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let color = ui.visuals().text_color();
     let text = ui.fonts(|f| f.layout_no_wrap(widest, font, color).size().x);
-    text + 2.0 * ui.spacing().button_padding.x
+    // egui rounds a widget's padding to whole points (`Margin` is an i8).
+    text + 2.0 * ui.spacing().button_padding.x.round()
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! The Samples tab body: `draw_samples_tab`, the Project section and the sample clip rows.
 
 use super::*;
+use crate::ui::widgets::MenuUntilClosedExt;
 
 /// Tallest the Samples tab's Project list grows before it scrolls.
 const PROJECT_SAMPLES_MAX_HEIGHT: f32 = 140.0;
@@ -124,13 +125,13 @@ impl SlimphonicApp {
                                     root.display(),
                                     rename_hint()
                                 ));
-                                header.context_menu(|ui| {
+                                header.context_menu_until_closed(|ui| {
                                     // not a pill: menu entry
                                     if ui.button("Rename").clicked() {
                                         self.renames
                                             .sample_library_rename
                                             .start(root.clone(), name.clone());
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                 });
                                 if rename_click(ui, ListClick::of(&header), &header) {
@@ -310,7 +311,7 @@ impl SlimphonicApp {
                     self.dragging = Some(DragPayload::Wav(path.clone()));
                     self.stop_sample_preview();
                 }
-                response.context_menu(|ui| {
+                response.context_menu_until_closed(|ui| {
                     if let Some(menu) = color_menu {
                         if let Some(pick) = change_color_menu(ui, menu) {
                             *color_pick = Some((clip_ref, pick));
@@ -322,12 +323,12 @@ impl SlimphonicApp {
                         // The same floating dialog as a placement's rename,
                         // above this row.
                         self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
-                        ui.close_menu();
+                        ui.close();
                     }
                     // not a pill: menu entry
                     if ui.button("Delete").clicked() {
                         *delete = Some(sample_id);
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 let click = list_click(

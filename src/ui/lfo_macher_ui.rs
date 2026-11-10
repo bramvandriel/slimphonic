@@ -178,7 +178,10 @@ pub(crate) fn window_body(
     let panel = egui::ScrollArea::both()
         .id_salt(("lfo_editor_scroll", clip.id))
         .auto_shrink([false, false])
-        .drag_to_scroll(false)
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: false,
+            ..egui::scroll_area::ScrollSource::ALL
+        })
         .show(ui, |ui| draw_panel(ui, clip, ctx))
         .inner;
     let from_history = panel.history_step.and_then(|step| step_history(clip, step));

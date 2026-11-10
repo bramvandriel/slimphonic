@@ -335,7 +335,7 @@ fn a_decoded_picture_becomes_a_texture_and_a_failed_one_keeps_its_reason() {
     wc.images.insert("fake".into(), ImageSlot::Loading);
     assert!(wc.image_loading("fake"));
     assert_eq!(wc.image_for(&ctx, "fake").0.map(|t| t.size()), None);
-    let color = egui::ColorImage::new([4, 2], egui::Color32::RED);
+    let color = egui::ColorImage::filled([4, 2], egui::Color32::RED);
     wc.images.insert("fake".into(), ImageSlot::Decoded(color));
     let (texture, why) = wc.image_for(&ctx, "fake");
     assert_eq!(texture.map(|t| t.size()), Some([4, 2]));

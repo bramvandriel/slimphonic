@@ -2326,9 +2326,9 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
         visuals.text_color(),
     );
     if mode_button.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(mode_popup_id));
+        egui::Popup::toggle_id(ui.ctx(), mode_popup_id);
     }
-    crate::ui::picker_popup(ui, mode_popup_id, &mode_button, 120.0, |ui| {
+    crate::ui::picker_popup(mode_popup_id, &mode_button, 120.0, |ui| {
         let note_lanes = [
             (LowerLane::Velocity, "Velocity"),
             (LowerLane::Release, "Release velocity"),

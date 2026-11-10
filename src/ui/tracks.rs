@@ -282,9 +282,10 @@ impl SlimphonicApp {
                     .enumerate()
                     .filter(|(_, t)| {
                         t.kind == crate::TrackKind::Recording
-                            && ui.memory(|m| {
-                                m.is_popup_open(egui::Id::new(("input_dialog_popup", t.id)))
-                            })
+                            && egui::Popup::is_id_open(
+                                ui.ctx(),
+                                egui::Id::new(("input_dialog_popup", t.id)),
+                            )
                     })
                     .map(|(i, t)| (t.id, self.track_input_offers(i)))
                     .collect();
@@ -640,7 +641,7 @@ impl SlimphonicApp {
                             let builder = egui::UiBuilder::new()
                                 .id_salt(("track_row", track.id))
                                 .max_rect(rect);
-                            ui.allocate_new_ui(builder, |ui| {
+                            ui.scope_builder(builder, |ui| {
                                 let click = layout.click_rect(rows_origin, rows_width);
                                 if layout.state == HeightState::Collapsed {
                                     // The ordinary row at 3 px: no header, and
@@ -792,9 +793,9 @@ impl SlimphonicApp {
                             );
                             let popup_id = ui.make_persistent_id("add_track_popup");
                             if response.clicked() {
-                                ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                egui::Popup::toggle_id(ui.ctx(), popup_id);
                             }
-                            picker_popup(ui, popup_id, &response, 160.0, |ui| {
+                            picker_popup(popup_id, &response, 160.0, |ui| {
                                 // A bare "+ Instrument track"; picking a plugin is the
                                 // empty track's name button's job.
                                 // not a pill: menu entry

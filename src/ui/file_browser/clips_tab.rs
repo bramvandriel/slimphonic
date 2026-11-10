@@ -1,6 +1,7 @@
 //! The Clips tab: MIDI, generator and Automation clip rows, the clip colour menu, `draw_clips_tab`.
 
 use super::*;
+use crate::ui::widgets::MenuUntilClosedExt;
 
 /// A library clip's "Change color" entry, or `None` for a kind drawn in
 /// its track's colour (MIDI) and so without one.
@@ -141,21 +142,21 @@ impl SlimphonicApp {
                 self.browser_selection.automation_clip = None;
                 self.browser_selection.generator_template = None;
             }
-            response.context_menu(|ui| {
+            response.context_menu_until_closed(|ui| {
                 // not a pill: menu entry
                 if ui.button("Clone").clicked() {
                     rows.clone = Some(midi_id);
-                    ui.close_menu();
+                    ui.close();
                 }
                 // not a pill: menu entry
                 if ui.button("Rename").clicked() {
                     self.renames.midi_rename.start(midi_id, name.clone());
-                    ui.close_menu();
+                    ui.close();
                 }
                 // not a pill: menu entry
                 if ui.button("Delete").clicked() {
                     rows.delete = Some(midi_id);
-                    ui.close_menu();
+                    ui.close();
                 }
             });
 
@@ -358,16 +359,16 @@ impl SlimphonicApp {
                     self.browser_selection.midi_browse = None;
                     self.browser_selection.generator_template = None;
                 }
-                response.context_menu(|ui| {
+                response.context_menu_until_closed(|ui| {
                     // not a pill: menu entry
                     if ui.button("Rename").clicked() {
                         self.renames.automation_rename.start(clip_id, name.clone());
-                        ui.close_menu();
+                        ui.close();
                     }
                     // not a pill: menu entry
                     if ui.button("Delete").clicked() {
                         delete_automation_id = Some(clip_id);
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
 

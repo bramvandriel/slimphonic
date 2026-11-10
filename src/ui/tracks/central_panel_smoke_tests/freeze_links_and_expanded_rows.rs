@@ -946,7 +946,7 @@ fn a_groups_name_button_opens_no_instrument_picker() {
     let picker = egui::Id::new(("pick_instrument_popup", app.tracks[1].id));
     let editors: Vec<bool> = app.tracks.iter().map(|t| t.view.show_editor).collect();
     click(&mut app, &ctx, name);
-    assert!(!ctx.memory(|m| m.is_popup_open(picker)));
+    assert!(!egui::Popup::is_id_open(&ctx, picker));
     let after: Vec<bool> = app.tracks.iter().map(|t| t.view.show_editor).collect();
     assert_eq!(after, editors, "no editor opened or closed");
     click_with(
@@ -956,7 +956,7 @@ fn a_groups_name_button_opens_no_instrument_picker() {
         egui::PointerButton::Secondary,
         egui::Modifiers::NONE,
     );
-    assert!(!ctx.memory(|m| m.is_popup_open(picker)));
+    assert!(!egui::Popup::is_id_open(&ctx, picker));
 }
 
 /// A Group with no instrument below has no timeline: the placeholder

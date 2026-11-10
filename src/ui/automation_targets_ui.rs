@@ -112,7 +112,6 @@ pub(crate) fn draw_automation_targets_popup(
     let mut action = None;
     // Stays open while the user browses; only a click outside closes it.
     picker_popup_with(
-        ui,
         popup_id,
         anchor,
         COLUMN_WIDTH * 2.0 + 24.0,

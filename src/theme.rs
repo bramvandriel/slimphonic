@@ -213,7 +213,7 @@ pub fn daw_visuals() -> egui::Visuals {
                 p.daw_accent,
                 None,
             );
-            // A `SelectableLabel`-based toggle's own selected-state text
+            // A selectable-button toggle's own selected-state text
             // (Snap, computer-keyboard-as-MIDI, ...) otherwise uses
             // egui's own default pale ice-blue `selection.stroke`, which
             // read as washed-out against a saturated accent fill

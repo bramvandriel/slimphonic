@@ -2,6 +2,7 @@
 //! directory-browsing state and plugin-discovery helpers it's built on.
 
 use crate::ui::icons;
+use crate::ui::widgets::MenuUntilClosedExt;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
@@ -303,11 +304,11 @@ impl SlimphonicApp {
                 ];
                 let selected = tabs.iter().position(|t| *t == self.left_tab).unwrap_or(0);
                 let (_, strip) = browser_heading_and_tabs(ui, selected);
-                strip.responses[0].clone().context_menu(|ui| {
+                strip.responses[0].clone().context_menu_until_closed(|ui| {
                     // not a pill: menu entry
                     if ui.button(SAMPLE_LIBRARIES_MENU_ENTRY).clicked() {
                         self.open_sample_libraries_managing();
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 if let Some(i) = strip.clicked {

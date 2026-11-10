@@ -775,7 +775,7 @@ mod gui_scale {
         let (pill, _) = scale_frame(&ctx, DOCKED, press(item, false));
         assert_eq!(pill.picked, Some(Some(125)));
         scale_frame(&ctx, DOCKED, vec![]);
-        assert!(!ctx.memory(|m| m.is_popup_open(pill.popup_id)));
+        assert!(!egui::Popup::is_id_open(&ctx, pill.popup_id));
         assert!(!overlay_shown(&ctx, pill.popup_id));
     }
 
@@ -802,10 +802,10 @@ mod gui_scale {
         for (layer, events) in cases {
             let ctx = crate::fonts::context();
             let (pill, _) = open_picker(&ctx, DOCKED);
-            assert!(ctx.memory(|m| m.is_popup_open(pill.popup_id)));
+            assert!(egui::Popup::is_id_open(&ctx, pill.popup_id));
             let (pill, _) = scale_frame(&ctx, layer, events);
             assert_eq!(pill.picked, None);
-            assert!(!ctx.memory(|m| m.is_popup_open(pill.popup_id)));
+            assert!(!egui::Popup::is_id_open(&ctx, pill.popup_id));
             scale_frame(&ctx, DOCKED, vec![]);
             assert!(!overlay_shown(&ctx, pill.popup_id));
         }
@@ -815,7 +815,7 @@ mod gui_scale {
         for _ in 0..2 {
             scale_frame(&ctx, focused, vec![]);
         }
-        assert!(ctx.memory(|m| m.is_popup_open(pill.popup_id)));
+        assert!(egui::Popup::is_id_open(&ctx, pill.popup_id));
         assert!(overlay_shown(&ctx, pill.popup_id));
     }
 
@@ -979,7 +979,7 @@ mod gui_scale {
         assert_eq!(slot.midi_source(), Some(2));
         assert_eq!(slot.sidechain_source(), None);
         source_frame(&ctx, &slot, &picks, DOCKED, vec![], SlotInput::Midi);
-        assert!(!ctx.memory(|m| m.is_popup_open(popup_id)));
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
 
         // The sidechain list still offers the Sample track.
         let ctx2 = crate::fonts::context();
@@ -1051,7 +1051,7 @@ mod gui_scale {
         }
         assert_eq!(slot.sidechain_source(), Some(2));
         sidechain_frame(&ctx, &slot, &picks, DOCKED, vec![]);
-        assert!(!ctx.memory(|m| m.is_popup_open(popup_id)));
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
         assert!(!overlay_shown(&ctx, popup_id));
 
         // Hats is selected but no longer routed in: its row is only to read.
@@ -1064,7 +1064,7 @@ mod gui_scale {
             sidechain_frame(&ctx, &slot, &picks, DOCKED, press(row, pressed));
         }
         assert_eq!(slot.sidechain_source(), Some(3));
-        assert!(ctx.memory(|m| m.is_popup_open(popup_id)));
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
     }
 
     /// One frame of a bar-like strip with the plugin's global menu on

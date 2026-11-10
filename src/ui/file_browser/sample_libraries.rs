@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::ui::widgets::icon_label_after;
+use crate::ui::widgets::MenuUntilClosedExt;
 
 /// One configured sample-library root, shown on the Samples tab as a
 /// collapsible tree; `name`/`root` are persisted, `expanded` (the
@@ -381,13 +382,13 @@ impl SlimphonicApp {
                         expanded.insert(child.clone());
                     }
                 }
-                response.context_menu(|ui| {
+                response.context_menu_until_closed(|ui| {
                     // not a pill: menu entry
                     if ui.button("Rename").clicked() {
                         self.renames
                             .sample_rename
                             .start(child.clone(), name.clone());
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 response
@@ -487,13 +488,13 @@ impl SlimphonicApp {
                 self.browser_selection.sample = Some(wav.to_path_buf());
                 self.preview_sample(wav);
             }
-            response.context_menu(|ui| {
+            response.context_menu_until_closed(|ui| {
                 // not a pill: menu entry
                 if ui.button("Rename").clicked() {
                     self.renames
                         .sample_rename
                         .start(wav.to_path_buf(), name.clone());
-                    ui.close_menu();
+                    ui.close();
                 }
             });
         });

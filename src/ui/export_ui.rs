@@ -1740,7 +1740,8 @@ mod tests {
         let over = Some(egui::pos2(14.0, 14.0));
         let mut shown = String::new();
         for i in 1..6 {
-            shown = painted_text(&draw(&ctx, f64::from(i), over));
+            // A pointer event every frame would count as movement: the hover delay needs stillness.
+            shown = painted_text(&draw(&ctx, f64::from(i), over.filter(|_| i == 1)));
         }
         assert!(shown.contains(reason), "{shown}");
     }

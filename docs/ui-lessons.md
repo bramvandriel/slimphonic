@@ -457,11 +457,11 @@ extract, don't reimplement":
   repeatedly the actual mistake to avoid.
 
 - **A popup that picks one item goes through `widgets::picker_popup`**,
-  never a bare `popup_below_widget`: the bare popup draws its items as
+  never a bare `egui::Popup`: the bare popup draws its items as
   framed grey buttons ("many grey pills"), while an egui *menu* draws
   flat full-width entries — the look the user liked on the "Change
   Instrument" submenu. `picker_popup` applies egui's own (private) menu
-  style inside a `popup_below_widget`, so "+ Add", the effect
+  style inside a `widgets::popup_below`, so "+ Add", the effect
   chain's "+" and an Automation track's connect list all read the same.
 - **Buttons, toggles, dropdowns and input fields are the DAW look's widgets**, never
   stock egui ones: lesson 25 has which widget for which job and the audit tests.

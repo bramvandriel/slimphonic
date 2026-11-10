@@ -513,7 +513,7 @@ fn draw_row(
         }
         let mut action = None;
 
-        let wrench = ui.menu_button(icons::ROW_MENU, |ui| {
+        let wrench = crate::ui::widgets::menu_button_until_closed(ui, icons::ROW_MENU, |ui| {
             step_tools_menu(ui, steps_clipboard(ui.ctx()).is_some())
         });
         wrench.response.on_hover_text("Row functions");

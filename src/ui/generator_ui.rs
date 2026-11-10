@@ -91,7 +91,10 @@ pub(crate) fn window_body(
     let panel = egui::ScrollArea::both()
         .id_salt(("generator_editor_scroll", clip.id))
         .auto_shrink([false, false])
-        .drag_to_scroll(false)
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: false,
+            ..egui::scroll_area::ScrollSource::ALL
+        })
         .show(ui, |ui| draw_panel(ui, clip, ctx))
         .inner;
     let current_bar = super::preset_ui::bar_snapshot(ui.ctx());
