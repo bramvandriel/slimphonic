@@ -2723,6 +2723,8 @@ fn main() -> eframe::Result<()> {
             // egui (0.31+) turns these on in debug builds: orange "Unaligned" lines on any
             // rect off the pixel grid and a warning when a rect changes id, both flashing while
             // a window lays itself out. A debug build should look like the release one.
+            // `Style::debug` exists only in debug builds.
+            #[cfg(debug_assertions)]
             cc.egui_ctx.global_style_mut(|s| {
                 s.debug.show_unaligned = false;
                 s.debug.warn_if_rect_changes_id = false;
