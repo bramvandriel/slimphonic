@@ -27,7 +27,8 @@ foreign file decoding and third-party plugin loading, this project's
 actual attack surface (7); dead code, stale `allow(dead_code)`
 reasons and irrelevant comments across the whole repo (8); whether
 each feature and each of the user's decisions still earns its cost (9); and
-whether the code keeps a later port to Windows and macOS possible (10). Read chapter
+whether the code keeps a later port to Windows and macOS possible (10); and the cost of
+work the GUI repeats every frame (11). Read chapter
 0 before running any review at all — it's the part that makes the rest
 trustworthy.
 
@@ -744,3 +745,72 @@ Severity: a new OS call outside a seam, or a non-portable dependency in shared c
 **Major**; an unavoidable Linux-only piece that sits behind a seam and says what the other
 systems would need is fine and not a finding.
 
+
+## 11. GUI per-frame cost: work an immediate-mode UI repeats for nothing
+
+Why this chapter exists (Bram, 2026-11-10): the Samples tab lagged while a filter was set and
+nothing changed. Every frame, it walked every library folder, copied every path, sorted all
+paths in full natural order, lowercased every name, and then sorted the matches a second time,
+which made the first sort pure waste. The first search also listed uncached folders on the GUI
+thread. Many reviews had passed over this code without catching it:
+- chapter 3 looks at cost only on the audio thread;
+- the consistency review looks for the same thing done in several ways, not one thing done
+  twice in a row;
+- the tests checked what the Browser shows, with six-file libraries, not how much work each
+  frame does at a realistic size.
+
+The trap is egui's immediate mode. Every draw function runs on every frame: during playback,
+ten times a second with a plugin loaded, and on every pointer move. So code that reads as
+"build the list, then show it" is really "build the list 10–60 times a second".
+
+**For every function reached from a draw path** (`draw_*`, `*_ui`, `*_contents`, anything called
+from `SlimphonicApp::update` or inside a viewport closure), trace down to the leaves and ask:
+
+1. **Does it do work whose inputs did not change since the last frame?** Walking a tree,
+   sorting, ranking, lowercasing, `format!` per item, collecting into a new `Vec`, cloning
+   paths, rebuilding a layout that depends only on data.
+   - Such work must be **memoized on its inputs**: a key of the query, a generation counter, or
+     whatever the result depends on. Or it must be **done when the inputs change**: on the
+     edit, the load, or a worker's result.
+   - Per-frame work should scale with what is visible, not with what exists.
+2. **Does it touch the filesystem or the OS on the GUI thread per frame?**
+   - `read_dir`, `metadata`, `is_dir`, `exists`, `canonicalize`, opening a file, a process or
+     library probe.
+   - These never run per frame. They run on an event, or on a worker through
+     `one_shot::OneShot`.
+   - A periodic check has an explicit interval, says why it needs that interval, and checks
+     only what is on screen.
+3. **Does its cost grow with the size of the data rather than the visible rows?** Then state the
+   data size it was designed and tested for (a 10,000-file library, a 5,000-note clip, 100
+   tracks). A list that can grow unbounded needs memoization or `show_rows`.
+4. **Is a result ordered and then reordered?** Sorted by path, then re-sorted by rank; filtered
+   twice; a stable sort undone by a later one. The first ordering is waste. Remove it, or let
+   the later step rely on it.
+5. **How often does this frame actually run?** Check what requests repaints around it:
+   playback (every frame), plugin service (10 Hz), timers (`request_repaint_after`), pointer
+   movement. A 5 ms cost per frame that is harmless once costs 30 % of a core at 60 fps.
+
+**The counting pass (cheap, first):** grep the draw paths for the usual suspects, then read only
+those call sites:
+
+    grep -rnE --include='*.rs' --exclude='*tests*.rs' \
+      '\.sort(_by|_unstable|_by_key)?\(|to_lowercase\(|read_dir\(|\.metadata\(|\.is_dir\(|canonicalize\(|\.collect::<Vec' \
+      src/ui src/piano_roll.rs
+
+For each hit, establish whether it runs per frame (follow the callers up to a draw function),
+and whether its inputs can change between frames.
+
+**Proof a fix holds:**
+- **A test hook that counts the expensive call.** For example a counter on the cache, or a
+  `#[cfg(test)]` call counter. Assert that it runs **once** over several frames while nothing
+  changes, and again only after an input change. This is the regression guard; a timing alone
+  is not.
+- **Realistic fixture sizes** for anything whose cost grows with data. Generate them in the
+  test's temp folder (thousands of files, thousands of notes), never on the user's libraries.
+- Where the cost matters, a line in `bench_gui_frame`, or a sibling `bench_*` test, old vs new.
+
+**Severity:**
+- A filesystem call per frame on the GUI thread, or per-frame work that grows with data the user
+  can make large (libraries, clips, tracks, a plugin's parameter list), is a **Major**.
+- A redundant ordering or per-frame allocation over a small fixed set is a **Minor**.
+- Work that is cheap and bounded by what is visible is fine, and not a finding.
