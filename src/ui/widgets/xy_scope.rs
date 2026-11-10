@@ -140,12 +140,9 @@ pub(crate) fn paint_trace(
         let x = i as f32 / (points - 1) as f32 * 2.0 - 1.0;
         to_screen(rect, 1.0, (x, value(i)))
     };
-    let mut from = at(0);
-    for i in 1..points {
-        let to = at(i);
-        painter.line_segment([from, to], stroke);
-        from = to;
-    }
+    // One polyline, not a segment per step: since egui 0.31 a short horizontal segment snaps
+    // and feathers on its own, so a flat stretch made of many of them read as dotted.
+    painter.add(egui::Shape::line((0..points).map(at).collect(), stroke));
 }
 
 #[cfg(test)]
