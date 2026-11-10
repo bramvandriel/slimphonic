@@ -238,9 +238,18 @@ pub(crate) fn cell_fill(velocity: u8, default: u8, style: &StepRowStyle) -> egui
     level_fill(velocity, default, style.off_fill, style.accent)
 }
 
+/// How far towards white the accent goes at 127: the colour the old law gave at 116, since
+/// full white was too bright (Bram, 2026-11-10).
+const TOP_WHITE_SHARE: f32 = 16.0 / 27.0;
+
+/// The colour of a level at 127: the accent lightened by `TOP_WHITE_SHARE`.
+pub(crate) fn level_top(accent: egui::Color32) -> egui::Color32 {
+    crate::blend_color(accent, egui::Color32::WHITE, TOP_WHITE_SHARE)
+}
+
 /// The Groovebox colour law, shared by steps and piano-roll notes: level 0 is `off`; below
 /// `reference` the accent fades in from `off`; `reference` is the accent; above it the accent
-/// lightens to white at 127.
+/// lightens towards `level_top` at 127.
 pub(crate) fn level_fill(
     level: u8,
     reference: u8,
@@ -258,7 +267,7 @@ pub(crate) fn level_fill(
     } else {
         crate::blend_color(
             accent,
-            egui::Color32::WHITE,
+            level_top(accent),
             f32::from(level - reference) / f32::from(MAX_VELOCITY - reference),
         )
     }
@@ -1089,16 +1098,17 @@ mod tests {
         assert_eq!(cell_fill(d, d, &s), s.accent);
         assert_eq!(
             cell_fill(114, d, &s),
-            crate::blend_color(s.accent, egui::Color32::WHITE, 14.0 / 27.0)
+            crate::blend_color(s.accent, level_top(s.accent), 14.0 / 27.0)
         );
-        assert_eq!(cell_fill(127, d, &s), egui::Color32::WHITE);
+        assert_eq!(cell_fill(127, d, &s), level_top(s.accent));
     }
 
     #[test]
     fn a_note_at_100_is_the_accent_and_127_near_white() {
         let (off, accent) = (egui::Color32::BLACK, egui::Color32::from_rgb(40, 90, 160));
         assert_eq!(level_fill(100, 100, off, accent), accent);
-        assert_eq!(level_fill(127, 100, off, accent), egui::Color32::WHITE);
+        assert_eq!(level_fill(127, 100, off, accent), level_top(accent));
+        assert_ne!(level_top(accent), egui::Color32::WHITE, "not full white");
         assert_eq!(
             level_fill(50, 100, off, accent),
             crate::blend_color(off, accent, 0.5)

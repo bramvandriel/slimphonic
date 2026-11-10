@@ -853,7 +853,7 @@ fn a_selected_note_keeps_its_velocity_fill() {
     let rects = painted_rects(&mut loud_clip(true));
     let filled = rects
         .iter()
-        .find(|r| r.fill == egui::Color32::WHITE)
+        .find(|r| r.fill == crate::ui::widgets::level_top(crate::theme::palette().clip_fill))
         .expect("a selected velocity-127 note is filled near-white");
     assert!(
         rects
@@ -869,7 +869,7 @@ fn the_outline_never_draws_outside_the_note() {
     let rects = painted_rects(&mut loud_clip(false));
     let filled = rects
         .iter()
-        .find(|r| r.fill == egui::Color32::WHITE)
+        .find(|r| r.fill == crate::ui::widgets::level_top(crate::theme::palette().clip_fill))
         .expect("the note is filled");
     let outline = rects
         .iter()
@@ -886,7 +886,7 @@ fn a_selected_note_is_outlined_near_white_and_an_unselected_one_in_the_accent() 
         let rects = painted_rects(&mut loud_clip(selected));
         let filled = rects
             .iter()
-            .find(|r| r.fill == egui::Color32::WHITE)
+            .find(|r| r.fill == crate::ui::widgets::level_top(crate::theme::palette().clip_fill))
             .expect("the note is filled");
         assert!(
             rects
