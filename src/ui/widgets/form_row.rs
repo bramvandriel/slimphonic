@@ -53,7 +53,7 @@ mod tests {
     fn form_row_right_aligns_the_control() {
         let ctx = egui::Context::default();
         let mut seen = None;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut control = egui::Rect::NOTHING;
                 let start = ui.cursor().left();

@@ -133,7 +133,7 @@ fn a_waveform_fills_a_taller_clip() {
     let span = |height: f32| {
         let ctx = crate::fonts::context();
         let clip = egui::Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(200.0, height));
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
+        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             let painter = ctx.layer_painter(egui::LayerId::background());
             draw_clip_waveform(
                 &painter,
@@ -194,7 +194,7 @@ fn a_clip_zoomed_in_past_its_overview_draws_its_frames() {
     let tallest = |visible_beats: f32| {
         let view = TimelineView::new(visible_beats / 4.0, 0.5, 4.0);
         let ctx = crate::fonts::context();
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
+        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             let painter = ctx.layer_painter(egui::LayerId::background());
             draw_clip_waveform(
                 &painter,
@@ -253,7 +253,8 @@ fn a_waveform_fills_its_untrimmed_clip_at_any_tempo() {
         app.tempo_bpm = tempo;
         let (left, right, _) = placement_spans(&mut app, &ctx)[0];
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
-        let output = ctx.run(
+        let output = crate::headless_frame::run_frame(
+            &ctx,
             egui::RawInput {
                 screen_rect: Some(screen),
                 ..Default::default()
@@ -310,7 +311,8 @@ fn a_waveform_stops_where_a_cropped_longer_clip_stops_playing() {
     let ctx = crate::fonts::context();
     let (left, right, _) = placement_spans(&mut app, &ctx)[0];
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
-    let output = ctx.run(
+    let output = crate::headless_frame::run_frame(
+        &ctx,
         egui::RawInput {
             screen_rect: Some(screen),
             ..Default::default()
@@ -348,7 +350,7 @@ fn texts_in(app: &mut SlimphonicApp, ctx: &egui::Context, area: egui::Rect) -> V
         )),
         ..Default::default()
     };
-    let output = ctx.run(input, |ctx| {
+    let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
         app.draw_central_panel(ctx);
     });
     flat_shapes(&output.shapes)
@@ -420,7 +422,8 @@ fn a_bus_rows_lane_area_paints_no_placeholder() {
     app.click_track(idx, crate::track_selection::ClickMods::Plain);
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
-    let output = ctx.run(
+    let output = crate::headless_frame::run_frame(
+        &ctx,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -803,7 +806,7 @@ fn frame_ctrl_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) 
         events: vec![event(true), event(false)],
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| {
+    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
         app.draw_central_panel(ctx);
     });
 }

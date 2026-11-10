@@ -58,7 +58,7 @@ impl Window {
             .unwrap();
         let mut output = WindowOutput::default();
         let panel = self.panel.clone();
-        let full = self.ctx.run(input, |ctx| {
+        let full = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 output = window_body(ui, clip, &panel);
             });
@@ -455,7 +455,7 @@ fn the_window_size_is_the_panels_own_measured_layout() {
         4.0,
     );
     let mut panel = egui::Vec2::ZERO;
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             panel = draw_panel(ui, &clip, &PanelCtx::default()).size;
         });
@@ -474,7 +474,7 @@ fn no_pane_balloons_in_an_ultra_wide_row() {
     let mut narrow = egui::Vec2::ZERO;
     let mut wide = egui::Vec2::ZERO;
     for (width, out) in [(400.0_f32, &mut narrow), (3000.0, &mut wide)] {
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(width);
                 *out = draw_panel(ui, &clip, &PanelCtx::default()).size;
@@ -527,7 +527,7 @@ fn undo_and_redo_keys_ask_for_a_history_step() {
         .find(|c| c.id == w.clip_id)
         .unwrap();
     let mut output = WindowOutput::default();
-    let _ = w.ctx.run(input, |ctx| {
+    let _ = crate::headless_frame::run_frame(&w.ctx, input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             output = window_body(ui, clip, &PanelCtx::default());
         });
@@ -1075,7 +1075,7 @@ fn ctrl_scroll_zooms_the_view_and_a_middle_drag_pans_it() {
         .iter_mut()
         .find(|c| c.id == w.clip_id)
         .unwrap();
-    let _ = w.ctx.run(input, |ctx| {
+    let _ = crate::headless_frame::run_frame(&w.ctx, input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             window_body(ui, clip, &panel);
         });
@@ -1259,7 +1259,7 @@ fn the_panel_accent_is_the_clips_first_track_colour() {
     w.app.create_automation_instance(track, w.clip_id, 0.0);
     let colour = crate::ui::tracks::track_color(&w.app.tracks[track]);
     let mut accent = egui::Color32::TRANSPARENT;
-    let _ = w.ctx.run(egui::RawInput::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&w.ctx, egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             accent = crate::ui::file_browser::automation_clip_color(
                 ui,
@@ -1273,7 +1273,7 @@ fn the_panel_accent_is_the_clips_first_track_colour() {
     assert_ne!(accent, crate::theme::palette().daw_accent);
     w.panel.accent = accent;
     let clip = w.clip().clone();
-    let full = w.ctx.run(egui::RawInput::default(), |ctx| {
+    let full = crate::headless_frame::run_frame(&w.ctx, egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             draw_panel(ui, &clip, &w.panel);
         });

@@ -354,7 +354,8 @@ mod layout_tests {
     }
 
     fn run_panel(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>) -> egui::FullOutput {
-        ctx.run(
+        crate::headless_frame::run_frame(
+            ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

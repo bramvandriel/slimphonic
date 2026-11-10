@@ -23,7 +23,7 @@ fn bench_gui_frame() {
             screen_rect: Some(screen),
             ..Default::default()
         };
-        let output = ctx.run(input, |ctx| {
+        let output = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             app.draw_mixer(ctx);
             app.draw_central_panel(ctx);
         });

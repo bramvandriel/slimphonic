@@ -67,7 +67,7 @@ pub(crate) fn context_at(pixels_per_point: f32) -> egui::Context {
     apply_text_style_sizes(&ctx);
     ctx.set_fonts(font_definitions());
     // Fonts take effect at the start of the next pass.
-    let _ = ctx.run(Default::default(), |_| {});
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |_| {});
     sync_button_padding(&ctx);
     ctx
 }
@@ -110,9 +110,9 @@ pub(crate) fn missing_glyphs(fonts: FontDefinitions, chars: &[char]) -> Vec<char
     let ctx = egui::Context::default();
     ctx.set_fonts(fonts);
     // Fonts are applied at the start of the next pass.
-    let _ = ctx.run(Default::default(), |_| {});
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |_| {});
     let mut missing = Vec::new();
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         missing = chars
             .iter()
             .copied()

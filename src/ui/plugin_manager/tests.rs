@@ -226,7 +226,7 @@ fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>)
         events,
         ..Default::default()
     };
-    let output = ctx.run(input, |ctx| app.draw_plugin_manager(ctx));
+    let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_plugin_manager(ctx));
     let mut out = Vec::new();
     output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
     out

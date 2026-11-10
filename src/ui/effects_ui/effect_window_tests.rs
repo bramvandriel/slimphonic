@@ -74,7 +74,9 @@ mod wrapper_one_bar {
                 events: events.clone(),
                 ..Default::default()
             };
-            out = Some(ctx.run(input, |ctx| draw(app, ctx)));
+            out = Some(crate::headless_frame::run_frame(ctx, input, |ctx| {
+                draw(app, ctx)
+            }));
         }
         out.unwrap()
     }
@@ -224,7 +226,8 @@ mod wrapper_one_bar {
         }];
         let mut action = None;
         let mut run = |events: Vec<egui::Event>| {
-            ctx.run(
+            crate::headless_frame::run_frame(
+                &ctx,
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -273,7 +276,8 @@ mod wrapper_one_bar {
     ) -> (Option<u8>, egui::Rect, egui::Rect) {
         let mut held_note = false;
         let mut out = (None, egui::Rect::NOTHING, egui::Rect::NOTHING);
-        let _ = ctx.run(
+        let _ = crate::headless_frame::run_frame(
+            ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -363,7 +367,7 @@ mod wrapper_one_bar {
         let ctx = crate::fonts::context();
         let mut drawn = DrawnRows::default();
         let mut used = egui::Rect::NOTHING;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 drawn = draw_generic_panel(
                     ui,
@@ -398,7 +402,8 @@ mod wrapper_one_bar {
             },
         ];
         let mut right = 0.0;
-        let _ = ctx.run(
+        let _ = crate::headless_frame::run_frame(
+            &ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -482,26 +487,30 @@ mod wrapper_consistency {
         let mut placements = WindowPlacements::default();
         let mut out = None;
         for _ in 0..2 {
-            out = Some(ctx.run(Default::default(), |ctx| {
-                let _ = draw_effect_editor_window(
-                    ctx,
-                    slot,
-                    48_000,
-                    120.0,
-                    crate::span_edit::SnapGrid::new(
-                        4,
-                        crate::time_signature::TimeSignature::COMMON,
-                    ),
-                    None,
-                    crate::RouteTarget::Master,
-                    effect_owner_accent(None, &ctx.style().visuals),
-                    &[],
-                    &mut placements,
-                    facts,
-                    None,
-                    EffectWindowKeys::default(),
-                );
-            }));
+            out = Some(crate::headless_frame::run_frame(
+                &ctx,
+                Default::default(),
+                |ctx| {
+                    let _ = draw_effect_editor_window(
+                        ctx,
+                        slot,
+                        48_000,
+                        120.0,
+                        crate::span_edit::SnapGrid::new(
+                            4,
+                            crate::time_signature::TimeSignature::COMMON,
+                        ),
+                        None,
+                        crate::RouteTarget::Master,
+                        effect_owner_accent(None, &ctx.style().visuals),
+                        &[],
+                        &mut placements,
+                        facts,
+                        None,
+                        EffectWindowKeys::default(),
+                    );
+                },
+            ));
         }
         texts(&out.unwrap()).into_iter().map(|(t, _)| t).collect()
     }
@@ -574,7 +583,7 @@ mod wrapper_consistency {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.set_width(150.0);
                     ui.horizontal(|ui| {
@@ -636,7 +645,7 @@ mod wrapper_consistency {
                 time: Some(frame as f64 * 0.05),
                 ..Default::default()
             };
-            out = Some(ctx.run(input, |ctx| {
+            out = Some(crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.scope(|ui| {
                         *ui.visuals_mut() = theme::plugin_visuals(ACCENT);
@@ -861,7 +870,7 @@ mod wrapper_modal_hide {
             time: Some(1.0),
             ..Default::default()
         };
-        let out = ctx.run(input, |ctx| {
+        let out = crate::headless_frame::run_frame(ctx, input, |ctx| {
             app.any_gui_destroyed_at = Some(1.0);
             if modal {
                 super::super::super::window_placement::note_modal_dialog(ctx);
@@ -947,9 +956,13 @@ mod effect_owner_accent {
         let ctx = crate::fonts::context();
         let mut out = None;
         for _ in 0..2 {
-            out = Some(ctx.run(Default::default(), |ctx| {
-                let _ = app.draw_effect_windows(ctx);
-            }));
+            out = Some(crate::headless_frame::run_frame(
+                &ctx,
+                Default::default(),
+                |ctx| {
+                    let _ = app.draw_effect_windows(ctx);
+                },
+            ));
         }
         let mut colour = None;
         for s in &out.unwrap().shapes {

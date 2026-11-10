@@ -330,6 +330,6 @@ ruler's clip-range band is `daw_accent` at 0.35.
 
 ## Testing
 
-- Panel tests sit in `*_tests.rs` / `tests.rs` beside the panel (`ui/effects_ui/gui_scale_tests.rs`, `ui/lfo_macher_ui/tests.rs`, `ui/tracks/*_tests.rs`); drive egui headless (`egui::Context::run` with raw input events), as the neighbours do.
+- Panel tests sit in `*_tests.rs` / `tests.rs` beside the panel (`ui/effects_ui/gui_scale_tests.rs`, `ui/lfo_macher_ui/tests.rs`, `ui/tracks/*_tests.rs`); drive egui headless (`headless_frame::run_frame` with raw input events, never `Context::run` directly), as the neighbours do.
 - Audits that read `src/ui`: `button_audit.rs`, `widgets/popups.rs`, `icons.rs` (all in `docs/guards.md`): a new widget builds on `pill_core`.
 - A viewport's commands are reported under `ViewportId::ROOT`. `docs/recipes.md` has the rest.

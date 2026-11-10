@@ -363,7 +363,7 @@ mod tests {
     ];
 
     fn run_panel(ctx: &egui::Context, c: &[effects::EffectControl]) -> egui::FullOutput {
-        ctx.run(Default::default(), |ctx| {
+        crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_panel_contents(ui, c, 1);
             });
@@ -377,7 +377,7 @@ mod tests {
         for (name, draw) in PANES {
             let ctx = crate::fonts::context();
             let mut width = 0.0;
-            let _ = ctx.run(Default::default(), |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.set_width(3000.0);
                     let layout = PaneLayout::new(ui);
@@ -409,7 +409,7 @@ mod tests {
         let mut rects: Vec<egui::Rect> = Vec::new();
         let mut rows: Vec<(&str, LabelKnobRow)> = Vec::new();
         let mut layout = None;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.x = PANE_GAP;
                 let l = PaneLayout::new(ui);
@@ -552,7 +552,7 @@ mod tests {
         let ctx = crate::fonts::context();
         let mut natural = 0.0;
         let mut shared = 0.0;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let l = PaneLayout::new(ui);
                 natural = ui

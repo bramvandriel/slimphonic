@@ -26,7 +26,7 @@ fn key_frame(
         }],
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| {
+    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
         app.handle_rename_shortcut(ctx);
         app.draw_central_panel(ctx);
     });
@@ -94,7 +94,7 @@ fn shift_click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             app.draw_central_panel(ctx);
         });
     };
@@ -301,7 +301,7 @@ fn the_rename_shortcut_waits_while_a_text_field_has_focus() {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::Window::new("field").show(ctx, |ui| {
                 ui.text_edit_singleline(&mut text).request_focus();
             });
@@ -839,7 +839,8 @@ fn a_linked_tracks_targets_dialog_lists_only_its_parent() {
 
 /// One frame of the Tracks pane at the test screen size, its shapes.
 fn shapes_of(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
-    let output = ctx.run(
+    let output = crate::headless_frame::run_frame(
+        ctx,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -979,7 +980,8 @@ fn an_expanded_row_scales_its_lane_and_keeps_header_and_strip_in_place() {
     let id = app.tracks[0].id;
     let measure = |app: &mut SlimphonicApp| {
         let (probe, _) = both_panes(app, &ctx);
-        let output = ctx.run(
+        let output = crate::headless_frame::run_frame(
+            &ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

@@ -39,7 +39,7 @@ pub(super) fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<eg
         events,
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| {
+    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
         app.update_eraser(ctx);
         app.draw_central_panel(ctx);
     });
@@ -142,7 +142,7 @@ pub(super) fn both_panes(
             screen_rect: Some(screen),
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             app.draw_mixer(ctx);
             app.draw_central_panel(ctx);
         });
@@ -174,7 +174,7 @@ pub(super) fn painted_texts(
         events,
         ..Default::default()
     };
-    let output = ctx.run(input, |ctx| {
+    let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
         app.draw_central_panel(ctx);
     });
     let mut texts = Vec::new();
@@ -196,7 +196,7 @@ pub(super) fn frame_ctrl_d(app: &mut SlimphonicApp, ctx: &egui::Context) {
         events: ctrl_d(),
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| {
+    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
         app.draw_central_panel(ctx);
     });
 }
@@ -225,7 +225,7 @@ pub(super) fn layout_at(
             screen_rect: Some(screen),
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             app.draw_central_panel(ctx);
         });
     }
@@ -271,7 +271,7 @@ pub(super) fn click_with(
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             app.draw_central_panel(ctx);
         });
     };
@@ -320,7 +320,7 @@ pub(super) fn frame_at(
         events,
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| {
+    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
         app.draw_central_panel(ctx);
     });
 }
@@ -429,7 +429,7 @@ pub(super) fn drag_with(
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             app.draw_central_panel(ctx);
         });
     };

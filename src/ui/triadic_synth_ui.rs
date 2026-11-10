@@ -1231,7 +1231,7 @@ mod osc_row_width_regression_probe {
         let controls = osc1_controls();
         let ctx = crate::fonts::context();
         let mut width = 0.0_f32;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(3000.0);
                 width = ui
@@ -1253,7 +1253,7 @@ mod osc_row_width_regression_probe {
     fn the_osc_name_starts_at_the_displays_top() {
         let controls = osc1_controls();
         let ctx = crate::fonts::context();
-        let output = ctx.run(Default::default(), |ctx| {
+        let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_osc_row(ui, &controls, 1, 1, 130.0, None, 90.0);
             });
@@ -1291,7 +1291,7 @@ mod osc_row_width_regression_probe {
         let controls = osc1_controls();
         let ctx = crate::fonts::context();
         let mut height = 0.0_f32;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 if let Some(ctrl) = find(&controls, "Osc 1 Coarse") {
                     height = ui
@@ -1353,7 +1353,7 @@ mod pane_height_regression_probe {
         let ctx = crate::fonts::context();
         let mut height = 0.0_f32;
         let target_min_height = 97.0_f32;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_height(400.0);
                 height = ui
@@ -1383,7 +1383,7 @@ mod pane_height_regression_probe {
     #[test]
     fn mod_cells_are_equal_and_fit_every_label_with_its_padding() {
         let ctx = crate::fonts::context();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let cell = mod_cell_width(ui);
                 let width = |text: &str, size: f32| {
@@ -1488,7 +1488,7 @@ mod output_pane_regression_probe {
         let target_width = 160.0_f32;
         let draw = |min_height: f32, pane_height: f32| {
             let mut height = 0.0_f32;
-            let _ = ctx.run(Default::default(), |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.set_height(600.0);
                     height = ui
@@ -1636,7 +1636,7 @@ mod measure_panel_size_regression {
         let open_id = eframe::egui::Id::new("load_probe");
         ctx.memory_mut(|m| m.data.insert_temp(open_id, true));
         for _ in 0..2 {
-            let _ = ctx.run(Default::default(), |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                 eframe::egui::CentralPanel::default().show(ctx, |ui| {
                     let anchor = ui.button("Load");
                     crate::ui::preset_ui::draw_load_popup(
@@ -1711,7 +1711,7 @@ mod measure_panel_size_regression {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 eframe::egui::CentralPanel::default().show(ctx, |ui| {
                     let anchor = ui.button("Load");
                     crate::ui::preset_ui::draw_load_popup(

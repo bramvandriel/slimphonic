@@ -74,7 +74,9 @@ mod tests {
             ..Default::default()
         };
         let mut seen = None;
-        let _ = ctx.run(raw, |ctx| seen = Some(OsFileDrop::capture(ctx)));
+        let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
+            seen = Some(OsFileDrop::capture(ctx))
+        });
         let drop = seen.unwrap();
         assert!(!drop.hovering);
         assert_eq!(

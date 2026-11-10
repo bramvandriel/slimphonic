@@ -20,7 +20,7 @@ fn drawn_texts(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<(String, egu
         )),
         ..Default::default()
     };
-    let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+    let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_file_browser(ctx));
     let mut out = Vec::new();
     output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
     out

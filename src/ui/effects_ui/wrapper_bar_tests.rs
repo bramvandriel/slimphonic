@@ -9,7 +9,7 @@ fn bar_segments(
     extra: impl Fn(&mut egui::Ui),
 ) -> Vec<(egui::Pos2, egui::Pos2)> {
     let ctx = crate::fonts::context();
-    let out = ctx.run(egui::RawInput::default(), |ctx| {
+    let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
         panel(ctx).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
@@ -82,7 +82,8 @@ fn bar_frame() -> (WrapperStrip, egui::Rect, BarShapes) {
     let ctx = crate::fonts::context();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
     let mut strip = None;
-    let out = ctx.run(
+    let out = crate::headless_frame::run_frame(
+        &ctx,
         egui::RawInput {
             screen_rect: Some(screen),
             ..Default::default()
@@ -208,7 +209,7 @@ mod gui_scale {
             events,
             ..Default::default()
         };
-        ctx.run(input, |ctx| {
+        crate::headless_frame::run_frame(ctx, input, |ctx| {
             let _ = app.draw_effect_windows(ctx);
         })
     }
@@ -424,7 +425,8 @@ mod gui_scale {
         let ctx = crate::fonts::context();
         let mut rects = None;
         for _ in 0..2 {
-            let _ = ctx.run(
+            let _ = crate::headless_frame::run_frame(
+                &ctx,
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -506,7 +508,7 @@ mod gui_scale {
     fn text_width_in_pill(text: &str) -> f32 {
         let ctx = crate::fonts::context();
         let mut w = 0.0;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 w = super::super::super::widgets::text_width_in_font(
                     ui,
@@ -543,7 +545,7 @@ mod gui_scale {
             assert_eq!(lit, typing_here, "accent only while typing here");
         }
         let ctx = crate::fonts::context();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 assert!(keyboard_pill(ui, false, BarLayer::Plain, false, accent).is_none());
             });
@@ -627,7 +629,7 @@ mod gui_scale {
             time: Some(time),
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             app.play_effect_wrapper_keys(ctx, playing, notes)
         });
     }
@@ -691,7 +693,8 @@ mod gui_scale {
         events: Vec<egui::Event>,
     ) -> (ScalePill, egui::FullOutput) {
         let mut pill = None;
-        let out = ctx.run(
+        let out = crate::headless_frame::run_frame(
+            ctx,
             egui::RawInput {
                 events,
                 ..Default::default()
@@ -819,7 +822,7 @@ mod gui_scale {
     #[test]
     fn no_pill_without_a_native_gui_shown() {
         let ctx = crate::fonts::context();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 assert!(gui_scale_pill(ui, 1u64, false, BarLayer::Plain, None, false).is_none());
             });
@@ -871,7 +874,8 @@ mod gui_scale {
         kind: SlotInput,
     ) -> (egui::Id, egui::Rect, egui::FullOutput) {
         let mut popup_id = egui::Id::NULL;
-        let out = ctx.run(
+        let out = crate::headless_frame::run_frame(
+            ctx,
             egui::RawInput {
                 events,
                 ..Default::default()
@@ -1071,7 +1075,8 @@ mod gui_scale {
         events: Vec<egui::Event>,
     ) -> (egui::Id, egui::FullOutput) {
         let mut popup_id = egui::Id::NULL;
-        let out = ctx.run(
+        let out = crate::headless_frame::run_frame(
+            ctx,
             egui::RawInput {
                 events,
                 ..Default::default()
@@ -1202,7 +1207,8 @@ mod gui_scale {
         events: Vec<egui::Event>,
     ) -> (egui::Rect, egui::Rect) {
         let mut rects = (egui::Rect::NOTHING, egui::Rect::NOTHING);
-        let _ = ctx.run(
+        let _ = crate::headless_frame::run_frame(
+            ctx,
             egui::RawInput {
                 // The held modifiers are the ones the test's click carries.
                 modifiers: events
@@ -1354,7 +1360,7 @@ mod editor_retry {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     editor_retry_pill(ui, Some(plugin));
@@ -1442,7 +1448,7 @@ mod external_window_button {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 rect = external_window_button(ctx, ui, &NativeGuiAccess(slot, None), "Fake");
             });

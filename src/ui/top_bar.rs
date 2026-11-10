@@ -1884,7 +1884,7 @@ mod audio_settings_popup_tests {
             let popup_id = egui::Id::new("cpu_test_popup");
             let mut width = 0.0;
             for _ in 0..3 {
-                let _ = ctx.run(Default::default(), |ctx| {
+                let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                     egui::Area::new(popup_id).show(ctx, |ui| {
                         // The popup's own width: its min width, room to grow a little.
                         ui.set_min_width(280.0);
@@ -1913,7 +1913,9 @@ mod audio_settings_popup_tests {
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.dialogs.audio_settings_popup_open = true;
         for _ in 0..3 {
-            let _ = ctx.run(Default::default(), |ctx| app.draw_top_bar(ctx));
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+                app.draw_top_bar(ctx)
+            });
         }
         for c in ['·', '…'] {
             assert!(
@@ -2217,7 +2219,7 @@ mod quit_tests {
                 .events
                 .push(egui::ViewportEvent::Close);
         }
-        ctx.run(input, |ctx| app.handle_quit_request(ctx))
+        crate::headless_frame::run_frame(ctx, input, |ctx| app.handle_quit_request(ctx))
     }
 
     fn cancels_close(output: &egui::FullOutput) -> bool {
@@ -2262,7 +2264,7 @@ mod quit_tests {
             repeat: false,
             modifiers: Default::default(),
         });
-        let _ = ctx.run(input, |ctx| app.handle_quit_request(ctx));
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| app.handle_quit_request(ctx));
         assert!(!app.dialogs.quit_dialog_open && !app.save.quit_allowed);
         assert!(cancels_close(&frame(&mut app, &ctx, true)), "asks again");
     }
@@ -2278,7 +2280,8 @@ mod quit_tests {
                 modifiers: Default::default(),
             });
         }
-        let _ = ctx.run(input, |ctx| app.draw_new_project_question(ctx));
+        let _ =
+            crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_new_project_question(ctx));
     }
 
     #[test]
@@ -2455,8 +2458,11 @@ mod quit_tests {
                 repeat: false,
                 modifiers: Default::default(),
             });
-            let _ = ctx.run(input, |ctx| app.draw_open_question(ctx));
-            let _ = ctx.run(egui::RawInput::default(), |ctx| app.draw_open_question(ctx));
+            let _ =
+                crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_open_question(ctx));
+            let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
+                app.draw_open_question(ctx)
+            });
             assert!(app.dialogs.open_question.is_none() && app.tracks.len() == 1);
             assert!(home.exists());
             // Close drops the unsaved folder and opens.
@@ -2595,7 +2601,7 @@ mod cpu_popup_tests {
             screen_rect: Some(screen),
             ..Default::default()
         };
-        ctx.run(input, |ctx| app.draw_top_bar(ctx))
+        crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_top_bar(ctx))
     }
 
     /// Every filled rectangle the frame painted, with its fill.
@@ -2643,7 +2649,7 @@ mod cpu_popup_tests {
                         events,
                         ..Default::default()
                     };
-                    ctx.run(input, |ctx| app.draw_top_bar(ctx))
+                    crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_top_bar(ctx))
                 };
                 let output = frame(&mut app, Vec::new());
                 let play = transport_rects(&ctx, &output)[0].0.center();
@@ -2709,7 +2715,7 @@ mod cpu_popup_tests {
                     events,
                     ..Default::default()
                 };
-                ctx.run(input, |ctx| app.draw_top_bar(ctx))
+                crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_top_bar(ctx))
             };
             let output = frame(&mut app, Vec::new());
             let play = transport_rects(&ctx, &output)[0].0.center();
@@ -2869,7 +2875,7 @@ mod cpu_popup_tests {
                     events,
                     ..Default::default()
                 };
-                ctx.run(input, |ctx| app.draw_top_bar(ctx))
+                crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_top_bar(ctx))
             };
             let click = |pos| {
                 let button = |pressed| egui::Event::PointerButton {
@@ -3013,7 +3019,7 @@ mod tempo_field_tests {
             ..Default::default()
         };
         let mut rect = egui::Rect::NOTHING;
-        let output = ctx.run(input, |ctx| {
+        let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 rect = ui.horizontal(|ui| app.draw_tempo_field(ui)).response.rect;
             });
@@ -3156,7 +3162,7 @@ mod status_bar_tests {
             events,
             ..Default::default()
         };
-        ctx.run(input, |ctx| app.draw_top_bar(ctx))
+        crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_top_bar(ctx))
     }
 
     /// The colour the frame painted `wanted` in.

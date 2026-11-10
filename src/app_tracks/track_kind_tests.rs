@@ -548,7 +548,7 @@ pub(crate) fn renaming_a_track_to_a_colliding_name_is_uniquified_not_left_duplic
     app.renames
         .track_rename
         .start(app.tracks[idx_a].id, "Triadic Synth".to_string());
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         app.draw_central_panel(ctx);
     });
 
@@ -562,7 +562,7 @@ pub(crate) fn renaming_a_track_to_a_colliding_name_is_uniquified_not_left_duplic
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let _ = ctx.run(raw, |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
         app.draw_central_panel(ctx);
     });
 
@@ -593,7 +593,7 @@ pub(crate) fn renaming_a_track_accepts_spaces_and_digits() {
     app.renames
         .track_rename
         .start(app.tracks[idx].id, "Triadic Synth".to_string());
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         app.draw_central_panel(ctx);
     });
 
@@ -606,7 +606,7 @@ pub(crate) fn renaming_a_track_accepts_spaces_and_digits() {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let _ = ctx.run(raw, |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
         app.draw_central_panel(ctx);
     });
 
@@ -638,7 +638,7 @@ pub(crate) fn confirming_a_track_rename_does_not_also_add_a_track_from_a_stale_b
     app.renames
         .track_rename
         .start(app.tracks[idx_a].id, "Triadic Synth".to_string());
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         app.draw_file_browser(ctx);
         app.draw_central_panel(ctx);
     });
@@ -653,7 +653,7 @@ pub(crate) fn confirming_a_track_rename_does_not_also_add_a_track_from_a_stale_b
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let _ = ctx.run(raw, |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
         app.draw_file_browser(ctx);
         app.draw_central_panel(ctx);
     });
@@ -689,7 +689,7 @@ pub(crate) fn renaming_a_bus_track_to_a_colliding_name_is_uniquified_not_duplica
     app.renames
         .track_rename
         .start(app.tracks[idx_a].id, "Bus".to_string());
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         app.draw_central_panel(ctx);
     });
 
@@ -702,7 +702,7 @@ pub(crate) fn renaming_a_bus_track_to_a_colliding_name_is_uniquified_not_duplica
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let _ = ctx.run(raw, |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
         app.draw_central_panel(ctx);
     });
 
@@ -740,7 +740,7 @@ pub(crate) fn renaming_an_automation_track_to_a_colliding_name_is_uniquified_not
     app.renames
         .track_rename
         .start(app.tracks[idx_a].id, "Automation".to_string());
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         app.draw_central_panel(ctx);
     });
 
@@ -753,7 +753,7 @@ pub(crate) fn renaming_an_automation_track_to_a_colliding_name_is_uniquified_not
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let _ = ctx.run(raw, |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
         app.draw_central_panel(ctx);
     });
 

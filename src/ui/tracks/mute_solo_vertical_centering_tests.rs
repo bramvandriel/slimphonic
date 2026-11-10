@@ -14,7 +14,7 @@ fn mute_solo_block_is_vertically_centered_in_its_row() {
     let mut row_top = 0.0_f32;
     let mut block_top = 0.0_f32;
     let mut block_bottom = 0.0_f32;
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.set_width(200.0);
             let row_rect = row_frame(ui, ROW_HEIGHT, |ui| {

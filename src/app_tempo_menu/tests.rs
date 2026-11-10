@@ -36,7 +36,7 @@ impl Rig {
             ..Default::default()
         };
         let app = &mut self.app;
-        self.ctx.run(input, |ctx| app.draw_top_bar(ctx))
+        crate::headless_frame::run_frame(&self.ctx, input, |ctx| app.draw_top_bar(ctx))
     }
 
     /// Frames until the bar and any menu have settled; the last one's output.

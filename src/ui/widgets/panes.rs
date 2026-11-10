@@ -654,7 +654,7 @@ mod titled_pane_tests {
     ) -> (Vec<egui::epaint::ClippedShape>, egui::Color32) {
         let ctx = crate::fonts::context();
         let mut draw = Some(draw);
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(3000.0);
                 if let Some(draw) = draw.take() {
@@ -715,7 +715,7 @@ mod titled_pane_tests {
         );
         let ctx = crate::fonts::context();
         let mut rows = Vec::new();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(3000.0);
                 let width = label_knob_row_width(ui, &["Size", "Modulation"], KnobSize::M);
@@ -1020,7 +1020,7 @@ mod pane_switch_tests {
             egui::Pos2::ZERO,
             egui::vec2(width, 600.0),
         ));
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let mut live = true;
@@ -1067,7 +1067,7 @@ mod pane_switch_tests {
                 },
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         let (_, resp, ()) =

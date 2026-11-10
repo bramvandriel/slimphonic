@@ -23,7 +23,7 @@ fn tapped_slot() -> Arc<effects::EffectSlot> {
 }
 
 fn run_panel(slot: &Arc<effects::EffectSlot>) -> egui::FullOutput {
-    crate::fonts::context().run(Default::default(), |ctx| {
+    crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             draw_panel(ui, slot, RATE);
         });

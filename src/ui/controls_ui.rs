@@ -345,7 +345,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        let output = ctx.run(input, |ctx| {
+        let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_controls_dialog(ui, scheme);
             });
@@ -518,7 +518,9 @@ mod tests {
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.dialogs.controls_popup_open = true;
         for _ in 0..3 {
-            let _ = ctx.run(Default::default(), |ctx| app.draw_top_bar(ctx));
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
+                app.draw_top_bar(ctx)
+            });
         }
         let rect = ctx
             .memory(|m| m.area_rect(egui::Id::new(CONTROLS_POPUP)))
@@ -534,7 +536,7 @@ mod tests {
     #[test]
     fn the_tight_pills_are_narrower_than_the_generous_ones() {
         let ctx = crate::fonts::context();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let labels = ["Shift+click", "Double-click", "Shift+RMB"];
                 let old = pill_width_for(ui, &labels);

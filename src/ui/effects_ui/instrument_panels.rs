@@ -306,7 +306,7 @@ pub(crate) fn assert_drawn_tapers_match_panel_formats(
     mut draw: impl FnMut(&mut egui::Ui),
 ) {
     let ctx = crate::fonts::context();
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| draw(ui));
     });
     let formats = panel_knob_formats(Some(plugin_id), is_instrument, controls);

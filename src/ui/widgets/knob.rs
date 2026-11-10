@@ -700,7 +700,7 @@ mod stepped_knob_tests {
         let smooth = control(2.25);
         let stepped = control(3.2);
         let ctx = crate::fonts::context();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 knob_control_ui(
                     ui,
@@ -742,7 +742,7 @@ mod stepped_knob_tests {
             1.0,
         );
         let ctx = crate::fonts::context();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 knob_control_ui_in_range(
                     ui,
@@ -778,7 +778,7 @@ mod stepped_knob_tests {
         let id = egui::Id::new("stepped_probe");
         let raw_after = |ctx: &egui::Context| -> f32 {
             let mut raw = f32::NAN;
-            let _ = ctx.run(Default::default(), |ctx| {
+            let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     knob_control_ui(
                         ui,
@@ -838,7 +838,7 @@ mod stepped_knob_tests {
         // Frame 0: draw once, untouched, just to find the knob's own
         // screen rect (a headless pass still lays it out deterministically).
         let mut knob_rect = egui::Rect::NOTHING;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let resp = pan_knob_control_ui(ui, id, &control, KnobSize::L, format);
                 knob_rect = resp.rect;
@@ -847,7 +847,8 @@ mod stepped_knob_tests {
         let center = knob_rect.center();
 
         // Frame 1: press on the knob.
-        let _ = ctx.run(
+        let _ = crate::headless_frame::run_frame(
+            &ctx,
             egui::RawInput {
                 events: vec![
                     egui::Event::PointerMoved(center),
@@ -873,7 +874,8 @@ mod stepped_knob_tests {
         let mut pos = center;
         for _ in 0..8 {
             pos += egui::vec2(0.0, -3.0);
-            let _ = ctx.run(
+            let _ = crate::headless_frame::run_frame(
+                &ctx,
                 egui::RawInput {
                     events: vec![egui::Event::PointerMoved(pos)],
                     ..Default::default()
@@ -2540,7 +2542,7 @@ mod width_ballooning_regression_probe {
         let ctx = crate::fonts::context();
         let indices: Vec<usize> = (0..8).collect();
         let mut width = 0.0_f32;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             // A huge central panel: the unbounded width an Osc card hands down.
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(3000.0);
@@ -2703,7 +2705,7 @@ mod knob_wheel_tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let out = egui::ScrollArea::vertical()
                     .max_height(60.0)
@@ -2815,7 +2817,7 @@ mod ring_layer_tests {
         );
         let ctx = crate::fonts::context();
         let accent = egui::Color32::from_rgb(0, 180, 160);
-        let output = ctx.run(Default::default(), |ctx| {
+        let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.visuals_mut().selection.bg_fill = accent;
                 knob_control_ui(
@@ -2875,7 +2877,7 @@ mod nested_right_click_tests {
             ..Default::default()
         };
         let mut rects = (egui::Rect::NOTHING, egui::Rect::NOTHING);
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let (mut outer, mut inner) = (0.5, 0.5);
                 let (o, i) = nested_knob_ui(
@@ -2956,7 +2958,7 @@ mod nested_right_click_tests {
             )),
             ..Default::default()
         };
-        let output = ctx.run(input, |ctx| {
+        let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let (mut outer, mut inner) = (0.5, 0.5);
                 let raw = KnobFormat::Raw {

@@ -427,7 +427,7 @@ mod probe_tests {
                 .set(gain);
             let ctx = crate::fonts::context();
             let mut size = egui::Vec2::ZERO;
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     size = draw_panel(ui, slot);
                 });
@@ -507,7 +507,7 @@ mod size_tests {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 used = draw_panel(ui, &slot);
             });
@@ -558,7 +558,7 @@ mod size_tests {
             )),
             ..Default::default()
         };
-        let out = ctx.run(input, |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_panel(ui, &slot);
             });
@@ -614,7 +614,7 @@ mod row_tests {
             )),
             ..Default::default()
         };
-        ctx.run(input, |ctx| {
+        crate::headless_frame::run_frame(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_panel(ui, slot);
             });

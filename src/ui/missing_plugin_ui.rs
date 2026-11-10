@@ -349,7 +349,7 @@ mod tests {
         std::fs::write(root.0.join("notes.txt"), b"x").unwrap();
         let ctx = egui::Context::default();
         let mut dir = root.0.clone();
-        let full = ctx.run(egui::RawInput::default(), |ctx| {
+        let full = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_plugin_file_list(ui, &mut dir, "clap");
             });

@@ -568,7 +568,7 @@ mod tests {
     }
 
     fn pass(ctx: &egui::Context, mut f: impl FnMut(&egui::Context)) -> egui::FullOutput {
-        ctx.run(egui::RawInput::default(), |c| f(c))
+        crate::headless_frame::run_frame(ctx, egui::RawInput::default(), |c| f(c))
     }
 
     fn root_commands(out: &egui::FullOutput) -> Vec<egui::ViewportCommand> {

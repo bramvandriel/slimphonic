@@ -128,7 +128,7 @@ impl Harness {
         let before = ParamUndo::snapshot(&self.handle.controls);
         let input = self.input(events);
         let (handle, track) = (&self.handle, &self.track);
-        let out = self.ctx.run(input, |ctx| {
+        let out = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_triadic_synth_panel(ui, handle, track, &mut false, None);
             });
@@ -144,7 +144,7 @@ impl Harness {
     /// A frame that draws nothing of the panel (its window hidden).
     fn frame_without_panel(&mut self) {
         let input = self.input(vec![]);
-        let _ = self.ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |_| {});
         });
     }
@@ -629,7 +629,7 @@ fn the_layout_is_measured_once_and_never_depends_on_values_or_room() {
         ..Default::default()
     };
     let mut fresh = None;
-    let _ = ctx.run(input, |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             // The panel's own spacing, as it measures in.
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
@@ -775,7 +775,7 @@ fn the_osc_rows_end_level_with_the_output_pane() {
     let salt = Arc::as_ptr(&h.handle) as usize;
     let ctx = crate::fonts::context();
     let mut heights = None;
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
             let layout = measure_layout(ui, &h.handle, salt);

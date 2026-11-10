@@ -254,7 +254,7 @@ mod tests {
         raw: egui::RawInput,
     ) -> Vec<LibraryEdit> {
         let mut edits = Vec::new();
-        let _ = ctx.run(raw, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, raw, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 edits = dialog.show(ui, "sample", &rows());
             });
@@ -282,8 +282,8 @@ mod tests {
     fn the_add_tabs_close_closes_the_dialog() {
         let ctx = crate::fonts::context();
         let mut dialog = LibraryDialog::new_adding(PathBuf::from("/tmp"));
-        let shapes = ctx
-            .run(pointer(egui::pos2(1.0, 1.0), None), |ctx| {
+        let shapes =
+            crate::headless_frame::run_frame(&ctx, pointer(egui::pos2(1.0, 1.0), None), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     dialog.show(ui, "sample", &rows());
                 });

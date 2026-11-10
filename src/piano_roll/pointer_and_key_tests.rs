@@ -41,7 +41,7 @@ impl Harness {
         let mut result = PanelResult::default();
         let ons = &self.ons;
         let snap_enabled = &mut self.snap_enabled;
-        let _ = self.ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 result = draw_panel(
                     ui,
@@ -110,7 +110,7 @@ fn the_key_column_labels_its_c_rows_by_the_key() {
             ..Default::default()
         };
         // The first pass lays out; the labels are the last pass's.
-        let out = ctx.run(input, |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_panel(
                     ui,
@@ -173,7 +173,7 @@ fn a_note_shows_its_name_inside_its_rect_and_a_pad_its_pad_name() {
             )),
             ..Default::default()
         };
-        let out = ctx.run(input, |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_panel(
                     ui,
@@ -810,7 +810,7 @@ fn a_selected_note_keeps_its_velocity_fill() {
             )),
             ..Default::default()
         };
-        let out = ctx.run(input, |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_panel(
                     ui,

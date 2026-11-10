@@ -209,7 +209,8 @@ mod tests {
         events: Vec<egui::Event>,
         draw: &mut impl FnMut(&mut egui::Ui),
     ) -> egui::FullOutput {
-        ctx.run(
+        crate::headless_frame::run_frame(
+            ctx,
             egui::RawInput {
                 events,
                 ..Default::default()

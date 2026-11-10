@@ -13,7 +13,8 @@ fn dimmed_rects_where(
     keep: impl Fn(egui::Pos2) -> bool,
 ) -> usize {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
-    let output = ctx.run(
+    let output = crate::headless_frame::run_frame(
+        ctx,
         egui::RawInput {
             screen_rect: Some(screen),
             ..Default::default()
@@ -128,7 +129,8 @@ fn the_lane_draws_the_song_pattern_with_its_loop_points() {
     let lane = layout_at(&mut app, &ctx, 1200.0).rows[idx].1;
     let loop_color = crate::theme::palette().loop_point;
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
-    let output = ctx.run(
+    let output = crate::headless_frame::run_frame(
+        &ctx,
         egui::RawInput {
             screen_rect: Some(screen),
             ..Default::default()

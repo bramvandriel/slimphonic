@@ -256,7 +256,7 @@ fn the_online_window_output_reaches_the_app() {
     let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
     app.open_editor(EditorWindow::OnlineLibraries);
     // The root pass places the window, which is when its placement starts to exist.
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         app.draw_online_libraries_window(ctx)
     });
     app.playing = true;
@@ -289,7 +289,7 @@ fn a_change_the_root_pass_saw_repaints_the_online_window_only_then() {
     app.open_editor(EditorWindow::OnlineLibraries);
     let viewport = egui::ViewportId::from_hash_of("online_libraries");
     let delay = |app: &mut crate::SlimphonicApp| {
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             app.draw_online_libraries_window(ctx)
         });
         out.viewport_output[&viewport].repaint_delay

@@ -32,7 +32,7 @@ fn frame(
         events,
         ..Default::default()
     };
-    let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+    let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_file_browser(ctx));
     texts(&output.shapes)
 }
 
@@ -387,11 +387,15 @@ fn tempo_and_adjustment_clips_list_under_tempo_clips() {
 /// The colour the Clips tab gives automation clip `id`'s dot.
 fn dot_of(app: &SlimphonicApp, id: u64) -> egui::Color32 {
     let mut out = egui::Color32::TRANSPARENT;
-    let _ = crate::fonts::context().run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            out = automation_clip_color(ui, &app.tracks, &app.tempo_row.instances, id);
-        });
-    });
+    let _ = crate::headless_frame::run_frame(
+        &crate::fonts::context(),
+        egui::RawInput::default(),
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                out = automation_clip_color(ui, &app.tracks, &app.tempo_row.instances, id);
+            });
+        },
+    );
     out
 }
 

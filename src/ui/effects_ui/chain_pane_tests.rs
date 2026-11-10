@@ -169,7 +169,7 @@ fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
         eprintln!("skipping: no bundled effect with a tapered knob loaded");
         return;
     }
-    let _ = crate::fonts::context().run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             draw_effect_chain_ui(
                 ui,
@@ -224,7 +224,7 @@ fn the_effect_chain_pane_keeps_the_panels_tapers_under_automation() {
     let editor = crate::fonts::context();
     let pane = crate::fonts::context();
     for frame in 0..3 {
-        let _ = editor.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&editor, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 super::super::parametric_eq_ui::draw_panel(
                     ui,
@@ -236,7 +236,7 @@ fn the_effect_chain_pane_keeps_the_panels_tapers_under_automation() {
             });
         });
         assert_eq!(automate(), at_20_percent, "frame {frame}, after the editor");
-        let _ = pane.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&pane, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_effect_chain_ui(
                     ui,
@@ -293,7 +293,7 @@ fn a_middle_drag_pans_the_effect_row_and_it_stays() {
             ..Default::default()
         };
         let mut read = 0.0;
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_effect_chain_ui(
                     ui,
@@ -440,7 +440,7 @@ mod mini_curve_slot {
     /// One frame of `chain` in the pane; the row's height.
     fn draw(ctx: &egui::Context, chain: &effects::EffectChain) -> f32 {
         let mut height = 0.0;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let top = ui.cursor().top();
                 draw_effect_chain_ui(
@@ -530,7 +530,7 @@ mod mini_curve_slot {
         chain: &effects::EffectChain,
         accent: egui::Color32,
     ) -> Vec<egui::Color32> {
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_effect_chain_ui(
                     ui,
@@ -604,7 +604,7 @@ mod mini_curve_slot {
         chain: &effects::EffectChain,
         accent: egui::Color32,
     ) -> Vec<egui::Color32> {
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_effect_chain_ui(
                     ui,
@@ -888,7 +888,7 @@ mod mini_curve_slot {
     fn a_strip_out_of_view_asks_nothing() {
         let ctx = crate::fonts::context();
         let (state, slot) = fake_slot(Some(1));
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_clip_rect(egui::Rect::from_min_size(
                     egui::pos2(-500.0, -500.0),

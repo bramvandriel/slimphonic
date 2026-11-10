@@ -81,7 +81,7 @@ fn frame(
         events,
         ..Default::default()
     };
-    ctx.run(input, |ctx| app.draw_bottom_panel(ctx))
+    crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_bottom_panel(ctx))
 }
 
 fn slot_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
@@ -480,7 +480,7 @@ fn full_frame(
         events,
         ..Default::default()
     };
-    ctx.run(input, |ctx| {
+    crate::headless_frame::run_frame(ctx, input, |ctx| {
         app.handle_effect_drag(ctx);
         app.refresh_track_layout();
         app.draw_mixer(ctx);

@@ -708,7 +708,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        ctx.run(input, |ctx| app.draw_web_inspector(ctx))
+        crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_web_inspector(ctx))
     }
 
     #[test]
@@ -738,7 +738,7 @@ mod tests {
             (Homepage, entry.homepage.clone()),
             (Source, entry.source.clone().unwrap()),
         ] {
-            let output = ctx.run(Default::default(), |ctx| {
+            let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                 run_button(ctx, &mut app, &entry.catalog_id, button)
             });
             let opened = output.platform_output.open_url.expect("a url was queued");

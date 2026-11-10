@@ -352,7 +352,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
                 app.handle_fixed_keys(ctx);
                 app.draw_shortcuts_help(ctx);
             });
@@ -713,7 +713,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let field = ui.text_edit_singleline(&mut text);
                     if first {

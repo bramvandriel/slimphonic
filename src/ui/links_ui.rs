@@ -502,7 +502,7 @@ mod tests {
             ..Default::default()
         };
         let mut text = String::new();
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             if with_text_focus {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.text_edit_singleline(&mut text).request_focus();
@@ -528,10 +528,11 @@ mod tests {
     /// way a knob menu's Link entry and the frame loop do.
     fn knob_menu_asks_for_a_link(app: &mut SlimphonicApp) {
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             crate::ui::widgets::request_knob_link(ctx)
         });
-        let _ = ctx.run(Default::default(), |ctx| app.draw_top_bar(ctx));
+        let _ =
+            crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| app.draw_top_bar(ctx));
     }
 
     #[test]
@@ -581,7 +582,7 @@ mod tests {
         // The field takes focus in a frame before the key arrives.
         let ctx = egui::Context::default();
         let mut text = String::new();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.text_edit_singleline(&mut text).request_focus();
             });
@@ -598,7 +599,7 @@ mod tests {
             modifiers,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.text_edit_singleline(&mut text);
             });
@@ -620,7 +621,7 @@ mod tests {
         let mut open = true;
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let out = ctx.run(Default::default(), |ctx| {
+            let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let anchor = ui.button("Links");
                     draw_links_dialog(ui, &anchor, &mut open, &view);
@@ -641,7 +642,7 @@ mod tests {
         controls[0].set_linked(linked);
         let ctx = crate::fonts::context();
         let mut rects = (egui::Rect::NOTHING, egui::Rect::NOTHING);
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let knob = crate::ui::widgets::knob_control_ui(
                     ui,
@@ -724,7 +725,7 @@ mod tests {
         let mut open = true;
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let out = ctx.run(Default::default(), |ctx| {
+            let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let anchor = ui.button("Links");
                     draw_links_dialog(ui, &anchor, &mut open, &view);
@@ -787,7 +788,7 @@ mod tests {
                 modifiers,
                 ..Default::default()
             };
-            ctx.run(input, |ctx| {
+            crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let anchor = ui.button("Links");
                     if let Some(a) = draw_links_dialog(ui, &anchor, &mut open, &view) {

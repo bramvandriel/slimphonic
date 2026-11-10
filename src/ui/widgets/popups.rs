@@ -724,7 +724,7 @@ mod dialog_popup_tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let anchor = ui.button("Audio");
                     dialog_popup_with(ui, egui::Id::new("dialog"), open, &anchor, 100.0, |ui| {
@@ -788,7 +788,7 @@ mod scale_keyboard_picker_tests {
                 ..Default::default()
             };
             let mut icon = egui::Rect::NOTHING;
-            let out = ctx.run(input, |ctx| {
+            let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     icon = scale_keyboard_picker_button(ui, layout).rect;
                 });
@@ -847,8 +847,8 @@ mod dropdown_tests {
                 }
             });
         };
-        let _ = ctx.run(input(), draw);
-        let output = ctx.run(input(), draw);
+        let _ = crate::headless_frame::run_frame(&ctx, input(), draw);
+        let output = crate::headless_frame::run_frame(&ctx, input(), draw);
         output
             .shapes
             .iter()
@@ -884,8 +884,8 @@ mod dropdown_tests {
                 boxed.set(shown.response.rect);
             });
         };
-        let _ = ctx.run(input(), draw);
-        let out = ctx.run(input(), draw);
+        let _ = crate::headless_frame::run_frame(&ctx, input(), draw);
+        let out = crate::headless_frame::run_frame(&ctx, input(), draw);
         let mut label = None;
         for clipped in &out.shapes {
             crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
@@ -966,8 +966,8 @@ mod dropdown_tests {
                         dropdown(ui, "tight", opts, |ui| ui.label("Env"));
                     });
                 };
-                let _ = ctx.run(input(), draw);
-                let out = ctx.run(input(), draw);
+                let _ = crate::headless_frame::run_frame(&ctx, input(), draw);
+                let out = crate::headless_frame::run_frame(&ctx, input(), draw);
                 let mut texts = Vec::new();
                 for clipped in &out.shapes {
                     crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
@@ -1024,7 +1024,7 @@ mod dropdown_tests {
                 events,
                 ..Default::default()
             };
-            ctx.run(input, |ctx| {
+            crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let r =
                         super::super::flat_field(ui, |ui| ui.add(egui::DragValue::new(&mut value)));

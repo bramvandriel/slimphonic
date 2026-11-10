@@ -1935,7 +1935,7 @@ mod tests {
                 events: vec![event],
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     handle_point_and_curve_interaction(
                         ui, rect, &view, &mut clip, None, value_to_y, y_to_value,
@@ -2003,7 +2003,7 @@ mod tests {
                     events,
                     ..Default::default()
                 };
-                let _ = ctx.run(input, |ctx| {
+                let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         handle_point_and_curve_interaction(
                             ui,
@@ -2053,7 +2053,9 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let full = ctx.run(input, |ctx| app.draw_automation_editor_windows(ctx));
+            let full = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+                app.draw_automation_editor_windows(ctx)
+            });
             texts = full
                 .shapes
                 .iter()
@@ -2105,7 +2107,9 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| app.draw_automation_editor_windows(ctx));
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+                app.draw_automation_editor_windows(ctx)
+            });
         };
         run(&mut app, Vec::new());
         ctx.memory_mut(|m| m.request_focus(name_field_id(first)));
@@ -2151,7 +2155,9 @@ mod tests {
                 screen_rect: Some(screen),
                 ..Default::default()
             };
-            let output = ctx.run(input, |ctx| app.draw_automation_editor_windows(ctx));
+            let output = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+                app.draw_automation_editor_windows(ctx)
+            });
             labels.clear();
             lines.clear();
             for clipped in &output.shapes {

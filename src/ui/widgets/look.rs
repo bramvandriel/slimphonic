@@ -238,7 +238,7 @@ mod tests {
     fn shapes(look: Look, draw: impl Fn(&egui::Painter)) -> Vec<egui::Shape> {
         let ctx = crate::fonts::context();
         Look::set(&ctx, look);
-        let out = ctx.run(egui::RawInput::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             draw(&ctx.layer_painter(egui::LayerId::background()));
         });
         out.shapes.into_iter().map(|s| s.shape).collect()

@@ -128,9 +128,10 @@ impl PianoRollRig {
         let mut lane_id = self.lane_id;
         let mut snap_enabled = false;
         let midi_id = self.midi_id;
-        let _ = self
-            .ctx
-            .run(raw_input(self.time, events, modifiers), |ctx| {
+        let _ = crate::headless_frame::run_frame(
+            &self.ctx,
+            raw_input(self.time, events, modifiers),
+            |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     lane_id = ui.id().with("piano_roll_velocity_lane");
                     let clip = app
@@ -159,7 +160,8 @@ impl PianoRollRig {
                         lane = r.rect;
                     }
                 });
-            });
+            },
+        );
         self.lane = lane;
         self.lane_id = lane_id;
         app.apply_lane_actions(actions);
@@ -287,35 +289,42 @@ fn the_piano_rolls_lane_and_the_tracks_lane_return_the_same_actions_for_the_same
         for (frames, modifiers, eraser) in warm_up.iter().chain(gestures.iter()) {
             for events in frames {
                 time += 0.05;
-                let _ = ctx.run(raw_input(time, events.clone(), *modifiers), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let rect = egui::Rect::from_min_size(
-                            egui::pos2(0.0, 0.0),
-                            egui::vec2(800.0, 100.0),
-                        );
-                        let response =
-                            ui.interact(rect, egui::Id::new("lane"), egui::Sense::click_and_drag());
-                        let geo = LaneGeometry {
-                            view: TimelineView::new(2.0, 0.0, 4.0),
-                            rect,
-                            library: &app.automation_library,
-                            grid: crate::span_edit::SnapGrid::new(
-                                4,
-                                crate::time_signature::TimeSignature::COMMON,
-                            ),
-                            snap: false,
-                        };
-                        let actions = automation_lane_gestures(
-                            ui, &response, &owner, &instances, &geo, *eraser,
-                        );
-                        let owner_text = format!("{owner:?}");
-                        seen.extend(
-                            actions
-                                .iter()
-                                .map(|a| format!("{a:?}").replace(&owner_text, "OWNER")),
-                        );
-                    });
-                });
+                let _ = crate::headless_frame::run_frame(
+                    &ctx,
+                    raw_input(time, events.clone(), *modifiers),
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let rect = egui::Rect::from_min_size(
+                                egui::pos2(0.0, 0.0),
+                                egui::vec2(800.0, 100.0),
+                            );
+                            let response = ui.interact(
+                                rect,
+                                egui::Id::new("lane"),
+                                egui::Sense::click_and_drag(),
+                            );
+                            let geo = LaneGeometry {
+                                view: TimelineView::new(2.0, 0.0, 4.0),
+                                rect,
+                                library: &app.automation_library,
+                                grid: crate::span_edit::SnapGrid::new(
+                                    4,
+                                    crate::time_signature::TimeSignature::COMMON,
+                                ),
+                                snap: false,
+                            };
+                            let actions = automation_lane_gestures(
+                                ui, &response, &owner, &instances, &geo, *eraser,
+                            );
+                            let owner_text = format!("{owner:?}");
+                            seen.extend(
+                                actions
+                                    .iter()
+                                    .map(|a| format!("{a:?}").replace(&owner_text, "OWNER")),
+                            );
+                        });
+                    },
+                );
             }
         }
         seen
@@ -496,7 +505,7 @@ fn set_value_on_the_tracks_lane() {
     let mut run = |app: &mut SlimphonicApp, events: Vec<egui::Event>, modifiers| {
         time += 0.05;
         let mut actions = Vec::new();
-        let _ = ctx.run(raw_input(time, events, modifiers), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, raw_input(time, events, modifiers), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let response =
                     ui.interact(rect, egui::Id::new("lane"), egui::Sense::click_and_drag());

@@ -1370,7 +1370,7 @@ mod overlay_tests {
         };
         let height = 120.0;
         let ctx = crate::fonts::context();
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(300.0);
                 dynamics_waveform_overlay_ui(ui, height, &slot, &tap, overlay);
@@ -1477,7 +1477,7 @@ mod overlay_tests {
             )),
             ..Default::default()
         };
-        let out = ctx.run(input, |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 dynamics_waveform_overlay_ui(ui, 120.0, &slot, &tap, overlay);
             });

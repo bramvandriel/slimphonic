@@ -1428,7 +1428,7 @@ pub(crate) fn measure_panel_size(groovebox: &Groovebox, meter: TimeSignature) ->
     // Two passes: combo boxes and the bar settle their widths on the second.
     let fonts = crate::fonts::context();
     for _ in 0..2 {
-        let _ = fonts.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&fonts, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let panel = GrooveboxCtx {
                     meter,

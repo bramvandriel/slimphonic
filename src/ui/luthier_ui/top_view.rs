@@ -959,7 +959,7 @@ pub(super) mod tests {
                 &mut self.inspected,
                 self.typing,
             );
-            let _ = self.ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
                 egui::Area::new(egui::Id::new("rig"))
                     .fixed_pos(egui::pos2(10.0, 10.0))
                     .show(ctx, |ui| {

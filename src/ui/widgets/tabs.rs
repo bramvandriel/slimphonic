@@ -270,7 +270,7 @@ mod tests {
     fn draw(selected: usize) -> (TabStrip, egui::Rect) {
         let ctx = crate::fonts::context();
         let mut out = None;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let row = ui.max_rect();
                 let strip = ui
@@ -300,7 +300,7 @@ mod tests {
         let ctx = crate::fonts::context();
         super::super::look::Look::set(&ctx, super::super::look::Look::Rich);
         let mut label_width = 0.0;
-        let out = ctx.run(egui::RawInput::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 label_width = ui
                     .painter()
@@ -388,7 +388,7 @@ mod tests {
     fn the_browser_row_has_four_tabs_that_do_not_overlap_in_a_narrow_pane() {
         let ctx = crate::fonts::context();
         let mut out = None;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::SidePanel::left("probe")
                 .exact_width(crate::ui::file_browser::BROWSER_MIN_WIDTH)
                 .show(ctx, |ui| {
@@ -427,7 +427,7 @@ mod tests {
     fn browser_strip(width: f32, labels: &[&str]) -> (Vec<egui::Rect>, egui::Rect) {
         let ctx = crate::fonts::context();
         let mut out = None;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::SidePanel::left("probe")
                 .exact_width(width)
                 .frame(egui::Frame::none().inner_margin(egui::Margin::same(8.0)))
@@ -534,7 +534,7 @@ mod tests {
     ) -> (Vec<egui::Rect>, Vec<Vec<egui::Pos2>>, Vec<egui::Color32>) {
         let ctx = crate::fonts::context();
         let mut rects = Vec::new();
-        let out = ctx.run(egui::RawInput::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let strip = ui
                     .horizontal(|ui| {
@@ -593,7 +593,7 @@ mod tests {
         let ctx = crate::fonts::context();
         let fill = egui::Color32::from_rgb(1, 2, 3);
         let mut line = egui::Color32::TRANSPARENT;
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
+        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 line = ui.visuals().widgets.noninteractive.bg_stroke.color;
                 let row = ui.max_rect();

@@ -39,7 +39,7 @@ fn editing_one_tabs_filter_never_touches_another_tabs() {
 fn the_tab_strip_starts_one_separator_below_the_heading() {
     let ctx = crate::fonts::context();
     let mut out = None;
-    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
         egui::SidePanel::left("file_browser").show(ctx, |ui| {
             let (heading, strip) = browser_heading_and_tabs(ui, 0);
             out = Some((heading, strip.responses[0].rect, ui.min_rect()));
@@ -69,7 +69,7 @@ fn the_tab_strip_starts_one_separator_below_the_heading() {
 fn the_strip_top_is_level_with_the_tracks_separator_line() {
     let ctx = crate::fonts::context();
     let (mut line_y, mut strip_top) = (0.0, 0.0);
-    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
         let margin = egui::Margin::same(8.0);
         egui::SidePanel::left("file_browser")
             .frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(margin))
@@ -90,7 +90,7 @@ fn the_strip_top_is_level_with_the_tracks_separator_line() {
 fn the_filter_box_has_equal_padding_above_and_below() {
     let ctx = crate::fonts::context();
     let (mut above, mut below) = (0.0, 0.0);
-    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let (_, strip) = browser_heading_and_tabs(ui, 0);
             let mut text = String::new();
@@ -133,7 +133,8 @@ mod truncating_label {
     fn open_tooltip_layer_count(add_widget: impl Fn(&mut egui::Ui) -> egui::Response) -> usize {
         let ctx = crate::fonts::context();
         let mut rect = egui::Rect::NOTHING;
-        let _ = ctx.run(
+        let _ = crate::headless_frame::run_frame(
+            &ctx,
             egui::RawInput {
                 time: Some(0.0),
                 ..Default::default()
@@ -144,7 +145,8 @@ mod truncating_label {
                 });
             },
         );
-        let _ = ctx.run(
+        let _ = crate::headless_frame::run_frame(
+            &ctx,
             egui::RawInput {
                 time: Some(0.0),
                 events: vec![egui::Event::PointerMoved(rect.center())],
@@ -156,7 +158,8 @@ mod truncating_label {
                 });
             },
         );
-        let _ = ctx.run(
+        let _ = crate::headless_frame::run_frame(
+            &ctx,
             egui::RawInput {
                 time: Some(1.0),
                 ..Default::default()
@@ -290,7 +293,7 @@ mod rename {
         ctx: &egui::Context,
         input: egui::RawInput,
     ) -> Vec<egui::epaint::ClippedShape> {
-        ctx.run(input, |ctx| {
+        crate::headless_frame::run_frame(ctx, input, |ctx| {
             app.handle_rename_shortcut(ctx);
             app.draw_file_browser(ctx);
         })

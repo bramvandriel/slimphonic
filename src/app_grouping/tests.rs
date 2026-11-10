@@ -232,7 +232,8 @@ fn ctrl_shift_g_on_a_group_dissolves_it_and_on_a_member_ungroups_it() {
             modifiers,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| app.handle_group_shortcuts(ctx));
+        let _ =
+            crate::headless_frame::run_frame(&ctx, input, |ctx| app.handle_group_shortcuts(ctx));
     };
     app.selection = Selection::single(g);
     let before = (app.track_order(), all_routes(&app), parents(&app));
@@ -902,7 +903,7 @@ fn press_ctrl_0(app: &mut SlimphonicApp, ctx: &egui::Context, typing: bool) {
             modifiers: egui::Modifiers::COMMAND,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             if typing {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let field = ui.text_edit_singleline(&mut text);

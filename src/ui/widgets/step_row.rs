@@ -818,7 +818,7 @@ mod tests {
             let (steps, length, group, gate) =
                 (&mut self.steps, self.length, self.group, self.gate);
             let lanes = &mut self.lanes;
-            let output = self.ctx.run(input, |ctx| {
+            let output = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let rect = egui::Rect::from_min_size(ORIGIN, step_row_size(steps.len(), group));
                     let lanes = lanes.as_mut().map(|(pitch, pan)| StepLanes { pitch, pan });

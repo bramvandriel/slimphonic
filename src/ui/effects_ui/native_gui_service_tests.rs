@@ -85,7 +85,7 @@ fn an_oversized_gui_is_capped_to_the_monitors_share() {
 #[test]
 fn a_viewport_command_requests_a_repaint() {
     let ctx = crate::fonts::context();
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title("x".into()));
     });
     assert!(ctx.has_requested_repaint());

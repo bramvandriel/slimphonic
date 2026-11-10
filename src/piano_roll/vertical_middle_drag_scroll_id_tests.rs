@@ -21,7 +21,7 @@ fn double_hashed_id_matches_a_real_scroll_areas_own_persisted_state() {
     // differ, or this test would prove nothing either way.
     let mut buggy_single_hash_id = None;
     let mut fixed_double_hash_id = None;
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             buggy_single_hash_id = Some(ui.make_persistent_id("piano_roll_scroll"));
             fixed_double_hash_id = Some(ui.make_persistent_id(egui::Id::new("piano_roll_scroll")));
@@ -35,7 +35,7 @@ fn double_hashed_id_matches_a_real_scroll_areas_own_persisted_state() {
     // rendered many times by the time a user middle-drags it), but
     // the injection frame below needs it spelled out, or `State::
     // load` returns `None` and silently skips the injection.
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("piano_roll_scroll")
@@ -49,7 +49,7 @@ fn double_hashed_id_matches_a_real_scroll_areas_own_persisted_state() {
     // Inject a known offset at the fixed id (exactly what the
     // vertical-nudge code does), on its own frame.
     let injected = 123.0_f32;
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let id = ui.make_persistent_id(egui::Id::new("piano_roll_scroll"));
             if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), id) {
@@ -62,7 +62,7 @@ fn double_hashed_id_matches_a_real_scroll_areas_own_persisted_state() {
     // A real ScrollArea with the same `id_salt`, rendered fresh,
     // must report exactly that offset back.
     let mut observed_offset = None;
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let output = egui::ScrollArea::vertical()
                 .id_salt("piano_roll_scroll")

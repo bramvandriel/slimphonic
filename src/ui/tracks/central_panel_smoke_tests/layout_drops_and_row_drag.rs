@@ -228,7 +228,8 @@ fn release_wav_with_editor(
     ] {
         let mut viewports = egui::viewport::ViewportIdMap::default();
         viewports.insert(egui::ViewportId::ROOT, viewport(screen));
-        let _ = ctx.run(
+        let _ = crate::headless_frame::run_frame(
+            ctx,
             egui::RawInput {
                 viewports,
                 screen_rect: Some(screen),

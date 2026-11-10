@@ -48,7 +48,7 @@ impl Lane {
             self.lane,
             &mut self.default_velocity,
         );
-        let out = self.ctx.run(input, |ctx| {
+        let out = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let response = ui.interact(
                     grid(),

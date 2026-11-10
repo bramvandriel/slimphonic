@@ -56,9 +56,9 @@ impl Rig {
             ..Default::default()
         };
         let app = &mut self.app;
-        let output = self
-            .ctx
-            .run(input, |ctx| app.draw_automation_editor_windows(ctx));
+        let output = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
+            app.draw_automation_editor_windows(ctx)
+        });
         output
             .shapes
             .iter()

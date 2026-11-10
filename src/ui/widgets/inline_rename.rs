@@ -205,7 +205,7 @@ mod tests {
         raw: egui::RawInput,
     ) -> RenameEvent {
         let mut event = RenameEvent::Editing;
-        let _ = ctx.run(raw, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, raw, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 event = rename.show(ui, |ui, edit| ui.add(edit));
             });
@@ -316,7 +316,9 @@ mod tests {
             *m = modifiers;
         }
         let mut pressed = false;
-        let _ = ctx.run(raw, |ctx| pressed = rename_shortcut_pressed(ctx));
+        let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
+            pressed = rename_shortcut_pressed(ctx)
+        });
         pressed
     }
 
@@ -342,7 +344,7 @@ mod tests {
         let mut text = String::new();
         let mut pressed = None;
         for raw in [Default::default(), key(egui::Key::F2)] {
-            let _ = ctx.run(raw, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.text_edit_singleline(&mut text).request_focus();
                 });

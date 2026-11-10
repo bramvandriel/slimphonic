@@ -486,7 +486,7 @@ mod tests {
 
     fn run_panel(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
         let mut size = egui::Vec2::ZERO;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 size = draw_panel(ui, slot);
             });
@@ -497,7 +497,7 @@ mod tests {
     fn label_width(text: &str) -> f32 {
         let ctx = crate::fonts::context();
         let mut width = 0.0;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 width = ui
                     .painter()
@@ -579,7 +579,7 @@ mod tests {
     #[test]
     fn toggle_pills_fit_their_labels() {
         let ctx = crate::fonts::context();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let toggle = pill_width_for(ui, &TOGGLE_LABELS);
                 assert!(toggle >= label_width("Punish") + 8.0);
@@ -601,7 +601,7 @@ mod tests {
         fn of_the_panel() -> Self {
             let slot = probe_effect_slot("Saturation", probe_controls());
             let ctx = crate::fonts::context();
-            let out = ctx.run(Default::default(), |ctx| {
+            let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     draw_panel(ui, &slot);
                 });
@@ -808,7 +808,7 @@ mod tests {
         /// view sits right under the band.
         fn plot(&self) -> egui::Rect {
             let mut rect = egui::Rect::NOTHING;
-            let _ = self.ctx.run(Default::default(), |ctx| {
+            let _ = crate::headless_frame::run_frame(&self.ctx, Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let top = ui.min_rect().top() + PILL_HEIGHT + PANEL_ROW_GAP;
                     let left = ui.min_rect().left();
@@ -827,7 +827,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = self.ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     draw_panel(ui, &self.slot);
                 });

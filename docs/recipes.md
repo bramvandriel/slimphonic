@@ -45,3 +45,4 @@ Guards that can trip a change: `docs/guards.md`.
 - Force a version: a Manual save (Ctrl+S) writes a `-manual` one; a test calls `save_project(SaveTier::Manual)` (`app_versions_tests.rs`'s `opened_project` rig), `revert_to(&version)` brings one back.
 - Read the session marker: `cat ~/.local/state/slimphonic/sessions/<pid>.json` (project folder, pid, start time, boot id, stage, takes); it is live only while pid, start time and boot id match a running process (`app_state/session_marker.rs`).
 - Rescue a project whose plugin crashes on load: `slimphonic --safe-mode <folder>` (`app_command_line.rs`); every plugin stays a kept-but-missing slot until the next File > Open.
+- A headless egui frame (test or self-measuring panel): `headless_frame::run_frame(&ctx, input, |ctx| ..)`, never `ctx.run` directly.

@@ -189,7 +189,7 @@ fn one_click_on_empty_space_deselects_and_places_a_note() {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_panel(
                     ui,
@@ -263,7 +263,7 @@ fn hover_click_and_drag_sweep_survives_both_lower_lane_modes() {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     draw_panel(
                         ui,
@@ -370,7 +370,9 @@ fn ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_note_through_real_input_event
         events: vec![egui::Event::Copy],
         ..Default::default()
     };
-    let _ = ctx.run(copy_input, |ctx| draw(ctx, &mut clip, &mut snap_enabled));
+    let _ = crate::headless_frame::run_frame(&ctx, copy_input, |ctx| {
+        draw(ctx, &mut clip, &mut snap_enabled)
+    });
 
     let clipboard: Vec<MidiNote> = ctx
         .memory(|m| m.data.get_temp(egui::Id::new("piano_roll_clipboard")))
@@ -394,7 +396,9 @@ fn ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_note_through_real_input_event
         events: vec![egui::Event::Paste(String::new())],
         ..Default::default()
     };
-    let _ = ctx.run(paste_input, |ctx| draw(ctx, &mut clip, &mut snap_enabled));
+    let _ = crate::headless_frame::run_frame(&ctx, paste_input, |ctx| {
+        draw(ctx, &mut clip, &mut snap_enabled)
+    });
 
     assert_eq!(
         clip.notes.len(),

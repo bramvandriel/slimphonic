@@ -77,6 +77,7 @@ mod embedded_gui;
 mod export_pipeline;
 mod fd_waker;
 mod hardware_latency;
+mod headless_frame;
 mod instrument;
 #[cfg(test)]
 mod keyboard_chord_tests;

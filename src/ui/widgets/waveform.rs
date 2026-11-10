@@ -1102,21 +1102,22 @@ mod waveform_frame_width_tests {
     #[test]
     fn the_frame_is_exactly_the_width_it_is_given_inside_an_unbounded_probe() {
         let mut width = 0.0;
-        let _ = crate::fonts::context().run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                // An unbounded probe: `available_width` is infinite here.
-                let mut probe = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(egui::Rect::from_min_size(
-                            ui.cursor().min,
-                            egui::vec2(f32::INFINITY, 400.0),
-                        ))
-                        .sizing_pass()
-                        .invisible(),
-                );
-                width = waveform_frame_ui(&mut probe, 321.0, 50.0).rect.width();
+        let _ =
+            crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    // An unbounded probe: `available_width` is infinite here.
+                    let mut probe = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(egui::Rect::from_min_size(
+                                ui.cursor().min,
+                                egui::vec2(f32::INFINITY, 400.0),
+                            ))
+                            .sizing_pass()
+                            .invisible(),
+                    );
+                    width = waveform_frame_ui(&mut probe, 321.0, 50.0).rect.width();
+                });
             });
-        });
         assert_eq!(width, 321.0);
     }
 }

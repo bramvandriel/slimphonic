@@ -1709,7 +1709,7 @@ mod endpoint_click_tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             app.update_eraser(ctx);
             app.draw_mixer(ctx);
         });
@@ -2028,7 +2028,7 @@ mod endpoint_click_tests {
                     events,
                     ..Default::default()
                 };
-                let _ = ctx.run(input, |ctx| app.draw_mixer(ctx));
+                let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_mixer(ctx));
             };
             let button = |pressed| egui::Event::PointerButton {
                 pos,
@@ -2080,7 +2080,7 @@ mod endpoint_click_tests {
             )),
             ..Default::default()
         };
-        let output = ctx.run(input, |ctx| app.draw_mixer(ctx));
+        let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_mixer(ctx));
         output.shapes.iter().map(|s| count(&s.shape)).sum()
     }
 
@@ -2104,7 +2104,7 @@ mod endpoint_click_tests {
             )),
             ..Default::default()
         };
-        let output = ctx.run(input, |ctx| app.draw_mixer(ctx));
+        let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_mixer(ctx));
         let mut centres = Vec::new();
         output
             .shapes
@@ -2287,7 +2287,7 @@ mod knob_gesture_tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| app.draw_mixer(ctx));
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_mixer(ctx));
     }
 
     fn button(pos: egui::Pos2, pressed: bool, which: egui::PointerButton) -> egui::Event {
@@ -2710,7 +2710,7 @@ mod knob_gesture_tests {
             )),
             ..Default::default()
         };
-        let output = ctx.run(input, |ctx| app.draw_mixer(ctx));
+        let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_mixer(ctx));
         let mut shapes = Vec::new();
         for clipped in output.shapes {
             flatten(clipped.shape, &mut shapes);
@@ -2917,7 +2917,7 @@ mod knob_gesture_tests {
             )),
             ..Default::default()
         };
-        let output = ctx.run(input, |ctx| app.draw_mixer(ctx));
+        let output = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_mixer(ctx));
         output
             .shapes
             .iter()

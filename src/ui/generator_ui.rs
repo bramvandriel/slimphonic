@@ -204,7 +204,7 @@ mod tests {
             audition_tracks: &[],
         };
         let egui_ctx = egui::Context::default();
-        let _ = egui_ctx.run(Default::default(), |c| {
+        let _ = crate::headless_frame::run_frame(&egui_ctx, Default::default(), |c| {
             egui::CentralPanel::default().show(c, |ui| {
                 draw_panel(ui, &clip, &ctx);
             });

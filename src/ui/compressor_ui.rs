@@ -493,11 +493,12 @@ mod layout_tests {
         events: Vec<egui::Event>,
     ) -> (egui::FullOutput, egui::Vec2) {
         let mut size = egui::Vec2::ZERO;
-        let out = ctx.run(egui::RawInput { events, ..screen() }, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                size = draw_panel(ui, slot);
+        let out =
+            crate::headless_frame::run_frame(ctx, egui::RawInput { events, ..screen() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    size = draw_panel(ui, slot);
+                });
             });
-        });
         (out, size)
     }
 
@@ -801,7 +802,7 @@ mod layout_tests {
         );
 
         let gate = tapped_slot("Gate", crate::ui::gate_ui::probe_controls());
-        let out = ctx.run(screen(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, screen(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 crate::ui::gate_ui::draw_panel(ui, &gate);
             });

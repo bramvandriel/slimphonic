@@ -200,7 +200,7 @@ mod tests {
                 ..Default::default()
             };
             let mut out = PianoStripResponse::default();
-            let _ = self.ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.add_space(ORIGIN.y - ui.cursor().top());
                     ui.horizontal(|ui| {

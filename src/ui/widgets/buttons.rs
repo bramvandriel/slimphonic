@@ -607,7 +607,7 @@ mod tests {
     #[test]
     fn the_buttons_are_wide_enough_for_their_glyph() {
         let ctx = crate::fonts::context();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let r = ui.add(
                     egui::Button::new(crate::ui::icons::UNDO).min_size(super::UNDO_REDO_MIN_SIZE),
@@ -623,7 +623,7 @@ mod tests {
     #[test]
     fn the_pair_is_narrow_and_close_together() {
         let ctx = crate::fonts::context();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 // The app's breathing room widens every button's padding.
                 ui.spacing_mut().button_padding.x = 16.0;
@@ -658,7 +658,7 @@ mod tests {
             events: hover.map(egui::Event::PointerMoved).into_iter().collect(),
             ..Default::default()
         };
-        ctx.run(input, |ctx| {
+        crate::headless_frame::run_frame(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let panel = crate::ui::widgets::button_pill(ui, "Init", false, 60.0);
@@ -759,7 +759,7 @@ mod tests {
         );
         let ctx = crate::fonts::context();
         let mut fill = None;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let r = super::daw_toggle_button(
                     ui,
@@ -798,7 +798,7 @@ mod corner_tests {
         // Flat: the face is the rect itself; rich, it is `look::fill_rect`'s feathered mesh
         // with the same corners (`look.rs`'s tests pin that).
         super::super::look::Look::set(&ctx, super::super::look::Look::Flat);
-        let out = ctx.run(egui::RawInput::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| draw(ui));
         });
         let (mut rects, mut lines) = (Vec::new(), false);

@@ -756,7 +756,8 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| app.draw_delete_confirm(ctx));
+            let _ =
+                crate::headless_frame::run_frame(&ctx, input, |ctx| app.draw_delete_confirm(ctx));
         };
         run(&mut rig.app, Vec::new());
         assert!(rig.app.dialogs.pending_delete.is_some(), "still asking");

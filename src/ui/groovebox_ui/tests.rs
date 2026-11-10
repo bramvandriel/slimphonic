@@ -70,7 +70,7 @@ impl Window {
         let track_name = self.app.tracks[self.idx].name.clone();
         let values_before = crate::param_undo::ParamUndo::snapshot(&handle.controls);
         let pushed_before = self.app.tracks[self.idx].view.param_undo.pushed();
-        let full = self.ctx.run(input, |ctx| {
+        let full = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let panel = GrooveboxCtx {
                     meter: TimeSignature::COMMON,
@@ -566,7 +566,7 @@ fn the_row_menu_puts_the_fills_on_one_line_and_has_no_invert() {
     let ctx = crate::fonts::context();
     let mut texts = Vec::new();
     let mut fill_rows = Vec::new();
-    let output = ctx.run(Default::default(), |ctx| {
+    let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let _ = step_tools_menu(ui, true);
         });
@@ -611,7 +611,8 @@ fn every_mode_dropdown_is_one_width_whatever_it_shows() {
 /// The panel's measured columns, in the test fonts' context.
 fn columns(w: &Window) -> Columns {
     let mut cols = None;
-    let _ = w.ctx.run(
+    let _ = crate::headless_frame::run_frame(
+        &w.ctx,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

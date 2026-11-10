@@ -901,7 +901,7 @@ mod ruler_band_tests {
             )),
             ..Default::default()
         };
-        let out = ctx.run(input, |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 24.0));
                 let meter = TimeSignature::COMMON;

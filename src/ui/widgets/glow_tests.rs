@@ -33,7 +33,7 @@ fn run_frames(mut draw: impl FnMut(&mut egui::Ui)) -> Vec<egui::Shape> {
             time: Some(f64::from(frame) * 0.05),
             ..Default::default()
         };
-        let out = ctx.run(input, |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| draw(ui));
         });
         shapes = flat(&out);

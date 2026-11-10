@@ -43,7 +43,7 @@ fn frame_at(
         events,
         ..Default::default()
     };
-    ctx.run(input, |ctx| {
+    crate::headless_frame::run_frame(ctx, input, |ctx| {
         app.draw_central_panel(ctx);
     })
 }

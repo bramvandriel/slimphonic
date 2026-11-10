@@ -390,7 +390,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = (egui::Rect::NOTHING, egui::Id::NULL);
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let response = ui.button("Bar");
                 out = (response.rect, response.id);

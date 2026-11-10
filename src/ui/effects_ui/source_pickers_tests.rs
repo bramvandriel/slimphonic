@@ -239,7 +239,7 @@ fn click_frames(ctx: &egui::Context, pos: egui::Pos2, mut frame: impl FnMut(&egu
             ],
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| frame(ctx));
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| frame(ctx));
     }
 }
 
@@ -307,12 +307,12 @@ fn picking_a_source_in_the_editor_bar_sets_it_and_master_lists_tracks_routed_to_
     };
 
     let bass_t = RouteTarget::Track(bass_id);
-    let _ = ctx.run(Default::default(), |ctx| draw(ctx, bass_t));
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| draw(ctx, bass_t));
     let combo = combo_rect(&ctx).expect("the picker in the wrapper bar");
     click_frames(&ctx, combo.center(), |ctx| draw(ctx, bass_t));
     // A popup's first frame is an invisible sizing pass; read the
     // entries where the next one draws them.
-    let _ = ctx.run(Default::default(), |ctx| draw(ctx, bass_t));
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| draw(ctx, bass_t));
     let listed = entries(&ctx);
     let listed_ids: Vec<Option<u64>> = listed.iter().map(|(id, _)| *id).collect();
     assert_eq!(

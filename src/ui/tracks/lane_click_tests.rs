@@ -31,7 +31,7 @@ fn clicks(xs: &[f32]) -> Vec<ListClick> {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let response = ui.interact(lane, egui::Id::new("lane"), egui::Sense::click());
                     let click = lane_click(ui, "lane", &response, view, lane, 4, hit);

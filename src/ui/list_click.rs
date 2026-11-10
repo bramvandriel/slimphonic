@@ -185,7 +185,7 @@ mod tests {
                     events,
                     ..Default::default()
                 };
-                let _ = ctx.run(input, |ctx| {
+                let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let a = ui.interact(rect_a, id("row A"), egui::Sense::click());
                         let b = ui.interact(rect_b, id("row B"), egui::Sense::click());
@@ -240,7 +240,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let row = ui.interact(rect, id("row"), egui::Sense::click_and_drag());
                     let click = list_click(ui, id("row"), &row);

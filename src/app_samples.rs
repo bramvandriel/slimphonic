@@ -2020,7 +2020,8 @@ mod wav_meta_tests {
         app.pending_tempo_restretch = Some((120.0, 90.0));
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
         let frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
-            ctx.run(
+            crate::headless_frame::run_frame(
+                &ctx,
                 egui::RawInput {
                     screen_rect: Some(screen),
                     events,

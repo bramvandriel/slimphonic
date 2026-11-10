@@ -1143,7 +1143,7 @@ mod tests {
                 let model = Model::from_values(&|id| values.get(id));
                 let ctx = crate::fonts::context();
                 let mut rect = egui::Rect::NOTHING;
-                let out = ctx.run(Default::default(), |ctx| {
+                let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let (r, _) = ui.allocate_exact_size(CANVAS_SIZE, egui::Sense::hover());
                         let v = View::new(r);

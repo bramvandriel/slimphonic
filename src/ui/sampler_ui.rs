@@ -1820,7 +1820,7 @@ mod panel_tests {
         };
         let seen = std::cell::RefCell::new(Vec::new());
         let ctx = crate::fonts::context();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 on_floor(ui, &panes, |_, _, p| {
                     seen.borrow_mut().push(Arc::as_ptr(p.handle));
@@ -1909,7 +1909,7 @@ mod panel_tests {
             let mut status = None;
             let (handle, track, cache, picker) =
                 (&self.handle, &self.track, &mut self.cache, self.picker);
-            let out = self.ctx.run(input, |ctx| {
+            let out = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let (_, p) =
                         draw_panel(ui, handle, track, cache, 120.0, Default::default(), picker);

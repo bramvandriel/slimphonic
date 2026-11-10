@@ -2634,7 +2634,7 @@ mod tests {
     ) -> egui::Vec2 {
         let ctx = crate::fonts::context();
         let mut size = egui::Vec2::ZERO;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(width);
                 let mut shown = workshop;
@@ -2687,14 +2687,18 @@ mod tests {
                         let mut panel = egui::Rect::NOTHING;
                         let mut output = None;
                         for _ in 0..2 {
-                            output = Some(ctx.run(input.clone(), |ctx| {
-                                egui::Area::new(egui::Id::new("luthier_test"))
-                                    .fixed_pos(egui::Pos2::ZERO)
-                                    .show(ctx, |ui| {
-                                        draw_luthier_panel(ui, &controls, None, 3, None);
-                                        panel = ui.min_rect();
-                                    });
-                            }));
+                            output = Some(crate::headless_frame::run_frame(
+                                &ctx,
+                                input.clone(),
+                                |ctx| {
+                                    egui::Area::new(egui::Id::new("luthier_test"))
+                                        .fixed_pos(egui::Pos2::ZERO)
+                                        .show(ctx, |ui| {
+                                            draw_luthier_panel(ui, &controls, None, 3, None);
+                                            panel = ui.min_rect();
+                                        });
+                                },
+                            ));
                         }
                         let mut shapes = Vec::new();
                         for clipped in output.unwrap().shapes {
@@ -2755,14 +2759,18 @@ mod tests {
                         let mut panel = egui::Rect::NOTHING;
                         let mut output = None;
                         for _ in 0..2 {
-                            output = Some(ctx.run(input.clone(), |ctx| {
-                                egui::Area::new(egui::Id::new("luthier_test"))
-                                    .fixed_pos(egui::Pos2::ZERO)
-                                    .show(ctx, |ui| {
-                                        draw_luthier_panel(ui, &controls, None, 3, None);
-                                        panel = ui.min_rect();
-                                    });
-                            }));
+                            output = Some(crate::headless_frame::run_frame(
+                                &ctx,
+                                input.clone(),
+                                |ctx| {
+                                    egui::Area::new(egui::Id::new("luthier_test"))
+                                        .fixed_pos(egui::Pos2::ZERO)
+                                        .show(ctx, |ui| {
+                                            draw_luthier_panel(ui, &controls, None, 3, None);
+                                            panel = ui.min_rect();
+                                        });
+                                },
+                            ));
                         }
                         let mut shapes = Vec::new();
                         for clipped in output.unwrap().shapes {
@@ -3110,7 +3118,7 @@ mod tests {
         let ctx = crate::fonts::context();
         assert!(!workshop_on(&ctx, 7));
         let mut toggled = None;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 toggled = draw_luthier_panel(ui, &controls, None, 7, None);
             });
@@ -3153,7 +3161,7 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let out = ctx.run(input, |ctx| {
+            let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     draw_luthier_panel(ui, &controls, None, 4, None);
                 });
@@ -3327,11 +3335,11 @@ mod tests {
                 .for_each(|f| f.size = crate::UI_FONT_SIZE)
         });
         ctx.set_fonts(crate::fonts::font_definitions());
-        let _ = ctx.run(Default::default(), |_| {});
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |_| {});
         crate::fonts::sync_button_padding(&ctx);
         let controls = controls();
         let mut size = egui::Vec2::ZERO;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut workshop = false;
                 let mut selection = Selection::default();
@@ -3488,11 +3496,15 @@ mod tests {
             };
             let mut out = None;
             for _ in 0..2 {
-                out = Some(ctx.run(input.clone(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        draw_luthier_panel(ui, &handle.controls, None, 1, None);
-                    });
-                }));
+                out = Some(crate::headless_frame::run_frame(
+                    &ctx,
+                    input.clone(),
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            draw_luthier_panel(ui, &handle.controls, None, 1, None);
+                        });
+                    },
+                ));
             }
             let mut text = String::new();
             for clipped in out.unwrap().shapes {

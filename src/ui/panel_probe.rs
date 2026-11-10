@@ -106,7 +106,7 @@ pub(crate) fn probe_frame_styled<R>(
 pub(crate) fn probe_frame_in<R>(ctx: egui::Context, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let mut draw = Some(draw);
     let mut out = None;
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(draw) = draw.take() {
                 out = Some(draw(ui));
@@ -137,7 +137,7 @@ pub(crate) fn heading_rules_in(
     let ctx = crate::fonts::context();
     // Every pass draws: a panel may ask egui for a second (sizing) pass,
     // and the shapes are the last pass's.
-    let out = ctx.run(Default::default(), |ctx| {
+    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| draw(ui));
     });
     let accent = accent.unwrap_or(ctx.style().visuals.selection.bg_fill);
@@ -149,7 +149,7 @@ pub(crate) fn heading_rules_in(
 #[cfg(test)]
 pub(crate) fn painted_shapes(mut draw: impl FnMut(&mut egui::Ui)) -> Vec<egui::Shape> {
     let ctx = crate::fonts::context();
-    let out = ctx.run(Default::default(), |ctx| {
+    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| draw(ui));
     });
     out.shapes
@@ -293,7 +293,8 @@ pub(crate) fn accent_frame(
     events: Vec<egui::Event>,
     draw: &mut impl FnMut(&mut egui::Ui),
 ) -> egui::FullOutput {
-    ctx.run(
+    crate::headless_frame::run_frame(
+        ctx,
         egui::RawInput {
             events,
             ..Default::default()

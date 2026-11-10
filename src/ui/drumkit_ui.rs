@@ -1081,15 +1081,16 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let mut size = egui::Vec2::ZERO;
-        let _ = crate::fonts::context().run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                size = ui
-                    .scope(|ui| draw_panel(ui, &handle, &track, None, None))
-                    .response
-                    .rect
-                    .size();
+        let _ =
+            crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    size = ui
+                        .scope(|ui| draw_panel(ui, &handle, &track, None, None))
+                        .response
+                        .rect
+                        .size();
+                });
             });
-        });
         size + egui::Vec2::splat(super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
@@ -1480,7 +1481,7 @@ mod pad_rename_tests {
         let drag = no_drag();
         let ctx = crate::fonts::context();
         let mut pad_origin = egui::Pos2::ZERO;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 pad_origin = ui.cursor().min;
                 draw_pad(
@@ -1512,7 +1513,7 @@ mod pad_rename_tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(raw, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     draw_pad(
                         ui,
@@ -1569,7 +1570,7 @@ mod pad_rename_tests {
                 }],
                 ..Default::default()
             };
-            let _ = ctx.run(raw, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     draw_panel(ui, &handle, &track, None, None);
                 });
@@ -1653,7 +1654,7 @@ mod layout_tests {
             .set(MODE_ENVELOPE as f32);
         let (mut pane, mut content) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
         let ctx = crate::fonts::context();
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 (pane, content) = titled_pane(
                     ui,
@@ -1733,7 +1734,7 @@ mod layout_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let ctx = crate::fonts::context();
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_panel(ui, &handle, &track, None, None);
             });
@@ -1788,7 +1789,7 @@ mod layout_tests {
         let ctx = crate::fonts::context();
         let mut panel = egui::Rect::NOTHING;
         let mut screen = egui::Rect::NOTHING;
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             screen = ctx.screen_rect();
             egui::CentralPanel::default().show(ctx, |ui| {
                 panel = ui
@@ -1847,7 +1848,7 @@ mod layout_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let ctx = crate::fonts::context();
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_panel(ui, &handle, &track, None, None);
             });
@@ -2109,7 +2110,7 @@ mod drag_state_tests {
     /// While the ROOT window says the drag is still held (`released:
     /// false`), it must not be treated as resolved -- only its arrival
     /// (`hovering`) matters. Deliberately captured against a context
-    /// that never saw a press at all (`ctx.run(Default::default(), ..)`)
+    /// that never saw a press at all (`crate::headless_frame::run_frame(&ctx, Default::default(), ..)`)
     /// to prove resolution doesn't come from this window's own pointer
     /// state, which is exactly what a real cross-window drag looks like
     /// from here (see `AppDrag`'s doc comment).
@@ -2118,7 +2119,7 @@ mod drag_state_tests {
         let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/kick.wav");
         let mut captured: Option<DragState> = None;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             captured = Some(DragState::capture(
                 ctx,
                 Some(AppDrag {
@@ -2155,7 +2156,7 @@ mod drag_state_tests {
         let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/snare.wav");
         let mut captured: Option<DragState> = None;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             captured = Some(DragState::capture(
                 ctx,
                 Some(AppDrag {
@@ -2184,7 +2185,7 @@ mod drag_state_tests {
         let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/hat.wav");
         let mut captured: Option<DragState> = None;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             assert!(!ctx.input(|i| i.pointer.primary_down()));
             captured = Some(DragState::capture(
                 ctx,
@@ -2207,7 +2208,7 @@ mod drag_state_tests {
     fn no_app_drag_never_resolves_or_drops_anything() {
         let ctx = crate::fonts::context();
         let mut captured: Option<DragState> = None;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             captured = Some(DragState::capture(ctx, None));
         });
         let drag = captured.unwrap();
@@ -2224,7 +2225,7 @@ mod drag_state_tests {
         let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/crash.wav");
         let mut captured: Option<DragState> = None;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             captured = Some(DragState::capture(
                 ctx,
                 Some(AppDrag {
@@ -2245,7 +2246,8 @@ mod drag_state_tests {
     fn os_drag_is_not_precise() {
         let ctx = crate::fonts::context();
         let mut captured: Option<DragState> = None;
-        let _ = ctx.run(
+        let _ = crate::headless_frame::run_frame(
+            &ctx,
             egui::RawInput {
                 hovered_files: vec![egui::HoveredFile {
                     path: Some(PathBuf::from("/tmp/ride.wav")),
@@ -2350,7 +2352,7 @@ mod pad_settings_tests {
                 events,
                 ..Default::default()
             };
-            let out = ctx.run(input, |ctx| {
+            let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     pad_settings_contents(ui, handle, &crate::audio::TrackHandle::new(1), pad);
                 });
@@ -2493,7 +2495,7 @@ mod pad_settings_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let ctx = crate::fonts::context();
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 *ui.visuals_mut() = crate::theme::plugin_visuals(egui::Color32::GOLD);
                 draw_panel(ui, &handle, &track, None, None);
@@ -2562,7 +2564,7 @@ mod pad_grid_tests {
     ) -> (egui::FullOutput, egui::Id) {
         let mut id = egui::Id::NULL;
         let mut app_drag = app_drag;
-        let out = ctx.run(raw, |ctx| {
+        let out = crate::headless_frame::run_frame(ctx, raw, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 id = ui.id();
                 draw_panel(ui, handle, track, app_drag.take(), None);

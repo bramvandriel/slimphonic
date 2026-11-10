@@ -1653,7 +1653,8 @@ mod gain_state_tests {
         controls: &[EffectControl],
         events: Vec<egui::Event>,
     ) -> Vec<egui::Shape> {
-        let out = ctx.run(
+        let out = crate::headless_frame::run_frame(
+            ctx,
             egui::RawInput {
                 events,
                 ..Default::default()
@@ -1792,7 +1793,7 @@ mod polish_tests {
         bands[1].kind = BandType::Off;
         let history = HeatmapHistory::new();
         let columns = vec![-30.0_f32; DISPLAY_COLUMNS];
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.visuals_mut().selection.bg_fill = ACCENT;
                 let rect =
@@ -1900,7 +1901,7 @@ mod polish_tests {
         band_control(&controls, 0, SLOT_TYPE)
             .value
             .set(kind.to_param_value());
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(PANEL_WIDTH);
                 draw_band_readout(ui, 0, &controls, 0, read_band(&controls, 0));

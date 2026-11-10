@@ -51,7 +51,8 @@ fn no_row_draws_a_reorder_handle() {
     let (mut app, path) = populated_app();
     let ctx = crate::fonts::context();
     let _ = layout_at(&mut app, &ctx, 1200.0);
-    let output = ctx.run(
+    let output = crate::headless_frame::run_frame(
+        &ctx,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -80,7 +81,8 @@ fn no_row_draws_a_reorder_handle() {
 fn mute_shows_a_dimmer_red_when_only_another_tracks_solo_silences_it() {
     let ctx = crate::fonts::context();
     let frame_fills = |app: &mut SlimphonicApp| {
-        let output = ctx.run(
+        let output = crate::headless_frame::run_frame(
+            &ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -131,7 +133,8 @@ fn a_highlighted_group_row_paints_the_dim_background_and_an_unlit_pill() {
 
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
-    let output = ctx.run(
+    let output = crate::headless_frame::run_frame(
+        &ctx,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -243,7 +246,8 @@ fn a_depth_two_row_paints_two_bars_and_nothing_moves() {
 
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
-    let output = ctx.run(
+    let output = crate::headless_frame::run_frame(
+        &ctx,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -354,7 +358,7 @@ fn right_click_with(
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
             app.update_eraser(ctx);
             app.draw_central_panel(ctx);
         });

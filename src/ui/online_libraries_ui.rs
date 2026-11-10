@@ -995,7 +995,7 @@ mod tests {
     fn the_bar_draws_every_service_and_info() {
         let online = OnlineLibraries::with_folders("/tmp/x".into(), "/tmp/y".into());
         let ctx = crate::fonts::context();
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 assert_eq!(draw_bar(ui, &online, BarLayer::Plain), BarClicks::default());
             });
@@ -1069,7 +1069,7 @@ mod tests {
         let mut online = OnlineLibraries::with_folders("/tmp/x".into(), "/tmp/y".into());
         let ctx = crate::fonts::context();
         let draw = |line: &StatusLine| {
-            let _ = ctx.run(Default::default(), |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
                 egui::TopBottomPanel::bottom("s")
                     .exact_height(STATUS_LINE_HEIGHT)
                     .frame(egui::Frame::none())
@@ -1105,7 +1105,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let output = ctx.run(input, |ctx| {
+        let output = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::TopBottomPanel::bottom("s")
                 .exact_height(status_line_height(line.rows.len()))
                 .frame(egui::Frame::none())

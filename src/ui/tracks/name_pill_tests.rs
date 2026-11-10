@@ -12,7 +12,7 @@ fn the_name_pill_and_the_add_pill_share_one_height() {
     let highlight = egui::Color32::from_rgb(200, 90, 40);
     let mut rects = Vec::new();
     let mut fills = Vec::new();
-    let _ = ctx.run(Default::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             for selected in [false, true] {
                 let r = draw_track_name_button(ui, selected, highlight, "Bass", None, None);

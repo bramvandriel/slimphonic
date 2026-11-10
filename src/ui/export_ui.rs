@@ -1726,7 +1726,7 @@ mod tests {
                 events: pointer.map(egui::Event::PointerMoved).into_iter().collect(),
                 ..Default::default()
             };
-            ctx.run(input, |ctx| {
+            crate::headless_frame::run_frame(ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         pill_choices(ui, &["One", "Two"], &[false, false], &enabled);
@@ -1931,7 +1931,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| app.draw_export_dialog(ctx));
+        let _ = crate::headless_frame::run_frame(ctx, input, |ctx| app.draw_export_dialog(ctx));
     }
 
     fn test_app() -> SlimphonicApp {
@@ -2120,7 +2120,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     *rect = lufs_field(ui, target, 150.0).rect;
                 });
@@ -2217,7 +2217,9 @@ mod tests {
                 events: vec![key(egui::Key::E, both)],
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| app.handle_export_shortcut(ctx));
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+                app.handle_export_shortcut(ctx)
+            });
             assert!(app.export_dialog.is_some());
             run_frame(
                 &ctx,
@@ -2244,7 +2246,9 @@ mod tests {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
                         ..Default::default()
                     };
-                    let out = ctx.run(input, |ctx| app.draw_export_dialog(ctx));
+                    let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
+                        app.draw_export_dialog(ctx)
+                    });
                     text = painted_text(&out);
                 }
                 text

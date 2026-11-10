@@ -1172,7 +1172,7 @@ mod pane_layout_tests {
         let ctx = crate::fonts::context();
         let mut out = None;
         let mut draw = Some(draw);
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
                 ui.horizontal(|ui| {
@@ -1243,7 +1243,7 @@ mod pane_layout_tests {
     fn the_panes_read_trigger_rate_timing_lows_output() {
         let ctx = crate::fonts::context();
         let controls = probe_controls();
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| draw_controls_row(ui, &controls, 0, None));
             });
@@ -1431,7 +1431,7 @@ mod shape_editor_tests {
                 };
                 let controls = &self.controls;
                 let (view, offset) = (self.view, self.offset);
-                let out = self.ctx.run(input, |ctx| {
+                let out = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let shape = shape_controls(controls).unwrap();
                         view(ui, &shape, offset);
@@ -1531,7 +1531,7 @@ mod shape_editor_tests {
                 events,
                 ..Default::default()
             };
-            let out = ctx.run(input, |ctx| {
+            let out = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     draw_timing_pane(ui, &probe_controls(), 7, None, PaneSize::default());
                 });
@@ -1844,7 +1844,7 @@ mod shape_editor_tests {
     #[test]
     fn the_hint_separator_has_a_glyph() {
         let ctx = crate::fonts::context();
-        let _ = ctx.run(Default::default(), |_| {});
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |_| {});
         assert!(ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), '·')));
     }
 }
@@ -1896,7 +1896,7 @@ mod backdrop_tests {
     /// the plot's half height.
     fn tallest_in(slot: &Arc<effects::EffectSlot>, color: egui::Color32) -> f32 {
         let ctx = crate::fonts::context();
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_cycle_view(ui, &slot.controls, slot, 0, 400.0, AUDIO_MODE_GRID);
             });
@@ -2129,7 +2129,7 @@ mod bottom_row_tests {
         }
         let ctx = crate::fonts::context();
         let mut panes = None;
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
                 panes = Some(
@@ -2167,7 +2167,7 @@ mod bottom_row_tests {
         // Equal widths: the grid's columns sit a trigger pill's width plus the gap apart.
         let ctx = crate::fonts::context();
         let mut width = 0.0;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| width = shared_pill_width(ui));
         });
         let sync_face = row.face_at(sync);

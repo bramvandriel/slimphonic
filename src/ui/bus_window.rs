@@ -716,7 +716,7 @@ mod tests {
             arm: None,
         };
         let order = |view: &BusView, wanted: &[&str]| -> Vec<String> {
-            let out = ctx.run(egui::RawInput::default(), |ctx| {
+            let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     bus_window_body(ui, view);
                 });
@@ -765,7 +765,7 @@ mod tests {
             arm: None,
         };
         let mut rows = Vec::new();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 assert_eq!(bus_window_body(ui, &view), None);
                 rows.push(ui.min_rect());
@@ -863,7 +863,7 @@ mod tests {
             }
         }
         let ctx = crate::fonts::context();
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
+        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let _ = bus_window_body(ui, view);
             });

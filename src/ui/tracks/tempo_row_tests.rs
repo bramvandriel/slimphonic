@@ -59,7 +59,7 @@ fn shapes(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
         )),
         ..Default::default()
     };
-    let output = ctx.run(input, |ctx| {
+    let output = crate::headless_frame::run_frame(ctx, input, |ctx| {
         app.draw_central_panel(ctx);
     });
     let mut out = Vec::new();
@@ -394,7 +394,7 @@ fn ctrl_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) {
         events: vec![event(true), event(false)],
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| {
+    let _ = crate::headless_frame::run_frame(ctx, input, |ctx| {
         app.draw_central_panel(ctx);
     });
 }
@@ -783,7 +783,7 @@ fn f2_renames_a_selected_tempo_row_clip() {
             }],
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             app.handle_rename_shortcut(ctx);
             app.draw_central_panel(ctx);
         });

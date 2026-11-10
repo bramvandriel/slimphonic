@@ -17,7 +17,7 @@ fn a_click_on_the_power_toggle_turns_the_chain_off_and_back_on() {
     };
     // The pill sits at the row's right end; find it from a first frame.
     let screen = ctx.screen_rect();
-    let _ = ctx.run(Default::default(), |ctx| frame(ctx));
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| frame(ctx));
     let pos = egui::pos2(screen.right() - 20.0, 12.0);
     let click = |pos: egui::Pos2| {
         for pressed in [true, false] {
@@ -33,7 +33,7 @@ fn a_click_on_the_power_toggle_turns_the_chain_off_and_back_on() {
                 ],
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| frame(ctx));
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| frame(ctx));
         }
     };
     assert!(chain.is_enabled());
@@ -55,7 +55,7 @@ fn toggle_texts(
             _ => {}
         }
     }
-    let output = ctx.run(Default::default(), |ctx| {
+    let output = crate::headless_frame::run_frame(ctx, Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.strong("Filters & Effects");
@@ -96,7 +96,7 @@ fn a_track_frozen_with_effects_shows_a_snowflake_in_the_toggles_place_and_a_dry_
             ],
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| chain_power_toggle(ui, &chain, true, None));
             });
@@ -162,7 +162,7 @@ fn the_missing_slot_and_track_name_show_the_warning_and_reason() {
         };
         let chain = effects::EffectChain::new();
         chain.edit(|slots| slots.push(effects::EffectSlot::new_missing(plugin.clone())));
-        let out = ctx.run(Default::default(), |ctx| {
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_effect_chain_ui(
                     ui,
@@ -186,7 +186,8 @@ fn the_missing_slot_and_track_name_show_the_warning_and_reason() {
         assert!(slot_text("⚠ Gone").is_some(), "the slot's name wears the ⚠");
 
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
-        let out = ctx.run(
+        let out = crate::headless_frame::run_frame(
+            &ctx,
             egui::RawInput {
                 screen_rect: Some(screen),
                 ..Default::default()
@@ -275,7 +276,7 @@ fn header(slot: &effects::EffectSlot, width: f32) -> (HeaderRects, f32, f32) {
             time: Some(frame as f64 * 0.05),
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(width);
                 let right = ui.max_rect().right();
@@ -331,7 +332,7 @@ fn the_generic_list_drops_the_promoted_control() {
     let promoted = header_knob_index(&list);
     let ctx = crate::fonts::context();
     let mut drawn = DrawnRows::default();
-    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             drawn = generic_control_list(ui, &list, &|i| promoted == Some(i), None, false);
         });

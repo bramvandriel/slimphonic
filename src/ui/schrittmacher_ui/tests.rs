@@ -83,7 +83,7 @@ impl Window {
             ..self.panel
         };
         let mut output = WindowOutput::default();
-        let full = self.ctx.run(input, |ctx| {
+        let full = crate::headless_frame::run_frame(&self.ctx, input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 output = generator_ui::window_body(ui, clip, &panel);
             });
@@ -548,7 +548,8 @@ fn the_piano_roll_window_loop_draws_a_generator_editor_and_applies_its_edits() {
     let ctx = egui::Context::default();
     let mut texts = String::new();
     for _ in 0..3 {
-        let output = ctx.run(
+        let output = crate::headless_frame::run_frame(
+            &ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -616,7 +617,7 @@ fn the_panel_fits_its_measured_size_and_never_balloons() {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = crate::headless_frame::run_frame(&ctx, input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     used = generator_ui::draw_panel(
                         ui,
@@ -660,7 +661,7 @@ fn the_rows_set_the_width_and_the_preset_bar_has_room_for_a_name() {
         clip.generator = Some(GeneratorKind::Schrittmacher.init());
         clip.rerender_generator(TimeSignature::COMMON);
         let mut found = None;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let size = generator_ui::draw_panel(
                     ui,
