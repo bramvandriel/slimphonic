@@ -2720,6 +2720,13 @@ fn main() -> eframe::Result<()> {
             fd_waker::set_repaint_context(&cc.egui_ctx);
             fonts::apply_text_style_sizes(&cc.egui_ctx);
             cc.egui_ctx.set_visuals(theme::daw_visuals());
+            // egui (0.31+) turns these on in debug builds: orange "Unaligned" lines on any
+            // rect off the pixel grid and a warning when a rect changes id, both flashing while
+            // a window lays itself out. A debug build should look like the release one.
+            cc.egui_ctx.global_style_mut(|s| {
+                s.debug.show_unaligned = false;
+                s.debug.warn_if_rect_changes_id = false;
+            });
             // Context-wide: secondary viewports share it, so once is enough.
             cc.egui_ctx.set_fonts(fonts::font_definitions());
 
