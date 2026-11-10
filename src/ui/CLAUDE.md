@@ -172,6 +172,7 @@ Paths are relative to `src/`.
 | `ui/tracks/central_panel_smoke_tests.rs` | Test-only: the whole Tracks pane through a real frame: the shared fixtures (`populated_app`, `frame`, `click`, ...) and the topic files below. |
 | `ui/tracks/central_panel_smoke_tests/clip_selection_and_rename.rs` | Test-only: clip multi-selection, box select, clip edits and the rename shortcuts. |
 | `ui/tracks/central_panel_smoke_tests/freeze_links_and_expanded_rows.rs` | Test-only: freeze menus and frozen lanes, linked-track dialogs, expanded rows. |
+| `ui/tracks/central_panel_smoke_tests/gui_frame_bench.rs` | Test-only: `bench_gui_frame`, the ignored release benchmark of one populated Mixer + Tracks frame, tessellation included (the GUI gate of the dependency refresh). |
 | `ui/tracks/central_panel_smoke_tests/lane_clicks_and_fades.rs` | Test-only: empty-lane clicks and the browser tab, mute/group row painting, rename keys, fade and stretch handles. |
 | `ui/tracks/central_panel_smoke_tests/layout_drops_and_row_drag.rs` | Test-only: separator and zone layout, drops onto lanes, input knobs, row multi-selection and row drags. |
 | `ui/tracks/central_panel_smoke_tests/os_file_drop.rs` | Test-only: audio and MIDI files dropped from the OS file manager onto the Tracks pane. |

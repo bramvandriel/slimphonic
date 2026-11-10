@@ -1,0 +1,6 @@
+rate 44100
+channels 2
+samples 88200
+hash da9e208589c33721
+peak 0.499969
+rms 0.325980

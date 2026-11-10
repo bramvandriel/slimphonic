@@ -19,6 +19,11 @@
 #                                          on demand and in CI, not in the full ritual
 #   scripts/ritual.sh rebuild-clap reverb  release-build a plugin and replace its
 #                                          committed .clap through X.clap.tmp + mv
+#   scripts/ritual.sh deps <unit>          the dependency baseline (needs the network): available
+#                                          updates, release binary size, tree lines, duplicates,
+#                                          OSV advisories over every Cargo.lock, licences; written
+#                                          to target/live/deps-<unit>.txt and diffed with the
+#                                          previous deps-*.txt there
 #
 # A plugin is named by its directory (slimphonic_reverb) or without the
 # prefix (reverb). Every step runs even after one fails; the last line is a
@@ -44,7 +49,7 @@ export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
 
 usage() {
-    sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -107,6 +112,76 @@ rebuild_clap() {
 if [[ "${1:-}" == "rebuild-clap" ]]; then
     [[ $# -eq 2 ]] || die "usage: scripts/ritual.sh rebuild-clap <plugin>"
     rebuild_clap "$2"
+fi
+
+# The dependency baseline of one unit of the dependency refresh. Not in the default ritual: it
+# needs the network. "Unmaintained" advisories are informational; a vulnerability is a gate.
+deps_report() {
+    local unit="${1:-}" live="$REPO/target/live" out lockfiles request response bin
+    [[ -n "$unit" ]] || die "usage: scripts/ritual.sh deps <unit>"
+    mkdir -p "$live"
+    out="$live/deps-$unit.txt"
+    lockfiles=("$REPO/Cargo.lock" "$REPO"/crates/*/Cargo.lock "$REPO"/plugins/*/Cargo.lock)
+    cd "$REPO" || exit 2
+    {
+        echo "== cargo update --dry-run --verbose (current -> available)"
+        cargo update --dry-run --verbose 2>&1 | grep -E 'Adding|Updating|Unchanged|Removing' | sort
+        echo "== release binary"
+        cargo build --release --quiet || echo "!! release build failed"
+        bin="${CARGO_TARGET_DIR:-$REPO/target}/release/slimphonic"
+        echo "size_bytes $(stat -c %s "$bin" 2>/dev/null || echo missing)"
+        echo "== cargo tree"
+        echo "tree_lines $(cargo tree | wc -l)"
+        echo "duplicate_lines $(cargo tree -d | wc -l)"
+        echo "== cargo tree -d"
+        cargo tree -d
+        echo "== OSV advisories (every Cargo.lock: app, crates, plugins)"
+        request="$(mktemp)"
+        response="$(mktemp)"
+        # name version of every registry package, once each, as an OSV querybatch body.
+        cat "${lockfiles[@]}" | awk '
+            /^name = / { gsub(/"/, "", $3); name = $3 }
+            /^version = / { gsub(/"/, "", $3); version = $3 }
+            /^source = "registry/ { print name " " version }' | sort -u | awk '
+            BEGIN { printf "{\"queries\":[" }
+            { printf "%s{\"package\":{\"ecosystem\":\"crates.io\",\"name\":\"%s\"},\"version\":\"%s\"}", (NR > 1 ? "," : ""), $1, $2 }
+            END { print "]}" }' >"$request"
+        cat "${lockfiles[@]}" | awk '
+            /^name = / { gsub(/"/, "", $3); name = $3 }
+            /^version = / { gsub(/"/, "", $3); version = $3 }
+            /^source = "registry/ { print name " " version }' | sort -u >"$request.names"
+        if curl -sf --max-time 120 -H 'Content-Type: application/json' -d @"$request" \
+            https://api.osv.dev/v1/querybatch -o "$response"; then
+            python3 -I - "$request.names" "$response" <<'PY'
+import json, sys
+names = [line.split() for line in open(sys.argv[1])]
+results = json.load(open(sys.argv[2]))["results"]
+hits = [(n, v, [x["id"] for x in r.get("vulns", [])]) for (n, v), r in zip(names, results) if r.get("vulns")]
+print(f"packages_queried {len(names)}")
+print(f"packages_with_advisories {len(hits)}")
+for n, v, ids in hits:
+    print(f"{n} {v}: {' '.join(ids)}")
+PY
+        else
+            echo "!! the OSV query failed (no network?)"
+        fi
+        rm -f "$request" "$request.names" "$response"
+        echo "== licences (cargo tree -e normal)"
+        cargo tree -e normal --prefix none --format '{p} {l}' | sed 's/ (\*)$//' | sort -u
+    } >"$out" 2>&1
+    echo "ritual: deps -> ${out#"$REPO"/}"
+    grep -E '^(size_bytes|tree_lines|duplicate_lines|packages_queried|packages_with_advisories) ' "$out"
+    local previous
+    previous="$(ls -t "$live"/deps-*.txt | grep -vxF "$out" | head -n 1)"
+    if [[ -n "$previous" ]]; then
+        echo "== diff against ${previous#"$REPO"/}"
+        diff "$previous" "$out" || true
+    fi
+    exit 0
+}
+
+if [[ "${1:-}" == "deps" ]]; then
+    deps_report "${2:-}"
 fi
 
 # The ratchet: errors are tolerated only in the files the known list names.

@@ -298,6 +298,9 @@ pub fn decode_mono_or_stereo(path: &Path) -> Result<DecodedAudio, String> {
 }
 
 #[cfg(test)]
+mod golden_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use test_tmp::TestDir;
