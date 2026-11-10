@@ -555,6 +555,31 @@ impl Controls {
         }
     }
 
+    /// The wheel over a note or a lit step sets its velocity: Alt, or Shift where the desktop
+    /// keeps Alt with the mouse (Cinnamon zooms on Alt + wheel).
+    pub(crate) fn velocity_wheel(&self, mods: &egui::Modifiers) -> bool {
+        if self.alt_press_usable() {
+            mods.alt && !mods.command
+        } else {
+            mods.shift && !mods.command && !mods.alt
+        }
+    }
+
+    /// The velocity wheel's key for help texts and the dialog.
+    pub(crate) fn velocity_wheel_key(&self) -> &'static str {
+        if self.alt_press_usable() {
+            "Alt"
+        } else {
+            "Shift"
+        }
+    }
+
+    /// Whether a velocity-wheel notch is one unit: the precision modifier, unless Shift is the
+    /// wheel's own key.
+    pub(crate) fn velocity_wheel_fine(&self, mods: &egui::Modifiers) -> bool {
+        self.alt_press_usable() && self.precision.held(mods)
+    }
+
     /// Whether a value drag runs in fine steps: the precision modifier, which the Ctrl+Shift
     /// chord already holds, so there only Alt pressed mid-drag counts (as `snap` allows it).
     pub(crate) fn value_drag_fine(&self, mods: &egui::Modifiers) -> bool {
@@ -675,6 +700,7 @@ pub(crate) fn shortcut_keys(keys: &str) -> String {
         "{copy}" => capitalized(&scheme.describe(Intention::CopyDrag)),
         "{snap}" => capitalized(&scheme.describe(Intention::SnapBypass)),
         "{value_drag}" => capitalized(&scheme.describe(Intention::ValueDrag)),
+        "{velocity_wheel}" => format!("{} + wheel", scheme.velocity_wheel_key()),
         "{note_double_click}" => capitalized(&scheme.describe(Intention::NoteDoubleClick)),
         "{delete}" => format!(
             "{} / {}",
@@ -1067,6 +1093,53 @@ mod tests {
         assert!(!c.copy_drag(&mods(true, false, false)));
         let fl = Controls::preset(Preset::FlStudio);
         assert!(fl.copy_drag(&mods(true, false, false)));
+    }
+
+    #[test]
+    fn velocity_wheel_is_alt_when_usable_and_shift_when_reserved() {
+        let held = |shift: bool, alt: bool, ctrl: bool| egui::Modifiers {
+            shift,
+            alt,
+            ctrl,
+            command: ctrl,
+            ..Default::default()
+        };
+        for preset in [
+            Preset::Slimphonic,
+            Preset::Ableton,
+            Preset::FlStudio,
+            Preset::Bitwig,
+            Preset::Cubase,
+        ] {
+            for alt_ok in [true, false] {
+                let c = Controls::preset_with(preset, alt_ok);
+                let alt_key = c.alt_press_usable();
+                let ctx = format!("{preset:?} alt_ok {alt_ok}");
+                assert_eq!(
+                    c.velocity_wheel(&held(false, true, false)),
+                    alt_key,
+                    "{ctx}"
+                );
+                assert_eq!(
+                    c.velocity_wheel(&held(true, false, false)),
+                    !alt_key,
+                    "{ctx}"
+                );
+                assert!(!c.velocity_wheel(&held(false, false, false)), "{ctx}");
+                assert!(!c.velocity_wheel(&held(false, true, true)), "{ctx}");
+                assert!(
+                    !c.velocity_wheel(&held(true, false, true)),
+                    "{ctx}: Ctrl zooms"
+                );
+                assert_eq!(
+                    c.velocity_wheel_key(),
+                    if alt_key { "Alt" } else { "Shift" }
+                );
+                if !alt_key {
+                    assert!(!c.velocity_wheel_fine(&held(true, false, false)), "{ctx}");
+                }
+            }
+        }
     }
 
     #[test]

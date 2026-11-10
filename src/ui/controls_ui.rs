@@ -229,6 +229,11 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
             "Drag a note with these keys held: up and down set its velocity, left and right its \
              pan. Not a setting: it is the one key precision and copy leave over",
         );
+    ui.weak(format!("Velocity wheel: {}", scheme.velocity_wheel_key()))
+        .on_hover_text(
+            "Scroll over a note or a lit step with this key held to set its velocity. Shift \
+             where Alt stays with the desktop; then there is no fine step",
+        );
     ui.weak(format!(
         "{} does the other right-click action. {} erases what it crosses.",
         capitalized(&scheme.describe(Intention::ItemMenu)),

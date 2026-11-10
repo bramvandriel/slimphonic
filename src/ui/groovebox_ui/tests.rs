@@ -286,6 +286,14 @@ fn wheel(up: bool, modifiers: egui::Modifiers) -> egui::Event {
     }
 }
 
+/// Runs `f` under a scheme where Alt with the mouse works, so Alt is the velocity wheel's key.
+fn alt_usable<R>(f: impl FnOnce() -> R) -> R {
+    crate::controls::with_scheme(
+        crate::controls::Controls::preset_with(crate::controls::Preset::Slimphonic, true),
+        f,
+    )
+}
+
 fn alt() -> egui::Modifiers {
     egui::Modifiers {
         alt: true,
@@ -295,54 +303,58 @@ fn alt() -> egui::Modifiers {
 
 #[test]
 fn alt_wheel_over_a_step_changes_its_level_in_groovebox_and_schrittmacher() {
-    let mut w = Window::new();
-    let at = w.step(0, 4);
-    w.plain(vec![egui::Event::PointerMoved(at)]);
-    w.modifiers = alt();
-    w.plain(vec![wheel(true, alt())]);
-    assert_eq!(
-        w.groovebox().pattern().rows[0].steps[4],
-        0,
-        "an unlit step does nothing"
-    );
-    w.modifiers = egui::Modifiers::NONE;
-    w.click(at);
-    w.modifiers = alt();
-    w.plain(vec![wheel(false, alt())]);
-    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 95, "5 per notch");
-    let fine = egui::Modifiers {
-        shift: true,
-        ..alt()
-    };
-    w.modifiers = fine;
-    w.plain(vec![wheel(true, alt())]);
-    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 96, "1 when fine");
+    alt_usable(|| {
+        let mut w = Window::new();
+        let at = w.step(0, 4);
+        w.plain(vec![egui::Event::PointerMoved(at)]);
+        w.modifiers = alt();
+        w.plain(vec![wheel(true, alt())]);
+        assert_eq!(
+            w.groovebox().pattern().rows[0].steps[4],
+            0,
+            "an unlit step does nothing"
+        );
+        w.modifiers = egui::Modifiers::NONE;
+        w.click(at);
+        w.modifiers = alt();
+        w.plain(vec![wheel(false, alt())]);
+        assert_eq!(w.groovebox().pattern().rows[0].steps[4], 95, "5 per notch");
+        let fine = egui::Modifiers {
+            shift: true,
+            ..alt()
+        };
+        w.modifiers = fine;
+        w.plain(vec![wheel(true, alt())]);
+        assert_eq!(w.groovebox().pattern().rows[0].steps[4], 96, "1 when fine");
+    });
 }
 
 #[test]
 fn three_alt_wheel_notches_on_a_step_undo_as_one_step() {
-    let mut w = Window::new();
-    let at = w.step(0, 4);
-    w.click(at);
-    w.plain(vec![egui::Event::PointerMoved(at)]);
-    w.modifiers = alt();
-    for _ in 0..3 {
-        w.plain(vec![wheel(false, alt())]);
-    }
-    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 85);
-    w.modifiers = egui::Modifiers::NONE;
-    w.app.undo();
-    assert_eq!(
-        w.groovebox().pattern().rows[0].steps[4],
-        100,
-        "the whole burst"
-    );
-    w.app.undo();
-    assert_eq!(
-        w.groovebox().pattern().rows[0].steps[4],
-        0,
-        "then the click"
-    );
+    alt_usable(|| {
+        let mut w = Window::new();
+        let at = w.step(0, 4);
+        w.click(at);
+        w.plain(vec![egui::Event::PointerMoved(at)]);
+        w.modifiers = alt();
+        for _ in 0..3 {
+            w.plain(vec![wheel(false, alt())]);
+        }
+        assert_eq!(w.groovebox().pattern().rows[0].steps[4], 85);
+        w.modifiers = egui::Modifiers::NONE;
+        w.app.undo();
+        assert_eq!(
+            w.groovebox().pattern().rows[0].steps[4],
+            100,
+            "the whole burst"
+        );
+        w.app.undo();
+        assert_eq!(
+            w.groovebox().pattern().rows[0].steps[4],
+            0,
+            "then the click"
+        );
+    });
 }
 
 #[test]

@@ -74,7 +74,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl + U", "Quick chop: split by the grid"),
             ("{copy}", "Drag the selected notes as a copy"),
             ("{value_drag}", "Drag a note up / down to set its velocity, left / right its pan (the whole selection by the same amount); Esc cancels"),
-            ("Alt + Scroll over a note", "Its velocity, 5 per notch (1 with the precision modifier); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value"),
+            ("{velocity_wheel} over a note", "Its velocity, 5 per notch (1 with the precision modifier, with Alt as the key); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value"),
             ("Right-drag in the lower lane", "Draw a straight line; on release it sets the selected notes it spans (every note when none is selected) to the line's value at their start; Esc cancels"),
             ("{snap}", "Ignore the grid while dragging"),
             ("Alt + V", "Toggle ghost notes"),
@@ -1358,17 +1358,18 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         }
     }
 
-    // Alt + wheel over a note sets its velocity (or its selection's), in every scheme. The
-    // wheel is claimed on every such frame so the scroll area never scrolls under it.
-    let (alt, scroll, precise) = ui.input(|i| {
+    // The velocity wheel over a note sets its velocity (or its selection's), in every scheme.
+    // The wheel is claimed on every such frame so the scroll area never scrolls under it.
+    let (wheel_key, scroll, precise) = ui.input(|i| {
+        let scheme = crate::controls::current();
         (
-            i.modifiers.alt && !i.modifiers.command,
+            scheme.velocity_wheel(&i.modifiers),
             crate::ui::widgets::wheel_delta(i),
-            crate::controls::current().precision().held(&i.modifiers),
+            scheme.velocity_wheel_fine(&i.modifiers),
         )
     });
     if let (true, Some(idx)) = (
-        alt,
+        wheel_key,
         response
             .hover_pos()
             .filter(|p| p.x >= grid_rect.left())

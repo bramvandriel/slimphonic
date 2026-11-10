@@ -4,7 +4,7 @@
 //! alone, so the same colour is a proportionally quieter hit in a quieter row. The DAW's
 //! mouse conventions: a left click cycles a cell off, normal, accent, off; a right click
 //! clears it (no menu); a vertical left-drag sets that one cell's level like turning a knob,
-//! the readouts showing the velocity it plays; Alt + wheel over a lit cell does the same, five
+//! the readouts showing the velocity it plays; the velocity wheel over a lit cell does the same, five
 //! levels a notch (one with the scheme's precision modifier). With pitch and pan lanes
 //! (`StepLanes`), Shift
 //! changes a step's pitch (up/down, a semitone per 6 px) or pan (left/right, 5 % per 4 px),
@@ -30,7 +30,7 @@ const CELL_HEIGHT: f32 = 16.0;
 /// A cell's drag moves its velocity by this share of the range per pixel: the knob's.
 const DRAG_FRACTION_PER_PIXEL: f32 = 0.6 / 100.0;
 const MAX_VELOCITY: u8 = 127;
-/// Level units per Alt + wheel notch; the precision modifier gives one.
+/// Level units per velocity-wheel notch; the precision modifier gives one.
 const WHEEL_LEVEL_STEP: i32 = 5;
 const PIXELS_PER_SEMITONE: f32 = 6.0;
 /// A pan drag moves one 5 % step per this many pixels, on a step and on a note.
@@ -49,8 +49,8 @@ pub(crate) const STEP_SHORTCUTS: (&str, &[(&str, &str)]) = (
         ("Right-click", "Clear a step"),
         ("Drag up / down", "A step's velocity"),
         (
-            "Alt + wheel",
-            "A lit step's velocity, 5 per notch (1 with the precision modifier)",
+            "{velocity_wheel}",
+            "A lit step's velocity, 5 per notch (1 with the precision modifier, with Alt as the key)",
         ),
         (
             "Shift + drag up / down",
@@ -536,16 +536,17 @@ pub(crate) fn step_row(
     if out.hovered_cell.is_none() {
         out.hovered_cell = response.hover_pos().and_then(cell_under);
     }
-    // Alt + wheel over a step: a lit step's level, in every control scheme. The wheel is
+    // The velocity wheel over a step: a lit step's level, in every control scheme. The wheel is
     // claimed on every such frame so no enclosing scroll area scrolls under it.
-    let (alt, scroll, fine) = ui.input(|i| {
+    let (wheel_key, scroll, fine) = ui.input(|i| {
+        let scheme = crate::controls::current();
         (
-            i.modifiers.alt && !i.modifiers.command,
+            scheme.velocity_wheel(&i.modifiers),
             wheel_delta(i),
-            crate::controls::current().precision().held(&i.modifiers),
+            scheme.velocity_wheel_fine(&i.modifiers),
         )
     });
-    if let (true, Some(cell)) = (alt, out.hovered_cell) {
+    if let (true, Some(cell)) = (wheel_key, out.hovered_cell) {
         claim_wheel(ui);
         if scroll != 0.0 && steps[cell] > 0 {
             let notches = if fine { 1 } else { WHEEL_LEVEL_STEP };

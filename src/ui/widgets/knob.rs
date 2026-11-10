@@ -1915,7 +1915,8 @@ pub(crate) fn wheel_delta(i: &egui::InputState) -> f32 {
 }
 
 pub(crate) fn claim_wheel(ui: &egui::Ui) {
-    ui.ctx().input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+    ui.ctx()
+        .input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
 }
 
 /// The interactive/drawing guts of a knob at an allocated `rect`, so

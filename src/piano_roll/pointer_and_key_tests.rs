@@ -1015,6 +1015,14 @@ fn escape_cancels_a_value_drag() {
     );
 }
 
+/// Runs `f` under a scheme where Alt with the mouse works, so Alt is the velocity wheel's key.
+fn alt_usable<R>(f: impl FnOnce() -> R) -> R {
+    crate::controls::with_scheme(
+        crate::controls::Controls::preset_with(crate::controls::Preset::Slimphonic, true),
+        f,
+    )
+}
+
 fn alt_notch(up: bool) -> egui::Event {
     egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
@@ -1029,51 +1037,90 @@ fn alt_notch(up: bool) -> egui::Event {
 
 #[test]
 fn alt_wheel_over_a_note_changes_velocity_and_does_not_scroll() {
-    let mut h = Harness::new();
-    let mut clip = two_clicked_notes(&mut h);
-    let over = egui::pos2(540.0, 200.0);
-    h.frame(&mut clip, vec![egui::Event::PointerMoved(over)]);
-    h.modifiers = egui::Modifiers {
-        alt: true,
-        ..Default::default()
-    };
-    // A view that scrolled under the wheel would carry the note away from the pointer, so
-    // the later notches would miss it.
-    for _ in 0..3 {
-        h.frame(&mut clip, vec![alt_notch(true)]);
-    }
-    assert_eq!(
-        velocities(&clip),
-        vec![115, 100],
-        "+5 a notch, the note alone"
-    );
-    let top = clip.history.peek_undo().expect("an undo step").clone();
-    let restored = clip.history.undo(top).expect("undoes");
-    assert_eq!(
-        restored
-            .notes
-            .iter()
-            .map(|n| n.velocity)
-            .collect::<Vec<_>>(),
-        vec![100, 100],
-        "the three notches were one step"
-    );
-    h.modifiers.shift = true;
-    h.frame(&mut clip, vec![alt_notch(false)]);
-    assert_eq!(
-        velocities(&clip),
-        vec![114, 100],
-        "1 with the precision modifier"
-    );
+    alt_usable(|| {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        let over = egui::pos2(540.0, 200.0);
+        h.frame(&mut clip, vec![egui::Event::PointerMoved(over)]);
+        h.modifiers = egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        // A view that scrolled under the wheel would carry the note away from the pointer, so
+        // the later notches would miss it.
+        for _ in 0..3 {
+            h.frame(&mut clip, vec![alt_notch(true)]);
+        }
+        assert_eq!(
+            velocities(&clip),
+            vec![115, 100],
+            "+5 a notch, the note alone"
+        );
+        let top = clip.history.peek_undo().expect("an undo step").clone();
+        let restored = clip.history.undo(top).expect("undoes");
+        assert_eq!(
+            restored
+                .notes
+                .iter()
+                .map(|n| n.velocity)
+                .collect::<Vec<_>>(),
+            vec![100, 100],
+            "the three notches were one step"
+        );
+        h.modifiers.shift = true;
+        h.frame(&mut clip, vec![alt_notch(false)]);
+        assert_eq!(
+            velocities(&clip),
+            vec![114, 100],
+            "1 with the precision modifier"
+        );
 
-    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
-    h.modifiers.shift = false;
-    h.frame(&mut clip, vec![alt_notch(true)]);
-    assert_eq!(
-        velocities(&clip),
-        vec![119, 105],
-        "a selected note moves its selection"
-    );
+        clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+        h.modifiers.shift = false;
+        h.frame(&mut clip, vec![alt_notch(true)]);
+        assert_eq!(
+            velocities(&clip),
+            vec![119, 105],
+            "a selected note moves its selection"
+        );
+    });
+}
+
+#[test]
+fn shift_wheel_over_a_note_changes_velocity_when_alt_is_reserved() {
+    let scheme = crate::controls::Controls::preset_with(crate::controls::Preset::Slimphonic, false);
+    if scheme.alt_press_usable() {
+        return; // this desktop lets Alt through, so Alt is the key (the test above)
+    }
+    crate::controls::with_scheme(scheme, || {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        let over = egui::pos2(540.0, 200.0);
+        h.frame(&mut clip, vec![egui::Event::PointerMoved(over)]);
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        h.modifiers = shift;
+        // egui hands a Shift + wheel over as an x delta.
+        let notch = |up: bool| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            phase: egui::TouchPhase::Move,
+            delta: egui::vec2(if up { 1.0 } else { -1.0 }, 0.0),
+            modifiers: shift,
+        };
+        for _ in 0..3 {
+            h.frame(&mut clip, vec![notch(true)]);
+        }
+        assert_eq!(
+            velocities(&clip),
+            vec![115, 100],
+            "+5 a notch, no fine step"
+        );
+        h.modifiers = egui::Modifiers::NONE;
+        h.frame(&mut clip, vec![alt_notch(true)]);
+        assert_eq!(velocities(&clip), vec![115, 100], "Alt is not the key here");
+    });
 }
 
 #[test]

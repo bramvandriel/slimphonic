@@ -49,7 +49,7 @@ current binding, this file the Slimphonic defaults.
 | Ctrl + U | Quick chop: split notes by the grid |
 | Copy modifier + drag (Ctrl by default) | Drag the selected notes as a copy |
 | Value modifier + drag (Alt by default; Ctrl + Shift where Alt is reserved) | Up / down sets the note's velocity, left / right its pan, for the whole selection by the same amount; the lower lane switches to it; Esc cancels |
-| Alt + Scroll over a note | Its velocity, 5 per notch (1 with the precision modifier); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value |
+| Velocity wheel over a note (Alt + wheel; Shift + wheel where Alt is reserved) | Its velocity, 5 per notch (1 with the precision modifier, with Alt as the key); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value |
 | Right-drag in the lower lane | Draw a straight line; on release it sets the selected notes it spans (every note when none is selected) to the line's value at their start; Esc cancels |
 | Precision modifier + drag (Shift by default) | Ignore the grid while dragging |
 | Alt + V | Toggle ghost notes |

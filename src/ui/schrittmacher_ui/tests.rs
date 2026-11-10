@@ -340,34 +340,78 @@ fn a_vertical_drag_on_a_step_sets_its_velocity_as_one_undo_step() {
     assert_eq!(w.generator().rows[1].steps, [OFF; 16]);
 }
 
+/// Runs `f` under a scheme where Alt with the mouse works, so Alt is the velocity wheel's key.
+fn alt_usable<R>(f: impl FnOnce() -> R) -> R {
+    crate::controls::with_scheme(
+        crate::controls::Controls::preset_with(crate::controls::Preset::Slimphonic, true),
+        f,
+    )
+}
+
 #[test]
 fn alt_wheel_over_a_step_changes_its_level_in_groovebox_and_schrittmacher() {
-    let mut w = Window::new();
-    let bank = w.rect("bank1");
-    let step = crate::ui::widgets::step_row_size(16, 4).x / 16.0;
-    let at = egui::pos2(bank.left() + step * 2.5, bank.center().y);
-    let alt = egui::Modifiers {
-        alt: true,
-        ..Default::default()
-    };
-    let notch = |up: bool| egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        phase: egui::TouchPhase::Move,
-        delta: egui::vec2(0.0, if up { 1.0 } else { -1.0 }),
-        modifiers: alt,
-    };
-    w.plain(vec![egui::Event::PointerMoved(at)]);
-    w.frame(vec![notch(true)], alt);
-    assert_eq!(w.generator().rows[1].steps, [OFF; 16], "unlit: nothing");
-    w.plain(vec![button(true, at)]);
-    w.plain(vec![button(false, at)]);
-    let lit = w.generator().rows[1].steps[2];
-    assert!(lit > 0 && lit < 127, "{lit}");
-    w.frame(vec![notch(true)], alt);
-    assert_eq!(w.generator().rows[1].steps[2], lit + 5);
-    w.frame(vec![notch(true)], alt);
-    w.ctrl_z();
-    assert_eq!(w.generator().rows[1].steps[2], lit, "one burst, one step");
+    alt_usable(|| {
+        let mut w = Window::new();
+        let bank = w.rect("bank1");
+        let step = crate::ui::widgets::step_row_size(16, 4).x / 16.0;
+        let at = egui::pos2(bank.left() + step * 2.5, bank.center().y);
+        let alt = egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        let notch = |up: bool| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            phase: egui::TouchPhase::Move,
+            delta: egui::vec2(0.0, if up { 1.0 } else { -1.0 }),
+            modifiers: alt,
+        };
+        w.plain(vec![egui::Event::PointerMoved(at)]);
+        w.frame(vec![notch(true)], alt);
+        assert_eq!(w.generator().rows[1].steps, [OFF; 16], "unlit: nothing");
+        w.plain(vec![button(true, at)]);
+        w.plain(vec![button(false, at)]);
+        let lit = w.generator().rows[1].steps[2];
+        assert!(lit > 0 && lit < 127, "{lit}");
+        w.frame(vec![notch(true)], alt);
+        assert_eq!(w.generator().rows[1].steps[2], lit + 5);
+        w.frame(vec![notch(true)], alt);
+        w.ctrl_z();
+        assert_eq!(w.generator().rows[1].steps[2], lit, "one burst, one step");
+    });
+}
+
+#[test]
+fn shift_wheel_over_a_lit_step_changes_its_level_and_does_not_scroll_the_schrittmacher() {
+    let scheme = crate::controls::Controls::preset_with(crate::controls::Preset::Slimphonic, false);
+    if scheme.alt_press_usable() {
+        return; // this desktop lets Alt through, so Alt is the key
+    }
+    crate::controls::with_scheme(scheme, || {
+        let mut w = Window::new();
+        let bank = w.rect("bank1");
+        let step = crate::ui::widgets::step_row_size(16, 4).x / 16.0;
+        let at = egui::pos2(bank.left() + step * 2.5, bank.center().y);
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let notch = |up: bool| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            phase: egui::TouchPhase::Move,
+            delta: egui::vec2(if up { 1.0 } else { -1.0 }, 0.0),
+            modifiers: shift,
+        };
+        w.plain(vec![egui::Event::PointerMoved(at)]);
+        w.plain(vec![button(true, at)]);
+        w.plain(vec![button(false, at)]);
+        let lit = w.generator().rows[1].steps[2];
+        w.frame(vec![notch(true)], shift);
+        assert_eq!(w.generator().rows[1].steps[2], lit + 5);
+        assert_eq!(w.rect("bank1"), bank, "the panel did not scroll sideways");
+        w.frame(vec![notch(true)], shift);
+        w.ctrl_z();
+        assert_eq!(w.generator().rows[1].steps[2], lit, "one burst, one step");
+    });
 }
 
 #[test]
@@ -429,7 +473,7 @@ fn schrittmacher_f1_lists_the_step_gestures() {
     w.plain(Vec::new());
     for gesture in [
         "Steps",
-        "Alt + wheel",
+        " + wheel",
         "Shift + click",
         "Schrittmacher Shortcuts",
     ] {
