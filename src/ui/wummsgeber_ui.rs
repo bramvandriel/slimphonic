@@ -1846,7 +1846,7 @@ mod shape_editor_tests {
     fn the_hint_separator_has_a_glyph() {
         let ctx = crate::fonts::context();
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |_| {});
-        assert!(ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), '·')));
+        assert!(ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::default(), '·')));
     }
 }
 

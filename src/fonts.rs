@@ -79,7 +79,7 @@ pub(crate) fn context_at(pixels_per_point: f32) -> egui::Context {
 pub(crate) fn text_breathing_room(ctx: &egui::Context, font: &egui::FontId) -> f32 {
     // Laid out, not `glyph_width`: layout snaps advances to whole pixels, so this is the width
     // two typed spaces really take.
-    ctx.fonts(|f| {
+    ctx.fonts_mut(|f| {
         f.layout_no_wrap("  ".into(), font.clone(), egui::Color32::WHITE)
             .size()
             .x
@@ -117,7 +117,7 @@ pub(crate) fn missing_glyphs(fonts: FontDefinitions, chars: &[char]) -> Vec<char
         missing = chars
             .iter()
             .copied()
-            .filter(|c| !ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), *c)))
+            .filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::default(), *c)))
             .collect();
     });
     missing
@@ -150,7 +150,7 @@ mod tests {
         let ctx = context();
         let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
         let room = text_breathing_room(&ctx, &font);
-        let two_spaces = ctx.fonts(|f| {
+        let two_spaces = ctx.fonts_mut(|f| {
             f.layout_no_wrap("  ".into(), font.clone(), egui::Color32::WHITE)
                 .size()
                 .x

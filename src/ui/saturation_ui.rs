@@ -517,11 +517,12 @@ mod tests {
         width
     }
 
-    /// Measured 350 x 319 of content (was 362 x 319); must not grow back.
+    /// Measured 351 x 319 of content (350 before egui 0.33's even kerning; the pills snap to
+    /// 1/32 pt, so up to 351.1); must not grow back.
     #[test]
-    fn the_saturation_panel_is_no_wider_than_350() {
+    fn the_saturation_panel_is_no_wider_than_351() {
         let content = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(content.x <= 350.0, "{content:?}");
+        assert!(content.x <= 351.1, "{content:?}");
     }
 
     #[test]
@@ -534,7 +535,7 @@ mod tests {
         let content = size - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
         assert!(content.y <= OLD_CONTENT_HEIGHT, "{content:?}");
         // Every row is drawn at the panel's width, the band included.
-        assert_eq!(content.x, panel_width());
+        assert!((content.x - panel_width()).abs() < 0.1, "{content:?}");
     }
 
     /// The controls row ends where the band and views do: the Output

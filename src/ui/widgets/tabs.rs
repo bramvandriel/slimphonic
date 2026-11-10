@@ -493,7 +493,7 @@ mod tests {
         let ctx = crate::fonts::context();
         let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
         let two_spaces = tab_pad(&ctx, &font);
-        let text = ctx.fonts(|f| {
+        let text = ctx.fonts_mut(|f| {
             f.layout_no_wrap("Tab A".into(), font.clone(), egui::Color32::WHITE)
                 .size()
                 .x
@@ -515,7 +515,7 @@ mod tests {
         let labels = ["Samples", "Instruments", "Effects", "Clips"];
         let (rects, _) = browser_strip(60.0, &labels);
         for (rect, label) in rects.iter().zip(labels) {
-            let text = ctx.fonts(|f| {
+            let text = ctx.fonts_mut(|f| {
                 f.layout_no_wrap(label.into(), font.clone(), egui::Color32::WHITE)
                     .size()
                     .x

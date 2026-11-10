@@ -159,6 +159,8 @@ fn build_visuals(
     visuals.selection.bg_fill = accent;
     visuals.hyperlink_color = accent;
     visuals.window_stroke.width = BORDER_WIDTH;
+    // egui 0.33 made slider handles rounded rectangles; ours stay round.
+    visuals.handle_shape = egui::style::HandleShape::Circle;
     visuals.selection.stroke.width = BORDER_WIDTH;
     for state in [
         &mut visuals.widgets.noninteractive,

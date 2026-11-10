@@ -30,9 +30,9 @@ pub(crate) fn icon_label_after(
         RowIcon::Painted(icon) => icon,
     };
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let side = ui.fonts(|f| f.row_height(&font));
+    let side = ui.fonts_mut(|f| f.row_height(&font));
     let format = egui::TextFormat::simple(font.clone(), egui::Color32::PLACEHOLDER);
-    let lead_width = ui.fonts(|f| {
+    let lead_width = ui.fonts_mut(|f| {
         f.layout_no_wrap(lead.to_string(), font, egui::Color32::PLACEHOLDER)
             .size()
             .x

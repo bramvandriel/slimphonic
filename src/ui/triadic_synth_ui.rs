@@ -1389,7 +1389,7 @@ mod pane_height_regression_probe {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let cell = mod_cell_width(ui);
                 let width = |text: &str, size: f32| {
-                    ui.fonts(|f| {
+                    ui.fonts_mut(|f| {
                         f.layout_no_wrap(
                             text.to_string(),
                             egui::FontId::proportional(size),

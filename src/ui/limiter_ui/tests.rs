@@ -219,7 +219,7 @@ fn every_limiter_button_label_fits_its_pill() {
         for labels in groups {
             let width = pill_width_for(ui, labels);
             for label in labels {
-                let text = ui.fonts(|f| {
+                let text = ui.fonts_mut(|f| {
                     f.layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
                         .size()
                         .x

@@ -1031,7 +1031,7 @@ impl SlimphonicApp {
         };
         let info = self.export_context();
         crate::ui::window_placement::note_modal_dialog(ctx);
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         egui::Area::new(egui::Id::new("export_dialog_backdrop"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)

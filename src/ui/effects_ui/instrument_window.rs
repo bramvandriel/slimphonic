@@ -381,7 +381,7 @@ fn draw_instrument_window(
         // obstacle at all.
         if !is_drumkit {
             let arrived =
-                this_local_pos.is_some_and(|p| ctx.input(|i| i.screen_rect()).contains(p));
+                this_local_pos.is_some_and(|p| ctx.input(|i| i.content_rect()).contains(p));
             if let Some(path) = generic_drag_path.filter(|_| arrived) {
                 let text = format!(
                     "{} {}",

@@ -16,7 +16,7 @@ fn a_click_on_the_power_toggle_turns_the_chain_off_and_back_on() {
         });
     };
     // The pill sits at the row's right end; find it from a first frame.
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| frame(ctx));
     let pos = egui::pos2(screen.right() - 20.0, 12.0);
     let click = |pos: egui::Pos2| {
@@ -82,7 +82,7 @@ fn a_track_frozen_with_effects_shows_a_snowflake_in_the_toggles_place_and_a_dry_
 
     // A click where the pill would be does not flip the chain, and the
     // chain's own on/off is not touched by the freeze.
-    let pos = egui::pos2(ctx.screen_rect().right() - 20.0, 12.0);
+    let pos = egui::pos2(ctx.content_rect().right() - 20.0, 12.0);
     for pressed in [true, false] {
         let input = egui::RawInput {
             events: vec![

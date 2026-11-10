@@ -1105,7 +1105,7 @@ impl SlimphonicApp {
             egui::Order::Foreground,
             egui::Id::new("mixer_ropes"),
         ));
-        let right_limit = ctx.screen_rect().right();
+        let right_limit = ctx.content_rect().right();
         let now = self.ui_time;
         if let Some(new) = self.new_rope {
             if now - new.since >= NEW_ROPE_SHOW_SECS + NEW_ROPE_FADE_SECS {

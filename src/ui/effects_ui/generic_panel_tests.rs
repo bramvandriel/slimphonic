@@ -804,6 +804,8 @@ fn the_generic_tab_row_glows_behind_its_handle() {
     let controls = named(&["Cutoff".to_string()]);
     controls[0].heard.set_glow(Some([200, 40, 40]));
     let ctx = crate::fonts::context();
+    // The app's round slider handle, not egui's default.
+    ctx.set_visuals(crate::theme::daw_visuals());
     let facts = PluginFacts::default();
     let mut shapes: Vec<egui::Shape> = Vec::new();
     for frame in 0..2 {

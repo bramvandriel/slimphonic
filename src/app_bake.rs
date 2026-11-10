@@ -648,7 +648,7 @@ impl SlimphonicApp {
         let lines: Vec<String> = pending.shown.iter().map(|c| c.line(self)).collect();
         crate::ui::window_placement::note_modal_dialog(ctx);
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         egui::Area::new(egui::Id::new("bake_dialog_backdrop"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)

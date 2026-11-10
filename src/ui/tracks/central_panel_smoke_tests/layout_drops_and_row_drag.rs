@@ -368,7 +368,7 @@ fn the_headers_hint_shows_under_the_add_button_on_the_real_layout() {
     let font = egui::TextStyle::Body.resolve(&ctx.style());
     let wrap = zone.width() - 2.0 * DROP_HINT_MARGIN;
     let job = drop_hint_job(EMPTY_HEADERS_HINT, font, egui::Color32::GRAY, wrap);
-    let size = ctx.fonts(|f| f.layout_job(job)).size();
+    let size = ctx.fonts_mut(|f| f.layout_job(job)).size();
     let rect = empty_headers_hint_rect(zone, probe.add_slot, size).expect("it fits");
     assert!(zone.contains_rect(rect));
     assert!(rect.top() >= probe.add_slot.bottom());

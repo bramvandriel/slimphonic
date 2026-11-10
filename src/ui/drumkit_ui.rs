@@ -691,7 +691,7 @@ pub(crate) fn draw_panel(
         .as_ref()
         .filter(|d| {
             d.local_pos
-                .is_some_and(|p| ui.ctx().input(|i| i.screen_rect()).contains(p))
+                .is_some_and(|p| ui.ctx().input(|i| i.content_rect()).contains(p))
         })
         .map(|d| {
             format!(
@@ -1790,7 +1790,7 @@ mod layout_tests {
         let mut panel = egui::Rect::NOTHING;
         let mut screen = egui::Rect::NOTHING;
         let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ctx| {
-            screen = ctx.screen_rect();
+            screen = ctx.content_rect();
             egui::CentralPanel::default().show(ctx, |ui| {
                 panel = ui
                     .scope(|ui| draw_panel(ui, &handle, &track, None, None))

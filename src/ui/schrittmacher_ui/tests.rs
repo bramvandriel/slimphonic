@@ -700,7 +700,7 @@ fn the_rows_set_the_width_and_the_preset_bar_has_room_for_a_name() {
 }
 
 fn text_width_of(ctx: &egui::Context, text: &str) -> f32 {
-    ctx.fonts(|f| {
+    ctx.fonts_mut(|f| {
         f.layout_no_wrap(
             text.to_string(),
             egui::FontId::proportional(crate::UI_FONT_SIZE),

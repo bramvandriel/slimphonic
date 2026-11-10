@@ -1266,7 +1266,7 @@ mod tests {
         for glyph in [PREVIOUS_GLYPH, NEXT_GLYPH] {
             let c = glyph.chars().next().unwrap();
             assert!(
-                ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), c)),
+                ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::default(), c)),
                 "{glyph}"
             );
         }

@@ -1843,7 +1843,7 @@ fn tempo_field_width(ui: &egui::Ui) -> f32 {
     let widest = format!("{} BPM", tempo_field_text(*crate::time::TEMPO_RANGE.end()));
     let font = egui::TextStyle::Button.resolve(ui.style());
     let color = ui.visuals().text_color();
-    let text = ui.fonts(|f| f.layout_no_wrap(widest, font, color).size().x);
+    let text = ui.fonts_mut(|f| f.layout_no_wrap(widest, font, color).size().x);
     // egui rounds a widget's padding to whole points (`Margin` is an i8).
     text + 2.0 * ui.spacing().button_padding.x.round()
 }
@@ -1921,7 +1921,7 @@ mod audio_settings_popup_tests {
         }
         for c in ['·', '…'] {
             assert!(
-                ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), c)),
+                ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::default(), c)),
                 "glyph {c:?} has no covering font"
             );
         }

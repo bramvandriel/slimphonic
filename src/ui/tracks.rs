@@ -1006,7 +1006,7 @@ impl SlimphonicApp {
         let popup_pos = self
             .renames
             .clip_rename_anchor
-            .map(|anchor| super::widgets::rename_popup_rect(anchor, size, ctx.screen_rect()).min);
+            .map(|anchor| super::widgets::rename_popup_rect(anchor, size, ctx.content_rect()).min);
         let mut still_open = true;
         let mut window = egui::Window::new("Rename Clip")
             .id(popup_id)

@@ -1120,7 +1120,7 @@ impl SlimphonicApp {
             return;
         };
         crate::ui::window_placement::note_modal_dialog(ctx);
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         egui::Area::new(egui::Id::new("freeze_dialog_backdrop"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)

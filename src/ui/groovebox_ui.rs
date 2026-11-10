@@ -333,7 +333,7 @@ pub(crate) fn draw_panel(
             .as_ref()
             .filter(|d| {
                 d.local_pos
-                    .is_some_and(|p| ui.ctx().input(|i| i.screen_rect()).contains(p))
+                    .is_some_and(|p| ui.ctx().input(|i| i.content_rect()).contains(p))
             })
             .map(|d| {
                 format!(

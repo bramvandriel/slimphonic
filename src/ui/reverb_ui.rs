@@ -578,12 +578,12 @@ mod tests {
     }
 
     /// Panes of 102 + 123 + 130 (label rows 82, 103, 110, 20 of margins
-    /// each) and two 4 gaps; measured 366 x 188 content (was 398 wide: one shared
+    /// each) and two 4 gaps; measured 368 x 188 content (366 before egui 0.33's even kerning) (was 398 wide: one shared
     /// 130 pane width). Must not grow back.
     #[test]
-    fn the_reverb_panel_is_no_wider_than_366() {
+    fn the_reverb_panel_is_no_wider_than_368() {
         let size = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(size.x <= 366.0, "{size:?}");
+        assert!(size.x <= 368.0, "{size:?}");
     }
 
     #[test]

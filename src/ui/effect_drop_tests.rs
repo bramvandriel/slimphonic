@@ -440,7 +440,7 @@ fn a_click_on_the_pane_background_switches_the_browser_to_effects() {
             frame(&mut app, &ctx, Vec::new());
         }
         let slot = slot_rects(&ctx)[0];
-        let bottom = ctx.screen_rect().bottom();
+        let bottom = ctx.content_rect().bottom();
 
         app.left_tab = crate::ui::LeftTab::Samples;
         click_at(&mut app, &ctx, grab(slot));

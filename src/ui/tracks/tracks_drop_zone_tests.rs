@@ -204,7 +204,7 @@ fn the_headers_hint_wraps_to_the_header_column() {
     let font = egui::TextStyle::Body.resolve(&ctx.style());
     let wrap = SPLIT - 10.0 - 2.0 * DROP_HINT_MARGIN;
     let job = drop_hint_job(EMPTY_HEADERS_HINT, font, egui::Color32::GRAY, wrap);
-    let galley = ctx.fonts(|f| f.layout_job(job));
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
     assert!(galley.size().x <= wrap, "{:?}", galley.size());
     let zone = below_tracks_headers_rect(rows().1, SPLIT, LANES_BOTTOM);
     assert!(drop_hint_rect(zone, galley.size()).is_some());

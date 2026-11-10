@@ -64,7 +64,7 @@ pub(super) fn hover_text(
     let text = text.into();
     let font = egui::TextStyle::Body.resolve(&ctx.style());
     let wrap = ctx.style().spacing.tooltip_width;
-    let galley = ctx.fonts(|f| f.layout(text.clone(), font, egui::Color32::WHITE, wrap));
+    let galley = ctx.fonts_mut(|f| f.layout(text.clone(), font, egui::Color32::WHITE, wrap));
     // A point of slack, so the label never wraps one word early.
     let size = galley.size() + egui::vec2(1.0, 0.0);
     let anchor = response.rect.left_bottom() + egui::vec2(0.0, OVERLAY_GAP);
@@ -257,7 +257,7 @@ fn picker_size(
     min_width: f32,
 ) -> egui::Vec2 {
     let font = egui::TextStyle::Button.resolve(style);
-    let widest = ctx.fonts(|f| {
+    let widest = ctx.fonts_mut(|f| {
         items
             .iter()
             .map(|item| {
