@@ -17,8 +17,6 @@ pub(crate) const UNDO: &str = "⟲";
 pub(crate) const REDO: &str = "⟳";
 /// The piano roll's computer-keyboard button and the plugin wrapper's "keys to DAW" toggle.
 pub(crate) const KEYBOARD: &str = "⌨";
-/// The piano roll's ghost-notes toggle.
-pub(crate) const GHOST_NOTES: &str = "◌";
 /// The "recording" labels (the Record button itself is painted: [`PaintedIcon::Record`]).
 pub(crate) const RECORD: &str = "●";
 /// A folded-open entry in the automation targets dialog.
@@ -443,14 +441,13 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 27] = [
+    const ALL: [&str; 26] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
         UNDO,
         REDO,
         KEYBOARD,
-        GHOST_NOTES,
         RECORD,
         FOLD_OPEN,
         FOLD_CLOSED,

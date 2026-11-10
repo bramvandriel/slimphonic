@@ -416,11 +416,7 @@ fn draw_toolbar(
             }
         }
         ui.separator();
-        let ghost = crate::ui::pill_toggle(
-            ui,
-            &format!("{} Ghost notes", icons::GHOST_NOTES),
-            *show_ghost_notes,
-        );
+        let ghost = crate::ui::pill_toggle(ui, "Ghost notes", *show_ghost_notes);
         if ghost.clicked() {
             *show_ghost_notes = !*show_ghost_notes;
         }
