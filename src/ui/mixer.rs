@@ -149,12 +149,12 @@ struct ConnectorLook {
     visual: EndpointVisual,
     /// Some track (or Master's feed) routes into this strip.
     in_connected: bool,
-    /// This is the selected track and it routes somewhere: OUT is filled.
-    out_connected: bool,
+    /// The colour of the cable leaving this strip's OUT, when it has one: OUT is filled with it.
+    out_cable: Option<egui::Color32>,
 }
 
 /// How IN paints: a "<" while nothing is connected, a plain circle once something is,
-/// and the gain needle while it is a gain control.
+/// and the gain needle while it is a gain control. IN is never filled.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum InLook {
     Chevron,
@@ -172,6 +172,18 @@ fn in_look(in_connected: bool, visual: EndpointVisual) -> InLook {
     }
 }
 
+/// The colour of the cable leaving `track`'s OUT, `None` when nothing leaves it: the colour
+/// `draw_ropes` paints that cable in, drawn or not (only the selected track's ropes show).
+/// An Output Bus carries only its hardware rope.
+fn out_cable_colour(track: &crate::Track, hardware_ropes: &[(u64, u64)]) -> Option<egui::Color32> {
+    if track.sends_to_hardware() {
+        let connected = hardware_ropes.iter().any(|&(out, _)| out == track.id);
+        return connected.then_some(HARDWARE_ROPE_GREY);
+    }
+    let connected = !track.route_targets.is_empty() || track.take_feed_edge().is_some();
+    connected.then(|| track_color(track))
+}
+
 /// Each connector circle's diameter: two of them and the gap are as tall as a strip knob.
 const CONNECTOR_DIAMETER: f32 = (KNOB_SIZE - 2.0) / 2.0;
 const CONNECTOR_GAP: f32 = 2.0;
@@ -185,6 +197,28 @@ pub(crate) struct ConnectorPos {
     pub output: Option<egui::Pos2>,
 }
 
+/// A cable gain needle, painted after the ropes so a rope or a fill never hides it.
+#[derive(Clone, Copy)]
+struct Needle {
+    center: egui::Pos2,
+    radius: f32,
+    /// 0..=1 of the gain's range.
+    t: f32,
+    color: egui::Color32,
+}
+
+impl Needle {
+    fn paint(&self, painter: &egui::Painter) {
+        // Start 0.75 pi, sweep 1.5 pi: the knob's own travel.
+        let angle = std::f32::consts::PI * (0.75 + 1.5 * self.t);
+        let dir = egui::vec2(angle.cos(), angle.sin());
+        painter.line_segment(
+            [self.center, self.center + dir * self.radius * 0.85],
+            egui::Stroke::new(1.5_f32, self.color), // line, not a border: the needle
+        );
+    }
+}
+
 /// What `connector_pair_ui` reports.
 struct ConnectorPair {
     rect: egui::Rect,
@@ -193,10 +227,12 @@ struct ConnectorPair {
     gain_edge: Option<crate::edit_history::GestureEdge>,
     pulling_cable: bool,
     pos: ConnectorPos,
+    /// Set while IN is a gain control; the caller paints it last (`MixerFrame::needles`).
+    needle: Option<Needle>,
 }
 
-/// A strip's connector pair: IN (see `in_look`) above OUT (a ">" circle, filled in
-/// `send_color` while connected), as tall as the strip's knobs; `has_out` false
+/// A strip's connector pair: IN (see `in_look`) above OUT (a ">" circle while free, filled
+/// in the cable's colour and without the mark while connected), as tall as the strip's knobs; `has_out` false
 /// (Master) draws IN alone, centred. While `look.visual` is `Knob`, IN shows `value`
 /// (the selected track's edge into this strip) as a needle, and a drag that starts
 /// on IN edits it and never pulls. Any other drag pulls
@@ -209,7 +245,6 @@ fn connector_pair_ui(
     already_pulling: bool,
     has_out: bool,
     look: ConnectorLook,
-    send_color: egui::Color32,
 ) -> ConnectorPair {
     const CABLE_PULL_RADIUS: f32 = 16.0;
     let radius = CONNECTOR_DIAMETER / 2.0;
@@ -263,7 +298,6 @@ fn connector_pair_ui(
             visuals.widgets.inactive.fg_stroke.color
         }
     };
-    let dark = visuals.extreme_bg_color;
     let in_color = color_of(in_center, gain_drag && response.dragged());
     let painter = ui.painter();
     let stroke = |color| egui::Stroke::new(1.2_f32, color); // line, not a border: the chevron
@@ -282,28 +316,28 @@ fn connector_pair_ui(
         painter.line_segment([points[1], points[2]], stroke(color));
     };
     painter.circle_stroke(in_center, r, rim(in_color));
+    let mut needle = None;
     match in_look {
         InLook::Needle => {
-            // Start 0.75 pi, sweep 1.5 pi: the knob's own travel.
-            let t = (*value / crate::VOLUME_MAX).clamp(0.0, 1.0);
-            let angle = std::f32::consts::PI * (0.75 + 1.5 * t);
-            let dir = egui::vec2(angle.cos(), angle.sin());
-            painter.line_segment(
-                [in_center, in_center + dir * r * 0.85],
-                egui::Stroke::new(1.5_f32, in_color), // line, not a border: the needle
-            );
+            needle = Some(Needle {
+                center: in_center,
+                radius: r,
+                t: (*value / crate::VOLUME_MAX).clamp(0.0, 1.0),
+                color: in_color,
+            });
         }
         InLook::Chevron => chevron(in_center, true, in_color),
         InLook::Plain => {}
     }
     if let Some(out_center) = out_center {
         let out_color = color_of(out_center, pulling_cable);
-        if look.out_connected {
-            painter.circle_filled(out_center, r, send_color);
+        match look.out_cable {
+            Some(cable) => {
+                painter.circle_filled(out_center, r, cable);
+            }
+            None => chevron(out_center, false, out_color),
         }
         painter.circle_stroke(out_center, r, rim(out_color));
-        let mark = if look.out_connected { dark } else { out_color };
-        chevron(out_center, false, mark);
     }
 
     ConnectorPair {
@@ -315,6 +349,7 @@ fn connector_pair_ui(
             input: in_center,
             output: out_center,
         },
+        needle,
     }
 }
 
@@ -403,6 +438,33 @@ fn point_near_rope(
 
 /// How much thinner a selected track's incoming ropes are than its outgoing ones.
 const INCOMING_ROPE_WIDTH_SCALE: f32 = 0.7;
+/// An incoming rope's tip is a quarter thinner again: it lands on a small IN.
+const INCOMING_TIP_SCALE: f32 = 0.75;
+/// An outgoing rope's base is 30 % thicker: it leaves a filled OUT.
+const OUTGOING_BASE_SCALE: f32 = 1.3;
+
+/// A rope's width at its base (the source) and at its tip (the receiver), each as a
+/// multiple of the standard width there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RopeTaper {
+    start: f32,
+    end: f32,
+}
+
+impl RopeTaper {
+    const STANDARD: Self = Self {
+        start: 1.0,
+        end: 1.0,
+    };
+    const INCOMING: Self = Self {
+        start: INCOMING_ROPE_WIDTH_SCALE,
+        end: INCOMING_ROPE_WIDTH_SCALE * INCOMING_TIP_SCALE,
+    };
+    const OUTGOING: Self = Self {
+        start: OUTGOING_BASE_SCALE,
+        end: 1.0,
+    };
+}
 
 /// A tapered ribbon mesh along a cubic Bezier, thick at the source and a
 /// pixel wide at the receiver, so the cable reads as an arrowhead. egui's
@@ -411,7 +473,7 @@ const INCOMING_ROPE_WIDTH_SCALE: f32 = 0.7;
 fn tapered_ribbon_mesh(
     pts: [egui::Pos2; 4],
     color: egui::Color32,
-    width_scale: f32,
+    taper: RopeTaper,
 ) -> egui::epaint::Mesh {
     const SEGMENTS: usize = 24;
     const START_WIDTH: f32 = 3.0;
@@ -435,7 +497,7 @@ fn tapered_ribbon_mesh(
         } else {
             egui::vec2(0.0, 1.0)
         };
-        let half_width = (START_WIDTH + (END_WIDTH - START_WIDTH) * t) * 0.5 * width_scale;
+        let half_width = egui::lerp(START_WIDTH * taper.start..=END_WIDTH * taper.end, t) * 0.5;
         mesh.colored_vertex(p + normal * half_width, color);
         mesh.colored_vertex(p - normal * half_width, color);
     }
@@ -463,20 +525,16 @@ fn draw_rope(
     color: egui::Color32,
     pluck_offset: f32,
     fade: f32,
-    width_scale: f32,
+    taper: RopeTaper,
     right_limit: f32,
 ) -> egui::Pos2 {
     let pts = rope_bezier(from, to, pluck_offset, right_limit);
-    painter.add(egui::Shape::mesh(tapered_ribbon_mesh(
-        pts,
-        color,
-        width_scale,
-    )));
+    painter.add(egui::Shape::mesh(tapered_ribbon_mesh(pts, color, taper)));
     // A plug nub at the receiving end; the sending end is already a
     // filled OUT.
     painter.circle_filled(
         to,
-        KNOB_SIZE * 0.12 * width_scale,
+        KNOB_SIZE * 0.12 * taper.end,
         egui::Color32::WHITE.gamma_multiply(fade),
     );
     rope_belly(pts)
@@ -505,6 +563,8 @@ struct MixerFrame {
     new_connection: Option<(u64, RouteTarget, f32)>,
     /// The cables the eraser stroke crossed this frame (`app_eraser.rs`).
     removed_connections: Vec<(u64, RouteTarget)>,
+    /// The cable gain needles, painted last (`draw_ropes`).
+    needles: Vec<Needle>,
     /// Every hardware rope as (Output Bus, Input Bus).
     hardware_ropes: Vec<(u64, u64)>,
     /// The cable being pulled starts at an Output Bus's OUT: it can only land on an Input Bus.
@@ -611,6 +671,7 @@ impl SlimphonicApp {
             routed_targets,
             new_connection,
             removed_connections,
+            needles: Vec::new(),
             hardware_ropes,
             dragging_output_bus,
             selected_is_output_bus,
@@ -1014,7 +1075,6 @@ impl SlimphonicApp {
                     .map(|idx| frame.selected_edges[idx].gain)
                     .unwrap_or(100.0);
                 let gain_before = endpoint_value;
-                // IN only, so `send_color` is unused.
                 let pair = connector_pair_ui(
                     ui,
                     egui::Id::new("master_endpoint"),
@@ -1024,12 +1084,12 @@ impl SlimphonicApp {
                     ConnectorLook {
                         visual: master_visual,
                         in_connected: frame.routed_targets.contains(&RouteTarget::Master),
-                        out_connected: false,
+                        out_cable: None,
                     },
-                    egui::Color32::WHITE,
                 );
                 let endpoint_rect = pair.rect;
                 frame.master_endpoint_pos = Some(pair.pos);
+                frame.needles.extend(pair.needle);
                 master_endpoint_rect = endpoint_rect;
                 if edge_idx.is_none()
                     && connector_route_menu(
@@ -1120,9 +1180,9 @@ impl SlimphonicApp {
             .focus_track_idx()
             .and_then(|idx| self.tracks.get(idx))
             .map(|t| t.id);
-        // (source, only this target, fade, width scale)
-        let mut sources: Vec<(u64, Option<RouteTarget>, f32, f32)> = focus_id
-            .map(|id| (id, None, 1.0, 1.0))
+        // (source, only this target, fade, taper)
+        let mut sources: Vec<(u64, Option<RouteTarget>, f32, RopeTaper)> = focus_id
+            .map(|id| (id, None, 1.0, RopeTaper::OUTGOING))
             .into_iter()
             .collect();
         // The focus track's incoming ropes, thinner, landing on its IN.
@@ -1132,7 +1192,7 @@ impl SlimphonicApp {
                 if t.route_targets.iter().any(|e| e.target == into_focus)
                     || t.take_feed_edge().is_some_and(|e| e.target == into_focus)
                 {
-                    sources.push((t.id, Some(into_focus), 1.0, INCOMING_ROPE_WIDTH_SCALE));
+                    sources.push((t.id, Some(into_focus), 1.0, RopeTaper::INCOMING));
                 }
             }
         }
@@ -1146,11 +1206,11 @@ impl SlimphonicApp {
                 new.source_id,
                 Some(new.target),
                 1.0 - over.clamp(0.0, 1.0),
-                1.0,
+                RopeTaper::STANDARD,
             ));
         }
         let mut any_rope_drawn = false;
-        for (source_id, only, fade, width_scale) in sources {
+        for (source_id, only, fade, taper) in sources {
             let Some(track) = self.tracks.iter().find(|t| t.id == source_id) else {
                 continue;
             };
@@ -1216,7 +1276,7 @@ impl SlimphonicApp {
                         color,
                         pluck_offset,
                         fade,
-                        width_scale,
+                        taper,
                         right_limit,
                     );
 
@@ -1301,7 +1361,7 @@ impl SlimphonicApp {
                     HARDWARE_ROPE_GREY,
                     0.0,
                     1.0,
-                    1.0,
+                    RopeTaper::STANDARD,
                     right_limit,
                 );
                 // The eraser, a right-click included, cuts it like any rope.
@@ -1345,7 +1405,7 @@ impl SlimphonicApp {
                     color,
                     0.0,
                     1.0,
-                    1.0,
+                    RopeTaper::STANDARD,
                     right_limit,
                 );
                 ctx.request_repaint();
@@ -1354,6 +1414,10 @@ impl SlimphonicApp {
             // Drag ended: reset for the next one.
             self.drag_cable_visual_pos = None;
             self.drag_cable_velocity = egui::Vec2::ZERO;
+        }
+        // On the ropes' layer and after every rope, so the needle shows over cable and fill.
+        for needle in &frame.needles {
+            needle.paint(&rope_painter);
         }
     }
 }
@@ -1387,14 +1451,7 @@ fn draw_mixer_row(
         return rect;
     }
     let strip_height = standard_height.min(rect.height());
-    // Only the selected track's OUT is filled: the rest stay plain, like their ropes.
-    // An Output Bus's OUT carries only its hardware rope.
-    let out_connected = already_selected
-        && if track.sends_to_hardware() {
-            frame.hardware_ropes.iter().any(|&(out, _)| out == track.id)
-        } else {
-            !track.route_targets.is_empty()
-        };
+    let out_cable = out_cable_colour(track, &frame.hardware_ropes);
     // A receiving endpoint reflects only the selected
     // track's edge into it; other connections have no
     // rope drawn and read as empty.
@@ -1482,10 +1539,10 @@ fn draw_mixer_row(
             ConnectorLook {
                 visual,
                 in_connected: frame.routed_targets.contains(&RouteTarget::Track(track.id)),
-                out_connected,
+                out_cable,
             },
-            track_color(track),
         );
+        frame.needles.extend(pair.needle);
         let pulling_cable = pair.pulling_cable;
         endpoint_rect = pair.rect;
         endpoint_clicked = pair.clicked;
@@ -2840,17 +2897,113 @@ mod knob_gesture_tests {
         let full = KNOB_SIZE * 0.12;
         assert!(at_in
             .iter()
-            .all(|&r| (r - full * INCOMING_ROPE_WIDTH_SCALE).abs() < 1e-4));
+            .all(|&r| (r - full * RopeTaper::INCOMING.end).abs() < 1e-4));
 
         let pts = rope_bezier(egui::pos2(0.0, 0.0), egui::pos2(0.0, 100.0), 0.0, 1400.0);
-        let spread = |scale| {
-            let mesh = tapered_ribbon_mesh(pts, egui::Color32::WHITE, scale);
-            (mesh.vertices[0].pos - mesh.vertices[1].pos).length()
-        };
+        let (start, _) = rope_widths(pts, RopeTaper::INCOMING);
+        let (standard, _) = rope_widths(pts, RopeTaper::STANDARD);
+        assert!((start - standard * INCOMING_ROPE_WIDTH_SCALE).abs() < 1e-4);
+    }
+
+    /// A rope's width at its base and at its tip.
+    fn rope_widths(pts: [egui::Pos2; 4], taper: RopeTaper) -> (f32, f32) {
+        let mesh = tapered_ribbon_mesh(pts, egui::Color32::WHITE, taper);
+        let at = |i: usize| (mesh.vertices[i].pos - mesh.vertices[i + 1].pos).length();
+        (at(0), at(mesh.vertices.len() - 2))
+    }
+
+    #[test]
+    fn the_selected_tracks_incoming_tips_thin_and_outgoing_bases_thicken() {
+        let pts = rope_bezier(egui::pos2(0.0, 0.0), egui::pos2(0.0, 100.0), 0.0, 1400.0);
+        let (base, tip) = rope_widths(pts, RopeTaper::STANDARD);
+        let (in_base, in_tip) = rope_widths(pts, RopeTaper::INCOMING);
+        let (out_base, out_tip) = rope_widths(pts, RopeTaper::OUTGOING);
         assert!(
-            (spread(INCOMING_ROPE_WIDTH_SCALE) - spread(1.0) * INCOMING_ROPE_WIDTH_SCALE).abs()
-                < 1e-4
+            (in_base - base * INCOMING_ROPE_WIDTH_SCALE).abs() < 1e-4,
+            "base as before"
         );
+        assert!(
+            (in_tip - tip * INCOMING_ROPE_WIDTH_SCALE * INCOMING_TIP_SCALE).abs() < 1e-4,
+            "the tip is 25 % thinner"
+        );
+        assert!(
+            (out_base - base * OUTGOING_BASE_SCALE).abs() < 1e-4,
+            "the base is 30 % thicker"
+        );
+        assert!((out_tip - tip).abs() < 1e-4, "the tip as before");
+    }
+
+    /// The connector-sized circle filled in some colour at `centre`, if any (a rope's small
+    /// white plug nub is not a fill).
+    fn fill_at(shapes: &[egui::Shape], centre: egui::Pos2) -> Option<egui::Color32> {
+        shapes.iter().find_map(|s| match s {
+            egui::Shape::Circle(c)
+                if c.center.distance(centre) < 0.5
+                    && c.radius > KNOB_SIZE * 0.12
+                    && c.fill != egui::Color32::TRANSPARENT =>
+            {
+                Some(c.fill)
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_connected_out_is_filled_in_its_cables_colour_and_shows_no_chevron() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (2, 1, 100.0)]);
+        let shapes = shapes_of(&mut app, &ctx);
+        // Track 0 is the focus; track 2 is not, yet its OUT carries a cable too.
+        for i in [0, 2] {
+            let out = endpoint_of(&ctx, app.tracks[i].id).output.expect("OUT");
+            assert_eq!(fill_at(&shapes, out), Some(track_color(&app.tracks[i])));
+            assert_eq!(lines_in_circle(&shapes, out), 0, "no chevron on track {i}");
+        }
+        let free = endpoint_of(&ctx, app.tracks[1].id).output.expect("OUT");
+        assert_eq!(fill_at(&shapes, free), None);
+        assert_eq!(
+            lines_in_circle(&shapes, free),
+            2,
+            "a free OUT keeps its chevron"
+        );
+    }
+
+    #[test]
+    fn a_connected_in_is_never_filled_and_shows_no_chevron() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (2, 0, 100.0)]);
+        let shapes = shapes_of(&mut app, &ctx);
+        // Track 0's IN receives a cable (plain); track 1's IN is the needle.
+        for i in [0, 1] {
+            let input = endpoint_of(&ctx, app.tracks[i].id).input;
+            assert_eq!(fill_at(&shapes, input), None, "track {i}");
+        }
+        let plain = endpoint_of(&ctx, app.tracks[0].id).input;
+        assert_eq!(lines_in_circle(&shapes, plain), 0);
+    }
+
+    #[test]
+    fn the_cable_gain_needle_is_painted_after_the_ropes() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
+        let from = endpoint_of(&ctx, app.tracks[0].id).output.expect("OUT");
+        let receiving = endpoint_of(&ctx, app.tracks[1].id).input;
+        let shapes = shapes_of(&mut app, &ctx);
+        let rope = shapes
+            .iter()
+            .rposition(|s| match s {
+                egui::Shape::Mesh(m) => m
+                    .vertices
+                    .first()
+                    .is_some_and(|v| v.pos.distance(from) < 4.0),
+                _ => false,
+            })
+            .expect("the rope was painted");
+        let needle = shapes
+            .iter()
+            .position(|s| match s {
+                egui::Shape::LineSegment { points, .. } => points[0].distance(receiving) < 0.5,
+                _ => false,
+            })
+            .expect("the needle was painted");
+        assert!(needle > rope, "needle at {needle}, rope at {rope}");
     }
 
     /// Centre and radius of every white plug nub painted in one frame.

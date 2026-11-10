@@ -260,10 +260,12 @@ conversation, not ad hoc descriptions like "the left panel":
   a drag from either circle pulls a cable from OUT past 16 px, except a drag
   that starts on an IN showing the focus track's gain needle, which edits that
   gain and never pulls) for cable-based routing to Master or
-  a bus. IN shows "<" only while nothing is connected to it and is a plain circle
-  once connected; OUT is filled in the track colour on the selected track while it has ropes; no connector
-  has an arc. A selected track also draws its incoming ropes, thinner
-  (`INCOMING_ROPE_WIDTH_SCALE`), landing on its IN.
+  a bus. A connector shows its ">" or "<" only while nothing is connected to it; IN is never
+  filled; OUT is filled in its cable's colour on every track with one
+  (`out_cable_colour`, grey for a hardware rope); the IN gain needle is painted last, after the
+  ropes (`MixerFrame::needles`); no connector has an arc. A selected track also draws its
+  incoming ropes thinner (`INCOMING_ROPE_WIDTH_SCALE`, tip a quarter thinner again) landing on
+  its IN, and its outgoing ropes with a 30 % thicker base (`RopeTaper`).
   A knob currently targeted by an Automation track has a ring around it
   (`plans/D.Automation.md` section 5).
 - **Filters & Effects** (`TopBottomPanel::bottom`, id `"bottom_panel"`,
