@@ -21,16 +21,16 @@ use super::drumkit_ui::{
 use super::effects_ui::AppDrag;
 use super::preset_ui::{BAR_CELL, BAR_GAP};
 use super::widgets::{
-    button_pill, db_format, knob_control_ui, pan_knob_control_ui, pill_width_for, pill_width_tight,
-    step_cell_left, step_row, step_row_size, step_tools_menu, text_width, widget_state_scope,
-    IntKnob, KnobFormat, KnobSize, StepLanes, StepRowStyle, StepTool, WidgetState, PILL_SPACING,
+    audition_step, button_pill, db_format, knob_control_ui, pan_knob_control_ui, pill_width_for,
+    pill_width_tight, release_due_auditions, step_cell_left, step_row, step_row_size,
+    step_tools_menu, text_width, widget_state_scope, IntKnob, KnobFormat, KnobSize, StepHit,
+    StepLanes, StepRowStyle, StepTool, WidgetState, PILL_SPACING, STEP_SHORTCUTS,
 };
 use crate::edit_history::GestureEdge;
-use crate::midi_clip::NoteExpressionKind;
 use crate::midi_generator::groovebox::{
     length_choices, GrooveRow, Groovebox, MAX_ROWS, MAX_STEPS, SLOT_NAMES,
 };
-use crate::midi_generator::steps::{self, PAN_STEPS};
+use crate::midi_generator::steps;
 use crate::time_signature::TimeSignature;
 use crate::InstrumentHandle;
 
@@ -314,7 +314,7 @@ pub(crate) fn draw_panel(
     #[cfg(test)]
     test_geometry::clear(ui.ctx());
     let salt = Arc::as_ptr(handle) as usize;
-    release_due_auditions(ui.ctx(), track, salt);
+    release_due_auditions(ui.ctx(), std::slice::from_ref(track), salt);
     shortcuts_help(ui.ctx(), salt);
     let drawn = ui.scope(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
@@ -1022,30 +1022,7 @@ fn playing_step(ctx: &GrooveboxCtx<'_>, shown_slot: usize, length: usize) -> Opt
 /// The window's keys and gestures. The step gestures are fixed, whatever the control
 /// scheme: a step has no fine mode, copy or selection for the scheme's modifiers to mean.
 const SHORTCUTS: super::ShortcutGroups = &[
-    (
-        "Steps",
-        &[
-            (
-                "Click",
-                "Light a step (off, the row's velocity, accent, off); sounds it while stopped",
-            ),
-            ("Right-click", "Clear a step"),
-            ("Drag up / down", "A step's velocity"),
-            (
-                "Alt + wheel",
-                "A lit step's velocity, 5 per notch (1 with the precision modifier)",
-            ),
-            (
-                "Shift + drag up / down",
-                "A step's pitch, a semitone at a time (fixed)",
-            ),
-            (
-                "Shift + drag left / right",
-                "A step's pan, 5 % at a time (fixed)",
-            ),
-            ("Shift + click", "Reset a step's pitch and pan (fixed)"),
-        ],
-    ),
+    STEP_SHORTCUTS,
     (
         "Pattern",
         &[
@@ -1384,16 +1361,11 @@ fn clipboard(ctx: &egui::Context) -> Option<CopiedSteps> {
 
 // ------------------------------------------------------------------ audition
 
-/// The pads sounding for a step click, each with the time its note-off is due.
-fn auditions_id(salt: usize) -> egui::Id {
-    egui::Id::new(("groovebox_auditions", salt))
-}
-
 /// Sounds `step` of row `i` as the pattern would play it: its velocity, pitch and pan,
 /// for the row's note length at the song's tempo.
 fn audition(
     ctx: &egui::Context,
-    track: &crate::audio::TrackHandle,
+    track: &Arc<crate::audio::TrackHandle>,
     salt: usize,
     i: usize,
     row: &GrooveRow,
@@ -1404,52 +1376,20 @@ fn audition(
     if velocity == 0 {
         return;
     }
-    let note = super::drumkit_ui::pad_note(track, i);
-    track.note_off(note);
-    track.note_on(note, velocity);
-    let pitch = row.pitch[step];
-    if pitch != 0 {
-        track.note_expression(note, NoteExpressionKind::Tuning, f32::from(pitch));
-    }
-    let pan = row.pan[step];
-    if pan != 0 {
-        track.note_expression(
-            note,
-            NoteExpressionKind::Pan,
-            f32::from(pan) / f32::from(PAN_STEPS),
-        );
-    }
-    let beats = f64::from(SIXTEENTH_BEATS) * f64::from(row.note_length.max(1));
-    let seconds =
-        crate::time::seconds_at_beat(beats, f64::from(panel.tempo_bpm.max(1.0))).clamp(0.05, 2.0);
-    let due = ctx.input(|inp| inp.time) + seconds;
-    let id = auditions_id(salt);
-    let mut pending: Vec<(u8, f64)> = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
-    pending.retain(|(n, _)| *n != note);
-    pending.push((note, due));
-    ctx.data_mut(|d| d.insert_temp(id, pending));
-    ctx.request_repaint_after(std::time::Duration::from_secs_f64(seconds));
-}
-
-/// Ends each audition whose time is up, and asks for a frame at the next one.
-fn release_due_auditions(ctx: &egui::Context, track: &crate::audio::TrackHandle, salt: usize) {
-    let id = auditions_id(salt);
-    let Some(mut pending) = ctx.data(|d| d.get_temp::<Vec<(u8, f64)>>(id)) else {
-        return;
+    let hit = StepHit {
+        note: super::drumkit_ui::pad_note(track, i),
+        velocity,
+        tuning: row.pitch[step],
+        pan: row.pan[step],
+        beats: f64::from(SIXTEENTH_BEATS) * f64::from(row.note_length.max(1)),
     };
-    let now = ctx.input(|inp| inp.time);
-    pending.retain(|&(note, due)| {
-        if due <= now {
-            track.note_off(note);
-            false
-        } else {
-            true
-        }
-    });
-    if let Some(next) = pending.iter().map(|&(_, due)| due).reduce(f64::min) {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64((next - now).max(0.0)));
-    }
-    ctx.data_mut(|d| d.insert_temp(id, pending));
+    audition_step(
+        ctx,
+        std::slice::from_ref(track),
+        salt,
+        &hit,
+        panel.tempo_bpm,
+    );
 }
 
 // ------------------------------------------------------------------ measuring

@@ -11,9 +11,9 @@ use super::generator_ui::{GeneratorPanelCtx, PanelOutput};
 use super::icons;
 use super::preset_ui::{preset_bar, BarSnapshot, PresetHost, PresetTarget};
 use super::widgets::{
-    button_pill, note_selector_edit, pill_width_for, step_row, step_row_size, step_tools_menu,
-    text_width, titled_pane, undo_redo_request, IntKnob, KnobSize, StepLanes, StepRowStyle,
-    StepTool,
+    audition_step, button_pill, note_selector_edit, pill_width_for, release_due_auditions,
+    step_row, step_row_size, step_tools_menu, text_width, titled_pane, undo_redo_request, IntKnob,
+    KnobSize, StepHit, StepLanes, StepRowStyle, StepTool, STEP_SHORTCUTS,
 };
 use crate::edit_history::GestureEdge;
 use crate::load_safety::LoadWarnings;
@@ -42,12 +42,14 @@ pub(super) fn draw_panel(
     ui: &mut egui::Ui,
     clip: &MidiClip,
     s: &Schrittmacher,
-    ctx: &GeneratorPanelCtx,
+    ctx: &GeneratorPanelCtx<'_>,
 ) -> PanelOutput {
     let mut out = PanelOutput::default();
     let mut editor = Editor::new(clip.id, s);
     #[cfg(test)]
     test_geometry::clear(ui.ctx());
+    release_due_auditions(ui.ctx(), ctx.audition_tracks, clip.id);
+    shortcuts_help(ui.ctx(), clip.id);
     let drawn = ui.scope(|ui| {
         *ui.visuals_mut() = theme::plugin_visuals(ctx.accent);
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
@@ -195,7 +197,7 @@ fn top_bars(
     ui: &mut egui::Ui,
     clip: &MidiClip,
     ed: &mut Editor,
-    ctx: &GeneratorPanelCtx,
+    ctx: &GeneratorPanelCtx<'_>,
     status: &mut Option<String>,
 ) -> Option<crate::edit_history::UndoStep> {
     let mut step = None;
@@ -354,6 +356,44 @@ pub(super) fn cycle_label(cycle_beats: f32, meter: crate::time_signature::TimeSi
     }
 }
 
+// ------------------------------------------------------------------------------ F1
+
+/// The window's keys and gestures: the step gestures every step row shares, then the editor's.
+const SHORTCUTS: super::ShortcutGroups = &[
+    STEP_SHORTCUTS,
+    (
+        "Editor",
+        &[
+            ("Ctrl + Z", "Undo the last edit"),
+            ("Ctrl + Shift + Z / Ctrl + Y", "Redo"),
+        ],
+    ),
+    (
+        "Help",
+        &[
+            ("F1", "Show/hide this shortcut list"),
+            ("Esc", "Close this shortcut list"),
+        ],
+    ),
+];
+
+/// F1 in the window toggles the shortcut list (`widgets::shortcuts_window`).
+fn shortcuts_help(ctx: &egui::Context, clip_id: u64) {
+    let open_id = egui::Id::new(("schrittmacher_shortcuts_open", clip_id));
+    let mut open: bool = ctx.data(|d| d.get_temp(open_id)).unwrap_or(false);
+    if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+        open = !open;
+    }
+    super::shortcuts_window(
+        ctx,
+        "schrittmacher",
+        "Schrittmacher Shortcuts",
+        &mut open,
+        SHORTCUTS,
+    );
+    ctx.data_mut(|d| d.insert_temp(open_id, open));
+}
+
 // --------------------------------------------------------------------- the rows
 
 fn draw_row(
@@ -361,7 +401,7 @@ fn draw_row(
     ed: &mut Editor,
     i: usize,
     metrics: &Metrics,
-    ctx: &GeneratorPanelCtx,
+    ctx: &GeneratorPanelCtx<'_>,
     marker: Option<u8>,
 ) {
     let row = ed.working.rows[i].clone();
@@ -468,6 +508,9 @@ fn draw_row(
                 (r.steps, r.pitch, r.pan) = (steps, pitch, pan);
             });
         }
+        if let Some(step) = bank.audition.filter(|_| !ctx.transport_playing) {
+            audition(ui.ctx(), ctx, clip_id, &ed.working.rows[i], step);
+        }
         let mut action = None;
 
         let wrench = ui.menu_button(icons::ROW_MENU, |ui| {
@@ -480,6 +523,31 @@ fn draw_row(
             apply_row_action(ui.ctx(), ed, i, action);
         }
     });
+}
+
+/// Sounds `step` of `row` as the generator would render it: the row's note moved by the
+/// step's pitch, its velocity and pan, for one step of the row's rate.
+fn audition(
+    egui_ctx: &egui::Context,
+    ctx: &GeneratorPanelCtx<'_>,
+    salt: u64,
+    row: &schrittmacher::Row,
+    step: usize,
+) {
+    let velocity = steps::played_velocity(row.steps[step], row.velocity);
+    if velocity == 0 {
+        return;
+    }
+    let hit = StepHit {
+        note: row.note_of(step),
+        velocity,
+        // The note already carries the pitch.
+        tuning: 0,
+        pan: row.pan[step],
+        beats: f64::from(row.rate.ticks(ctx.meter))
+            / f64::from(crate::midi_generator::TICKS_PER_BEAT),
+    };
+    audition_step(egui_ctx, ctx.audition_tracks, salt, &hit, ctx.tempo_bpm);
 }
 
 fn apply_row_action(ctx: &egui::Context, ed: &mut Editor, i: usize, action: StepTool) {

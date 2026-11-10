@@ -123,34 +123,37 @@ impl SlimphonicApp {
         // A generator editor's context, worked out here because the loop below holds the
         // library: the colour of the track placing it and where the song is in its content.
         let note_key = self.computer_keys.keyboard.note_key();
-        let generator_ctxs: std::collections::HashMap<u64, generator_ui::GeneratorPanelCtx> = self
-            .midi_library
-            .iter()
-            .filter(|c| c.show_piano_roll && c.generator.is_some())
-            .map(|c| {
-                let accent = tracks
-                    .iter()
-                    .find(|t| t.midi_instances.iter().any(|i| i.midi_id == c.id))
-                    .map(track_color)
-                    .unwrap_or_else(|| ctx.style().visuals.selection.bg_fill);
-                // Clip play's cursor is placement-relative for a repeating clip, so
-                // while the song drives, the in-cycle song beat is the marker.
-                let song_beat = song_beat_for.get(&c.id).copied();
-                let preview_beat = preview_beat_for
-                    .filter(|(id, _)| *id == c.id && song_beat.is_none())
-                    .map(|(_, beat)| beat);
-                (
-                    c.id,
-                    generator_ui::GeneratorPanelCtx {
-                        song_beat,
-                        preview_beat,
-                        meter,
-                        accent,
-                        note_key,
-                    },
-                )
-            })
-            .collect();
+        let generator_ctxs: std::collections::HashMap<u64, generator_ui::GeneratorPanelCtx<'_>> =
+            self.midi_library
+                .iter()
+                .filter(|c| c.show_piano_roll && c.generator.is_some())
+                .map(|c| {
+                    let accent = tracks
+                        .iter()
+                        .find(|t| t.midi_instances.iter().any(|i| i.midi_id == c.id))
+                        .map(track_color)
+                        .unwrap_or_else(|| ctx.style().visuals.selection.bg_fill);
+                    // Clip play's cursor is placement-relative for a repeating clip, so
+                    // while the song drives, the in-cycle song beat is the marker.
+                    let song_beat = song_beat_for.get(&c.id).copied();
+                    let preview_beat = preview_beat_for
+                        .filter(|(id, _)| *id == c.id && song_beat.is_none())
+                        .map(|(_, beat)| beat);
+                    (
+                        c.id,
+                        generator_ui::GeneratorPanelCtx {
+                            song_beat,
+                            preview_beat,
+                            meter,
+                            accent,
+                            note_key,
+                            tempo_bpm: self.tempo_bpm,
+                            transport_playing,
+                            audition_tracks: &[],
+                        },
+                    )
+                })
+                .collect();
 
         let mut closed_ids: Vec<u64> = Vec::new();
         let mut space_pressed_for: Option<u64> = None;
@@ -227,8 +230,12 @@ impl SlimphonicApp {
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
                     if let Some(panel_ctx) = generator_ctxs.get(&midi_id) {
+                        let panel_ctx = generator_ui::GeneratorPanelCtx {
+                            audition_tracks: &preview_tracks,
+                            ..*panel_ctx
+                        };
                         generator_outputs
-                            .push((midi_id, generator_ui::window_body(ui, clip, panel_ctx)));
+                            .push((midi_id, generator_ui::window_body(ui, clip, &panel_ctx)));
                         return;
                     }
                     // Which track's instrument this editor plays through; only

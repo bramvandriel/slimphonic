@@ -15,8 +15,8 @@ use crate::midi_clip::MidiClip;
 use crate::midi_generator::{Generator, GeneratorEdit, GeneratorEntry, GeneratorKind};
 
 /// What the window knows that the panel cannot work out itself.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct GeneratorPanelCtx {
+#[derive(Clone, Copy)]
+pub(crate) struct GeneratorPanelCtx<'a> {
     /// The clip's own beat the song is at, through a placement that holds the playhead
     /// (`app_midi::song_to_content_beat`); `None` while stopped or outside every placement.
     pub song_beat: Option<f32>,
@@ -28,9 +28,14 @@ pub(crate) struct GeneratorPanelCtx {
     /// The keyboard layout's root and scale, which spell every note name the way the
     /// piano roll does (`midi_clip::note_name_in_key`).
     pub note_key: Option<crate::midi_clip::NoteKey>,
+    pub tempo_bpm: f32,
+    /// A song, clip audition or clip play is running: a step click then sounds nothing.
+    pub transport_playing: bool,
+    /// The tracks a step click sounds on: the clip's MIDI destination, the piano roll's.
+    pub audition_tracks: &'a [std::sync::Arc<crate::audio::TrackHandle>],
 }
 
-impl GeneratorPanelCtx {
+impl GeneratorPanelCtx<'_> {
     /// The beat the step marker follows, if either transport is running.
     pub(crate) fn marker_beat(&self) -> Option<f32> {
         self.preview_beat.or(self.song_beat)
@@ -64,7 +69,7 @@ pub(crate) struct WindowOutput {
 pub(crate) fn draw_panel(
     ui: &mut egui::Ui,
     clip: &MidiClip,
-    ctx: &GeneratorPanelCtx,
+    ctx: &GeneratorPanelCtx<'_>,
 ) -> PanelOutput {
     debug_assert!(
         clip.generator.is_some(),
@@ -80,7 +85,7 @@ pub(crate) fn draw_panel(
 pub(crate) fn window_body(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
-    ctx: &GeneratorPanelCtx,
+    ctx: &GeneratorPanelCtx<'_>,
 ) -> WindowOutput {
     // Scrolls only if the user makes the window smaller than its measured size.
     let panel = egui::ScrollArea::both()
@@ -166,6 +171,9 @@ pub(crate) fn measured_window_size_in(ctx: egui::Context, kind: GeneratorKind) -
             meter: crate::time_signature::TimeSignature::COMMON,
             accent: ui.visuals().selection.bg_fill,
             note_key: None,
+            tempo_bpm: 120.0,
+            transport_playing: false,
+            audition_tracks: &[],
         };
         draw_panel(ui, &clip, &panel_ctx).size
     });
@@ -191,6 +199,9 @@ mod tests {
             meter: crate::time_signature::TimeSignature::COMMON,
             accent: egui::Color32::WHITE,
             note_key: None,
+            tempo_bpm: 120.0,
+            transport_playing: false,
+            audition_tracks: &[],
         };
         let egui_ctx = egui::Context::default();
         let _ = egui_ctx.run(Default::default(), |c| {
@@ -208,6 +219,9 @@ mod tests {
             meter: crate::time_signature::TimeSignature::COMMON,
             accent: egui::Color32::WHITE,
             note_key: None,
+            tempo_bpm: 120.0,
+            transport_playing: false,
+            audition_tracks: &[],
         };
         assert_eq!(ctx.marker_beat(), Some(1.0));
         let song_only = GeneratorPanelCtx {

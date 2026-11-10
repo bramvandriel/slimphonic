@@ -35,6 +35,34 @@ const WHEEL_LEVEL_STEP: i32 = 5;
 const PIXELS_PER_SEMITONE: f32 = 6.0;
 /// A pan drag moves one 5 % step per this many pixels, on a step and on a note.
 pub(crate) const PIXELS_PER_PAN_STEP: f32 = 4.0;
+
+/// The F1 group of a step row's gestures, shared by every panel that draws one. They are
+/// fixed, whatever the control scheme: a step has no fine mode, copy or selection for the
+/// scheme's modifiers to mean.
+pub(crate) const STEP_SHORTCUTS: (&str, &[(&str, &str)]) = (
+    "Steps",
+    &[
+        (
+            "Click",
+            "Light a step (off, the row's velocity, accent, off); sounds it while stopped",
+        ),
+        ("Right-click", "Clear a step"),
+        ("Drag up / down", "A step's velocity"),
+        (
+            "Alt + wheel",
+            "A lit step's velocity, 5 per notch (1 with the precision modifier)",
+        ),
+        (
+            "Shift + drag up / down",
+            "A step's pitch, a semitone at a time (fixed)",
+        ),
+        (
+            "Shift + drag left / right",
+            "A step's pan, 5 % at a time (fixed)",
+        ),
+        ("Shift + click", "Reset a step's pitch and pan (fixed)"),
+    ],
+);
 const CROSS_DOT_RADIUS: f32 = 1.5;
 
 /// A row's per-step pitch (semitones, ±`PITCH_RANGE`) and pan (5 % steps, ±`PAN_STEPS`),

@@ -19,7 +19,9 @@ struct Window {
     time: f64,
     app: SlimphonicApp,
     clip_id: u64,
-    panel: GeneratorPanelCtx,
+    panel: GeneratorPanelCtx<'static>,
+    /// What a step click sounds on.
+    engine: std::sync::Arc<crate::audio::TrackHandle>,
     last: WindowOutput,
     /// Every text the last frame painted.
     shown: String,
@@ -39,12 +41,16 @@ impl Window {
             time: 0.0,
             app,
             clip_id,
+            engine: crate::audio::TrackHandle::new(1),
             panel: GeneratorPanelCtx {
                 song_beat: None,
                 preview_beat: None,
                 meter: TimeSignature::COMMON,
                 accent: egui::Color32::from_rgb(200, 120, 40),
                 note_key: None,
+                tempo_bpm: 120.0,
+                transport_playing: false,
+                audition_tracks: &[],
             },
             last: WindowOutput::default(),
             shown: String::new(),
@@ -72,7 +78,10 @@ impl Window {
             .iter_mut()
             .find(|c| c.id == self.clip_id)
             .unwrap();
-        let panel = self.panel;
+        let panel = GeneratorPanelCtx {
+            audition_tracks: std::slice::from_ref(&self.engine),
+            ..self.panel
+        };
         let mut output = WindowOutput::default();
         let full = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -161,6 +170,17 @@ impl Window {
         self.plain(vec![button(true, at)]);
         self.plain(vec![button(false, at)]);
         self.plain(Vec::new());
+    }
+
+    fn note_ons(&self) -> Vec<(u8, u8)> {
+        std::iter::from_fn(|| self.engine.pop_live_event())
+            .filter_map(|e| match e {
+                crate::live_events::LiveEvent::NoteOn { note, velocity, .. } => {
+                    Some((note, velocity))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn bar_name(&self) -> String {
@@ -374,6 +394,49 @@ fn clicking_a_step_in_gate_mode_still_edits_the_row() {
 }
 
 #[test]
+fn clicking_a_schrittmacher_step_sounds_it_while_stopped() {
+    let mut w = Window::new();
+    let _ = w.note_ons();
+    let bank = w.rect("bank0");
+    let at = egui::pos2(bank.left() + 5.0, bank.center().y);
+    w.plain(vec![egui::Event::PointerMoved(at)]);
+    w.plain(vec![button(true, at)]);
+    w.plain(vec![button(false, at)]);
+    let row = &w.generator().rows[0];
+    assert_eq!(row.steps[0], NORMAL);
+    assert_eq!(w.note_ons(), vec![(row.note, NORMAL)], "the hit sounds");
+
+    w.panel.transport_playing = true;
+    w.plain(Vec::new());
+    let _ = w.note_ons();
+    w.plain(vec![button(true, at)]);
+    w.plain(vec![button(false, at)]);
+    assert!(w.note_ons().is_empty(), "the song sounds it, not the click");
+}
+
+#[test]
+fn schrittmacher_f1_lists_the_step_gestures() {
+    let mut w = Window::new();
+    assert!(!w.shown.contains("Shift + click"));
+    w.plain(vec![egui::Event::Key {
+        key: egui::Key::F1,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: MODIFIERS_NONE,
+    }]);
+    w.plain(Vec::new());
+    for gesture in [
+        "Steps",
+        "Alt + wheel",
+        "Shift + click",
+        "Schrittmacher Shortcuts",
+    ] {
+        assert!(w.shown.contains(gesture), "F1 lists {gesture:?}");
+    }
+}
+
+#[test]
 fn the_note_selector_commits_a_typed_pitch_class_and_ignores_junk() {
     let mut w = Window::new();
     let before = w.generator().rows[0].note;
@@ -564,6 +627,9 @@ fn the_panel_fits_its_measured_size_and_never_balloons() {
                             meter: TimeSignature::COMMON,
                             accent: ui.visuals().selection.bg_fill,
                             note_key: None,
+                            tempo_bpm: 120.0,
+                            transport_playing: false,
+                            audition_tracks: &[],
                         },
                     )
                     .size;
@@ -605,6 +671,9 @@ fn the_rows_set_the_width_and_the_preset_bar_has_room_for_a_name() {
                         meter: TimeSignature::COMMON,
                         accent: egui::Color32::WHITE,
                         note_key: None,
+                        tempo_bpm: 120.0,
+                        transport_playing: false,
+                        audition_tracks: &[],
                     },
                 )
                 .size;

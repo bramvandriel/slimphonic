@@ -120,7 +120,7 @@ impl Row {
     }
 
     /// Step `i`'s note: the row's note moved by its pitch, inside `NOTE_RANGE`.
-    fn note_of(&self, i: usize) -> u8 {
+    pub(crate) fn note_of(&self, i: usize) -> u8 {
         (i16::from(self.note) + i16::from(self.pitch[i]))
             .clamp(i16::from(*NOTE_RANGE.start()), i16::from(*NOTE_RANGE.end())) as u8
     }
