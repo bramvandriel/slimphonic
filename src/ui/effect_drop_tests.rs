@@ -869,3 +869,103 @@ fn undo_of_a_sidechain_pick_restores_it() {
     app.redo();
     assert_eq!(slot.sidechain_source(), Some(5));
 }
+
+// ---- The pane's height in the whole window ----
+
+/// One frame of every root pane, in `App::ui`'s order.
+fn window_frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+    let time = ctx.input(|i| i.time) + 0.01;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    crate::headless_frame::run_frame(ctx, input, |ui| {
+        let ctx = &ui.ctx().clone();
+        app.handle_effect_drag(ctx);
+        app.refresh_track_layout();
+        app.draw_top_bar(ui);
+        app.draw_file_browser(ui);
+        app.draw_mixer(ui);
+        app.draw_bottom_panel(ui);
+        app.draw_central_panel(ui);
+        if ctx.input(|i| i.pointer.any_released()) {
+            app.dragging = None;
+        }
+    });
+}
+
+fn panel_rect(ctx: &egui::Context, id: &str) -> egui::Rect {
+    egui::PanelState::load(ctx, egui::Id::new(id))
+        .unwrap_or_else(|| panic!("{id} was drawn"))
+        .rect
+}
+
+/// Three idle frames, then the Filters & Effects pane's rect, after checking that no
+/// root pane reaches below the window.
+fn settled_pane(app: &mut SlimphonicApp, ctx: &egui::Context) -> egui::Rect {
+    for _ in 0..3 {
+        window_frame(app, ctx, Vec::new());
+    }
+    for id in ["feedback_row", "file_browser", "mixer", "bottom_panel"] {
+        let bottom = panel_rect(ctx, id).bottom();
+        assert!(
+            bottom <= SCREEN.y,
+            "{id} ends at {bottom}, below the window"
+        );
+    }
+    panel_rect(ctx, "bottom_panel")
+}
+
+/// A click on the pane's background (which turns the Browser to its Effects tab) and an
+/// effect dropped into it leave the pane its height, its bottom on the window's; so does
+/// every Browser tab.
+#[test]
+fn the_effects_pane_keeps_its_height_after_a_click_and_a_drop() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_empty_instrument_track();
+        let chain = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
+        app.select_track(idx);
+        let full = settled_pane(&mut app, &ctx);
+        assert_eq!(full.bottom(), SCREEN.y);
+        assert_eq!(full.height(), super::effects_pane_height(&ctx));
+
+        let bare = egui::pos2(full.right() - 20.0, full.bottom() - 20.0);
+        window_frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(bare), press(bare)],
+        );
+        window_frame(&mut app, &ctx, vec![release(bare)]);
+        assert_eq!(app.left_tab, crate::ui::LeftTab::Effects);
+        assert_eq!(
+            settled_pane(&mut app, &ctx),
+            full,
+            "after a click on the background"
+        );
+
+        let pos = grab(slot_rects(&ctx)[0]);
+        app.dragging = Some(DragPayload::Plugin(bundled(
+            "slimphonic_delay",
+            "delay.clap",
+        )));
+        window_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        window_frame(&mut app, &ctx, vec![release(pos)]);
+        assert_eq!(names(&app, idx).len(), 2, "the drop landed");
+        assert_eq!(settled_pane(&mut app, &ctx), full, "after a drop");
+
+        for tab in [
+            crate::ui::LeftTab::Samples,
+            crate::ui::LeftTab::Instruments,
+            crate::ui::LeftTab::Effects,
+            crate::ui::LeftTab::Clips,
+        ] {
+            app.left_tab = tab;
+            assert_eq!(settled_pane(&mut app, &ctx), full, "on the {tab:?} tab");
+        }
+    });
+}

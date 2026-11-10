@@ -341,6 +341,13 @@ impl SlimphonicApp {
                     self.toggle_playback();
                 }
 
+                // The tab draws in an unallocated child pinned to the rest of the panel: a
+                // list running past it (the Effects tab's "Browse for more" under a full
+                // height list) is clipped there, instead of growing the Browser's rect, which
+                // `Panel::show_inside` adds to the window's root `Ui`, pushing every pane laid
+                // out after it below the window.
+                let body = ui.available_rect_before_wrap();
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(body));
                 match self.left_tab {
                     LeftTab::Samples => self.draw_samples_tab(ui),
 
