@@ -1178,3 +1178,48 @@ fn the_lfo_catches_up_on_the_time_it_slept() {
     }
     assert!(l.iter().any(|s| s.abs() > 0.01), "the note sounds");
 }
+
+/// Voices still sounding (not idle) after the events of one block.
+fn sounding_keys_after(synth: &TestPlugin, events: &[TimedEvent]) -> Vec<u8> {
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    synth.process_events(None, &mut l, &mut r, &EventList::new(events));
+    let audio = unsafe { Plugin::audio_of(synth.ptr()) };
+    let mut keys: Vec<u8> = audio
+        .voices
+        .iter()
+        .filter(|v| !v.env.is_idle())
+        .map(|v| v.note)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+#[test]
+fn a_wildcard_note_off_releases_every_voice_of_that_key() {
+    let synth = new_synth();
+    sounding_keys_after(
+        &synth,
+        &[TimedEvent::On(0, 60, 1.0), TimedEvent::On(0, 64, 1.0)],
+    );
+    sounding_keys_after(&synth, &[TimedEvent::Off(0, -1)]);
+    let audio = unsafe { Plugin::audio_of(synth.ptr()) };
+    let released = audio
+        .voices
+        .iter()
+        .filter(|v| v.env.stage() == envelope::Stage::Release)
+        .count();
+    assert_eq!(released, 2, "a key of -1 addresses every key");
+}
+
+#[test]
+fn a_choke_ends_its_voices() {
+    let synth = new_synth();
+    let on = [TimedEvent::On(0, 60, 1.0), TimedEvent::On(0, 64, 1.0)];
+    assert_eq!(sounding_keys_after(&synth, &on), vec![60, 64]);
+    // The steal fade is 3 ms: the voice is gone by the end of the block.
+    assert_eq!(
+        sounding_keys_after(&synth, &[TimedEvent::Choke(0, 60)]),
+        vec![64]
+    );
+    assert!(sounding_keys_after(&synth, &[TimedEvent::Choke(0, -1)]).is_empty());
+}

@@ -25,8 +25,8 @@
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, returns_true, stream_write_all, write_c_string, Instance,
-    MainThreadCell, ParamSpec, PluginInfo, PluginParams,
+    does_nothing, ext, ext_lookup, note_events, param_values, returns_true, stream_write_all,
+    write_c_string, Instance, MainThreadCell, NoteEvent, ParamSpec, PluginInfo, PluginParams,
 };
 use physmod_core::canvas;
 use physmod_core::instrument::{self, Instrument, NoteMatch};
@@ -479,87 +479,51 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             audio.instrument.transport_started(0);
         }
         audio.was_playing = playing;
-        if !proc.in_events.is_null() {
-            let list = &*proc.in_events;
-            let n = (list.size)(proc.in_events);
-            for i in 0..n {
-                let header = (list.get)(proc.in_events, i);
-                if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID {
-                    continue;
-                }
-                let time = (*header).time;
+        for (time, id, value) in param_values(proc.in_events) {
+            shared.set_value(id, value);
+            if let Some(i) = params::index_of(id) {
+                let v = shared.values[i].get();
+                audio.applied[i] = v;
                 let inst = &mut audio.instrument;
-                match (*header).event_type {
-                    CLAP_EVENT_PARAM_VALUE => {
-                        let ev = &*(header as *const ClapEventParamValue);
-                        shared.set_value(ev.param_id, ev.value);
-                        if let Some(i) = params::index_of(ev.param_id) {
-                            let v = shared.values[i].get();
-                            audio.applied[i] = v;
-                            inst.set_key_vel_detached(ev.param_id, shared.is_detached(ev.param_id));
-                            inst.set_param_at(ev.param_id, v, time);
-                        }
+                inst.set_key_vel_detached(id, shared.is_detached(id));
+                inst.set_param_at(id, v, time);
+            }
+        }
+        for (time, event) in note_events(proc.in_events) {
+            let inst = &mut audio.instrument;
+            match event {
+                NoteEvent::On {
+                    key,
+                    channel,
+                    note_id,
+                    velocity,
+                } => inst.note_on_with(key, channel, note_id, velocity, time),
+                NoteEvent::Off(note) => inst.note_off_matching(physmod_match(note), time),
+                NoteEvent::Choke(note) => inst.choke(physmod_match(note), time),
+                NoteEvent::Expression { .. } => {}
+                // Raw MIDI that is not a note: all-notes-off, pitch bend, the
+                // mod wheel and the sustain pedal (the host's way for the
+                // last three).
+                NoteEvent::Midi([status, key, velocity]) => match status & 0xf0 {
+                    // Channel-wide on this instrument (one set of voices):
+                    // the 14-bit bend and the mod wheel.
+                    0xe0 => {
+                        let (lsb, msb) = (key as u16, velocity as u16 & 0x7f);
+                        let value = (msb << 7 | lsb) as f64;
+                        inst.pitch_bend((value - 8192.0) / 8192.0, time);
                     }
-                    CLAP_EVENT_NOTE_ON => {
-                        let ev = &*(header as *const ClapEventNote);
-                        // A note-on names one key; a wildcard there is a
-                        // host bug with nothing to play.
-                        if (0..128).contains(&ev.key) {
-                            let id = (ev.note_id >= 0).then_some(ev.note_id);
-                            inst.note_on_with(ev.key as u8, ev.channel, id, ev.velocity, time);
-                        }
-                    }
-                    CLAP_EVENT_NOTE_OFF => {
-                        let ev = &*(header as *const ClapEventNote);
-                        if let Some(m) = note_match(ev) {
-                            inst.note_off_matching(m, time);
-                        }
-                    }
-                    CLAP_EVENT_NOTE_CHOKE => {
-                        let ev = &*(header as *const ClapEventNote);
-                        if let Some(m) = note_match(ev) {
-                            inst.choke(m, time);
-                        }
-                    }
-                    CLAP_EVENT_MIDI => {
-                        // Raw MIDI: notes (for hosts that send them this way),
-                        // all-notes-off, pitch bend, the mod wheel and the sustain
-                        // pedal (the host's way for the last three).
-                        let ev = &*(header as *const ClapEventMidi);
-                        let [status, key, velocity] = ev.data;
-                        let (key, channel) = (key & 0x7f, (status & 0x0f) as i16);
-                        let on_channel = NoteMatch {
-                            key: Some(key),
-                            channel: Some(channel),
-                            note_id: None,
-                        };
-                        match status & 0xf0 {
-                            0x90 if velocity > 0 => {
-                                inst.note_on_with(key, channel, None, velocity as f64 / 127.0, time)
-                            }
-                            0x80 | 0x90 => inst.note_off_matching(on_channel, time),
-                            // Channel-wide on this instrument (one set of
-                            // voices): the 14-bit bend and the mod wheel.
-                            0xe0 => {
-                                let (lsb, msb) = (key as u16, velocity as u16 & 0x7f);
-                                let value = (msb << 7 | lsb) as f64;
-                                inst.pitch_bend((value - 8192.0) / 8192.0, time);
-                            }
-                            0xb0 if key == 1 => inst.mod_wheel(velocity as f64 / 127.0, time),
-                            0xb0 if key == 64 => inst.sustain_pedal(velocity >= 64, time),
-                            0xb0 if key == 67 => inst.una_corda(velocity >= 64, time),
-                            0xb0 if key == 123 => inst.note_off_matching(
-                                NoteMatch {
-                                    channel: Some(channel),
-                                    ..NoteMatch::all()
-                                },
-                                time,
-                            ),
-                            _ => {}
-                        }
-                    }
+                    0xb0 if key == 1 => inst.mod_wheel(velocity as f64 / 127.0, time),
+                    0xb0 if key == 64 => inst.sustain_pedal(velocity >= 64, time),
+                    0xb0 if key == 67 => inst.una_corda(velocity >= 64, time),
+                    0xb0 if key == 123 => inst.note_off_matching(
+                        NoteMatch {
+                            channel: Some((status & 0x0f) as i16),
+                            ..NoteMatch::all()
+                        },
+                        time,
+                    ),
                     _ => {}
-                }
+                },
             }
         }
 
@@ -594,20 +558,14 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     })
 }
 
-/// A CLAP note-off/choke's addressing: `-1` in key, channel or note id is
-/// a wildcard. `None` for a key outside 0..128 that isn't the wildcard
-/// (nothing can match it).
-fn note_match(ev: &ClapEventNote) -> Option<NoteMatch> {
-    let key = match ev.key {
-        -1 => None,
-        k if (0..128).contains(&k) => Some(k as u8),
-        _ => return None,
-    };
-    Some(NoteMatch {
-        key,
-        channel: (ev.channel >= 0).then_some(ev.channel),
-        note_id: (ev.note_id >= 0).then_some(ev.note_id),
-    })
+/// The shared reader's address as `physmod_core` takes it (that crate cannot
+/// depend on the plugin support; the fields are the same three wildcards).
+fn physmod_match(m: clap_plugin_support::NoteMatch) -> NoteMatch {
+    NoteMatch {
+        key: m.key,
+        channel: m.channel,
+        note_id: m.note_id,
+    }
 }
 
 // clap.state: JSON through an explicit schema (the project's convention:
@@ -1018,7 +976,7 @@ clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap_test_host::{TestPlugin, TimedEvent};
+    use clap_test_host::{EventList, TestPlugin, TimedEvent};
 
     /// Once warmed up, `process` neither allocates nor frees, with notes
     /// and every param moving mid-block.
@@ -1550,6 +1508,52 @@ mod tests {
         let (_, v) = process_notes(&plugin, &[], None, 512);
         // Note 3 is released (still ringing), note 1 choked.
         assert_eq!(v, 1);
+    }
+
+    /// The note-ends (id, channel, key) sent over `blocks` silent blocks, sorted.
+    fn rung_down(plugin: &TestPlugin, blocks: usize) -> Vec<(i32, i16, i16)> {
+        for _ in 0..blocks {
+            process_notes(plugin, &[], None, 1_024);
+        }
+        let mut ends = take_note_ends();
+        ends.sort_unstable();
+        ends
+    }
+
+    #[test]
+    fn a_wildcard_note_off_releases_every_voice_of_that_key() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        take_note_ends();
+        let on = |key, id| note_event(CLAP_EVENT_NOTE_ON, key, 0, id);
+        process_notes(&plugin, &[on(60, 1), on(64, 2)], None, 256);
+        // Key, channel and id all wildcards: both notes release and end.
+        let off = note_event(CLAP_EVENT_NOTE_OFF, -1, -1, -1);
+        process_notes(&plugin, &[off], None, 256);
+        assert_eq!(rung_down(&plugin, 40), vec![(1, 0, 60), (2, 0, 64)]);
+    }
+
+    #[test]
+    fn a_choke_ends_its_voices_and_reports_note_end() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        take_note_ends();
+        let on = |key, id| note_event(CLAP_EVENT_NOTE_ON, key, 0, id);
+        process_notes(&plugin, &[on(60, 1), on(64, 2)], None, 256);
+        let choke = note_event(CLAP_EVENT_NOTE_CHOKE, 60, -1, -1);
+        process_notes(&plugin, &[choke], None, 256);
+        assert_eq!(rung_down(&plugin, 4), vec![(1, 0, 60)], "64 plays on");
+    }
+
+    #[test]
+    fn a_midi_note_on_and_off_play_and_release_a_voice() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        take_note_ends();
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let midi = |status| EventList::new(&[TimedEvent::Midi(0, status, 64, 100)]);
+        plugin.process_events(None, &mut l, &mut r, &midi(0x90));
+        assert!(l.iter().any(|s| s.abs() > 0.0), "the note sounds");
+        assert!(rung_down(&plugin, 4).is_empty(), "held, not ended");
+        plugin.process_events(None, &mut l, &mut r, &midi(0x80));
+        assert_eq!(rung_down(&plugin, 40).len(), 1, "released, then ended");
     }
 
     /// A plain MIDI-style off (key and channel, id -1) answers one on: a

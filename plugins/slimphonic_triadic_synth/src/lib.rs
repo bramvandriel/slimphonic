@@ -104,8 +104,9 @@ mod voice;
 use chaos_osc::Calibrations;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, host_extension, host_transport, request_callback, returns_true,
-    write_c_string, HostTransport, Instance, ParamSpec, PluginInfo, PluginParams, SleepGap,
+    does_nothing, ext, ext_lookup, host_extension, host_transport, note_events, param_values,
+    request_callback, returns_true, write_c_string, HostTransport, Instance, NoteEvent, ParamSpec,
+    PluginInfo, PluginParams, SleepGap,
 };
 use comb::{CombLines, CombSettings};
 use dsp::{pow2, FadeSettings, NoiseSlope};
@@ -564,49 +565,44 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // Events land on their own frame: the block is rendered up to each
         // one's `time` before it applies (CLAP delivers them time-ordered).
         let mut rendered = 0usize;
-        if !proc.in_events.is_null() {
-            let events = &*proc.in_events;
-            for i in 0..(events.size)(proc.in_events) {
-                let header = (events.get)(proc.in_events, i);
-                if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID {
+        // Params and notes are two time-ordered streams; walk them as one, a
+        // param before a note of the same frame, so the note plays with it.
+        let mut params = param_values(proc.in_events).peekable();
+        let mut notes = note_events(proc.in_events).peekable();
+        loop {
+            let time = match (params.peek(), notes.peek()) {
+                (None, None) => break,
+                (Some(p), Some(n)) => p.0.min(n.0),
+                (Some(p), None) => p.0,
+                (None, Some(n)) => n.0,
+            };
+            if let Some((out_l, out_r)) = output.as_mut() {
+                let at = (time as usize).clamp(rendered, out_l.len());
+                if at > rendered {
+                    inst.render(&mut out_l[rendered..at], &mut out_r[rendered..at]);
+                    rendered = at;
+                }
+            }
+            if params.peek().is_some_and(|p| p.0 == time) {
+                let Some((_, id, value)) = params.next() else {
                     continue;
-                }
-                if let Some((out_l, out_r)) = output.as_mut() {
-                    let at = ((*header).time as usize).clamp(rendered, out_l.len());
-                    if at > rendered {
-                        inst.render(&mut out_l[rendered..at], &mut out_r[rendered..at]);
-                        rendered = at;
+                };
+                if let Some(slot) = inst.p.get_mut(id as usize) {
+                    *slot = value;
+                    shared.set_value(id, value);
+                    match id as usize {
+                        PARAM_VOICES => inst.enforce_voice_limit(),
+                        PARAM_VOICE_MODE => inst.follow_voice_mode(),
+                        _ => {}
                     }
                 }
-                match (*header).event_type {
-                    CLAP_EVENT_PARAM_VALUE => {
-                        let ev = &*(header as *const ClapEventParamValue);
-                        // A non-finite value (only host arithmetic can
-                        // make one) is dropped, as `flush` drops it.
-                        let value = inst.p.get_mut(ev.param_id as usize);
-                        if let Some(value) = value.filter(|_| ev.value.is_finite()) {
-                            *value = ev.value;
-                            shared.set_value(ev.param_id, ev.value);
-                            match ev.param_id as usize {
-                                PARAM_VOICES => inst.enforce_voice_limit(),
-                                PARAM_VOICE_MODE => inst.follow_voice_mode(),
-                                _ => {}
-                            }
-                        }
-                    }
-                    CLAP_EVENT_NOTE_ON => {
-                        let ev = &*(header as *const ClapEventNote);
-                        inst.note_on(ev.key, ev.velocity);
-                    }
-                    CLAP_EVENT_NOTE_OFF => {
-                        let ev = &*(header as *const ClapEventNote);
-                        inst.note_off(ev.key);
-                    }
-                    CLAP_EVENT_MIDI => {
-                        let ev = &*(header as *const ClapEventMidi);
-                        inst.midi(ev.data);
-                    }
-                    _ => {}
+            } else if let Some((_, event)) = notes.next() {
+                match event {
+                    NoteEvent::On { key, velocity, .. } => inst.note_on(key, velocity),
+                    NoteEvent::Off(note) => inst.note_off(note.key),
+                    NoteEvent::Choke(note) => inst.choke(note.key),
+                    NoteEvent::Midi(data) => inst.midi(data),
+                    NoteEvent::Expression { .. } => {}
                 }
             }
         }

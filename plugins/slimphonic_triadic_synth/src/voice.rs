@@ -374,22 +374,51 @@ impl AudioState {
         glide_frames(self.p[PARAM_GLIDE], self.sample_rate_or_default())
     }
 
-    pub(crate) fn note_on(&mut self, key: i16, velocity: f64) {
+    pub(crate) fn note_on(&mut self, key: u8, velocity: f64) {
         match self.voice_mode {
             VoiceMode::Poly => self.poly_note_on(key, velocity),
-            mode => self.mono_note_on(mode, key as u8, velocity),
+            mode => self.mono_note_on(mode, key, velocity),
         }
     }
 
-    pub(crate) fn note_off(&mut self, key: i16) {
+    /// Releases the notes on `key` (`None`: every key). Voices carry a key
+    /// only, so a channel or note id in the address is not matched.
+    pub(crate) fn note_off(&mut self, key: Option<u8>) {
         if self.voice_mode.is_mono() {
-            self.mono_note_off(key as u8);
+            match key {
+                Some(key) => self.mono_note_off(key),
+                None => {
+                    self.note_stack.clear();
+                    if let Some(idx) = self.mono_voice {
+                        let v = &self.voices[idx];
+                        if v.is_sounding() && v.env.stage() != Stage::Release {
+                            self.release_voice(idx);
+                        }
+                    }
+                }
+            }
             return;
         }
         for idx in 0..VOICE_SLOTS {
             let voice = &self.voices[idx];
-            if voice.note == key as u8 && voice.is_sounding() {
+            if voice.is_sounding() && key.is_none_or(|k| voice.note == k) {
                 self.release_voice(idx);
+            }
+        }
+    }
+
+    /// Ends the notes on `key` (`None`: every key) now, with no release: the
+    /// 3 ms steal fade, so it does not click. The synth sends no note-end
+    /// events, so there is nothing to report.
+    pub(crate) fn choke(&mut self, key: Option<u8>) {
+        match key {
+            Some(key) => self.note_stack.remove(key),
+            None => self.note_stack.clear(),
+        }
+        for idx in 0..VOICE_SLOTS {
+            let voice = &self.voices[idx];
+            if voice.is_sounding() && key.is_none_or(|k| voice.note == k) {
+                self.steal(idx);
             }
         }
     }
@@ -405,7 +434,7 @@ impl AudioState {
     }
 
     /// Poly: a voice per note, under the Voices cap.
-    fn poly_note_on(&mut self, key: i16, velocity: f64) {
+    fn poly_note_on(&mut self, key: u8, velocity: f64) {
         // Glide from the last note while anything still sounds.
         let frames = self.glide_frames();
         let anything_sounds = self.voices.iter().any(|v| !v.env.is_idle());
@@ -416,14 +445,14 @@ impl AudioState {
         // One held voice per key (see the top of this file).
         for idx in 0..VOICE_SLOTS {
             let v = &self.voices[idx];
-            if v.is_sounding() && v.note == key as u8 && v.env.stage() != Stage::Release {
+            if v.is_sounding() && v.note == key && v.env.stage() != Stage::Release {
                 self.steal(idx);
             }
         }
         // Room for this note under the cap.
         self.steal_down_to(voice_limit(self.p[PARAM_VOICES]) - 1);
-        self.start_voice(key as u8, velocity, glide_from);
-        self.poly_glide_from = Some(key as u8 as f64);
+        self.start_voice(key, velocity, glide_from);
+        self.poly_glide_from = Some(key as f64);
     }
 
     /// Mono and Legato: the one voice (see the top of this file).

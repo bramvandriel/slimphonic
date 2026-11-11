@@ -1439,9 +1439,6 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     })
 }
 
-/// Sends a `CLAP_EVENT_NOTE_END` for `(note, note_id)` at `time`. A host
-/// that tracks note ids matches on it; one that doesn't (this host sends
-/// `-1`) falls back to `key`/`channel`.
 /// Moves `voices` to `notes` stamped `time`, while `notes` has room: a note-end
 /// lost past it is better than an allocation in `process`.
 fn collect_finished(voices: &mut Vec<(u8, i64)>, notes: &mut Vec<(u32, u8, i64)>, time: u32) {
@@ -1449,6 +1446,9 @@ fn collect_finished(voices: &mut Vec<(u8, i64)>, notes: &mut Vec<(u32, u8, i64)>
     notes.extend(voices.drain(..).take(room).map(|(n, id)| (time, n, id)));
 }
 
+/// Sends a `CLAP_EVENT_NOTE_END` for `(note, note_id)` at `time`. A host
+/// that tracks note ids matches on it; one that doesn't (this host sends
+/// `-1`) falls back to `key`/`channel`.
 unsafe fn send_note_end(out_events: *const ClapOutputEvents, time: u32, note: u8, note_id: i64) {
     if out_events.is_null() {
         return;
