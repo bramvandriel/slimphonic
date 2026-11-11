@@ -116,6 +116,8 @@ pub(super) fn draw_effect_editor_window(
     let mut keys_feed = crate::computer_keyboard::KeyboardFeed::default();
     ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
         let ctx = &ui.ctx().clone();
+        // Everything this window draws, the bar's Mix knob included, edits into its history.
+        let edits = EditScope::enter();
         window_placements.observe(
             placement_key,
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
@@ -229,7 +231,6 @@ pub(super) fn draw_effect_editor_window(
         } else {
             any_gui_destroyed_at
         };
-        let values_before = ParamUndo::snapshot(&slot.controls);
         egui::CentralPanel::default().show_inside(ui, |ui| {
             // Host-drawn panel content gets `theme::plugin_visuals()` in
             // the owner's accent; a plugin's own native GUI is unaffected.
@@ -340,7 +341,7 @@ pub(super) fn draw_effect_editor_window(
                 }
             });
         });
-        observe_param_edits(ctx, &mut param_undo, &values_before, &slot.controls);
+        absorb_edits(ctx, &mut param_undo, edits, &slot.controls);
         if ctx.input(|i| i.viewport().close_requested()) {
             close_requested = true;
         }

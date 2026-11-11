@@ -1019,7 +1019,7 @@ pub(crate) fn shows_preset_bar(texts: &[String]) -> bool {
 mod tests {
     use super::*;
     use crate::effects::find_control;
-    use crate::param_undo::{GestureInput, ParamUndo};
+    use crate::param_undo::{EditScope, GestureInput, ParamUndo};
     use crate::ui::effects_ui::InstrumentPresetHost;
     use crate::ui::panel_probe::probe_frame;
     use std::sync::Arc;
@@ -1130,10 +1130,10 @@ mod tests {
 
         let mut undo = ParamUndo::default();
         undo.bind(controls);
-        let before = ParamUndo::snapshot(controls);
+        let scope = EditScope::enter();
         assert!(load(&path, &target));
         undo.record_state_before(host.replaced.take().expect("undo state"), 0.0);
-        undo.observe(&before, controls, GestureInput::default());
+        undo.absorb(scope.finish(), controls, GestureInput::default());
         assert_eq!(slider.value.get(), -0.77);
         assert_eq!(detached(&host.save_state().unwrap()), 1, "loaded detached");
         assert!(host.status.take().is_none(), "nothing to report");
@@ -1312,14 +1312,14 @@ mod tests {
         let mut undo = ParamUndo::default();
         undo.bind(target.controls);
         let mut step = |forward: bool| {
-            let before = ParamUndo::snapshot(target.controls);
             let mut loaded = false;
-            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-                egui::CentralPanel::default().show_inside(ui, |ui| {
-                    loaded = step_and_load(ui, &target, open_id, last_id, forward);
+            undo.frame(target.controls, GestureInput::default(), || {
+                let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                    egui::CentralPanel::default().show_inside(ui, |ui| {
+                        loaded = step_and_load(ui, &target, open_id, last_id, forward);
+                    });
                 });
             });
-            undo.observe(&before, target.controls, GestureInput::default());
             loaded
         };
         assert!(step(true));
@@ -1473,7 +1473,7 @@ mod tests {
             controls,
             host: Some(host),
         };
-        let before = ParamUndo::snapshot(controls);
+        let scope = EditScope::enter();
         let mut action = Some(action);
         let _ = crate::headless_frame::run_frame(ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
@@ -1493,7 +1493,7 @@ mod tests {
             now,
             ..Default::default()
         };
-        undo.observe(&before, controls, input);
+        undo.absorb(scope.finish(), controls, input);
     }
 
     fn factory_path(name: &str) -> PathBuf {

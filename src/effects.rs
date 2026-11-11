@@ -1144,6 +1144,8 @@ impl EffectSlot {
     pub fn toggle_bypass_by_user(&self) {
         match self.own_bypass() {
             Some(control) => {
+                // The click is its own app undo step (`EffectStep::Bypass`), not a parameter's.
+                let _own_step = crate::param_undo::EditScope::enter();
                 crate::parameters::apply_user_edit(control, control.on_value(!control.is_on()))
             }
             None => {

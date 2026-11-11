@@ -254,6 +254,43 @@ fn windows_check_known_names_only_existing_files() {
     }
 }
 
+/// Undo comes with the control (`param_undo`'s `EditScope`): no window copies every value
+/// before it draws and diffs after.
+#[test]
+fn no_caller_takes_a_param_snapshot() {
+    fn walk(dir: &Path, needles: &[String; 2], hits: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, needles, hits);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.ends_with("source_audit.rs")
+            {
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in source.lines().enumerate() {
+                    if needles.iter().any(|needle| line.contains(needle)) {
+                        hits.push(format!("{}:{}", path.display(), n + 1));
+                    }
+                }
+            }
+        }
+    }
+    let needles = [
+        ["ParamUndo::", "snapshot"].concat(),
+        ["observe_", "param_edits"].concat(),
+    ];
+    let mut hits = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &needles,
+        &mut hits,
+    );
+    assert!(
+        hits.is_empty(),
+        "a value snapshot around a draw; open an EditScope instead: {hits:?}"
+    );
+}
+
 /// The VST3 bundle's binary folder is a fact of `plugin_library::bundle_binary`; a second
 /// copy of the literal would drift from the table.
 #[test]

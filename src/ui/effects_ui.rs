@@ -38,7 +38,7 @@ use super::widgets::{
 use super::window_placement::{EditorWindow, WindowPlacements};
 use super::wrapper_overlay::{BarLayer, PickerItem};
 use crate::clap_host::ClapMenuItem;
-use crate::param_undo::{GestureInput, ParamUndo};
+use crate::param_undo::{EditScope, GestureInput, ParamUndo};
 use crate::{
     blend_color, effects, parameters, theme, truncate_label, AnyPluginInfo, DragPayload,
     InstrumentHandle, InstrumentSlot, RouteTarget, SlimphonicApp,
@@ -91,15 +91,15 @@ pub(crate) fn effect_owner_accent(
     track.map(track_color).unwrap_or(visuals.selection.bg_fill)
 }
 
-/// Folds this frame's panel edits into the editor window's own undo
-/// history (`param_undo`), from that window's own input.
-fn observe_param_edits(
+/// Folds the edits `scope` collected this frame into the editor window's
+/// own undo history (`param_undo`), from that window's own input.
+fn absorb_edits(
     ctx: &egui::Context,
     undo: &mut ParamUndo,
-    before: &[f32],
+    scope: EditScope,
     controls: &[effects::EffectControl],
 ) {
-    if undo.observe(before, controls, GestureInput::from_ctx(ctx)) {
+    if undo.absorb(scope.finish(), controls, GestureInput::from_ctx(ctx)) {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(
             crate::param_undo::SCROLL_SETTLE_SECS,
         ));

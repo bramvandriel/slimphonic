@@ -942,7 +942,6 @@ pub(super) mod tests {
         }
 
         fn frame_with(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
-            let before = crate::param_undo::ParamUndo::snapshot(&self.controls);
             self.time += 0.05;
             let input = egui::RawInput {
                 events,
@@ -960,6 +959,7 @@ pub(super) mod tests {
                 &mut self.inspected,
                 self.typing,
             );
+            let scope = crate::param_undo::EditScope::enter();
             let _ = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
                 let ctx = &ui.ctx().clone();
                 egui::Area::new(egui::Id::new("rig"))
@@ -975,7 +975,7 @@ pub(super) mod tests {
                     });
             });
             let input = crate::param_undo::GestureInput::from_ctx(&self.ctx);
-            self.undo.observe(&before, &self.controls, input);
+            self.undo.absorb(scope.finish(), &self.controls, input);
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) {

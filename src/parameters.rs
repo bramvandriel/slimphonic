@@ -310,12 +310,27 @@ pub(crate) fn apply_user_edit(control: &effects::EffectControl, value: f32) {
 
 /// `apply_user_edit`, with the touch optional: a hardware controller moves
 /// a linked knob without becoming "the last touched parameter", so turning
-/// it never steals the pending Link pair.
+/// it never steals the pending Link pair. A touch also marks a user gesture: only
+/// that is reported to the draw's undo scope (a linked move has its own entry,
+/// `app_midi_links.rs`).
 pub(crate) fn apply_edit(control: &effects::EffectControl, value: f32, touch: bool) {
+    if touch {
+        write_recorded(control, value);
+        record_control_touch(control);
+    } else {
+        control.latch_automation_override();
+        control.value.set(value);
+    }
+}
+
+/// A value the user set without touching a control (a preset load): latched and written like
+/// a knob's edit, and reported to the draw's undo scope (`param_undo::note_edit`).
+pub(crate) fn write_recorded(control: &effects::EffectControl, value: f32) {
+    let before = control.value.get();
     control.latch_automation_override();
     control.value.set(value);
-    if touch {
-        record_control_touch(control);
+    if before != value {
+        crate::param_undo::note_edit(control, before);
     }
 }
 
@@ -413,7 +428,7 @@ pub(crate) fn take_pending_touch() -> Option<PendingTouch> {
 /// control; `None` (with `fallback_name`) if the control is gone.
 pub(crate) fn resolve_control_touch(
     tracks: &[Track],
-    master_effects: &effects::EffectChain,
+    master_effects: Option<&effects::EffectChain>,
     weak: &Weak<atomic_value::AtomicF32>,
     fallback_name: &str,
 ) -> (Option<ParameterId>, String) {
@@ -460,7 +475,7 @@ pub(crate) fn resolve_control_touch(
             }
         }
     }
-    {
+    if let Some(master_effects) = master_effects {
         let slots = master_effects.snapshot();
         for slot in slots.iter() {
             if let Some((index, ctl)) = slot

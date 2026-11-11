@@ -3163,7 +3163,6 @@ mod tests {
         let mut time = 0.0;
         let mut frame = |events: Vec<egui::Event>, undo: &mut crate::param_undo::ParamUndo| {
             time += 0.05;
-            let before = crate::param_undo::ParamUndo::snapshot(&controls);
             let input = egui::RawInput {
                 events,
                 time: Some(time),
@@ -3173,13 +3172,14 @@ mod tests {
                 )),
                 ..Default::default()
             };
+            let scope = crate::param_undo::EditScope::enter();
             let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     draw_luthier_panel(ui, &controls, None, 4, None);
                 });
             });
-            undo.observe(
-                &before,
+            undo.absorb(
+                scope.finish(),
                 &controls,
                 crate::param_undo::GestureInput::from_ctx(&ctx),
             );

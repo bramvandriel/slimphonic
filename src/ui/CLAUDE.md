@@ -140,7 +140,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/generic_panel_tests.rs` | Test-only: the one generic panel: parameter order, rows, many parameters, keep-on-one-core. |
 | `ui/effects_ui/chain_pane_tests.rs` | Test-only: the effect chain pane: knob tapers and the mini curve slots. |
 | `ui/effects_ui/source_pickers_tests.rs` | Test-only: the sidechain picker. |
-| `ui/effects_ui/effects_ui_tests.rs` | Test-only: undo events from the effects pane. |
+| `ui/effects_ui/effects_ui_tests.rs` | Test-only: undo events from the effects pane, and a pane knob's drag as one main-window undo step. |
 | `ui/effects_ui/native_gui_service_tests.rs` | Test-only: the native GUI service. |
 | `ui/parametric_eq_ui/analyzer_tests.rs` | Test-only: the EQ analyzer draws continuously across the FFT crossover and band-width seams. |
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |

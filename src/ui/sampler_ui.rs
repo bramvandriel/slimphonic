@@ -2771,14 +2771,15 @@ mod panel_tests {
         ];
         frames.extend((0..200).map(|_| Vec::new()));
         for events in frames {
-            let before = ParamUndo::snapshot(&controls);
-            h.run(events);
-            undo.observe(
-                &before,
+            let time = h.time;
+            undo.frame(
                 &controls,
                 GestureInput {
-                    now: h.time,
+                    now: time,
                     ..Default::default()
+                },
+                || {
+                    h.run(events);
                 },
             );
             if h.status.is_some() {

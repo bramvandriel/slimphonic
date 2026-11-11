@@ -147,6 +147,10 @@ pub(crate) struct AppSnapshot {
     song: SongSettings,
     /// Files Clean Up has parked in `samples/.cleaned/`; restoring reconciles the disk.
     parked_samples: Vec<crate::project::ParkedSample>,
+    /// Plugin parameters a main-window gesture changed, with the value the step
+    /// restores (empty in every other checkpoint): written as user edits, and the
+    /// values they replaced go to the reverse step (`restore_params`).
+    params: Vec<(crate::parameters::ParameterId, f32)>,
 }
 
 /// The project-wide values that have no track to live on. Master volume and pan travel
@@ -496,6 +500,70 @@ impl SlimphonicApp {
             links: self.links.clone(),
             song: self.song_settings(),
             parked_samples: self.save.parked_samples.clone(),
+            params: Vec::new(),
+        }
+    }
+
+    /// Runs `draw`, the main window's panels, so that every plugin parameter the user edits in
+    /// them is one app undo step per gesture (`param_undo`'s scope and gesture rule), next
+    /// to the Mixer knobs' steps. An editor window draws inside its own scope instead.
+    pub(crate) fn with_main_window_edits(
+        &mut self,
+        ctx: &egui::Context,
+        draw: impl FnOnce(&mut Self),
+    ) {
+        let scope = crate::param_undo::EditScope::enter();
+        draw(self);
+        let input = crate::param_undo::GestureInput::from_ctx(ctx);
+        self.param_gesture.fold(scope.finish(), input);
+        match self.param_gesture.phase(input) {
+            crate::param_undo::Phase::Over => self.commit_param_gesture(),
+            crate::param_undo::Phase::Settling => ctx.request_repaint_after(
+                std::time::Duration::from_secs_f64(crate::param_undo::SCROLL_SETTLE_SECS),
+            ),
+            crate::param_undo::Phase::Held => {}
+        }
+    }
+
+    /// Ends the main window's parameter gesture as one undo step: a checkpoint of the current
+    /// state carrying the values the gesture started from.
+    pub(crate) fn commit_param_gesture(&mut self) {
+        let gesture = std::mem::take(&mut self.param_gesture);
+        let master = self.audio.as_ref().map(|a| &*a.master_effects);
+        let params: Vec<_> = gesture
+            .into_changed()
+            .filter_map(|edit| {
+                let (id, _) = crate::parameters::resolve_control_touch(
+                    &self.tracks,
+                    master,
+                    &Arc::downgrade(edit.cell()),
+                    "",
+                );
+                Some((id?, edit.before()))
+            })
+            .collect();
+        if !params.is_empty() {
+            let mut snapshot = self.snapshot_tracks();
+            snapshot.params = params;
+            self.push_app_undo_snapshot(snapshot);
+        }
+    }
+
+    /// Puts the checkpoint's parameters back as user edits (automation leaves them alone), and
+    /// keeps the values they replace for the reverse step.
+    fn restore_params(
+        &self,
+        params: &[(crate::parameters::ParameterId, f32)],
+        outgoing: &mut AppSnapshot,
+    ) {
+        // Dropped unread: a restore is no new edit.
+        let _undo_is_no_edit = crate::param_undo::EditScope::enter();
+        let master = self.audio.as_ref().map(|a| &*a.master_effects);
+        for &(id, value) in params {
+            if let Some(control) = crate::parameters::control_of(&self.tracks, master, id) {
+                outgoing.params.push((id, control.value.get()));
+                crate::parameters::apply_user_edit(&control, value);
+            }
         }
     }
 
@@ -615,6 +683,8 @@ impl SlimphonicApp {
 
     /// `push_app_undo` with a checkpoint already taken.
     pub(crate) fn push_app_undo_snapshot(&mut self, snapshot: AppSnapshot) {
+        // A parameter gesture still settling came first: its step goes under this one.
+        self.commit_param_gesture();
         // Inside `as_one_undo_step`, its own checkpoint already covers it.
         if self.app_undo_group_depth > 0 {
             return;
@@ -858,6 +928,7 @@ impl SlimphonicApp {
     /// `outgoing` (the entry for the other stack), so the reverse step
     /// restores them fully.
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
+        self.restore_params(&snapshot.params, outgoing);
         self.song_loop.range = snapshot.loop_range;
         self.reconcile_parked_samples(snapshot.parked_samples);
         let song = snapshot.song;
@@ -1187,6 +1258,7 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn undo(&mut self) {
+        self.commit_param_gesture();
         if let Some(snapshot) = self.app_undo_stack.pop() {
             let mut current = self.snapshot_tracks();
             // Before the restore, which may report a problem of its own.
@@ -1201,6 +1273,7 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn redo(&mut self) {
+        self.commit_param_gesture();
         if let Some(snapshot) = self.app_redo_stack.pop() {
             let mut current = self.snapshot_tracks();
             self.status.info("Redo");
@@ -1946,7 +2019,7 @@ mod unsaved_rule_tests {
         assert!(
             unsaved_after(&mut a, |_| {
                 param.record_state_before(vec![1], 0.0);
-                param.observe(&[], &[], up);
+                param.absorb(Vec::new(), &[], up);
             }),
             "param_undo push"
         );

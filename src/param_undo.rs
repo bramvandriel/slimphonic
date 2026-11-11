@@ -1,16 +1,21 @@
-//! Per-editor-window undo of a plugin's parameter values: each
-//! instrument or effect editor window keeps its own history of the edits
-//! made in the panel it draws (a bundled plugin's panel or the generic
-//! sliders), so Ctrl+Z there never reaches anything outside that window,
-//! and the app-wide undo (`app_undo.rs`) never touches parameters.
+//! Undo of a plugin's parameter values: each instrument or effect editor
+//! window keeps its own history of the edits made in the panel it draws (a
+//! bundled plugin's panel or the generic sliders), so Ctrl+Z there never
+//! reaches anything outside that window. A control drawn in the main window
+//! (the Filters & Effects pane) is a step of the app-wide undo instead
+//! (`app_undo.rs`, `with_main_window_edits`).
 //!
-//! Edits are found by comparing every control's value before and after
-//! the panel draws, keeping only controls the user has taken over this
-//! pass (`EffectControl::is_automation_overridden`): automation writes
-//! from the audio thread, which may land during the draw, only ever go
-//! to controls that aren't overridden. A plugin's own native GUI is not
-//! drawn by the panel, so its changes (adopted by `poll_plugin_params`)
-//! never enter this history; such a plugin has its own undo.
+//! Undo comes with the control, like automation: every user edit goes
+//! through `parameters::apply_edit`, which reports the control and its
+//! value before the write to the draw's `EditScope`. A window (or the main
+//! window, `SlimphonicApp::with_main_window_edits`) opens a scope around
+//! what it draws and hands the edits to its history (`ParamUndo::absorb`,
+//! or `Gesture` for the app undo), so a widget never names its history and
+//! the same control undoes where it is drawn. Automation and a hardware
+//! controller (`apply_edit(.., false)`) are not user edits and are never
+//! reported. A plugin's own native GUI is not drawn by the panel, so its
+//! changes (adopted by `poll_plugin_params`) never enter this history; such
+//! a plugin has its own undo.
 //!
 //! One entry per gesture: a drag from press to release, a click, a typed
 //! value, a preset load, a run of scroll notches until it settles. A
@@ -32,6 +37,132 @@ use crate::ui::preset_ui::BarSnapshot;
 
 /// How long after the last scroll-driven change a scroll gesture ends.
 pub(crate) const SCROLL_SETTLE_SECS: f64 = 0.4;
+
+/// One control a draw edited, with its value before the first edit.
+pub(crate) struct Edit {
+    cell: Arc<AtomicF32>,
+    before: f32,
+}
+
+impl Edit {
+    /// Whether the control no longer holds the value it started from.
+    pub(crate) fn changed(&self) -> bool {
+        self.cell.get() != self.before
+    }
+
+    /// The control's cell, to find it in the session.
+    pub(crate) fn cell(&self) -> &Arc<AtomicF32> {
+        &self.cell
+    }
+
+    pub(crate) fn before(&self) -> f32 {
+        self.before
+    }
+
+    fn index_in(&self, controls: &[EffectControl]) -> Option<usize> {
+        controls
+            .iter()
+            .position(|c| Arc::ptr_eq(&c.value, &self.cell))
+    }
+}
+
+thread_local! {
+    /// The edits of the draw in progress, `None` outside any `EditScope`.
+    static EDITS: std::cell::RefCell<Option<Vec<Edit>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Collects the user edits made while it lives (`parameters::apply_edit`
+/// reports each through `note_edit`); a scope inside another shadows it.
+pub(crate) struct EditScope {
+    outer: Option<Vec<Edit>>,
+}
+
+impl EditScope {
+    pub(crate) fn enter() -> Self {
+        Self {
+            outer: EDITS.replace(Some(Vec::new())),
+        }
+    }
+
+    /// Ends the scope and returns what was edited in it. Dropping a scope
+    /// instead discards the edits (an undo's own writes are no new edit).
+    pub(crate) fn finish(self) -> Vec<Edit> {
+        EDITS.take().unwrap_or_default()
+    }
+}
+
+impl Drop for EditScope {
+    fn drop(&mut self) {
+        EDITS.set(self.outer.take());
+    }
+}
+
+/// `control` is about to change from `before`: the innermost scope keeps
+/// the first such value per control.
+pub(crate) fn note_edit(control: &EffectControl, before: f32) {
+    EDITS.with_borrow_mut(|scope| {
+        let Some(edits) = scope else { return };
+        if !edits.iter().any(|e| Arc::ptr_eq(&e.cell, &control.value)) {
+            edits.push(Edit {
+                cell: control.value.clone(),
+                before,
+            });
+        }
+    });
+}
+
+/// How a gesture stands this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Phase {
+    /// The pointer is down or a value is being typed.
+    Held,
+    /// Scroll notches, waiting for the last to settle: repaint by then.
+    Settling,
+    Over,
+}
+
+/// The controls one gesture has changed so far, each with its value
+/// before. Shared by an editor window's history and the main window's
+/// app-undo step.
+#[derive(Default)]
+pub(crate) struct Gesture {
+    before: Vec<Edit>,
+    last_change: f64,
+    scrolled: bool,
+}
+
+impl Gesture {
+    /// Notes activity at `now` without an edit (a state load).
+    fn touch(&mut self, now: f64) {
+        self.last_change = now;
+    }
+
+    /// Folds in this frame's `edits`, keeping each control's first value.
+    pub(crate) fn fold(&mut self, edits: Vec<Edit>, input: GestureInput) {
+        for edit in edits {
+            if !self.before.iter().any(|e| Arc::ptr_eq(&e.cell, &edit.cell)) {
+                self.before.push(edit);
+            }
+            self.touch(input.now);
+            self.scrolled |= input.scrolling && !input.pointer_down;
+        }
+    }
+
+    pub(crate) fn phase(&self, input: GestureInput) -> Phase {
+        if self.scrolled && input.now - self.last_change < SCROLL_SETTLE_SECS {
+            Phase::Settling
+        } else if input.pointer_down || input.typing {
+            Phase::Held
+        } else {
+            Phase::Over
+        }
+    }
+
+    /// The controls the gesture left changed.
+    pub(crate) fn into_changed(self) -> impl Iterator<Item = Edit> {
+        self.before.into_iter().filter(Edit::changed)
+    }
+}
 
 /// Control index and value, for the controls one gesture changed.
 type Values = Vec<(usize, f32)>;
@@ -98,12 +229,11 @@ pub(crate) struct ParamUndo {
 
 /// A gesture still in progress: each changed control's value before it,
 /// and the plugin's state before it if the gesture loaded one.
+#[derive(Default)]
 struct Pending {
-    before: Values,
+    gesture: Gesture,
     state_before: Option<Vec<u8>>,
     bar_before: Option<BarSnapshot>,
-    last_change: f64,
-    scrolled: bool,
 }
 
 /// What the editor window's input says about the gesture this frame.
@@ -148,77 +278,58 @@ impl ParamUndo {
         }
     }
 
-    /// Every control's value, taken right before the panel draws.
-    pub(crate) fn snapshot(controls: &[EffectControl]) -> Vec<f32> {
-        controls.iter().map(|c| c.value.get()).collect()
-    }
-
-    /// Folds in whatever the panel changed since `before` and ends the
-    /// gesture once the pointer is up (a scroll gesture once it settles).
-    /// `true` while a scroll gesture waits to settle: repaint by then.
-    pub(crate) fn observe(
+    /// Folds in the `edits` the panel made this frame (from its
+    /// `EditScope`) and ends the gesture once the pointer is up (a scroll
+    /// gesture once it settles). `true` while a scroll gesture waits to
+    /// settle: repaint by then.
+    pub(crate) fn absorb(
         &mut self,
-        before: &[f32],
+        edits: Vec<Edit>,
         controls: &[EffectControl],
         input: GestureInput,
     ) -> bool {
-        for (index, (control, &was)) in controls.iter().zip(before).enumerate() {
-            if control.value.get() == was || !control.is_automation_overridden() {
-                continue;
-            }
-            let pending = self.pending.get_or_insert_with(|| Pending {
-                before: Vec::new(),
-                state_before: None,
-                bar_before: None,
-                last_change: input.now,
-                scrolled: false,
-            });
-            if !pending.before.iter().any(|&(i, _)| i == index) {
-                pending.before.push((index, was));
-            }
-            pending.last_change = input.now;
-            pending.scrolled |= input.scrolling && !input.pointer_down;
+        let mut edits = edits;
+        edits.retain(|e| e.index_in(controls).is_some());
+        if !edits.is_empty() {
+            self.pending
+                .get_or_insert_with(Pending::default)
+                .gesture
+                .fold(edits, input);
         }
         let Some(pending) = &self.pending else {
             return false;
         };
-        let settling = pending.scrolled && input.now - pending.last_change < SCROLL_SETTLE_SECS;
-        if input.pointer_down || input.typing || settling {
-            return settling;
+        match pending.gesture.phase(input) {
+            Phase::Settling => true,
+            Phase::Held => false,
+            Phase::Over => {
+                self.commit(controls);
+                false
+            }
         }
-        self.commit(controls);
-        false
     }
 
     /// The gesture in progress (one starts if none is) loaded the plugin's
     /// state over `before`: its entry restores that state on undo, even if
-    /// no param value changed. Call before `observe` in the same frame;
+    /// no param value changed. Call before `absorb` in the same frame;
     /// only a gesture's first state counts.
     pub(crate) fn record_state_before(&mut self, before: Vec<u8>, now: f64) {
-        let pending = self.pending.get_or_insert_with(|| Pending {
-            before: Vec::new(),
-            state_before: None,
-            bar_before: None,
-            last_change: now,
-            scrolled: false,
-        });
+        let pending = self.pending_at(now);
         pending.state_before.get_or_insert(before);
-        pending.last_change = now;
     }
 
     /// The gesture in progress (one starts if none is) changed the preset
     /// bar from `before`: its entry puts that back on undo. Only a
     /// gesture's first counts.
     pub(crate) fn record_bar_before(&mut self, before: BarSnapshot, now: f64) {
-        let pending = self.pending.get_or_insert_with(|| Pending {
-            before: Vec::new(),
-            state_before: None,
-            bar_before: None,
-            last_change: now,
-            scrolled: false,
-        });
+        let pending = self.pending_at(now);
         pending.bar_before.get_or_insert(before);
-        pending.last_change = now;
+    }
+
+    fn pending_at(&mut self, now: f64) -> &mut Pending {
+        let pending = self.pending.get_or_insert_with(Pending::default);
+        pending.gesture.touch(now);
+        pending
     }
 
     /// Ends the gesture in progress as one entry, if it left anything
@@ -228,9 +339,9 @@ impl ParamUndo {
             return;
         };
         let changed: Values = pending
-            .before
-            .into_iter()
-            .filter(|&(i, was)| controls.get(i).is_some_and(|c| c.value.get() != was))
+            .gesture
+            .into_changed()
+            .filter_map(|e| Some((e.index_in(controls)?, e.before)))
             .collect();
         if !changed.is_empty() || pending.state_before.is_some() || pending.bar_before.is_some() {
             self.history.push(Entry {
@@ -268,6 +379,20 @@ impl ParamUndo {
             entry.values.push((index, was));
         }
         true
+    }
+
+    /// One frame as the editor window runs it: `draw` inside an `EditScope`,
+    /// whose edits this history then absorbs.
+    #[cfg(test)]
+    pub(crate) fn frame(
+        &mut self,
+        controls: &[EffectControl],
+        input: GestureInput,
+        draw: impl FnOnce(),
+    ) -> bool {
+        let scope = EditScope::enter();
+        draw();
+        self.absorb(scope.finish(), controls, input)
     }
 
     /// How many entries this history has gained in all.
@@ -362,6 +487,8 @@ fn read(entry: &Entry, controls: &[EffectControl], state: Option<&dyn StateAcces
 /// its values as a user edit, so the plugin receives them the way it
 /// receives a knob turn and automation leaves them alone for this pass.
 fn write(entry: &Entry, controls: &[EffectControl], state: Option<&dyn StateAccess>) {
+    // Dropped unread: an undo's own writes are not a new edit.
+    let _undo_is_no_edit = EditScope::enter();
     if let (Some(bytes), Some(access)) = (&entry.state, state) {
         load_state_as_user_edit(access, bytes, controls);
     }
@@ -394,7 +521,7 @@ mod tests {
     }
 
     fn values(controls: &[EffectControl]) -> Vec<f32> {
-        ParamUndo::snapshot(controls)
+        controls.iter().map(|c| c.value.get()).collect()
     }
 
     fn up(now: f64) -> GestureInput {
@@ -412,17 +539,15 @@ mod tests {
         }
     }
 
-    /// One frame: the panel runs `edit` between the before snapshot and
-    /// `observe`, as the editor window does.
+    /// One frame: the panel runs `edit` inside an `EditScope` that the
+    /// history then absorbs, as the editor window does.
     fn frame(
         undo: &mut ParamUndo,
         controls: &[EffectControl],
         input: GestureInput,
         edit: impl FnOnce(&[EffectControl]),
     ) -> bool {
-        let before = ParamUndo::snapshot(controls);
-        edit(controls);
-        undo.observe(&before, controls, input)
+        undo.frame(controls, input, || edit(controls))
     }
 
     #[test]
@@ -461,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_load_is_one_entry_over_every_control_it_changed() {
+    fn a_preset_load_is_still_one_undo_step() {
         let c = controls(3);
         let mut undo = ParamUndo::default();
         crate::parameters::apply_user_edit(&c[2], 0.5);
@@ -510,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn scroll_notches_merge_until_the_scroll_settles() {
+    fn a_scroll_burst_is_one_undo_step() {
         let c = controls(1);
         let mut undo = ParamUndo::default();
         let scroll = |now| GestureInput {
@@ -532,6 +657,41 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_value_is_one_undo_step() {
+        let c = controls(1);
+        let mut undo = ParamUndo::default();
+        let typing = |now| GestureInput {
+            typing: true,
+            now,
+            ..Default::default()
+        };
+        frame(&mut undo, &c, typing(0.0), |c| {
+            crate::parameters::apply_user_edit(&c[0], 0.1)
+        });
+        frame(&mut undo, &c, typing(1.0), |c| {
+            crate::parameters::apply_user_edit(&c[0], 0.25)
+        });
+        assert_eq!(undo.pushed(), 0, "the field still has the keyboard");
+        frame(&mut undo, &c, up(2.0), |_| {});
+        assert_eq!(undo.pushed(), 1);
+        assert!(undo.undo(&c, None));
+        assert_eq!(values(&c), vec![0.0]);
+    }
+
+    #[test]
+    fn a_hardware_controller_move_keeps_its_current_undo_behaviour() {
+        // A linked controller's move is no user edit of a draw: the scope never hears of it
+        // (`app_midi_links.rs` records it as a burst of its own).
+        let c = controls(1);
+        let mut undo = ParamUndo::default();
+        frame(&mut undo, &c, up(0.0), |c| {
+            crate::parameters::apply_edit(&c[0], 0.5, false)
+        });
+        assert!(!undo.can_undo());
+        assert_eq!(values(&c), vec![0.5]);
+    }
+
+    #[test]
     fn changes_to_controls_the_user_does_not_hold_are_ignored() {
         // Automation (audio thread) writes only controls the user hasn't
         // taken over; such a write landing mid-draw is not an edit.
@@ -539,6 +699,18 @@ mod tests {
         let mut undo = ParamUndo::default();
         frame(&mut undo, &c, up(0.0), |c| c[1].value.set(0.9));
         assert!(!undo.can_undo());
+    }
+
+    #[test]
+    fn an_undo_inside_a_scope_is_not_recorded_as_an_edit() {
+        let c = controls(1);
+        let mut undo = ParamUndo::default();
+        frame(&mut undo, &c, up(0.0), |c| {
+            crate::parameters::apply_user_edit(&c[0], 0.6)
+        });
+        let scope = EditScope::enter();
+        assert!(undo.undo(&c, None));
+        assert!(scope.finish().is_empty());
     }
 
     #[test]

@@ -311,6 +311,7 @@ fn draw_instrument_window(
 
     ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
         let ctx = &ui.ctx().clone();
+        let edits = EditScope::enter();
         // `with_visible` only sets the initial state; keep it in
         // sync, sending only a change: every viewport command also
         // requests a repaint, so a per-frame send kept the app
@@ -495,7 +496,6 @@ fn draw_instrument_window(
         } else {
             any_gui_destroyed_at
         };
-        let values_before = ParamUndo::snapshot(controls);
         // Same nested theme scope as the effect editor, this
         // instrument's own accent (its owning track's color).
         egui::CentralPanel::default().show_inside(ui, |ui| {
@@ -571,7 +571,7 @@ fn draw_instrument_window(
         if let Some(before) = preset_host.bar_replaced.take() {
             param_undo.record_bar_before(before, ctx.input(|i| i.time));
         }
-        observe_param_edits(ctx, param_undo, &values_before, controls);
+        absorb_edits(ctx, param_undo, edits, controls);
         if is_groovebox && param_undo.pushed() > pushed_before {
             groovebox_lanes.record(crate::app_groovebox::UndoLane::Params);
         }

@@ -76,7 +76,7 @@ fn undoing_a_clip_move_keeps_every_instrument_and_its_editor_state() {
 /// undo stack, alone; and an app undo leaves the knob alone.
 #[test]
 fn a_synth_windows_undo_touches_only_its_own_instrument() {
-    use crate::param_undo::{GestureInput, ParamUndo};
+    use crate::param_undo::GestureInput;
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let a = add_triadic(&mut app);
     let b = add_triadic(&mut app);
@@ -86,15 +86,15 @@ fn a_synth_windows_undo_touches_only_its_own_instrument() {
     for (idx, handle, value) in [(a, &ha, 0.3), (b, &hb, 0.6)] {
         let track = &mut app.tracks[idx];
         track.view.param_undo.bind(&handle.controls);
-        let before = ParamUndo::snapshot(&handle.controls);
-        crate::parameters::apply_user_edit(&handle.controls[0], value);
-        track.view.param_undo.observe(&before, &handle.controls, up);
+        track.view.param_undo.frame(&handle.controls, up, || {
+            crate::parameters::apply_user_edit(&handle.controls[0], value)
+        });
     }
-    let start_b = ParamUndo::snapshot(&hb.controls);
+    let start_b = hb.controls[0].value.get();
 
     assert!(app.tracks[a].view.param_undo.undo(&ha.controls, None));
     assert_ne!(ha.controls[0].value.get(), 0.3, "A's knob went back");
-    assert_eq!(ParamUndo::snapshot(&hb.controls), start_b, "B untouched");
+    assert_eq!(hb.controls[0].value.get(), start_b, "B untouched");
     assert_eq!(app.app_undo_stack.len(), app_undo_depth);
 
     // A structural edit and its app undo leave both knobs as they are.
@@ -110,7 +110,7 @@ fn a_synth_windows_undo_touches_only_its_own_instrument() {
 /// knob turn does.
 #[test]
 fn a_synth_window_undo_and_redo_reach_the_plugin() {
-    use crate::param_undo::{GestureInput, ParamUndo};
+    use crate::param_undo::GestureInput;
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = add_triadic(&mut app);
     let handle = clap_handle(&app, idx);
@@ -131,9 +131,9 @@ fn a_synth_window_undo_and_redo_reach_the_plugin() {
 
     let undo = &mut app.tracks[idx].view.param_undo;
     undo.bind(&handle.controls);
-    let before = ParamUndo::snapshot(&handle.controls);
-    crate::parameters::apply_user_edit(control, edited);
-    undo.observe(&before, &handle.controls, GestureInput::default());
+    undo.frame(&handle.controls, GestureInput::default(), || {
+        crate::parameters::apply_user_edit(control, edited)
+    });
     assert!((plugin_value(&app) - edited).abs() < 1e-4);
 
     assert!(app.tracks[idx].view.param_undo.undo(&handle.controls, None));
@@ -151,15 +151,15 @@ fn a_synth_window_undo_and_redo_reach_the_plugin() {
 /// Replacing the instrument starts its window's undo history afresh.
 #[test]
 fn a_replaced_instrument_starts_an_empty_param_history() {
-    use crate::param_undo::{GestureInput, ParamUndo};
+    use crate::param_undo::GestureInput;
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = add_triadic(&mut app);
     let handle = clap_handle(&app, idx);
     let undo = &mut app.tracks[idx].view.param_undo;
     undo.bind(&handle.controls);
-    let before = ParamUndo::snapshot(&handle.controls);
-    crate::parameters::apply_user_edit(&handle.controls[0], 0.4);
-    undo.observe(&before, &handle.controls, GestureInput::default());
+    undo.frame(&handle.controls, GestureInput::default(), || {
+        crate::parameters::apply_user_edit(&handle.controls[0], 0.4)
+    });
     assert!(undo.can_undo());
 
     app.change_instrument_to_clap_plugin(

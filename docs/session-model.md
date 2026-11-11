@@ -157,7 +157,7 @@ Paths are relative to `src/`.
 | `midi_sync/follow.rs` | "Follow MIDI clock": a midir input measuring tempo and queueing transport commands for the GUI thread. |
 | `midi_sync/sender.rs` | The thread that takes time-stamped clock messages from the audio callback and sends each through midir when due. |
 | `midi_sync/tempo.rs` | Tempo estimate from an incoming 24-ppqn clock and the hysteresis that decides when the project follows it. |
-| `param_undo.rs` | Per-editor-window undo of a plugin's parameter values (`ParamUndo`), separate from the app-wide undo. |
+| `param_undo.rs` | Undo comes with the control: the `EditScope` every user edit reports to, the per-editor-window history (`ParamUndo`) and the `Gesture` the main window's app-undo step shares. |
 | `plugin_category.rs` | What kind of instrument a plugin is, for the Browser's Instruments groups: override, catalogue row, metadata, Other. |
 | `plugin_files.rs` | Files a plugin's saved state names, mapped between their location and the project's `samples/` folder. |
 | `plugin_key.rs` | `PluginKey`, a plugin's stable identity across formats and install paths (`clap:`, `vst3:`, `ladspa:`). |
@@ -430,12 +430,21 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   Clean Up Unused WAVs is an undo step too: the files move to `samples/.cleaned/`
   (`SaveState::parked_samples`, in the snapshot; restore reconciles the disk) and are
   deleted when the project closes or opens another (`purge_parked_samples`).
-  App undo never changes a kept plugin's parameters: those belong to
-  each instrument/effect editor window's own undo (`param_undo.rs`,
-  one `EditHistory` per window, one entry per gesture over the edits
-  its panel made; Ctrl+Z in that window only, never while a text
-  field has focus). The Filters & Effects pane has none: it sits in
-  the main window, where Ctrl+Z is the app's. Also the unsaved-
+  Parameter undo comes with the control, like automation: every user edit
+  goes through `parameters::apply_edit`, which reports the control and its
+  value before to the draw's `param_undo::EditScope` (no caller snapshots or
+  diffs; `no_caller_takes_a_param_snapshot`). Where the control is drawn
+  picks the history: an instrument/effect editor window opens its own scope
+  and keeps its own `EditHistory` (`param_undo.rs`, one entry per gesture:
+  pointer up, typing done, scroll settled; Ctrl+Z in that window only, never
+  while a text field has focus); the main window's panels (the Filters &
+  Effects pane's knobs) draw inside `SlimphonicApp::with_main_window_edits`,
+  one app undo step per gesture (`AppSnapshot::params`, written back as user
+  edits). A hardware controller's move (`apply_edit(.., false)`), automation
+  and an undo's own writes are not reported; a linked move has its own entry
+  (`app_midi_links.rs`). A preset load writes through `write_recorded`, so it
+  is one entry too. An app undo otherwise never changes a kept plugin's
+  parameters. Also the unsaved-
   changes check (`has_unsaved_work`, `differs_from_saved`): unsaved when
   `edit_history::edit_revision()` (bumped by every undo step made, undone or
   redone, in any history; a cancelled step puts it back) or `plugin_hash`

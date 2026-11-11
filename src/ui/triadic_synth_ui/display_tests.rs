@@ -8,7 +8,7 @@ use eframe::egui;
 
 use super::scope::{self, ChaosScope, MAX_STEP_SECS, RING_POINTS};
 use super::*;
-use crate::param_undo::{GestureInput, ParamUndo};
+use crate::param_undo::{EditScope, GestureInput, ParamUndo};
 use crate::ui::widgets::{pill_geometry, SCOPE_ROUNDING, SCOPE_SCREEN};
 use crate::{InstrumentKind, InstrumentSlot, SlimphonicApp};
 
@@ -125,7 +125,7 @@ impl Harness {
     /// One frame of the panel; the param undo observes it as the editor
     /// window does.
     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
-        let before = ParamUndo::snapshot(&self.handle.controls);
+        let scope = EditScope::enter();
         let input = self.input(events);
         let (handle, track) = (&self.handle, &self.track);
         let out = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
@@ -133,8 +133,8 @@ impl Harness {
                 draw_triadic_synth_panel(ui, handle, track, &mut false, None);
             });
         });
-        self.undo.observe(
-            &before,
+        self.undo.absorb(
+            scope.finish(),
             &self.handle.controls,
             GestureInput::from_ctx(&self.ctx),
         );

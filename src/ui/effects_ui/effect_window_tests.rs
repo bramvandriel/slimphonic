@@ -1098,3 +1098,158 @@ mod effect_owner_accent {
         });
     }
 }
+
+mod bar_mix_knob_undo {
+    use super::*;
+    use crate::ui::panel_probe::{probe_controls_from, probe_effect_slot};
+
+    /// A plain effect (Generic tab, so the bar's Mix knob is the only Mix control) in a
+    /// 420 x 430 window, drawn frame by frame on one clock.
+    struct Rig {
+        ctx: egui::Context,
+        slot: Arc<effects::EffectSlot>,
+        placements: WindowPlacements,
+        time: f64,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let slot = probe_effect_slot("Fx", probe_controls_from([("Mix", 0.0, 1.0, 0.5)]));
+            slot.show_editor.store(true, Ordering::Relaxed);
+            let mut rig = Self {
+                ctx: crate::fonts::context(),
+                slot,
+                placements: WindowPlacements::default(),
+                time: 1.0,
+            };
+            rig.frames(vec![vec![], vec![]]);
+            rig
+        }
+
+        fn frames(&mut self, script: Vec<Vec<egui::Event>>) {
+            for events in script {
+                self.time += 0.05;
+                let input = egui::RawInput {
+                    time: Some(self.time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420.0, 430.0),
+                    )),
+                    // egui reads the held modifiers from the frame's input, not the key event.
+                    modifiers: if events.iter().any(|e| matches!(e, egui::Event::Key { .. })) {
+                        egui::Modifiers::COMMAND
+                    } else {
+                        Default::default()
+                    },
+                    events,
+                    ..Default::default()
+                };
+                let _ = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+                    let ctx = &ui.ctx().clone();
+                    let _ = draw_effect_editor_window(
+                        ctx,
+                        &self.slot,
+                        48_000,
+                        120.0,
+                        crate::span_edit::SnapGrid::new(
+                            4,
+                            crate::time_signature::TimeSignature::COMMON,
+                        ),
+                        Some(0.0),
+                        crate::RouteTarget::Master,
+                        effect_owner_accent(None, &ctx.global_style().visuals),
+                        &[],
+                        &mut self.placements,
+                        &PluginFacts::default(),
+                        None,
+                        EffectWindowKeys::default(),
+                    );
+                });
+            }
+        }
+
+        /// The centre of the bar's Mix knob as the last frame drew it.
+        fn knob(&self) -> egui::Pos2 {
+            let id = egui::Id::new(("header_knob", self.slot.id)).with("test_rect");
+            let rect = self
+                .ctx
+                .data(|d| d.get_temp::<egui::Rect>(id))
+                .expect("the bar drew its knob");
+            rect.center()
+        }
+
+        /// Drags the bar's knob down by 40 px, then lets two frames pass.
+        fn drag_knob(&mut self) {
+            let knob = self.knob();
+            let mut script = vec![pointer(knob, None), pointer(knob, Some(true))];
+            for step in 1..=4 {
+                script.push(pointer(knob + egui::vec2(0.0, 10.0 * step as f32), None));
+            }
+            script.push(pointer(knob + egui::vec2(0.0, 40.0), Some(false)));
+            script.push(vec![]);
+            script.push(vec![]);
+            self.frames(script);
+        }
+
+        fn mix(&self) -> f32 {
+            self.slot.controls[0].value.get()
+        }
+
+        fn pushed(&self) -> u64 {
+            self.slot.param_undo.lock_ignore_poison().pushed()
+        }
+    }
+
+    fn pointer(pos: egui::Pos2, pressed: Option<bool>) -> Vec<egui::Event> {
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        events
+    }
+
+    fn ctrl_z() -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: Some(egui::Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }]
+    }
+
+    #[test]
+    fn a_drag_on_the_wrapper_bar_mix_knob_is_one_undo_entry() {
+        let mut rig = Rig::new();
+        rig.drag_knob();
+        assert_ne!(rig.mix(), 0.5, "the drag moved the knob");
+        assert_eq!(rig.pushed(), 1);
+        rig.frames(vec![ctrl_z(), vec![]]);
+        assert_eq!(rig.mix(), 0.5, "one undo puts it back");
+    }
+
+    #[test]
+    fn the_bar_undo_button_does_not_record_itself_as_an_edit() {
+        let mut rig = Rig::new();
+        rig.drag_knob();
+        rig.frames(vec![ctrl_z(), vec![], vec![]]);
+        assert_eq!(rig.mix(), 0.5);
+        assert_eq!(rig.pushed(), 1, "the undo added no entry");
+        assert!(rig.slot.param_undo.lock_ignore_poison().can_redo());
+    }
+
+    #[test]
+    fn the_same_control_in_the_editor_window_undoes_in_that_window() {
+        // The main window's scope, around the whole drag, hears nothing of it.
+        let main_window = crate::param_undo::EditScope::enter();
+        let mut rig = Rig::new();
+        rig.drag_knob();
+        assert!(main_window.finish().is_empty());
+        assert_eq!(rig.pushed(), 1, "the window's own history took it");
+    }
+}

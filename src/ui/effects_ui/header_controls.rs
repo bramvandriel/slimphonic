@@ -166,6 +166,13 @@ pub(super) fn draw_header_knob(
                 format,
                 popups,
             );
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new(("header_knob", slot.id)).with("test_rect"),
+                    response.rect,
+                )
+            });
             let text = format!(
                 "{}: {}",
                 control.name(),

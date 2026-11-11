@@ -1466,6 +1466,9 @@ struct SlimphonicApp {
     /// Nesting depth of `as_one_undo_step`; above 0, checkpoints are folded
     /// into the group's own.
     app_undo_group_depth: u32,
+    /// The plugin parameters the main window's current gesture has changed
+    /// (`with_main_window_edits`); its step is pushed when the gesture ends.
+    param_gesture: param_undo::Gesture,
     /// A hosted plugin's `clap.undo` `begin_change` pushed the checkpoint
     /// and its `change_made` hasn't arrived yet (`effects_ui::apply_undo_events`).
     plugin_change_open: bool,
@@ -1685,6 +1688,7 @@ impl SlimphonicApp {
             app_undo_stack: Vec::new(),
             app_redo_stack: Vec::new(),
             app_undo_group_depth: 0,
+            param_gesture: Default::default(),
             plugin_change_open: false,
             duplicating_instance: None,
             save,
@@ -1929,15 +1933,14 @@ impl SlimphonicApp {
         if let Some(pending) = parameters::take_pending_touch() {
             let (id, display_name) = match pending {
                 parameters::PendingTouch::Resolved(id, display_name) => (Some(id), display_name),
-                parameters::PendingTouch::Control(weak, fallback_name) => match &self.audio {
-                    Some(audio) => parameters::resolve_control_touch(
+                parameters::PendingTouch::Control(weak, fallback_name) => {
+                    parameters::resolve_control_touch(
                         &self.tracks,
-                        &audio.master_effects,
+                        self.audio.as_ref().map(|a| &*a.master_effects),
                         &weak,
                         &fallback_name,
-                    ),
-                    None => (None, fallback_name),
-                },
+                    )
+                }
             };
             let touch = parameters::LastTouchedParameter {
                 id,
@@ -2218,12 +2221,14 @@ impl eframe::App for SlimphonicApp {
             ctx.request_repaint();
         }
         self.update_eraser(ctx);
-        self.draw_top_bar(ui);
-        self.draw_file_browser(ui);
-        self.draw_mixer(ui);
-        self.draw_bottom_panel(ui);
-        self.take_slot_editor_request(ctx);
-        self.draw_central_panel(ui);
+        self.with_main_window_edits(ctx, |app| {
+            app.draw_top_bar(ui);
+            app.draw_file_browser(ui);
+            app.draw_mixer(ui);
+            app.draw_bottom_panel(ui);
+            app.take_slot_editor_request(ctx);
+            app.draw_central_panel(ui);
+        });
         self.draw_shortcuts_help(ctx);
         // The one editor policy (`app_tracks.rs`): Escape in the root window is read here,
         // applied after every window drew, so an open this frame wins over it.
@@ -2576,7 +2581,7 @@ mod last_touched_parameter_tests {
         };
         let (id, name) = parameters::resolve_control_touch(
             std::slice::from_ref(&track),
-            &master_effects,
+            Some(&master_effects),
             &weak,
             &fallback,
         );
@@ -2600,7 +2605,7 @@ mod last_touched_parameter_tests {
         };
         let (id, name) = parameters::resolve_control_touch(
             std::slice::from_ref(&track),
-            &master_effects,
+            Some(&master_effects),
             &weak,
             &fallback,
         );
@@ -2638,7 +2643,7 @@ mod last_touched_parameter_tests {
             other => panic!("expected a Control touch, got {}", other.is_some()),
         };
         let (id, name) =
-            parameters::resolve_control_touch(&tracks, &master_effects, &weak, &fallback);
+            parameters::resolve_control_touch(&tracks, Some(&master_effects), &weak, &fallback);
         assert_eq!(
             id,
             Some(ParameterId::PluginParam(
@@ -2664,8 +2669,12 @@ mod last_touched_parameter_tests {
         let weak = std::sync::Arc::downgrade(&orphan.value);
         let tracks: Vec<Track> = Vec::new();
         let master_effects = effects::EffectChain::new();
-        let (id, name) =
-            parameters::resolve_control_touch(&tracks, &master_effects, &weak, "Orphaned Param");
+        let (id, name) = parameters::resolve_control_touch(
+            &tracks,
+            Some(&master_effects),
+            &weak,
+            "Orphaned Param",
+        );
         assert_eq!(id, None);
         assert_eq!(name, "Orphaned Param");
     }

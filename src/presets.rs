@@ -276,9 +276,8 @@ pub(crate) fn apply_preset(preset: &PresetFile, controls: &[effects::EffectContr
     for control in controls {
         if let Some(&value) = preset.params.get(&*control.name()) {
             // A user edit: automation leaves the loaded values alone for
-            // this pass, and the editor's undo sees them (`param_undo`).
-            control.latch_automation_override();
-            control.value.set(value.clamp(control.min(), control.max()));
+            // this pass, and the draw's undo scope sees them (`param_undo`).
+            crate::parameters::write_recorded(control, value.clamp(control.min(), control.max()));
         }
     }
 }

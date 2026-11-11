@@ -101,7 +101,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `oversampling.rs` | Oversampled hard clipping for the master bus (2/4/8x halfband FIR up/down). | `src/audio/CLAUDE.md` |
 | `parameters.rs` | Uniform discovery, addressing and read/write of every automatable value (`PluginParam`, `list_parameters`); the touch history `RecentTouches`. | `docs/plugin-hosting.md` |
 | `param_mirror.rs` | The host's side of a hosted plugin's parameters, shared by CLAP and VST3: host value, applied value, per-block delivery. | `docs/plugin-hosting.md` |
-| `param_undo.rs` | Per-editor-window undo of a plugin's parameter values. | `docs/session-model.md` |
+| `param_undo.rs` | Undo that comes with the control: the edit scope, the per-window history, the gesture rule. | `docs/session-model.md` |
 | `piano_roll.rs` | The MIDI clip editor window: ghost clips, the shortcut table, F1 help (edit operations in `piano_roll/`). | `src/ui/CLAUDE.md` |
 | `plugin_callback_guard.rs` | The guard for format-neutral host callbacks: main-thread check with a once-only warning, plus `ffi_guard` panic catch. | `docs/plugin-hosting.md` |
 | `plugin_category.rs` | What kind of instrument a plugin is, for the Browser's Instruments tab groups; pure resolution order. | `docs/plugin-hosting.md` |

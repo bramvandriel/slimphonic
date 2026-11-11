@@ -68,7 +68,7 @@ impl Window {
             .param_undo
             .bind(&handle.controls);
         let track_name = self.app.tracks[self.idx].name.clone();
-        let values_before = crate::param_undo::ParamUndo::snapshot(&handle.controls);
+        let scope = crate::param_undo::EditScope::enter();
         let pushed_before = self.app.tracks[self.idx].view.param_undo.pushed();
         let full = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
@@ -118,8 +118,8 @@ impl Window {
         self.painted = (shapes, vertices);
         let id = self.app.tracks[self.idx].id;
         let track = &mut self.app.tracks[self.idx];
-        track.view.param_undo.observe(
-            &values_before,
+        track.view.param_undo.absorb(
+            scope.finish(),
             &handle.controls,
             crate::param_undo::GestureInput::from_ctx(&self.ctx),
         );
