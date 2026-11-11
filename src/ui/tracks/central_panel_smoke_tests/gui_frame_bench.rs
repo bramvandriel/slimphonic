@@ -30,19 +30,28 @@ fn bench_gui_frame() {
         let meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
         std::hint::black_box(meshes.len());
     };
-    for _ in 0..WARMUP_FRAMES {
-        one_frame(&mut app);
-    }
-    let mut times = Vec::with_capacity(FRAMES);
-    for _ in 0..FRAMES {
-        let start = Instant::now();
-        one_frame(&mut app);
-        times.push(start.elapsed().as_secs_f64() * 1e6);
-    }
-    let mean = times.iter().sum::<f64>() / FRAMES as f64;
-    let min = times.iter().cloned().fold(f64::INFINITY, f64::min);
     let profile = std::env::var("SLIMPHONIC_BENCH_PROFILE").unwrap_or_default();
-    println!("bench_gui_frame: mean {mean:.1} us, min {min:.1} us per frame ({FRAMES} frames, profile {profile})");
+    // Second pass: the same song with a clip 2,000 bars in, so the grid and ruler have a long
+    // song to skip past.
+    for (label, long_song) in [("short song", false), ("2000-bar song", true)] {
+        if long_song {
+            let track = 0;
+            let clip = app.create_kept_midi_clip(Some(track));
+            app.create_midi_instance(track, clip, 8000.0);
+        }
+        for _ in 0..WARMUP_FRAMES {
+            one_frame(&mut app);
+        }
+        let mut times = Vec::with_capacity(FRAMES);
+        for _ in 0..FRAMES {
+            let start = Instant::now();
+            one_frame(&mut app);
+            times.push(start.elapsed().as_secs_f64() * 1e6);
+        }
+        let mean = times.iter().sum::<f64>() / FRAMES as f64;
+        let min = times.iter().cloned().fold(f64::INFINITY, f64::min);
+        println!("bench_gui_frame ({label}): mean {mean:.1} us, min {min:.1} us per frame ({FRAMES} frames, profile {profile})");
+    }
     let _ = std::fs::remove_file(path);
 }
 

@@ -82,7 +82,8 @@ pub(crate) enum GridLine {
     Sub,
 }
 
-/// Every grid line from 0 through `bars` whole bars of `meter`, as
+/// Every grid line from the start of the first through the end of the last of
+/// `bars` (whole bars of `meter`, counted from 0), as
 /// (position in quarters, kind), in order, one per position: bar lines,
 /// beat-unit lines, and the snap grid's lines (`1/grid_division` of a
 /// quarter, the engine beat the snap works in) where neither falls.
@@ -90,7 +91,7 @@ pub(crate) enum GridLine {
 pub(crate) fn grid_lines(
     meter: TimeSignature,
     grid_division: u32,
-    bars: u32,
+    bars: std::ops::RangeInclusive<u32>,
 ) -> impl Iterator<Item = (f32, GridLine)> {
     // Ticks per quarter: a multiple of the snap division and of every
     // power-of-two denominator up to 128.
@@ -100,8 +101,9 @@ pub(crate) fn grid_lines(
     let unit = (per_quarter * 4 / meter.den.max(1) as u64).max(1);
     let bar = unit * meter.units_per_bar() as u64;
     let step = gcd(sub, unit);
-    let end = bar * bars as u64;
-    (0..=end / step).filter_map(move |i| {
+    let first = bar * *bars.start() as u64 / step;
+    let last = bar * *bars.end() as u64 / step;
+    (first..=last).filter_map(move |i| {
         let tick = i * step;
         let kind = if tick.is_multiple_of(bar) {
             GridLine::Bar
@@ -176,7 +178,7 @@ mod tests {
     }
 
     fn lines(num: u32, den: u32, division: u32, bars: u32) -> Vec<(f32, GridLine)> {
-        grid_lines(TimeSignature::new(num, den), division, bars).collect()
+        grid_lines(TimeSignature::new(num, den), division, 0..=bars).collect()
     }
 
     #[test]

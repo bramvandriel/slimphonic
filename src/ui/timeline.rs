@@ -37,6 +37,19 @@ impl TimelineView {
     pub(crate) fn x_to_beat(&self, rect: egui::Rect, x: f32) -> f32 {
         x_to_span(rect, x, self.scroll_beats, self.visible_beats).max(0.0)
     }
+    /// The bars (counted from 0) that touch the view, capped at `total_bars`:
+    /// the one range every grid and ruler iterates, so a frame's cost follows
+    /// the zoom, not the song's length. A bar half in view is included.
+    pub(crate) fn visible_bar_range(
+        &self,
+        meter: TimeSignature,
+        total_bars: u32,
+    ) -> std::ops::RangeInclusive<u32> {
+        let bar_beats = meter.bar_beats().max(f32::EPSILON);
+        let first = (self.scroll_beats.max(0.0) / bar_beats).floor() as u32;
+        let last = ((self.scroll_beats + self.visible_beats) / bar_beats).floor() as u32;
+        first..=last.min(total_bars)
+    }
     /// How many beats one pixel-width's worth of drag delta corresponds
     /// to, at the current zoom level.
     pub(crate) fn visible_beats(&self) -> f32 {
@@ -516,7 +529,7 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
         );
         painter.rect_filled(band, 0.0, egui::Color32::from_black_alpha(70));
     }
-    for bar in 0..=total_bars {
+    for bar in view.visible_bar_range(meter, total_bars) {
         let beat = (bar as f64 * bar_beats) as f32;
         let x = view.beat_to_x(rect, beat);
         if beat_ticks && bar < total_bars {
@@ -714,7 +727,7 @@ pub(crate) fn draw_beat_grid(
     grid_division: u32,
     visuals: &egui::Visuals,
 ) {
-    for (beat, kind) in grid_lines(meter, grid_division, bars) {
+    for (beat, kind) in grid_lines(meter, grid_division, view.visible_bar_range(meter, bars)) {
         paint_grid_line(
             painter,
             view.beat_to_x(rect, beat),
@@ -953,5 +966,96 @@ mod ruler_band_tests {
         let (x0, x1) = (band.left(), band.right());
         assert!((x1 - x0 - 8.0 * 25.0).abs() < 1.0, "{x0}..{x1}");
         assert!(band_painted(None, color).is_none());
+    }
+}
+
+#[cfg(test)]
+mod visible_bars_tests {
+    use super::*;
+
+    const METER: TimeSignature = TimeSignature::COMMON;
+
+    /// Counts of line segments and text runs one frame paints with `draw`.
+    fn painted(mut draw: impl FnMut(&mut egui::Ui)) -> (usize, usize) {
+        fn count(shape: &egui::Shape, lines: &mut usize, texts: &mut usize) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| count(s, lines, texts)),
+                egui::Shape::LineSegment { .. } => *lines += 1,
+                egui::Shape::Text(_) => *texts += 1,
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, &mut draw);
+        });
+        let (mut lines, mut texts) = (0, 0);
+        out.shapes
+            .iter()
+            .for_each(|c| count(&c.shape, &mut lines, &mut texts));
+        (lines, texts)
+    }
+
+    #[test]
+    fn the_visible_bar_range_keeps_a_bar_half_in_view() {
+        let view = TimelineView::new(8.0, 6.0, 4.0);
+        assert_eq!(view.visible_bar_range(METER, 2000), 1..=9);
+        assert_eq!(view.visible_bar_range(METER, 5), 1..=5);
+        assert!(view.visible_bar_range(METER, 0).is_empty());
+    }
+
+    #[test]
+    fn a_lane_paints_grid_lines_only_for_the_visible_bars() {
+        let visuals = egui::Visuals::dark();
+        let view = TimelineView::new(8.0, 0.0, 4.0);
+        let (lines, _) = painted(|ui| {
+            let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 20.0));
+            for _ in 0..30 {
+                draw_beat_grid(ui.painter(), rect, &view, 2000, METER, 1, &visuals);
+            }
+        });
+        // 8 bars of 4 beats plus the closing line, per lane.
+        assert_eq!(lines, 30 * 33);
+    }
+
+    #[test]
+    fn the_ruler_labels_only_visible_bars() {
+        let visuals = egui::Visuals::dark();
+        let (_, texts) = painted(|ui| {
+            let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 24.0));
+            draw_ruler(
+                ui,
+                rect,
+                RulerCtx {
+                    meter: METER,
+                    total_bars: 2000,
+                    view: TimelineView::new(8.0, 0.0, METER.bar_beats()),
+                    playhead_beats: 0.0,
+                    playing: false,
+                    visuals: &visuals,
+                    loop_range: None,
+                    grid: SnapGrid {
+                        division: 4,
+                        meter: METER,
+                        offset: 0.0,
+                        scale: 1.0,
+                    },
+                    snap: true,
+                    greyed: &[],
+                    beat_ticks: false,
+                    max_beat: None,
+                    secondary_band: None,
+                },
+            );
+        });
+        // Bars 0..=8: the ninth label sits on the right edge, where the ruler clips it.
+        assert_eq!(texts, 9);
     }
 }

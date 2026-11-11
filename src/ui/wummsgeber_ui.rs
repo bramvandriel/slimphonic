@@ -952,7 +952,7 @@ impl CycleGrid {
     /// two edges as bar lines.
     fn lines(self) -> impl Iterator<Item = (f32, GridLine)> {
         let quarters = self.quarters.max(f32::EPSILON);
-        grid_lines(self.meter, self.division, 1)
+        grid_lines(self.meter, self.division, 0..=1)
             .map(move |(beat, kind)| (beat / quarters, kind))
             .filter(|&(phase, _)| phase < 1.0 - 1e-4)
             .chain(std::iter::once((1.0, GridLine::Bar)))
