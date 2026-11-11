@@ -270,7 +270,7 @@ impl SfzRegion {
     pub fn cents_for_key(&self, key: i32) -> f32 {
         // SFZ's default centre is 60 whatever the key range.
         let center = self.pitch_keycenter.unwrap_or(60);
-        self.tune + self.transpose * 100.0 + (key - center) as f32 * self.pitch_keytrack
+        self.tune + self.transpose * 100.0 + key.saturating_sub(center) as f32 * self.pitch_keytrack
     }
 
     /// The region's volume and amplitude opcodes, every header level's
@@ -597,18 +597,43 @@ fn curve_points(opcodes: &[(String, String)]) -> Option<(u32, Vec<f32>)> {
     Some((index?, (0..=127u8).map(|v| curve_at(&points, v)).collect()))
 }
 
+/// The most text one kit may read and expand, in bytes: every file read,
+/// every `#include` repeat and every `#define` substitution spends from
+/// one [`Budget`], so no input (a device, a fan-out of includes, a macro
+/// that doubles itself) can exhaust memory or hang the caller.
+pub const MAX_SFZ_BYTES: usize = 16 * 1024 * 1024;
+
+/// What is left of [`MAX_SFZ_BYTES`] for one parse.
+struct Budget(usize);
+
+impl Budget {
+    fn spend(&mut self, bytes: usize) -> Result<(), String> {
+        self.0 = self
+            .0
+            .checked_sub(bytes)
+            .ok_or_else(|| format!("the kit expands past {} MB", MAX_SFZ_BYTES / (1024 * 1024)))?;
+        Ok(())
+    }
+}
+
 /// Reads and parses the `.sfz` at `path`, resolving `#include` (recursive,
 /// relative to each file's directory) and `#define` substitution first.
 ///
-/// `Err` only if `path` itself can't be read: a nested `#include` that is
-/// unreadable or too deep contributes nothing rather than failing the
-/// whole parse, but the file the user chose reading as empty would say
-/// "empty kit" where "something's wrong" is meant.
+/// `Err` if `path` itself can't be read or is not a regular file, or if
+/// the kit's files and expansion pass [`MAX_SFZ_BYTES`]. A nested
+/// `#include` that is unreadable, not a regular file or too deep
+/// contributes nothing rather than failing the whole parse, but the file
+/// the user chose reading as empty would say "empty kit" where
+/// "something's wrong" is meant.
 pub fn parse_file(path: &Path) -> Result<SfzInstrument, String> {
-    std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a regular file".to_string());
+    }
     let root = path.parent().unwrap_or_else(|| Path::new("."));
-    let text = resolve_includes(path, root, 0);
-    Ok(parse(&text))
+    let mut budget = Budget(MAX_SFZ_BYTES);
+    let text = resolve_includes(path, root, 0, &mut budget)?;
+    parse_within(&text, &mut budget)
 }
 
 const MAX_INCLUDE_DEPTH: usize = 8;
@@ -616,13 +641,30 @@ const MAX_INCLUDE_DEPTH: usize = 8;
 /// `path`'s text with every `#include` replaced by the included file's.
 /// An include path is relative to the top `.sfz` file's directory (`root`),
 /// as sfizz and Sforzando read it, else to the including file's own.
-fn resolve_includes(path: &Path, root: &Path, depth: usize) -> String {
-    if depth > MAX_INCLUDE_DEPTH {
-        return String::new();
+fn resolve_includes(
+    path: &Path,
+    root: &Path,
+    depth: usize,
+    budget: &mut Budget,
+) -> Result<String, String> {
+    use std::io::Read;
+    // `is_file` before `open`: opening a FIFO would block, reading a device never ends.
+    if depth > MAX_INCLUDE_DEPTH || !path.is_file() {
+        return Ok(String::new());
     }
-    let Ok(bytes) = std::fs::read(path) else {
-        return String::new();
+    let Ok(file) = std::fs::File::open(path) else {
+        return Ok(String::new());
     };
+    let mut bytes = Vec::new();
+    // One byte past the budget tells "fits exactly" from "too big" without reading on.
+    if file
+        .take(budget.0 as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Ok(String::new());
+    }
+    budget.spend(bytes.len())?;
     // Kits written on Windows are often Latin-1; a stray byte must not
     // lose the file.
     let text = String::from_utf8_lossy(&bytes);
@@ -638,7 +680,7 @@ fn resolve_includes(path: &Path, root: &Path, depth: usize) -> String {
                 } else {
                     base_dir.join(&inc_path)
                 };
-                out.push_str(&resolve_includes(&inc, root, depth + 1));
+                out.push_str(&resolve_includes(&inc, root, depth + 1, budget)?);
                 out.push('\n');
                 continue;
             }
@@ -646,7 +688,7 @@ fn resolve_includes(path: &Path, root: &Path, depth: usize) -> String {
         out.push_str(line);
         out.push('\n');
     }
-    out
+    Ok(out)
 }
 
 /// The contents of a `"quoted string"` at the start of `s`.
@@ -661,7 +703,7 @@ fn quoted(s: &str) -> Option<&str> {
 /// only (C-preprocessor scoping; the Tchimera kit redefines `$SAMPLE_DIR`
 /// per drum). A `$name` is replaced only as a whole identifier, so `$v5`
 /// never eats the front of `$v51h`. `#define` lines are dropped.
-fn substitute_defines(text: &str) -> String {
+fn substitute_defines(text: &str, budget: &mut Budget) -> Result<String, String> {
     let mut current: Vec<(String, String)> = Vec::new();
     let mut out = String::new();
     for line in text.lines() {
@@ -669,6 +711,7 @@ fn substitute_defines(text: &str) -> String {
             let mut parts = rest.trim().splitn(2, char::is_whitespace);
             if let (Some(name), Some(value)) = (parts.next(), parts.next()) {
                 let value = expand_line(value.trim(), &current);
+                budget.spend(value.len())?;
                 match current.iter_mut().find(|(n, _)| n == name) {
                     Some((_, v)) => *v = value,
                     None => current.push((name.to_string(), value)),
@@ -676,10 +719,12 @@ fn substitute_defines(text: &str) -> String {
             }
             continue;
         }
-        out.push_str(&expand_line(line, &current));
+        let expanded = expand_line(line, &current);
+        budget.spend(expanded.len())?;
+        out.push_str(&expanded);
         out.push('\n');
     }
-    out
+    Ok(out)
 }
 
 fn expand_line(line: &str, defines: &[(String, String)]) -> String {
@@ -714,9 +759,14 @@ struct Control {
 }
 
 /// Parses `text` (after `#include`s are resolved), applying its
-/// `#define`s. Never fails: a malformed file just yields fewer regions.
-pub fn parse(text: &str) -> SfzInstrument {
-    let cleaned = strip_comments(&substitute_defines(text));
+/// `#define`s. A malformed file just yields fewer regions; `Err` only when
+/// the `#define` expansion passes [`MAX_SFZ_BYTES`].
+pub fn parse(text: &str) -> Result<SfzInstrument, String> {
+    parse_within(text, &mut Budget(MAX_SFZ_BYTES))
+}
+
+fn parse_within(text: &str, budget: &mut Budget) -> Result<SfzInstrument, String> {
+    let cleaned = strip_comments(&substitute_defines(text, budget)?);
     let tags = find_tags(&cleaned);
     let mut instrument = SfzInstrument::default();
     let mut control = Control::default();
@@ -771,7 +821,7 @@ pub fn parse(text: &str) -> SfzInstrument {
             }
         }
     }
-    instrument
+    Ok(instrument)
 }
 
 fn apply_control(control: &mut Control, instrument: &mut SfzInstrument, k: &str, v: &str) {
@@ -1091,13 +1141,15 @@ fn finish_region(r: &mut SfzRegion, control: &Control) {
     if !r.sample.is_empty() && !r.sample.starts_with('*') {
         r.sample = format!("{}{}", control.default_path, r.sample);
     }
-    let shift = control.note_offset + 12 * control.octave_offset;
+    let shift = control
+        .note_offset
+        .saturating_add(control.octave_offset.saturating_mul(12));
     if shift != 0 {
         for k in [&mut r.lokey, &mut r.hikey, &mut r.pitch_keycenter]
             .into_iter()
             .flatten()
         {
-            *k += shift;
+            *k = k.saturating_add(shift);
         }
     }
 }
@@ -1223,7 +1275,10 @@ fn parse_note_name(s: &str) -> Option<i32> {
         _ => {}
     }
     let octave: i32 = s[idx..].parse().ok()?;
-    Some((octave + 1) * 12 + semitone)
+    octave
+        .checked_add(1)?
+        .checked_mul(12)?
+        .checked_add(semitone)
 }
 
 #[cfg(test)]

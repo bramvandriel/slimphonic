@@ -227,7 +227,7 @@ mod tests {
     use super::*;
 
     fn import(text: &str) -> KitImport {
-        kit_pads(&sfz::parse(text), Path::new("/kit"))
+        kit_pads(&sfz::parse(text).unwrap(), Path::new("/kit"))
     }
 
     #[test]

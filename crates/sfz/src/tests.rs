@@ -1,7 +1,11 @@
 use super::*;
 
+fn parsed(text: &str) -> SfzInstrument {
+    parse(text).unwrap()
+}
+
 fn regions(text: &str) -> Vec<SfzRegion> {
-    parse(text).regions
+    parsed(text).regions
 }
 
 /// A directory of its own under the temp dir, removed when dropped.
@@ -90,7 +94,7 @@ fn line_and_block_comments_are_stripped() {
 
 #[test]
 fn unsupported_opcodes_are_counted_by_their_numbered_name() {
-    let i = parse(
+    let i = parsed(
         "<region> sample=a.wav key=36 pitcheg_attack=0.1 lfo1_freq=3\n         <region> sample=b.wav key=37 lfo2_freq=4",
     );
     assert_eq!(i.regions.len(), 2);
@@ -112,7 +116,7 @@ fn round_robin_random_and_trigger_are_read() {
 
 #[test]
 fn controller_ranges_and_their_starting_values() {
-    let i = parse(
+    let i = parsed(
         "<control> set_cc4=100 set_hdcc7=0.5
          <region> sample=open.wav key=46 locc4=90 hicc4=127
          <region> sample=closed.wav key=46 hicc4=10",
@@ -175,7 +179,7 @@ fn pitch_gain_offset_and_end() {
 
 #[test]
 fn controller_modulations_evaluate_at_the_starting_values() {
-    let i = parse(
+    let i = parsed(
         "<control> set_cc30=127 set_cc31=0 set_cc41=64
          <curve> curve_index=7 v000=1 v127=0
          <global> group_volume=-3 master_amplitude=50
@@ -204,7 +208,7 @@ fn controller_modulations_evaluate_at_the_starting_values() {
 
 #[test]
 fn the_amplitude_envelope_with_its_controller_modulations() {
-    let i = parse(
+    let i = parsed(
         "<control> set_cc4=127
          <region> sample=a.wav key=42 ampeg_attack=0.01 ampeg_decay=0.5 ampeg_sustain=20
            ampeg_release=0.3 ampeg_decay_oncc4=1.5
@@ -225,7 +229,7 @@ fn the_amplitude_envelope_with_its_controller_modulations() {
 
 #[test]
 fn a_start_delay_with_its_controller() {
-    let i = parse(
+    let i = parsed(
         "<control> set_cc20=127
          <region> sample=room.wav key=36 delay=0.01 delay_random=0.002 delay_cc20=0.02
            ampeg_delay=0.005",
@@ -250,7 +254,7 @@ fn keyswitches_and_off_modes() {
 
 #[test]
 fn envelope_shapes_fill_in_arias_defaults() {
-    let i = parse(
+    let i = parsed(
         "<region> sample=a.wav key=36 ampeg_decay=0.5 ampeg_decay_shape=4
          <region> sample=b.wav key=36 ampeg_decay=0.5",
     );
@@ -262,7 +266,7 @@ fn envelope_shapes_fill_in_arias_defaults() {
 
 #[test]
 fn filters_and_eq_bands_with_their_controller_modulations() {
-    let i = parse(
+    let i = parsed(
         "<control> set_cc20=127
          <region> sample=a.wav key=36 fil_type=hpf_2p cutoff=200 resonance=3 fil_veltrack=1200
            cutoff_cc20=1200 fil2_type=lpf_1p_sv cutoff2=8000 eq1_freq=100 eq1_bw=2 eq1_gain=-6
@@ -493,4 +497,77 @@ fn corpus_report() {
     for (k, n) in by_count.iter().take(40) {
         eprintln!("{n:8} {k}");
     }
+}
+
+#[test]
+fn an_include_of_a_device_or_fifo_is_refused_without_reading_it() {
+    let dir = temp_dir("device");
+    std::fs::write(
+        dir.join("main.sfz"),
+        "#include \"/dev/zero\"\n<region> sample=a.wav key=36",
+    )
+    .unwrap();
+    let r = parse_file(&dir.join("main.sfz")).unwrap().regions;
+    assert_eq!(r.len(), 1);
+    assert!(parse_file(Path::new("/dev/zero")).is_err());
+
+    // A FIFO nobody writes to would block an open forever.
+    let fifo = dir.join("pipe.sfz");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    if made.is_ok_and(|s| s.success()) {
+        std::fs::write(
+            dir.join("main.sfz"),
+            "#include \"pipe.sfz\"\n<region> sample=a.wav key=36",
+        )
+        .unwrap();
+        assert_eq!(parse_file(&dir.join("main.sfz")).unwrap().regions.len(), 1);
+        assert!(parse_file(&fifo).is_err());
+    }
+}
+
+#[test]
+fn doubling_defines_stop_at_the_expansion_cap() {
+    let mut text = String::from("#define $A xxxxxxxx\n");
+    let mut prev = "$A".to_string();
+    for i in 0..40 {
+        let name = format!("$B{i}");
+        text.push_str(&format!("#define {name} {prev}{prev}\n"));
+        prev = name;
+    }
+    text.push_str("<region> sample=a.wav key=36\n");
+    assert!(parse(&text).unwrap_err().contains("expands past"));
+}
+
+#[test]
+fn include_fan_out_stops_at_the_expansion_cap() {
+    let dir = temp_dir("fan_out");
+    std::fs::write(dir.join("leaf.sfz"), "// ".repeat(100_000)).unwrap();
+    // Each level includes the next ten times: 10^8 reads of the leaf unbounded.
+    for level in (0..8).rev() {
+        let next = if level == 7 {
+            "leaf".to_string()
+        } else {
+            format!("l{}", level + 1)
+        };
+        std::fs::write(
+            dir.join(format!("l{level}.sfz")),
+            format!("#include \"{next}.sfz\"\n").repeat(10),
+        )
+        .unwrap();
+    }
+    std::fs::write(dir.join("main.sfz"), "#include \"l0.sfz\"").unwrap();
+    assert!(parse_file(&dir.join("main.sfz"))
+        .unwrap_err()
+        .contains("expands past"));
+}
+
+#[test]
+fn a_huge_key_number_does_not_overflow() {
+    let r = regions(
+        "<control> note_offset=2147483647 octave_offset=2147483647\n\
+         <region> sample=a.wav key=2147483647 pitch_keycenter=c99999999999",
+    );
+    assert_eq!(r[0].lokey, Some(i32::MAX));
+    assert_eq!(parse_key("c2147483647"), None);
+    assert!(r[0].cents_for_key(i32::MIN).is_finite());
 }
