@@ -16,7 +16,7 @@ use crate::midi::note_sender::{NoteOutQueue, NoteSender};
 use crate::midi::DeviceId;
 use crate::one_shot::{JobPoll, OneShot};
 use crate::routing_graph::would_create_cycle;
-use crate::ui::bus_window::{BusAction, BusView, LatencyDirection, LatencyRow};
+use crate::ui::bus_window::{BusAction, BusView, InputAudioView, LatencyDirection, LatencyRow};
 use crate::{ArmState, AudioInputBinding, InputOrigin, SlimphonicApp, Track, TrackKind};
 
 /// Said when ropes into a Bus that became an Input Bus are cut.
@@ -328,6 +328,19 @@ pub(crate) fn port_pick_to_input_pick(
     })
 }
 
+/// The pick an Input Bus stores for a capture: the inverse of `port_pick_to_input_pick`.
+pub(crate) fn input_pick_to_port_pick(device: &str, channels: InputChannels) -> PortPick {
+    let port = |c: u8| format!("Input {}", c + 1);
+    let ports = match channels {
+        InputChannels::Mono(c) => vec![port(c)],
+        InputChannels::Stereo(l, r) => vec![port(l), port(r)],
+    };
+    PortPick::Audio {
+        device: device.to_string(),
+        ports,
+    }
+}
+
 /// What a track linked under a hardware Bus is to it; kept in step with the Bus by
 /// `refresh_bus_children`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -603,6 +616,23 @@ impl SlimphonicApp {
             .find(|t| t.id == id && t.kind == TrackKind::Bus)?;
         let hardware = track.hardware().cloned();
         let lists = self.port_lists(hardware.as_ref());
+        let input = hardware
+            .as_ref()
+            .is_some_and(|hw| hw.kind == HardwareKind::Input && hw.signal == Signal::Audio)
+            .then(|| {
+                let binding = track.audio_input.clone();
+                InputAudioView {
+                    sources: self.input_sources.clone(),
+                    bound: crate::ui::input_source_ui::bound_picks(&self.tracks),
+                    gain: binding
+                        .as_ref()
+                        .and_then(|b| b.device_source_id())
+                        .and_then(|id| self.input_state.gains.get(id))
+                        .cloned(),
+                    capture: track.track.input_capture(),
+                    binding,
+                }
+            });
         let missing_port = hardware.as_ref().is_some_and(|hw| lists.lacks(hw));
         Some(BusView {
             track_id: id,
@@ -613,11 +643,7 @@ impl SlimphonicApp {
             missing_port,
             latency_rows: self.latency_rows(track),
             transport_playing: self.playing,
-            arm: track
-                .accepts_audio_input()
-                .then(|| track.audio_input.as_ref().map(|b| b.arm))
-                .flatten()
-                .filter(|_| track.kind == TrackKind::Bus),
+            input,
         })
     }
 
@@ -717,9 +743,15 @@ impl SlimphonicApp {
             | BusAction::SetLatencyTrim(..)
             | BusAction::MeasureLatency(_) => return,
             BusAction::SetArm(arm) => {
-                if let Some(idx) = self.tracks.iter().position(|t| t.id == id) {
-                    self.set_track_arm(idx, arm);
-                }
+                self.set_track_arm(idx, arm);
+                return;
+            }
+            BusAction::SetGain(db) => {
+                self.set_input_gain(idx, db);
+                return;
+            }
+            BusAction::RecordNow => {
+                self.record_now(idx);
                 return;
             }
             BusAction::SetKind(None) => None,

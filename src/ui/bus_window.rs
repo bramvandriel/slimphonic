@@ -5,30 +5,44 @@
 
 use eframe::egui;
 
+use super::input_source_ui::{
+    draw_arm_pane, draw_source_tree, open_epoch, ArmPaneAction, InputCategories, LevelInputs,
+    SourceAction, TreeContents, TreeScope,
+};
 use super::widgets::{
-    dropdown, flat_field, form_row, pill, pill_toggle, plain_bipolar_knob_ui, widget_state_scope,
-    DropdownOpts, KnobFormat, KnobSize, WidgetState,
+    dropdown, flat_field, form_row, pill, pill_toggle, plain_bipolar_knob_ui, popup_title,
+    widget_state_scope, DropdownOpts, KnobFormat, KnobSize, WidgetState,
 };
 use super::window_placement::WindowPlacements;
 use crate::app_bus_hardware::{
-    names_a_position, port_suffix, port_text, stereo_pairs, BusHardware, HardwareKind, PortGroup,
-    PortLists, PortPick, Signal,
+    input_pick_to_port_pick, names_a_position, port_suffix, port_text, stereo_pairs, BusHardware,
+    HardwareKind, PortGroup, PortLists, PortPick, Signal,
 };
+use crate::app_inputs::TrackInputOffers;
+use crate::app_state::LevelRow;
+use crate::audio_input::{InputCapture, InputChannels, InputSource, SourceGain};
 use crate::editor_window::EditorWindow;
-use crate::{ArmState, SlimphonicApp};
+use crate::{ArmState, AudioInputBinding, SlimphonicApp};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The CentralPanel's inner margin and the gap between a row's two columns (egui's defaults).
 const PANEL_MARGIN: f32 = 8.0;
 const COLUMN_GAP: f32 = 8.0;
-const WINDOW_SIZE: egui::Vec2 = egui::vec2(
-    LABEL_WIDTH + COLUMN_GAP + PORT_WIDTH + 2.0 * PANEL_MARGIN,
-    280.0,
-);
+/// The window's width: the two panes of an Input + Audio Bus side by side with the separator
+/// between them (two item gaps and a line); every other layout fills the same width.
+const WINDOW_WIDTH: f32 = 2.0 * PANE_WIDTH + PANE_GAP + 2.0 * PANEL_MARGIN;
+/// Its height until the first frame has measured the content (`draw_bus_window` follows it).
+const FIRST_HEIGHT: f32 = 280.0;
+const PANE_WIDTH: f32 = 220.0;
+const PANE_GAP: f32 = 17.0;
+/// The source tree's height in this window, shorter than the Recording dialog's.
+const TREE_HEIGHT: f32 = 300.0;
 /// Every line's cell: as tall as its tallest element, elements centred in it (lesson 26).
 const ROW_HEIGHT: f32 = 26.0;
 const LABEL_WIDTH: f32 = 64.0;
 /// The right column: the Port dropdown fills it, every other control sits at its right edge.
-const PORT_WIDTH: f32 = 345.0;
+const PORT_WIDTH: f32 = 2.0 * PANE_WIDTH + PANE_GAP - LABEL_WIDTH - COLUMN_GAP;
 
 /// What the window shows for one Bus.
 pub(crate) struct BusView {
@@ -43,8 +57,20 @@ pub(crate) struct BusView {
     pub latency_rows: Vec<LatencyRow>,
     /// The transport plays: a measurement needs it stopped.
     pub transport_playing: bool,
-    /// An audio Input Bus with a port: how its take track records (`Some`), else no Arm row.
-    pub arm: Option<ArmState>,
+    /// An audio Input Bus: what its source tree, Level, Gain and arm pills show.
+    pub input: Option<InputAudioView>,
+}
+
+/// The Input + Audio Bus's input, as the Recording dialog's pieces read it.
+pub(crate) struct InputAudioView {
+    pub sources: Vec<InputSource>,
+    /// Every device pick already bound to some track (`bound_picks`).
+    pub bound: HashMap<(String, InputChannels), (u64, String)>,
+    /// The Bus's own binding, derived from its port; arming it arms the take track.
+    pub binding: Option<AudioInputBinding>,
+    /// The bound source's system input gain as last read.
+    pub gain: Option<Result<SourceGain, String>>,
+    pub capture: Option<Arc<dyn InputCapture>>,
 }
 
 /// Which way a latency row's rope runs from the window's own Bus.
@@ -96,6 +122,10 @@ pub(crate) enum BusAction {
     SetPort(Option<PortPick>),
     /// Arms (or disarms) the take track an audio Input Bus holds.
     SetArm(ArmState),
+    /// The Gain knob settled on this many dB over the source's neutral point.
+    SetGain(f32),
+    /// Go wild: arm for one take and start the transport.
+    RecordNow,
     /// A typed latency for the pair of this Input Bus, in frames: the new base, the trim reset.
     SetLatencyBase(u64, u32),
     /// The trim knob of the pair of this Input Bus, let go at this value.
@@ -214,6 +244,7 @@ pub(crate) fn clear_bus_window_memory(
 ) {
     ctx.data_mut(|d| {
         d.remove::<bool>(stereo_memory(track_id));
+        d.remove::<f32>(height_memory(track_id));
         for input in inputs {
             let (buffer, trim) = latency_memory_ids(track_id, input);
             d.remove::<String>(buffer);
@@ -222,11 +253,16 @@ pub(crate) fn clear_bus_window_memory(
     });
 }
 
-/// The window's content: the Bus's hardware, top to bottom Kind, Signal, Port.
-fn bus_window_body(ui: &mut egui::Ui, view: &BusView) -> Option<BusAction> {
+/// The window's content: the title, Kind and Signal, and below a separator the pane Kind and
+/// Signal decide: MIDI's port rows, Output + Audio's width and port tree, Input + Audio's source
+/// tree beside Level, Gain and arm; then the latency rows.
+fn bus_window_body(ui: &mut egui::Ui, view: &BusView, level: &mut LevelRow) -> Option<BusAction> {
     let mut action = None;
     ui.label(egui::RichText::new(&view.name).strong().color(view.color));
-    ui.separator();
+    let scope = TreeScope {
+        owner: view.track_id,
+        epoch: open_epoch(ui.ctx(), egui::Id::new(("bus_window_open", view.track_id))),
+    };
     let hardware = view.hardware.as_ref();
     row(ui, "Kind", |ui| {
         let kinds = [
@@ -251,23 +287,15 @@ fn bus_window_body(ui: &mut egui::Ui, view: &BusView) -> Option<BusAction> {
             }
         }
     });
-    match hw.signal {
-        Signal::Audio => audio_port_rows(ui, view, hw, &mut action),
-        Signal::Midi => midi_port_rows(ui, view, hw, &mut action),
-    }
-    if let Some(arm) = view.arm {
-        row(ui, "Arm", |ui| {
-            let choices = [
-                (ArmState::Off, "Off"),
-                (ArmState::WithDaw, "With DAW"),
-                (ArmState::ArmedForPlay, "On play"),
-            ];
-            for (state, text) in choices.into_iter().rev() {
-                if pill_toggle(ui, text, arm == state).clicked() {
-                    action = Some(BusAction::SetArm(state));
-                }
-            }
-        });
+    ui.separator();
+    match (hw.kind, hw.signal) {
+        (_, Signal::Midi) => midi_port_rows(ui, view, hw, &mut action),
+        (HardwareKind::Output, Signal::Audio) => {
+            output_audio_rows(ui, view, hw, scope, &mut action)
+        }
+        (HardwareKind::Input, Signal::Audio) => {
+            input_audio_panes(ui, view, scope, level, &mut action)
+        }
     }
     if view.missing_port {
         if let Some(port) = &hw.port {
@@ -426,10 +454,12 @@ fn latency_value_field(ui: &mut egui::Ui, id: egui::Id, latency: &LatencyRow) ->
     None
 }
 
-fn audio_port_rows(
+/// Output + Audio: the Width pills, then the playback ports in the shared tree.
+fn output_audio_rows(
     ui: &mut egui::Ui,
     view: &BusView,
     hw: &BusHardware,
+    scope: TreeScope,
     action: &mut Option<BusAction>,
 ) {
     let memory = stereo_memory(view.track_id);
@@ -454,39 +484,96 @@ fn audio_port_rows(
             }
         }
     });
-    row(ui, "Port", |ui| {
-        let shown = match &hw.port {
-            Some(port) => port_text(port),
-            None => "Choose a port".to_string(),
-        };
-        dropdown(
-            ui,
-            ("bus_port", view.track_id),
-            DropdownOpts::new(shown).width(PORT_WIDTH).truncate(),
-            |ui| {
-                if view.lists.audio.is_empty() {
-                    ui.weak("No ports found");
+    let contents = TreeContents::Outputs {
+        groups: &view.lists.audio,
+        current: hw.port.as_ref(),
+        stereo,
+    };
+    if let Some(SourceAction::Port(pick)) = draw_source_tree(ui, scope, &contents, TREE_HEIGHT) {
+        *action = Some(BusAction::SetPort(Some(pick)));
+    }
+}
+
+/// Input + Audio: the Recording dialog's two panes, the interfaces alone on the left (a Bus
+/// takes no track and no internal output), Level, Gain and the arm pills on the right. Picking
+/// is setting the Bus's port; the binding follows from it.
+fn input_audio_panes(
+    ui: &mut egui::Ui,
+    view: &BusView,
+    scope: TreeScope,
+    level: &mut LevelRow,
+    action: &mut Option<BusAction>,
+) {
+    let Some(input) = &view.input else {
+        return;
+    };
+    let (dt, now) = ui.input(|i| (i.stable_dt, i.time));
+    let pane = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(PANE_WIDTH, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| add(ui),
+        )
+        .response
+        .rect
+    };
+    let offers = TrackInputOffers::default();
+    let contents = TreeContents::Inputs {
+        sources: &input.sources,
+        bound: &input.bound,
+        offers: &offers,
+        current: input.binding.as_ref(),
+        categories: InputCategories {
+            tracks: false,
+            interfaces: true,
+            hidden: false,
+        },
+    };
+    let mut level = LevelInputs {
+        row: level,
+        capture: input.capture.as_deref(),
+    };
+    level.follow(view.track_id, input.binding.as_ref());
+    let (left, right) = ui
+        .horizontal_top(|ui| {
+            let left = pane(ui, &mut |ui| {
+                popup_title(ui, "Audio source");
+                if let Some(SourceAction::Connect {
+                    source, channels, ..
+                }) = draw_source_tree(ui, scope, &contents, TREE_HEIGHT)
+                {
+                    let pick = input_pick_to_port_pick(&source.id, channels);
+                    *action = Some(BusAction::SetPort(Some(pick)));
                 }
-                for line in port_rows_grouped_by_device(&view.lists.audio, stereo) {
-                    match line {
-                        PortRow::Device(label) => {
-                            ui.weak(label);
-                        }
-                        PortRow::Port {
-                            group,
-                            index,
-                            label,
-                        } => {
-                            let pick = audio_pick(group, index, stereo);
-                            if ui.selectable_label(hw.port == pick, label).clicked() {
-                                *action = Some(BusAction::SetPort(pick));
-                            }
-                        }
-                    }
+            });
+            ui.add_space(PANE_GAP);
+            let right = pane(ui, &mut |ui| {
+                let LevelInputs { row, capture } = &mut level;
+                let binding = input.binding.as_ref();
+                if let Some(own) =
+                    draw_arm_pane(ui, binding, input.gain.as_ref(), row, *capture, dt, now)
+                {
+                    *action = Some(own.into());
                 }
-            },
-        );
-    });
+            });
+            (left, right)
+        })
+        .inner;
+    // line, not a border: the divider between the two panes
+    let x = left.right() + PANE_GAP / 2.0;
+    let span = left.top().min(right.top())..=left.bottom().max(right.bottom());
+    ui.painter()
+        .vline(x, span, ui.visuals().widgets.noninteractive.bg_stroke);
+}
+
+impl From<ArmPaneAction> for BusAction {
+    fn from(action: ArmPaneAction) -> Self {
+        match action {
+            ArmPaneAction::SetArm(arm) => Self::SetArm(arm),
+            ArmPaneAction::SetGain(db) => Self::SetGain(db),
+            ArmPaneAction::RecordNow => Self::RecordNow,
+        }
+    }
 }
 
 fn midi_port_rows(
@@ -553,30 +640,48 @@ fn midi_port_rows(
     });
 }
 
-/// The Bus window as its own OS window; returns the action of this frame, if any.
 /// The Bus window's own viewport.
 pub(crate) fn bus_viewport(track_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("bus_window", track_id))
 }
 
+/// The height the window last asked its viewport for, so a change of layout resizes it once.
+fn height_memory(track_id: u64) -> egui::Id {
+    egui::Id::new(("bus_window_height", track_id))
+}
+
+/// The Bus window as its own OS window; returns the action of this frame, if any.
 pub(crate) fn draw_bus_window(
     ctx: &egui::Context,
     view: &BusView,
     placements: &mut WindowPlacements,
+    level: &mut LevelRow,
 ) -> Option<BusAction> {
     let viewport = bus_viewport(view.track_id);
     let key = EditorWindow::Bus(view.track_id);
+    let size = egui::vec2(WINDOW_WIDTH, FIRST_HEIGHT);
     let builder = egui::ViewportBuilder::default()
         .with_title(format!("Bus — {}", view.name))
-        .with_inner_size(WINDOW_SIZE)
+        .with_inner_size(size)
         .with_active(true);
-    let builder = placements.place(builder, key, viewport, WINDOW_SIZE);
+    let builder = placements.place(builder, key, viewport, size);
     let mut action = None;
     ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
         let ctx = &ui.ctx().clone();
         placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            action = bus_window_body(ui, view);
+            // The window is as tall as its content, whatever the Kind and Signal show.
+            let content = ui.scope(|ui| bus_window_body(ui, view, level));
+            action = content.inner;
+            let wanted = content.response.rect.height() + 2.0 * PANEL_MARGIN;
+            let asked = ctx.data(|d| d.get_temp::<f32>(height_memory(view.track_id)));
+            if asked.is_none_or(|h| (h - wanted).abs() > 0.5) {
+                ctx.data_mut(|d| d.insert_temp(height_memory(view.track_id), wanted));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                    WINDOW_WIDTH,
+                    wanted,
+                )));
+            }
         });
         if ctx.input(|i| i.viewport().close_requested()) {
             action = Some(BusAction::Close);
@@ -607,7 +712,12 @@ impl SlimphonicApp {
             self.close_editor();
             return;
         };
-        let action = draw_bus_window(ctx, &view, &mut self.window_placements);
+        let action = draw_bus_window(
+            ctx,
+            &view,
+            &mut self.window_placements,
+            &mut self.input_state.level,
+        );
         match action {
             Some(BusAction::Close) => self.close_editor(),
             Some(action) => self.apply_bus_action(id, action),
@@ -701,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn the_rows_read_kind_signal_width_port() {
+    fn the_rows_read_kind_signal_width_then_the_tree() {
         let ctx = crate::fonts::context();
         let mut hw = BusHardware::new(HardwareKind::Output);
         hw.port = None;
@@ -714,12 +824,12 @@ mod tests {
             missing_port: false,
             latency_rows: Vec::new(),
             transport_playing: false,
-            arm: None,
+            input: None,
         };
         let order = |view: &BusView, wanted: &[&str]| -> Vec<String> {
             let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
-                    bus_window_body(ui, view);
+                    bus_window_body(ui, view, &mut LevelRow::new());
                 });
             });
             let mut found: Vec<(f32, String)> = Vec::new();
@@ -735,11 +845,7 @@ mod tests {
             found.into_iter().map(|(_, t)| t).collect()
         };
         let labels = ["Kind", "Signal", "Width", "Channel", "Port"];
-        assert_eq!(
-            order(&view, &labels),
-            ["Kind", "Signal", "Width", "Port"],
-            "audio"
-        );
+        assert_eq!(order(&view, &labels), ["Kind", "Signal", "Width"], "audio");
         view.hardware.as_mut().unwrap().signal = Signal::Midi;
         assert_eq!(
             order(&view, &labels),
@@ -763,12 +869,12 @@ mod tests {
             missing_port: false,
             latency_rows: Vec::new(),
             transport_playing: false,
-            arm: None,
+            input: None,
         };
         let mut rows = Vec::new();
         let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                assert_eq!(bus_window_body(ui, &view), None);
+                assert_eq!(bus_window_body(ui, &view, &mut LevelRow::new()), None);
                 rows.push(ui.min_rect());
             });
         });
@@ -866,7 +972,7 @@ mod tests {
         let ctx = crate::fonts::context();
         let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                let _ = bus_window_body(ui, view);
+                let _ = bus_window_body(ui, view, &mut LevelRow::new());
             });
         });
         let mut text = String::new();
@@ -951,5 +1057,252 @@ mod tests {
         // Cleared by an undo that removes the port: the stale Stereo does not come back.
         hw.port = None;
         assert!(!shown_width_is_stereo(&ctx, 7, &hw));
+    }
+    /// An app with an engine (so an input can bind) and one Interface source of two channels.
+    fn input_app() -> (SlimphonicApp, u64) {
+        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        // The driver must outlive the app's engine.
+        std::mem::forget(driver);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        let source = |id: &str, kind| InputSource {
+            id: id.to_string(),
+            display_name: id.to_string(),
+            product_name: Some(id.to_string()),
+            mic_port: None,
+            channels: 2,
+            kind,
+            monitors_default_output: false,
+        };
+        app.input_sources = vec![
+            source("Card", crate::audio_input::InputSourceKind::Interface),
+            source(
+                "Desktop",
+                crate::audio_input::InputSourceKind::DesktopMonitor,
+            ),
+        ];
+        let bus = app.add_track(crate::InstrumentKind::Bus);
+        let id = app.tracks[bus].id;
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Input)));
+        (app, id)
+    }
+
+    /// One frame of the body for `view`: the action, the painted text with positions and the
+    /// number of line segments (separators).
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        view: &BusView,
+        level: &mut LevelRow,
+    ) -> (Option<BusAction>, Vec<(egui::Pos2, String)>, usize) {
+        fn walk(shape: &egui::Shape, texts: &mut Vec<(egui::Pos2, String)>, lines: &mut usize) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, texts, lines)),
+                egui::Shape::Text(t) => texts.push((t.pos, t.galley.text().to_string())),
+                egui::Shape::LineSegment { .. } => *lines += 1,
+                _ => {}
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(WINDOW_WIDTH, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut action = None;
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                action = bus_window_body(ui, view, level);
+            });
+        });
+        let (mut texts, mut lines) = (Vec::new(), 0);
+        output
+            .shapes
+            .iter()
+            .for_each(|s| walk(&s.shape, &mut texts, &mut lines));
+        (action, texts, lines)
+    }
+
+    /// Clicks the first painted text equal to `label` and returns the action the click made;
+    /// folds opened by earlier clicks stay open (same `ctx`).
+    fn click(
+        ctx: &egui::Context,
+        view: &BusView,
+        level: &mut LevelRow,
+        label: &str,
+    ) -> Option<BusAction> {
+        let texts = frame(ctx, Vec::new(), view, level).1;
+        let (pos, _) = texts
+            .iter()
+            .find(|(_, t)| t == label)
+            .unwrap_or_else(|| panic!("no {label:?} in {texts:?}"));
+        let at = *pos + egui::vec2(4.0, 4.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(ctx, vec![egui::Event::PointerMoved(at)], view, level);
+        let down = frame(ctx, vec![press(true)], view, level).0;
+        let up = frame(ctx, vec![press(false)], view, level).0;
+        // A few quiet frames so a folder finishes opening.
+        for _ in 0..3 {
+            frame(ctx, Vec::new(), view, level);
+        }
+        down.or(up)
+    }
+
+    fn text_of(ctx: &egui::Context, view: &BusView, level: &mut LevelRow) -> String {
+        let texts = frame(ctx, Vec::new(), view, level).1;
+        texts
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_bus_window_has_no_separator_under_its_title() {
+        let ctx = crate::fonts::context();
+        let mut level = LevelRow::new();
+        let (mut app, id) = input_app();
+        app.apply_bus_action(id, BusAction::SetKind(None));
+        let (_, texts, lines) = frame(&ctx, Vec::new(), &app.bus_view(id).unwrap(), &mut level);
+        assert_eq!(
+            lines, 0,
+            "Kind None: title, Kind, Signal rows only: {texts:?}"
+        );
+        // With a kind the one separator sits under Signal, not under the title.
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
+        app.apply_bus_action(id, BusAction::SetSignal(Signal::Midi));
+        let view = app.bus_view(id).unwrap();
+        let (_, texts, lines) = frame(&ctx, Vec::new(), &view, &mut level);
+        assert_eq!(lines, 1, "{texts:?}");
+    }
+
+    #[test]
+    fn midi_kinds_keep_their_rows_under_the_separator() {
+        let ctx = crate::fonts::context();
+        let mut level = LevelRow::new();
+        let (mut app, id) = input_app();
+        for (kind, rows) in [
+            (
+                HardwareKind::Output,
+                vec!["Kind", "Signal", "Channel", "Port"],
+            ),
+            (HardwareKind::Input, vec!["Kind", "Signal", "Port"]),
+        ] {
+            app.apply_bus_action(id, BusAction::SetKind(Some(kind)));
+            app.apply_bus_action(id, BusAction::SetSignal(Signal::Midi));
+            let texts = frame(&ctx, Vec::new(), &app.bus_view(id).unwrap(), &mut level).1;
+            let mut found: Vec<&(egui::Pos2, String)> = texts
+                .iter()
+                .filter(|(_, t)| rows.contains(&t.as_str()))
+                .collect();
+            found.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+            let order: Vec<&str> = found.iter().map(|(_, t)| t.as_str()).collect();
+            assert_eq!(order, rows, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn input_audio_shows_the_source_tree_level_gain_and_arm_without_tracks_or_internal_sources() {
+        let ctx = crate::fonts::context();
+        let mut level = LevelRow::new();
+        let (app, id) = input_app();
+        let text = text_of(&ctx, &app.bus_view(id).unwrap(), &mut level);
+        for wanted in ["Audio interfaces", "Level", "Gain", "Arm for recording"] {
+            assert!(text.contains(wanted), "{wanted}: {text}");
+        }
+        for unwanted in [
+            "Connected tracks",
+            "Hidden",
+            "Internal / computer audio",
+            "Desktop",
+            "Disconnect",
+        ] {
+            assert!(!text.contains(unwanted), "{unwanted}: {text}");
+        }
+    }
+
+    #[test]
+    fn picking_an_interface_channel_sets_the_bus_port() {
+        let ctx = crate::fonts::context();
+        let mut level = LevelRow::new();
+        let (mut app, id) = input_app();
+        let view = app.bus_view(id).unwrap();
+        assert!(click(&ctx, &view, &mut level, "Card").is_none(), "unfolds");
+        let action = click(&ctx, &view, &mut level, "L+R");
+        let want = input_pick_to_port_pick("Card", InputChannels::Stereo(0, 1));
+        assert_eq!(action, Some(BusAction::SetPort(Some(want))));
+        app.apply_bus_action(id, action.unwrap());
+        assert!(app.bus_view(id).unwrap().input.unwrap().binding.is_some());
+    }
+
+    #[test]
+    fn output_audio_picks_its_port_in_the_shared_tree() {
+        let ctx = crate::fonts::context();
+        let mut level = LevelRow::new();
+        let (mut app, id) = input_app();
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
+        let mut view = app.bus_view(id).unwrap();
+        view.lists.audio = vec![group("Card", &["Card:playback_FL", "Card:playback_FR"])];
+        let text = text_of(&ctx, &view, &mut level);
+        assert!(
+            text.contains("Card") && !text.contains("Audio interfaces"),
+            "{text}"
+        );
+        click(&ctx, &view, &mut level, "Stereo");
+        click(&ctx, &view, &mut level, "Card");
+        let action = click(&ctx, &view, &mut level, "FL + FR");
+        assert_eq!(
+            action,
+            Some(BusAction::SetPort(Some(PortPick::Audio {
+                device: "Card".into(),
+                ports: vec!["Card:playback_FL".into(), "Card:playback_FR".into()],
+            })))
+        );
+    }
+
+    #[test]
+    fn arming_from_the_bus_window_arms_the_take_track() {
+        let ctx = crate::fonts::context();
+        let mut level = LevelRow::new();
+        let (mut app, id) = input_app();
+        let port = input_pick_to_port_pick("Card", InputChannels::Stereo(0, 1));
+        app.apply_bus_action(id, BusAction::SetPort(Some(port)));
+        let view = app.bus_view(id).unwrap();
+        let action = click(&ctx, &view, &mut level, "Arm when DAW is armed");
+        assert_eq!(action, Some(BusAction::SetArm(ArmState::WithDaw)));
+        app.apply_bus_action(id, action.unwrap());
+        let take = app.take_track_idx(id).expect("arming makes the take track");
+        let binding = app.tracks[take].audio_input.as_ref().expect("bound");
+        assert_eq!(binding.arm, ArmState::WithDaw);
+    }
+
+    #[test]
+    fn the_window_content_height_per_layout() {
+        let ctx = crate::fonts::context();
+        let (mut app, id) = input_app();
+        let measure = |app: &SlimphonicApp| {
+            let view = app.bus_view(id).unwrap();
+            let mut level = LevelRow::new();
+            let mut height = 0.0;
+            crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    let scoped = ui.scope(|ui| bus_window_body(ui, &view, &mut level));
+                    height = scoped.response.rect.height();
+                });
+            });
+            height
+        };
+        let input_audio = measure(&app);
+        app.apply_bus_action(id, BusAction::SetKind(None));
+        let none = measure(&app);
+        eprintln!("bus window content heights: none {none}, input audio {input_audio}");
+        assert!(none < input_audio);
     }
 }

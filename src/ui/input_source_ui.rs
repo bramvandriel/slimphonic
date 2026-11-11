@@ -100,6 +100,19 @@ pub(crate) struct LevelInputs<'a> {
     pub capture: Option<&'a dyn InputCapture>,
 }
 
+impl LevelInputs<'_> {
+    /// Restarts the chart and the clip baseline when `owner` or its input is not the one the
+    /// row last showed.
+    pub(crate) fn follow(&mut self, owner: u64, current: Option<&AudioInputBinding>) {
+        let key = Some((owner, current.map(|c| c.origin.clone())));
+        if self.row.key != key {
+            self.row.chart.reset();
+            self.row.clip_baseline = self.capture.map_or(0, |c| c.clipped_blocks());
+            self.row.key = key;
+        }
+    }
+}
+
 /// What a pick in the source tree asks for.
 #[derive(Clone, Debug)]
 pub(crate) enum SourceAction {
@@ -114,7 +127,6 @@ pub(crate) enum SourceAction {
         channels: InputChannels,
     },
     /// An output port pick (the tree in its outputs mode).
-    #[allow(dead_code)] // read by the Bus window's Output + Audio pane (BW3)
     Port(PortPick),
 }
 
@@ -166,7 +178,6 @@ pub(crate) enum TreeContents<'a> {
         categories: InputCategories,
     },
     /// Playback ports grouped by device, as mono ports or stereo pairs.
-    #[allow(dead_code)] // built by the Bus window's Output + Audio pane (BW3)
     Outputs {
         groups: &'a [PortGroup],
         current: Option<&'a PortPick>,
@@ -174,7 +185,7 @@ pub(crate) enum TreeContents<'a> {
     },
 }
 
-/// The source tree in a fixed-height scroll area (the window does not change size as sources
+/// The source tree in a scroll area of the fixed `height` (the window does not change size as sources
 /// come and go): Connected tracks, Audio interfaces (a collapsible device per source, its
 /// picks below, a row taken by another track disabled and named, the row(s) matching the
 /// current pick lit), then a folded Hidden category holding the internal outputs. Outputs mode
@@ -183,12 +194,13 @@ pub(crate) fn draw_source_tree(
     ui: &mut egui::Ui,
     scope: TreeScope,
     contents: &TreeContents,
+    height: f32,
 ) -> Option<SourceAction> {
     let mut action = None;
     egui::ScrollArea::vertical()
         .id_salt(("source_tree", scope.owner))
-        .max_height(SOURCE_LIST_HEIGHT)
-        .min_scrolled_height(SOURCE_LIST_HEIGHT)
+        .max_height(height)
+        .min_scrolled_height(height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let folder = |name: &str, open: bool| {
@@ -804,7 +816,7 @@ mod tests {
         };
         let output = crate::headless_frame::run_frame(ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_source_tree(ui, SCOPE, &contents);
+                draw_source_tree(ui, SCOPE, &contents, SOURCE_LIST_HEIGHT);
             });
         });
         format!("{:?}", output.shapes)
@@ -992,7 +1004,8 @@ mod tests {
         let mut result = (None, egui::Rect::NOTHING);
         let output = crate::headless_frame::run_frame(ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                let scoped = ui.scope(|ui| draw_source_tree(ui, scope, contents));
+                let scoped =
+                    ui.scope(|ui| draw_source_tree(ui, scope, contents, SOURCE_LIST_HEIGHT));
                 result = (scoped.inner, scoped.response.rect);
             });
         });
@@ -1100,7 +1113,8 @@ mod tests {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     epoch = open_epoch(ui.ctx(), open_id);
                     let scope = TreeScope { owner: 3, epoch };
-                    let scoped = ui.scope(|ui| draw_source_tree(ui, scope, &contents));
+                    let scoped =
+                        ui.scope(|ui| draw_source_tree(ui, scope, &contents, SOURCE_LIST_HEIGHT));
                     rect = scoped.response.rect;
                 });
             });

@@ -471,7 +471,7 @@ text-edit guards. In the piano roll the box is the same widget; the arrow
 keys transpose the selected notes and ring only a lone note, and the precision
 modifier with Left/Right nudges by `FINE_NUDGE_BEATS` instead of a grid step.
 
-**The Recording track's source popup** (`ui/audio_input_ui.rs`, built from the shared `ui/input_source_ui.rs`, which the Bus window will reuse): the left column, *Audio source*, is a
+**The Recording track's source popup** (`ui/audio_input_ui.rs`, built from the shared `ui/input_source_ui.rs`, which the Bus window reuses): the left column, *Audio source*, is a
 tree in a 480 px scroll area: **Connected tracks** (the roped tracks; a new one comes from pulling a
 rope in the Mixer) and **Audio interfaces**, both drawn by `draw_pick_folder` (each category can be left out, and an outputs mode lists playback ports by device): a triangle and the name,
 the Mono/Stereo or channel picks below, closed until opened (the categories start open, so the first
@@ -487,15 +487,23 @@ window (`ui/bus_window.rs`, `EditorWindow::Bus`, one editor window at a time lik
 Group has none). A click on the name while the window is open brings it back in front of the main
 window (`TrackView::bus_window_focus_until`, Focus re-sent for half a second). Top to bottom, labels left and values right-aligned in one column
 (`widgets::form_row`, as in the Export dialog), each line's elements on one vertical centre: **Kind**
-(None | Output | Input pills); when not None **Signal** (Audio | MIDI), then **Width** (audio: Mono |
-Stereo) or **Channel** (MIDI Output, 1..16), then **Port**, a dropdown grouped by device (a weak device
-label, then its ports). A stereo pick is a left/right pair of one device (`stereo_pairs`: FL+FR,
-RL+RR, SL+SR, FLC+FRC, TFL+TFR, TRL+TRR, AUX even+odd; names without positions pair consecutively).
+(None | Output | Input pills); when not None **Signal** (Audio | MIDI), then a separator (none
+under the Bus name) and a second pane that Kind + Signal decide: **MIDI** (either kind): **Channel**
+(Output, 1..16) and **Port**, a dropdown of the MIDI devices. **Output + Audio**: **Width** (Mono |
+Stereo), then the playback ports in the shared source tree's outputs mode (one folder per device; a
+stereo pick is a left/right pair of one device, `stereo_pairs`: FL+FR, RL+RR, SL+SR, FLC+FRC,
+TFL+TFR, TRL+TRR, AUX even+odd; names without positions pair consecutively). **Input + Audio**: the
+Recording dialog's two panes (`input_source_ui.rs`): *Audio source*, the interfaces alone (no
+Connected tracks, no Hidden / Internal computer audio, no Disconnect: Kind None covers that), with
+Level, Gain and the arm pills and Go wild on the right; a channel pick sets the Bus's port
+(`input_pick_to_port_pick`), the Gain knob and Go wild act on the Bus's own binding, and the arm
+pills arm its take track (`BusAction::SetArm`). The window's width is fixed (two 220 px panes); its
+height follows the measured content each frame (`ViewportCommand::InnerSize` on a change), so no
+scroll bar shows (the tree scrolls inside its 300 px area).
 A new kind or signal clears the port and renames the Bus "Audio OUT", "MIDI OUT", "Audio IN" or
 "MIDI IN" ("Bus" for None; made unique, `bus_default_name`), over any name the user gave it (Bram,
 2026-11-08); a port pick keeps the name. A saved port the hardware no longer offers stays named, in
-grey, with "is not connected". An audio Input Bus with a port also has an **Arm** row (Off | With DAW |
-On play): the first arm makes its take track, and the Bus never records itself. The foot holds one **latency row** per hardware rope the Bus is an end of
+grey, with "is not connected". The first arm makes the take track, and the Bus never records itself. The foot holds one **latency row** per hardware rope the Bus is an end of
 (an Output Bus: one per Input Bus it returns into; an Input Bus: one), `→/← <other Bus>`
 **[Measure latency]** value, trim knob. The value is the applied latency (base × (1 + trim)) in ms
 to a tenth; typing sets a new base and resets the trim (edit-then-commit like the tempo field), and

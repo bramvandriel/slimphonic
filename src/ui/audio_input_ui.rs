@@ -12,7 +12,7 @@ use eframe::egui;
 
 use super::input_source_ui::{
     draw_arm_pane, draw_source_tree, open_epoch, ArmPaneAction, InputCategories, LevelInputs,
-    SourceAction, TreeContents, TreeScope, PILL_PADDING,
+    SourceAction, TreeContents, TreeScope, PILL_PADDING, SOURCE_LIST_HEIGHT,
 };
 use super::widgets::{picker_popup_with, popup_title};
 use crate::app_inputs::TrackInputOffers;
@@ -74,17 +74,13 @@ pub(crate) fn draw_input_dialog_popup(
     current: Option<&AudioInputBinding>,
     level: LevelInputs,
 ) -> Option<InputDialogAction> {
+    let mut level = level;
+    let (dt, now) = ui.input(|i| (i.stable_dt, i.time));
+    level.follow(this_track_id, current);
     let LevelInputs {
         row: level,
         capture,
     } = level;
-    let (dt, now) = ui.input(|i| (i.stable_dt, i.time));
-    let key = Some((this_track_id, current.map(|c| c.origin.clone())));
-    if level.key != key {
-        level.chart.reset();
-        level.clip_baseline = capture.map_or(0, |c| c.clipped_blocks());
-        level.key = key;
-    }
     picker_popup_with(
         popup_id,
         anchor,
@@ -140,7 +136,8 @@ fn draw_source_column(
         current,
         categories: InputCategories::ALL,
     };
-    let mut action = draw_source_tree(ui, scope, &contents).and_then(input_action);
+    let mut action =
+        draw_source_tree(ui, scope, &contents, SOURCE_LIST_HEIGHT).and_then(input_action);
     ui.separator();
     let disconnect = super::widgets::pill_width(ui, "Disconnect") + PILL_PADDING;
     if super::widgets::pill(
