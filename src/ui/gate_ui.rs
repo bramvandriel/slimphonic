@@ -553,7 +553,10 @@ mod layout_tests {
         let without = run_panel(&ctx, &slot(false));
         assert_eq!(sidechain_title_colour(&without), look.text);
         let with = run_panel(&ctx, &slot(true));
-        assert_eq!(sidechain_title_colour(&with), visuals.strong_text_color());
+        assert_eq!(
+            sidechain_title_colour(&with),
+            crate::theme::palette().selection_stroke
+        );
         let size = |with_source| probe_frame(|ui| draw_panel(ui, &slot(with_source)));
         assert_eq!(size(false), size(true));
     }

@@ -585,7 +585,7 @@ impl SlimphonicApp {
         {
             let color = track
                 .display_color()
-                .unwrap_or(crate::theme::palette().active_note);
+                .unwrap_or(crate::theme::palette().selection_stroke);
             for &target in &track.automation_targets {
                 if let Some(control) = crate::parameters::control_of(&self.tracks, master, target) {
                     if control.heard.glow().is_none() {

@@ -225,7 +225,7 @@ fn saturation_curve_graph(
                 .collect();
             ui.painter().add(egui::Shape::line(
                 curve_line,
-                egui::Stroke::new(2.0_f32, theme::palette().active_note), // line, not a border: the transfer curve
+                egui::Stroke::new(2.0_f32, theme::palette().selection_stroke), // line, not a border: the transfer curve
             ));
         }
     }

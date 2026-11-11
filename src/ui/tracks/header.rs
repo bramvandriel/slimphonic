@@ -1247,7 +1247,7 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                             track.solo,
                             "S",
                             Some(MUTE_SOLO_FONT_SIZE),
-                            theme::palette().active_note,
+                            theme::palette().selection_stroke,
                         )
                         .on_hover_text("Solo")
                         .clicked()

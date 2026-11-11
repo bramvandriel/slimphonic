@@ -931,7 +931,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     // Row backgrounds: real piano-key coloring in the keys column.
     let white_key_color = WHITE_KEY;
     let black_key_color = BLACK_KEY;
-    let active_color = crate::theme::palette().active_note;
+    let active_color = crate::theme::palette().selection_stroke;
     for note in LOW_NOTE..=HIGH_NOTE {
         let row_top = full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
         let key_rect = egui::Rect::from_min_size(

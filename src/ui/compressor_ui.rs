@@ -642,7 +642,10 @@ mod layout_tests {
         let (out, _) = run_panel(&ctx, &slot, Vec::new());
         assert_eq!(
             sidechain_heading(&out),
-            (visuals.strong_text_color(), visuals.selection.bg_fill)
+            (
+                crate::theme::palette().selection_stroke,
+                visuals.selection.bg_fill
+            )
         );
         assert!(
             sidechain_plate_is(&out, visuals.selection.bg_fill),

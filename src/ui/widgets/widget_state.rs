@@ -266,7 +266,7 @@ mod tests {
             let look = inactive_look(&visuals);
             match state {
                 WidgetState::Active => {
-                    assert_eq!(title, visuals.strong_text_color());
+                    assert_eq!(title, crate::theme::palette().selection_stroke);
                     assert_eq!(rule, ACCENT);
                 }
                 WidgetState::Inactive => {

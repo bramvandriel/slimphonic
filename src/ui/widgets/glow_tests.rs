@@ -171,7 +171,7 @@ fn the_strip_knobs_glow_and_no_ring_is_drawn() {
     );
     let ring = shapes.iter().any(|s| {
         matches!(s, egui::Shape::Circle(c)
-            if c.stroke.width == 1.5 && c.stroke.color == crate::theme::palette().active_note)
+            if c.stroke.width == 1.5 && c.stroke.color == crate::theme::palette().selection_stroke)
     });
     assert!(!ring, "the 1.5 pt ring is gone");
 }

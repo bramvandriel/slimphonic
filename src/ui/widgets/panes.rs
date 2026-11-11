@@ -301,6 +301,8 @@ pub(crate) struct PaneHeading {
 /// and the rule runs across the whole window. [`titled_pane`] heads a
 /// whole pane; a section inside one finishes its heading itself.
 ///
+/// The title is the palette's lightest grey; only the rule carries the accent.
+///
 /// Inside an inactive [`super::widget_state_scope`] the title takes the
 /// inactive text grey and the rule the inactive underline grey
 /// ([`super::inactive_look`]); the strong text style ignores the scope's
@@ -314,10 +316,11 @@ pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHe
 fn pane_heading_with_room(ui: &mut egui::Ui, text: impl Into<String>, room: f32) -> PaneHeading {
     let state = super::WidgetState::current();
     let mut text = pane_heading_text(text);
-    if state == super::WidgetState::Inactive {
+    text = text.color(match state {
         // The scope has put the inactive text colour there already.
-        text = text.color(ui.visuals().text_color());
-    }
+        super::WidgetState::Inactive => ui.visuals().text_color(),
+        super::WidgetState::Active => crate::theme::palette().selection_stroke,
+    });
     let resp = ui.label(text);
     if room > 0.0 {
         ui.set_min_width(resp.rect.width() + room);
@@ -678,6 +681,21 @@ mod titled_pane_tests {
             });
         });
         assert_heading_rules_fit_their_panes(&shapes, accent);
+    }
+
+    #[test]
+    fn a_pane_heading_is_light_grey_and_its_rule_the_accent() {
+        let (shapes, accent) = shapes_of(|ui| {
+            titled_pane(ui, "Space", 0.0, None, |_| {});
+        });
+        let text_color = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "SPACE" => {
+                Some(t.galley.job.sections[0].format.color)
+            }
+            _ => None,
+        });
+        assert_eq!(text_color, Some(crate::theme::palette().selection_stroke));
+        assert_eq!(assert_heading_rules_fit_their_panes(&shapes, accent), 1);
     }
 
     #[test]

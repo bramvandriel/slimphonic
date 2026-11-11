@@ -109,7 +109,7 @@ pub(crate) fn transfer_curve_graph(
     io_graph_frame(ui, rect, rect, db_range.clone(), grid);
 
     // One segment per pixel column, recomputed every frame.
-    let accent = theme::palette().active_note;
+    let accent = theme::palette().selection_stroke;
     let floor = marks.gain_floor_db.unwrap_or(f32::NEG_INFINITY);
     let output_db =
         |input_db: f32| (input_db + computer.gain_db(input_db).max(floor)).clamp(db_min, db_max);

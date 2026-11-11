@@ -83,7 +83,7 @@ Paths are relative to `src/`.
 |---|---|
 | `ui/widgets/buttons.rs` | `pill_core` and its `PillStyle`s (DAW, PANEL, and TRACK for the Tracks rows' name pill) with the corner-square hover; the DAW helpers `pill`, `pill_sized`, `pill_button(_enabled)`, `pill_toggle`, `daw_toggle_button`; `flat_field`; the drag ghost, undo/redo buttons. Lesson 25. |
 | `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value. |
-| `ui/widgets/dynamics.rs` | The transfer-curve graph (with its live level dot) and waveform overlay of Gate, Compressor, Limiter, Saturation, plus the Transient Shaper's scroll scope: columns binned on absolute stamps, the right edge gliding at the audio rate (`glide_end`), repaints only while a strip moves; no gain-reduction meter. |
+| `ui/widgets/dynamics.rs` | The transfer-curve graph (with its live level dot) and waveform overlay of Gate, Compressor, Limiter, Saturation, plus the Transient Shaper's scroll scope: columns binned on absolute stamps, the right edge gliding at the audio rate (`glide_end`), repaints only while a strip moves; no gain-reduction meter. Curves and dots are `selection_stroke` grey: the palette has no green. |
 | `ui/widgets/envelope_edit.rs` | The fade envelope as a polyline, the one under the pointer and the vertical tension drag; shared by the LFO-macher editor and the Tracks lane's clip fades. |
 | `ui/widgets/file_drop.rs` | `OsFileDrop::capture` and `kind_of`: files dragged in from the OS file manager (hovering, dropped, audio / MIDI / other), read once for the main window, the Drum Kit and the instrument editors. |
 | `ui/widgets/form_row.rs` | `form_row` and `fixed_cell`: a form dialog's `label ... controls` row, the label left in a fixed column, the controls right-aligned in the next (the Export dialog and the Bus window). |
@@ -96,7 +96,7 @@ Paths are relative to `src/`.
 | `ui/widgets/mini_curve.rs` | A plugin's mini curve display as a strip across an effect slot. |
 | `ui/widgets/mod.rs` | The widgets module root: re-exports the cross-panel widgets. |
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/midi_generator/CLAUDE.md`. |
-| `ui/widgets/panes.rs` | Panes (`titled_pane_with_switch`: a power switch in the heading), pane headings, the plugin-panel pills (`button_pill`, `pill_button_look(_font)`, `pill_button_lit(_font)`, on `PillStyle::PANEL`), label-knob rows, the neutral checkbox. |
+| `ui/widgets/panes.rs` | Panes (`titled_pane_with_switch`: a power switch in the heading), pane headings (text in `selection_stroke`, the lightest grey; only the rule under it is the accent), the plugin-panel pills (`button_pill`, `pill_button_look(_font)`, `pill_button_lit(_font)`, on `PillStyle::PANEL`), label-knob rows, the neutral checkbox. |
 | `ui/widgets/rate_control.rs` | The synced-or-free rate knob (a division from a table, or a free value) as a value-in, value-out widget: the Delay's Time knob and the LFO-macher's Rate. |
 | `ui/widgets/param_curve.rs` | A free-drawn curve stored as plugin params (point count plus time/value/tension per slot). |
 | `ui/widgets/piano_keys.rs` | Piano key helpers shared by the piano roll's key column and the Sampler's piano strip: black keys, key colours, the strip (primary press plays and a drag glides, right-click sets the root). |

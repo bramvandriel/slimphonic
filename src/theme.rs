@@ -23,7 +23,6 @@ struct RawPalette {
     status_warn: String,
     drag_drop_highlight: String,
     waveform_selected: String,
-    active_note: String,
     midi_clip_fill: String,
     selection_stroke: String,
     selection_fill: String,
@@ -55,7 +54,6 @@ pub struct Palette {
     pub status_warn: Color32,
     pub drag_drop_highlight: Color32,
     pub waveform_selected: Color32,
-    pub active_note: Color32,
     pub midi_clip_fill: Color32,
     /// The bright 1 px outline of a selected clip or note.
     pub selection_stroke: Color32,
@@ -104,7 +102,6 @@ fn load() -> Palette {
         status_warn: hex_to_color32(&raw.status_warn),
         drag_drop_highlight: hex_to_color32(&raw.drag_drop_highlight),
         waveform_selected: hex_to_color32(&raw.waveform_selected),
-        active_note: hex_to_color32(&raw.active_note),
         midi_clip_fill: hex_to_color32(&raw.midi_clip_fill),
         selection_stroke: hex_to_color32(&raw.selection_stroke),
         selection_fill: hex_to_color32(&raw.selection_fill),
@@ -315,6 +312,33 @@ mod tests {
             palette().selection_fill,
             Color32::from_rgb(0x6E, 0x8F, 0xB0)
         );
+    }
+
+    #[test]
+    fn no_source_names_the_removed_green() {
+        let (field, hex) = (["active", "note"].join("_"), ["#3CDC", "8C"].join(""));
+        let mut hits = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    // `active_notes` is the audio thread's held-note array.
+                    let named = text.contains(&format!("palette().{field}"))
+                        || text.contains(&format!("pub {field}:"))
+                        || text.to_lowercase().contains(&hex.to_lowercase());
+                    if named {
+                        hits.push(path);
+                    }
+                }
+            }
+        }
+        assert!(hits.is_empty(), "the removed green is named in {hits:?}");
+        assert!(!PALETTE_JSON.contains(&field));
+        assert!(!PALETTE_JSON.to_lowercase().contains(&hex.to_lowercase()));
     }
 
     #[test]
