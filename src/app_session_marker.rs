@@ -39,6 +39,31 @@ fn clock_label(time: std::time::SystemTime) -> Option<String> {
     Some(format!("{:02}:{:02}", t.hour, t.minute))
 }
 
+/// How long a terminate request waits for a frame before the process gives up on one.
+pub(crate) const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Called on the signal thread: asks the next frame to save and close, and, should no frame
+/// come within `grace` (a window nobody is drawing), runs `give_up`.
+pub(crate) fn request_terminate(
+    grace: std::time::Duration,
+    give_up: impl FnOnce() + Send + 'static,
+) {
+    TERMINATE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::fd_waker::request_repaint();
+    crate::frame_watchdog::after_unless(
+        grace,
+        || !TERMINATE_REQUESTED.load(std::sync::atomic::Ordering::SeqCst),
+        give_up,
+    );
+}
+
+/// Ends the process as a kill would: the session marker stays, so the next start offers the
+/// recovery, and the continuous save already holds the project.
+pub(crate) fn exit_without_a_frame() {
+    eprintln!("Terminate: no frame came to save in; leaving the session marker for recovery.");
+    std::process::exit(143);
+}
+
 impl SlimphonicApp {
     /// Brings the marker file in line with the project home: written once the folder exists
     /// (a hidden folder appears with its first write), gone while there is no project on disk.

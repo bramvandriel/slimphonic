@@ -78,6 +78,7 @@ mod effects;
 mod embedded_gui;
 mod export_pipeline;
 mod fd_waker;
+mod frame_watchdog;
 mod hardware_latency;
 mod headless_frame;
 mod instrument;
@@ -2714,8 +2715,10 @@ fn main() -> eframe::Result<()> {
     }
     plugin_output::redirect_for_gui_run();
     platform::signals::on_terminate(|| {
-        app_state::TERMINATE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
-        fd_waker::request_repaint();
+        app_session_marker::request_terminate(
+            app_session_marker::TERMINATE_GRACE,
+            app_session_marker::exit_without_a_frame,
+        );
     });
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
@@ -2757,6 +2760,13 @@ fn main() -> eframe::Result<()> {
                 app_command_line::command_line(),
             );
             app.smoke = app_smoke::SmokeRun::from_env();
+            if let Some(app_smoke::SmokeRun::Pending { secs }) = &app.smoke {
+                app_smoke::guard_deadline(
+                    *secs,
+                    app_smoke::FRAME_GRACE,
+                    app_smoke::exit_without_a_frame,
+                );
+            }
             Ok(Box::new(app))
         }),
     );

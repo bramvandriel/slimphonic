@@ -229,6 +229,24 @@ fn a_terminate_request_writes_removes_the_marker_and_closes() {
 }
 
 #[test]
+fn a_terminate_signal_ends_the_app_without_a_frame() {
+    let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = ended.clone();
+    crate::app_session_marker::request_terminate(std::time::Duration::from_millis(10), move || {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst)
+    });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ended.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        ended.load(std::sync::atomic::Ordering::SeqCst),
+        "no frame was pumped"
+    );
+    crate::app_state::TERMINATE_REQUESTED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[test]
 fn a_terminate_request_keeps_an_unsaved_folder() {
     crate::settings::with_temp_config_home(|| {
         let _rig = Rig::new("terminate_unsaved");

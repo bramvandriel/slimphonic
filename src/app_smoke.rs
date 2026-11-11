@@ -11,6 +11,7 @@
 //! and the shutdown.
 
 use crate::{clap_host, midi_clip, AnyPluginInfo, InstrumentKind, SlimphonicApp};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,27 @@ fn bundled_transient_shaper_path() -> std::path::PathBuf {
 /// hiccups (plugin loads, the first frames) don't count.
 const SETTLE: Duration = Duration::from_millis(500);
 const DEFAULT_SECS: f64 = 15.0;
+/// How long past the run's end the process waits for the frame that closes it.
+pub(crate) const FRAME_GRACE: Duration = Duration::from_secs(8);
+
+/// Set once the run asked its window to close.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// A window that gets no frames never advances the run (it never builds the song or reads the
+/// clock), so a thread gives up `FRAME_GRACE` after the run should have ended.
+pub(crate) fn guard_deadline(secs: f64, grace: Duration, give_up: impl FnOnce() + Send + 'static) {
+    crate::frame_watchdog::after_unless(
+        SETTLE + Duration::from_secs_f64(secs) + grace,
+        || CLOSING.load(Ordering::SeqCst),
+        give_up,
+    );
+}
+
+/// The run got no frame to end in: a failure for the ritual, not a hang.
+pub(crate) fn exit_without_a_frame() {
+    eprintln!("[smoke] FAILED: no frame came to end the run (window not drawn?)");
+    std::process::exit(1);
+}
 
 /// Where a smoke run is.
 #[derive(Debug)]
@@ -156,7 +178,7 @@ impl SlimphonicApp {
     pub(crate) fn drive_smoke_run(&mut self, ctx: &egui::Context) {
         let Some(run) = self.smoke.take() else { return };
         ctx.request_repaint();
-        self.smoke = Some(match run {
+        let run = match run {
             SmokeRun::Pending { secs } => match self.build_smoke_song() {
                 Ok(()) => {
                     self.toggle_playback();
@@ -204,7 +226,11 @@ impl SlimphonicApp {
                 }
             }
             SmokeRun::Closing => SmokeRun::Closing,
-        });
+        };
+        if matches!(run, SmokeRun::Closing) {
+            CLOSING.store(true, Ordering::SeqCst);
+        }
+        self.smoke = Some(run);
     }
 
     /// The one `[smoke]` line: how long it played, whether the transport
@@ -247,6 +273,20 @@ fn smoke_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_smoke_run_ends_without_a_frame() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let flag = ended.clone();
+        guard_deadline(0.01, Duration::from_millis(10), move || {
+            flag.store(true, Ordering::SeqCst)
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while !ended.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ended.load(Ordering::SeqCst), "no frame was pumped");
+    }
 
     #[test]
     fn the_smoke_line_names_the_backend() {
