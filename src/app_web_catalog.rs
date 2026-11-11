@@ -187,6 +187,9 @@ pub(crate) struct WebCatalog {
     refresh_running: bool,
     /// The machine's answers for `plan_install`; tests replace it.
     plan_env: Box<dyn Fn() -> Result<PlanEnv, Refusal>>,
+    /// Counts every change to what an entry's status is derived from (jobs, records, the scan,
+    /// the quarantine, the catalogue), so a view of the statuses is rebuilt only when it moves.
+    revision: u64,
 }
 
 /// This build's version, the one a manifest's `min_app_version` is compared with.
@@ -347,7 +350,13 @@ impl WebCatalog {
             refresh_last: None,
             refresh_running: false,
             plan_env,
+            revision: 0,
         }
+    }
+
+    /// Moves when any entry's status may have changed (see the field).
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// A catalogue with no entries, only the given Editor-hidden keys, and the given install
@@ -438,6 +447,7 @@ impl WebCatalog {
             JobPoll::Done(results) => results,
         };
         self.recheck = None;
+        self.revision += 1;
         let quarantine = Quarantine::in_settings();
         let mut released = 0;
         for (file, result) in results {
@@ -508,6 +518,7 @@ impl WebCatalog {
                 q.clear(file);
             }
         }
+        self.revision += 1;
         self.quarantined
             .retain(|q| !files.iter().any(|file| q.starts_with(file)));
         self.quarantine_why
@@ -545,6 +556,7 @@ impl WebCatalog {
     /// Remembers where each plugin of the latest scan lives (`rescan_plugins` calls it).
     /// Returns a notice when plugins installed earlier got their records back.
     pub(crate) fn set_scanned(&mut self, plugins: &[AnyPluginInfo]) -> Option<String> {
+        self.revision += 1;
         self.scanned = scanned_paths_by_id(plugins);
         self.scanned_versions = scanned_versions_by_id(plugins);
         self.adopt_scanned(&install_folders())
@@ -575,6 +587,7 @@ impl WebCatalog {
             .collect();
         let count = adopted.len();
         self.records.extend(adopted);
+        self.revision += 1;
         let failure = self
             .save_records(WriteKind::Automatic)
             .and_then(|event| match event {
@@ -793,6 +806,7 @@ impl WebCatalog {
                     );
                     self.prefs.replace_catalog(&catalog);
                     self.catalog = catalog;
+                    self.revision += 1;
                     None
                 }
                 Err(errors) => Some(refused(&errors.join("; "))),
@@ -867,6 +881,7 @@ impl WebCatalog {
                 Reply::Progress { catalog_id, step } => self.apply_step(&catalog_id, step),
                 Reply::Installed(record) => {
                     let catalog_id = record.catalog_id.clone();
+                    self.revision += 1;
                     self.records.retain(|r| r.catalog_id != catalog_id);
                     self.records.push(record.clone());
                     self.set_state(&catalog_id, JobState::Installed(record.clone()));
@@ -896,6 +911,7 @@ impl WebCatalog {
                     catalog_id,
                     outcome,
                 } => {
+                    self.revision += 1;
                     self.records.retain(|r| r.catalog_id != catalog_id);
                     self.jobs.retain(|j| j.catalog_id != catalog_id);
                     events.push(WebEvent::Uninstalled {
@@ -973,6 +989,7 @@ impl WebCatalog {
     }
 
     fn set_state(&mut self, catalog_id: &str, state: JobState) {
+        self.revision += 1;
         match self.jobs.iter_mut().find(|j| j.catalog_id == catalog_id) {
             Some(job) => {
                 if !job.state.is_active() {

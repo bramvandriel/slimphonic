@@ -443,3 +443,69 @@ fn the_star_pill_sits_right_of_the_filter_field_on_one_line() {
         assert!((star.center().y - hint.center().y).abs() < 4.0, "one line");
     });
 }
+
+/// Frames until the embedded window has drawn its tree.
+fn settle(f: &mut Fixture, ctx: &egui::Context) -> Texts {
+    for _ in 0..3 {
+        frame(&mut f.app, ctx, Vec::new());
+    }
+    frame(&mut f.app, ctx, Vec::new())
+}
+
+#[test]
+fn the_plugin_manager_builds_its_tree_once_while_nothing_changes() {
+    with_temp_config_home(|| {
+        let mut f = fixture();
+        let ctx = crate::fonts::context();
+        let mut plugins = std::mem::take(&mut f.app.available_plugins);
+        plugins.extend((0..500).map(|i| {
+            clap(
+                &format!("Bulk {i}"),
+                &format!("org.bulk.{i}"),
+                &[],
+                &format!("/usr/lib/clap/bulk{i}.clap"),
+            )
+        }));
+        f.app.web_catalog.set_scanned(&plugins);
+        f.app.available_plugins = plugins;
+        f.app.open_plugin_manager();
+        TREE_BUILDS.with(|n| n.set(0));
+        settle(&mut f, &ctx);
+        for _ in 0..20 {
+            frame(&mut f.app, &ctx, Vec::new());
+        }
+        assert_eq!(TREE_BUILDS.with(|n| n.get()), 1);
+        let memo = &f.app.web_tab.manager.as_ref().unwrap().tree;
+        assert!(memo.items.len() > 500);
+        // Typing in the filter narrows the rows without rebuilding them.
+        f.app.web_tab.manager.as_mut().unwrap().filter = "bulk 4".into();
+        frame(&mut f.app, &ctx, Vec::new());
+        let memo = &f.app.web_tab.manager.as_ref().unwrap().tree;
+        assert_eq!(memo.shown.len(), 111, "Bulk 4, 40..49 and 400..499");
+        assert_eq!(TREE_BUILDS.with(|n| n.get()), 1);
+    });
+}
+
+#[test]
+fn an_install_updates_the_tree() {
+    with_temp_config_home(|| {
+        let mut f = fixture();
+        let ctx = crate::fonts::context();
+        f.app.open_plugin_manager();
+        f.app.web_tab.manager.as_mut().unwrap().filter = "fresh".into();
+        let drawn = settle(&mut f, &ctx);
+        assert!(!has(&drawn, "Fresh Synth"));
+        // An install ends with a rescan that finds the new file.
+        let mut plugins = std::mem::take(&mut f.app.available_plugins);
+        plugins.push(clap(
+            "Fresh Synth",
+            "org.fresh",
+            &[],
+            "/usr/lib/clap/fresh.clap",
+        ));
+        f.app.web_catalog.set_scanned(&plugins);
+        f.app.available_plugins = plugins;
+        let drawn = frame(&mut f.app, &ctx, Vec::new());
+        assert!(has(&drawn, "Fresh Synth"));
+    });
+}

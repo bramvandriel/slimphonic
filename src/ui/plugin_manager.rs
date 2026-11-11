@@ -38,6 +38,7 @@ pub(crate) struct PluginManager {
     pub(crate) filter: String,
     /// The star toggle: the tree keeps only the catalogue's editor's picks.
     pub(crate) picks_only: bool,
+    tree: TreeMemo,
 }
 
 impl Default for PluginManager {
@@ -46,6 +47,54 @@ impl Default for PluginManager {
             selected: None,
             filter: String::new(),
             picks_only: crate::settings::load_plugin_picks_only(),
+            tree: TreeMemo::default(),
+        }
+    }
+}
+
+// Where a tree build is counted: the tests assert it runs once, not per frame.
+#[cfg(test)]
+thread_local! {
+    static TREE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The tree's rows and which of them the filter shows. The rows are rebuilt (statuses, a
+/// scan-wide catalogue lookup, a sort) only when the catalogue's `revision` moved, the shown
+/// list only when that or the filter or the star changed; a frame in between does neither.
+#[derive(Default)]
+struct TreeMemo {
+    revision: Option<u64>,
+    items: Vec<TreeItem>,
+    /// Indices into `items`, in order.
+    shown: Vec<usize>,
+    query: String,
+    picks_only: bool,
+    shown_valid: bool,
+}
+
+impl TreeMemo {
+    fn refresh(
+        &mut self,
+        catalog: &WebCatalog,
+        plugins: &[AnyPluginInfo],
+        query: &str,
+        picks_only: bool,
+    ) {
+        let revision = catalog.revision();
+        if self.revision != Some(revision) {
+            #[cfg(test)]
+            TREE_BUILDS.with(|n| n.set(n.get() + 1));
+            self.items = tree_items(catalog, plugins);
+            self.revision = Some(revision);
+            self.shown_valid = false;
+        }
+        if !self.shown_valid || self.query != query || self.picks_only != picks_only {
+            self.shown = (0..self.items.len())
+                .filter(|&i| shown(&self.items[i], query, picks_only))
+                .collect();
+            self.query = query.to_string();
+            self.picks_only = picks_only;
+            self.shown_valid = true;
         }
     }
 }
@@ -214,17 +263,17 @@ fn draw_item(ui: &mut egui::Ui, item: &TreeItem, selected: bool) -> bool {
 /// so a collapsed one cannot hide a match.
 fn draw_tree(
     ui: &mut egui::Ui,
-    items: &[TreeItem],
+    memo: &TreeMemo,
     selected: Option<&ManagedItem>,
-    query: &str,
-    picks_only: bool,
 ) -> Option<ManagedItem> {
-    let flat = search_active(query);
+    let flat = search_active(&memo.query);
     let mut clicked = None;
     for kind in Kind::ALL {
-        let of_kind: Vec<&TreeItem> = items
+        let of_kind: Vec<&TreeItem> = memo
+            .shown
             .iter()
-            .filter(|i| i.kind == kind && shown(i, query, picks_only))
+            .map(|&i| &memo.items[i])
+            .filter(|i| i.kind == kind)
             .collect();
         if of_kind.is_empty() {
             continue;
@@ -335,7 +384,6 @@ impl SlimphonicApp {
         let Some(selected) = self.web_tab.manager.as_ref().map(|m| m.selected.clone()) else {
             return;
         };
-        let items = tree_items(&self.web_catalog, &self.available_plugins);
         let mut waiting = false;
         let entry_extras = match &selected {
             Some(ManagedItem::Entry(id)) => {
@@ -385,6 +433,13 @@ impl SlimphonicApp {
         let Some(manager) = self.web_tab.manager.as_mut() else {
             return;
         };
+        let (query, picks_only) = (manager.filter.as_str(), manager.picks_only);
+        manager.tree.refresh(
+            &self.web_catalog,
+            &self.available_plugins,
+            query,
+            picks_only,
+        );
         let builder = egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_inner_size(SIZE)
@@ -461,13 +516,7 @@ impl SlimphonicApp {
                         .id_salt("plugin_manager_tree_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            clicked_item = draw_tree(
-                                ui,
-                                &items,
-                                manager.selected.as_ref(),
-                                &manager.filter,
-                                manager.picks_only,
-                            );
+                            clicked_item = draw_tree(ui, &manager.tree, manager.selected.as_ref());
                         });
                 });
             egui::CentralPanel::default().show_inside(ui, |ui| {

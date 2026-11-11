@@ -100,6 +100,34 @@ pub(crate) fn plugin_facts(
     }
 }
 
+/// `plugin_facts`, worked out once per `revision` of the web catalogue (which moves with
+/// every scan and install) for each loaded plugin, not once per frame per open editor: the
+/// lookup walks the whole scan and the catalogue.
+pub(crate) fn plugin_facts_memo(
+    ctx: &egui::Context,
+    revision: u64,
+    source: &PluginSource,
+    plugins: &[AnyPluginInfo],
+    catalog: &Catalog,
+) -> PluginFacts {
+    let id = egui::Id::new(("plugin_facts", source.path(), source.key()));
+    let cached = ctx.data(|d| d.get_temp::<(u64, PluginFacts)>(id));
+    if let Some((_, facts)) = cached.filter(|(at, _)| *at == revision) {
+        return facts;
+    }
+    #[cfg(test)]
+    FACTS_BUILDS.with(|n| n.set(n.get() + 1));
+    let facts = plugin_facts(source, plugins, catalog);
+    ctx.data_mut(|d| d.insert_temp(id, (revision, facts.clone())));
+    facts
+}
+
+// Where a lookup is counted: the tests assert it runs once, not per frame.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FACTS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl PluginFacts {
     /// These facts with the latency of `samples` at `sample_rate`.
     pub(crate) fn with_latency(mut self, samples: u32, sample_rate: u32) -> Self {
@@ -319,5 +347,27 @@ mod tests {
         f.version = None;
         f.licence = Some("MIT".into());
         assert_eq!(f.line(), "CLAP · MIT");
+    }
+
+    #[test]
+    fn the_facts_of_a_loaded_plugin_are_looked_up_once_per_catalogue_revision() {
+        let ctx = crate::fonts::context();
+        let plugins: Vec<AnyPluginInfo> = (0..500)
+            .map(|i| clap_info(&format!("org.p{i}"), &format!("/p{i}.clap"), "1", "V"))
+            .collect();
+        let source = clap_source("org.p499", "/p499.clap");
+        let catalog = catalog();
+        FACTS_BUILDS.with(|n| n.set(0));
+        for _ in 0..30 {
+            let facts = plugin_facts_memo(&ctx, 7, &source, &plugins, &catalog);
+            assert_eq!(facts.version.as_deref(), Some("1"));
+        }
+        assert_eq!(FACTS_BUILDS.with(|n| n.get()), 1);
+        plugin_facts_memo(&ctx, 8, &source, &plugins, &catalog);
+        assert_eq!(
+            FACTS_BUILDS.with(|n| n.get()),
+            2,
+            "a new revision looks again"
+        );
     }
 }

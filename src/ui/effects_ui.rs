@@ -28,7 +28,7 @@ use eframe::egui;
 
 use super::list_click::list_click;
 use super::missing_plugin_ui::{missing_menu_items, missing_panel, missing_slot_body};
-use super::plugin_facts::{draw_facts_line, plugin_facts, PluginFacts};
+use super::plugin_facts::{draw_facts_line, plugin_facts_memo, PluginFacts};
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     adsr_cluster_format, adsr_indices, commit_control_edit, effect_slot_curve_strip,

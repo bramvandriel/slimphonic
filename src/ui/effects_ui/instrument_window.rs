@@ -26,6 +26,8 @@ struct InstrumentWindowFrame<'a> {
     /// What the wrapper's facts line is resolved from.
     plugins: &'a [AnyPluginInfo],
     catalog: &'a crate::web_catalog::manifest::Catalog,
+    /// `WebCatalog::revision`, what the facts line is memoized on.
+    catalog_revision: u64,
     /// Each plugin's native-GUI scale (`PluginPrefs::gui_scale`) and
     /// keyboard pill (`PluginPrefs::keys_to_plugin`).
     prefs: &'a crate::plugin_prefs::PluginPrefs,
@@ -93,6 +95,7 @@ fn draw_instrument_window(
         heartbeat,
         plugins,
         catalog,
+        catalog_revision,
         prefs,
         keyboard,
         claim_devices: _,
@@ -261,7 +264,7 @@ fn draw_instrument_window(
     let slot = &track.slot;
     let facts = slot
         .handle()
-        .map(|h| plugin_facts(&h.source, plugins, catalog))
+        .map(|h| plugin_facts_memo(ctx, catalog_revision, &h.source, plugins, catalog))
         .unwrap_or_default()
         .with_latency(track.track.instrument_latency(), sample_rate)
         .with_host_calls(track.track.instrument_readouts().host_calls.rates())
@@ -761,6 +764,7 @@ impl SlimphonicApp {
             heartbeat: self.audio.as_ref().map(|a| a.heartbeat_counter()),
             plugins: &self.available_plugins,
             catalog: &self.web_catalog.catalog,
+            catalog_revision: self.web_catalog.revision(),
             prefs: &self.web_catalog.prefs,
             keyboard: self.midi.keyboard(),
             transport_playing: self.playing,

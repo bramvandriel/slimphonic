@@ -481,7 +481,9 @@ impl SlimphonicApp {
                     accent,
                     &track_picker,
                     &mut self.window_placements,
-                    &plugin_facts(
+                    &plugin_facts_memo(
+                        ctx,
+                        self.web_catalog.revision(),
                         &slot.source,
                         &self.available_plugins,
                         &self.web_catalog.catalog,
@@ -546,7 +548,9 @@ impl SlimphonicApp {
                     effect_owner_accent(None, &visuals),
                     &track_picker,
                     &mut self.window_placements,
-                    &plugin_facts(
+                    &plugin_facts_memo(
+                        ctx,
+                        self.web_catalog.revision(),
                         &slot.source,
                         &self.available_plugins,
                         &self.web_catalog.catalog,
