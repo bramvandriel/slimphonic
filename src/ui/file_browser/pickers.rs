@@ -2,6 +2,8 @@
 //! browser and its `FolderPick` outcome.
 
 use super::*;
+use crate::lock::LockIgnorePoison;
+use crate::polled_cache::{read_dir_entries, DirEntries, PolledCache};
 use crate::ui::widgets::icon_label;
 
 /// The default folder a standalone sample picker (`draw_sample_picker`)
@@ -149,7 +151,7 @@ pub(crate) fn draw_file_picker(
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut files: Vec<PathBuf> = Vec::new();
     // A supported entry is a file even when it is a directory on disk (a .vst3 bundle).
-    for (entry_path, is_dir) in cached_listing(ui, &id_salt, current_dir).iter() {
+    for (entry_path, is_dir) in cached_listing(ui, current_dir).iter() {
         if is_supported(entry_path) {
             files.push(entry_path.clone());
         } else if *is_dir {
@@ -221,52 +223,35 @@ pub(crate) fn draw_file_picker(
     picked
 }
 
-/// How long one folder listing is kept before the folder is read again.
-const LISTING_TTL_SECS: f64 = 2.0;
-
-#[derive(Clone)]
-struct Listing {
-    dir: PathBuf,
-    read_at: f64,
-    entries: std::sync::Arc<Vec<(PathBuf, bool)>>,
+/// A polled cache of `V`s that lives in egui memory, one per value type, so the pickers and
+/// the preset bar share it without the app owning a field.
+pub(crate) fn shared_cache<V: Send + Sync + 'static>(
+    ui: &egui::Ui,
+) -> std::sync::Arc<std::sync::Mutex<PolledCache<V>>> {
+    type Shared<V> = std::sync::Arc<std::sync::Mutex<PolledCache<V>>>;
+    ui.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(egui::Id::new("shared_polled_cache"), Shared::<V>::default)
+            .clone()
+    })
 }
 
-/// The entries of `dir` with whether each is a directory, read at most every
-/// `LISTING_TTL_SECS` per picker, not on every frame (a read and a stat per entry).
-fn cached_listing(
-    ui: &egui::Ui,
-    id_salt: &impl std::hash::Hash,
-    dir: &Path,
-) -> std::sync::Arc<Vec<(PathBuf, bool)>> {
-    let id = egui::Id::new(("file_picker_listing", id_salt));
+/// The entries of `dir`, kept until the folder's mtime moves (a read and a stat per entry
+/// otherwise); `forget_dir_entries` after the app writes into it.
+pub(super) fn cached_listing(ui: &egui::Ui, dir: &Path) -> std::sync::Arc<DirEntries> {
     let now = ui.input(|i| i.time);
-    if let Some(l) = ui.data(|d| d.get_temp::<Listing>(id)) {
-        if l.dir == dir && now - l.read_at < LISTING_TTL_SECS {
-            return l.entries;
-        }
-    }
-    let entries: Vec<(PathBuf, bool)> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| {
-            let path = e.path();
-            let is_dir = path.is_dir();
-            (path, is_dir)
-        })
-        .collect();
-    let entries = std::sync::Arc::new(entries);
-    ui.data_mut(|d| {
-        d.insert_temp(
-            id,
-            Listing {
-                dir: dir.to_path_buf(),
-                read_at: now,
-                entries: entries.clone(),
-            },
-        )
-    });
-    entries
+    let cache = shared_cache::<std::sync::Arc<DirEntries>>(ui);
+    let mut cache = cache.lock_ignore_poison();
+    cache.sweep(now);
+    cache
+        .get_or_load(dir, || std::sync::Arc::new(read_dir_entries(dir)))
+        .clone()
+}
+
+/// The app just wrote into `dir` (a saved preset): its listing is read again.
+pub(crate) fn forget_dir_entries(ui: &egui::Ui, dir: &Path) {
+    shared_cache::<std::sync::Arc<DirEntries>>(ui)
+        .lock_ignore_poison()
+        .invalidate(dir);
 }
 
 /// The outcome of one frame's interaction with [`draw_folder_browser`].

@@ -7,12 +7,16 @@
 //! per `plans/20260922.PresetManagement.md` section 7).
 
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+use crate::lock::LockIgnorePoison;
+use crate::polled_cache::PolledCache;
 
 use serde::{Deserialize, Serialize};
 
 use crate::audio_backend::BackendId;
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 struct SettingsFile {
     #[serde(default)]
     sample_libraries: Vec<SampleLibraryData>,
@@ -543,6 +547,7 @@ const RECENT_PROJECTS_MAX: usize = 16;
 
 /// One "Recent" entry; `last_saved` is `None` if the folder or its
 /// `project.json` is gone.
+#[derive(Clone)]
 pub(crate) struct RecentProject {
     pub(crate) path: PathBuf,
     pub(crate) name: String,
@@ -561,7 +566,7 @@ fn sort_recent_by_last_saved(mut entries: Vec<RecentProject>) -> Vec<RecentProje
     entries
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct SampleLibraryData {
     name: String,
     path: String,
@@ -573,7 +578,7 @@ pub(crate) struct SampleLibraryEntry {
     pub(crate) path: PathBuf,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct PresetLibraryData {
     plugin_id: String,
     name: String,
@@ -684,8 +689,8 @@ pub(crate) fn unsaved_label(folder_name: &str) -> String {
     }
 }
 
-/// The unsaved folders under the root that hold a `project.json`, other than `current`.
-fn orphaned_unsaved_projects(current: Option<&Path>) -> Vec<RecentProject> {
+/// The unsaved folders under the root that hold a `project.json`.
+fn orphaned_unsaved_projects() -> Vec<RecentProject> {
     let Some(root) = unsaved_root() else {
         return Vec::new();
     };
@@ -698,7 +703,7 @@ fn orphaned_unsaved_projects(current: Option<&Path>) -> Vec<RecentProject> {
             let saved = std::fs::metadata(path.join("project.json"))
                 .and_then(|m| m.modified())
                 .ok()?;
-            (Some(path.as_path()) != current).then(|| RecentProject {
+            Some(RecentProject {
                 name: unsaved_label(&entry.file_name().to_string_lossy()),
                 path,
                 last_saved: Some(saved),
@@ -904,9 +909,37 @@ fn read_settings_file() -> Result<SettingsFile, String> {
     }
 }
 
+/// The file as the last sweep left it: parsed once, then re-read when its mtime moves or
+/// after the app's own write. Every load goes through this; `update` reads fresh, so a write
+/// never builds on a stale copy.
+fn cached_settings_file() -> Result<SettingsFile, String> {
+    let Some(path) = settings_path() else {
+        return Ok(SettingsFile::default());
+    };
+    SETTINGS_CACHE
+        .lock_ignore_poison()
+        .get_or_load(&path, read_settings_file)
+        .clone()
+}
+
+static SETTINGS_CACHE: LazyLock<Mutex<PolledCache<Result<SettingsFile, String>>>> =
+    LazyLock::new(Default::default);
+
+/// The whole "Recent" list with the unsaved folders' orphans, keyed by the settings file and
+/// watching it, the unsaved root and every listed project's `project.json`.
+static RECENT_CACHE: LazyLock<Mutex<PolledCache<Vec<RecentProject>>>> =
+    LazyLock::new(Default::default);
+
+/// Once per frame with the frame time: notices an edit of `settings.json` made outside the
+/// app, and a project moved in or out of the "Recent" list's folders.
+pub(crate) fn poll_files(now: f64) {
+    SETTINGS_CACHE.lock_ignore_poison().sweep(now);
+    RECENT_CACHE.lock_ignore_poison().sweep(now);
+}
+
 /// For loads: a damaged file reads as defaults, and nothing is written.
 fn read_settings_or_default() -> SettingsFile {
-    read_settings_file().unwrap_or_default()
+    cached_settings_file().unwrap_or_default()
 }
 
 /// Whether a save answers something the user did or happens by itself (a device poll, a
@@ -942,7 +975,12 @@ fn update(kind: WriteKind, change: impl FnOnce(&mut SettingsFile)) -> Result<Sav
         }
     };
     change(&mut file);
-    write_settings_file(&file).map(|()| Saved::Written)
+    let written = write_settings_file(&file);
+    if let Some(path) = settings_path() {
+        SETTINGS_CACHE.lock_ignore_poison().invalidate(&path);
+        RECENT_CACHE.lock_ignore_poison().clear();
+    }
+    written.map(|()| Saved::Written)
 }
 
 /// `update` for a saver whose caller does not care whether an automatic write was skipped.
@@ -971,7 +1009,7 @@ fn write_settings_file(file: &SettingsFile) -> Result<(), String> {
 pub(crate) fn load_track_layout(
     warnings: &mut crate::load_safety::LoadWarnings,
 ) -> TrackLayoutConfig {
-    let file = match read_settings_file() {
+    let file = match cached_settings_file() {
         Ok(file) => file,
         Err(e) => {
             warnings.push(e);
@@ -1303,6 +1341,32 @@ impl StoredId for crate::computer_keyboard::NoteSpelling {
 /// The "Recent" list, newest first; renamed or deleted projects still
 /// appear.
 pub(crate) fn load_recent_projects(current_unsaved: Option<&Path>) -> Vec<RecentProject> {
+    let mut recent = match settings_path() {
+        Some(key) => RECENT_CACHE
+            .lock_ignore_poison()
+            .get_or_load_watching(&key, || recent_watch_list(&key), recent_with_orphans)
+            .clone(),
+        None => recent_with_orphans(),
+    };
+    // Never this session's own folder.
+    recent.retain(|p| Some(p.path.as_path()) != current_unsaved);
+    recent
+}
+
+/// What the "Recent" list is built from: the settings file, the unsaved root and each listed
+/// project's `project.json`.
+fn recent_watch_list(settings: &Path) -> Vec<PathBuf> {
+    let listed = read_settings_or_default().recent_projects;
+    [settings.to_path_buf()]
+        .into_iter()
+        .chain(unsaved_root())
+        .chain(listed.iter().map(|p| Path::new(p).join("project.json")))
+        .collect()
+}
+
+/// The listed projects newest first, then what a crash or a closed window left in the
+/// unsaved root.
+fn recent_with_orphans() -> Vec<RecentProject> {
     let mapped = read_settings_or_default()
         .recent_projects
         .into_iter()
@@ -1323,8 +1387,7 @@ pub(crate) fn load_recent_projects(current_unsaved: Option<&Path>) -> Vec<Recent
         })
         .collect();
     let mut recent = sort_recent_by_last_saved(mapped);
-    // After the saved ones: what a crash or a closed window left, never this session's own.
-    recent.extend(orphaned_unsaved_projects(current_unsaved));
+    recent.extend(orphaned_unsaved_projects());
     recent
 }
 
@@ -1359,6 +1422,13 @@ pub(crate) fn test_settings_dir_redirected() -> bool {
         .is_some()
 }
 
+/// Tests reuse one temp path and write the file behind the cache's back.
+#[cfg(test)]
+fn forget_cached_files() {
+    SETTINGS_CACHE.lock_ignore_poison().clear();
+    RECENT_CACHE.lock_ignore_poison().clear();
+}
+
 /// Serializes every test that touches the settings file and redirects it
 /// to a temp dir. Any test that saves or opens a project must use this:
 /// a test that skipped it once wiped the user's real settings.
@@ -1371,6 +1441,7 @@ pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     *NOTICES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    forget_cached_files();
     let slot = TEST_SETTINGS_DIR_OVERRIDE.get_or_init(|| Mutex::new(None));
     let prev = slot
         .lock()
@@ -1593,6 +1664,7 @@ mod tests {
         let dir = settings_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("settings.json"), text).unwrap();
+        forget_cached_files();
     }
 
     #[test]
@@ -2148,6 +2220,62 @@ mod tests {
                 "a renamed/deleted project should stay in the list, not be silently dropped"
             );
             assert_eq!(loaded[0].last_saved, None);
+        });
+    }
+
+    #[test]
+    fn settings_are_parsed_once_until_a_write() {
+        with_temp_config_home(|| {
+            write_settings_text(r#"{"threads": "auto"}"#);
+            assert_eq!(load_threads(), Threads::Auto);
+            // Gone from disk, still answered: the reads come from the cache.
+            let path = settings_path().unwrap();
+            std::fs::remove_file(&path).unwrap();
+            for _ in 0..20 {
+                assert_eq!(load_threads(), Threads::Auto);
+            }
+            save_threads(Threads::Off).unwrap();
+            assert_eq!(
+                load_threads(),
+                Threads::Off,
+                "the app's own write is seen at once"
+            );
+        });
+    }
+
+    #[test]
+    fn an_external_settings_edit_is_picked_up_on_the_next_sweep() {
+        with_temp_config_home(|| {
+            write_settings_text(r#"{"threads": "auto"}"#);
+            assert_eq!(load_threads(), Threads::Auto);
+            let path = settings_path().unwrap();
+            std::fs::write(&path, r#"{"threads": "off"}"#).unwrap();
+            assert_eq!(
+                load_threads(),
+                Threads::Auto,
+                "between sweeps the cache answers"
+            );
+            poll_files(2.0e9);
+            assert_eq!(load_threads(), Threads::Off);
+        });
+    }
+
+    #[test]
+    fn the_open_file_menu_reads_recent_projects_once() {
+        with_temp_config_home(|| {
+            let project = settings_dir().unwrap().join("a_project");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(project.join("project.json"), "{}").unwrap();
+            remember_recent_project(&project).unwrap();
+            assert!(load_recent_projects(None)[0].last_saved.is_some());
+            // Frames with the menu open do not stat the project again ...
+            std::fs::remove_file(project.join("project.json")).unwrap();
+            for _ in 0..20 {
+                assert!(load_recent_projects(None)[0].last_saved.is_some());
+            }
+            // ... until a sweep sees the file gone.
+            poll_files(3.0e9);
+            assert!(load_recent_projects(None)[0].last_saved.is_none());
         });
     }
 }

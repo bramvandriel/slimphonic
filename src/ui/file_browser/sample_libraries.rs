@@ -3,6 +3,7 @@
 
 use super::sample_search::{SampleSearch, SearchResult};
 use super::*;
+use crate::polled_cache::PolledCache;
 use crate::ui::widgets::icon_label_after;
 use crate::ui::widgets::MenuUntilClosedExt;
 
@@ -83,62 +84,35 @@ pub(super) fn read_dir_listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (dirs, wavs)
 }
 
-/// One cached directory listing plus the directory's own mtime, which
-/// changes whenever an entry inside it is added, removed or renamed.
-struct CachedDirListing {
-    modified: Option<std::time::SystemTime>,
-    dirs: Vec<PathBuf>,
-    wavs: Vec<PathBuf>,
-    /// Drawn since the last `refresh` sweep; anything else is evicted
-    /// there, so the sweep only ever stats folders still on screen.
-    used: bool,
-}
-
 /// Every directory listing the Samples tab draws, so a frame never
 /// touches the filesystem: re-listing each expanded folder per frame
 /// (a `read_dir` plus one `stat` per entry) measured ~6 ms per folder on
 /// a FUSE-mounted sample pack, and every animated scroll or held arrow
-/// key paid that on every frame. Freshness comes from a four-second
+/// key paid that on every frame. Freshness comes from the polled cache's
 /// mtime sweep of the folders on screen, plus explicit `clear`s where
 /// the app itself renames or deletes samples. Search mode does not walk these listings: it
 /// reads the per-library name index in `search`, which this cache keeps current too.
 #[derive(Default)]
 pub(crate) struct SampleDirCache {
-    entries: std::collections::HashMap<PathBuf, CachedDirListing>,
-    /// `ui.input().time` of the last mtime sweep.
-    last_refresh: f64,
+    /// (subdirectories, sample files) per folder.
+    listings: PolledCache<(Vec<PathBuf>, Vec<PathBuf>)>,
     pub(crate) search: SampleSearch,
 }
 
 impl SampleDirCache {
-    /// How often `refresh` actually stats the on-screen folders.
-    const REFRESH_INTERVAL_SECS: f64 = 4.0;
-
     /// (subdirectories, sample files) of `dir`, listing it on first use.
     pub(crate) fn listing(&mut self, dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        let entry = self
-            .entries
-            .entry(dir.to_path_buf())
-            .or_insert_with(|| Self::list(dir));
-        entry.used = true;
-        (entry.dirs.clone(), entry.wavs.clone())
+        self.listings
+            .get_or_load(dir, || read_dir_listing(dir))
+            .clone()
     }
 
-    /// Every 4 s while `idle` (nothing playing or recording): re-list any tree folder whose
-    /// mtime moved (or that vanished), and forget the ones not drawn since the previous
-    /// sweep. A moved folder makes its library's search index rebuild. Call once per frame
-    /// with the frame time.
+    /// While `idle` (nothing playing or recording): the polled cache's sweep. A moved folder
+    /// makes its library's search index rebuild. Call once per frame with the frame time.
     pub(crate) fn refresh(&mut self, now: f64, idle: bool) {
-        if !idle || now - self.last_refresh < Self::REFRESH_INTERVAL_SECS {
-            return;
-        }
-        self.last_refresh = now;
-        self.entries.retain(|_, e| std::mem::take(&mut e.used));
-        for (dir, entry) in &mut self.entries {
-            if Self::modified(dir) != entry.modified {
-                *entry = Self::list(dir);
-                entry.used = true;
-                self.search.mark_stale_under(dir);
+        if idle {
+            for dir in self.listings.sweep(now) {
+                self.search.mark_stale_under(&dir);
             }
         }
     }
@@ -146,7 +120,7 @@ impl SampleDirCache {
     /// A library's Rescan entry: forget what is cached under `root`; its folders and its
     /// search index are read again.
     pub(crate) fn rescan(&mut self, root: &Path) {
-        self.entries.retain(|dir, _| !dir.starts_with(root));
+        self.listings.invalidate(root);
         self.search.mark_stale_under(root);
     }
 
@@ -157,7 +131,7 @@ impl SampleDirCache {
 
     /// Forget everything; the next frame re-lists what it draws.
     pub(crate) fn clear(&mut self) {
-        self.entries.clear();
+        self.listings.clear();
         self.search.mark_all_stale();
     }
 
@@ -165,25 +139,11 @@ impl SampleDirCache {
     /// listings already cached (a root is a key, any other folder is in
     /// its parent's `dirs`), so no `stat` per frame.
     pub(crate) fn is_folder_row(&self, path: &Path) -> bool {
-        self.entries.contains_key(path)
+        self.listings.peek(path).is_some()
             || path
                 .parent()
-                .and_then(|parent| self.entries.get(parent))
-                .is_some_and(|e| e.dirs.iter().any(|d| d == path))
-    }
-
-    fn list(dir: &Path) -> CachedDirListing {
-        let (dirs, wavs) = read_dir_listing(dir);
-        CachedDirListing {
-            modified: Self::modified(dir),
-            dirs,
-            wavs,
-            used: false,
-        }
-    }
-
-    fn modified(dir: &Path) -> Option<std::time::SystemTime> {
-        std::fs::metadata(dir).and_then(|m| m.modified()).ok()
+                .and_then(|parent| self.listings.peek(parent))
+                .is_some_and(|(dirs, _)| dirs.iter().any(|d| d == path))
     }
 }
 

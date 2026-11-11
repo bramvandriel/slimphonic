@@ -19,10 +19,11 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use super::file_browser::draw_file_picker;
+use super::file_browser::{draw_file_picker, forget_dir_entries, shared_cache};
 use super::library_dialog::{self, LibraryDialog, LibraryEdit};
 use super::widgets::dialog_popup_with;
 use crate::load_safety::LoadWarnings;
+use crate::lock::LockIgnorePoison;
 use crate::param_undo::{load_state_as_user_edit, StateAccess};
 use crate::{effects, parameters, presets, settings};
 
@@ -380,11 +381,30 @@ fn current_preset_path(ui: &egui::Ui, plugin_id: &str, last_id: egui::Id) -> Opt
     )))
 }
 
-/// The id of the arrows' cached listing: (folder, its presets). Dropped
-/// whenever the Load dialog is open or a save lands, so the listing never
-/// runs per frame otherwise.
-fn step_list_id(last_id: egui::Id) -> egui::Id {
-    last_id.with("step_list")
+/// The presets the arrows step through in `dir`, kept until the folder changes: the filter
+/// and sort over a big folder never run per frame.
+fn step_list(ui: &egui::Ui, plugin_id: &str, dir: &Path) -> std::sync::Arc<Vec<PathBuf>> {
+    let now = ui.input(|i| i.time);
+    let cache = shared_cache::<std::sync::Arc<Vec<PathBuf>>>(ui);
+    let mut cache = cache.lock_ignore_poison();
+    cache.sweep(now);
+    // One folder can list differently per plugin, so the key names both; the folder is watched.
+    let key = dir.join(plugin_id);
+    cache
+        .get_or_load_watching(
+            &key,
+            || vec![dir.to_path_buf()],
+            || std::sync::Arc::new(presets::listed_presets(plugin_id, dir)),
+        )
+        .clone()
+}
+
+/// The app wrote a preset into `dir`: the arrows' list and the Load dialog's are read again.
+fn forget_step_list(ui: &egui::Ui, dir: &Path) {
+    shared_cache::<std::sync::Arc<Vec<PathBuf>>>(ui)
+        .lock_ignore_poison()
+        .invalidate(dir);
+    forget_dir_entries(ui, dir);
 }
 
 /// The previous / next preset arrows. A
@@ -400,20 +420,7 @@ fn step_buttons(
 ) {
     let plugin_id = target.plugin_id;
     let dir = step_dir(ui, plugin_id, load_open_id, last_id);
-    let list_id = step_list_id(last_id);
-    let dialog_open: bool = ui
-        .memory(|m| m.data.get_temp(load_open_id))
-        .unwrap_or(false);
-    let cached: Option<(PathBuf, std::sync::Arc<Vec<PathBuf>>)> =
-        ui.memory(|m| m.data.get_temp(list_id));
-    let list = match cached {
-        Some((cached_dir, list)) if cached_dir == dir && !dialog_open => list,
-        _ => {
-            let list = std::sync::Arc::new(presets::listed_presets(plugin_id, &dir));
-            ui.memory_mut(|m| m.data.insert_temp(list_id, (dir.clone(), list.clone())));
-            list
-        }
-    };
+    let list = step_list(ui, plugin_id, &dir);
     let enabled = !list.is_empty();
     let mut step = None;
     // The pair fills one cell, split by the bar's own gap; the glyph is
@@ -441,8 +448,8 @@ fn step_buttons(
 }
 
 /// One arrow click: loads the previous or next preset. Lists the folder
-/// afresh (a click is rare), so a file added or removed since the cache
-/// was filled is stepped over correctly, and drops the cache.
+/// afresh (a click is rare), so a file added or removed since the last sweep
+/// is stepped over correctly.
 fn step_and_load(
     ui: &egui::Ui,
     target: &PresetTarget<'_>,
@@ -452,15 +459,11 @@ fn step_and_load(
 ) -> bool {
     let plugin_id = target.plugin_id;
     let dir = step_dir(ui, plugin_id, load_open_id, last_id);
-    let list = presets::listed_presets(plugin_id, &dir);
+    forget_step_list(ui, &dir);
+    let list = step_list(ui, plugin_id, &dir);
     let current = current_preset_path(ui, plugin_id, last_id);
-    let loaded = presets::step_preset(&list, current.as_deref(), forward)
-        .is_some_and(|path| load_preset_file(ui, &path, target, last_id));
-    ui.memory_mut(|m| {
-        m.data
-            .remove::<(PathBuf, std::sync::Arc<Vec<PathBuf>>)>(step_list_id(last_id))
-    });
-    loaded
+    presets::step_preset(&list, current.as_deref(), forward)
+        .is_some_and(|path| load_preset_file(ui, &path, target, last_id))
 }
 
 /// The arrow buttons' glyphs (checked present in egui's bundled fonts by
@@ -966,11 +969,8 @@ fn draw_save_popup(
                     category: draft.category.clone(),
                     comment: draft.comment.clone(),
                 };
-                ui.memory_mut(|m| {
-                    m.data.insert_temp(last_id, last);
-                    m.data
-                        .remove::<(PathBuf, std::sync::Arc<Vec<PathBuf>>)>(step_list_id(last_id));
-                });
+                ui.memory_mut(|m| m.data.insert_temp(last_id, last));
+                forget_step_list(ui, &draft.target_dir);
                 close = true;
             }
             Err(e) => draft.error = Some(e),

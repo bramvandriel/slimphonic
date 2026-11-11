@@ -34,7 +34,7 @@ pub(super) use navigation::{search_active, selectable_row};
 pub(crate) use navigation::{BrowserSelection, NavItem};
 pub(crate) use pickers::{
     default_sample_browse_dir, draw_file_picker, draw_folder_browser, draw_sample_picker,
-    FolderPick,
+    forget_dir_entries, shared_cache, FolderPick,
 };
 pub(super) use plugin_rows::{begin_plugin_drag, open_url};
 pub(crate) use sample_libraries::{

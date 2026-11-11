@@ -146,8 +146,8 @@ Paths are relative to `src/`.
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/file_browser/navigation.rs` | `NavItem`, `BrowserSelection`, `handle_list_navigation`, the selected-row fill, `filter_and_rank`, `search_active`, `step_file_selection`. |
-| `ui/file_browser/sample_libraries.rs` | `SampleLibrary`, path remapping, `SampleDirCache`, the Samples tab library tree, the libraries manager window and its edits. |
-| `ui/file_browser/pickers.rs` | The standalone pickers: `draw_sample_picker`, `draw_file_picker` and its cached listing, `draw_folder_browser`, `FolderPick`, `dir_up_header`. |
+| `ui/file_browser/sample_libraries.rs` | `SampleLibrary`, path remapping, `SampleDirCache` (its folder listings a `polled_cache::PolledCache`, swept every 4 s while idle), the Samples tab library tree, the libraries manager window and its edits. |
+| `ui/file_browser/pickers.rs` | The standalone pickers: `draw_sample_picker`, `draw_file_picker` reading the shared `PolledCache` of listings (`shared_cache`, `forget_dir_entries` after the app's own writes), `draw_folder_browser`, `FolderPick`, `dir_up_header`. |
 | `ui/file_browser/plugin_rows.rs` | A plugin row and its menu, the tab tree (`draw_plugin_tree`: Native, Discovered, From web, Hidden), grouping, category menu, hidden and unloadable rows, `open_url`, `begin_plugin_drag`. |
 | `ui/file_browser/plugin_tabs.rs` | The Insts and Effects tabs: `draw_plugin_tab`, and the Clips tab's MIDI file browser. |
 | `ui/file_browser/sample_search.rs` | The Samples search: a per-library name index built on a `OneShot` (until it lands the library shows "Indexing…"), ranked results memoized per (query, index version) with display strings ready; `SampleDirCache` owns it, so `clear`, the 4 s idle mtime sweep and Rescan make an index rebuild. The typed query reaches it 200 ms after the last key or at once on Enter/Up/Down (`BrowserFilters::settle_samples`, `applied`). |

@@ -131,6 +131,7 @@ mod plugin_restart;
 mod plugin_run_loop;
 mod plugin_sleep;
 mod plugin_source;
+mod polled_cache;
 mod presets;
 mod project;
 mod published;
@@ -1983,6 +1984,7 @@ impl eframe::App for SlimphonicApp {
         }
         self.retired_tracks.clear();
         self.ui_time = ctx.input(|i| i.time);
+        settings::poll_files(self.ui_time);
         self.status.tick(self.ui_time);
         self.main_window_focused = ctx.input(|i| i.focused);
         self.window_placements

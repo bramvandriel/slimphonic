@@ -95,6 +95,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `midi_links.rs` | Controller links, the pure half: absolute or relative CC reading, percent per message, the last-moved CC tracker. | `docs/session-model.md` |
 | `midi_sync.rs` | External tempo/transport sync over MIDI clock: internal, follow, and send modes. | `docs/session-model.md` |
 | `natural_order.rs` | Names in reading order (`natural_cmp`, `sort_paths`): digit runs as numbers, letters without case; every list of files and clips the Browser shows. | `src/ui/CLAUDE.md` |
+| `polled_cache.rs` | `PolledCache<V>`: values read from files or folders, kept until a 4 s sweep (only the entries used since the last one) sees a watched path's mtime move; the Samples listings, the file picker, the preset arrows, `settings.json` and the File menu's recent list all read through it; the app's own writes `invalidate`. | `src/ui/CLAUDE.md` |
+| `polled_cache/tests.rs` | Test-only: what a sweep stats, read-once, several watched files. | `src/ui/CLAUDE.md` |
 | `name_color.rs` | A stable OKLCH color derived purely from a name, so a clip's color matches everywhere. | `docs/session-model.md` |
 | `note_input.rs` | `NoteInput`: an effect slot's delay queue that puts the notes of its MIDI source on the slot's own clock, and the held notes it ends on a break. | `src/audio/CLAUDE.md` |
 | `note_log.rs` | `TapEvent` and the `RecordingSink` decorator: the per-block log of the notes a track sends, for effects that take its MIDI. | `src/audio/CLAUDE.md` |
