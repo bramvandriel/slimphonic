@@ -91,7 +91,7 @@ Paths are relative to `src/`.
 | `ui/widgets/inline_rename.rs` | `InlineRename`: the one in-place rename field every renamable thing uses. |
 | `ui/widgets/knob.rs` | The hand-drawn knob, and `GlowSlot`, the automation glow beneath any knob: drag, scroll, double-click resets, right-click value box, Shift+right-click menu (type a value, reset, link to the last moved hardware knob; the box alone beside a docked GUI); `KnobSize`, `KnobFormat`, AHDSR cluster. |
 | `ui/widgets/glow_tests.rs` | Test-only: the automation glow under knobs (`GlowSlot`), plugin, strip and Generic-tab rows, latched and adjust-only. |
-| `ui/widgets/look.rs` | The richer plugin-panel look (`Look::Rich`/`Flat`): gradient pills, pad shadow and bevel, knob arc glow, the active tab's underline; the pane grain (`pane_texture`: a lazily made, screen-anchored periodic-Perlin tile behind `pane_noise_tile`); Flat in tests so geometry assertions see the plain shapes. |
+| `ui/widgets/look.rs` | The richer plugin-panel look (`Look::Rich`/`Flat`): gradient pills, pad shadow and bevel, knob arc glow, the active tab's underline; the pane grain (`pane_texture`: a lazily made, screen-anchored white-noise tile behind `pane_noise_tile`); Flat in tests so geometry assertions see the plain shapes. |
 | `ui/widgets/loudness_chart.rs` | The loudness-history chart the Mixer's Master row and the Recording dialog's Level row share: `loudness_chart` over a `LoudnessChartState` (history, held reading, eased-down line). |
 | `ui/widgets/mini_curve.rs` | A plugin's mini curve display as a strip across an effect slot. |
 | `ui/widgets/mod.rs` | The widgets module root: re-exports the cross-panel widgets. |

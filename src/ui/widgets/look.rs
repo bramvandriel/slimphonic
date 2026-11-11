@@ -233,57 +233,18 @@ const PANE_NOISE_LEVELS: f32 = 4.0;
 /// No texel is more opaque than this, so a very dark or light pane fill cannot turn the grain
 /// into speckle.
 const PANE_NOISE_MAX_ALPHA: f32 = 40.0;
-/// Lattice cells across the tile for each octave; each divides the tile size, so the tile wraps.
-const PANE_NOISE_OCTAVES: [usize; 3] = [16, 32, 64];
 const PANE_NOISE_SEED: u64 = 0x05EE_D0FA_9A4E;
 
-/// One periodic Perlin octave: a gradient lattice of `cells` x `cells` that wraps, so the field
-/// is seamless over `cells` lattice units in both directions.
-fn perlin_octave(cells: usize, rng: &mut xorshift::XorShift64Star) -> impl Fn(f32, f32) -> f32 {
-    let gradients: Vec<(f32, f32)> = (0..cells * cells)
-        .map(|_| {
-            let angle = rng.next_f32() * std::f32::consts::TAU;
-            (angle.cos(), angle.sin())
-        })
-        .collect();
-    move |x, y| {
-        let (cx, cy) = (x.floor(), y.floor());
-        let (fx, fy) = (x - cx, y - cy);
-        let corner = |dx: usize, dy: usize| {
-            let gx = (cx as usize + dx) % cells;
-            let gy = (cy as usize + dy) % cells;
-            let (ux, uy) = gradients[gy * cells + gx];
-            ux * (fx - dx as f32) + uy * (fy - dy as f32)
-        };
-        let fade = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-        let (u, v) = (fade(fx), fade(fy));
-        let top = corner(0, 0) + u * (corner(1, 0) - corner(0, 0));
-        let bottom = corner(0, 1) + u * (corner(1, 1) - corner(0, 1));
-        top + v * (bottom - top)
-    }
-}
-
-/// The pane texture's tile: white where the noise is positive, black where negative. The alpha
-/// follows the noise magnitude so that, over the palette's pane fill, the strongest texel moves
-/// the luminance by `PANE_NOISE_LEVELS` either way (black needs far more alpha than white on a
-/// dark face). Swap the algorithm (white noise, say) by replacing this body.
+/// The pane texture's tile: white noise (one independent value per texel, so it wraps
+/// seamlessly; Perlin read as fabric), white where positive, black where negative. The alpha
+/// follows the magnitude so that, over the palette's pane fill, the strongest texel moves the
+/// luminance by `PANE_NOISE_LEVELS` either way (black needs far more alpha than white on a dark
+/// face).
 fn pane_noise_tile(size: usize) -> egui::ColorImage {
     let mut rng = xorshift::XorShift64Star::new(PANE_NOISE_SEED);
-    let octaves: Vec<_> = PANE_NOISE_OCTAVES
-        .iter()
-        .map(|&cells| (cells, perlin_octave(cells, &mut rng)))
+    let noise: Vec<f32> = (0..size * size)
+        .map(|_| rng.next_f32() * 2.0 - 1.0)
         .collect();
-    let mut noise = Vec::with_capacity(size * size);
-    for y in 0..size {
-        for x in 0..size {
-            let mut sum = 0.0;
-            for (i, (cells, octave)) in octaves.iter().enumerate() {
-                let scale = *cells as f32 / size as f32;
-                sum += octave(x as f32 * scale, y as f32 * scale) / (1 << i) as f32;
-            }
-            noise.push(sum);
-        }
-    }
     let peak = noise.iter().fold(f32::EPSILON, |m, n| m.max(n.abs()));
     let face = crate::theme::palette().pane_fill.r() as f32;
     let alpha_for = |room: f32, n: f32| {
