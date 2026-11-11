@@ -116,6 +116,9 @@ struct SettingsFile {
     /// description (the text every audio backend shares), re-applied at every connect.
     #[serde(default)]
     input_gains: std::collections::BTreeMap<String, f32>,
+    /// The Manage plugins dialog's star toggle (editor's picks only); missing means on.
+    #[serde(default)]
+    plugin_picks_only: Option<bool>,
 }
 
 /// Whether the mixer may render independent tracks on several cores.
@@ -258,6 +261,16 @@ pub(crate) fn save_backend(setting: BackendSetting) -> Result<(), String> {
     save(WriteKind::User, |file| {
         file.backend = Some(setting.id().to_string());
     })
+}
+
+/// Whether the Manage plugins tree shows only editor's picks; on until the user switches it off.
+pub(crate) fn load_plugin_picks_only() -> bool {
+    read_settings_or_default().plugin_picks_only.unwrap_or(true)
+}
+
+/// Saves the Manage plugins star toggle, leaving other settings untouched.
+pub(crate) fn save_plugin_picks_only(on: bool) -> Result<(), String> {
+    save(WriteKind::User, |file| file.plugin_picks_only = Some(on))
 }
 
 /// What the Export dialog remembers between sessions (`plans/20261017.Export.md`
@@ -1415,6 +1428,17 @@ mod tests {
             assert_eq!(load_input_gain("Internal Microphone"), Some(3.5));
             assert_eq!(load_input_gain("MOTU M4"), Some(-6.0));
             assert_eq!(load_input_gain("Other"), None);
+        });
+    }
+
+    #[test]
+    fn the_plugin_picks_toggle_defaults_on_and_round_trips() {
+        with_temp_config_home(|| {
+            assert!(load_plugin_picks_only());
+            save_plugin_picks_only(false).unwrap();
+            assert!(!load_plugin_picks_only());
+            save_plugin_picks_only(true).unwrap();
+            assert!(load_plugin_picks_only());
         });
     }
 

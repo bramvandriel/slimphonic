@@ -1249,10 +1249,10 @@ mod tests {
             .filter(|e| e.score.editors_pick)
             .count();
         assert_eq!(
-            picks, 25,
+            picks, 26,
             "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick, Terrain, \
              BYOD, Chow Multi Tool, Chow Tape Model and Sunset Circuits, plus the four u-he \
-             freeware synths, sforzando and KR-106"
+             freeware synths, sforzando, KR-106 and Charlatan 3"
         );
         let experimental: Vec<_> = catalog
             .plugins
@@ -1328,10 +1328,15 @@ mod tests {
             };
             assert_eq!(install.kind, kind, "{}", e.catalog_id);
             let uhe = e.vendor == "u-he";
-            // Charlatan 3 keeps its presets in the data home (`XdgData`); not a pick (Bram).
+            // Charlatan 3 keeps its presets in the data home (`XdgData`); an editor's pick (Bram, 2026-11-10).
             let charlatan = e.catalog_id == "charlatan3";
             assert_eq!(install.data.is_some(), uhe || charlatan, "{}", e.catalog_id);
-            assert_eq!(e.score.editors_pick, uhe || link, "{}", e.catalog_id);
+            assert_eq!(
+                e.score.editors_pick,
+                uhe || link || charlatan,
+                "{}",
+                e.catalog_id
+            );
         }
         // Podolski and Triple Cheese ship no CLAP on Linux: their VST3 is installed.
         for id in ["podolski", "triplecheese"] {

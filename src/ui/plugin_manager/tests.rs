@@ -48,7 +48,10 @@ fn first_clap_id(entry: &Entry) -> String {
     entry.formats.clap.as_ref().unwrap().plugin_ids[0].clone()
 }
 
+/// The dialog opens with the star toggle off here, so the rows these tests expect are shown;
+/// the star's own tests turn it on.
 fn fixture() -> Fixture {
+    crate::settings::save_plugin_picks_only(false).unwrap();
     let catalog = Catalog::embedded(&mut Default::default());
     let mut downloadable = catalog.plugins.iter().filter(|e| {
         e.formats
@@ -197,6 +200,7 @@ fn the_filter_matches_name_or_vendor_from_two_characters() {
         vendor: "Surge Synth Team".into(),
         kind: Kind::Instruments,
         place: Place::System,
+        pick: false,
     };
     assert!(matches(&item, "xt"));
     assert!(matches(&item, "team"));
@@ -350,5 +354,92 @@ fn the_footer_keeps_its_height_frame_after_frame() {
         let drawn = frame(&mut f.app, &ctx, Vec::new());
         assert_eq!(close_y(&drawn), first);
         assert!(has(&drawn, "Pick a plugin on the left."), "{drawn:?}");
+    });
+}
+
+#[test]
+fn the_star_toggle_shows_only_editors_picks_and_combines_with_the_filter() {
+    let item = |name: &str, pick| TreeItem {
+        item: ManagedItem::Entry(name.into()),
+        name: name.into(),
+        note: String::new(),
+        vendor: String::new(),
+        kind: Kind::Instruments,
+        place: Place::NotInstalled,
+        pick,
+    };
+    let (picked, plain) = (item("Surge XT", true), item("Vital", false));
+    assert!(shown(&picked, "", false) && shown(&plain, "", false));
+    assert!(shown(&picked, "", true) && !shown(&plain, "", true));
+    assert!(shown(&picked, "su", true), "a pick that matches the text");
+    assert!(!shown(&picked, "vital", true), "a pick the text rules out");
+    assert!(!shown(&plain, "vital", true), "a match that is no pick");
+
+    with_temp_config_home(|| {
+        let f = fixture();
+        let items = tree_items(&f.app.web_catalog, &f.app.available_plugins);
+        let loner = ManagedItem::Scanned(PluginKey::new(PluginFormat::Clap, "org.loner"));
+        assert!(!find(&items, &loner).pick, "no catalogue entry, no pick");
+        let picks = items.iter().filter(|i| shown(i, "", true)).count();
+        assert_eq!(picks, items.iter().filter(|i| i.pick).count());
+        assert!(picks < items.len());
+    });
+}
+
+#[test]
+fn the_star_toggle_is_on_at_first_start_and_its_change_is_saved() {
+    with_temp_config_home(|| {
+        let mut f = fixture();
+        crate::settings::save_plugin_picks_only(true).unwrap();
+        // Forget the saved choice, as a first start has none.
+        let file = crate::settings::settings_dir()
+            .unwrap()
+            .join("settings.json");
+        std::fs::remove_file(file).unwrap();
+        assert!(PluginManager::default().picks_only);
+
+        let ctx = crate::fonts::context();
+        f.app.web_tab.manager = Some(PluginManager::default());
+        for _ in 0..2 {
+            frame(&mut f.app, &ctx, Vec::new());
+        }
+        click(&mut f.app, &ctx, crate::ui::icons::STAR);
+        assert!(!f.app.web_tab.manager.as_ref().unwrap().picks_only);
+        assert!(!crate::settings::load_plugin_picks_only());
+        assert!(!PluginManager::default().picks_only);
+    });
+}
+
+#[test]
+fn charlatan_3_is_an_editors_pick() {
+    let catalog = Catalog::embedded(&mut Default::default());
+    let entry = catalog
+        .plugins
+        .iter()
+        .find(|e| e.catalog_id == "charlatan3")
+        .expect("listed");
+    assert!(entry.score.editors_pick);
+}
+
+#[test]
+fn the_star_pill_sits_right_of_the_filter_field_on_one_line() {
+    with_temp_config_home(|| {
+        let mut f = fixture();
+        let ctx = crate::fonts::context();
+        f.app.open_plugin_manager();
+        for _ in 0..2 {
+            frame(&mut f.app, &ctx, Vec::new());
+        }
+        let drawn = frame(&mut f.app, &ctx, Vec::new());
+        let rect_of = |needle: &str| {
+            drawn
+                .iter()
+                .find(|(t, _)| t.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} is drawn"))
+                .1
+        };
+        let (hint, star) = (rect_of("Filter…"), rect_of(crate::ui::icons::STAR));
+        assert!(star.min.x > hint.max.x, "{star:?} right of {hint:?}");
+        assert!((star.center().y - hint.center().y).abs() < 4.0, "one line");
     });
 }

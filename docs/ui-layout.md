@@ -96,7 +96,7 @@ conversation, not ad hoc descriptions like "the left panel":
   bundled plugin's own directory, `AnyPluginInfo::is_bundled`, never by its "Slim " name),
   "Discovered" (both collapsible entry points, open by default; both tabs end in an always
   visible "Manage plugins" button, as the Samples tab ends in "Manage libraries", which opens
-  `ui/plugin_manager.rs`), **"From web"** (closed by
+  `ui/plugin_manager.rs`; its tree has a ★ pill right of the Filter that keeps only the catalogue's editor's picks, ANDed with the Filter, on at first start and saved in `settings.json` as `plugin_picks_only`), **"From web"** (closed by
   default; "Editor's picks" and "All other" inside: the catalogue entries of the tab's kind or
   `Both` that still have work left, i.e. everything but installed-and-current or installed by the
   system or the user, drawn by `web_tab::draw_one` so Details, the closed-source badge,

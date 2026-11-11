@@ -30,11 +30,22 @@ pub(crate) enum ManagedItem {
     Scanned(PluginKey),
 }
 
-/// The dialog's own state; not persisted.
-#[derive(Default)]
+/// The dialog's own state; only the star toggle is persisted (`settings`).
 pub(crate) struct PluginManager {
     pub(crate) selected: Option<ManagedItem>,
     pub(crate) filter: String,
+    /// The star toggle: the tree keeps only the catalogue's editor's picks.
+    pub(crate) picks_only: bool,
+}
+
+impl Default for PluginManager {
+    fn default() -> Self {
+        Self {
+            selected: None,
+            filter: String::new(),
+            picks_only: crate::settings::load_plugin_picks_only(),
+        }
+    }
 }
 
 /// The tree's first level.
@@ -88,6 +99,8 @@ pub(super) struct TreeItem {
     pub(super) vendor: String,
     pub(super) kind: Kind,
     pub(super) place: Place,
+    /// The manifest marks it an editor's pick; a scanned plugin no entry lists never is.
+    pub(super) pick: bool,
 }
 
 /// Where a catalogue entry sits: installed by someone else, by us (it has a record, even
@@ -124,6 +137,7 @@ pub(super) fn tree_items(catalog: &WebCatalog, plugins: &[AnyPluginInfo]) -> Vec
                 vendor: entry.vendor.clone(),
                 kind: entry_kind(entry.kind),
                 place: entry_place(&status, catalog.is_recorded(&entry.catalog_id)),
+                pick: entry.score.editors_pick,
             }
         })
         .collect();
@@ -147,6 +161,7 @@ pub(super) fn tree_items(catalog: &WebCatalog, plugins: &[AnyPluginInfo]) -> Vec
                 Kind::Effects
             },
             place: Place::System,
+            pick: false,
         });
     }
     items.sort_by_cached_key(|i| (i.name.to_lowercase(), i.note.clone()));
@@ -160,6 +175,11 @@ fn matches(item: &TreeItem, query: &str) -> bool {
     }
     let query = query.to_lowercase();
     item.name.to_lowercase().contains(&query) || item.vendor.to_lowercase().contains(&query)
+}
+
+/// Whether the tree lists `item`: the text filter AND, with the star toggle on, a pick.
+fn shown(item: &TreeItem, query: &str, picks_only: bool) -> bool {
+    (!picks_only || item.pick) && matches(item, query)
 }
 
 /// One row; true when it was clicked.
@@ -195,13 +215,14 @@ fn draw_tree(
     items: &[TreeItem],
     selected: Option<&ManagedItem>,
     query: &str,
+    picks_only: bool,
 ) -> Option<ManagedItem> {
     let flat = search_active(query);
     let mut clicked = None;
     for kind in Kind::ALL {
         let of_kind: Vec<&TreeItem> = items
             .iter()
-            .filter(|i| i.kind == kind && matches(i, query))
+            .filter(|i| i.kind == kind && shown(i, query, picks_only))
             .collect();
         if of_kind.is_empty() {
             continue;
@@ -409,20 +430,42 @@ impl SlimphonicApp {
                 .default_size(TREE_WIDTH)
                 .show_inside(ui, |ui| {
                     ui.add_space(4.0);
-                    super::widgets::flat_field(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut manager.filter)
-                                .hint_text("Filter…")
-                                .desired_width(f32::INFINITY),
-                        )
+                    ui.horizontal(|ui| {
+                        let star = super::icons::STAR;
+                        let field = ui.available_width()
+                            - super::widgets::pill_width(ui, star)
+                            - ui.spacing().item_spacing.x;
+                        super::widgets::flat_field(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut manager.filter)
+                                    .hint_text("Filter…")
+                                    .desired_width(field),
+                            )
+                        });
+                        if super::widgets::pill_toggle(ui, star, manager.picks_only)
+                            .on_hover_text("Editor's picks only")
+                            .clicked()
+                        {
+                            manager.picks_only = !manager.picks_only;
+                            if let Err(e) =
+                                crate::settings::save_plugin_picks_only(manager.picks_only)
+                            {
+                                eprintln!("[settings] {e}");
+                            }
+                        }
                     });
                     ui.separator();
                     egui::ScrollArea::vertical()
                         .id_salt("plugin_manager_tree_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            clicked_item =
-                                draw_tree(ui, &items, manager.selected.as_ref(), &manager.filter);
+                            clicked_item = draw_tree(
+                                ui,
+                                &items,
+                                manager.selected.as_ref(),
+                                &manager.filter,
+                                manager.picks_only,
+                            );
                         });
                 });
             egui::CentralPanel::default().show_inside(ui, |ui| {
