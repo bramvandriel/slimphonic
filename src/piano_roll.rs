@@ -404,11 +404,11 @@ fn draw_toolbar(
         // also handles Ctrl+Z / Ctrl+Y for this window.
         grid_snap_controls(ui, "piano_roll_grid", grid_division, snap_enabled);
         if let Some(prev) = undo_redo_controls(ui, history, || UndoSnapshot {
-            notes: notes.clone(),
+            notes: Vec::clone(notes),
             selected: selected_notes.clone(),
             loop_markers: Some((*loop_start, *loop_end)),
         }) {
-            *notes = prev.notes;
+            **notes = prev.notes;
             *selected_notes = prev.selected;
             if let Some((start, end)) = prev.loop_markers {
                 *loop_start = start;
@@ -841,7 +841,7 @@ fn note_label_fits(rect: egui::Vec2, text: egui::Vec2) -> bool {
 /// can be a plain function; it unpacks back into the same names
 /// `draw_panel` itself uses.
 struct NoteGridCtx<'a> {
-    notes: &'a mut Vec<MidiNote>,
+    notes: &'a mut crate::versioned::Versioned<Vec<MidiNote>>,
     selected_notes: &'a mut HashSet<u64>,
     history: &'a mut crate::edit_history::EditHistory<UndoSnapshot>,
     default_length: &'a mut f32,
@@ -1572,9 +1572,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 }
             }
             Some(DragState::Value { originals, .. }) => {
-                let mut before = notes.clone();
+                let mut before = Vec::clone(notes);
                 restore_notes(&mut before, &originals);
-                if before != *notes {
+                if before != **notes {
                     history.push(UndoSnapshot {
                         notes: before,
                         selected: selected_notes.clone(),
@@ -1783,7 +1783,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
 struct LowerLaneCtx<'a> {
     /// The lane's interaction id, made from the panel's own `Ui` (the layout below nests it).
     lane_id: egui::Id,
-    notes: &'a mut Vec<MidiNote>,
+    notes: &'a mut crate::versioned::Versioned<Vec<MidiNote>>,
     selected_notes: &'a mut HashSet<u64>,
     history: &'a mut crate::edit_history::EditHistory<UndoSnapshot>,
     default_velocity: &'a mut u8,
@@ -2031,7 +2031,7 @@ fn draw_note_value_lane(
     lane_response: &egui::Response,
     grid_rect: egui::Rect,
     painter: &egui::Painter,
-    notes: &mut [MidiNote],
+    notes: &mut crate::versioned::Versioned<Vec<MidiNote>>,
     selected_notes: &HashSet<u64>,
     history: &mut crate::edit_history::EditHistory<UndoSnapshot>,
     default_velocity: &mut u8,
@@ -2826,7 +2826,7 @@ pub fn draw_panel(
     );
     if let Some(markers) = loop_drag_started_from {
         history.push(UndoSnapshot {
-            notes: notes.clone(),
+            notes: Vec::clone(notes),
             selected: selected_notes.clone(),
             loop_markers: Some(markers),
         });

@@ -19,7 +19,7 @@ fn bench_save_project_cost() {
             let clip = app.create_midi_clip(Some(track));
             app.create_midi_instance(track, clip, (n / 8) as f32 * 4.0);
             let library = app.midi_library.iter_mut().find(|c| c.id == clip).unwrap();
-            library.notes = (0..64)
+            *library.notes = (0..64)
                 .map(|i| MidiNote {
                     id: i + 1,
                     note: 36 + (i % 48) as u8,

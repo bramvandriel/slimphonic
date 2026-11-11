@@ -70,6 +70,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `decoded_audio.rs` | `DecodedAudioCache` (decoded, device-rate buffers, keyed and tagged by rate) shared by the frozen and clip players, and `ClipDecodeWorker`, which decodes a library sample off the GUI thread and renders each (sample, ratio) of a stretched clip from the file (`stretch_offline`). | `docs/session-model.md` |
 | `headless_frame.rs` | The one headless egui frame (`run_frame`) every test and self-measuring panel runs through, so an egui upgrade edits one function. | `src/ui/CLAUDE.md` |
 | `edit_history.rs` | A per-editor undo/redo history over whole-state snapshots, shared by the piano roll and the automation editor. | `docs/session-model.md` |
+| `versioned.rs` | `Versioned<T>`: a value whose `&mut` access bumps a process-unique generation, so a per-frame pass compares one integer to know it changed (`MidiClip::notes`). | `docs/session-model.md` |
 | `effects.rs` | The format-neutral insert-effect chain (`Effect`, `EffectChain`, `EffectSlot`, `EffectControl`, `SlotSource`/`SlotInput`: a slot's sidechain and MIDI sources) for LADSPA, CLAP and VST3. | `docs/plugin-hosting.md` |
 | `embedded_gui.rs` | Embeds a hosted plugin's native X11 GUI (CLAP or VST3) into a borderless companion window. | `src/clap_host/CLAUDE.md` |
 | `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `sndfile`). | `docs/session-model.md` |

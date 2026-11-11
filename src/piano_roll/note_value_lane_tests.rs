@@ -3,7 +3,7 @@ use super::*;
 
 struct Lane {
     ctx: egui::Context,
-    notes: Vec<MidiNote>,
+    notes: crate::versioned::Versioned<Vec<MidiNote>>,
     selected: HashSet<u64>,
     history: crate::edit_history::EditHistory<UndoSnapshot>,
     lane: LowerLane,
@@ -21,7 +21,7 @@ impl Lane {
     fn new(lane: LowerLane) -> Self {
         Lane {
             ctx: egui::Context::default(),
-            notes: vec![note(1, 60, 0.0, 1.0), note(2, 64, 1.0, 1.0)],
+            notes: vec![note(1, 60, 0.0, 1.0), note(2, 64, 1.0, 1.0)].into(),
             selected: HashSet::new(),
             history: crate::edit_history::EditHistory::new(),
             lane,
@@ -114,7 +114,7 @@ impl Lane {
         while self
             .history
             .undo(UndoSnapshot {
-                notes: Vec::new(),
+                notes: Default::default(),
                 selected: HashSet::new(),
                 loop_markers: None,
             })
@@ -398,10 +398,10 @@ fn dragging_a_curved_notes_bar_moves_the_whole_curve() {
 fn undo_restores_a_dragged_curve() {
     let mut l = Lane::new(TUNING);
     tune_curve(&mut l);
-    let before = l.notes.clone();
+    let before = Vec::clone(&l.notes);
     l.drag(150.0, 150.0, 112.0);
     let snap = l.history.undo(UndoSnapshot {
-        notes: l.notes.clone(),
+        notes: Vec::clone(&l.notes),
         selected: HashSet::new(),
         loop_markers: None,
     });

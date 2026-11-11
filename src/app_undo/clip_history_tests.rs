@@ -30,7 +30,7 @@ fn app_with(clips: u64, notes: usize, steps: usize) -> SlimphonicApp {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     for id in 1..=clips {
         let mut clip = MidiClip::new(id, format!("clip {id}"));
-        clip.notes = (0..notes as u64).map(note).collect();
+        *clip.notes = (0..notes as u64).map(note).collect();
         for _ in 0..steps {
             clip.history.push(step(500));
         }

@@ -24,7 +24,7 @@ pub(crate) fn beat_unit_quarters(den: u32) -> f64 {
 }
 
 /// A time signature, carried as one value where both halves are needed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TimeSignature {
     pub num: u32,
     pub den: u32,

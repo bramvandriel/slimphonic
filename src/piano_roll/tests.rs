@@ -174,7 +174,7 @@ fn apply_preview_only_retriggers_on_an_actual_pitch_change() {
 fn one_click_on_empty_space_deselects_and_places_a_note() {
     let ctx = egui::Context::default();
     let mut clip = MidiClip::new(1, "OneClick".to_string());
-    clip.notes = vec![note(90, 60, 0.0, 1.0)];
+    *clip.notes = vec![note(90, 60, 0.0, 1.0)];
     clip.selected_notes = [90u64].into_iter().collect();
     let mut snap_enabled = true;
     let mut time = 0.0;
@@ -254,7 +254,7 @@ fn hover_click_and_drag_sweep_survives_both_lower_lane_modes() {
     ] {
         let ctx = egui::Context::default();
         let mut clip = MidiClip::new(1, "Sweep".to_string());
-        clip.notes = vec![note(90, 60, 0.0, 1.0), note(91, 64, 1.0, 2.0)];
+        *clip.notes = vec![note(90, 60, 0.0, 1.0), note(91, 64, 1.0, 2.0)];
         clip.lower_lane = target;
         let mut snap_enabled = true;
         let mut frame = |events: Vec<egui::Event>, clip: &mut MidiClip| {
@@ -339,7 +339,7 @@ fn ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_note_through_real_input_event
     // `next_note_id` (1), so the pasted copy's freshly assigned id
     // can never accidentally collide with the original's.
     let mut clip = MidiClip::new(1, "Test".to_string());
-    clip.notes = vec![note(99, 60, 0.0, 1.0)];
+    *clip.notes = vec![note(99, 60, 0.0, 1.0)];
     clip.selected_notes = [99u64].into_iter().collect();
     let mut snap_enabled = true;
 

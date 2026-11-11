@@ -1,0 +1,269 @@
+//! `publish_midi_notes` builds a destination's notes only when something they are built from
+//! changed: one republish test per kind of input, and the cost of a frame where nothing did.
+
+use super::group_midi_tests::grouped_pair;
+use super::*;
+use crate::clip_placement::PlacementLength;
+
+fn app() -> SlimphonicApp {
+    SlimphonicApp::new(egui::Context::default(), None, None)
+}
+
+fn note(id: u64, start_beat: f32, length_beats: f32) -> midi_clip::MidiNote {
+    midi_clip::MidiNote {
+        id,
+        note: 60,
+        start_beat,
+        length_beats,
+        velocity: 100,
+        release_velocity: midi_clip::DEFAULT_RELEASE_VELOCITY,
+        expressions: Vec::new(),
+    }
+}
+
+/// One instrument track playing library clip 7 (`starts` as one-beat notes) from beat 0.
+fn one_track(starts: &[f32]) -> (SlimphonicApp, usize) {
+    let mut app = app();
+    let idx = app.add_empty_instrument_track();
+    let mut clip = midi_clip::MidiClip::new(7, "Clip".to_string());
+    clip.notes = starts
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| note(i as u64 + 1, s, 1.0))
+        .collect::<Vec<_>>()
+        .into();
+    app.midi_library.push(clip);
+    app.create_midi_instance(idx, 7, 0.0);
+    (app, idx)
+}
+
+fn starts(app: &SlimphonicApp, idx: usize) -> Vec<f32> {
+    app.tracks[idx]
+        .track
+        .midi_notes
+        .with_published(|s| s.notes().iter().map(|n| n.start_beat).collect())
+}
+
+fn builds() -> usize {
+    BUILDS.with(|b| b.get())
+}
+
+#[test]
+fn unchanged_notes_are_expanded_once_over_many_frames() {
+    let mut app = app();
+    let mut clip_ids = Vec::new();
+    for t in 0..64u64 {
+        let idx = app.add_empty_instrument_track();
+        let mut clip = midi_clip::MidiClip::new(100 + t, format!("Clip {t}"));
+        clip.notes = (0..4000u64)
+            .map(|i| note(i + 1, i as f32 * 0.25, 0.2))
+            .collect::<Vec<_>>()
+            .into();
+        app.midi_library.push(clip);
+        app.create_midi_instance(idx, 100 + t, 0.0);
+        clip_ids.push(100 + t);
+    }
+    let first = builds();
+    for _ in 0..50 {
+        app.publish_midi_notes(4.0);
+    }
+    assert_eq!(
+        builds() - first,
+        1,
+        "fifty frames, one build for all 64 tracks"
+    );
+    assert_eq!(starts(&app, 5).len(), 4000);
+    app.midi_library[3].notes[0].start_beat = 0.1;
+    app.publish_midi_notes(4.0);
+    app.publish_midi_notes(4.0);
+    assert_eq!(
+        builds() - first,
+        2,
+        "an edit builds once, the next frame does not"
+    );
+    assert_eq!(starts(&app, 3)[0], 0.1);
+    assert_eq!(starts(&app, 4)[0], 0.0, "the other tracks keep their notes");
+}
+
+#[test]
+fn a_dragged_note_reaches_the_engine_mid_drag() {
+    let (mut app, idx) = one_track(&[0.0, 2.0]);
+    app.publish_midi_notes(4.0);
+    for step in 1..=3 {
+        // The piano roll writes through `iter_mut`/indexing every frame of a drag.
+        app.midi_library[0].notes[1].start_beat = 2.0 + step as f32;
+        app.publish_midi_notes(4.0);
+        assert_eq!(starts(&app, idx), vec![0.0, 2.0 + step as f32]);
+    }
+}
+
+#[test]
+fn a_moved_or_trimmed_instance_is_republished() {
+    let (mut app, idx) = one_track(&[0.0, 2.0]);
+    app.publish_midi_notes(4.0);
+    app.tracks[idx].midi_instances[0].start_beat = 8.0;
+    app.publish_midi_notes(4.0);
+    assert_eq!(starts(&app, idx), vec![8.0, 10.0]);
+    app.tracks[idx].midi_instances[0].placement.length = PlacementLength::Pinned(1.5);
+    app.publish_midi_notes(4.0);
+    assert_eq!(
+        starts(&app, idx),
+        vec![8.0],
+        "a pinned length cuts the second note"
+    );
+    app.tracks[idx].midi_instances[0].placement.length = PlacementLength::FollowsClip;
+    app.tracks[idx].midi_instances[0].placement.trim_start = 2.0;
+    app.publish_midi_notes(4.0);
+    assert_eq!(
+        starts(&app, idx),
+        vec![8.0],
+        "the trim starts at the second note"
+    );
+}
+
+#[test]
+fn a_loop_marker_change_is_republished() {
+    let (mut app, idx) = one_track(&[0.0]);
+    app.tracks[idx].midi_instances[0].placement.length = PlacementLength::Pinned(8.0);
+    app.publish_midi_notes(4.0);
+    assert_eq!(starts(&app, idx), vec![0.0]);
+    app.midi_library[0].loop_end = 2.0;
+    app.publish_midi_notes(4.0);
+    assert_eq!(starts(&app, idx), vec![0.0, 2.0, 4.0, 6.0]);
+}
+
+#[test]
+fn a_generator_edit_is_republished() {
+    use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, Phase};
+    let mut app = app();
+    let idx = app.add_empty_instrument_track();
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
+    app.create_midi_instance(idx, id, 1.0);
+    app.tracks[idx].midi_instances[0].placement.length = PlacementLength::Pinned(8.0);
+    let edit_to = |app: &mut SlimphonicApp, phase: Phase| {
+        let Some(Generator::Schrittmacher(mut s)) = app.midi_library[0].generator.clone() else {
+            panic!("a generator clip");
+        };
+        s.phase = phase;
+        s.clear_all();
+        s.rows[0].steps[0] = 100;
+        s.rows[0].steps[6] = 100;
+        app.apply_generator_edits(vec![GeneratorEdit {
+            clip_id: id,
+            generator: Generator::Schrittmacher(s),
+            gesture: GestureEdge::Instant,
+            bar_before: None,
+            bake: false,
+        }]);
+    };
+    edit_to(&mut app, Phase::ClipStart);
+    app.publish_midi_notes(4.0);
+    let before = starts(&app, idx);
+    edit_to(&mut app, Phase::SongBars);
+    app.publish_midi_notes(4.0);
+    let expected: Vec<f32> = {
+        let mut v: Vec<f32> =
+            crate::instance_notes(&app.tracks[idx].midi_instances[0], &app.midi_library, 4.0)
+                .iter()
+                .map(|n| n.start_beat)
+                .collect();
+        v.sort_by(f32::total_cmp);
+        v
+    };
+    let mut got = starts(&app, idx);
+    got.sort_by(f32::total_cmp);
+    assert_eq!(got, expected);
+    assert_ne!(
+        got, before,
+        "the song-bar phase moves the pattern on a placement at beat 1"
+    );
+}
+
+#[test]
+fn a_tempo_change_moves_a_felt_note() {
+    let (mut app, idx) = one_track(&[0.25]);
+    app.swing = crate::swing::Swing::STRAIGHT.with_feel(20.0).unwrap();
+    app.publish_midi_notes(4.0);
+    let slow = starts(&app, idx)[0];
+    app.tempo_bpm = 240.0;
+    app.publish_midi_notes(4.0);
+    assert!(
+        starts(&app, idx)[0] > slow,
+        "20 ms is more beats at a faster tempo"
+    );
+}
+
+#[test]
+fn a_swing_change_moves_an_offbeat_note() {
+    let (mut app, idx) = one_track(&[0.25]);
+    app.publish_midi_notes(4.0);
+    assert_eq!(starts(&app, idx), vec![0.25]);
+    app.swing = crate::swing::Swing::STRAIGHT.with_amount(75.0).unwrap();
+    app.publish_midi_notes(4.0);
+    assert!(starts(&app, idx)[0] > 0.25);
+}
+
+#[test]
+fn a_meter_change_moves_where_swing_pairs_begin() {
+    let (mut app, idx) = one_track(&[1.5]);
+    app.swing = crate::swing::Swing::STRAIGHT.with_amount(75.0).unwrap();
+    app.publish_midi_notes(4.0);
+    assert_eq!(
+        starts(&app, idx),
+        vec![1.5],
+        "an even sixteenth of 4/4 stays"
+    );
+    app.time_sig_num = 5;
+    app.time_sig_den = 16;
+    app.publish_midi_notes(app.bar_beats());
+    assert!(
+        starts(&app, idx)[0] > 1.5,
+        "in 5/16 the bar starts at 1.25: a second sixteenth"
+    );
+}
+
+#[test]
+fn leaving_a_group_stops_its_clips_playing_on_that_instrument() {
+    let (mut app, group, a, b, clip) = grouped_pair();
+    app.create_midi_instance(group, clip, 4.0);
+    app.publish_midi_notes(4.0);
+    assert_eq!(starts(&app, b), vec![5.0]);
+    app.tracks[b].parent_id = None;
+    app.publish_midi_notes(4.0);
+    assert_eq!(starts(&app, a), vec![5.0]);
+    assert!(starts(&app, b).is_empty());
+}
+
+#[test]
+fn a_clip_removed_from_the_library_goes_silent() {
+    let (mut app, idx) = one_track(&[0.0]);
+    app.publish_midi_notes(4.0);
+    app.midi_library.clear();
+    app.publish_midi_notes(4.0);
+    assert!(starts(&app, idx).is_empty());
+}
+
+#[test]
+fn a_new_track_handle_gets_the_notes_although_nothing_else_changed() {
+    let (mut app, idx) = one_track(&[0.0]);
+    app.publish_midi_notes(4.0);
+    let fresh = crate::audio::TrackHandle::new(app.tracks[idx].id);
+    app.tracks[idx].track = fresh;
+    app.publish_midi_notes(4.0);
+    assert_eq!(starts(&app, idx), vec![0.0]);
+}
+
+#[test]
+fn a_running_take_is_heard_and_the_placed_notes_return_after_it() {
+    let (mut app, idx) = one_track(&[0.0]);
+    app.publish_midi_notes(4.0);
+    let id = app.tracks[idx].id;
+    let mut take = crate::midi_take::MidiTake::start(id, 0.0, 2.0, [(0u8, 64u8, 90u8)].into_iter());
+    take.close_open_notes(0.5);
+    app.takes.midi_takes.insert(id, take);
+    app.publish_midi_notes(4.0);
+    assert_eq!(starts(&app, idx).len(), 2, "the placed note and the take's");
+    app.takes.midi_takes.clear();
+    app.publish_midi_notes(4.0);
+    assert_eq!(starts(&app, idx), vec![0.0]);
+}

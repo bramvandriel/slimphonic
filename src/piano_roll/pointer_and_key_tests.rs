@@ -456,12 +456,12 @@ mod loop_ruler {
     /// can't hold Ctrl.
     fn undo(clip: &mut MidiClip) {
         let current = UndoSnapshot {
-            notes: clip.notes.clone(),
+            notes: Vec::clone(&clip.notes),
             selected: clip.selected_notes.clone(),
             loop_markers: Some(clip.loop_markers()),
         };
         let prev = clip.history.undo(current).expect("an undo step");
-        clip.notes = prev.notes;
+        *clip.notes = prev.notes;
         if let Some((start, end)) = prev.loop_markers {
             clip.loop_start = start;
             clip.loop_end = end;
@@ -668,7 +668,7 @@ fn clicking_and_gliding_on_the_key_column_holds_the_key_under_the_pointer() {
     let mut h = Harness::new();
     let mut clip = two_clicked_notes(&mut h);
     drag_down_from_upper_note(&mut h, &mut clip);
-    let notes_before = clip.notes.clone();
+    let notes_before = Vec::clone(&clip.notes);
 
     let press = egui::pos2(20.0, 200.0);
     let first = h
@@ -714,7 +714,7 @@ fn delete_and_backspace_each_remove_the_selection_in_one_undo_step() {
     for k in [egui::Key::Delete, egui::Key::Backspace] {
         let mut h = Harness::new();
         let mut clip = MidiClip::new(1, "Del".to_string());
-        clip.notes = vec![
+        *clip.notes = vec![
             note(1, 60, 0.0, 1.0),
             note(2, 64, 0.0, 1.0),
             note(3, 67, 1.0, 1.0),
@@ -725,7 +725,7 @@ fn delete_and_backspace_each_remove_the_selection_in_one_undo_step() {
         let left: Vec<u64> = clip.notes.iter().map(|n| n.id).collect();
         assert_eq!(left, vec![3], "{k:?} deletes the selected notes");
         let current = UndoSnapshot {
-            notes: clip.notes.clone(),
+            notes: Vec::clone(&clip.notes),
             selected: clip.selected_notes.clone(),
             loop_markers: Some(clip.loop_markers()),
         };
@@ -772,7 +772,7 @@ fn alt_s_toggles_snap_but_not_ctrl_shift_s_nor_while_typing() {
 fn backspace_while_typing_the_name_leaves_the_notes_alone() {
     let mut h = Harness::new();
     let mut clip = MidiClip::new(1, "Typing".to_string());
-    clip.notes = vec![note(1, 60, 0.0, 1.0)];
+    *clip.notes = vec![note(1, 60, 0.0, 1.0)];
     clip.selected_notes = [1u64].into_iter().collect();
     clip.name_needs_focus = true;
     h.frame(&mut clip, Vec::new());
@@ -842,7 +842,7 @@ fn loud_clip(selected: bool) -> MidiClip {
     let mut clip = MidiClip::new(1, "Keys".to_string());
     let mut loud = note(1, 60, 0.0, 1.0);
     loud.velocity = 127;
-    clip.notes = vec![loud];
+    *clip.notes = vec![loud];
     if selected {
         clip.selected_notes = [1].into_iter().collect();
     }
@@ -1162,7 +1162,7 @@ fn double_click_on_a_note_deletes_it_in_one_undo_step() {
     with_double_click(crate::controls::NoteDoubleClick::Delete, || {
         let mut h = Harness::new();
         let mut clip = two_clicked_notes(&mut h);
-        let before = clip.notes.clone();
+        let before = Vec::clone(&clip.notes);
         let gone = before[0].id;
         double_click(&mut h, &mut clip, egui::pos2(540.0, 200.0));
         assert_eq!(clip.notes.len(), 1, "only the double-clicked note goes");
@@ -1287,4 +1287,21 @@ fn the_note_grid_gets_the_rest_of_the_height() {
             );
         }
     }
+}
+
+/// The notes' generation is what `publish_midi_notes` keys on: a frame that edits nothing must
+/// leave it alone, or every open piano roll rebuilds the notes each frame.
+#[test]
+fn an_open_piano_roll_without_edits_does_not_rebuild_the_notes() {
+    let mut h = Harness::new();
+    let mut clip = MidiClip::new(1, "R".to_string());
+    clip.notes.push(note(1, 60, 0.0, 1.0));
+    clip.notes.push(note(2, 64, 1.0, 1.0));
+    clip.selected_notes = [1u64].into_iter().collect();
+    h.frame(&mut clip, vec![]);
+    let generation = clip.notes.generation();
+    for _ in 0..20 {
+        h.frame(&mut clip, vec![]);
+    }
+    assert_eq!(clip.notes.generation(), generation);
 }

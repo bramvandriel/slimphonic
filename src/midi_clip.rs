@@ -302,7 +302,7 @@ pub struct MidiClip {
     /// Stable identity; the editor window and every instance key off it.
     pub id: u64,
     pub name: String,
-    pub notes: Vec<MidiNote>,
+    pub notes: crate::versioned::Versioned<Vec<MidiNote>>,
     pub show_piano_roll: bool,
     pub default_length: f32,
     /// Velocity for a freshly placed note, carried over from the last one.
@@ -574,7 +574,7 @@ impl MidiClip {
             name_edit: name.clone(),
             rename_step_from: None,
             name,
-            notes: Vec::new(),
+            notes: Default::default(),
             show_piano_roll: true,
             default_length: 1.0,
             default_velocity: 100,
@@ -617,7 +617,7 @@ impl MidiClip {
         let ts = generator_meter(ts);
         let rendered = generator.render(ts, &mut self.next_note_id);
         self.generator_meter = ts;
-        self.notes = rendered.notes;
+        *self.notes = rendered.notes;
         self.loop_start = 0.0;
         self.loop_end = rendered.cycle_beats;
     }
@@ -661,6 +661,18 @@ impl MidiClip {
             .map(|n| n.start_beat + n.length_beats)
             .fold(0.0f32, f32::max);
         (last_end / beats_per_bar).ceil().max(1.0) * beats_per_bar
+    }
+
+    /// Everything `instance_curved_notes` reads from this clip, as one number: equal keys
+    /// mean the clip expands to the same notes for the same placement. A new field it reads
+    /// joins here.
+    pub(crate) fn expansion_key(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.notes.generation().hash(hasher);
+        self.loop_start.to_bits().hash(hasher);
+        self.loop_end.to_bits().hash(hasher);
+        self.generator_meter.hash(hasher);
+        self.generator.as_ref().map(|g| g.phase()).hash(hasher);
     }
 
     /// The clip's loop, if it has one; see [`LoopRegion`].

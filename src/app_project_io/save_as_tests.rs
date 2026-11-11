@@ -409,7 +409,7 @@ fn clip_with_expression_notes(app: &mut SlimphonicApp, track: usize) -> u64 {
     let mut early = note(3, 60, 0.0);
     early.set_expression(K::Tuning, -1.5);
     let plain = note(9, 64, 1.0);
-    app.midi_library[0].notes = vec![late, early, plain];
+    *app.midi_library[0].notes = vec![late, early, plain];
     clip
 }
 

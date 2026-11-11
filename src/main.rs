@@ -162,6 +162,7 @@ mod track_layout;
 mod track_selection;
 mod transport_fields;
 mod ui;
+mod versioned;
 mod vst3_host;
 mod waveform_overview;
 mod web_catalog;
@@ -2280,7 +2281,6 @@ impl eframe::App for SlimphonicApp {
         self.refresh_frozen_audio();
         // A Group's Mute or Solo reaches its members the same frame.
         self.push_mutes_to_engine();
-        self.refresh_inherited_colors();
         self.publish_midi_notes(beats_per_bar);
         self.clip_audio.released = ctx.input(|i| i.pointer.any_released());
         self.publish_clip_schedules();

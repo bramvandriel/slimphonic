@@ -221,9 +221,10 @@ pub struct TrackHandle {
     pub(super) return_latency: AtomicU32,
     /// Piano-roll notes, republished by the GUI whenever they change.
     pub midi_notes: Published<PlacedNotes>,
-    /// The input `midi_notes` was last built from (GUI side): an unchanged
-    /// frame compares this instead of rebuilding the point arrays.
-    last_curved_notes: Mutex<Vec<CurvedNote>>,
+    /// What `midi_notes` was last built from (GUI side): the caller's key for it (0: none)
+    /// and the input itself. An unchanged key skips building; an unchanged input skips the
+    /// point arrays. Kept here, with the handle, so a replaced handle starts unpublished.
+    last_curved_notes: Mutex<(u64, Vec<CurvedNote>)>,
     /// The clips the engine plays itself on a Sample or Recording track
     /// (`clip_player.rs`); empty elsewhere.
     pub(super) clip_schedule: Published<ClipSchedule>,
@@ -484,7 +485,7 @@ impl TrackHandle {
             drain_monitor: AtomicBool::new(false),
             return_latency: AtomicU32::new(0),
             midi_notes: Published::new(PlacedNotes::new(Vec::new())),
-            last_curved_notes: Mutex::new(Vec::new()),
+            last_curved_notes: Mutex::new((0, Vec::new())),
             clip_schedule: Published::new(ClipSchedule::default()),
             clip_player: PlayerState::new(),
             instrument: AudioMutex::new(None),
@@ -871,13 +872,26 @@ impl TrackHandle {
     }
 
     /// `set_midi_notes` with each note's mid-note expression curves.
+    #[cfg(test)]
     pub fn set_curved_notes(&self, notes: Vec<CurvedNote>) {
+        self.publish_curved_notes(0, || notes);
+    }
+
+    /// Publishes `build()` unless it equals what is published. A nonzero `key` names
+    /// everything `build` reads: the same key as the last call skips `build` too, so a frame
+    /// where nothing changed costs one comparison. Key 0 always builds.
+    pub fn publish_curved_notes(&self, key: u64, build: impl FnOnce() -> Vec<CurvedNote>) {
         let mut last = self.last_curved_notes.lock_ignore_poison();
-        if *last == notes {
+        if key != 0 && last.0 == key {
+            return;
+        }
+        let notes = build();
+        last.0 = key;
+        if last.1 == notes {
             return;
         }
         self.midi_notes.publish(PlacedNotes::new(notes.clone()));
-        *last = notes;
+        last.1 = notes;
     }
 
     /// Called every GUI frame; publishes only when the schedule changed.
@@ -889,7 +903,7 @@ impl TrackHandle {
     /// Tests: the notes last published.
     #[cfg(test)]
     pub fn published_curved_notes(&self) -> Vec<CurvedNote> {
-        self.last_curved_notes.lock_ignore_poison().clone()
+        self.last_curved_notes.lock_ignore_poison().1.clone()
     }
 
     /// Tests: the schedule last published.

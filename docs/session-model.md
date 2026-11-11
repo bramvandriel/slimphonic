@@ -79,6 +79,7 @@ Paths are relative to `src/`.
 | `app_midi_links.rs` | Controller links on the session: the mailbox drained per frame into knob moves, the Latch automation recorder. |
 | `app_midi_record.rs` | MIDI recording, GUI side: captured events become per-track takes that Stop turns into clips in one undo step. |
 | `app_midi/destination_tests.rs` | Test-only: the MIDI destination reaching the same instruments from every site, on a single track and a Group. |
+| `app_midi/publish_notes_tests.rs` | Test-only: `publish_midi_notes` builds only when an input changed (note edit, instance, loop, generator, tempo, swing, meter, group, library, new handle, take) and once for 64 tracks over many frames. |
 | `app_midi/generator_tests.rs` | Test-only: a generator clip through the session model (create, edit, undo, play, save/load). |
 | `app_midi_sync.rs` | External MIDI clock sync, session side: mode switching from the BPM menu and applying a followed clock. |
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, run-loop fds, the `clap.log` drain, track hints. |
@@ -759,7 +760,12 @@ place a Group and an Instrument differ for MIDI; every MIDI site asks it
 and none checks `TrackKind::Group` itself:
 
 - clip playback (`publish_midi_notes`: each placing track's notes go to its
-  destination, in track order; a Group's own handle gets none),
+  destination, in track order; a Group's own handle gets none). While only placed clips
+  sound, each handle keeps a key (`placed_notes_keys`) of everything its notes come from, and
+  an unchanged key skips the expansion: `MidiClip::notes` is a `Versioned` whose `&mut` access
+  bumps a generation, `MidiClip::expansion_key` lists the clip's other inputs. A new input to
+  `instance_curved_notes` joins the key, with a republish test in `app_midi/publish_notes_tests.rs`.
+  Takes, a Groovebox Play and song patterns skip the key (they change without an edit),
 - live input (the pool is the focus track's destination, so a Bus, Samples
   or Recording track gets no live notes; see "Live input" below),
 - the clip audition and the piano roll's keys (`ClipPreview::handles`,

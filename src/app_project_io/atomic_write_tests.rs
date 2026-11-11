@@ -45,7 +45,7 @@ fn app_with_clip() -> SlimphonicApp {
     let synth = app.add_track(InstrumentKind::TriadicSynth);
     let clip = app.create_midi_clip(Some(synth));
     app.create_midi_instance(synth, clip, 0.0);
-    app.midi_library[0].notes = vec![note(1, 60)];
+    *app.midi_library[0].notes = vec![note(1, 60)];
     app
 }
 

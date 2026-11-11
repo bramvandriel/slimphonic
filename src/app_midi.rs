@@ -1,7 +1,9 @@
 //! MIDI clip/instance lifecycle: create, import, rename, clone, delete,
 //! place, move and remove `midi_clip::MidiClip`/`MidiClipInstance`.
 
+use crate::clip_placement::PlacementLength;
 use crate::lane_owner::LaneOwner;
+use crate::time_signature::TimeSignature;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -286,18 +288,101 @@ pub(crate) fn tracks_placing(tracks: &[Track], clip_id: u64) -> Vec<(u64, String
         .collect()
 }
 
+// Tests: how many times this thread built the destinations' notes (the cost a key skips).
+#[cfg(test)]
+thread_local! {
+    static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl SlimphonicApp {
     /// Hands every instrument track its placed notes: each track's
     /// placements go to its MIDI destination (`midi_destination`: itself,
     /// or every instrument below a Group), in track order, so a frame with
     /// nothing changed compares equal and publishes nothing. A track that
     /// is no destination (a Group's own handle) gets none.
+    ///
+    /// While only placed clips sound, each destination's `placed_notes_key` names everything
+    /// its notes are built from, and an unchanged key skips the expansion, the swing and the
+    /// comparison. Takes, a Groovebox Play and song patterns change without an edit, so a frame
+    /// with any of them builds and compares as before.
     pub(crate) fn publish_midi_notes(&self, beats_per_bar: f32) {
+        let mut play = self.groovebox_play_notes();
+        let live = !self.takes.midi_takes.is_empty()
+            || self.groovebox_play.is_some()
+            || self.tracks.iter().any(|t| self.plays_song_pattern(t));
+        let (meter, map) = (self.time_sig(), self.song_map());
+        let keys = (!live).then(|| self.placed_notes_keys(beats_per_bar, meter, &map));
+        let mut by_destination = None;
+        for (i, track) in self.tracks.iter().enumerate() {
+            let key = keys.as_ref().map_or(0, |keys| keys[i]);
+            track.track.publish_curved_notes(key, || {
+                // One build serves every destination that missed this frame.
+                let built = by_destination.get_or_insert_with(|| {
+                    self.collect_destination_notes(beats_per_bar, play.take())
+                });
+                let mut notes = built.remove(&track.id).unwrap_or_default();
+                // Swing moves the notes only here, where they are handed over: every view
+                // shows them as written (Bram, 2026-10-31).
+                self.swing.apply(&mut notes, meter, &map);
+                notes
+            });
+        }
+    }
+
+    /// Every track's key (never 0), in track order: the placements that feed it, the clip
+    /// content they play and everything else the notes are built from (meter, tempo map,
+    /// swing). Equal keys mean equal notes while no live source is sounding.
+    fn placed_notes_keys(
+        &self,
+        beats_per_bar: f32,
+        meter: TimeSignature,
+        map: &crate::tempo_map::TempoMap,
+    ) -> Vec<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut shared = std::collections::hash_map::DefaultHasher::new();
+        (beats_per_bar.to_bits(), meter).hash(&mut shared);
+        (map.start_bpm.to_bits(), map.cache_key()).hash(&mut shared);
+        (self.swing.amount.to_bits(), self.swing.feel_ms.to_bits()).hash(&mut shared);
+        let mut hashers = vec![shared; self.tracks.len()];
+        for track in self.tracks.iter().filter(|t| !t.midi_instances.is_empty()) {
+            let mut source = std::collections::hash_map::DefaultHasher::new();
+            for inst in &track.midi_instances {
+                (inst.id, inst.midi_id).hash(&mut source);
+                let p = &inst.placement;
+                (p.start_beat.to_bits(), p.trim_start.to_bits()).hash(&mut source);
+                match p.length {
+                    PlacementLength::Pinned(v) => (1u8, v.to_bits()).hash(&mut source),
+                    PlacementLength::FollowsClip => 0u8.hash(&mut source),
+                }
+                match self.midi_library.iter().find(|c| c.id == inst.midi_id) {
+                    Some(clip) => clip.expansion_key(&mut source),
+                    None => u8::MAX.hash(&mut source),
+                }
+            }
+            let source = (track.id, source.finish());
+            // No pattern has taken an instrument here (that is a live source).
+            for id in crate::track_hierarchy::midi_destination(&self.tracks, track.id) {
+                if let Some(i) = self.tracks.iter().position(|t| t.id == id) {
+                    source.hash(&mut hashers[i]);
+                }
+            }
+        }
+        hashers.into_iter().map(|h| h.finish() | 1).collect()
+    }
+
+    /// Each destination's unswung notes: its placed clips, then the running takes, song
+    /// patterns and a Groovebox Play (`play`) in that order.
+    fn collect_destination_notes(
+        &self,
+        beats_per_bar: f32,
+        play: Option<(u64, Vec<crate::audio::CurvedNote>)>,
+    ) -> std::collections::HashMap<u64, Vec<crate::audio::CurvedNote>> {
+        #[cfg(test)]
+        BUILDS.with(|b| b.set(b.get() + 1));
         let mut by_destination: std::collections::HashMap<u64, Vec<crate::audio::CurvedNote>> =
             std::collections::HashMap::new();
         // While a Groovebox Play runs its pattern is the only MIDI its instrument plays:
         // placed clips (its own or a Group's) are silent there; takes still sound.
-        let play = self.groovebox_play_notes();
         let pattern_wins = self.pattern_taken_instruments();
         for track in self.tracks.iter().filter(|t| !t.midi_instances.is_empty()) {
             let destination = self.clip_destinations_left(track.id, &pattern_wins);
@@ -355,15 +440,7 @@ impl SlimphonicApp {
                     .extend(notes.iter().cloned());
             }
         }
-        // Swing moves the notes only here, where they are handed over: every view shows them
-        // as written (Bram, 2026-10-31).
-        let meter = self.time_sig();
-        let map = self.song_map();
-        for track in &self.tracks {
-            let mut notes = by_destination.remove(&track.id).unwrap_or_default();
-            self.swing.apply(&mut notes, meter, &map);
-            track.track.set_curved_notes(notes);
-        }
+        by_destination
     }
 
     /// Creates an empty library clip, opens its piano roll and returns its
@@ -655,7 +732,7 @@ impl SlimphonicApp {
             return;
         };
         let base_name = source.name.clone();
-        let notes = source.notes.clone();
+        let notes = Vec::clone(&source.notes);
         let default_length = source.default_length;
         let default_velocity = source.default_velocity;
         let grid_division = source.grid_division;
@@ -958,6 +1035,8 @@ mod generator_tests;
 
 #[cfg(test)]
 mod destination_tests;
+#[cfg(test)]
+mod publish_notes_tests;
 
 #[cfg(test)]
 mod claim_tests;

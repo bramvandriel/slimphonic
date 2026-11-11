@@ -383,7 +383,8 @@ mod tests {
                 release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
                 expressions: Vec::new(),
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         app.create_midi_instance(track, clip, at);
         app.tracks[track].midi_instances[0].length = length;
         clip

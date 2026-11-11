@@ -250,7 +250,7 @@ impl SlimphonicApp {
         }
 
         if wrapped {
-            for n in &clip.notes {
+            for n in clip.notes.iter() {
                 if n.start_beat > preview.cursor_beat && n.start_beat < loop_end {
                     preview.note_on(n.note, n.velocity);
                     preview.sounding.push((
