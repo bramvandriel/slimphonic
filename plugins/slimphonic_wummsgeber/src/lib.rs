@@ -28,7 +28,7 @@ use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, param_values, parse_leading_number, returns_true,
-    write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    write_c_string, Instance, ParamEvents, ParamSpec, PluginInfo, PluginParams, SegmentWalker,
 };
 use crossover::Lr4Crossover;
 use std::ffi::{c_char, c_void, CStr};
@@ -303,9 +303,24 @@ struct AudioState {
     /// 0 = full-band duck (`in * gain`), 1 = lows-only duck; ramps between.
     lows_mix: f32,
     lows_target: f32,
+    /// This block's own `(time, param_id, value)` events, collected once.
+    events: ParamEvents,
 }
 
 impl AudioState {
+    /// Applies `params` (indices into this block's events) to the atomics,
+    /// then re-derives from them.
+    fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) {
+        if params.is_empty() {
+            return;
+        }
+        for &(_, id, value) in &self.events[params] {
+            shared.set_value(id, value);
+        }
+        self.apply_derived_state(shared);
+        self.apply_lows(shared);
+    }
+
     /// Applies the Lows controls once per block.
     fn apply_lows(&mut self, shared: &Shared) {
         let hz = shared.params[PARAM_LOWS_FREQ as usize].get();
@@ -397,6 +412,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             lows_r: Lr4Crossover::new(LOWS_FREQ_DEFAULT_HZ as f32, sample_rate),
             lows_mix: 0.0,
             lows_target: 0.0,
+            events: ParamEvents::new(),
         },
     )
 }
@@ -445,18 +461,19 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
-        let frame_count = (proc.frames_count as usize).min(8192);
+        let frame_count = proc.frames_count as usize;
 
-        let mut curve_moved = false;
-        for (_, id, value) in param_values(proc.in_events) {
-            shared.set_value(id, value);
-            curve_moved |= mini_curve::moves_curve(id);
+        inst.events.clear();
+        for event in param_values(proc.in_events) {
+            inst.events.push(event);
         }
-        if curve_moved {
+        inst.events.sort();
+        if inst.events.iter().any(|e| mini_curve::moves_curve(e.1)) {
             mini_curve::note_changed(plugin);
         }
-        // Re-derived every block: param changes from `state_load`/`flush`
-        // (main thread) only write the atomics.
+        // Re-derived every block from the atomics as they stand before this
+        // block's events: param changes from `state_load`/`flush` (main
+        // thread) only write the atomics. The events follow at their frames.
         inst.apply_derived_state(shared);
         inst.apply_lows(shared);
 
@@ -493,48 +510,60 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             inst.engine.free_song_pos_beats()
         };
 
-        if proc.audio_outputs_count == 0 || frame_count == 0 {
+        if proc.audio_outputs_count == 0
+            || frame_count == 0
+            || (*proc.audio_outputs).channel_count < 2
+            || (*proc.audio_outputs).data32.is_null()
+        {
+            // No audio to render: every event still lands in the atomics.
+            inst.apply_params(shared, 0..inst.events.len());
             return CLAP_PROCESS_CONTINUE;
         }
         let output = &mut *proc.audio_outputs;
-        if output.channel_count < 2 || output.data32.is_null() {
-            return CLAP_PROCESS_CONTINUE;
-        }
         let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
         let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-        if proc.audio_inputs_count == 0 || (*proc.audio_inputs).data32.is_null() {
-            out_l.fill(0.0);
-            out_r.fill(0.0);
-        } else {
-            let main_in = &*proc.audio_inputs;
-            let in_l = std::slice::from_raw_parts(*main_in.data32, frame_count);
-            let in_r = if main_in.channel_count >= 2 {
-                std::slice::from_raw_parts(*main_in.data32.add(1), frame_count)
+        let main: Option<(&[f32], &[f32])> =
+            if proc.audio_inputs_count == 0 || (*proc.audio_inputs).data32.is_null() {
+                None
             } else {
-                in_l
+                let main_in = &*proc.audio_inputs;
+                let in_l = std::slice::from_raw_parts(*main_in.data32, frame_count);
+                let in_r = if main_in.channel_count >= 2 {
+                    std::slice::from_raw_parts(*main_in.data32.add(1), frame_count)
+                } else {
+                    in_l
+                };
+                Some((in_l, in_r))
+            };
+        // The sidechain input (port 1) when connected, for Audio mode; else
+        // the main signal so that mode still does something.
+        let sidechain: Option<(&[f32], &[f32])> =
+            if proc.audio_inputs_count >= 2 && !(*proc.audio_inputs.add(1)).data32.is_null() {
+                let sc_in = &*proc.audio_inputs.add(1);
+                let sc_l = std::slice::from_raw_parts(*sc_in.data32, frame_count);
+                let sc_r = if sc_in.channel_count >= 2 {
+                    std::slice::from_raw_parts(*sc_in.data32.add(1), frame_count)
+                } else {
+                    sc_l
+                };
+                Some((sc_l, sc_r))
+            } else {
+                None
             };
 
+        let mut walk = SegmentWalker::new(frame_count);
+        while let Some(segment) = walk.next(&inst.events) {
+            inst.apply_params(shared, segment.params);
+            let Some((in_l, in_r)) = main else {
+                out_l[segment.frames.clone()].fill(0.0);
+                out_r[segment.frames].fill(0.0);
+                continue;
+            };
             if shared.audio_trigger_mode() {
-                // The sidechain input (port 1) when connected, else the main
-                // signal so Audio mode still does something. Mono-downmixed.
-                let sidechain: Option<(&[f32], &[f32])> = if proc.audio_inputs_count >= 2
-                    && !(*proc.audio_inputs.add(1)).data32.is_null()
-                {
-                    let sc_in = &*proc.audio_inputs.add(1);
-                    let sc_l = std::slice::from_raw_parts(*sc_in.data32, frame_count);
-                    let sc_r = if sc_in.channel_count >= 2 {
-                        std::slice::from_raw_parts(*sc_in.data32.add(1), frame_count)
-                    } else {
-                        sc_l
-                    };
-                    Some((sc_l, sc_r))
-                } else {
-                    None
-                };
+                // Mono-downmixed.
                 let (detector_l, detector_r) = sidechain.unwrap_or((in_l, in_r));
-
-                for i in 0..frame_count {
+                for i in segment.frames {
                     inst.engine
                         .feed_trigger_sample((detector_l[i] + detector_r[i]) * 0.5);
                     inst.gain_smoother
@@ -547,7 +576,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     inst.engine.advance_audio_triggered(beats_between(i, i + 1));
                 }
             } else {
-                for i in 0..frame_count {
+                for i in segment.frames {
                     let song_pos = if is_playing {
                         transport.beat_at(i as f64, sr, FALLBACK_BPM)
                     } else {
@@ -705,7 +734,7 @@ unsafe extern "C" fn audio_ports_get(
             info.flags = CLAP_AUDIO_PORT_IS_MAIN;
             info.channel_count = 2;
             info.port_type = c"stereo".as_ptr();
-            info.in_place_pair = 0;
+            info.in_place_pair = u32::MAX;
             return true;
         }
         match index {
@@ -715,7 +744,7 @@ unsafe extern "C" fn audio_ports_get(
                 info.flags = CLAP_AUDIO_PORT_IS_MAIN;
                 info.channel_count = 2;
                 info.port_type = c"stereo".as_ptr();
-                info.in_place_pair = 0;
+                info.in_place_pair = u32::MAX;
                 true
             }
             // The Audio-trigger detector input, declared regardless of the
@@ -970,6 +999,20 @@ mod alloc_tests {
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
+    }
+
+    /// A param step at frame N takes effect at frame N, not at frame 0.
+    #[test]
+    fn a_param_step_lands_on_its_own_frame() {
+        let input: Vec<f32> = (0..1024u32)
+            .map(|i| (((i * 7919) % 211) as f32 / 211.0 - 0.5) * 0.8)
+            .collect();
+        clap_test_host::assert_param_step_lands_on_its_frame(
+            || clap_test_host::TestPlugin::new(&super::clap_entry, super::PLUGIN_ID),
+            super::PARAM_MIX,
+            40.0,
+            &input,
+        );
     }
 
     /// A block of 5000 param events allocates nothing: the event list was

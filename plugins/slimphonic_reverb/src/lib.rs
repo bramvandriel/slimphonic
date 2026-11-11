@@ -40,7 +40,8 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, param_values, returns_true, tail_frames, write_c_string,
-    Instance, ParamSpec, PluginInfo, PluginParams, PluginTail, SleepGap, TailCell,
+    Instance, ParamEvents, ParamSpec, PluginInfo, PluginParams, PluginTail, SegmentWalker,
+    SleepGap, TailCell,
 };
 use delay_line::DelayLine;
 use dsp::{Diffuser, PitchShifterUp, Tank, NUM_CHANNELS};
@@ -127,7 +128,6 @@ static PARAM_SPECS: [ParamSpec; TOTAL_PARAM_COUNT as usize] = [
 
 // Plugin state
 
-const MAX_BLOCK_FRAMES: usize = 8192;
 /// Glide time constants for the params that move a read position (a
 /// jump would click); the shape controls apply at block rate.
 const PREDELAY_SMOOTH_MS: f32 = 30.0;
@@ -294,6 +294,8 @@ struct AudioState {
     sleep_gap: SleepGap,
     /// Set by `catch_up`: the next block's glides start on their targets.
     snap_glides: bool,
+    /// This block's own `(time, param_id, value)` events, collected once.
+    events: ParamEvents,
     /// Tests measure the tank alone (`early_muted`) or the early part alone (`tail_muted`).
     #[cfg(test)]
     early_muted: bool,
@@ -307,6 +309,13 @@ struct AudioState {
 }
 
 impl AudioState {
+    /// Applies `params` (indices into this block's events) to the atomics.
+    fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) {
+        for &(_, id, value) in &self.events[params] {
+            shared.set_value(id, value);
+        }
+    }
+
     fn activate(&mut self, shared: &Shared, sample_rate: f64) {
         self.sample_rate = sample_rate.max(1.0);
         let sr = self.sample_rate as f32;
@@ -596,6 +605,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             ducker: Ducker::new(sample_rate),
             sleep_gap: SleepGap::default(),
             snap_glides: false,
+            events: ParamEvents::new(),
             #[cfg(test)]
             early_muted: false,
             #[cfg(test)]
@@ -681,7 +691,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
-        let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
+        let frame_count = proc.frames_count as usize;
+
+        inst.events.clear();
+        for event in param_values(proc.in_events) {
+            inst.events.push(event);
+        }
+        inst.events.sort();
 
         let has_audio = proc.audio_inputs_count > 0
             && proc.audio_outputs_count > 0
@@ -691,9 +707,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             && !(*proc.audio_inputs).data32.is_null()
             && !(*proc.audio_outputs).data32.is_null();
         if !has_audio {
-            for (_, id, value) in param_values(proc.in_events) {
-                shared.set_value(id, value);
-            }
+            // No audio to render: every event still lands in the atomics.
+            inst.apply_params(shared, 0..inst.events.len());
             return CLAP_PROCESS_CONTINUE;
         }
         let slept = inst.sleep_gap.skipped(proc.steady_time, frame_count as u32);
@@ -707,31 +722,16 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
         let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-        // Each param change lands on its own frame: render up to it, apply
-        // it, go on (`plugins/CLAUDE.md`, "The plugin side must honour
-        // that frame offset").
-        let mut rendered = 0;
-        for (time, id, value) in param_values(proc.in_events) {
-            let at = (time as usize).clamp(rendered, frame_count);
-            if at > rendered {
-                inst.process_block(
-                    shared,
-                    &in_l[rendered..at],
-                    &in_r[rendered..at],
-                    &mut out_l[rendered..at],
-                    &mut out_r[rendered..at],
-                );
-                rendered = at;
-            }
-            shared.set_value(id, value);
-        }
-        if rendered < frame_count {
+        let mut walk = SegmentWalker::new(frame_count);
+        while let Some(segment) = walk.next(&inst.events) {
+            inst.apply_params(shared, segment.params);
+            let f = segment.frames;
             inst.process_block(
                 shared,
-                &in_l[rendered..],
-                &in_r[rendered..],
-                &mut out_l[rendered..],
-                &mut out_r[rendered..],
+                &in_l[f.clone()],
+                &in_r[f.clone()],
+                &mut out_l[f.clone()],
+                &mut out_r[f],
             );
         }
         // After the block's param changes: the tail they leave.
@@ -777,7 +777,7 @@ unsafe extern "C" fn audio_ports_get(
         info.flags = CLAP_AUDIO_PORT_IS_MAIN;
         info.channel_count = 2;
         info.port_type = c"stereo".as_ptr();
-        info.in_place_pair = 0;
+        info.in_place_pair = u32::MAX;
         true
     })
 }
@@ -841,6 +841,20 @@ mod alloc_tests {
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
+    }
+
+    /// A param step at frame N takes effect at frame N, not at frame 0.
+    #[test]
+    fn a_param_step_lands_on_its_own_frame() {
+        let input: Vec<f32> = (0..1024u32)
+            .map(|i| (((i * 7919) % 211) as f32 / 211.0 - 0.5) * 0.8)
+            .collect();
+        clap_test_host::assert_param_step_lands_on_its_frame(
+            || clap_test_host::TestPlugin::new(&super::clap_entry, super::PLUGIN_ID),
+            super::PARAM_MIX,
+            100.0,
+            &input,
+        );
     }
 
     /// A block of 5000 param events allocates nothing: the event list was

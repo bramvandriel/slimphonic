@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
-    LatencyCell, ParamEvents, ParamSpec, PluginInfo, PluginLatency, PluginParams,
+    LatencyCell, ParamEvents, ParamSpec, PluginInfo, PluginLatency, PluginParams, SegmentWalker,
 };
 
 // Band layout, defaults, and parameter identity
@@ -76,9 +76,8 @@ const DEFAULT_BAND_KINDS: [FilterKind; BAND_COUNT] = [
     FilterKind::LowPass,
 ];
 
-/// Upper bound on frames per block (matches the host's
-/// `MAX_BLOCK_FRAMES`), so scratch buffers are sized once; `process`
-/// clamps to it defensively.
+/// The longest stretch rendered at once, so scratch buffers are sized once;
+/// a longer block is rendered in chunks of this many frames.
 const MAX_BLOCK_FRAMES: usize = 8192;
 /// Roughly fs/4: where a band's response starts skewing visibly under
 /// the bilinear transform.
@@ -424,7 +423,7 @@ struct AudioState {
     os_scratch_l: Vec<f32>,
     os_scratch_r: Vec<f32>,
     /// The block's param events, time-sorted: a re-apply's first, then the
-    /// host's. Each band's render walks it for its own ids.
+    /// host's. A segment's slice of it goes to each band's render.
     events: ParamEvents,
 }
 
@@ -465,21 +464,20 @@ impl BandSet {
         }
     }
 
-    /// Runs every band that isn't Off over `l`/`r` in place. `events` carry
-    /// session-rate offsets; `offset_scale` is 2 for the oversampled path.
+    /// Runs every band that isn't Off over `l`/`r` in place. `events` are
+    /// the ones landing on the first frame (a segment's own).
     fn process(
         &mut self,
         l: &mut [f32],
         r: &mut [f32],
         band_types: &[BandType; BAND_COUNT],
-        events: &ParamEvents,
-        offset_scale: usize,
+        events: &[clap_plugin_support::ParamEvent],
     ) {
         for (band, band_type) in band_types.iter().enumerate() {
             if *band_type == BandType::Off {
                 continue;
             }
-            let band_events = || band_events(events, band, offset_scale);
+            let band_events = || band_events(events, band);
             biquad::process_block_events(&mut self.l[band], l, band_events());
             biquad::process_block_events(&mut self.r[band], r, band_events());
         }
@@ -552,13 +550,135 @@ impl AudioState {
         self.crossfade_remaining = self.crossfade_len;
     }
 
-    /// Runs path `oversampled` over `l`/`r` in place.
-    fn run_path(&mut self, oversampled: bool, l: &mut [f32], r: &mut [f32]) {
+    /// Applies `params` (indices into this block's events): the atomics,
+    /// then the Type/Slope changes (no glide) of the bands they name, or of
+    /// every band on a re-apply, and a switch into or out of 2x.
+    fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>, reapply_all: bool) {
+        let mut changed = [reapply_all; BAND_COUNT];
+        for &(_, id, value) in &self.events[params] {
+            shared.set_value(id, value);
+            let band = id as usize / 10;
+            if band < BAND_COUNT && matches!(id % 10, SLOT_TYPE | SLOT_SLOPE) {
+                changed[band] = true;
+            }
+        }
+        for band in (0..BAND_COUNT).filter(|&b| changed[b]) {
+            let band_type =
+                BandType::from_param_value(shared.band_params[band].band_type.get() as f64);
+            let stages = shared.band_params[band]
+                .slope_stages
+                .get()
+                .round()
+                .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize;
+            self.last_band_type[band] = band_type;
+            self.last_slope_stages[band] = stages;
+            if let BandType::Filter(kind) = band_type {
+                if let Some(paths) = self.paths.as_mut() {
+                    for path in paths.iter_mut() {
+                        path.set_kind_and_stages(band, kind, stages);
+                    }
+                }
+            }
+        }
+
+        let wants = self.wants_oversampling(shared);
+        if wants != self.oversampling_active {
+            // The whole plugin goes in or out of 2x as band frequencies cross
+            // ~fs/4 (with hysteresis), crossfading between the two paths.
+            self.switch_oversampling(shared, wants);
+        }
+    }
+
+    /// Renders `input` to `out` after a segment's `params`, in chunks that fit
+    /// the scratch buffers; only the first chunk carries the band events.
+    fn render_segment(
+        &mut self,
+        shared: &Shared,
+        input: (&[f32], &[f32]),
+        out: (&mut [f32], &mut [f32]),
+        params: std::ops::Range<usize>,
+    ) {
+        let mut params = params;
+        let mut start = 0;
+        while start < input.0.len() {
+            let end = (start + MAX_BLOCK_FRAMES).min(input.0.len());
+            self.render_chunk(
+                shared,
+                (&input.0[start..end], &input.1[start..end]),
+                (&mut out.0[start..end], &mut out.1[start..end]),
+                std::mem::take(&mut params),
+            );
+            start = end;
+        }
+    }
+
+    /// One chunk: the input through the active path (and, during a switch's
+    /// crossfade, the old path too, fading from it), then Output Gain.
+    fn render_chunk(
+        &mut self,
+        shared: &Shared,
+        (in_l, in_r): (&[f32], &[f32]),
+        (out_l, out_r): (&mut [f32], &mut [f32]),
+        params: std::ops::Range<usize>,
+    ) {
+        let n = in_l.len();
+        out_l.copy_from_slice(in_l);
+        out_r.copy_from_slice(in_r);
+        let crossfading = self.crossfade_remaining > 0;
+        if crossfading {
+            self.crossfade_l[..n].copy_from_slice(in_l);
+            self.crossfade_r[..n].copy_from_slice(in_r);
+        }
+        let active = self.oversampling_active;
+        for oversampled in [false, true] {
+            if oversampled == active {
+                self.run_path(oversampled, out_l, out_r, params.clone());
+            } else if crossfading {
+                let mut old_l = std::mem::take(&mut self.crossfade_l);
+                let mut old_r = std::mem::take(&mut self.crossfade_r);
+                self.run_path(
+                    oversampled,
+                    &mut old_l[..n],
+                    &mut old_r[..n],
+                    params.clone(),
+                );
+                self.crossfade_l = old_l;
+                self.crossfade_r = old_r;
+            }
+        }
+        if crossfading {
+            let len = self.crossfade_len as f32;
+            for i in 0..n {
+                let done = self.crossfade_len - self.crossfade_remaining.saturating_sub(i);
+                let t = (done as f32 / len).min(1.0);
+                out_l[i] = self.crossfade_l[i] + (out_l[i] - self.crossfade_l[i]) * t;
+                out_r[i] = self.crossfade_r[i] + (out_r[i] - self.crossfade_r[i]) * t;
+            }
+            self.crossfade_remaining = self.crossfade_remaining.saturating_sub(n);
+        }
+        let out_gain = db_to_linear(shared.output_gain_db.get());
+        if out_gain != 1.0 {
+            for i in 0..n {
+                out_l[i] *= out_gain;
+                out_r[i] *= out_gain;
+            }
+        }
+    }
+
+    /// Runs path `oversampled` over `l`/`r` in place; the events in `params`
+    /// land on the first frame.
+    fn run_path(
+        &mut self,
+        oversampled: bool,
+        l: &mut [f32],
+        r: &mut [f32],
+        params: std::ops::Range<usize>,
+    ) {
         let Some(paths) = self.paths.as_mut() else {
             return;
         };
         if !oversampled {
-            paths[0].process(l, r, &self.last_band_type, &self.events, 1);
+            paths[0].process(l, r, &self.last_band_type, &self.events[params]);
             return;
         }
         let os_len = l.len() * 2;
@@ -570,8 +690,7 @@ impl AudioState {
             &mut self.os_scratch_l[..os_len],
             &mut self.os_scratch_r[..os_len],
             &self.last_band_type,
-            &self.events,
-            2,
+            &self.events[params],
         );
         self.oversample_l
             .downsample(&self.os_scratch_l[..os_len], l);
@@ -625,18 +744,17 @@ fn new_instance(host: *const ClapHost) -> Plugin {
 
 // DSP: applying events + coefficient refresh
 
-/// The Freq/Gain/Q events of `band` in `events`, at `offset_scale` times
-/// their frame (Type and Slope have no glide).
+/// The Freq/Gain/Q events of `band` in `events`, all on the first frame (a
+/// segment starts where its events land; Type and Slope have no glide).
 fn band_events(
-    events: &ParamEvents,
+    events: &[clap_plugin_support::ParamEvent],
     band: usize,
-    offset_scale: usize,
 ) -> impl Iterator<Item = ParamEvent> + '_ {
-    events.iter().filter_map(move |&(time, id, value)| {
+    events.iter().filter_map(move |&(_, id, value)| {
         if id as usize / 10 != band {
             return None;
         }
-        decode_band_event(id, time as usize * offset_scale, value)
+        decode_band_event(id, 0, value)
     })
 }
 
@@ -705,27 +823,15 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
-        // Defensive: the scratch buffers are sized for this.
-        let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
-
-        let mut type_or_slope_changed = [false; BAND_COUNT];
-        // Any band or Output Gain event, or a re-apply: the curve moved.
-        let mut curve_moved = false;
-        // Every event lands in the atomics first, so the re-apply below reads
-        // the block's final values.
-        for (_, id, value) in param_values(proc.in_events) {
-            shared.set_value(id, value);
-            curve_moved = true;
-        }
+        let frame_count = proc.frames_count as usize;
 
         // Params changed without events (a preset or project load, a main-thread
         // flush): glide every band to its atomics and re-apply Type/Slope. The
         // re-apply is the first event of the block, at frame 0.
         inst.events.clear();
-        if shared.derived_dirty.swap(false, Ordering::AcqRel) {
-            curve_moved = true;
+        let mut reapply_all = shared.derived_dirty.swap(false, Ordering::AcqRel);
+        if reapply_all {
             for (band, p) in shared.band_params.iter().enumerate() {
-                type_or_slope_changed[band] = true;
                 let base = band as u32 * 10;
                 inst.events
                     .push((0, base + SLOT_FREQ, p.freq_hz.get() as f64));
@@ -734,109 +840,52 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 inst.events.push((0, base + SLOT_Q, p.q.get() as f64));
             }
         }
-        for (time, id, value) in param_values(proc.in_events) {
-            inst.events.push((time, id, value));
-            let band = id as usize / 10;
-            if band < BAND_COUNT && matches!(id % 10, SLOT_TYPE | SLOT_SLOPE) {
-                type_or_slope_changed[band] = true;
-            }
+        for event in param_values(proc.in_events) {
+            inst.events.push(event);
         }
         inst.events.sort();
 
-        if curve_moved {
+        // Any band or Output Gain event, or a re-apply: the curve moved.
+        if !inst.events.is_empty() {
             mini_curve::note_moved(plugin);
         }
 
-        // A Type/Slope change has no glide: applied directly, once per block.
-        for (band, _) in type_or_slope_changed.iter().enumerate().filter(|(_, &c)| c) {
-            let band_type =
-                BandType::from_param_value(shared.band_params[band].band_type.get() as f64);
-            let stages = shared.band_params[band]
-                .slope_stages
-                .get()
-                .round()
-                .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize;
-            inst.last_band_type[band] = band_type;
-            inst.last_slope_stages[band] = stages;
-            if let BandType::Filter(kind) = band_type {
-                if let Some(paths) = inst.paths.as_mut() {
-                    for path in paths.iter_mut() {
-                        path.set_kind_and_stages(band, kind, stages);
-                    }
-                }
-            }
-        }
-
-        let wants = inst.wants_oversampling(shared);
-        if wants != inst.oversampling_active {
-            // The whole plugin goes in or out of 2x as band frequencies cross
-            // ~fs/4 (with hysteresis), crossfading between the two paths.
-            inst.switch_oversampling(shared, wants);
-        }
-
-        shared.latency.publish(host, inst.current_latency_samples());
-
-        if proc.audio_inputs_count == 0 || proc.audio_outputs_count == 0 || frame_count == 0 {
+        let silent = proc.audio_inputs_count == 0
+            || proc.audio_outputs_count == 0
+            || frame_count == 0
+            || (*proc.audio_inputs).channel_count < 2
+            || (*proc.audio_outputs).channel_count < 2
+            || (*proc.audio_inputs).data32.is_null()
+            || (*proc.audio_outputs).data32.is_null();
+        if silent {
+            // No audio to render: every event still lands in the atomics and bands.
+            inst.apply_params(shared, 0..inst.events.len(), reapply_all);
+            shared.latency.publish(host, inst.current_latency_samples());
             return CLAP_PROCESS_CONTINUE;
         }
         let input = &*proc.audio_inputs;
         let output = &mut *proc.audio_outputs;
-        if input.channel_count < 2
-            || output.channel_count < 2
-            || input.data32.is_null()
-            || output.data32.is_null()
-        {
-            return CLAP_PROCESS_CONTINUE;
-        }
         let in_l = std::slice::from_raw_parts(*input.data32, frame_count);
         let in_r = std::slice::from_raw_parts(*input.data32.add(1), frame_count);
         let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
         let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-        let out_gain = db_to_linear(shared.output_gain_db.get());
-        out_l.copy_from_slice(in_l);
-        out_r.copy_from_slice(in_r);
-
-        // During a switch's crossfade the old path runs too, on a copy of
-        // the input, and the output fades from it to the active path.
-        let crossfading = inst.crossfade_remaining > 0;
-        if crossfading {
-            inst.crossfade_l[..frame_count].copy_from_slice(in_l);
-            inst.crossfade_r[..frame_count].copy_from_slice(in_r);
+        let mut walk = SegmentWalker::new(frame_count);
+        while let Some(segment) = walk.next(&inst.events) {
+            inst.apply_params(
+                shared,
+                segment.params.clone(),
+                std::mem::take(&mut reapply_all),
+            );
+            let f = segment.frames;
+            inst.render_segment(
+                shared,
+                (&in_l[f.clone()], &in_r[f.clone()]),
+                (&mut out_l[f.clone()], &mut out_r[f]),
+                segment.params,
+            );
         }
-        let active = inst.oversampling_active;
-        for oversampled in [false, true] {
-            if oversampled == active {
-                inst.run_path(oversampled, out_l, out_r);
-            } else if crossfading {
-                let mut old_l = std::mem::take(&mut inst.crossfade_l);
-                let mut old_r = std::mem::take(&mut inst.crossfade_r);
-                inst.run_path(
-                    oversampled,
-                    &mut old_l[..frame_count],
-                    &mut old_r[..frame_count],
-                );
-                inst.crossfade_l = old_l;
-                inst.crossfade_r = old_r;
-            }
-        }
-        if crossfading {
-            let len = inst.crossfade_len as f32;
-            for i in 0..frame_count {
-                let done = inst.crossfade_len - inst.crossfade_remaining.saturating_sub(i);
-                let t = (done as f32 / len).min(1.0);
-                out_l[i] = inst.crossfade_l[i] + (out_l[i] - inst.crossfade_l[i]) * t;
-                out_r[i] = inst.crossfade_r[i] + (out_r[i] - inst.crossfade_r[i]) * t;
-            }
-            inst.crossfade_remaining = inst.crossfade_remaining.saturating_sub(frame_count);
-        }
-
-        if out_gain != 1.0 {
-            for i in 0..frame_count {
-                out_l[i] *= out_gain;
-                out_r[i] *= out_gain;
-            }
-        }
+        shared.latency.publish(host, inst.current_latency_samples());
 
         // Nothing here outlasts its input by more than its filters'
         // ringing: once input and output are quiet, the host may stop
@@ -894,7 +943,7 @@ unsafe extern "C" fn audio_ports_get(
         info.flags = CLAP_AUDIO_PORT_IS_MAIN;
         info.channel_count = 2;
         info.port_type = c"stereo".as_ptr();
-        info.in_place_pair = 0;
+        info.in_place_pair = u32::MAX;
         true
     })
 }
@@ -999,6 +1048,31 @@ mod alloc_tests {
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
+    }
+
+    /// A param step at frame N takes effect at frame N, not at frame 0.
+    #[test]
+    fn a_param_step_lands_on_its_own_frame() {
+        let input: Vec<f32> = (0..1024u32)
+            .map(|i| (((i * 7919) % 211) as f32 / 211.0 - 0.5) * 0.8)
+            .collect();
+        clap_test_host::assert_param_step_lands_on_its_frame(
+            || clap_test_host::TestPlugin::new(&super::clap_entry, super::PLUGIN_ID),
+            super::PARAM_OUTPUT_GAIN,
+            -12.0,
+            &input,
+        );
+    }
+
+    /// A block longer than the scratch buffers is rendered whole, not cut off.
+    #[test]
+    fn a_block_past_the_scratch_size_is_rendered_to_its_end() {
+        let frames = 3 * super::MAX_BLOCK_FRAMES + 5;
+        let input = vec![0.5f32; frames];
+        let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
+        let plugin = clap_test_host::TestPlugin::new(&super::clap_entry, super::PLUGIN_ID);
+        plugin.process_params(Some((&input, &input)), &mut l, &mut r, &[]);
+        assert!(l[frames - 100..].iter().all(|v| (v - 0.5).abs() < 0.05));
     }
 
     /// A block of 5000 param events (past `PARAM_EVENT_CAPACITY`) allocates nothing:

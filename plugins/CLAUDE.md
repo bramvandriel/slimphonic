@@ -70,13 +70,14 @@ The host schedules every event sample-accurately (root `CLAUDE.md`,
   `clap_plugin_support::SegmentWalker` over the sorted `ParamEvents`: each
   segment hands back the events to apply (`set_value` each, then re-derive
   everything computed from the atomics) and the frames to render after them.
-  The Compressor, Gate, Limiter and Transient Shaper use it, the Reverb and
-  Triadic Synth walk `param_values` by hand. Setting every atomic before
-  the loop, then re-deriving at event times, does not work: the atomics
-  already hold the block's last values, so the change lands at frame 0.
-  Proof: `clap_test_host::assert_param_step_lands_on_its_frame`. The
-  other effects (Delay, EQ, Saturation, Wummsgeber) do not walk yet: they
-  take a block's parameters together or smooth over the block.
+  Every bundled effect uses it (the Triadic Synth walks `param_values` by
+  hand); the EQ hands each segment's events to its bands on the segment's first
+  frame, and renders a segment longer than its scratch buffers in chunks. Setting
+  every atomic before the loop, then re-deriving at event times, does not work:
+  the atomics already hold the block's last values, so the change lands at
+  frame 0. Proof: `clap_test_host::assert_param_step_lands_on_its_frame`
+  (`a_param_step_lands_on_its_own_frame` in each effect). An effect declares
+  `in_place_pair = u32::MAX`: it reads the input while it writes the output.
   Instruments' proof: the Triadic
   Synth's `a_note_starts_on_its_own_frame` and `mid_block_events_match_
   a_block_split_at_their_frames` (`plugins/slimphonic_triadic_synth/
