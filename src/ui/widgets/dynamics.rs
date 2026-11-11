@@ -608,8 +608,10 @@ fn plain_columns(slice: &effects::SpectrumSlice, window: usize, width: usize) ->
     let first = end.saturating_sub(window as u64 + GLIDE_MAX_LAG_FRAMES) / frames;
     let last = end.saturating_sub(1) / frames;
     let extremes = |lane: &[f32], k: u64| {
-        let (from, to) = ((k * frames).max(oldest), ((k + 1) * frames).min(end));
-        lane[(from.min(to) - oldest) as usize..(to.max(from) - oldest) as usize]
+        // A column older than the history reads as silence; clamped first, nothing underflows.
+        let from = (k * frames).clamp(oldest, end);
+        let to = ((k + 1) * frames).clamp(from, end);
+        lane[(from - oldest) as usize..(to - oldest) as usize]
             .iter()
             .fold((0.0f32, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)))
     };
@@ -1936,6 +1938,26 @@ mod smooth_tests {
                     "block {block}: moved {step}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn saturation_columns_survive_a_history_shorter_than_the_window() {
+        let window = DYNAMICS_WAVEFORM_WINDOW_SAMPLES;
+        for (newest, len) in [
+            (window as u64 * 3 + 77, 512),
+            (1000, 1000),
+            (5, 5),
+            (4096, 0),
+        ] {
+            let slice = effects::SpectrumSlice {
+                pre: vec![0.5; len],
+                post: vec![0.25; len],
+                sidechain: vec![0.0; len],
+                newest_stamp: newest,
+            };
+            let columns = plain_columns(&slice, window, 300);
+            assert_eq!(columns.pre.len(), columns.post.len());
         }
     }
 
