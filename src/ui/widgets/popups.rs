@@ -697,6 +697,18 @@ pub(crate) fn confirm_modal(
     buttons: &[&str],
     cancel: usize,
 ) -> Option<usize> {
+    confirm_modal_with(ctx, title, message, buttons, cancel, |_| {})
+}
+
+/// `confirm_modal` with `extra` drawn between the message and the buttons (a link).
+pub(crate) fn confirm_modal_with(
+    ctx: &egui::Context,
+    title: &str,
+    message: &str,
+    buttons: &[&str],
+    cancel: usize,
+    extra: impl FnOnce(&mut egui::Ui),
+) -> Option<usize> {
     // The open plugin editor stops staying on top meanwhile.
     crate::ui::window_placement::note_modal_dialog(ctx);
     let screen = ctx.content_rect();
@@ -718,6 +730,7 @@ pub(crate) fn confirm_modal(
         .show(ctx, |ui| {
             ui.set_max_width(CONFIRM_MODAL_WIDTH);
             ui.label(message);
+            extra(ui);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 for (i, label) in buttons.iter().enumerate() {

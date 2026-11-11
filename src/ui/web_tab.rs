@@ -8,7 +8,7 @@
 
 use super::file_browser::{begin_plugin_drag, open_url, selectable_row};
 use super::list_click::list_click;
-use crate::app_web_catalog::{draggable_plugins, EntryStatus, JobState};
+use crate::app_web_catalog::{draggable_plugins, EntryStatus, InstallAsk, JobState};
 use crate::theme;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
@@ -19,8 +19,9 @@ use crate::SlimphonicApp;
 /// The catalogue windows' state; not persisted.
 #[derive(Default)]
 pub(crate) struct WebTabState {
-    /// An install waiting for the user's yes: the entry and its download size.
-    pub(crate) pending_download: Option<(String, u64)>,
+    /// An install waiting for the user's yes: the entry and what it asks (a big download,
+    /// a vendor licence).
+    pub(crate) pending_download: Option<(String, InstallAsk)>,
     /// The entry whose inspector window is open (one at a time).
     pub(crate) inspector: Option<String>,
     /// The Manage plugins dialog, while it is open.
@@ -541,8 +542,8 @@ pub(super) fn apply(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, acti
     };
     match action {
         RowAction::Install | RowAction::Update => {
-            if let Some(bytes) = app.web_catalog.install(id) {
-                app.web_tab.pending_download = Some((id.to_string(), bytes));
+            if let Some(ask) = app.web_catalog.install(id) {
+                app.web_tab.pending_download = Some((id.to_string(), ask));
             }
         }
         RowAction::Cancel => app.web_catalog.cancel(id),
@@ -559,23 +560,85 @@ pub(super) fn apply(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, acti
     }
 }
 
-/// The pending download's question: the entry, the title and the message.
-pub(super) fn download_question(app: &SlimphonicApp) -> Option<(String, String, String)> {
-    let (id, bytes) = app.web_tab.pending_download.clone()?;
-    let name = app
-        .web_catalog
-        .catalog
-        .entry(&id)
-        .map_or(id.clone(), |e| e.name.clone());
-    let title = format!("Download {}?", format_size(bytes));
-    let message = format!("Installing {name} downloads {}.", format_size(bytes));
-    Some((id, title, message))
+/// The pending install's question: what to ask and how the buttons read.
+pub(super) struct InstallQuestion {
+    pub(super) id: String,
+    title: String,
+    message: String,
+    buttons: [&'static str; 2],
+    /// The vendor licence to link, when it is part of the question.
+    licence_url: Option<String>,
 }
 
-/// The buttons of the download question; the first downloads.
-pub(super) const DOWNLOAD_BUTTONS: [&str; 2] = ["Download", "Cancel"];
+const DOWNLOAD_BUTTONS: [&str; 2] = ["Download", "Cancel"];
+const ACCEPT_BUTTONS: [&str; 2] = ["Accept and install", "Cancel"];
 
-/// Carries out the answer `button` to the download question about `id`.
+/// The pending install's question: one dialog for a big download and for a vendor licence.
+pub(super) fn download_question(app: &SlimphonicApp) -> Option<InstallQuestion> {
+    let (id, ask) = app.web_tab.pending_download.clone()?;
+    let entry = app.web_catalog.catalog.entry(&id);
+    let name = entry.map_or(id.clone(), |e| e.name.clone());
+    let size = ask.bytes.map(format_size);
+    let (title, mut message) = match (&ask.licence_url, &size) {
+        (Some(_), _) => {
+            let vendor = entry.map_or("", |e| e.vendor.as_str());
+            (
+                format!("Install {name}?"),
+                format!(
+                    "{name} by {vendor}\nThis plugin is free but not open source. \
+                     Read its licence before installing."
+                ),
+            )
+        }
+        (None, size) => {
+            let size = size.clone().unwrap_or_default();
+            (
+                format!("Download {size}?"),
+                format!("Installing {name} downloads {size}."),
+            )
+        }
+    };
+    if let (Some(size), Some(_)) = (&size, &ask.licence_url) {
+        message.push_str(&format!("\nIt downloads {size}."));
+    }
+    let buttons = if ask.licence_url.is_some() {
+        ACCEPT_BUTTONS
+    } else {
+        DOWNLOAD_BUTTONS
+    };
+    Some(InstallQuestion {
+        id,
+        title,
+        message,
+        buttons,
+        licence_url: ask.licence_url,
+    })
+}
+
+/// Draws the question as a modal; the index of the button clicked. The licence link opens
+/// the vendor's page (the manifest holds only validated https URLs).
+pub(super) fn show_install_question(
+    ctx: &egui::Context,
+    question: &InstallQuestion,
+) -> Option<usize> {
+    super::widgets::confirm_modal_with(
+        ctx,
+        &question.title,
+        &question.message,
+        &question.buttons,
+        1,
+        |ui| {
+            let Some(url) = &question.licence_url else {
+                return;
+            };
+            if ui.link("Read the licence").on_hover_text(url).clicked() {
+                open_url(ui.ctx(), url).ok();
+            }
+        },
+    )
+}
+
+/// Carries out the answer `button` to the install question about `id`.
 pub(super) fn answer_download(app: &mut SlimphonicApp, id: &str, button: usize) {
     app.web_tab.pending_download = None;
     if button == 0 {
@@ -584,20 +647,23 @@ pub(super) fn answer_download(app: &mut SlimphonicApp, id: &str, button: usize) 
 }
 
 impl SlimphonicApp {
-    /// "Download 1.1 GB?" for an install past `CONFIRM_BYTES`, in the main window, once a
-    /// frame. While the Manage plugins dialog is open it asks in its own window instead.
+    /// "Download 1.1 GB?" for an install past `CONFIRM_BYTES`, or the vendor licence of a
+    /// free closed-source entry, in the main window, once a frame. While the Manage plugins dialog is open it asks in its own window instead.
     pub(crate) fn draw_download_confirm(&mut self, ctx: &egui::Context) {
         if self.web_tab.manager.is_some() {
             return;
         }
-        let Some((id, title, message)) = download_question(self) else {
+        let Some(question) = download_question(self) else {
             return;
         };
-        if let Some(button) = super::confirm_modal(ctx, &title, &message, &DOWNLOAD_BUTTONS, 1) {
-            answer_download(self, &id, button);
+        if let Some(button) = show_install_question(ctx, &question) {
+            answer_download(self, &question.id, button);
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod licence_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {

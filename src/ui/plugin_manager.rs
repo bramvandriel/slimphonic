@@ -11,7 +11,9 @@ use super::plugin_facts::{catalogue_id_of, plugin_facts, PluginFacts};
 use super::web_inspector::{
     draw_buttons, draw_content, inspector_buttons, run_button, Clicks, InspectorButton,
 };
-use super::web_tab::{answer_download, download_question, row_status, state_label};
+use super::web_tab::{
+    answer_download, download_question, row_status, show_install_question, state_label,
+};
 use crate::app_web_catalog::{EntryStatus, WebCatalog};
 use crate::plugin_key::PluginKey;
 use crate::web_catalog::manifest::PluginKind;
@@ -487,9 +489,8 @@ impl SlimphonicApp {
                         }
                     });
             });
-            if let Some((_, title, message)) = &question {
-                answer =
-                    super::confirm_modal(ctx, title, message, &super::web_tab::DOWNLOAD_BUTTONS, 1);
+            if let Some(question) = &question {
+                answer = show_install_question(ctx, question);
             }
             close |= ctx.input(|i| i.viewport().close_requested())
                 || (question.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)));
@@ -507,8 +508,8 @@ impl SlimphonicApp {
                 run_button(ctx, self, &entry.catalog_id, button);
             }
         }
-        if let (Some((id, _, _)), Some(button)) = (question, answer) {
-            answer_download(self, &id, button);
+        if let (Some(question), Some(button)) = (question, answer) {
+            answer_download(self, &question.id, button);
         }
         if close {
             self.web_tab.manager = None;

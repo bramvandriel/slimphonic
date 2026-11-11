@@ -78,6 +78,10 @@ struct SettingsFile {
     /// What the Web tab installed, so an uninstall removes exactly those files.
     #[serde(default)]
     web_installed: Vec<Record>,
+    /// The vendor licence the user accepted per free closed-source catalogue entry
+    /// (`catalog_id` to the licence URL read); a changed URL asks again.
+    #[serde(default)]
+    accepted_licences: std::collections::BTreeMap<String, String>,
     /// Plugins the user hid from the Browser's lists (`PluginKey` strings).
     #[serde(default)]
     hidden_plugins: Vec<String>,
@@ -1100,6 +1104,20 @@ pub(crate) fn load_web_installed() -> Vec<Record> {
 pub(crate) fn save_web_installed(records: &[Record], kind: WriteKind) -> Result<Saved, String> {
     update(kind, |file| {
         file.web_installed = records.to_vec();
+    })
+}
+
+/// The licence URLs the user accepted, by catalogue entry.
+pub(crate) fn load_accepted_licences() -> std::collections::BTreeMap<String, String> {
+    read_settings_or_default().accepted_licences
+}
+
+/// Replaces the accepted licences, leaving other settings untouched.
+pub(crate) fn save_accepted_licences(
+    accepted: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    save(WriteKind::User, |file| {
+        file.accepted_licences = accepted.clone()
     })
 }
 

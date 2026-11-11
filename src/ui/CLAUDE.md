@@ -66,7 +66,8 @@ Paths are relative to `src/`.
 | `ui/transient_shaper_ui.rs` | Slim Transient Shaper's panel: scrolling scope, then Detect, Shape and Out panes. |
 | `ui/triadic_synth_ui.rs` | TriadicSynth's editor panel: an oscillator row per voice with display blocks and knobs. A double-click on Cutoff alternates 20 kHz and C4 (261.63 Hz). |
 | `ui/web_inspector.rs` | The Web catalogue inspector: one entry's details in its own OS window. |
-| `ui/web_tab.rs` | The catalogue rows the plugin tabs' From web section draws (`draw_one`, `from_web_rows`), their state labels and actions, the large-download question (`draw_download_confirm`, once a frame from `update`); acting only through `WebCatalog` mutators. |
+| `ui/web_tab.rs` | The catalogue rows the plugin tabs' From web section draws (`draw_one`, `from_web_rows`), their state labels and actions, the install question (`draw_download_confirm`, once a frame from `update`: a large download and, for a free closed-source entry, its vendor licence with an "Accept and install" button, remembered per entry and licence URL in `settings.json`); acting only through `WebCatalog` mutators. |
+| `ui/web_tab/licence_tests.rs` | Test-only: the licence question through the row action and the real dialog frames. |
 | `ui/window_placement.rs` | Where an editor window opens: the one placement rule (`window_top_left`, `clamp_on_screen`). |
 | `ui/wummsgeber_ui.rs` | The Wummsgeber's panel: preset thumbnails strip and the editable cycle view. |
 | `ui/wrapper_overlay.rs` | The plugin wrapper bar's pickers, plugin menu and hover texts in an always-on-top OS window of their own while a native GUI is docked (`BarLayer`), egui's popup and tooltip otherwise. |

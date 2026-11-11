@@ -9,7 +9,7 @@
 
 // The Web tab (C7) is the caller of most of this.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,7 +26,7 @@ use crate::web_catalog::install::{
     plan_install_in, InstallError, KeptFolder, PlanEnv, Record, Refusal, Step, CONFIRM_BYTES,
 };
 use crate::web_catalog::manifest::{
-    Catalog, Entry, FormatAliases, InstallKind, InstallTo, Snapshot, Validated,
+    Catalog, Entry, FormatAliases, InstallKind, InstallTo, LicenseKind, Snapshot, Validated,
 };
 use crate::web_catalog::probe::{probe, ProbeResult, Quarantine, QuarantineWatch};
 use crate::web_catalog::refresh::{self, Outcome, RefreshSource};
@@ -140,6 +140,14 @@ pub(crate) enum WebEvent {
     },
 }
 
+/// What an install waits for: the size of a big download, and the URL of a vendor licence
+/// not yet accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InstallAsk {
+    pub(crate) bytes: Option<u64>,
+    pub(crate) licence_url: Option<String>,
+}
+
 pub(crate) struct WebCatalog {
     pub(crate) catalog: Validated<Catalog>,
     /// Visibility and categories: the catalogue's lists and the user's own choices.
@@ -147,6 +155,8 @@ pub(crate) struct WebCatalog {
     pub(crate) jobs: Vec<InstallJob>,
     /// `settings.web_installed`, kept in step with the file.
     records: Vec<Record>,
+    /// Entry id to the licence URL the user accepted (`settings.accepted_licences`).
+    accepted_licences: BTreeMap<String, String>,
     /// Plugin id (CLAP id, VST3 class id as hex) to the file the last scan found it in.
     scanned: HashMap<String, PathBuf>,
     /// The scanned plugins' own versions by id (CLAP descriptors carry one).
@@ -252,6 +262,7 @@ impl WebCatalog {
             Box::new(PlanEnv::real),
         );
         web.prefs.apply_saved(&settings::load_plugin_prefs());
+        web.accepted_licences = settings::load_accepted_licences();
         web.unreported = unreported;
         web.refresh_last = refresh_source.as_ref().and_then(refresh::last_check);
         web.refresh = refresh_source;
@@ -316,6 +327,7 @@ impl WebCatalog {
             catalog,
             jobs: Vec::new(),
             records,
+            accepted_licences: BTreeMap::new(),
             scanned: HashMap::new(),
             scanned_versions: HashMap::new(),
             missing_tools,
@@ -598,28 +610,55 @@ impl WebCatalog {
         })
     }
 
-    /// The download size when it is past `CONFIRM_BYTES`: the UI asks first, then calls
-    /// `install_confirmed`.
-    pub(crate) fn needs_confirmation(&self, catalog_id: &str) -> Option<u64> {
-        let bytes = self
-            .catalog
-            .entry(catalog_id)?
-            .linux_install()?
-            .size_bytes?;
-        (bytes > CONFIRM_BYTES).then_some(bytes)
+    /// What the user must answer before this entry installs, if anything: a download past
+    /// `CONFIRM_BYTES`, and the vendor licence of a free closed-source entry not yet accepted
+    /// at its current URL. The UI asks once for both, then calls `install_confirmed`.
+    pub(crate) fn needs_confirmation(&self, catalog_id: &str) -> Option<InstallAsk> {
+        let entry = self.catalog.entry(catalog_id)?;
+        let bytes = entry
+            .linux_install()
+            .and_then(|i| i.size_bytes)
+            .filter(|b| *b > CONFIRM_BYTES);
+        let licence_url = (entry.license.kind == LicenseKind::FreeClosedSource
+            && self.accepted_licences.get(catalog_id) != Some(&entry.license.url))
+        .then(|| entry.license.url.clone());
+        (bytes.is_some() || licence_url.is_some()).then_some(InstallAsk { bytes, licence_url })
     }
 
-    /// Starts an install (or update). Returns the size when it needs the user's confirmation
-    /// first, and then does nothing.
-    pub(crate) fn install(&mut self, catalog_id: &str) -> Option<u64> {
-        if let Some(bytes) = self.needs_confirmation(catalog_id) {
-            return Some(bytes);
+    /// Starts an install (or update). Returns what needs the user's answer first, and then
+    /// does nothing; this is the one gate every entry point (Browser rows, Manage plugins,
+    /// the inspector, an update) passes.
+    pub(crate) fn install(&mut self, catalog_id: &str) -> Option<InstallAsk> {
+        if let Some(ask) = self.needs_confirmation(catalog_id) {
+            return Some(ask);
         }
         self.install_confirmed(catalog_id);
         None
     }
 
+    /// Records that the user accepted the entry's licence at its current URL.
+    fn accept_licence(&mut self, catalog_id: &str) {
+        let Some(entry) = self.catalog.entry(catalog_id) else {
+            return;
+        };
+        if entry.license.kind != LicenseKind::FreeClosedSource
+            || self.accepted_licences.get(catalog_id) == Some(&entry.license.url)
+        {
+            return;
+        }
+        let url = entry.license.url.clone();
+        self.accepted_licences.insert(catalog_id.to_string(), url);
+        if let Err(why) = settings::save_accepted_licences(&self.accepted_licences) {
+            self.pending_events.push(WebEvent::Failed {
+                catalog_id: catalog_id.to_string(),
+                reason: format!("couldn't remember the accepted licence: {why}"),
+            });
+        }
+    }
+
+    /// The install after the user said yes (or nothing needed asking).
     pub(crate) fn install_confirmed(&mut self, catalog_id: &str) {
+        self.accept_licence(catalog_id);
         if self.job_of(catalog_id).is_some_and(|j| j.state.is_active()) {
             return;
         }
