@@ -32,6 +32,8 @@ mod bus_hardware_tests;
 #[cfg(test)]
 mod bypass_tests;
 #[cfg(test)]
+mod failed_load_tests;
+#[cfg(test)]
 mod missing_plugin_tests;
 #[cfg(test)]
 mod placement_tests;
@@ -411,11 +413,17 @@ fn plugin_to_data(
         .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
         .collect();
     let state_path = if w.tier == SaveTier::Model {
-        w.autosave.borrow().state_paths.get(&owner).cloned()
+        // Only for the plugin the file was made for: a swapped instrument keeps the owner id.
+        w.autosave
+            .borrow()
+            .state_paths
+            .get(&owner)
+            .filter(|(kept, _)| kept == source)
+            .map(|(_, path)| path.clone())
     } else {
         state().and_then(|state| write_state_file(w, dir, &state, owner))
     };
-    w.remember_state_path(owner, state_path.as_ref());
+    w.remember_state_path(owner, source, state_path.as_ref());
     plugin_data(source, display_name, params, state_path)
 }
 
@@ -433,7 +441,7 @@ fn missing_to_data(
         .state
         .as_ref()
         .and_then(|state| write_state_file(w, dir, state, owner));
-    w.remember_state_path(owner, state_path.as_ref());
+    w.remember_state_path(owner, &plugin.source, state_path.as_ref());
     plugin_data(
         &plugin.source,
         &plugin.display_name,
@@ -491,7 +499,7 @@ struct SaveWriter<'a> {
     tier: SaveTier,
     /// The state files this write names, becoming `state_paths` when a Full or Manual write
     /// succeeds.
-    fresh_paths: std::cell::RefCell<std::collections::HashMap<StateOwner, String>>,
+    fresh_paths: std::cell::RefCell<crate::app_state::StatePaths>,
 }
 
 impl SaveWriter<'_> {
@@ -505,9 +513,11 @@ impl SaveWriter<'_> {
         Ok(())
     }
 
-    fn remember_state_path(&self, owner: StateOwner, path: Option<&String>) {
+    fn remember_state_path(&self, owner: StateOwner, source: &PluginSource, path: Option<&String>) {
         if let Some(path) = path {
-            self.fresh_paths.borrow_mut().insert(owner, path.clone());
+            self.fresh_paths
+                .borrow_mut()
+                .insert(owner, (source.clone(), path.clone()));
         }
     }
 }
@@ -811,7 +821,20 @@ impl SlimphonicApp {
         let files = ProjectFiles::opening(&dir);
         // Its plugins are fresh instances naming the project's own files.
         self.plugin_file_copies.clear();
-        let opened = crate::load_safety::load_guarded(|| files.run(|| self.open_project_impl(dir)));
+        // Reading changes nothing, so its failure leaves the open project as it was; a failed
+        // apply has already cleared it and leaves a blank one, never a half-loaded session
+        // tied to the old folder.
+        let read = crate::load_safety::load_guarded(|| {
+            files.run(|| {
+                let file = project::read(&dir)?;
+                refuse_oversized_ids(&file)?;
+                Ok(file)
+            })
+        });
+        let opened = read.and_then(|file| {
+            crate::load_safety::load_guarded(|| files.run(|| self.apply_project(dir, file)))
+                .inspect_err(|_| self.reset_to_blank_project())
+        });
         if opened.is_ok() {
             self.save.marker.takes.clear();
             self.sync_session_marker();
@@ -819,9 +842,12 @@ impl SlimphonicApp {
         opened
     }
 
-    fn open_project_impl(&mut self, dir: PathBuf) -> Result<(), String> {
-        let project_file = project::read(&dir)?;
-        refuse_oversized_ids(&project_file)?;
+    /// The apply phase of an open: clears the session and builds `project_file` into it.
+    fn apply_project(
+        &mut self,
+        dir: PathBuf,
+        project_file: project::ProjectFile,
+    ) -> Result<(), String> {
         // One instance for the whole load, flushed once at the end into
         // `self.status` -- every sub-step below records into
         // this instead of writing `status` directly, so several
@@ -842,6 +868,8 @@ impl SlimphonicApp {
         };
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
+        #[cfg(test)]
+        failed_load_tests::panic_if_armed();
 
         self.project_name = project_file.project_name;
         self.save.autosave.revision = project_file.revision;
@@ -1258,7 +1286,7 @@ impl SlimphonicApp {
                 let mut sample_warnings = LoadWarnings::default();
                 let had_state = saved_state.is_some();
                 let owner = StateOwner::Instrument(self.tracks[idx].id);
-                self.remember_loaded_state_path(owner, &plugin);
+                self.remember_loaded_state_path(owner, &source, &plugin);
                 let loaded = self.try_load_instrument_onto_track(
                     idx,
                     &source,

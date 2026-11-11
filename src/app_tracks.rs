@@ -1557,7 +1557,7 @@ impl SlimphonicApp {
                 let slot = Self::missing_effect_slot(Arc::new(missing));
                 slot.set_bypassed(data.bypassed);
                 chain.edit(|slots| slots.push(slot.clone()));
-                self.remember_loaded_state_path(StateOwner::Effect(slot.id), plugin);
+                self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
                 return Some(slot);
             }
         };
@@ -1574,7 +1574,7 @@ impl SlimphonicApp {
         // choice (the Compressor) detecting a silent sidechain.
         slot.set_sidechain_source(None);
         slot.set_midi_source(None);
-        self.remember_loaded_state_path(StateOwner::Effect(slot.id), plugin);
+        self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
         Some(slot)
     }
 
@@ -1583,10 +1583,14 @@ impl SlimphonicApp {
     pub(crate) fn remember_loaded_state_path(
         &mut self,
         owner: StateOwner,
+        source: &PluginSource,
         plugin: &project::PluginData,
     ) {
         if let Some(path) = &plugin.state_path {
-            self.save.autosave.state_paths.insert(owner, path.clone());
+            self.save
+                .autosave
+                .state_paths
+                .insert(owner, (source.clone(), path.clone()));
         }
     }
 

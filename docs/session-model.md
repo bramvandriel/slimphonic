@@ -89,6 +89,7 @@ Paths are relative to `src/`.
 | `app_project_io/atomic_write_tests.rs` | Test-only: a save never destroys the project it replaces: atomic writes, sweeps that spare foreign files, Save As into a non-empty folder, unchanged files not rewritten. |
 | `app_project_io/autosave_tests.rs` | Test-only: the Full and Model tiers through a real folder: no plugin asked, no media copied, state and parameter values on reload, the revision, a failure shown once. |
 | `app_project_io/save_cost_bench.rs` | Test-only: `bench_save_project_cost` (ignored): what a save costs on 8 synths, 100 clips and a 50 MB sample. |
+| `app_project_io/failed_load_tests.rs` | Test-only: a load that fails after the clear leaves a blank unsaved project; a Model write never reuses another plugin's state file. |
 | `app_project_io/save_as_tests.rs` | Test-only: Save As and project-file writing. |
 | `app_project_io/clap_state_project_tests.rs` | Test-only: a CLAP plugin's full state through a project, with real binaries. |
 | `app_project_io/track_id_tests.rs` | Test-only: track ids through save, load and undo. |

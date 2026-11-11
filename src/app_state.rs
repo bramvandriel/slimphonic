@@ -25,7 +25,7 @@ mod written_files;
 
 #[cfg(test)]
 pub(crate) use autosave::{count_state_fetch, state_fetches};
-pub(crate) use autosave::{AutosaveState, ChangePair, SaveTier, StateOwner};
+pub(crate) use autosave::{AutosaveState, ChangePair, SaveTier, StateOwner, StatePaths};
 pub(crate) use computer_keys::ComputerKeys;
 pub(crate) use dialogs::Dialogs;
 pub(crate) use editor_focus::EditorFocus;

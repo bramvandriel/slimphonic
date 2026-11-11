@@ -44,6 +44,9 @@ impl StateOwner {
     }
 }
 
+/// The state file (relative path) each plugin got, beside the plugin it was made for.
+pub(crate) type StatePaths = HashMap<StateOwner, (crate::plugin_source::PluginSource, String)>;
+
 #[derive(Default)]
 pub(crate) struct AutosaveState {
     /// The pair at the last Manual or Full write, New or Open: the title asterisk's basis.
@@ -58,7 +61,7 @@ pub(crate) struct AutosaveState {
     /// the cap counts editing time and not the idle time before it.
     last_write_at: f64,
     /// The state file each plugin got in the last Full or Manual write (relative path).
-    pub(crate) state_paths: HashMap<StateOwner, String>,
+    pub(crate) state_paths: StatePaths,
     /// The last autosave failure shown; the same message is not shown again until a write
     /// succeeds.
     pub(crate) failed: Option<String>,
