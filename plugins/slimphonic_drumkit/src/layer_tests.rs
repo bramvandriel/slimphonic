@@ -747,3 +747,157 @@ fn an_eq_band_lifts_its_frequency_and_vel2gain_adds_with_velocity() {
     assert!((soft - 6.0).abs() < 0.3, "soft {soft}");
     assert!((loud - 12.0).abs() < 0.3, "loud {loud}");
 }
+
+fn pan_id(pad: u32) -> u32 {
+    pad * SLOTS_PER_PAD + SLOT_PAN
+}
+
+/// A NaN, an infinite or an out-of-range value must not reach a pad's Pan
+/// or Tune (a NaN pan once silenced the pad for good).
+#[test]
+fn a_nan_param_value_is_ignored() {
+    use clap_test_host::param_event;
+    let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+    let tune_id = SLOT_TUNE_SEMITONES;
+    let before = (plugin.get_value(pan_id(0)), plugin.get_value(tune_id));
+    let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+    let events = [
+        param_event(0, pan_id(0), f64::NAN),
+        param_event(1, tune_id, f64::INFINITY),
+    ];
+    plugin.process_params(None, &mut l, &mut r, &events);
+    assert_eq!(
+        (plugin.get_value(pan_id(0)), plugin.get_value(tune_id)),
+        before
+    );
+    let events = [
+        param_event(0, pan_id(0), 40.0),
+        param_event(1, tune_id, -1e9),
+    ];
+    plugin.process_params(None, &mut l, &mut r, &events);
+    assert_eq!(plugin.get_value(pan_id(0)), Some(1.0));
+    assert_eq!(plugin.get_value(tune_id), Some(TUNE_MIN_SEMITONES));
+}
+
+/// A state cut short is declined whole: the params it already held stay as
+/// they were, not half-applied.
+#[test]
+fn a_truncated_state_changes_nothing() {
+    let source = TestPlugin::new(&clap_entry, PLUGIN_ID);
+    source.flush_values(&[(pan_id(0), 0.5)]);
+    let saved = source.save().unwrap();
+
+    let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+    let before = plugin.get_value(pan_id(0));
+    assert!(!plugin.load(&saved[..saved.len() - 10]));
+    assert_eq!(plugin.get_value(pan_id(0)), before);
+    assert!(plugin.load(&saved));
+    assert_eq!(plugin.get_value(pan_id(0)), Some(0.5));
+}
+
+/// A layer's gain, pan or tuning that is not a number plays as the default.
+#[test]
+fn a_nan_layer_gain_loads_as_the_default() {
+    let dir = temp_dir("nan_rules");
+    let wav = dc_wav(&dir, 0.2);
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[ClapDrumkitLayer {
+            gain_db: f32::NAN,
+            pan: f32::INFINITY,
+            tune_cents: f32::NAN,
+            ..layer(&wav)
+        }],
+    );
+    assert!(close(hit(&plugin, 0, 1.0), 0.2));
+    let rules = LayerRules::new(ClapDrumkitLayer {
+        gain_db: f32::INFINITY,
+        tune_cents: 1e9,
+        pan: -5.0,
+        ..ClapDrumkitLayer::default()
+    });
+    assert_eq!(rules.0.gain_db, 0.0);
+    assert_eq!((rules.0.pan, rules.0.tune_cents), (-1.0, 2400.0));
+}
+
+/// A note-off whose key, channel and note id are all wildcards releases
+/// every pad that is held.
+#[test]
+fn a_wildcard_note_off_releases_the_pad() {
+    use clap_test_host::TimedEvent::Param;
+    let dir = temp_dir("wildcard_off");
+    let wav = dc_wav(&dir, 0.3);
+    let plugin = kit();
+    load(&plugin, 0, &[layer(&wav)]);
+    let key = FIRST_PAD_NOTE as i16;
+    let mode = MODE_BASE_ID;
+    // Gate: the pad rings until its key is released.
+    assert!(close(
+        level_after(&plugin, &[Param(0, mode, 1.0), On(0, key, 1.0)]),
+        0.3
+    ));
+    assert!(close(level_after(&plugin, &[]), 0.3));
+    assert!(close(level_after(&plugin, &[Off(0, -1)]), 0.0));
+}
+
+/// A choke removes the pad's voices at once and tells the host the key's
+/// note ended; a wildcard key chokes every sounding pad.
+#[test]
+fn a_choke_ends_its_voices_and_reports_note_end() {
+    use clap_test_host::{EventList, TimedEvent::Choke};
+    let dir = temp_dir("choke_end");
+    let wav = dc_wav(&dir, 0.3);
+    let plugin = kit();
+    load(&plugin, 0, &[layer(&wav)]);
+    load(&plugin, 1, &[layer(&wav)]);
+    let key = FIRST_PAD_NOTE as i16;
+    level_after(&plugin, &[On(0, key, 1.0), On(0, key + 1, 1.0)]);
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    let ends = |events: &[clap_test_host::TimedEvent], l: &mut [f32], r: &mut [f32]| {
+        plugin.note_ends(l, r, &EventList::new(events))
+    };
+    assert_eq!(ends(&[Choke(0, key)], &mut l, &mut r), vec![(key, -1)]);
+    assert!(close(l[200], 0.3), "pad 1 plays on");
+    assert_eq!(ends(&[Choke(0, -1)], &mut l, &mut r), vec![(key + 1, -1)]);
+    assert!(close(level_after(&plugin, &[]), 0.0));
+    // Nothing sounds, nothing to report.
+    assert!(ends(&[Choke(0, -1)], &mut l, &mut r).is_empty());
+}
+
+/// More note events than a block has room for are applied at the block's
+/// start, never pushed past the scratch list: `process` allocates nothing.
+#[test]
+fn a_block_with_more_events_than_capacity_allocates_nothing() {
+    use clap_test_host::{EventList, TimedEvent};
+    const BLOCK: usize = 256;
+    let dir = temp_dir("dense_notes");
+    let wav = dc_wav(&dir, 0.3);
+    let plugin = kit();
+    load(&plugin, 0, &[layer(&wav)]);
+    let key = FIRST_PAD_NOTE as i16;
+    let events: Vec<TimedEvent> = (0..SEGMENTS_CAPACITY * 4)
+        .map(|i| {
+            let time = (i * BLOCK / (SEGMENTS_CAPACITY * 4)) as u32;
+            match i % 3 {
+                0 => TimedEvent::On(time, key, 0.8),
+                1 => TimedEvent::Choke(time, key),
+                _ => TimedEvent::Off(time, key),
+            }
+        })
+        .collect();
+    let list = EventList::new(&events);
+    let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    for _ in 0..4 {
+        plugin.process_events(None, &mut l, &mut r, &list);
+    }
+    let allocs = alloc_counter::thread_alloc_count();
+    let frees = alloc_counter::thread_free_count();
+    for _ in 0..8 {
+        plugin.process_events(None, &mut l, &mut r, &list);
+        assert!(l.iter().chain(&r).all(|s| s.is_finite()));
+    }
+    assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
+    assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
+}

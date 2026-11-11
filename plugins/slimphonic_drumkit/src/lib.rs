@@ -31,20 +31,28 @@
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    absolute_state_path, abstract_state_path, does_nothing, ext, ext_lookup, host_extension,
-    parse_leading_number, returns_true, stream_read_exact, stream_write_all, write_c_string,
-    Instance, LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender,
-    RenderMode, SleepGap,
+    absolute_state_path, abstract_state_path, apply_f64_values, does_nothing, ext, ext_lookup,
+    host_extension, note_events, param_values, parse_leading_number, returns_true,
+    stream_read_exact, stream_write_all, write_c_string, Instance, LatencyCell, NoteEvent,
+    NoteMatch, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode,
+    SleepGap,
 };
 use pad::{LayerRules, LayerSpec, PadVoice};
 use resampling::AdsrParams;
 use rt_handoff::Mailbox;
 use sample_asset::SampleAsset;
+use state::STATE_EXT;
+#[cfg(test)]
+use state::{
+    read_state_bytes, state_load, state_save, MAX_STATE_STRING_BYTES, OLD_ENVELOPE_SWITCH_BASE_ID,
+    OLD_NOTE_OFF_STOPS_BASE_ID, OLD_TRANSIENTS_PARAM_ID, STATE_MAGIC, STATE_VERSION_ONE_SAMPLE,
+};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 use xorshift::XorShift64Star;
 
 mod pad;
+mod state;
 
 #[cfg(test)]
 mod layer_tests;
@@ -484,8 +492,9 @@ enum PadEvent {
         pad_index: usize,
         velocity: f32,
     },
+    /// A key release; `None` addresses every pad (a host's wildcard key).
     NoteOff {
-        pad_index: usize,
+        pad: Option<usize>,
     },
     /// A MIDI controller change, which the layers' controller ranges read.
     Controller {
@@ -495,15 +504,23 @@ enum PadEvent {
     /// A note expression on a pad's key: CLAP's tuning (semitones) or pan (0..1, 0.5
     /// centre), applied to that pad's newest hit, the one its note-on just started.
     Expression {
-        pad_index: usize,
+        pad: Option<usize>,
         expression_id: i32,
         value: f64,
     },
-    ChokeAll,
+    /// The pad's voices end now; `None` addresses every pad.
+    Choke {
+        pad: Option<usize>,
+    },
     Param {
         id: u32,
         value: f64,
     },
+}
+
+/// The pads a note address names: one, or all for a wildcard.
+fn addressed_pads(pad: Option<usize>) -> std::ops::Range<usize> {
+    pad.map_or(0..MAX_PADS, |pad| pad..pad + 1)
 }
 
 /// What both threads touch: atomics, per-pad mailboxes, and a `Mutex`
@@ -579,6 +596,10 @@ struct AudioState {
     /// `(time, arrival order, event)`, so an unstable in-place sort keeps
     /// same-time events in order.
     segments: Vec<(u32, u32, PadEvent)>,
+    /// `(frame, key)` of each pad a choke cut this block, for the
+    /// note-ends; fixed capacity, drained every block (one past it is not
+    /// reported).
+    choked_keys: Vec<(u32, u8)>,
 }
 
 /// The instance behind `plugin_data`: `Shared` for every callback,
@@ -586,6 +607,9 @@ struct AudioState {
 /// used for `request_callback` (`[thread-safe]`) and, on the main thread,
 /// `clap.note-name`.
 type Plugin = Instance<Shared, AudioState>;
+
+/// `AudioState::choked_keys`' capacity: two chokes of every pad.
+const CHOKED_KEYS_CAPACITY: usize = 2 * MAX_PADS;
 
 /// `AudioState::transients_changes`' capacity: far above what a host
 /// sends for one knob in one block.
@@ -653,6 +677,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             width_l: vec![0.0; MAX_BLOCK_FRAMES],
             width_r: vec![0.0; MAX_BLOCK_FRAMES],
             segments: Vec::with_capacity(SEGMENTS_CAPACITY),
+            choked_keys: Vec::with_capacity(CHOKED_KEYS_CAPACITY),
         },
     )
 }
@@ -729,6 +754,16 @@ impl Shared {
             .get(usize::try_from(key).ok()?)?
             .load(Ordering::Relaxed);
         (pad != NO_KEY).then_some(pad as usize)
+    }
+
+    /// The pad a note address names: `Some(None)` for every pad (a wildcard
+    /// key), `None` for a key no pad plays. A pad plays one key on every
+    /// channel, and its voices carry no host note id, so only the key counts.
+    fn addressed_pad(&self, note: NoteMatch) -> Option<Option<usize>> {
+        match note.key {
+            None => Some(None),
+            Some(key) => self.pad_for_key(key.into()).map(Some),
+        }
     }
 
     /// Pad `pad`'s key, `None` for none.
@@ -897,8 +932,10 @@ impl PluginParams for Shared {
             SLOT_VOLUME_DB => pad
                 .volume_db
                 .set(v.clamp(VOLUME_MIN_DB as f32, VOLUME_MAX_DB as f32)),
-            SLOT_PAN => pad.pan.set(v),
-            SLOT_TUNE_SEMITONES => pad.tune_semitones.set(v),
+            SLOT_PAN => pad.pan.set(v.clamp(-1.0, 1.0)),
+            SLOT_TUNE_SEMITONES => pad
+                .tune_semitones
+                .set(v.clamp(TUNE_MIN_SEMITONES as f32, TUNE_MAX_SEMITONES as f32)),
             SLOT_CHOKE_GROUP => pad
                 .choke_group
                 .set(v.round().clamp(0.0, MAX_CHOKE_GROUP as f32)),
@@ -1057,89 +1094,66 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // render segments. `inst.segments` is always fully drained below,
         // so it's already empty here on every call -- no separate clear
         // needed.
-        if !proc.in_events.is_null() {
-            let events = &*proc.in_events;
-            let n = (events.size)(proc.in_events);
-            for i in 0..n {
-                let header = (events.get)(proc.in_events, i);
-                if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID {
-                    continue;
+        // A param sorts before a note of the same frame, so the note plays
+        // with the new value.
+        let mut order = 0u32;
+        for (time, id, value) in param_values(proc.in_events) {
+            order += 1;
+            let event = PadEvent::Param { id, value };
+            if inst.segments.len() < SEGMENTS_CAPACITY {
+                inst.segments.push((time, order, event));
+            } else {
+                // Never grown for a param: one past the capacity lands at
+                // the block's start.
+                shared.set_value(id, value);
+            }
+        }
+        for (time, event) in note_events(proc.in_events) {
+            let event = match event {
+                NoteEvent::On { key, velocity, .. } => {
+                    let Some(pad_index) = shared.pad_for_key(key.into()) else {
+                        continue;
+                    };
+                    PadEvent::NoteOn {
+                        pad_index,
+                        velocity: velocity as f32,
+                    }
                 }
-                match (*header).event_type {
-                    CLAP_EVENT_PARAM_VALUE => {
-                        let ev = &*(header as *const ClapEventParamValue);
-                        if inst.segments.len() < inst.segments.capacity() {
-                            inst.segments.push((
-                                (*header).time,
-                                i,
-                                PadEvent::Param {
-                                    id: ev.param_id,
-                                    value: ev.value,
-                                },
-                            ));
-                        } else {
-                            // Never grown for a param: one past the
-                            // capacity lands at the block's start.
-                            shared.set_value(ev.param_id, ev.value);
-                        }
+                NoteEvent::Off(note) => match shared.addressed_pad(note) {
+                    Some(pad) => PadEvent::NoteOff { pad },
+                    None => continue,
+                },
+                NoteEvent::Choke(note) => match shared.addressed_pad(note) {
+                    Some(pad) => PadEvent::Choke { pad },
+                    None => continue,
+                },
+                NoteEvent::Expression {
+                    note,
+                    expression_id,
+                    value,
+                } => match shared.addressed_pad(note) {
+                    Some(pad) => PadEvent::Expression {
+                        pad,
+                        expression_id,
+                        value,
+                    },
+                    None => continue,
+                },
+                NoteEvent::Midi([status, cc, value]) if status & 0xF0 == 0xB0 => {
+                    PadEvent::Controller {
+                        cc: cc & 127,
+                        value: value & 127,
                     }
-                    CLAP_EVENT_NOTE_ON => {
-                        let ev = &*(header as *const ClapEventNote);
-                        if let Some(pad_index) = shared.pad_for_key(ev.key) {
-                            // Clamped defensively: FFI-sourced.
-                            let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
-                            inst.segments.push((
-                                (*header).time,
-                                i,
-                                PadEvent::NoteOn {
-                                    pad_index,
-                                    velocity,
-                                },
-                            ));
-                        }
-                    }
-                    CLAP_EVENT_NOTE_OFF => {
-                        let ev = &*(header as *const ClapEventNote);
-                        if let Some(pad_index) = shared.pad_for_key(ev.key) {
-                            inst.segments.push((
-                                (*header).time,
-                                i,
-                                PadEvent::NoteOff { pad_index },
-                            ));
-                        }
-                    }
-                    CLAP_EVENT_NOTE_EXPRESSION => {
-                        let ev = &*(header as *const ClapEventNoteExpression);
-                        if let Some(pad_index) = shared.pad_for_key(ev.key) {
-                            inst.segments.push((
-                                (*header).time,
-                                i,
-                                PadEvent::Expression {
-                                    pad_index,
-                                    expression_id: ev.expression_id,
-                                    value: ev.value,
-                                },
-                            ));
-                        }
-                    }
-                    CLAP_EVENT_NOTE_CHOKE => {
-                        inst.segments.push(((*header).time, i, PadEvent::ChokeAll));
-                    }
-                    CLAP_EVENT_MIDI => {
-                        let ev = &*(header as *const ClapEventMidi);
-                        if ev.data[0] & 0xF0 == 0xB0 {
-                            inst.segments.push((
-                                (*header).time,
-                                i,
-                                PadEvent::Controller {
-                                    cc: ev.data[1] & 127,
-                                    value: ev.data[2] & 127,
-                                },
-                            ));
-                        }
-                    }
-                    _ => {}
                 }
+                NoteEvent::Midi(_) => continue,
+            };
+            order += 1;
+            if inst.segments.len() < SEGMENTS_CAPACITY {
+                inst.segments.push((time, order, event));
+            } else {
+                // Past the room for this block's events (no allocation in
+                // `process`): applied at the block's start instead.
+                apply_event(inst, shared, 0, event);
             }
         }
         // In place, no allocation (a stable sort may allocate a buffer).
@@ -1162,53 +1176,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             if time > cursor {
                 render_pads_segment(inst, shared, cursor as usize, time as usize, out_l, out_r);
             }
-            match event {
-                PadEvent::NoteOn {
-                    pad_index,
-                    velocity,
-                } => {
-                    let group = shared.params_of(pad_index).choke_group.get();
-                    if group > 0.0 {
-                        for j in 0..PAD_COUNT {
-                            if j != pad_index && shared.pads[j].choke_group.get() == group {
-                                inst.pads[j].choke();
-                            }
-                        }
-                    }
-                    hit(inst, shared, pad_index, velocity, false);
-                }
-                // A release layer plays in any Mode; the hits release
-                // only in Gate and Envelope (`PadMode`).
-                PadEvent::NoteOff { pad_index } => {
-                    if shared.params_of(pad_index).mode() != PadMode::Run {
-                        inst.pads[pad_index].release_all();
-                    }
-                    hit(inst, shared, pad_index, 0.0, true);
-                }
-                PadEvent::Controller { cc, value } => inst.cc[cc as usize] = value,
-                PadEvent::Expression {
-                    pad_index,
-                    expression_id,
-                    value,
-                } => express(&mut inst.pads[pad_index], expression_id, value),
-                PadEvent::Param { id, value } => {
-                    shared.set_value(id, value);
-                    if id == TRANSIENTS_PARAM_ID {
-                        let value = shared.transients_amount.get();
-                        let changes = &mut inst.transients_changes;
-                        if changes.len() < changes.capacity() {
-                            changes.push((time, value));
-                        } else if let Some(last) = changes.last_mut() {
-                            last.1 = value;
-                        }
-                    }
-                }
-                PadEvent::ChokeAll => {
-                    for pad in &mut inst.pads {
-                        pad.choke();
-                    }
-                }
-            }
+            apply_event(inst, shared, time, event);
             cursor = time;
         }
         if (cursor as usize) < frame_count {
@@ -1217,6 +1185,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // Fully drained by now; moved back so next block's growth (if any)
         // builds on today's capacity instead of starting from zero.
         inst.segments = segments;
+
+        for (time, key) in inst.choked_keys.drain(..) {
+            send_note_end(proc.out_events, time, key);
+        }
 
         if !voices_only(inst) {
             process_bus(inst, shared, transients_at_start, out_l, out_r);
@@ -1231,6 +1203,97 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             CLAP_PROCESS_CONTINUE
         }
     })
+}
+
+/// Applies one event at frame `time` of the block.
+fn apply_event(inst: &mut AudioState, shared: &Shared, time: u32, event: PadEvent) {
+    match event {
+        PadEvent::NoteOn {
+            pad_index,
+            velocity,
+        } => {
+            let group = shared.params_of(pad_index).choke_group.get();
+            if group > 0.0 {
+                for j in 0..PAD_COUNT {
+                    if j != pad_index && shared.pads[j].choke_group.get() == group {
+                        inst.pads[j].choke();
+                    }
+                }
+            }
+            hit(inst, shared, pad_index, velocity, false);
+        }
+        // A release layer plays in any Mode; the hits release only in Gate
+        // and Envelope (`PadMode`).
+        PadEvent::NoteOff { pad } => {
+            for pad_index in addressed_pads(pad) {
+                if shared.params_of(pad_index).mode() != PadMode::Run {
+                    inst.pads[pad_index].release_all();
+                }
+                hit(inst, shared, pad_index, 0.0, true);
+            }
+        }
+        PadEvent::Controller { cc, value } => inst.cc[cc as usize] = value,
+        PadEvent::Expression {
+            pad,
+            expression_id,
+            value,
+        } => {
+            for pad_index in addressed_pads(pad) {
+                express(&mut inst.pads[pad_index], expression_id, value);
+            }
+        }
+        PadEvent::Param { id, value } => {
+            shared.set_value(id, value);
+            if id == TRANSIENTS_PARAM_ID {
+                let value = shared.transients_amount.get();
+                let changes = &mut inst.transients_changes;
+                if changes.len() < changes.capacity() {
+                    changes.push((time, value));
+                } else if let Some(last) = changes.last_mut() {
+                    last.1 = value;
+                }
+            }
+        }
+        PadEvent::Choke { pad } => {
+            for pad_index in addressed_pads(pad) {
+                let pad = &mut inst.pads[pad_index];
+                if !pad.sounding() {
+                    continue;
+                }
+                pad.choke();
+                let key = shared.key_of(pad_index);
+                if let (Some(key), true) =
+                    (key, inst.choked_keys.len() < inst.choked_keys.capacity())
+                {
+                    inst.choked_keys.push((time, key));
+                }
+            }
+        }
+    }
+}
+
+/// Tells the host the note on `key` ended at `time`: its voices were cut by
+/// a choke. A voice carries no host note id (a pad plays one key), so the
+/// host matches on the key.
+unsafe fn send_note_end(out_events: *const ClapOutputEvents, time: u32, key: u8) {
+    if out_events.is_null() {
+        return;
+    }
+    let ev = ClapEventNote {
+        header: ClapEventHeader {
+            size: std::mem::size_of::<ClapEventNote>() as u32,
+            time,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            event_type: CLAP_EVENT_NOTE_END,
+            flags: 0,
+        },
+        note_id: -1,
+        port_index: 0,
+        channel: 0,
+        key: key as i16,
+        velocity: 0.0,
+    };
+    ((*out_events).try_push)(out_events, &ev.header);
 }
 
 /// A note-on (`release`: a note-off) on `pad_index`: the layers it picks
@@ -1687,329 +1750,6 @@ static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
 // clap.params
 
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
-
-// clap.state: magic + version + every param's f64 in id order + per pad
-// its own name, its layer count and each layer's path and rules
-// (`LayerRules::to_bytes`) + the 128 controllers' starting values. Strings
-// and byte runs are a u32 length + bytes, empty = none. Every path goes
-// through the host's `com.slimphonic.state-paths` both ways (as is without
-// it), so a project can hold the samples. Version 7 had one sample path
-// then the name per pad and no controllers; versions 2-6 had two switches
-// per pad where 7 has the Mode (`params_from_older_state` maps them);
-// version 2 had no names either.
-
-const STATE_MAGIC: u32 = 0x444B_5453; // "STKD" little-endian, a
-                                      // recognizable, unlikely-to-collide tag
-const STATE_VERSION: u32 = 8;
-const STATE_VERSION_ONE_SAMPLE: u32 = 7;
-const STATE_VERSION_WITHOUT_NAMES: u32 = 2;
-
-/// Where versions 2-6 kept what version 7 moved: each pad's "Note-Off
-/// Stops Sample" at the Mode's ids, the envelopes where they still are,
-/// then (version 5 on) each pad's Envelope switch, then (version 6)
-/// Transients.
-const OLD_NOTE_OFF_STOPS_BASE_ID: u32 = MODE_BASE_ID;
-const OLD_ENVELOPE_SWITCH_BASE_ID: u32 = TRANSIENTS_PARAM_ID;
-const OLD_TRANSIENTS_PARAM_ID: u32 = OLD_ENVELOPE_SWITCH_BASE_ID + PAD_COUNT as u32;
-
-/// How many params a version 2-6 state holds, `None` for any other.
-fn older_state_param_count(version: u32) -> Option<u32> {
-    match version {
-        2 | 3 => Some(ENVELOPE_BASE_ID),
-        4 => Some(OLD_ENVELOPE_SWITCH_BASE_ID),
-        5 => Some(OLD_TRANSIENTS_PARAM_ID),
-        6 => Some(OLD_TRANSIENTS_PARAM_ID + 1),
-        _ => None,
-    }
-}
-
-/// Every param's value, in id order, from a version 2-6 state's `old`
-/// values: the shared ids as saved, the rest at their defaults, and each
-/// pad's Mode from its two switches: Gate for "Note-off stops sample"
-/// (which cut at once), Envelope for that with the Envelope switch on too,
-/// else Run (an Envelope switch alone shaped a one-shot, which Run plays
-/// without the shape).
-fn params_from_older_state(old: &[f64]) -> Vec<f64> {
-    let on = |id: u32| old.get(id as usize).is_some_and(|&v| v >= 0.5);
-    (0..TOTAL_PARAM_COUNT)
-        .map(|id| {
-            if let Some(pad) = mode_param(id) {
-                let pad = pad as u32;
-                let mode = match (
-                    on(OLD_NOTE_OFF_STOPS_BASE_ID + pad),
-                    on(OLD_ENVELOPE_SWITCH_BASE_ID + pad),
-                ) {
-                    (false, _) => PadMode::Run,
-                    (true, false) => PadMode::Gate,
-                    (true, true) => PadMode::Envelope,
-                };
-                return mode.value() as f64;
-            }
-            let saved_at = if id == TRANSIENTS_PARAM_ID {
-                OLD_TRANSIENTS_PARAM_ID
-            } else {
-                id
-            };
-            old.get(saved_at as usize)
-                .copied()
-                .unwrap_or_else(|| param_spec(id).map_or(0.0, |spec| spec.default))
-        })
-        .collect()
-}
-
-/// Writes `bytes` as a u32 length plus the bytes (a string as UTF-8).
-///
-/// # Safety
-/// `stream` must be a live host stream, as for `stream_write_all`.
-unsafe fn write_state_bytes(stream: *const ClapOStream, bytes: &[u8]) -> bool {
-    stream_write_all(stream, &(bytes.len() as u32).to_le_bytes()) && stream_write_all(stream, bytes)
-}
-
-/// The longest state string (a path or a pad name) a load accepts: far
-/// above any real one, far below a corrupt length's gigabytes.
-const MAX_STATE_STRING_BYTES: u32 = 1 << 20;
-
-/// Reads what `write_state_string` wrote, as raw bytes; `None` for a
-/// length over `MAX_STATE_STRING_BYTES`.
-///
-/// # Safety
-/// `stream` must be a live host stream, as for `stream_read_exact`.
-unsafe fn read_state_bytes(stream: *const ClapIStream) -> Option<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    if !stream_read_exact(stream, &mut len_buf) {
-        return None;
-    }
-    let len = u32::from_le_bytes(len_buf);
-    if len > MAX_STATE_STRING_BYTES {
-        return None;
-    }
-    let mut buf = vec![0u8; len as usize];
-    stream_read_exact(stream, &mut buf).then_some(buf)
-}
-
-/// One pad's name and layers from a state of `version`: version 8's layer
-/// list, or an older one's single path as one whole-sample layer. `None`
-/// for a truncated or corrupt stream.
-///
-/// # Safety
-/// `stream` must be a live host stream, as for `stream_read_exact`.
-unsafe fn read_pad_state(
-    stream: *const ClapIStream,
-    version: u32,
-    host: *const ClapHost,
-) -> Option<(String, Vec<LayerSpec>)> {
-    let path_of = |bytes: Vec<u8>| -> Option<String> {
-        let path = String::from_utf8(bytes).ok()?;
-        // A name the host stored relative to its project.
-        Some(if path.is_empty() {
-            path
-        } else {
-            absolute_state_path(host, &path)
-        })
-    };
-    if version < STATE_VERSION {
-        let path_buf = read_state_bytes(stream)?;
-        let name = if version != STATE_VERSION_WITHOUT_NAMES {
-            String::from_utf8_lossy(&read_state_bytes(stream)?).into_owned()
-        } else {
-            String::new()
-        };
-        // A path that is not UTF-8 names no file this kit can open.
-        let layers = match path_of(path_buf) {
-            Some(path) if !path.is_empty() => vec![LayerSpec {
-                path,
-                rules: LayerRules::whole_sample(),
-            }],
-            _ => Vec::new(),
-        };
-        return Some((name, layers));
-    }
-    let name = String::from_utf8_lossy(&read_state_bytes(stream)?).into_owned();
-    let mut count = [0u8; 4];
-    if !stream_read_exact(stream, &mut count) {
-        return None;
-    }
-    let count = u32::from_le_bytes(count);
-    if count > CLAP_DRUMKIT_MAX_LAYERS {
-        return None;
-    }
-    let mut layers = Vec::with_capacity(count as usize);
-    for _ in 0..count {
-        let path = path_of(read_state_bytes(stream)?)?;
-        let rules = LayerRules::from_bytes(&read_state_bytes(stream)?)?;
-        layers.push(LayerSpec { path, rules });
-    }
-    Some((name, layers))
-}
-
-unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let inst = Plugin::shared_of(plugin);
-        if !stream_write_all(stream, &STATE_MAGIC.to_le_bytes())
-            || !stream_write_all(stream, &STATE_VERSION.to_le_bytes())
-        {
-            return false;
-        }
-        for id in 0..TOTAL_PARAM_COUNT {
-            let value = inst.value(id).unwrap_or(0.0);
-            if !stream_write_all(stream, &value.to_le_bytes()) {
-                return false;
-            }
-        }
-        let host = Plugin::host_of(plugin);
-        if !stream_write_all(stream, &(MAX_PADS as u32).to_le_bytes()) {
-            return false;
-        }
-        for (pad, key) in inst.pad_info().iter().zip(&inst.pad_keys) {
-            let name = pad.custom_name.as_deref().unwrap_or("");
-            if !stream_write_all(stream, &[key.load(Ordering::Relaxed)])
-                || !write_state_bytes(stream, name.as_bytes())
-                || !stream_write_all(stream, &(pad.layers.len() as u32).to_le_bytes())
-            {
-                return false;
-            }
-            // A layer whose file was missing at load keeps its reference,
-            // so saving before the file is back doesn't lose it. The host
-            // may copy the file into its project and name the copy.
-            for layer in &pad.layers {
-                let stored = if layer.path.is_empty() {
-                    String::new()
-                } else {
-                    abstract_state_path(host, &layer.path)
-                };
-                if !write_state_bytes(stream, stored.as_bytes())
-                    || !write_state_bytes(stream, &layer.rules.to_bytes())
-                {
-                    return false;
-                }
-            }
-        }
-        let cc: Vec<u8> = inst
-            .cc_defaults
-            .iter()
-            .map(|v| v.load(Ordering::Relaxed))
-            .collect();
-        stream_write_all(stream, &cc)
-    })
-}
-
-/// `clap.state.load`, then a `request_process`: a sleeping kit takes its
-/// new pads from their mailboxes at once, not at the next hit.
-unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let loaded = state_load_inner(plugin, stream);
-        Plugin::request_process(plugin);
-        loaded
-    })
-}
-
-unsafe fn state_load_inner(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
-    clap_abi::ffi_guard(false, || {
-        // Main thread, possibly while `process` runs: decodes here and hands
-        // each pad over through its mailbox, never touching `audio`.
-        let inst = Plugin::shared_of(plugin);
-        inst.collect_retired();
-        let mut header = [0u8; 8];
-        if !stream_read_exact(stream, &mut header) {
-            return false;
-        }
-        let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
-        let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-        let saved_params = match version {
-            STATE_VERSION | STATE_VERSION_ONE_SAMPLE => TOTAL_PARAM_COUNT,
-            // An unrecognized/future format — decline rather than misread it.
-            _ => match older_state_param_count(version) {
-                Some(count) => count,
-                None => return false,
-            },
-        };
-        if magic != STATE_MAGIC {
-            return false;
-        }
-        let mut saved = Vec::with_capacity(saved_params as usize);
-        for _ in 0..saved_params {
-            let mut buf = [0u8; 8];
-            if !stream_read_exact(stream, &mut buf) {
-                return false;
-            }
-            saved.push(f64::from_le_bytes(buf));
-        }
-        if version < STATE_VERSION_ONE_SAMPLE {
-            saved = params_from_older_state(&saved);
-        }
-        for (id, value) in (0..TOTAL_PARAM_COUNT).zip(saved) {
-            inst.set_value(id, value);
-        }
-        let host = Plugin::host_of(plugin);
-        let pad_count = if version >= STATE_VERSION {
-            let mut count = [0u8; 4];
-            if !stream_read_exact(stream, &mut count) {
-                return false;
-            }
-            u32::from_le_bytes(count) as usize
-        } else {
-            PAD_COUNT
-        };
-        if pad_count > MAX_PADS {
-            return false;
-        }
-        let mut pads = Vec::with_capacity(pad_count);
-        for pad in 0..pad_count {
-            let key = if version >= STATE_VERSION {
-                let mut key = [0u8; 1];
-                if !stream_read_exact(stream, &mut key) {
-                    return false;
-                }
-                key[0]
-            } else {
-                default_key(pad)
-            };
-            let Some((name, layers)) = read_pad_state(stream, version, host) else {
-                return false;
-            };
-            pads.push((key, name, layers));
-        }
-        // Every pad off its key first, so the state's keys land whole.
-        for pad in 0..MAX_PADS {
-            inst.set_pad_key(pad, None);
-        }
-        for (pad, (key, ..)) in pads.iter().enumerate() {
-            inst.set_pad_key(pad, (*key <= 127).then_some(*key));
-        }
-        for pad in pads.len()..MAX_PADS {
-            inst.clear_pad(pad);
-        }
-        let pads = pads.into_iter().map(|(_, name, layers)| (name, layers));
-        let mut cc = [0u8; 128];
-        if version >= STATE_VERSION && !stream_read_exact(stream, &mut cc) {
-            return false;
-        }
-        for (index, value) in cc.iter().enumerate() {
-            inst.set_cc_default(index, *value);
-        }
-        for (pad_index, (name, layers)) in pads.enumerate() {
-            // A pad with no sample, or none that decodes, ends up empty, as
-            // on a fresh instance, but keeps its layers for the next save.
-            if layers.is_empty() || inst.load_layers(pad_index, layers.clone()).is_none() {
-                inst.clear_pad(pad_index);
-                let mut info = inst.pad_info();
-                info[pad_index].unloaded_path = layers
-                    .iter()
-                    .map(|l| l.path.clone())
-                    .find(|p| !p.is_empty());
-                info[pad_index].layers = layers;
-            }
-            inst.set_pad_name(pad_index, &name);
-        }
-        note_names_changed(plugin);
-        true
-    })
-}
-
-static STATE_EXT: ClapPluginState = ClapPluginState {
-    save: state_save,
-    load: state_load,
-};
 
 // clap.latency: the Transients stage's lookahead plus Warmth's oversampler
 // while Export renders, fixed for a rate and mode (set at activate)

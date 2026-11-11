@@ -312,7 +312,7 @@ impl TestPlugin {
             size: note_list_size,
             get: note_list_get,
         };
-        self.process_with(input, out_l, out_r, &in_events)
+        self.process_with(input, out_l, out_r, &in_events, &discard_out_events())
     }
 
     /// One block like [`TestPlugin::process`], with `events` (time-ordered,
@@ -331,7 +331,7 @@ impl TestPlugin {
             size: param_list_size,
             get: param_list_get,
         };
-        self.process_with(input, out_l, out_r, &in_events)
+        self.process_with(input, out_l, out_r, &in_events, &discard_out_events())
     }
 
     /// One block like [`TestPlugin::process`], with `events` (at most
@@ -367,6 +367,40 @@ impl TestPlugin {
         self.process_headers(input, out_l, out_r, &events.headers)
     }
 
+    /// One block of `events` like [`TestPlugin::process_events`], returning the
+    /// `(key, note id)` of every `CLAP_EVENT_NOTE_END` the plugin sent.
+    pub fn note_ends(
+        &self,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        events: &EventList,
+    ) -> Vec<(i16, i32)> {
+        unsafe extern "C" fn collect(
+            list: *const ClapOutputEvents,
+            header: *const ClapEventHeader,
+        ) -> bool {
+            if (*header).event_type == CLAP_EVENT_NOTE_END {
+                let ends = &mut *((*list).ctx as *mut Vec<(i16, i32)>);
+                let note = &*(header as *const ClapEventNote);
+                ends.push((note.key, note.note_id));
+            }
+            true
+        }
+        let mut ends = Vec::new();
+        let out = ClapOutputEvents {
+            ctx: &mut ends as *mut Vec<(i16, i32)> as *mut c_void,
+            try_push: collect,
+        };
+        let list = HeaderList(&events.headers);
+        let in_events = ClapInputEvents {
+            ctx: &list as *const HeaderList as *mut c_void,
+            size: header_list_size,
+            get: header_list_get,
+        };
+        self.process_with(None, out_l, out_r, &in_events, &out);
+        ends
+    }
+
     /// `frames` of audio in blocks of `block` frames, `first` arriving at
     /// the start of the first block and nothing after.
     pub fn render(&self, first: &[TimedEvent], frames: usize, block: usize) -> StereoBlock {
@@ -395,7 +429,7 @@ impl TestPlugin {
             size: header_list_size,
             get: header_list_get,
         };
-        self.process_with(input, out_l, out_r, &in_events)
+        self.process_with(input, out_l, out_r, &in_events, &discard_out_events())
     }
 
     fn process_with(
@@ -404,6 +438,7 @@ impl TestPlugin {
         out_l: &mut [f32],
         out_r: &mut [f32],
         in_events: &ClapInputEvents,
+        out_events: &ClapOutputEvents,
     ) -> i32 {
         let frames = out_l.len().min(out_r.len());
         let mut in_channels = [std::ptr::null_mut::<f32>(); 2];
@@ -425,7 +460,6 @@ impl TestPlugin {
             latency: 0,
             constant_mask: 0,
         };
-        let out_events = discard_out_events();
         let tempo_bits = self.transport_tempo.load(Ordering::Relaxed);
         let pos_bits = self.transport_pos.load(Ordering::Relaxed);
         let beats = if pos_bits == TRANSPORT_OFF {
@@ -474,7 +508,7 @@ impl TestPlugin {
             audio_inputs_count: input_buffer.is_some() as u32,
             audio_outputs_count: 1,
             in_events,
-            out_events: &out_events,
+            out_events,
         };
         unsafe { ((*self.ptr).process)(self.ptr, &process) }
     }

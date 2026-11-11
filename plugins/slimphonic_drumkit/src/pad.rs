@@ -30,6 +30,7 @@ impl LayerRules {
         layer.cc_count = layer.cc_count.min(CLAP_DRUMKIT_LAYER_CC_RANGES as u8);
         layer.seq_length = layer.seq_length.max(1);
         layer.seq_position = layer.seq_position.max(1);
+        sanitize_floats(&mut layer);
         Self(layer)
     }
 
@@ -331,6 +332,79 @@ impl LayerRules {
             release_secs: e[4].max(0.0),
             release_tension: tension[2],
         })
+    }
+}
+
+/// The largest gain a layer may add or take, in dB: far past any real kit,
+/// far below what overflows a sample.
+const LAYER_GAIN_LIMIT_DB: f32 = 96.0;
+/// The largest tuning a layer may add, in cents: the Tune knob's reach.
+const LAYER_TUNE_LIMIT_CENTS: f32 = 2400.0;
+
+/// Makes every float of `layer` usable: a NaN or infinite one (a corrupt
+/// state, a careless host) takes the default, and the gain, pan, width and
+/// tuning stay in the range their consumers assume.
+fn sanitize_floats(layer: &mut ClapDrumkitLayer) {
+    let default = ClapDrumkitLayer::default();
+    let fix = |value: &mut f32, default: f32| {
+        if !value.is_finite() {
+            *value = default;
+        }
+    };
+    for (value, default) in [
+        (&mut layer.lorand, default.lorand),
+        (&mut layer.hirand, default.hirand),
+        (&mut layer.gain_db, default.gain_db),
+        (&mut layer.pan, default.pan),
+        (&mut layer.width, default.width),
+        (&mut layer.tune_cents, default.tune_cents),
+        (&mut layer.off_fade_secs, default.off_fade_secs),
+        (&mut layer.start_delay_secs, default.start_delay_secs),
+        (
+            &mut layer.start_delay_random_secs,
+            default.start_delay_random_secs,
+        ),
+        (&mut layer.envelope_delay_secs, default.envelope_delay_secs),
+    ] {
+        fix(value, default);
+    }
+    layer.gain_db = layer
+        .gain_db
+        .clamp(-LAYER_GAIN_LIMIT_DB, LAYER_GAIN_LIMIT_DB);
+    layer.pan = layer.pan.clamp(-1.0, 1.0);
+    layer.width = layer.width.clamp(-1.0, 1.0);
+    layer.tune_cents = layer
+        .tune_cents
+        .clamp(-LAYER_TUNE_LIMIT_CENTS, LAYER_TUNE_LIMIT_CENTS);
+    for (value, default) in layer.velocity_gain.iter_mut().zip(default.velocity_gain) {
+        fix(value, default);
+    }
+    for (value, default) in layer.envelope.iter_mut().zip(default.envelope) {
+        fix(value, default);
+    }
+    for value in &mut layer.envelope_tensions {
+        fix(value, 0.0);
+    }
+    for f in &mut layer.filters {
+        for value in [
+            &mut f.cutoff_hz,
+            &mut f.resonance_db,
+            &mut f.gain_db,
+            &mut f.veltrack_cents,
+        ] {
+            fix(value, 0.0);
+        }
+    }
+    for e in &mut layer.eq {
+        for value in [
+            &mut e.freq_hz,
+            &mut e.bw_octaves,
+            &mut e.gain_db,
+            &mut e.vel2gain_db,
+            &mut e.vel2freq_hz,
+        ] {
+            fix(value, 0.0);
+        }
     }
 }
 
