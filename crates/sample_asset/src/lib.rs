@@ -591,19 +591,8 @@ impl PlaybackSource for LoopedSampleSource<'_> {
 // correct, and length-changing ops (trim/delete/insert) have no
 // index-remapping story in the read-time model.
 
-/// `data_len / channels`, guarded against `channels == 0` (clamped up
-/// to 1 first, same outcome as an explicit zero-check when `data_len`
-/// is also 0, which it always is in practice alongside a genuinely
-/// zero channel count). Every one of this file's own free editing
-/// functions below repeated `let channels = channels.max(1) as usize;
-/// let frame_count = data.len() / channels;` verbatim; consolidated
-/// here as the one place that computation is written, per an
-/// adversarial-review follow-up that went looking for exactly this
-/// kind of repeated-but-not-actually-buggy duplication before treating
-/// "add a primitive" and "fix a bug" as the same task (they weren't,
-/// here: none of these call sites could actually divide by zero,
-/// `.max(1)` already prevented it everywhere checked — see
-/// `plans/20260924.UntrustedInputHardening.md`'s own corrected finding).
+/// `data_len / channels` with a zero channel count read as 1, the one
+/// place the editing functions below compute their frame count.
 fn safe_frame_count(data_len: usize, channels: u16) -> usize {
     data_len / channels.max(1) as usize
 }

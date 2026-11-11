@@ -21,4 +21,9 @@ dependencies = [
  "alloc_counter",
  "delay_line",
  "fft",
+ "xorshift",
 ]
+
+[[package]]
+name = "xorshift"
+version = "0.1.0"

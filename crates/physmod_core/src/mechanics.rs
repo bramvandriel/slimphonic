@@ -7,7 +7,7 @@
 //! - the bow's hair noise: band-limited noise (1-4 kHz) whose level the
 //!   caller sets every sample from the bow's slip speed.
 
-use crate::xorshift::XorShift64Star;
+use xorshift::XorShift64Star;
 
 use std::f64::consts::PI;
 

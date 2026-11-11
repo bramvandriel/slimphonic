@@ -49,7 +49,7 @@ use crate::residual::{self, ResidualKey, ResidualTable};
 use crate::sympathetic::{self, Glide};
 use crate::units;
 use crate::waveguide_string::Termination;
-use crate::xorshift::XorShift64Star;
+use xorshift::XorShift64Star;
 
 mod governor;
 mod sleep;

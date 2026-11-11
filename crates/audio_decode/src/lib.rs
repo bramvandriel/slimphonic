@@ -248,6 +248,9 @@ pub fn decode_audio_file_cancellable(
     let src_rate = decoder
         .sample_rate()
         .ok_or("file contained no decodable audio")?;
+    if stereo_src.is_empty() {
+        return Err(NO_AUDIO_DATA.to_string());
+    }
     Ok(DecodedAudio {
         channels: 2,
         sample_rate: src_rate,
@@ -255,6 +258,10 @@ pub fn decode_audio_file_cancellable(
         non_finite_samples: decoder.non_finite_samples(),
     })
 }
+
+/// A decode that produced a rate but not one sample is an error, never a
+/// zero-length sample.
+const NO_AUDIO_DATA: &str = "file contained no audio data";
 
 /// The error text a cancelled decode returns; callers that cancelled on
 /// purpose match on it to stay quiet.
@@ -279,13 +286,20 @@ pub fn decode_mono_or_stereo(path: &Path) -> Result<DecodedAudio, String> {
     let mut decoder = AudioFileDecoder::open(path)?;
     let mut interleaved: Vec<f32> = Vec::new();
     let mut src_rate: Option<u32> = None;
-    let mut channels: usize = 1;
+    // Decided by the first packet; a later packet in another layout would
+    // mix layouts in one buffer, so it ends the decode with an error.
+    let mut channels: Option<usize> = None;
+    let mut layout_changed = false;
     while decoder
         .next_packet(|packet| {
             src_rate.get_or_insert(packet.sample_rate);
-            channels = packet.channels.clamp(1, 2);
+            let packet_channels = packet.channels.clamp(1, 2);
+            if *channels.get_or_insert(packet_channels) != packet_channels {
+                layout_changed = true;
+                return;
+            }
             for frame in packet.samples.chunks(packet.channels) {
-                if channels == 1 {
+                if packet_channels == 1 {
                     interleaved.push(frame[0]);
                 } else {
                     interleaved.push(frame[0]);
@@ -296,16 +310,19 @@ pub fn decode_mono_or_stereo(path: &Path) -> Result<DecodedAudio, String> {
         .is_some()
     {}
 
+    if layout_changed {
+        return Err("file changes its channel layout mid-stream".to_string());
+    }
     let src_rate = src_rate.ok_or("file contained no decodable audio")?;
     // `src_rate` alone doesn't guarantee `interleaved` is non-empty: a
     // decoded packet with a real spec but zero samples sets the rate and
     // leaves nothing, which would otherwise load silently as a zero-length
     // sample.
     if interleaved.is_empty() {
-        return Err("file contained no audio data".to_string());
+        return Err(NO_AUDIO_DATA.to_string());
     }
     Ok(DecodedAudio {
-        channels: channels as u16,
+        channels: channels.unwrap_or(1) as u16,
         sample_rate: src_rate,
         samples: interleaved,
         non_finite_samples: decoder.non_finite_samples(),
@@ -386,6 +403,7 @@ mod tests {
         let empty = dir.join("empty.wav");
         wav_writer::write_wav_f32(&empty, 2, 48_000, &[]).unwrap();
         assert!(decode_mono_or_stereo(&empty).is_err());
+        assert!(decode_audio_file(&empty).is_err());
         let junk = dir.join("junk.wav");
         std::fs::write(&junk, b"not audio at all").unwrap();
         assert!(decode_mono_or_stereo(&junk).is_err());

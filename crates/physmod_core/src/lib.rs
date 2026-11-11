@@ -36,4 +36,3 @@ pub mod state;
 pub mod sympathetic;
 pub mod units;
 pub mod waveguide_string;
-mod xorshift;

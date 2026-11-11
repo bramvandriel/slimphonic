@@ -36,6 +36,13 @@ impl XorShift64Star {
         (((self.next_u64() >> 32) * n as u64) >> 32) as u32
     }
 
+    /// Uniform in `[-1, 1)`, from the top 53 bits.
+    #[inline]
+    pub fn next_bipolar(&mut self) -> f64 {
+        let unit = (self.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64);
+        2.0 * unit - 1.0
+    }
+
     /// Uniform in `[0, 1)`, from the top 24 bits (an `f32` mantissa), so 1.0
     /// can never come out.
     #[inline]
@@ -82,6 +89,14 @@ mod tests {
         assert!(seen.iter().all(|&s| s));
         assert_eq!(r.next_below(0), 0);
         assert_eq!(r.next_below(1), 0);
+    }
+
+    #[test]
+    fn next_bipolar_stays_in_minus_one_to_one() {
+        let mut r = XorShift64Star::new(42);
+        assert!((0..1000)
+            .map(|_| r.next_bipolar())
+            .all(|x| (-1.0..1.0).contains(&x)));
     }
 
     #[test]

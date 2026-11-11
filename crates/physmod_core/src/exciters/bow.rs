@@ -6,7 +6,7 @@
 use super::ContactPort;
 use std::f64::consts::PI;
 
-use crate::xorshift::XorShift64Star;
+use xorshift::XorShift64Star;
 
 /// Elasto-plastic constants, verified against Willemsen et al. 2019,
 /// Table 1: s1 = 0.001 sqrt(s0) kg/s, s2 = 0.4 kg/s, mu_C = 0.3,

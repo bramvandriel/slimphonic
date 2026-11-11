@@ -13,6 +13,7 @@ publish = false
 delay_line = { path = "../delay_line" }
 # The residual FIR's partitioned convolution (in-repo, f32 radix-2).
 fft = { path = "../fft" }
+xorshift = { path = "../xorshift" }
 
 [dev-dependencies]
 alloc_counter = { path = "../alloc_counter" }

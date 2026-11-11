@@ -31,6 +31,7 @@ use std::f64::consts::PI;
 
 use crate::bridge::Template;
 use crate::canvas;
+use crate::instrument::db_to_gain;
 use crate::mics::SPEED_OF_SOUND;
 use crate::modal_bank::{ModalBank, ModeSpec, LISTENERS, MAX_MODES};
 use crate::params::MAX_RATTLES;
@@ -1789,10 +1790,6 @@ impl Body {
             }
         }
     }
-}
-
-fn db_to_gain(db: f64) -> f64 {
-    10f64.powf(db / 20.0)
 }
 
 #[cfg(test)]

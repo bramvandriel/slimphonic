@@ -48,7 +48,7 @@
 
 use std::f64::consts::PI;
 
-use crate::xorshift::XorShift64Star;
+use xorshift::XorShift64Star;
 
 /// The strain follower: two one-pole low-passes at this corner (Hz),
 /// inside plan 7's "< 20 Hz". One pole at 20 Hz left the rectified ring's

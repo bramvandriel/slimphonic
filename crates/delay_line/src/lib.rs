@@ -98,7 +98,9 @@ impl DelayLine {
     pub fn read_lagrange3(&self, delay_samples: f32) -> f32 {
         let len = self.buffer.len();
         let max = (len - 3) as f32;
-        let d = delay_samples.clamp(1.0, max);
+        // `max` then `min` (not `clamp`) so a NaN lands on 1.0; a NaN would
+        // floor to index 0 and underflow `i - 1` below.
+        let d = delay_samples.max(1.0).min(max);
         if d < 2.0 {
             let f = d - 1.0;
             return self.read_int(1) * (1.0 - f) + self.read_int(2) * f;
@@ -447,6 +449,8 @@ mod tests {
             );
         }
         assert_eq!(line.read_lagrange3(5.0), line.read_int(5));
+        // A NaN delay reads as the minimum delay instead of underflowing.
+        assert_eq!(line.read_lagrange3(f32::NAN), line.read_lagrange3(1.0));
     }
 
     #[test]
