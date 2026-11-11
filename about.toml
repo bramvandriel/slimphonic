@@ -1,0 +1,20 @@
+# cargo-about config for THIRD-PARTY-LICENSES.txt (scripts/ritual.sh licenses).
+# anything else is a stop-and-ask, never an addition to this list.
+accepted = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+
+# Our own crates (publish = false) are not third-party.
+[private]
+ignore = true

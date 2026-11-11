@@ -100,4 +100,7 @@ One dependency is not permissive: `symphonia`, the audio decoder behind
 `crates/audio_decode` (and so the Sampler and Drum Kit), is MPL-2.0, which is
 GPL-compatible and applies per file; it is used unmodified.
 
+The licences of all third-party crates are listed in `THIRD-PARTY-LICENSES.txt` (the app) and
+`plugins/<name>/THIRD-PARTY-LICENSES.txt` (each plugin), generated with `cargo-about`.
+
 VST is a registered trademark of Steinberg Media Technologies GmbH.

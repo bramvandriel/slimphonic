@@ -39,6 +39,10 @@ The smoke run plays the song once per audio backend, cpal then JACK, each `[smok
 its backend; a JACK run with no server is reported as skipped (`SLIMPHONIC_SMOKE_JACK=1` makes
 that a failure).
 
+After a dependency change, rerun `scripts/ritual.sh licenses` (needs `cargo-about` and the network)
+and commit the regenerated `THIRD-PARTY-LICENSES.txt` files; the ritual's `licences` step fails
+when they are stale and is skipped without `cargo-about`.
+
 Redirect the smoke run to a file rather than piping it: piping through
 `timeout` has silently dropped output before.
 

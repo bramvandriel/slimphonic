@@ -3,6 +3,7 @@ name = "slimphonic"
 version = "0.7.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
+publish = false
 
 [dependencies]
 eframe = { version = "0.34", default-features = false, features = ["glow", "wayland", "x11"] }
