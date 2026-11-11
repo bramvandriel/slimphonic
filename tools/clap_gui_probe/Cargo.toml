@@ -4,12 +4,10 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
-# Standalone, throwaway proof-of-concept for embedding a third-party CLAP
-# plugin's native GUI (via clap.gui, x11 API) into a window we own. Not part
-# of the main minimal_daw crate/workspace on purpose: this is step 1 of the
-# plugin-GUI roadmap ("prove native-window embedding once, standalone,
-# before touching clap_host.rs"), and pulling x11rb into the main app's
-# dependency tree isn't warranted until the technique is proven.
+# A standalone probe for a third-party CLAP plugin's native GUI: it embeds the plugin's
+# clap.gui (x11) window into a window of its own, so a misbehaving editor can be examined
+# without the app. Not part of the app's workspace on purpose: it pulls in x11rb, which the app
+# does not depend on.
 
 [dependencies]
 libloading = "0.8"

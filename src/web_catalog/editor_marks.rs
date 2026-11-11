@@ -2,7 +2,7 @@
 //! `set_parent`, VST3 view creation through `attached`) runs under a marker in the quarantine
 //! folder. One left at the next start means the process died inside the plugin's editor, so
 //! that plugin still loads and plays but its editor is not opened by itself until the user
-//! presses Retry in its window (or "try again" in the Web tab).
+//! presses Retry in its window (or "try again" in Manage plugins).
 //!
 //! The state lives per thread: the GUI thread installs it (`WebCatalog`), the wrapper windows
 //! and `NativeGuiAccess` read it there, and a test thread has a state of its own.

@@ -135,6 +135,20 @@ pub(crate) fn record_saved(record: &Record) {
     }
 }
 
+/// The record could not be saved: the data folders stay, marked `Kept` instead of `Installing`
+/// (whose next launch would delete them, presets included, as an unrecorded orphan).
+pub(crate) fn record_unsaved(record: &Record) {
+    for dir in &record.data_dirs {
+        if let Some(DataMarker::Installing { catalog_id, .. }) = read_marker(dir) {
+            let kept = DataMarker::Kept {
+                catalog_id,
+                files_listed: record.data_files.is_some(),
+            };
+            let _ = write_marker(dir, &kept);
+        }
+    }
+}
+
 fn process_alive(pid: u32) -> bool {
     pid != std::process::id() && crate::platform::process::is_alive(pid)
 }

@@ -163,6 +163,25 @@ fn a_changed_licence_url_asks_again() {
 }
 
 #[test]
+fn accepting_records_the_licence_url_that_was_shown_not_a_newer_one() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let rig = Rig::with_plugin();
+        let mut app = app_with(&rig, freeware(EULA));
+        install_row(&mut app, &ctx);
+        app.web_catalog.catalog = rig.catalog(freeware("https://vendor.example/eula-v2"));
+        click(&mut app, &ctx, "Accept and install");
+        assert_eq!(
+            crate::settings::load_accepted_licences()
+                .get("fake")
+                .map(String::as_str),
+            Some(EULA)
+        );
+        assert!(app.web_catalog.needs_confirmation("fake").is_some());
+    });
+}
+
+#[test]
 fn an_open_source_entry_installs_without_asking() {
     with_temp_config_home(|| {
         let ctx = crate::fonts::context();

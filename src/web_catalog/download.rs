@@ -107,6 +107,11 @@ pub(crate) fn download(
             ));
         }
         Ok(Err(ToolError::Cancelled)) => return Err(InstallError::Cancelled),
+        Ok(Err(e)) if resume && resume_refused(&e) => {
+            // The server cannot continue this file: the next try starts it over.
+            let _ = std::fs::remove_file(&part);
+            return Err(InstallError::Failed(e.to_string()));
+        }
         Ok(Err(e)) => return Err(InstallError::Failed(e.to_string())),
         Err(_) => return Err(InstallError::Failed("the download thread panicked".into())),
     };
@@ -118,6 +123,19 @@ pub(crate) fn download(
     progress(len);
     std::fs::rename(&part, req.dest)
         .map_err(|e| InstallError::Failed(format!("{}: {e}", req.dest.display())))
+}
+
+/// Whether curl failed because the server cannot resume the file (exit 33 range error, 36 bad
+/// resume): retrying the same partial file would fail the same way forever.
+fn resume_refused(e: &ToolError) -> bool {
+    matches!(
+        e,
+        ToolError::Failed {
+            tool: tools::Tool::Curl,
+            code: Some(33 | 36),
+            ..
+        }
+    )
 }
 
 /// curl's `-w` output is `<http code> <final url>`; a redirect may only have ended on an

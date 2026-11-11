@@ -179,3 +179,21 @@ fn a_hostile_suggestion_stays_in_its_folder() {
     assert_eq!(planned.folder, root.join("Splice/2026-10-30"));
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_pack_named_like_a_day_leaves_that_days_folder_standing() {
+    let root = temp_root("day_named_pack");
+    let service = root.join("Splice");
+    let today = service.join("2026-10-30");
+    let earlier = service.join("2026-10-29");
+    std::fs::create_dir_all(earlier.join("2026-10-30")).unwrap();
+    std::fs::create_dir_all(&today).unwrap();
+    std::fs::write(today.join("kick.wav"), b"RIFF").unwrap();
+    super::downloads::remove_earlier_copies(&today, "2026-10-30");
+    assert!(today.join("kick.wav").exists(), "today's folder survives");
+    assert!(
+        !earlier.join("2026-10-30").exists(),
+        "the earlier copy goes"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}

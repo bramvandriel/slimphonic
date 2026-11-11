@@ -40,7 +40,7 @@ impl SlimphonicApp {
             .map(|(p, _)| p)
             .filter(|p| p.is_instrument() == instruments)
             .collect();
-        // The daily catalogue check, as the Web tab's first draw does; cheap when not due.
+        // The daily catalogue check, as the web catalogue's first draw does; cheap when not due.
         let filter = self.browser_filters.get(self.left_tab).to_string();
         // Absent means absent: no catalogue on this system, no "From web" section.
         let (picks, others) = if crate::web_catalog::available_here() {

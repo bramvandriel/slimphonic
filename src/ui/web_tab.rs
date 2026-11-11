@@ -638,11 +638,12 @@ pub(super) fn show_install_question(
     )
 }
 
-/// Carries out the answer `button` to the install question about `id`.
-pub(super) fn answer_download(app: &mut SlimphonicApp, id: &str, button: usize) {
+/// Carries out the answer `button` to the question; the licence accepted is the URL it showed.
+pub(super) fn answer_download(app: &mut SlimphonicApp, question: &InstallQuestion, button: usize) {
     app.web_tab.pending_download = None;
     if button == 0 {
-        app.web_catalog.install_confirmed(id);
+        app.web_catalog
+            .install_confirmed(&question.id, question.licence_url.as_deref());
     }
 }
 
@@ -657,7 +658,7 @@ impl SlimphonicApp {
             return;
         };
         if let Some(button) = show_install_question(ctx, &question) {
-            answer_download(self, &question.id, button);
+            answer_download(self, &question, button);
         }
     }
 }

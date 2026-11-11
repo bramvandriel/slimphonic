@@ -1,7 +1,7 @@
-//! Proof-of-concept: load a third-party CLAP plugin, ask it for its
+//! Probe: load a third-party CLAP plugin, ask it for its
 //! `clap.gui` (x11) extension, hand it a plain X11 window we own, and pump
 //! just enough of a host to keep it alive (timer-support, thread-check).
-//! Deliberately standalone and disposable — see Cargo.toml's comment.
+//! Deliberately standalone — see Cargo.toml's comment.
 //!
 //! Usage: cargo run -- [path/to/plugin.clap] [plugin-id]
 //! With no args, defaults to ~/.clap/Vital.clap and its first plugin.

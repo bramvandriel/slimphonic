@@ -79,7 +79,7 @@ struct SettingsFile {
     /// missing, so they can be edited by hand (no UI).
     #[serde(default)]
     track_layout: Option<TrackLayoutConfig>,
-    /// What the Web tab installed, so an uninstall removes exactly those files.
+    /// What the web catalogue installed, so an uninstall removes exactly those files.
     #[serde(default)]
     web_installed: Vec<Record>,
     /// The vendor licence the user accepted per free closed-source catalogue entry
@@ -364,7 +364,7 @@ pub(crate) struct PluginPrefsState {
     pub keep_on_one_core: Vec<String>,
 }
 
-/// One plugin the Web tab installed: the files it placed (a `.clap`/`.vst3` file or bundle
+/// One plugin the web catalogue installed: the files it placed (a `.clap`/`.vst3` file or bundle
 /// directory, and its companions), by format. Written by the app side only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Record {
@@ -1133,7 +1133,7 @@ pub(crate) fn load_input_record_offsets() -> std::collections::HashMap<String, i
         .collect()
 }
 
-/// What the Web tab installed. Only `app_web_catalog.rs` calls the save.
+/// What the web catalogue installed. Only `app_web_catalog.rs` calls the save.
 pub(crate) fn load_web_installed() -> Vec<Record> {
     read_settings_or_default().web_installed
 }

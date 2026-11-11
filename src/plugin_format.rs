@@ -82,7 +82,7 @@ pub(crate) struct FormatSpec {
     /// The plugin has a GUI of its own that can move its parameters, so the param poll reads
     /// them back.
     pub has_own_gui: bool,
-    /// How the Web tab's catalogue installs this format; `None` when it lists none.
+    /// How the web catalogue's catalogue installs this format; `None` when it lists none.
     pub catalogue: Option<CatalogueSpec>,
 }
 

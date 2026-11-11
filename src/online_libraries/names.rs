@@ -110,7 +110,10 @@ pub(crate) fn unique_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     (2..)
         .map(|n| {
             let suffix = format!(" ({n})");
-            let stem = shorten(stem, MAX_NAME_BYTES - suffix.len() - ext.len() - 1);
+            let stem = shorten(
+                stem,
+                MAX_NAME_BYTES.saturating_sub(suffix.len() + ext.len() + 1),
+            );
             if ext.is_empty() {
                 format!("{stem}{suffix}")
             } else {

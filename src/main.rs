@@ -1412,7 +1412,7 @@ struct SlimphonicApp {
     /// (`app_inputs::poll_pending_input_connects`) so the actual Pulse
     /// connect never happens on the GUI thread.
     pending_input_connects: Vec<app_inputs::PendingInputConnect>,
-    /// The Web tab's catalogue, installs and records (`app_web_catalog.rs`).
+    /// The web catalogue: the catalogue, installs and records (`app_web_catalog.rs`).
     pub(crate) web_catalog: app_web_catalog::WebCatalog,
     /// The Online libraries' window and web child (`app_online_libraries.rs`).
     pub(crate) online: Arc<Mutex<app_online_libraries::OnlineLibraries>>,
@@ -1431,7 +1431,7 @@ struct SlimphonicApp {
     left_tab_prev: ui::LeftTab,
     /// The Browser's search text, one per tab (`ui::BrowserFilters`).
     browser_filters: ui::BrowserFilters,
-    /// The Web tab's Show all, selection and pending download confirmation.
+    /// The web catalogue's Show all, selection and pending download confirmation.
     web_tab: ui::WebTabState,
     /// Whether keypresses act on the Browser: set by clicks inside it,
     /// cleared by clicks elsewhere. Without it, Enter confirming a rename
@@ -2302,6 +2302,7 @@ impl eframe::App for SlimphonicApp {
         if let Some(audio) = &self.audio {
             audio.stop_at(self.transport_start.start_beat);
         }
+        self.abandon_export();
         self.takes.finish_takes_for_exit();
         self.purge_parked_samples();
         self.graceful_shutdown_plugins();

@@ -18,6 +18,9 @@ use crate::load_safety::load_guarded;
 
 /// The most a picture download may be (curl's `--max-filesize` and a check after).
 pub(crate) const MAX_DOWNLOAD_BYTES: u64 = 8 * 1024 * 1024;
+/// A picture is small: a server that keeps sending without a Content-Length (so curl's own size
+/// limit never fires) is stopped by time, not by the disk filling.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// A decoded picture's long side is brought down to this.
 pub(crate) const MAX_SIDE: u32 = 512;
 /// The cache folder is trimmed, oldest first, to this.
@@ -86,7 +89,8 @@ pub(crate) fn fetch(
         max_bytes: MAX_DOWNLOAD_BYTES,
         resume: false,
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?
+    .with_timeout(FETCH_TIMEOUT);
     if let Err(e) = ctx.run(curl) {
         let _ = std::fs::remove_file(&part);
         return Err(e.to_string());

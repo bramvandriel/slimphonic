@@ -23,13 +23,13 @@ pub(crate) const RECORD: &str = "●";
 pub(crate) const FOLD_OPEN: &str = "▾";
 /// A folded-closed entry in the automation targets dialog and Browser folders.
 pub(crate) const FOLD_CLOSED: &str = "▸";
-/// Warnings: the top bar, a track's missing-source mark, the sidechain notice, the Web tab.
+/// Warnings: the top bar, a track's missing-source mark, the sidechain notice, the web catalogue.
 pub(crate) const WARNING: &str = "⚠";
-/// Installed / done in the Web tab.
+/// Installed / done in the web catalogue.
 pub(crate) const DONE: &str = "✔";
-/// An update is available in the Web tab.
+/// An update is available in the web catalogue.
 pub(crate) const UPDATE: &str = "⬆";
-/// A download in progress in the Web tab.
+/// A download in progress in the web catalogue.
 pub(crate) const DOWNLOAD: &str = "⬇";
 /// The Browser pickers' "up one directory" button.
 pub(crate) const UP_DIR: &str = "⬆";
@@ -39,7 +39,7 @@ pub(crate) const BACK: &str = "⬅";
 pub(crate) const FORWARD: &str = "➡";
 /// A drum kit: the Drum Kit's kit picker.
 pub(crate) const DRUM_KIT: &str = "▣";
-/// The Web tab's editor's pick.
+/// The web catalogue's editor's pick.
 pub(crate) const STAR: &str = "★";
 /// A generated MIDI clip (a step-grid): Browser generator rows and the lane's clip name.
 pub(crate) const GENERATED: &str = "▦";

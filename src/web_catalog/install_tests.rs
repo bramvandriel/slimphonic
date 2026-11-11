@@ -528,6 +528,27 @@ fn a_download_past_the_size_limit_is_killed_and_removed() {
 }
 
 #[test]
+fn a_resume_the_server_cannot_continue_deletes_the_partial_so_the_next_try_starts_over() {
+    let dir = TempDir::new();
+    let fakes = FakeTools::new().script(Tool::Curl, "exit 33");
+    let ctx = ToolCtx {
+        path: Some(fakes.path_env()),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let dest = dir.path().join("a.bin");
+    let part = dir.path().join("a.bin.part");
+    std::fs::write(&part, b"half").unwrap();
+    let req = Download {
+        url: URL,
+        dest: &dest,
+        size_bytes: 100,
+        hosts: &GITHUB_ASSET_HOSTS,
+    };
+    assert!(download::download(&ctx, &req, &|_| {}).is_err());
+    assert!(!part.exists());
+}
+
+#[test]
 fn progress_reports_the_growing_file() {
     let dir = TempDir::new();
     let fakes = FakeTools::new().script(
@@ -1215,6 +1236,21 @@ fn a_new_data_folder_is_marked_until_the_record_is_saved() {
 }
 
 #[test]
+fn a_record_that_could_not_be_saved_keeps_its_data_folder_through_the_next_sweep() {
+    let rig = uhe_rig();
+    let plan = rig.plan(&uhe_catalog(&rig), &[]);
+    let record = install(&plan, &Arc::new(AtomicBool::new(false)), &|_| {}).unwrap();
+    record_unsaved(&record);
+    assert!(matches!(
+        read_marker(&rig.data.join("Z")),
+        Some(DataMarker::Kept { .. })
+    ));
+    // A later launch, whose pid differs from the installer's, finds no record for it.
+    sweep_orphaned_data(&rig.data, &[]);
+    assert!(rig.data.join("Z/Presets").exists());
+}
+
+#[test]
 fn a_failed_install_takes_its_new_data_folder_with_it() {
     let rig = Rig::new(|pre| {
         let z = pre.join("Z");
@@ -1578,8 +1614,20 @@ fn sweep_removes_our_dead_leftovers_and_nothing_else() {
     std::fs::write(dir.path().join("Real.clap"), b"x").unwrap();
     let alive = format!("Live.clap.{}.tmp", std::process::id());
     std::fs::write(dir.path().join(&alive), b"x").unwrap();
-    sweep_leftovers(&[dir.path().to_path_buf(), PathBuf::from("/nonexistent")]);
+    sweep_leftovers(
+        &[dir.path().to_path_buf(), PathBuf::from("/nonexistent")],
+        &[],
+    );
     assert_eq!(names_in(dir.path()), ["Real.clap", "keep.tmp"]);
+}
+
+#[test]
+fn sweep_in_a_data_root_takes_dead_staging_folders_not_files() {
+    let root = TempDir::new();
+    std::fs::create_dir_all(root.path().join("Presets.4000000000.tmp/inner")).unwrap();
+    std::fs::write(root.path().join("notes.4000000000.tmp"), b"x").unwrap();
+    sweep_leftovers(&[], &[root.path().to_path_buf()]);
+    assert_eq!(names_in(root.path()), ["notes.4000000000.tmp"]);
 }
 
 #[test]
@@ -1603,11 +1651,16 @@ fn the_archive_cache_evicts_oldest_first_and_never_the_current_one() {
     let middle = make("b", "b.tgz", 400, 200);
     let current = make("c", "c.tgz", 400, 500);
     let part = make("d", "d.tgz.part", 400, 900);
+    let orphan = make("e", "e.tgz.part", 10, 3 * 24 * 3600);
     evict_cache(cache.path(), &current, 900);
     assert!(!oldest.exists(), "the oldest other archive goes first");
     assert!(middle.exists());
     assert!(current.exists(), "the archive just used stays however old");
     assert!(part.exists(), "partials are not cache");
+    assert!(
+        !orphan.exists(),
+        "a partial untouched for days is an orphan"
+    );
     evict_cache(cache.path(), &current, 0);
     assert!(!middle.exists());
     assert!(current.exists());

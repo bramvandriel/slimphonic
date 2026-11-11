@@ -135,7 +135,7 @@ pub(crate) struct License {
 }
 
 /// The catalogue lists open-source plugins and free closed-source ones (freeware,
-/// donationware); the Web tab keeps the two apart and badges the second kind.
+/// donationware); the catalogue UI keeps the two apart and badges the second kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum LicenseKind {

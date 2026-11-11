@@ -171,3 +171,13 @@ fn the_extension_survives_a_long_reserved_name() {
     let cleaned = clean_file_name(&long);
     assert!(cleaned.len() <= MAX_NAME_BYTES && cleaned.ends_with(".wav"));
 }
+
+#[test]
+fn a_unique_name_of_a_name_that_is_nearly_all_extension_does_not_underflow() {
+    let name = format!("a.{}", "b".repeat(197));
+    let next = unique_name(&name, |n| n == name);
+    assert!(
+        next.ends_with(" (2).".to_string().as_str()) || next.contains("(2)"),
+        "{next}"
+    );
+}

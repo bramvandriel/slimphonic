@@ -17,7 +17,7 @@ pub(in crate::ui) fn open_url(ctx: &egui::Context, url: &str) -> Result<(), Stri
 }
 
 /// Starts the plugin drag (onto a track, the Filters & Effects pane or the track area) when
-/// `response` begins one; shared by the Instruments/Effects rows and the Web tab's.
+/// `response` begins one; shared by the Instruments/Effects rows and the web catalogue's.
 pub(in crate::ui) fn begin_plugin_drag(
     response: &egui::Response,
     plugin: &AnyPluginInfo,
@@ -76,8 +76,8 @@ pub(super) fn plugin_row_hover(plugin: &AnyPluginInfo, hidden_by: Option<HiddenB
 /// "Browse for more". A click selects (the caller updates its state);
 /// the caller classifies the click with `list_click` for the tab's own
 /// double-click action. The right-click menu is Hide/Unhide, a Category submenu for a
-/// non-bundled instrument, plus Uninstall for a plugin the Web tab installed; the
-/// Manual/Website/Support links live in the Web tab's inspector.
+/// non-bundled instrument, plus Uninstall for a plugin the web catalogue installed; the
+/// Manual/Website/Support links live in the web catalogue's inspector.
 pub(super) fn plugin_row_ui(
     ui: &mut egui::Ui,
     plugin: &AnyPluginInfo,

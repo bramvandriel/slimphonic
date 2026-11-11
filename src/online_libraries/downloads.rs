@@ -168,7 +168,10 @@ pub(crate) fn remove_earlier_copies(day_folder: &Path, name: &str) {
             let _ = std::fs::remove_file(&path);
         }
     };
-    remove(service.join(name));
+    // A pack named like a day ("2026-11-10.zip") would delete that day's whole folder.
+    if !is_day_folder(name) {
+        remove(service.join(name));
+    }
     for entry in std::fs::read_dir(service).into_iter().flatten().flatten() {
         let path = entry.path();
         if path != day_folder && path.is_dir() && is_day(&path) {

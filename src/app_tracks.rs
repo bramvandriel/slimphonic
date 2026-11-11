@@ -333,7 +333,7 @@ impl SlimphonicApp {
 
     /// Walks the plugin directories again (every format) and refreshes what the Browser lists, so a plugin copied
     /// in while the app runs shows up without a restart. Tracks already
-    /// holding a plugin keep their loaded instance. The Web tab's view of what is installed
+    /// holding a plugin keep their loaded instance. The web catalogue's view of what is installed
     /// follows every rescan.
     pub(crate) fn rescan_plugins(&mut self) {
         for format in crate::plugin_format::current_formats() {
@@ -349,7 +349,7 @@ impl SlimphonicApp {
     }
 
     /// The library path of every plugin a track or an effect chain (Master's too) has loaded,
-    /// so the Web tab can refuse to remove a file that is in use.
+    /// so the web catalogue can refuse to remove a file that is in use.
     pub(crate) fn plugin_paths_in_use(&self) -> Vec<PathBuf> {
         let chain_paths = |chain: &effects::EffectChain| -> Vec<PathBuf> {
             chain

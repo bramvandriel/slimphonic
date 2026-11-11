@@ -92,7 +92,7 @@ pub(super) fn missing_panel(
         }
         if install
             && pill_button(ui, "Install")
-                .on_hover_text("Show it in the Web tab")
+                .on_hover_text("Show it in Manage plugins")
                 .clicked()
         {
             picked = Some(MissingAction::Install);

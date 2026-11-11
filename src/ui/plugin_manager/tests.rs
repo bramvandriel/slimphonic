@@ -36,7 +36,7 @@ fn record_of(entry: &Entry, file: &str) -> Record {
 }
 
 /// The embedded catalogue's first two entries with a CLAP id that downloads: the first
-/// installed by the Web tab, the second by the system; plus a plugin no entry lists (twice:
+/// installed by the web catalogue, the second by the system; plus a plugin no entry lists (twice:
 /// two files, one id), a bundled one and a LADSPA effect.
 struct Fixture {
     app: SlimphonicApp,

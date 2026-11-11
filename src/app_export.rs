@@ -256,6 +256,27 @@ impl SlimphonicApp {
         }
     }
 
+    /// Quit, mid-export: cancels the running export and lets the same polls that end a
+    /// cancelled one finish it (a real-time pass's take tracks and files removed, the render
+    /// thread joined, its temporary folder gone), so nothing of the export is saved or left
+    /// behind. `false` when it has not ended within `EXPORT_ABANDON_WAIT`.
+    pub(crate) fn abandon_export(&mut self) -> bool {
+        let Some(mut dlg) = self.export_dialog.take() else {
+            return true;
+        };
+        self.cancel_export_run(&mut dlg);
+        self.export_dialog = Some(dlg);
+        let give_up = std::time::Instant::now() + EXPORT_ABANDON_WAIT;
+        while self.export_dialog.as_ref().is_some_and(|d| d.is_running()) {
+            if std::time::Instant::now() >= give_up {
+                return false;
+            }
+            self.poll_export();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        true
+    }
+
     /// Once a frame: moves a running export on, from the render to the
     /// output stage to the report.
     pub(crate) fn poll_export(&mut self) {
@@ -359,6 +380,8 @@ impl SlimphonicApp {
     }
 }
 
+/// How long a quit waits for a cancelled export to wind down.
+const EXPORT_ABANDON_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long the take tracks may take to connect to their inputs before the pass is given up.
 const PASS_CONNECT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long a started pass waits for a take to begin once the transport plays.
@@ -690,6 +713,68 @@ pub(crate) mod live_support {
 mod tests {
     use crate::audio_backend::fake::FakeBackend;
     use crate::SlimphonicApp;
+
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn quitting_mid_render_ends_the_render_and_removes_its_temporary_folder() {
+        use crate::ui::export_ui::{ExportDialog, RenderRun, Stage};
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("slimphonic-abandon-export-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&scratch.0);
+        let (backend, _driver) = FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        let temp_dir = crate::audio::render_temp_dir(&scratch.0);
+        let progress = app
+            .audio
+            .as_mut()
+            .unwrap()
+            .begin_render(crate::audio::RenderJob {
+                start_beats: 0.0,
+                end_beats: 100_000.0,
+                tail: crate::audio::TailMode::Cut,
+                temp_dir: temp_dir.clone(),
+                master: true,
+                stems: Vec::new(),
+                stems_through_master: false,
+                paced_by: None,
+            })
+            .expect("the render starts");
+        assert!(temp_dir.exists());
+        let mut dlg = ExportDialog::new(&Default::default(), &app.export_context());
+        dlg.stage = Stage::Rendering(RenderRun {
+            progress,
+            request: crate::export_pipeline::ExportRequest {
+                formats: Vec::new(),
+                sample_rate: 48_000,
+                dither: crate::export_pipeline::DitherMode::Off,
+                normalise: crate::export_pipeline::Normalise::Off,
+                tags: Default::default(),
+                out_dir: scratch.0.clone(),
+                name: "x".to_string(),
+                master: true,
+                stems: Vec::new(),
+            },
+            offline_plugins: false,
+            cancelling: false,
+            pass: None,
+        });
+        app.export_dialog = Some(dlg);
+        assert!(app.abandon_export());
+        assert!(!app.audio.as_ref().unwrap().is_rendering());
+        assert!(!temp_dir.exists(), "the render's folder is gone");
+        assert!(
+            app.abandon_export(),
+            "nothing running is nothing to wait for"
+        );
+    }
 
     #[test]
     fn recording_blocks_export() {

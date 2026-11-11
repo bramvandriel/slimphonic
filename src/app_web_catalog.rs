@@ -1,4 +1,4 @@
-//! The Web tab's session model: the catalogue, one `InstallJob` per entry being installed or
+//! The web catalogue's session model: the catalogue, one `InstallJob` per entry being installed or
 //! removed, and what to show for each entry (`status_of`). The only place the install records
 //! in the settings file are written, and the only caller of `rescan_plugins` for an install.
 //! The worker thread (`web_catalog/worker.rs`) never touches the app; `poll` is where its
@@ -7,7 +7,7 @@
 //!
 //! `plans/20261009.WebPluginCatalog.md` sections 2.3 and 3.
 
-// The Web tab (C7) is the caller of most of this.
+// The Manage plugins dialog and the Browser are the callers of most of this.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -245,8 +245,8 @@ impl WebCatalog {
         crate::web_catalog::install::sweep_leftovers(
             &PluginFormat::catalogue_formats()
                 .filter_map(|f| f.target_dir().ok())
-                .chain(data_roots.iter().cloned())
                 .collect::<Vec<_>>(),
+            &data_roots,
         );
         let records = settings::load_web_installed();
         #[cfg(not(test))]
@@ -526,7 +526,7 @@ impl WebCatalog {
         editor_marks::forget(&files);
     }
 
-    /// Whether the Web tab installed `catalog_id` (it has an install record).
+    /// Whether the web catalogue installed `catalog_id` (it has an install record).
     pub(crate) fn is_recorded(&self, catalog_id: &str) -> bool {
         self.records.iter().any(|r| r.catalog_id == catalog_id)
     }
@@ -645,21 +645,23 @@ impl WebCatalog {
         if let Some(ask) = self.needs_confirmation(catalog_id) {
             return Some(ask);
         }
-        self.install_confirmed(catalog_id);
+        self.install_confirmed(catalog_id, None);
         None
     }
 
-    /// Records that the user accepted the entry's licence at its current URL.
-    fn accept_licence(&mut self, catalog_id: &str) {
+    /// Records that the user accepted the entry's licence at `shown` (the URL the question
+    /// offered; the entry's current one when nothing was asked).
+    fn accept_licence(&mut self, catalog_id: &str, shown: Option<&str>) {
         let Some(entry) = self.catalog.entry(catalog_id) else {
             return;
         };
+        let url = shown.unwrap_or(&entry.license.url);
         if entry.license.kind != LicenseKind::FreeClosedSource
-            || self.accepted_licences.get(catalog_id) == Some(&entry.license.url)
+            || self.accepted_licences.get(catalog_id).map(String::as_str) == Some(url)
         {
             return;
         }
-        let url = entry.license.url.clone();
+        let url = url.to_string();
         self.accepted_licences.insert(catalog_id.to_string(), url);
         if let Err(why) = settings::save_accepted_licences(&self.accepted_licences) {
             self.pending_events.push(WebEvent::Failed {
@@ -670,8 +672,8 @@ impl WebCatalog {
     }
 
     /// The install after the user said yes (or nothing needed asking).
-    pub(crate) fn install_confirmed(&mut self, catalog_id: &str) {
-        self.accept_licence(catalog_id);
+    pub(crate) fn install_confirmed(&mut self, catalog_id: &str, shown_licence: Option<&str>) {
+        self.accept_licence(catalog_id, shown_licence);
         if self.job_of(catalog_id).is_some_and(|j| j.state.is_active()) {
             return;
         }
@@ -762,7 +764,7 @@ impl WebCatalog {
         matches!(self.images.get(catalog_id), Some(ImageSlot::Loading))
     }
 
-    /// The Web tab calls this as it draws: the signed catalogue check, at most once a day
+    /// The catalogue UI calls this as it draws: the signed catalogue check, at most once a day
     /// (across runs, by the stamp file) and never two at once.
     pub(crate) fn refresh_catalog_if_due(&mut self) {
         let Some(source) = &self.refresh else { return };
@@ -887,7 +889,10 @@ impl WebCatalog {
                     self.set_state(&catalog_id, JobState::Installed(record.clone()));
                     events.push(WebEvent::Installed { catalog_id });
                     match self.save_records(WriteKind::User) {
-                        Some(failed) => events.push(failed),
+                        Some(failed) => {
+                            crate::web_catalog::install::record_unsaved(&record);
+                            events.push(failed);
+                        }
                         // Saved: the record now covers its data folder, not the marker.
                         None => crate::web_catalog::install::record_saved(&record),
                     }

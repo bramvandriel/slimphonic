@@ -2100,6 +2100,12 @@ impl SlimphonicApp {
     }
 
     fn answer_quit_question(&mut self, ctx: &egui::Context, answer: usize) {
+        // An export's temporary take tracks must not reach the saved project.
+        if answer == 0 && !self.abandon_export() {
+            self.status
+                .error("An export is still stopping; quit again in a moment.");
+            return;
+        }
         match (self.save.home.is_unsaved(), answer) {
             (false, 0) => match self.save_project(crate::app_state::SaveTier::Manual) {
                 Ok(_) => self.quit_now(ctx),

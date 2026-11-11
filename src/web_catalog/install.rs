@@ -30,7 +30,9 @@ use super::data_folder::{
     data_file_path_ok, merge_previous_data_files, place_data, remove_data_files, write_marker,
     DataMarker,
 };
-pub(crate) use super::data_folder::{data_root, data_roots, plugin_home, record_saved, KeptFolder};
+pub(crate) use super::data_folder::{
+    data_root, data_roots, plugin_home, record_saved, record_unsaved, KeptFolder,
+};
 // Only the Linux install tests (and the app) call the start-up sweep.
 #[cfg(any(not(test), target_os = "linux"))]
 pub(crate) use super::data_folder::sweep_orphaned_data;
@@ -818,13 +820,32 @@ pub(super) fn remove_path(path: &Path) -> std::io::Result<()> {
 // ---- archive cache --------------------------------------------------------------------
 
 /// Deletes the oldest cached archives (`<cache>/<id>/<file>`, never `keep`, never a partial
-/// download or a lock) until the rest fit in `limit` bytes.
+/// download or a lock) until the rest fit in `limit` bytes. A partial download untouched for
+/// `ORPHAN_PART_AGE` (a stalled download ends within a minute) is an orphan and goes too.
 pub(crate) fn evict_cache(cache_dir: &Path, keep: &Path, limit: u64) {
     let mut files = Vec::new();
     for dir in std::fs::read_dir(cache_dir).into_iter().flatten().flatten() {
         collect_cached_files(&dir.path(), &mut files);
+        remove_orphaned_parts(&dir.path());
     }
     evict_oldest_first(files, keep, limit);
+}
+
+const ORPHAN_PART_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+fn remove_orphaned_parts(dir: &Path) {
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = file.metadata().ok().is_some_and(|m| {
+            m.is_file()
+                && m.modified()
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > ORPHAN_PART_AGE)
+        });
+        if old && file.file_name().to_string_lossy().ends_with(".part") {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
 }
 
 /// A cached file: when it was written, its size, where it is.
@@ -994,14 +1015,20 @@ pub(crate) fn leftover_pid(name: &str) -> Option<u32> {
 }
 
 /// At launch: removes `<name>.<pid>.tmp` files and folders an install that died left in the
-/// plugin folders. Only names of that exact shape, and not one whose process is still alive.
-pub(crate) fn sweep_leftovers(target_dirs: &[PathBuf]) {
-    for dir in target_dirs {
+/// plugin folders, and `<name>.<pid>.tmp` folders (a data folder's staging copy; a user's file of
+/// that shape is not ours) in the data roots. Only names of that exact shape, and not one whose
+/// process is still alive.
+pub(crate) fn sweep_leftovers(target_dirs: &[PathBuf], data_roots: &[PathBuf]) {
+    let folders_only = data_roots.iter().map(|d| (d, true));
+    for (dir, folders_only) in target_dirs.iter().map(|d| (d, false)).chain(folders_only) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Some(pid) = leftover_pid(&name) else {
                 continue;
             };
+            if folders_only && !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
             let alive = pid != std::process::id() && process::is_alive(pid);
             if !alive {
                 let _ = remove_path(&entry.path());

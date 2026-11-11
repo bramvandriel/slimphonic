@@ -2,7 +2,7 @@
 //! scan found and every catalogue entry as a tree on the left (Instruments, Effects, Both,
 //! each split by who installed it), the selected one's details on the right. A catalogue
 //! entry shows the inspector's own content and buttons (`web_inspector`), acting through
-//! the Web tab's `apply` like the row menu does; a plugin the catalogue does not list shows
+//! the Manage plugins dialog's `apply` like the row menu does; a plugin the catalogue does not list shows
 //! what the scan knows of it. Slimphonic's bundled plugins are not listed: there is nothing
 //! to manage about them.
 
@@ -558,7 +558,7 @@ impl SlimphonicApp {
             }
         }
         if let (Some(question), Some(button)) = (question, answer) {
-            answer_download(self, &question.id, button);
+            answer_download(self, &question, button);
         }
         if close {
             self.web_tab.manager = None;
