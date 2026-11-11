@@ -270,6 +270,12 @@ pub(crate) fn safe_members(members: &[Member], wanted: &Wanted) -> Result<Vec<Sa
     Ok(kept)
 }
 
+fn has_octal_escape(name: &str) -> bool {
+    name.as_bytes()
+        .windows(4)
+        .any(|w| w[0] == b'\\' && w[1..].iter().all(|b| (b'0'..=b'7').contains(b)))
+}
+
 /// What refuses an archive whatever is wanted from it: too many members, a member name that
 /// could land outside the destination, a declared size past the expansion cap.
 fn check_listing(members: &[Member], archive_size: u64) -> Result<(), String> {
@@ -281,8 +287,14 @@ fn check_listing(members: &[Member], archive_size: u64) -> Result<(), String> {
     if let Some(m) = members.iter().find(|m| {
         m.path.starts_with('/') || m.path.contains('\\') || m.path.split('/').any(|c| c == "..")
     }) {
+        // Without a UTF-8 locale `tar` lists `é` as `\303\251`; say so instead of blaming the pack.
+        let hint = if has_octal_escape(&m.path) {
+            " (the tools list non-ASCII names as escapes without a UTF-8 locale: install one)"
+        } else {
+            ""
+        };
         return Err(format!(
-            "the archive has an unsafe member name {:?}",
+            "the archive has an unsafe member name {:?}{hint}",
             m.path
         ));
     }

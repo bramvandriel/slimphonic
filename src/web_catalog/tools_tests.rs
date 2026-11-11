@@ -700,7 +700,7 @@ fn the_child_gets_a_clean_environment_and_no_stdin() {
         assert!(allowed.contains(&name), "leaked {name}");
     }
     assert!(names.lines().any(|n| n == "PATH"));
-    assert_eq!(rest, "C\n---\n0\n", "LC_ALL=C and stdin at EOF");
+    assert_eq!(rest, "C.UTF-8\n---\n0\n", "LC_ALL=C.UTF-8 and stdin at EOF");
 }
 
 #[test]
@@ -767,7 +767,7 @@ fn octal(field: &mut [u8], value: u64) {
 }
 
 /// A ustar archive of (name, content) files, one directory entry first.
-fn tar_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn tar_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
     let header = |name: &str, size: usize, kind: u8| {
         let mut h = [0u8; 512];
         h[..name.len()].copy_from_slice(name.as_bytes());
@@ -839,7 +839,7 @@ fn real_tar_failure_is_reported() {
 }
 
 /// An `ar` archive (what a .deb is) of (name, content) members.
-fn ar_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn ar_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = b"!<arch>\n".to_vec();
     for (name, data) in files {
         let header = format!(
@@ -906,7 +906,9 @@ pub(crate) fn zip_bytes(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
         let offset = out.len() as u32;
         let crc = crc32(data);
         let mut local = Vec::new();
-        local.extend_from_slice(&[0x50, 0x4b, 3, 4, 10, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+        // General-purpose bit 11 marks the name as UTF-8, as every modern zip writer does.
+        let flags = if name.is_ascii() { 0u8 } else { 8 };
+        local.extend_from_slice(&[0x50, 0x4b, 3, 4, 10, 0, 0, flags, 0, 0, 0, 0, 0x21, 0]);
         for v in [crc, data.len() as u32, data.len() as u32] {
             local.extend_from_slice(&v.to_le_bytes());
         }
@@ -916,7 +918,9 @@ pub(crate) fn zip_bytes(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(data);
 
-        central.extend_from_slice(&[0x50, 0x4b, 1, 2, 0x1e, 3, 10, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+        central.extend_from_slice(&[
+            0x50, 0x4b, 1, 2, 0x1e, 3, 10, 0, 0, flags, 0, 0, 0, 0, 0x21, 0,
+        ]);
         for v in [crc, data.len() as u32, data.len() as u32] {
             central.extend_from_slice(&v.to_le_bytes());
         }

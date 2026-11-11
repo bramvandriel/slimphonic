@@ -1,6 +1,7 @@
 //! Tests for `archive.rs`: the pure member filter on hand-written listings, the after-extraction
 //! check on real directories, and `extract_members` against a fake `tar` that misbehaves.
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -488,4 +489,123 @@ fn a_symlink_inside_a_zip_bundle_still_refuses_the_archive() {
     let plugins = globs(&["B.clap"]);
     let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
     assert!(why.contains("link or device"), "{why}");
+}
+
+// ---- non-ASCII member names, through the real tools ---------------------------------------
+
+const ACCENTED: &str = "pkg/Café.clap";
+
+/// Lists, filters, extracts and verifies `archive` with the real tools; the accented member
+/// must land under its UTF-8 name.
+fn assert_accented_member_installs(work: &TempDir, archive: &Path, kind: Archive) {
+    let ctx = ToolCtx {
+        path: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let scratch = work.path().join("scratch");
+    let archive = ArchiveRef {
+        path: archive,
+        kind,
+        scratch: &scratch,
+    };
+    let members = list_members(&ctx, &archive).unwrap();
+    let plugins = globs(&["pkg/*.clap"]);
+    let kept = safe_members(&members, &wanted(&plugins, &[])).unwrap();
+    let dest = work.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    extract_members(&ctx, &archive, &kept, &dest).unwrap();
+    assert_eq!(std::fs::read(dest.join(ACCENTED)).unwrap(), b"CLAP");
+}
+
+fn tar_with_accent() -> Vec<u8> {
+    super::tools_tests::tar_bytes(&[(ACCENTED, b"CLAP")])
+}
+
+#[test]
+fn a_tarball_with_an_accented_member_lists_and_extracts() {
+    if super::tools::which(Tool::Tar).is_none() {
+        return;
+    }
+    let work = TempDir::new();
+    let tar = work.path().join("a.tar");
+    std::fs::write(&tar, tar_with_accent()).unwrap();
+    assert_accented_member_installs(&work, &tar, Archive::TarGz);
+}
+
+#[test]
+fn a_zip_with_an_accented_member_lists_and_extracts() {
+    if super::tools::which(Tool::Unzip).is_none() {
+        return;
+    }
+    let work = TempDir::new();
+    let zip = work.path().join("a.zip");
+    std::fs::write(&zip, zip_bytes(&[(ACCENTED, b"CLAP", 0o100644)])).unwrap();
+    assert_accented_member_installs(&work, &zip, Archive::Zip);
+}
+
+#[test]
+fn a_deb_with_an_accented_member_lists_and_extracts() {
+    if super::tools::which(Tool::Ar).is_none() || super::tools::which(Tool::Tar).is_none() {
+        return;
+    }
+    let work = TempDir::new();
+    let deb = work.path().join("a.deb");
+    let data = tar_with_accent();
+    let bytes = super::tools_tests::ar_bytes(&[("debian-binary", b"2.0\n"), ("data.tar", &data)]);
+    std::fs::write(&deb, bytes).unwrap();
+    assert_accented_member_installs(&work, &deb, Archive::Deb);
+}
+
+#[test]
+fn a_seven_zip_with_an_accented_member_lists_and_extracts() {
+    if super::tools::which(Tool::SevenZ).is_none() {
+        return;
+    }
+    let work = TempDir::new();
+    let src = work.path().join("src");
+    std::fs::create_dir_all(src.join("pkg")).unwrap();
+    std::fs::write(src.join(ACCENTED), b"CLAP").unwrap();
+    let sevenz = work.path().join("a.7z");
+    let mut make = super::tools::Invocation::new(
+        Tool::SevenZ,
+        [OsStr::new("a"), sevenz.as_os_str(), OsStr::new("pkg")],
+    );
+    make.cwd = Some(src);
+    super::tools::run(make).unwrap();
+    assert_accented_member_installs(&work, &sevenz, Archive::SevenZ);
+}
+
+#[test]
+fn a_backslash_member_is_still_refused() {
+    if super::tools::which(Tool::Tar).is_none() {
+        return;
+    }
+    let work = TempDir::new();
+    let tar = work.path().join("a.tar");
+    std::fs::write(
+        &tar,
+        super::tools_tests::tar_bytes(&[("pkg\\..\\x.clap", b"X")]),
+    )
+    .unwrap();
+    let ctx = ToolCtx {
+        path: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let archive = ArchiveRef {
+        path: &tar,
+        kind: Archive::TarGz,
+        scratch: work.path(),
+    };
+    let members = list_members(&ctx, &archive).unwrap();
+    let plugins = globs(&["pkg/*.clap"]);
+    let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
+    assert!(why.contains("unsafe member name"), "{why}");
+}
+
+#[test]
+fn a_listing_with_octal_escapes_says_to_install_a_utf8_locale() {
+    let plugins = globs(&["pkg/*.clap"]);
+    let members = [file("pkg/Caf\\303\\251.clap", 4)];
+    let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
+    assert!(why.contains("UTF-8 locale"), "{why}");
 }

@@ -7,8 +7,8 @@
 //! - stdin is `/dev/null`, stdout and stderr are drained on their own threads into capped
 //!   buffers (the tail is kept), and a child that outlives its timeout or a cancel is killed
 //!   and reaped, never left a zombie;
-//! - the child gets a clean environment (`PATH`, `HOME`, `LC_ALL=C` so output parses, and the
-//!   proxy and CA variables curl needs) instead of ours.
+//! - the child gets a clean environment (`PATH`, `HOME`, `LC_ALL=C.UTF-8` so output parses and non-ASCII member
+//!   names come out whole, and the proxy and CA variables curl needs) instead of ours.
 //!
 //! The listing parsers are pure functions on the captured stdout, so the archive code above
 //! this never sees a tool's raw text.
@@ -17,7 +17,7 @@
 //! Online libraries' web child): stdin, stdout and stderr piped to the caller, no timeout,
 //! killed and reaped when its `LongLivedChild` is dropped, and an environment cleared then
 //! given only what a desktop program needs (`long_lived_env`: the display, the session bus,
-//! the user's language and input method, WebKit's own switches; not `LC_ALL=C`).
+//! the user's language and input method, WebKit's own switches; not `LC_ALL`).
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -431,8 +431,8 @@ pub(crate) fn run_raw(inv: Invocation) -> Result<Output, ToolError> {
     cmd.args(&inv.args)
         .env_clear()
         .env("PATH", &path)
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
+        .env("LC_ALL", "C.UTF-8")
+        .env("LANG", "C.UTF-8")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
