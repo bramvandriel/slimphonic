@@ -35,6 +35,7 @@ pub(crate) fn shortcuts_window(
     }
     let response = egui::Window::new(title)
         .id(egui::Id::new((salt, "shortcuts_window")))
+        .order(crate::ui::widgets::DIALOG_ORDER)
         .open(open)
         .collapsible(false)
         .resizable(true)

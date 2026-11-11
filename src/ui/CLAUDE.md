@@ -253,6 +253,7 @@ reasons, is in `docs/ui-lessons.md` (read the lesson before working in its area)
 - **21. Editor windows for model objects** — Measure a scoped child rather than `ui.min_rect()` under a `CentralPanel`, return deferred edits from panels drawn while the library is borrowed, and follow the Schrittmacher editor lessons.
 - **22. Dynamics-style panels** — A panel that does not fit the 150 px top row measures itself with its own probe, and a GUI scope reads exact audio values from a lock-free per-block ring on `PluginReadouts`.
 - **23. Bram's taste in editor panels** — Build to the LFO-macher rules from the first draft: one edge-to-edge grid, panes in a row sharing one height that does not change with mode, and the other taste rules listed.
+- **Layer rule** (`widgets::popups`, `CABLE_ORDER`) — Background panels; the Mixer's cables on `Order::Middle`; dialogs, menus and `ComboBox` lists on `Order::Foreground` (a dropdown opened from a dialog is submitted later, so it lands above); tooltips, drag ghosts and plugin overlays on `Order::Tooltip`. Never lift a dialog above Foreground to beat something painted at Foreground: lower that something.
 
 ## 25. The DAW look: one primitive, two families
 

@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// The app's layer rule, bottom to top. Same-order layers composite in submission order, so
+/// anything that must sit under a popup lives on a lower order, never on the popups' own.
+/// - panels: `Order::Background`;
+/// - the Mixer's cables and their pluck handles: [`CABLE_ORDER`], above the panels and under
+///   every dialog;
+/// - dialogs (popups, windows and modal backdrops: [`DIALOG_ORDER`]), pickers, menus and
+///   egui's own `ComboBox` lists: `Order::Foreground` (egui opens every `Popup::menu` and
+///   `ComboBox` list there, so a dropdown opened from a dialog lands above it by being
+///   submitted later). A window left on egui's default `Order::Middle` would paint under the
+///   cables: egui draws a bare painter layer after every area of its order;
+/// - tooltips, drag ghosts and plugin-window overlays: `Order::Tooltip`.
+pub(crate) const DIALOG_ORDER: egui::Order = egui::Order::Foreground;
+pub(crate) const CABLE_ORDER: egui::Order = egui::Order::Middle;
+
 /// A pick-one-item popup below `anchor`, in the look of an egui menu:
 /// flat, full-width items with a hover highlight and no button frames,
 /// exactly as a track's "Change Instrument" submenu. egui's own popup
@@ -318,18 +332,7 @@ pub(crate) fn dialog_popup_with<R>(
     let nested_popup_was_open = egui::Popup::is_any_open(ui.ctx());
     let area = egui::Area::new(id)
         .kind(egui::UiKind::Popup)
-        // `Order::Tooltip`, not the more usual `Order::Foreground`: the
-        // Mixer's own routing-cable painter (`mixer.rs`) also draws at
-        // `Order::Foreground`, and since the Mixer pane is laid out
-        // after the top bar every frame, same-order layers are
-        // composited in that same submission order -- the cables ended
-        // up drawn over this popup instead of under it (reported live:
-        // the root/scale picker "does not land on top of a
-        // connector"). `Order::Tooltip` is the level this codebase
-        // already uses for "must always be on top regardless of what
-        // else is Foreground" (`draw_drag_ghost`'s own drag-ghost
-        // overlay).
-        .order(egui::Order::Tooltip)
+        .order(DIALOG_ORDER)
         .fixed_pos(anchor.rect.left_bottom())
         .default_width(min_width)
         .pivot(egui::Align2::LEFT_TOP)
@@ -713,7 +716,7 @@ pub(crate) fn confirm_modal_with(
     crate::ui::window_placement::note_modal_dialog(ctx);
     let screen = ctx.content_rect();
     egui::Area::new(egui::Id::new(("confirm_modal_backdrop", title)))
-        .order(egui::Order::Middle)
+        .order(DIALOG_ORDER)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
@@ -723,7 +726,7 @@ pub(crate) fn confirm_modal_with(
     let mut answer = None;
     egui::Window::new(title)
         .id(egui::Id::new(("confirm_modal", title)))
-        .order(egui::Order::Foreground)
+        .order(DIALOG_ORDER)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
@@ -832,6 +835,155 @@ mod dialog_popup_tests {
         );
         frame(vec![press(false)], &mut open);
         assert!(open);
+    }
+}
+
+#[cfg(test)]
+mod layer_rule_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// The layers in egui's paint order, bottom to top.
+    fn paint_order(ctx: &egui::Context) -> Vec<egui::LayerId> {
+        ctx.memory(|m| m.layer_ids().collect())
+    }
+
+    fn at(ctx: &egui::Context, layer: egui::LayerId) -> usize {
+        paint_order(ctx)
+            .iter()
+            .position(|l| *l == layer)
+            .expect("layer drawn")
+    }
+
+    fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// One frame of a dialog holding a dropdown.
+    struct Rig {
+        ctx: egui::Context,
+        open: bool,
+        picked: usize,
+        combo: Cell<egui::Rect>,
+        entry: Cell<egui::Rect>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            Self {
+                ctx: crate::fonts::context(),
+                open: true,
+                picked: 0,
+                combo: Cell::new(egui::Rect::NOTHING),
+                entry: Cell::new(egui::Rect::NOTHING),
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500.0, 500.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let (open, picked, combo, entry) =
+                (&mut self.open, &mut self.picked, &self.combo, &self.entry);
+            let _ = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    let anchor = ui.button("Audio");
+                    dialog_popup_with(ui, egui::Id::new("dialog"), open, &anchor, 200.0, |ui| {
+                        let shown = dropdown(
+                            ui,
+                            "combo",
+                            DropdownOpts::new(format!("item {picked}")),
+                            |ui| {
+                                let r = ui.selectable_label(false, "second");
+                                entry.set(r.rect);
+                                if r.clicked() {
+                                    *picked = 1;
+                                }
+                            },
+                        );
+                        combo.set(shown.response.rect);
+                    });
+                });
+            });
+        }
+
+        fn click(&mut self, pos: egui::Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(pos), press(pos, true)]);
+            self.frame(vec![press(pos, false)]);
+            self.frame(Vec::new());
+        }
+    }
+
+    #[test]
+    fn a_dropdown_in_a_dialog_draws_above_the_dialog() {
+        let mut rig = Rig::new();
+        rig.frame(Vec::new());
+        rig.frame(Vec::new());
+        let dialog = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("dialog"));
+        let before = paint_order(&rig.ctx);
+        rig.click(rig.combo.get().center());
+        let list: Vec<_> = paint_order(&rig.ctx)
+            .into_iter()
+            .filter(|l| l.order == egui::Order::Foreground && !before.contains(l))
+            .collect();
+        assert_eq!(list.len(), 1, "the dropdown opens one list layer");
+        assert!(
+            at(&rig.ctx, list[0]) > at(&rig.ctx, dialog),
+            "list under the dialog"
+        );
+        // The entry is hit by the list, not by the dialog beneath it.
+        rig.click(rig.entry.get().center());
+        assert_eq!(rig.picked, 1);
+        assert!(rig.open, "picking an entry keeps the dialog open");
+    }
+
+    /// A cable is a bare painter layer, which egui draws after every area of its own order,
+    /// so a dialog window must sit on a higher order to cover it: the shapes of a window on
+    /// `DIALOG_ORDER` come after a cable painted beneath it, and a default (Middle) one would not.
+    #[test]
+    fn cables_draw_under_every_dialog() {
+        let covered_after_cable = |order: egui::Order| {
+            let ctx = crate::fonts::context();
+            // The first frame only sizes a window.
+            let frame = || {
+                crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                    egui::Window::new("dialog")
+                        .order(order)
+                        .fixed_pos(egui::Pos2::ZERO)
+                        .show(ui.ctx(), |ui| {
+                            ui.label("content");
+                        });
+                    ui.ctx()
+                        .layer_painter(egui::LayerId::new(CABLE_ORDER, egui::Id::new("cables")))
+                        .circle_filled(egui::pos2(20.0, 20.0), 3.0, egui::Color32::RED);
+                })
+            };
+            frame();
+            let out = frame();
+            let cable = out
+                .shapes
+                .iter()
+                .position(|s| matches!(s.shape, egui::Shape::Circle(_)))
+                .expect("cable painted");
+            out.shapes[cable + 1..]
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "content"))
+        };
+        assert!(covered_after_cable(DIALOG_ORDER));
+        assert!(
+            !covered_after_cable(egui::Order::Middle),
+            "the premise: Middle is not enough"
+        );
     }
 }
 

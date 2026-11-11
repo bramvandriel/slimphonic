@@ -650,7 +650,7 @@ impl SlimphonicApp {
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::new("bake_dialog_backdrop"))
-            .order(egui::Order::Middle)
+            .order(crate::ui::widgets::DIALOG_ORDER)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
@@ -660,7 +660,7 @@ impl SlimphonicApp {
         let (mut go, mut cancel) = (false, escape);
         egui::Window::new(title)
             .id(egui::Id::new("bake_dialog"))
-            .order(egui::Order::Foreground)
+            .order(crate::ui::widgets::DIALOG_ORDER)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)

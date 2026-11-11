@@ -168,6 +168,7 @@ impl SlimphonicApp {
         let mut pick: Option<LocatePick> = escape.then_some(LocatePick::Cancel);
         egui::Window::new(format!("Locate {}", missing.display_name))
             .id(egui::Id::new("locate_missing_plugin"))
+            .order(crate::ui::widgets::DIALOG_ORDER)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -236,6 +237,7 @@ impl SlimphonicApp {
                     .collect();
                 egui::Window::new(format!("Replace {} with…", missing.display_name))
                     .id(egui::Id::new("replace_missing_plugin_pick"))
+                    .order(crate::ui::widgets::DIALOG_ORDER)
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -267,7 +269,7 @@ impl SlimphonicApp {
                 crate::ui::window_placement::note_modal_dialog(ctx);
                 let screen = ctx.content_rect();
                 egui::Area::new(egui::Id::new("replace_missing_backdrop"))
-                    .order(egui::Order::Middle)
+                    .order(crate::ui::widgets::DIALOG_ORDER)
                     .fixed_pos(screen.min)
                     .show(ctx, |ui| {
                         let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
@@ -280,7 +282,7 @@ impl SlimphonicApp {
                     plugin.name()
                 ))
                 .id(egui::Id::new("replace_missing_plugin_confirm"))
-                .order(egui::Order::Foreground)
+                .order(crate::ui::widgets::DIALOG_ORDER)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .collapsible(false)
                 .resizable(false)

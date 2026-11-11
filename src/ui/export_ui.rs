@@ -1033,7 +1033,7 @@ impl SlimphonicApp {
         crate::ui::window_placement::note_modal_dialog(ctx);
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::new("export_dialog_backdrop"))
-            .order(egui::Order::Middle)
+            .order(crate::ui::widgets::DIALOG_ORDER)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
@@ -1126,7 +1126,7 @@ impl SlimphonicApp {
         *probe = Probe::default();
         let shown = egui::Window::new("Export")
             .id(egui::Id::new("export_dialog"))
-            .order(egui::Order::Foreground)
+            .order(crate::ui::widgets::DIALOG_ORDER)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)

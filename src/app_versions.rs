@@ -291,6 +291,7 @@ impl SlimphonicApp {
         let mut chosen = None;
         let mut close = ctx.input(|i| i.key_pressed(eframe::egui::Key::Escape));
         eframe::egui::Window::new("Revert to…")
+            .order(crate::ui::widgets::DIALOG_ORDER)
             .collapsible(false)
             .resizable(false)
             .anchor(

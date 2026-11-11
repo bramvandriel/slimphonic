@@ -1105,6 +1105,7 @@ impl SlimphonicApp {
         if let Some(notice) = &self.freeze.notice {
             let mut close = escape && !ctx.egui_wants_keyboard_input();
             egui::Window::new("Frozen")
+                .order(crate::ui::widgets::DIALOG_ORDER)
                 .id(egui::Id::new("frozen_editor_notice"))
                 .collapsible(false)
                 .resizable(false)
@@ -1122,7 +1123,7 @@ impl SlimphonicApp {
         crate::ui::window_placement::note_modal_dialog(ctx);
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::new("freeze_dialog_backdrop"))
-            .order(egui::Order::Middle)
+            .order(crate::ui::widgets::DIALOG_ORDER)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
@@ -1132,7 +1133,7 @@ impl SlimphonicApp {
         let mut cancel = escape;
         egui::Window::new(run.purpose.noun())
             .id(egui::Id::new("freeze_dialog"))
-            .order(egui::Order::Foreground)
+            .order(crate::ui::widgets::DIALOG_ORDER)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)

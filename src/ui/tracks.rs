@@ -1011,6 +1011,7 @@ impl SlimphonicApp {
         let mut still_open = true;
         let mut window = egui::Window::new("Rename Clip")
             .id(popup_id)
+            .order(crate::ui::widgets::DIALOG_ORDER)
             .collapsible(false)
             .resizable(false)
             .open(&mut still_open);

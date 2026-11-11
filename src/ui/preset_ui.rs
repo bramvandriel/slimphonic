@@ -898,25 +898,20 @@ fn draw_save_popup(
             ui.label("Author");
             crate::ui::widgets::flat_field(ui, |ui| ui.text_edit_singleline(&mut draft.author));
         });
-        // Not `egui::ComboBox` (its own dropdown popup hardcodes `egui::
-        // Order::Foreground`, with no public override -- confirmed by
-        // reading egui's own source): once `dialog_popup_with` moved to
-        // `Order::Tooltip` (to win against the Mixer's cable painter,
-        // itself `Order::Foreground`), a *nested* ComboBox popup landed
-        // *underneath* this dialog's own surface instead of above it,
-        // so a click meant for a category option fell through to
-        // whatever was actually on top -- unusable, and read as "the
-        // whole dialog closes" (reported live). Same fix as the Root
-        // note/Scale picker's own list, which hit the identical
-        // problem: an inline `selectable_label` row, no nested popup at
-        // all, so there is no second surface to misorder.
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Category:");
-            for cat in presets::PRESET_CATEGORIES {
-                if ui.selectable_label(draft.category == cat, cat).clicked() {
-                    draft.category = cat.to_string();
-                }
-            }
+        ui.horizontal(|ui| {
+            ui.label("Category");
+            crate::ui::widgets::dropdown(
+                ui,
+                (open_id, "preset_category"),
+                crate::ui::widgets::DropdownOpts::new(draft.category.clone()),
+                |ui| {
+                    for cat in presets::PRESET_CATEGORIES {
+                        if ui.selectable_label(draft.category == cat, cat).clicked() {
+                            draft.category = cat.to_string();
+                        }
+                    }
+                },
+            );
         });
         ui.label("Comment");
         ui.text_edit_multiline(&mut draft.comment);

@@ -1181,7 +1181,7 @@ impl SlimphonicApp {
         // Ropes only while a real track is selected, plus the live cable
         // being pulled; on an unclipped layer.
         let rope_painter = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
+            crate::ui::widgets::CABLE_ORDER,
             egui::Id::new("mixer_ropes"),
         ));
         let right_limit = ctx.content_rect().right();
@@ -1317,7 +1317,7 @@ impl SlimphonicApp {
                     let pluck_id = egui::Id::new(("rope_pluck_handle", source_id, target));
                     egui::Area::new(pluck_id)
                         .fixed_pos(handle_rect.min)
-                        .order(egui::Order::Foreground)
+                        .order(crate::ui::widgets::CABLE_ORDER)
                         .show(ctx, |ui| {
                             let (_, resp) = ui.allocate_exact_size(
                                 handle_rect.size(),
