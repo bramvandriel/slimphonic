@@ -188,6 +188,43 @@ pub(crate) fn fill_rect(
     }
 }
 
+/// Where the accent strip's glow starts, peaks and ends, as fractions of its height.
+const STRIP_GLOW_STOPS: [f32; 3] = [0.10, 0.375, 0.70];
+/// How far toward white the glow's peak lightens the accent.
+const STRIP_GLOW_LIGHTEN: f32 = 0.25;
+
+/// A pane's accent strip glowing: a vertical mesh over `strip` that is the plain accent at 10 %
+/// of its height, `STRIP_GLOW_LIGHTEN` lighter at 37.5 % and plain again at 70 %. Rich look only;
+/// the mesh starts below the strip's rounded top, so the plate's corners stay clean. Its left edge
+/// sits half a feather inside, where `rect_filled` puts its opaque body.
+pub(crate) fn strip_glow(
+    painter: &egui::Painter,
+    strip: egui::Rect,
+    accent: egui::Color32,
+) -> Option<egui::Shape> {
+    if !rich(painter) {
+        return None;
+    }
+    let left = strip.left() + feathering(painter) / 2.0;
+    let colors = [
+        accent,
+        crate::blend_color(accent, egui::Color32::WHITE, STRIP_GLOW_LIGHTEN),
+        accent,
+    ];
+    let mut mesh = egui::epaint::Mesh::default();
+    for (fraction, color) in STRIP_GLOW_STOPS.into_iter().zip(colors) {
+        let y = strip.top() + strip.height() * fraction;
+        mesh.colored_vertex(egui::pos2(left, y), color);
+        mesh.colored_vertex(egui::pos2(strip.right(), y), color);
+    }
+    for row in 0..2 {
+        let i = row * 2;
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i + 1, i + 3, i + 2);
+    }
+    Some(egui::Shape::mesh(mesh))
+}
+
 /// Two translucent wide strokes under an arc polyline.
 pub(crate) fn glow_stroke(painter: &egui::Painter, points: &[egui::Pos2], color: egui::Color32) {
     if !rich(painter) {
@@ -334,5 +371,37 @@ mod tests {
         let big = shapes(Look::Rich, |p| arc_glow(p, 30.0, &arc, accent));
         assert!(small.is_empty());
         assert!(!big.is_empty());
+    }
+
+    #[test]
+    fn the_strip_glows_between_10_and_70_percent_in_the_rich_look_only() {
+        let accent = egui::Color32::from_rgb(40, 120, 200);
+        let strip = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(4.0, 100.0));
+        let flat = shapes(Look::Flat, |p| {
+            assert!(strip_glow(p, strip, accent).is_none());
+        });
+        assert!(flat.is_empty());
+        let glow = std::cell::RefCell::new(None);
+        shapes(Look::Rich, |p| {
+            *glow.borrow_mut() = strip_glow(p, strip, accent)
+        });
+        let egui::Shape::Mesh(mesh) = glow.into_inner().expect("rich look glows") else {
+            panic!("not a mesh");
+        };
+        let at = |y: f32| {
+            mesh.vertices
+                .iter()
+                .find(|v| (v.pos.y - y).abs() < 0.01)
+                .expect("a row")
+                .color
+        };
+        let peak = crate::blend_color(accent, egui::Color32::WHITE, STRIP_GLOW_LIGHTEN);
+        assert_eq!(at(10.0), accent);
+        assert_eq!(at(37.5), peak);
+        assert_eq!(at(70.0), accent);
+        assert!(mesh
+            .vertices
+            .iter()
+            .all(|v| v.pos.y >= 10.0 && v.pos.y <= 70.0));
     }
 }

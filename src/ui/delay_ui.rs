@@ -647,8 +647,8 @@ mod width_ballooning_regression_probe {
         });
     }
 
-    /// The Time pane is the same size in either mode (measured: 124.8 x
-    /// 130; the Free/Sync pills no longer set its width, so it was 140 x
+    /// The Time pane is the same size in either mode (measured: 119.8 x
+    /// 126; the Free/Sync pills no longer set its width, so it was 140 x
     /// (was 298.9 x 245 in two rows).
     /// (was 326.8 x 259).
     #[test]
@@ -664,13 +664,13 @@ mod width_ballooning_regression_probe {
                 });
             });
             assert!(
-                (size - egui::vec2(124.8, 130.0)).abs().max_elem() < 0.1,
+                (size - egui::vec2(119.8, 126.0)).abs().max_elem() < 0.1,
                 "synced={synced} {size:?}"
             );
         }
         let panel = measure_panel_size();
         assert!(
-            (panel - egui::vec2(559.9, 134.0)).abs().max_elem() < 0.1,
+            (panel - egui::vec2(539.9, 130.0)).abs().max_elem() < 0.1,
             "{panel:?}"
         );
     }

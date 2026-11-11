@@ -6,38 +6,22 @@ use super::*;
 
 // Pane + pill button: the look shared by every dedicated plugin panel.
 
-/// The top/right/bottom margin — briefly asymmetric (extra room on the
-/// left, to clear and then pad past the accent strip) before being
-/// reported as "a bit too much... make it symmetric with the right" and
-/// made plain and symmetric; asymmetric again on request (`PANE_LEFT_
-/// MARGIN`, 50% wider), so every pane's own content sits noticeably
-/// clear of its left-edge accent strip without also padding the other
-/// three sides to match.
-pub(crate) const PANE_MARGIN: f32 = 8.0;
-/// The left margin specifically — 50% wider than `PANE_MARGIN`, applied
-/// via `styled_pane`'s own `margin` (see its doc comment).
+/// The top/right/bottom margin: the rounded fill and the wrapped accent corner are drawn tight
+/// enough that content needs little room.
+pub(crate) const PANE_MARGIN: f32 = 6.0;
+/// The left margin, 50% wider than `PANE_MARGIN`, so content clears the accent strip.
 pub(crate) const PANE_LEFT_MARGIN: f32 = PANE_MARGIN * 1.5;
-/// The width of the accent strip visible down a pane's own left edge —
-/// purely a paint detail of `styled_pane`'s plate/fill geometry now
-/// (see `pane_fill_rect`); no longer part of the content margin.
+/// The width of the accent strip visible down a pane's own left edge.
 pub(crate) const PANE_ACCENT_EDGE_WIDTH: f32 = 4.0;
-/// The corner radius every pane (and its accent plate) shares.
-const PANE_ROUNDING: f32 = 2.0;
-/// epaint's own default anti-aliasing feather width
-/// (`TessellationOptions::feathering_size_in_pixels`'s default, confirmed
-/// against the pinned epaint 0.29.1's own source), in *physical* pixels.
-/// Two independently-tessellated, independently anti-aliased filled
-/// shapes don't perfectly cancel each other's edge feathering just
-/// because their boundary coordinates are numerically identical — a
-/// faint seam of the plate's own color leaks through a merely-flush
-/// edge, for roughly this many physical pixels. The fill must overlap
-/// the plate by at least this much, converted to *logical points* via
-/// `pixels_per_point` (`styled_pane`'s own `overlap` local),
-/// not a fixed logical-point constant: at 1x scaling one physical pixel
-/// is one point, but on a HiDPI display a fixed 1.0-point overlap is
-/// several physical pixels wider than the seam it's covering, cutting
-/// the visible accent strip down more than actually necessary.
-const AA_FEATHER_PHYSICAL_PIXELS: f32 = 1.0;
+/// The corner radius of the pane fill's right corners.
+const PANE_ROUNDING: f32 = 3.0;
+/// The fill's left corners curve away more than the plate's, so the accent wraps the corner.
+const PANE_FILL_LEFT_ROUNDING: f32 = 5.0;
+/// The plate's right edge lies this far inside the fill's flat interior, past the end of the
+/// fill's left curve.
+const PANE_PLATE_OVERLAP: f32 = 2.0;
+/// The plate's left corner radius, smaller than the fill's so the accent shows in the curve.
+const PANE_PLATE_ROUNDING: f32 = 3.0;
 /// Set once on every pane's content `Ui` (see [`styled_pane`]).
 pub(crate) const KNOB_SPACING: f32 = 4.0;
 /// Every pill button is this wide so a row lines up as equal segments.
@@ -60,23 +44,12 @@ pub(crate) fn panel_scroll_area() -> egui::ScrollArea {
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
 }
 
-/// The shared box for a dedicated plugin panel: the pane's own flat fill
-/// (from `widgets.noninteractive`, the plugin theme's pane tone) sits on
-/// top of a full accent-colored "backing plate". The fill is bigger than
-/// the plate on every side (by `AA_FEATHER_PHYSICAL_PIXELS`) except the left, where
-/// it's inset by `PANE_ACCENT_EDGE_WIDTH` (less that same overlap) so a
-/// rounded accent strip — corners included — shows down that side only;
-/// everywhere else the fill fully swallows the plate, seam included. Both
-/// shapes share the exact same `PANE_ROUNDING` on every corner — no
-/// per-corner asymmetry — so the fill's own left corners round
-/// identically to the plate's (a per-corner mismatch there is what makes
-/// the two shapes read as not belonging to one consistently-rounded
-/// object). No separate border stroke at all — between the fill/plate
-/// contrast and the accent strip there's nothing left for a plain neutral
-/// outline to add. `min_height` height-matches boxes in a row (`0.0`
-/// sizes to content); `fixed_width` forces a width. The accent color is
-/// already sitting in `ui.visuals().selection.bg_fill` by the time any
-/// pane is drawn, so this needs no extra parameter.
+/// The shared box for a dedicated plugin panel: the pane's flat fill (`widgets.noninteractive`)
+/// over an accent plate of the pane's own size. The fill starts `PANE_ACCENT_EDGE_WIDTH` in
+/// from the plate and rounds its left corners more than the plate does, so the accent wraps the corner and runs a little way along
+/// the top and bottom edges. In the rich look the strip glows. `min_height` height-matches boxes
+/// in a row (`0.0` sizes to content); `fixed_width` forces a width. The accent is
+/// `ui.visuals().selection.bg_fill`.
 pub(crate) fn styled_pane<R>(
     ui: &mut egui::Ui,
     min_height: f32,
@@ -114,10 +87,10 @@ fn styled_pane_in_state<R>(
         top: PANE_MARGIN as i8,
         bottom: PANE_MARGIN as i8,
     };
-    // Two placeholders, reserved before `add_contents` runs, so both end up
-    // behind the real widgets it draws — `plate_idx` first (bottom),
-    // `fill_idx` second (middle), in that paint order.
+    // Placeholders reserved before `add_contents` runs, so all end up behind the real widgets
+    // it draws, in this paint order: plate, glow, fill.
     let plate_idx = ui.painter().add(egui::Shape::Noop);
+    let glow_idx = ui.painter().add(egui::Shape::Noop);
     let fill_idx = ui.painter().add(egui::Shape::Noop);
 
     let outer_bounds = ui.available_rect_before_wrap();
@@ -139,20 +112,43 @@ fn styled_pane_in_state<R>(
         final_rect.max.x = final_rect.min.x + w;
     }
 
-    ui.painter().set(
-        plate_idx,
-        egui::Shape::rect_filled(final_rect, PANE_ROUNDING, edge),
-    );
-    // The minimum overlap that still fully covers the AA seam (section
-    // 6d), scaled for this viewport's own DPI rather than a fixed guess —
-    // see `AA_FEATHER_PHYSICAL_PIXELS`'s own doc comment.
-    let overlap = AA_FEATHER_PHYSICAL_PIXELS / ui.ctx().pixels_per_point();
-    let fill_rect = pane_fill_rect(final_rect, overlap);
+    let plate = final_rect;
+    // The plate is the pane's own rect, clipped to the band the accent shows in: its right edge
+    // is cut under the fill's interior, so no plate edge is flush with the fill's right edge.
+    ui.painter()
+        .with_clip_rect(pane_plate_band(final_rect))
+        .set(
+            plate_idx,
+            egui::Shape::rect_filled(
+                plate,
+                egui::CornerRadius {
+                    nw: PANE_PLATE_ROUNDING as u8,
+                    sw: PANE_PLATE_ROUNDING as u8,
+                    ne: PANE_ROUNDING as u8,
+                    se: PANE_ROUNDING as u8,
+                },
+                edge,
+            ),
+        );
+    if !inactive {
+        let strip = egui::Rect::from_min_size(
+            plate.min,
+            egui::vec2(PANE_ACCENT_EDGE_WIDTH, plate.height()),
+        );
+        if let Some(glow) = super::look::strip_glow(ui.painter(), strip, edge) {
+            ui.painter().set(glow_idx, glow);
+        }
+    }
     ui.painter().set(
         fill_idx,
         egui::Shape::rect_filled(
-            fill_rect,
-            PANE_ROUNDING,
+            pane_fill_rect(final_rect),
+            egui::CornerRadius {
+                nw: PANE_FILL_LEFT_ROUNDING as u8,
+                sw: PANE_FILL_LEFT_ROUNDING as u8,
+                ne: PANE_ROUNDING as u8,
+                se: PANE_ROUNDING as u8,
+            },
             ui.visuals().widgets.noninteractive.bg_fill,
         ),
     );
@@ -161,21 +157,23 @@ fn styled_pane_in_state<R>(
     (final_rect, ret)
 }
 
-/// The fill rect `styled_pane` paints over its own accent "backing
-/// plate" — strictly larger on the top/right/bottom by `overlap` (see
-/// `AA_FEATHER_PHYSICAL_PIXELS`'s own doc comment for why equal-sized
-/// isn't enough, and why `overlap` is computed per-viewport rather than
-/// a fixed constant), inset on the left by `PANE_ACCENT_EDGE_WIDTH` less
-/// that same overlap, so a rounded accent strip shows only down that one
-/// side. Its own function so a test can assert the shape relationship
-/// directly rather than only eyeballing a screenshot.
-fn pane_fill_rect(plate_rect: egui::Rect, overlap: f32) -> egui::Rect {
-    egui::Rect::from_min_max(
-        egui::pos2(
-            plate_rect.min.x + PANE_ACCENT_EDGE_WIDTH - overlap,
-            plate_rect.min.y - overlap,
+/// The part of the accent plate that is painted: the left band the accent shows in, ending
+/// under the fill's flat interior.
+fn pane_plate_band(pane: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_size(
+        pane.min,
+        egui::vec2(
+            PANE_ACCENT_EDGE_WIDTH + PANE_FILL_LEFT_ROUNDING + PANE_PLATE_OVERLAP,
+            pane.height(),
         ),
-        plate_rect.max + egui::vec2(overlap, overlap),
+    )
+}
+
+/// The pane fill: the pane without its accent strip. Never overhangs the plate.
+fn pane_fill_rect(pane: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(pane.min.x + PANE_ACCENT_EDGE_WIDTH, pane.min.y),
+        pane.max,
     )
 }
 
@@ -220,65 +218,35 @@ mod stretch_last_tests {
 mod pane_fill_rect_tests {
     use super::*;
 
-    /// Regression guard for the pane-background bug this shape fixed
-    /// twice (see `2026-PluginLayout.md` section 6): the fill must be
-    /// strictly larger than the plate on every edge except the left
-    /// (where it's deliberately inset to expose the accent strip), never
-    /// merely flush/equal — a flush edge leaks a visible seam of the
-    /// plate's own color even when the fill is fully opaque.
+    fn pane() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 50.0))
+    }
+
     #[test]
-    fn fill_overlaps_the_plate_on_every_edge_but_the_left() {
-        let plate = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 50.0));
-        let overlap = 1.0; // 1x-scaling stand-in for `AA_FEATHER_PHYSICAL_PIXELS`.
-        let fill = pane_fill_rect(plate, overlap);
-        assert!(fill.min.y < plate.min.y, "top must overlap, not be flush");
-        assert!(
-            fill.max.y > plate.max.y,
-            "bottom must overlap, not be flush"
-        );
-        assert!(fill.max.x > plate.max.x, "right must overlap, not be flush");
+    fn the_plates_right_edge_lies_inside_the_fill_and_the_fill_never_overhangs_it() {
+        let (plate, fill) = (pane_plate_band(pane()), pane_fill_rect(pane()));
+        assert!(fill.min.y >= plate.min.y, "top");
+        assert!(fill.max.y <= plate.max.y, "bottom");
         assert_eq!(
             fill.min.x,
-            plate.min.x + PANE_ACCENT_EDGE_WIDTH - overlap,
-            "left is deliberately inset to expose the accent strip"
+            plate.min.x + PANE_ACCENT_EDGE_WIDTH,
+            "left: the strip is exactly the edge width"
+        );
+        assert!(
+            plate.max.x >= fill.min.x + PANE_FILL_LEFT_ROUNDING + PANE_PLATE_OVERLAP
+                && plate.max.x < fill.max.x,
+            "the plate ends under the fill's flat interior"
         );
     }
 
-    /// A HiDPI viewport needs a *smaller* logical-point overlap for the
-    /// exact same physical-pixel seam coverage — pins the relationship
-    /// (not just that it changed) so a future edit can't silently invert
-    /// it (e.g. multiplying by `pixels_per_point` instead of dividing).
     #[test]
-    fn a_smaller_overlap_shrinks_the_visible_seam_coverage_proportionally() {
-        let plate = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(80.0, 40.0));
-        let at_1x = pane_fill_rect(plate, AA_FEATHER_PHYSICAL_PIXELS / 1.0);
-        let at_2x = pane_fill_rect(plate, AA_FEATHER_PHYSICAL_PIXELS / 2.0);
-        let strip_1x = at_1x.min.x - plate.min.x;
-        let strip_2x = at_2x.min.x - plate.min.x;
-        assert!(
-            strip_2x > strip_1x,
-            "halving the physical-pixel overlap should widen the visible \
-             strip (less of it eaten by the overlap), got {strip_1x} then {strip_2x}"
+    fn the_accent_shows_around_the_top_left_corner() {
+        const { assert!(PANE_FILL_LEFT_ROUNDING > PANE_PLATE_ROUNDING) };
+        let (plate, fill) = (pane_plate_band(pane()), pane_fill_rect(pane()));
+        assert_eq!(
+            fill.min.y, plate.min.y,
+            "the curve, not a gap, shows the accent"
         );
-    }
-
-    /// A per-corner rounding mismatch between the plate and its fill (the
-    /// second rejected attempt) reads as two shapes that don't belong
-    /// together — `styled_pane` applies the same `PANE_ROUNDING` to both
-    /// uniformly, so there's no per-corner value here to diverge; this
-    /// just pins the fill rect's own geometry so a future edit can't
-    /// silently reintroduce per-corner asymmetry in `styled_pane` itself
-    /// without this test's shape assertions moving too.
-    #[test]
-    fn visible_accent_strip_is_narrower_than_the_nominal_edge_width() {
-        let plate = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(80.0, 40.0));
-        let fill = pane_fill_rect(plate, AA_FEATHER_PHYSICAL_PIXELS);
-        let visible_strip = fill.min.x - plate.min.x;
-        assert!(
-            visible_strip < PANE_ACCENT_EDGE_WIDTH,
-            "the overlap trades a bit of nominal strip width for no seam"
-        );
-        assert!(visible_strip > 0.0, "the strip must still be visible");
     }
 }
 
