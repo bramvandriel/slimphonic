@@ -54,10 +54,26 @@ pub(crate) fn retract_edit(revision: u64) {
 /// Snapshots kept per history; older ones fall off the front.
 const MAX_DEPTH: usize = 50;
 
-#[derive(Clone, Debug, Default)]
+#[cfg_attr(not(test), derive(Clone))]
+#[derive(Debug, Default)]
 pub(crate) struct EditHistory<T: Clone> {
     undo: Vec<T>,
     redo: Vec<T>,
+}
+
+// Histories cloned on this thread, for the checkpoint cost test.
+#[cfg(test)]
+thread_local!(pub(crate) static CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[cfg(test)]
+impl<T: Clone> Clone for EditHistory<T> {
+    fn clone(&self) -> Self {
+        CLONES.with(|c| c.set(c.get() + 1));
+        Self {
+            undo: self.undo.clone(),
+            redo: self.redo.clone(),
+        }
+    }
 }
 
 impl<T: Clone> EditHistory<T> {

@@ -121,6 +121,7 @@ Paths are relative to `src/`.
 | `app_transport.rs` | The song transport: play/pause, stop, the audio-callback watchdog, song and loop-length helpers. |
 | `app_undo.rs` | App-level undo/redo: the snapshot types and the snapshot, push and restore machinery. |
 | `app_undo/effect_chain_undo_tests.rs` | Test-only: effect-chain add, remove and reorder as undo steps, on a track and on Master. |
+| `app_undo/clip_history_tests.rs` | Test-only: an undo checkpoint holds clip content without the editor histories, and a restore gives untouched clips their history back. |
 | `app_web_catalog.rs` | The plugin catalogue's session model: catalogue, one `InstallJob` per entry, `status_of`; also in `src/web_catalog/CLAUDE.md`. |
 | `app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`; no network. |
 | `main.rs` | Type definitions (`Track`, `TrackKind`, `SlimphonicApp`, ...), shared UI constants and the top-level `eframe::App::ui` glue. |

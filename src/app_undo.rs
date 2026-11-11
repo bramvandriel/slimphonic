@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(test)]
+mod clip_history_tests;
+#[cfg(test)]
 mod effect_chain_undo_tests;
 
 use crate::plugin_source::{PluginSource, SavedPluginState};
@@ -32,7 +34,7 @@ pub(crate) fn placement_key(
     (clip_id, placement.start_beat, placement.trim_start, pinned)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq)]
 struct MidiClipSnapshot {
     id: u64,
     name: String,
@@ -482,9 +484,17 @@ impl SlimphonicApp {
                     frozen: c.frozen.clone(),
                 })
                 .collect(),
-            midi_library: self.midi_library.clone(),
+            midi_library: self
+                .midi_library
+                .iter()
+                .map(midi_clip::MidiClip::snapshot_clone)
+                .collect(),
             sample_library: self.sample_library.clone(),
-            automation_library: self.automation_library.clone(),
+            automation_library: self
+                .automation_library
+                .iter()
+                .map(automation::AutomationLibraryClip::snapshot_clone)
+                .collect(),
             tempo_row: (self.tempo_row.instances.clone(), self.tempo_row.height),
             selection: self.selection.clone(),
             loop_range: self.song_loop.range,
@@ -1198,7 +1208,17 @@ impl SlimphonicApp {
         for clip in &snapshot.midi_library {
             self.ids.raise_midi_clip_past(clip.id);
         }
-        self.midi_library = snapshot.midi_library;
+        let mut midi_library = snapshot.midi_library;
+        keep_histories_of_unchanged(
+            &mut self.midi_library,
+            &mut midi_library,
+            |a, b| a.id == b.id && midi_clip_snapshot(a) == midi_clip_snapshot(b),
+            |live, restored| {
+                std::mem::swap(&mut live.history, &mut restored.history);
+                std::mem::swap(&mut live.generator_history, &mut restored.generator_history);
+            },
+        );
+        self.midi_library = midi_library;
 
         for track in &self.tracks {
             for inst in &track.sample_instances {
@@ -1220,7 +1240,17 @@ impl SlimphonicApp {
         for clip in &snapshot.automation_library {
             self.ids.raise_automation_clip_past(clip.id);
         }
-        self.automation_library = snapshot.automation_library;
+        let mut automation_library = snapshot.automation_library;
+        keep_histories_of_unchanged(
+            &mut self.automation_library,
+            &mut automation_library,
+            |a, b| a.id == b.id && a.same_content(b),
+            |live, restored| {
+                std::mem::swap(&mut live.history, &mut restored.history);
+                std::mem::swap(&mut live.generator_history, &mut restored.generator_history);
+            },
+        );
+        self.automation_library = automation_library;
         (self.tempo_row.instances, self.tempo_row.height) = snapshot.tempo_row;
         for inst in &self.tempo_row.instances {
             self.ids.raise_automation_instance_past(inst.id);
@@ -1435,6 +1465,22 @@ pub(crate) fn chain_fingerprint(
 /// track has no instrument, so its sample never counts.
 /// Whether live `slot` is still the checkpoint's `entry`: the same id and, for a
 /// placeholder, the same one (a Retry, Locate or Replace made a different slot).
+/// A checkpoint's clips carry content only (`snapshot_clone`: no editor history). Each restored
+/// clip the restore left unchanged gets its live clip's history back; one it changed starts
+/// empty, as its old steps no longer fit the notes.
+fn keep_histories_of_unchanged<C>(
+    live: &mut [C],
+    restored: &mut [C],
+    unchanged: impl Fn(&C, &C) -> bool,
+    swap_histories: impl Fn(&mut C, &mut C),
+) {
+    for clip in restored {
+        if let Some(old) = live.iter_mut().find(|old| unchanged(old, clip)) {
+            swap_histories(old, clip);
+        }
+    }
+}
+
 fn survives(slot: &crate::effects::EffectSlot, entry: &EffectSnap) -> bool {
     slot.id == entry.id
         && match (&slot.missing, &entry.missing) {

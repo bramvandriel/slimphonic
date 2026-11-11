@@ -528,6 +528,46 @@ impl MidiClip {
         }
     }
 
+    /// A copy for an undo checkpoint: the content and view state, but not the two editor
+    /// histories, which stay with the live clip (`restore_snapshot`). Every field is named so
+    /// a new one must choose.
+    pub(crate) fn snapshot_clone(&self) -> Self {
+        Self {
+            id: self.id,
+            name: self.name.clone(),
+            notes: self.notes.clone(),
+            show_piano_roll: self.show_piano_roll,
+            default_length: self.default_length,
+            default_velocity: self.default_velocity,
+            grid_division: self.grid_division,
+            grid_seeded: self.grid_seeded,
+            needs_scroll_reset: self.needs_scroll_reset,
+            visible_bars: self.visible_bars,
+            last_grid_width_px: self.last_grid_width_px,
+            scroll_beats: self.scroll_beats,
+            history: crate::edit_history::EditHistory::new(),
+            next_note_id: self.next_note_id,
+            selected_notes: self.selected_notes.clone(),
+            show_ghost_notes: self.show_ghost_notes,
+            loop_end: self.loop_end,
+            loop_start: self.loop_start,
+            discard_if_closed_empty: self.discard_if_closed_empty,
+            preview_track_id: self.preview_track_id,
+            editor_instance: self.editor_instance,
+            play_range: self.play_range,
+            editor_playhead: self.editor_playhead,
+            show_shortcuts_help: self.show_shortcuts_help,
+            name_edit: self.name_edit.clone(),
+            rename_step_from: self.rename_step_from.clone(),
+            name_needs_focus: self.name_needs_focus,
+            automation_lanes: self.automation_lanes.clone(),
+            lower_lane: self.lower_lane,
+            generator: self.generator.clone(),
+            generator_meter: self.generator_meter,
+            generator_history: crate::edit_history::EditHistory::new(),
+        }
+    }
+
     pub fn new(id: u64, name: String) -> Self {
         Self {
             id,

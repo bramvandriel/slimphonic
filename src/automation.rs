@@ -310,6 +310,42 @@ impl AutomationLibraryClip {
         self.generator.as_ref() == Some(&lfo::LfoGenerator::default())
     }
 
+    /// A copy for an undo checkpoint: the content, but not the two editor histories, which
+    /// stay with the live clip (`restore_snapshot`). Every field is named so a new one must
+    /// choose.
+    pub fn snapshot_clone(&self) -> Self {
+        Self {
+            id: self.id,
+            name: self.name.clone(),
+            domain: self.domain,
+            mode: self.mode,
+            points: self.points.clone(),
+            length_beats: self.length_beats,
+            show_editor: self.show_editor,
+            next_point_id: self.next_point_id,
+            needs_scroll_reset: self.needs_scroll_reset,
+            visible_bars: self.visible_bars,
+            scroll_beats: self.scroll_beats,
+            grid_division: self.grid_division,
+            grid_seeded: self.grid_seeded,
+            history: crate::edit_history::EditHistory::new(),
+            discard_if_closed_untouched: self.discard_if_closed_untouched.clone(),
+            generator: self.generator.clone(),
+            generator_history: crate::edit_history::EditHistory::new(),
+            render_cache: self.render_cache.clone(),
+        }
+    }
+
+    /// Whether `other` plays and shows the same curve: what an undo checkpoint restores.
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.domain == other.domain
+            && self.mode == other.mode
+            && self.points == other.points
+            && self.length_beats == other.length_beats
+            && self.generator == other.generator
+    }
+
     /// Snapshots what the clip's editor edits (the points, or the generator, and the mode)
     /// onto its history, before an edit.
     pub fn push_history(&mut self) {
