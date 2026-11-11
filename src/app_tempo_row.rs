@@ -144,7 +144,7 @@ impl SlimphonicApp {
         let widened = self.compiled_song_map().1;
         if widened && !self.tempo_row.widening_reported {
             self.status.warn(
-                "The tempo row has too many changes: the tempo curve is played coarser."
+                "The tempo row has too many changes: the tempo curve is played coarser or cut short."
                     .to_string(),
             );
         }

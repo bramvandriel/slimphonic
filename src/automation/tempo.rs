@@ -82,7 +82,8 @@ type TempoAt<'a> = Box<dyn Fn(f64) -> f64 + 'a>;
 /// A compiled row.
 pub(crate) struct Compiled {
     pub map: TempoMap,
-    /// The cut had to double its tolerance to stay within `MAX_SEGMENTS`.
+    /// The cut had to double its tolerance, or drop the last clips, to stay within
+    /// `MAX_SEGMENTS`.
     pub widened: bool,
 }
 
@@ -101,7 +102,7 @@ pub(crate) fn compile(row: &PlacedTempoRow, start_bpm: f32, follow_bpm: Option<f
     if row.is_empty() {
         return flat(start_bpm);
     }
-    let marks = breakpoints(row);
+    let (marks, cut_short) = breakpoints(row);
     let past_all = *marks.last().unwrap_or(&0.0);
     let ends_at = |i: usize| marks.get(i + 1).copied();
     let mut curves: Vec<(f64, f64, TempoAt)> = Vec::new();
@@ -147,14 +148,15 @@ pub(crate) fn compile(row: &PlacedTempoRow, start_bpm: f32, follow_bpm: Option<f
     }
     Compiled {
         map: TempoMap::new(start, segments),
-        widened: cut.widened,
+        widened: cut.widened || cut_short,
     }
 }
 
 /// Where the tempo's shape changes, ascending from beat 0: every clip's start and end and
 /// every interior point (a curve kinks there). Past `MAX_SEGMENTS / 2` marks the interior
-/// points go, so the pieces can always collapse to one segment each.
-fn breakpoints(row: &PlacedTempoRow) -> Vec<f64> {
+/// points go, so the pieces can always collapse to one segment each. The flag says clip edges
+/// themselves were dropped, so the row's later clips play nothing.
+fn breakpoints(row: &PlacedTempoRow) -> (Vec<f64>, bool) {
     let clips = || row.tempo.clips.iter().chain(&row.adjustments);
     let mut marks: Vec<f64> = vec![0.0];
     marks.extend(
@@ -176,8 +178,9 @@ fn breakpoints(row: &PlacedTempoRow) -> Vec<f64> {
     marks.retain(|m| m.is_finite() && *m >= 0.0);
     marks.sort_by(f64::total_cmp);
     marks.dedup();
+    let cut_short = marks.len() > tempo_map::MAX_SEGMENTS / 2;
     marks.truncate(tempo_map::MAX_SEGMENTS / 2);
-    marks
+    (marks, cut_short)
 }
 
 /// Neighbouring segments that hold the same tempo are one segment.

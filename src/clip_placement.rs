@@ -35,6 +35,16 @@ pub(crate) enum PlacementLength {
 }
 
 impl Placement {
+    /// Feeds every field into `hasher`: a key over the placement for per-frame change checks.
+    pub(crate) fn hash_into(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        (self.start_beat.to_bits(), self.trim_start.to_bits()).hash(hasher);
+        match self.length {
+            PlacementLength::Pinned(v) => (1u8, v.to_bits()).hash(hasher),
+            PlacementLength::FollowsClip => 0u8.hash(hasher),
+        }
+    }
+
     /// A fresh placement at `start_beat`, untrimmed, following its clip.
     pub(crate) fn at(start_beat: f32) -> Self {
         Self {

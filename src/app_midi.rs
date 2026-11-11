@@ -1,7 +1,6 @@
 //! MIDI clip/instance lifecycle: create, import, rename, clone, delete,
 //! place, move and remove `midi_clip::MidiClip`/`MidiClipInstance`.
 
-use crate::clip_placement::PlacementLength;
 use crate::lane_owner::LaneOwner;
 use crate::time_signature::TimeSignature;
 use std::path::Path;
@@ -348,12 +347,7 @@ impl SlimphonicApp {
             let mut source = std::collections::hash_map::DefaultHasher::new();
             for inst in &track.midi_instances {
                 (inst.id, inst.midi_id).hash(&mut source);
-                let p = &inst.placement;
-                (p.start_beat.to_bits(), p.trim_start.to_bits()).hash(&mut source);
-                match p.length {
-                    PlacementLength::Pinned(v) => (1u8, v.to_bits()).hash(&mut source),
-                    PlacementLength::FollowsClip => 0u8.hash(&mut source),
-                }
+                inst.placement.hash_into(&mut source);
                 match self.midi_library.iter().find(|c| c.id == inst.midi_id) {
                     Some(clip) => clip.expansion_key(&mut source),
                     None => u8::MAX.hash(&mut source),

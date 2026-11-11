@@ -820,6 +820,13 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                     }
                 }
 
+                // A data byte with the high bit set is a status byte: malformed,
+                // and a key >= 128 would never get a note-off scheduled.
+                if (note | vel) & 0x80 != 0 {
+                    truncated = true;
+                    break 'events;
+                }
+
                 let channel = status & 0x0F;
                 let member = mpe_members > 0 && (1..=mpe_members).contains(&channel);
                 if hi == 0xB0 {
@@ -1301,6 +1308,34 @@ mod tests {
             assert_eq!(contents.time_signature, Some(ts));
             assert_eq!(contents.notes.len(), 1);
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_data_byte_with_the_high_bit_set_is_reported_and_never_becomes_a_note() {
+        let dir = std::env::temp_dir().join(format!("smf_test_highbit_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.mid");
+        let notes = vec![SmfNote {
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 100,
+            release_velocity: 64,
+            expressions: Vec::new(),
+        }];
+        write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        let mut data = std::fs::read(&path).unwrap();
+        let at = data.windows(3).position(|w| w == [0x90, 60, 100]).unwrap();
+        data[at + 1] = 200;
+        std::fs::write(&path, &data).unwrap();
+
+        let (contents, warnings) = read_smf(&path).unwrap();
+        assert!(
+            contents.notes.is_empty(),
+            "a key >= 128 must not become a note"
+        );
+        assert!(warnings.into_status_message("test").is_some());
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -236,3 +236,13 @@ fn a_row_of_too_many_changes_widens_the_cut_and_says_so() {
     );
     assert!(!calm.widened);
 }
+
+#[test]
+fn a_row_with_more_clip_edges_than_the_map_holds_says_so_instead_of_dropping_the_rest() {
+    let clips: Vec<_> = (0..300)
+        .map(|i| level(i as f32 * 2.0, 1.0, bpm_percent(100.0 + i as f32 % 7.0)))
+        .collect();
+    let compiled = compile(&row(clips, vec![]), 120.0, None);
+    assert!(compiled.widened);
+    assert!(compiled.map.segments.len() <= MAX_SEGMENTS);
+}

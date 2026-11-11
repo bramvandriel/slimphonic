@@ -228,6 +228,8 @@ pub struct TrackHandle {
     /// The clips the engine plays itself on a Sample or Recording track
     /// (`clip_player.rs`); empty elsewhere.
     pub(super) clip_schedule: Published<ClipSchedule>,
+    /// The key `clip_schedule` was last built under (GUI side; 0: none).
+    last_clip_schedule_key: Mutex<u64>,
     /// Audio thread only: where the clip player left off.
     pub(super) clip_player: PlayerState,
     /// The instrument in this track's slot. Only the audio thread (and
@@ -486,6 +488,7 @@ impl TrackHandle {
             return_latency: AtomicU32::new(0),
             midi_notes: Published::new(PlacedNotes::new(Vec::new())),
             last_curved_notes: Mutex::new((0, Vec::new())),
+            last_clip_schedule_key: Mutex::new(0),
             clip_schedule: Published::new(ClipSchedule::default()),
             clip_player: PlayerState::new(),
             instrument: AudioMutex::new(None),
@@ -898,6 +901,17 @@ impl TrackHandle {
     pub fn set_clip_schedule(&self, schedule: ClipSchedule) {
         self.clip_schedule
             .publish_if_changed(schedule, |a, b| a == b);
+    }
+
+    /// `set_clip_schedule` of `build()`, unless the nonzero `key` (everything `build` reads)
+    /// is the one of the last call: then `build` is skipped too. Key 0 always builds.
+    pub fn publish_clip_schedule(&self, key: u64, build: impl FnOnce() -> ClipSchedule) {
+        let mut last = self.last_clip_schedule_key.lock_ignore_poison();
+        if key != 0 && *last == key {
+            return;
+        }
+        *last = key;
+        self.set_clip_schedule(build());
     }
 
     /// Tests: the notes last published.

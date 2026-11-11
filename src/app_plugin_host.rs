@@ -232,8 +232,8 @@ impl SlimphonicApp {
         }
     }
 
-    /// Every track's colour with the parent's inherited (L2), in track order.
-    pub(crate) fn resolved_track_colors(&self) -> Vec<Option<egui::Color32>> {
+    /// Stores each track's parent's resolved colour, once per frame.
+    pub(crate) fn refresh_inherited_colors(&mut self) {
         let (pick, name) = (
             |t: &Track| t.color_override,
             |t: &Track| {
@@ -241,15 +241,11 @@ impl SlimphonicApp {
                     .then(|| name_color::color_for_name(&t.name))
             },
         );
-        self.tracks
+        let resolved: Vec<_> = self
+            .tracks
             .iter()
             .map(|t| crate::track_hierarchy::resolved_color(&self.tracks, t.id, &pick, &name))
-            .collect()
-    }
-
-    /// Stores each track's parent's resolved colour, once per frame.
-    pub(crate) fn refresh_inherited_colors(&mut self) {
-        let resolved = self.resolved_track_colors();
+            .collect();
         let inherited: Vec<_> = self
             .tracks
             .iter()
@@ -270,11 +266,11 @@ impl SlimphonicApp {
     /// recolor, a newly loaded plugin or a moved effect reaches the plugin
     /// within a frame; an unchanged frame costs one comparison per plugin.
     pub(crate) fn sync_plugin_track_info(&self) {
-        let resolved = self.resolved_track_colors();
-        for (track, color) in self.tracks.iter().zip(resolved) {
+        for track in &self.tracks {
             let info = PluginTrackInfo {
                 name: &track.name,
-                color,
+                // The colour `refresh_inherited_colors` resolved this frame.
+                color: track.display_color(),
                 role: if track.kind.is_bus_like() {
                     TrackRole::Bus
                 } else {
@@ -565,6 +561,7 @@ mod tests {
                 .expect("the synth was told")
                 .color
         };
+        app.refresh_inherited_colors();
         app.sync_plugin_track_info();
         let group_color = app.tracks.iter().find(|t| t.id == group).unwrap().color();
         assert!(group_color.is_some());
