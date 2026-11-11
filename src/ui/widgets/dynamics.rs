@@ -387,7 +387,11 @@ pub(crate) fn dynamics_waveform_overlay_ui(
         let lead = overlay
             .lufs_rate
             .map_or(0, |rate| lufs_frames(rate).0 as usize);
-        let slice = tap.read_since(0, window + latency + frames as usize + lead);
+        let slice = tap.read_since(
+            0,
+            window + latency + frames as usize + lead + GLIDE_MAX_LAG_FRAMES as usize,
+        );
+        let shown = glide_end(ui, tap, slice.newest_stamp);
         let mut columns = amplitude_columns(&slice, window, latency, bucket_count, trace.as_ref());
         if let Some(rate) = overlay.lufs_rate {
             columns.add_lufs(&slice, rate);
@@ -400,36 +404,33 @@ pub(crate) fn dynamics_waveform_overlay_ui(
             text: ui.visuals().strong_text_color(),
         };
         let floor_db = overlay.gain_floor_db.unwrap_or(AMPLITUDE_FLOOR_DB);
-        amplitude_ui(ui, rect, &columns, window, floor_db, colors);
+        amplitude_ui(ui, rect, &columns, shown, window, floor_db, colors);
         return;
     }
+    if overlay == WaveformOverlay::PLAIN {
+        let window = overlay.window_samples;
+        let frames = amplitude_column_frames(window, bucket_count) as usize;
+        let slice = tap.read_since(0, window + GLIDE_MAX_LAG_FRAMES as usize + frames);
+        let shown = glide_end(ui, tap, slice.newest_stamp);
+        let columns = plain_columns(&slice, window, bucket_count);
+        let span = columns.span(rect, window, shown);
+        let mut inner = clipped_child(ui, rect);
+        waveform_peaks_ui(&mut inner, span, &columns.pre, input_color);
+        waveform_peaks_ui(&mut inner, span, &columns.post, output_color);
+        return;
+    }
+    let slice = tap.read_since(0, overlay.window_samples + latency);
     let OverlayColumns {
         pre: pre_peaks,
         post: post_peaks,
         gain,
-    } = if overlay == WaveformOverlay::PLAIN {
-        let window = overlay.window_samples;
-        let mut pre = vec![0.0f32; window];
-        let mut post = vec![0.0f32; window];
-        tap.copy_latest(&mut pre, &mut post);
-        let peaks = |lane: &[f32]| {
-            compute_waveform_peaks_with(window, 1, bucket_count, |_ch, frame| lane[frame as usize])
-        };
-        OverlayColumns {
-            pre: peaks(&pre),
-            post: peaks(&post),
-            gain: None,
-        }
-    } else {
-        let slice = tap.read_since(0, overlay.window_samples + latency);
-        overlay_columns(
-            &slice,
-            overlay.window_samples,
-            latency,
-            bucket_count,
-            trace.as_ref(),
-        )
-    };
+    } = overlay_columns(
+        &slice,
+        overlay.window_samples,
+        latency,
+        bucket_count,
+        trace.as_ref(),
+    );
     waveform_peaks_ui(ui, rect, &pre_peaks, input_color);
     waveform_peaks_ui(ui, rect, &post_peaks, output_color);
     if let (Some(line), Some(floor_db)) = (gain, overlay.gain_floor_db) {
@@ -453,6 +454,177 @@ pub(crate) fn dynamics_waveform_overlay_ui(
 /// absolute frame positions.
 fn amplitude_column_frames(window: usize, columns: usize) -> u64 {
     (window as u64 / columns.max(1) as u64).max(1)
+}
+
+/// A tap's right edge as drawn: it follows the tap's newest frame stamp at the audio rate
+/// instead of stepping with each block, so a strip scrolls evenly between blocks. It trails
+/// the newest frame by up to a block or two, so it never runs ahead of the audio.
+#[derive(Clone, Copy, Debug)]
+struct StampGlide {
+    newest: u64,
+    /// Frames the stamp last advanced by (what one look at the tap saw land).
+    step: u64,
+    /// The drawn edge, as a stamp.
+    shown: f64,
+    /// `time` of the last advance.
+    at: f64,
+    /// Frames per second, measured over `RATE_WINDOW_SECONDS` of the stamp's own progress.
+    rate: f64,
+    anchor: (u64, f64),
+}
+
+impl StampGlide {
+    const RATE_WINDOW_SECONDS: f64 = 0.5;
+    const DEFAULT_RATE: f64 = 48_000.0;
+
+    fn new(newest: u64, now: f64) -> Self {
+        Self {
+            newest,
+            step: 0,
+            shown: newest as f64,
+            at: now,
+            rate: Self::DEFAULT_RATE,
+            anchor: (newest, now),
+        }
+    }
+
+    /// Moves the edge on to `now` given the tap's `newest` stamp; true while the strip is
+    /// still moving (a block landed, or the edge has not caught up with it).
+    fn advance(&mut self, newest: u64, now: f64) -> bool {
+        if newest < self.newest {
+            *self = Self::new(newest, now);
+            return true;
+        }
+        let landed = newest != self.newest;
+        if landed {
+            self.step = newest - self.newest;
+            self.newest = newest;
+        }
+        let span = now - self.anchor.1;
+        if span >= Self::RATE_WINDOW_SECONDS {
+            if newest > self.anchor.0 {
+                self.rate = ((newest - self.anchor.0) as f64 / span).clamp(8_000.0, 400_000.0);
+            }
+            self.anchor = (newest, now);
+        }
+        let lag = (2 * self.step).clamp(1, GLIDE_MAX_LAG_FRAMES) as f64;
+        let dt = (now - self.at).max(0.0);
+        self.at = now;
+        let newest = newest as f64;
+        self.shown = (self.shown + dt * self.rate).clamp(newest - lag, newest);
+        landed || self.shown < newest
+    }
+}
+
+/// The right edge to draw `tap` with, as a (fractional) stamp, kept per tap in egui memory;
+/// asks for the next frame itself while the strip moves (see [`request_strip_repaint`]).
+fn glide_end(ui: &egui::Ui, tap: &effects::SpectrumTap, newest: u64) -> f64 {
+    let id = egui::Id::new(("stamp_glide", tap as *const effects::SpectrumTap as usize));
+    let now = ui.input(|i| i.time);
+    let (shown, moving) = ui.data_mut(|d| {
+        let glide = d.get_temp_mut_or_insert_with(id, || StampGlide::new(newest, now));
+        let moving = glide.advance(newest, now);
+        (glide.shown, moving)
+    });
+    if moving {
+        request_strip_repaint(ui.ctx());
+    }
+    shown
+}
+
+/// The next frame for a moving strip: the display's own pace, or about 10 per second while
+/// the engine is busy. A strip that does not move asks for nothing.
+fn request_strip_repaint(ctx: &egui::Context) {
+    if crate::ui::audio_load::is_busy(ctx) {
+        let predicted_dt = ctx.input(|i| i.predicted_dt);
+        ctx.request_repaint_after(crate::ui::effects_ui::repaint_delay_for(
+            BUSY_REPAINT_WAIT,
+            predicted_dt,
+        ));
+    } else {
+        ctx.request_repaint();
+    }
+}
+
+const BUSY_REPAINT_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// A child of `ui` over `rect` that paints nothing outside it, for a strip drawn wider than
+/// its frame.
+fn clipped_child(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Ui {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    child
+}
+
+/// Where `count` columns of `frames_each` frames, the last ending at stamp `last_end`, sit
+/// in a `rect` showing `window_frames` frames up to stamp `shown_end`: `rect` widened and
+/// shifted, so one pass of `waveform_peaks_ui` draws them at their scrolled x.
+fn scrolled_span(
+    rect: egui::Rect,
+    window_frames: f64,
+    shown_end: f64,
+    last_end: f64,
+    count: usize,
+    frames_each: f64,
+) -> egui::Rect {
+    let per_frame = rect.width() as f64 / window_frames.max(1.0);
+    let right = rect.right() as f64 + (last_end - shown_end) * per_frame;
+    let left = right - count as f64 * frames_each * per_frame;
+    egui::Rect::from_x_y_ranges(left as f32..=right as f32, rect.y_range())
+}
+
+/// A plain overlay's input and output as min/max per column, on the tap's absolute frame
+/// stamps like [`AmplitudeColumns`]: a column's extremes are the same in every frame it is
+/// drawn in, so a steady tone does not flicker as it scrolls.
+struct PlainColumns {
+    frames: u64,
+    /// The stamp just past the newest column's last frame.
+    last_end: u64,
+    pre: Vec<(f32, f32)>,
+    post: Vec<(f32, f32)>,
+}
+
+impl PlainColumns {
+    /// The span for `waveform_peaks_ui` in `rect` (which shows `window` frames up to `shown_end`).
+    fn span(&self, rect: egui::Rect, window: usize, shown_end: f64) -> egui::Rect {
+        scrolled_span(
+            rect,
+            window as f64,
+            shown_end,
+            self.last_end as f64,
+            self.post.len(),
+            self.frames as f64,
+        )
+    }
+}
+
+/// [`PlainColumns`] for the newest `window` frames of `slice` (and the glide's slack to the
+/// left), about `width` columns.
+fn plain_columns(slice: &effects::SpectrumSlice, window: usize, width: usize) -> PlainColumns {
+    let frames = amplitude_column_frames(window, width);
+    let end = slice.newest_stamp;
+    let len = slice.pre.len().min(slice.post.len()) as u64;
+    let oldest = end.saturating_sub(len);
+    let first = end.saturating_sub(window as u64 + GLIDE_MAX_LAG_FRAMES) / frames;
+    let last = end.saturating_sub(1) / frames;
+    let extremes = |lane: &[f32], k: u64| {
+        let (from, to) = ((k * frames).max(oldest), ((k + 1) * frames).min(end));
+        lane[(from.min(to) - oldest) as usize..(to.max(from) - oldest) as usize]
+            .iter()
+            .fold((0.0f32, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)))
+    };
+    let columns = if end == 0 { 0 } else { last - first + 1 };
+    let per_lane = |lane: &[f32]| -> Vec<(f32, f32)> {
+        (first..first + columns)
+            .map(|k| extremes(lane, k))
+            .collect()
+    };
+    PlainColumns {
+        frames,
+        last_end: (last + 1) * frames,
+        pre: per_lane(&slice.pre),
+        post: per_lane(&slice.post),
+    }
 }
 
 /// The amplitude overlay's columns, binned on absolute frame positions:
@@ -479,6 +651,10 @@ pub(crate) struct AmplitudeColumns {
     pub(crate) lufs_db: Vec<f32>,
     pub(crate) lufs_from: usize,
 }
+
+/// How far the shown right edge may trail the newest frame ([`StampGlide`]); the columns and
+/// buckets reach this much further left, so the left edge has no gap while it trails.
+const GLIDE_MAX_LAG_FRAMES: u64 = 2048;
 
 /// The momentary LUFS window and the filter's settling run before it, in
 /// frames at `rate`.
@@ -547,7 +723,7 @@ pub(crate) fn amplitude_columns(
 ) -> AmplitudeColumns {
     let frames = amplitude_column_frames(window, width);
     let end = slice.newest_stamp;
-    let first = end.saturating_sub(window as u64) / frames;
+    let first = end.saturating_sub(window as u64 + GLIDE_MAX_LAG_FRAMES) / frames;
     let last = end.saturating_sub(1) / frames;
     let len = slice.pre.len().min(slice.post.len()) as u64;
     let oldest = end.saturating_sub(len);
@@ -625,14 +801,14 @@ fn amplitude_ui(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     columns: &AmplitudeColumns,
+    shown_end: f64,
     window: usize,
     floor_db: f32,
     colors: AmplitudeColors,
 ) {
     let painter = ui.painter().with_clip_rect(rect);
-    let end = columns.end as f64;
     let x = |i: usize| {
-        let back = (end - columns.middle(i)) / window.max(1) as f64;
+        let back = (shown_end - columns.middle(i)) / window.max(1) as f64;
         rect.right() - (back as f32) * rect.width()
     };
     let points_from = |values: &[f32], from: usize| -> Vec<egui::Pos2> {
@@ -902,6 +1078,9 @@ pub(crate) fn dynamics_top_row_with(
 pub(crate) const SCROLL_SCOPE_BUCKET_FRAMES: u64 = 256;
 /// Buckets the scope keeps: 384 x 256 frames is 2.05 s at 48 kHz.
 pub(crate) const SCROLL_SCOPE_BUCKETS: usize = 384;
+/// Buckets the history keeps: the scope's, and the glide's slack to the left.
+const SCROLL_SCOPE_KEPT_BUCKETS: usize =
+    SCROLL_SCOPE_BUCKETS + (GLIDE_MAX_LAG_FRAMES / SCROLL_SCOPE_BUCKET_FRAMES) as usize + 2;
 /// The gain line's scale: +-15 dB spans the strip's half height, 0 dB is
 /// the middle.
 pub(crate) const SCROLL_SCOPE_GAIN_RANGE_DB: f32 = 15.0;
@@ -921,6 +1100,8 @@ pub(crate) struct ScrollScopeState {
     newest_bucket: u64,
     pre: std::collections::VecDeque<(f32, f32)>,
     post: std::collections::VecDeque<(f32, f32)>,
+    /// The right edge to draw (a stamp, see [`glide_end`]); `None` draws the newest bucket's end.
+    shown_end: Option<f64>,
 }
 
 impl ScrollScopeState {
@@ -953,7 +1134,7 @@ impl ScrollScopeState {
                 self.pre.push_back((0.0, 0.0));
                 self.post.push_back((0.0, 0.0));
                 self.newest_bucket = bucket;
-                while self.pre.len() > SCROLL_SCOPE_BUCKETS {
+                while self.pre.len() > SCROLL_SCOPE_KEPT_BUCKETS {
                     self.pre.pop_front();
                     self.post.pop_front();
                 }
@@ -983,10 +1164,10 @@ impl ScrollScopeState {
         (!self.pre.is_empty()).then(|| (self.newest_bucket + 1) * SCROLL_SCOPE_BUCKET_FRAMES)
     }
 
-    /// `peaks` as exactly [`SCROLL_SCOPE_BUCKETS`] pairs, the missing
+    /// `peaks` as exactly [`SCROLL_SCOPE_KEPT_BUCKETS`] pairs, the missing
     /// older ones silent, so the newest always sits at the right edge.
     fn padded(peaks: &std::collections::VecDeque<(f32, f32)>) -> Vec<(f32, f32)> {
-        let missing = SCROLL_SCOPE_BUCKETS.saturating_sub(peaks.len());
+        let missing = SCROLL_SCOPE_KEPT_BUCKETS.saturating_sub(peaks.len());
         std::iter::repeat_n((0.0, 0.0), missing)
             .chain(peaks.iter().copied())
             .collect()
@@ -1071,6 +1252,7 @@ pub(crate) fn dynamics_scroll_scope(
 ) {
     let slice = tap.read_since(state.last_stamp(), effects::SPECTRUM_RING_CAPACITY);
     state.advance(&slice);
+    state.shown_end = Some(glide_end(ui, tap, state.last_stamp()));
     draw_scroll_scope(ui, height, gain_trace, state);
 }
 
@@ -1094,8 +1276,32 @@ pub(crate) fn draw_scroll_scope(
     // dynamics scope's, the Sampler's), not the accent; the gain line, in
     // the panel's accent, is the one highlight.
     let output = visuals.widgets.noninteractive.fg_stroke.color;
-    waveform_peaks_ui(ui, rect, &ScrollScopeState::padded(&state.pre), faint);
-    waveform_peaks_ui(ui, rect, &ScrollScopeState::padded(&state.post), output);
+    let window_frames = (SCROLL_SCOPE_BUCKETS as u64 * SCROLL_SCOPE_BUCKET_FRAMES) as f64;
+    let shown_end = state
+        .shown_end
+        .map_or(right_edge as f64, |s| s.min(right_edge as f64));
+    // The history reaches a little left of the frame, and the newest bucket past the shown edge.
+    let span = scrolled_span(
+        rect,
+        window_frames,
+        shown_end,
+        right_edge as f64,
+        SCROLL_SCOPE_KEPT_BUCKETS,
+        SCROLL_SCOPE_BUCKET_FRAMES as f64,
+    );
+    let mut inner = clipped_child(ui, rect);
+    waveform_peaks_ui(
+        &mut inner,
+        span,
+        &ScrollScopeState::padded(&state.pre),
+        faint,
+    );
+    waveform_peaks_ui(
+        &mut inner,
+        span,
+        &ScrollScopeState::padded(&state.post),
+        output,
+    );
 
     let mid_y = rect.center().y;
     ui.painter().hline(
@@ -1106,20 +1312,20 @@ pub(crate) fn draw_scroll_scope(
     let line = scope_line_to(
         gain_trace,
         right_edge,
-        SCROLL_SCOPE_BUCKETS as u64 * SCROLL_SCOPE_BUCKET_FRAMES,
-        SCROLL_SCOPE_BUCKETS,
+        SCROLL_SCOPE_KEPT_BUCKETS as u64 * SCROLL_SCOPE_BUCKET_FRAMES,
+        SCROLL_SCOPE_KEPT_BUCKETS,
     );
     let half_h = rect.height() * 0.5 - 1.0;
     let points: Vec<egui::Pos2> = scope_step_points(&line)
         .into_iter()
         .map(|(x, db)| {
             let y = mid_y - (db / SCROLL_SCOPE_GAIN_RANGE_DB).clamp(-1.0, 1.0) * half_h;
-            egui::pos2(rect.left() + x * rect.width(), y)
+            egui::pos2(span.left() + x * span.width(), y)
         })
         .collect();
     // After the peaks, so the waveforms never hide it. The accent is the
     // knob arcs' colour inside the panel's `plugin_visuals` scope.
-    ui.painter().add(egui::Shape::line(
+    inner.painter().add(egui::Shape::line(
         points,
         egui::Stroke::new(1.5_f32, accent), // line, not a border: the curve
     ));
@@ -1283,10 +1489,10 @@ mod scroll_scope_tests {
             stamp += 4096;
             state.advance(&slice(stamp, 4096, 0.1, 0.1));
         }
-        assert_eq!(state.post.len(), SCROLL_SCOPE_BUCKETS);
+        assert_eq!(state.post.len(), SCROLL_SCOPE_KEPT_BUCKETS);
         assert_eq!(
             ScrollScopeState::padded(&state.pre).len(),
-            SCROLL_SCOPE_BUCKETS
+            SCROLL_SCOPE_KEPT_BUCKETS
         );
     }
 }
@@ -1630,5 +1836,195 @@ mod overlay_tests {
             .filter(|s| matches!(s, egui::Shape::Rect(r) if r.rect.top() < mid && r.rect.bottom() > mid && r.rect.height() < 120.0))
             .count();
         assert!(bars >= 600, "{bars} bars: input and output, one per column");
+    }
+}
+
+#[cfg(test)]
+mod smooth_tests {
+    use super::*;
+
+    /// Pushes `blocks` more blocks of the continuing sine; `phase` counts frames so far.
+    fn push_blocks(tap: &effects::SpectrumTap, phase: &mut usize, blocks: usize, block: usize) {
+        for _ in 0..blocks {
+            let mut samples = Vec::new();
+            for _ in 0..block {
+                let s = 0.8 * (std::f32::consts::TAU * 1000.0 * *phase as f32 / 48_000.0).sin();
+                *phase += 1;
+                samples.extend([s; 2]);
+            }
+            tap.capture_pre(&samples, 2);
+            tap.push_post(&samples, 2);
+            tap.read_since(0, 0);
+        }
+    }
+
+    /// Runs the audio at 48 kHz in `block`-frame blocks against 60 Hz frames for `seconds`,
+    /// calling `each(frame_time, newest_stamp)` per frame, the stamp as the GUI sees it.
+    fn run_blocks_against_frames(block: u64, seconds: f64, mut each: impl FnMut(f64, u64)) {
+        let (block_secs, frame_secs) = (block as f64 / 48_000.0, 1.0 / 60.0);
+        let (mut landed, mut t) = (0u64, 0.0);
+        while t < seconds {
+            landed = landed.max((t / block_secs) as u64);
+            each(t, landed * block);
+            t += frame_secs;
+        }
+    }
+
+    #[test]
+    fn the_display_end_glides_monotonically_and_never_passes_the_newest_stamp() {
+        for block in [256, 512, 1024] {
+            let mut glide = StampGlide::new(0, 0.0);
+            let mut shown = Vec::new();
+            run_blocks_against_frames(block, 3.0, |t, newest| {
+                glide.advance(newest, t);
+                assert!(
+                    glide.shown <= newest as f64,
+                    "block {block}: ahead of the audio"
+                );
+                assert!(glide.shown >= newest as f64 - GLIDE_MAX_LAG_FRAMES as f64);
+                shown.push(glide.shown);
+            });
+            assert!(
+                shown.windows(2).all(|w| w[1] >= w[0]),
+                "block {block}: went back"
+            );
+            // One frame at 48 kHz is 800 audio frames; once running, no frame moves the
+            // edge by much less or more (the unsmoothed picture moved 0, one or two blocks).
+            let moves: Vec<f64> = shown.windows(2).skip(60).map(|w| w[1] - w[0]).collect();
+            let (least, most) = moves
+                .iter()
+                .fold((f64::MAX, 0.0f64), |(lo, hi), &m| (lo.min(m), hi.max(m)));
+            assert!(
+                least > 400.0 && most < 1200.0,
+                "block {block}: {least}..{most}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scope_moves_less_than_one_column_between_frames_across_a_block_arrival() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 100.0));
+        let window = (SCROLL_SCOPE_BUCKETS as u64 * SCROLL_SCOPE_BUCKET_FRAMES) as f64;
+        let column = rect.width() as f64 / SCROLL_SCOPE_BUCKETS as f64;
+        // Where the scope draws the audio at stamp 50 000, for a right edge and newest stamp.
+        let x_of_fixed_frame = |shown: f64, newest: u64| {
+            let right_edge =
+                (newest.div_ceil(SCROLL_SCOPE_BUCKET_FRAMES) * SCROLL_SCOPE_BUCKET_FRAMES) as f64;
+            let span = scrolled_span(
+                rect,
+                window,
+                shown,
+                right_edge,
+                SCROLL_SCOPE_KEPT_BUCKETS,
+                SCROLL_SCOPE_BUCKET_FRAMES as f64,
+            );
+            span.right() as f64 - (right_edge - 50_000.0) * rect.width() as f64 / window
+        };
+        for block in [512, 1024] {
+            let mut glide = StampGlide::new(0, 0.0);
+            let mut xs = Vec::new();
+            run_blocks_against_frames(block, 2.0, |t, newest| {
+                glide.advance(newest, t);
+                xs.push((x_of_fixed_frame(glide.shown, newest), t));
+            });
+            // The fixed bucket must move with the frame time, within a column.
+            let per_frame = 800.0 * rect.width() as f64 / window;
+            for w in xs.windows(2).skip(60) {
+                let step = w[0].0 - w[1].0;
+                assert!(
+                    (step - per_frame).abs() < column,
+                    "block {block}: moved {step}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn saturation_columns_keep_their_values_across_block_offsets() {
+        let (window, width) = (DYNAMICS_WAVEFORM_WINDOW_SAMPLES, 300);
+        let (tap, mut phase) = (effects::SpectrumTap::new(), 0usize);
+        let read = |tap: &effects::SpectrumTap| {
+            let slice = tap.read_since(0, window + GLIDE_MAX_LAG_FRAMES as usize + 64);
+            plain_columns(&slice, window, width)
+        };
+        push_blocks(&tap, &mut phase, 40, 512);
+        let a = read(&tap);
+        push_blocks(&tap, &mut phase, 1, 512);
+        let b = read(&tap);
+        let index =
+            |c: &PlainColumns, i: usize| c.last_end / c.frames - c.post.len() as u64 + i as u64;
+        assert_eq!(a.frames, b.frames);
+        // Complete columns only: each read's newest may still be filling.
+        let mut shared = 0;
+        for (i, post) in a.post.iter().enumerate().take(a.post.len() - 1) {
+            if let Some(j) = (0..b.post.len() - 1).find(|&j| index(&b, j) == index(&a, i)) {
+                assert_eq!(*post, b.post[j], "column {}", index(&a, i));
+                assert_eq!(a.pre[i], b.pre[j]);
+                shared += 1;
+            }
+        }
+        assert!(shared > 250, "{shared} shared columns");
+    }
+
+    fn overlay_slot(
+        tap: &std::sync::Arc<effects::SpectrumTap>,
+    ) -> std::sync::Arc<effects::EffectSlot> {
+        effects::EffectSlot::new(
+            "Saturation".to_string(),
+            crate::plugin_source::PluginSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            Vec::new(),
+            Box::new(effects::NoopEffect),
+            Some(tap.clone()),
+        )
+    }
+
+    #[test]
+    fn an_overlay_with_a_moving_tap_asks_for_a_repaint_and_eases_off_when_busy() {
+        let tap = effects::SpectrumTap::new();
+        let slot = overlay_slot(&tap);
+        let ctx = crate::fonts::context();
+        let mut phase = 0usize;
+        push_blocks(&tap, &mut phase, 40, 512);
+        // The repaint delay the frame at `time` asked for.
+        let frame = |time: f64| {
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(316.0, 200.0),
+                )),
+                ..Default::default()
+            };
+            crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    dynamics_waveform_overlay_ui(ui, 120.0, &slot, &tap, WaveformOverlay::PLAIN);
+                });
+            })
+            .viewport_output[&egui::ViewportId::ROOT]
+                .repaint_delay
+        };
+        frame(0.0);
+        push_blocks(&tap, &mut phase, 1, 512);
+        assert_eq!(
+            frame(0.017),
+            std::time::Duration::ZERO,
+            "a moving tap asks right away"
+        );
+        // Let the edge catch up: nothing moves, nothing is asked.
+        for i in 2..40 {
+            frame(0.017 * i as f64);
+        }
+        assert_eq!(
+            frame(1.0),
+            std::time::Duration::MAX,
+            "a still tap asks for nothing"
+        );
+        crate::ui::audio_load::publish(&ctx, 95.0);
+        push_blocks(&tap, &mut phase, 1, 512);
+        let busy = frame(1.017);
+        assert!(busy >= BUSY_REPAINT_WAIT, "busy: {busy:?}");
     }
 }

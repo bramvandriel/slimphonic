@@ -34,6 +34,56 @@ pub(crate) struct PerfReadouts {
     pub(crate) cpu_total_average: metering::WindowedAverage,
     /// The CPU dropdown's memory row: last reading (MB) and when it was read.
     pub(crate) memory_reading: Option<(Option<f64>, std::time::Instant)>,
+    /// How often the GUI draws and how long its worst frame took, per second.
+    pub(crate) frame_times: FrameTimes,
+}
+
+/// What the GUI's frames did over the last whole second, for the CPU dropdown's "GUI" row.
+#[derive(Default)]
+pub(crate) struct FrameTimes {
+    window_start: f64,
+    frames: u32,
+    /// The longest gap between two frames and the most CPU time one took, in the window so far.
+    worst_gap: f32,
+    worst_cpu: f32,
+    shown: Option<FrameReport>,
+}
+
+/// One second of [`FrameTimes`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FrameReport {
+    pub(crate) fps: f32,
+    pub(crate) worst_gap_ms: f32,
+    pub(crate) worst_cpu_ms: f32,
+}
+
+impl FrameTimes {
+    /// Counts the frame drawn at `now` (egui's `time`), `gap` seconds after the previous one
+    /// (`unstable_dt`) and, when eframe knows it, `cpu` seconds of app work for the previous
+    /// frame (`Frame::info().cpu_usage`).
+    pub(crate) fn record(&mut self, now: f64, gap: f32, cpu: Option<f32>) {
+        let elapsed = now - self.window_start;
+        if elapsed >= 1.0 {
+            self.shown = Some(FrameReport {
+                fps: (self.frames as f64 / elapsed) as f32,
+                worst_gap_ms: self.worst_gap * 1000.0,
+                worst_cpu_ms: self.worst_cpu * 1000.0,
+            });
+            *self = Self {
+                window_start: now,
+                shown: self.shown,
+                ..Self::default()
+            };
+        }
+        self.frames += 1;
+        self.worst_gap = self.worst_gap.max(gap);
+        self.worst_cpu = self.worst_cpu.max(cpu.unwrap_or(0.0));
+    }
+
+    /// The last whole second; `None` until one has passed.
+    pub(crate) fn report(&self) -> Option<FrameReport> {
+        self.shown
+    }
 }
 
 impl PerfReadouts {
@@ -54,6 +104,32 @@ impl PerfReadouts {
             plugin_cpu_averages: std::collections::HashMap::new(),
             cpu_total_average: metering::WindowedAverage::new(metering::CPU_AVERAGE_WINDOW_SECONDS),
             memory_reading: None,
+            frame_times: FrameTimes::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_readout_reports_fps_and_the_worst_frame() {
+        let mut times = FrameTimes::default();
+        // Sixty frames over the first second, one of them a 40 ms stall that cost 12 ms of work.
+        for i in 0..60 {
+            let gap = if i == 30 { 0.040 } else { 0.0165 };
+            let cpu = if i == 30 { 0.012 } else { 0.002 };
+            times.record(i as f64 * 0.0165, gap, Some(cpu));
+        }
+        assert_eq!(times.report(), None, "no whole second yet");
+        times.record(1.0, 0.0165, None);
+        let report = times.report().expect("a second has passed");
+        assert!((report.fps - 60.0).abs() < 0.5, "{}", report.fps);
+        assert!((report.worst_gap_ms - 40.0).abs() < 0.01);
+        assert!((report.worst_cpu_ms - 12.0).abs() < 0.01);
+        // The next second starts afresh but keeps showing the last report.
+        times.record(1.5, 0.5, None);
+        assert_eq!(times.report(), Some(report));
     }
 }

@@ -1568,6 +1568,8 @@ impl SlimphonicApp {
                     });
                 });
                 ui.separator();
+                self.draw_frame_row(ui);
+                ui.separator();
                 self.draw_dropout_section(ui);
             },
         );
@@ -1575,6 +1577,25 @@ impl SlimphonicApp {
         if is_open {
             ui.ctx().request_repaint();
         }
+    }
+
+    /// The CPU dropdown's "GUI" row: frames per second and the worst frame of the last second.
+    fn draw_frame_row(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("GUI");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                match self.perf.frame_times.report() {
+                    Some(r) => ui
+                        .label(format!("{:.0} fps, worst {:.0} ms", r.fps, r.worst_gap_ms))
+                        .on_hover_text(format!(
+                            "Frames drawn per second and the longest gap between two frames, \
+                             over the last second; the busiest frame took {:.1} ms of work",
+                            r.worst_cpu_ms
+                        )),
+                    None => ui.weak("measuring"),
+                };
+            });
+        });
     }
 
     /// The New/Open folder picker, if active; a modal you confirm or

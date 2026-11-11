@@ -1949,8 +1949,12 @@ impl SlimphonicApp {
 }
 
 impl eframe::App for SlimphonicApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        let (now, gap) = ctx.input(|i| (i.time, i.unstable_dt));
+        self.perf
+            .frame_times
+            .record(now, gap, frame.info().cpu_usage);
         fonts::sync_button_padding(ctx);
         fonts::set_probe_pixels_per_point(ctx.pixels_per_point());
         self.drive_smoke_run(ctx);
