@@ -937,7 +937,7 @@ impl SlimphonicApp {
                         _ => false,
                     };
                     if !same_input {
-                        track.track.set_input(None);
+                        self.release_detached_track_input(&mut track);
                     }
                     if cs.audio_input.is_some() && track.track.input_capture().is_none() {
                         pending_input_reconnects.push(idx);
@@ -1017,7 +1017,7 @@ impl SlimphonicApp {
                 }
                 slot.close_editor();
             }
-            track.track.set_input(None);
+            self.release_detached_track_input(&mut track);
             for name in self.disconnect_slot_sources_from(track.id) {
                 self.status.warn(format!(
                     "Sidechain source for '{name}' was disconnected (its track was removed)."

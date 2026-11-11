@@ -19,7 +19,7 @@ impl SlimphonicApp {
 
     /// Nothing is written while a take records, an export or a latency measurement runs,
     /// while a dialog decides the project's fate, or in the smoke run.
-    fn autosave_blocked(&self) -> bool {
+    pub(crate) fn autosave_blocked(&self) -> bool {
         !self.takes.active_takes.is_empty()
             || self
                 .export_dialog

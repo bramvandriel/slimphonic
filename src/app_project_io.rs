@@ -622,11 +622,21 @@ pub(crate) fn is_project_dir(dir: &std::path::Path) -> bool {
 type SavedBases = (Vec<effects::EffectControl>, Vec<(String, f32)>);
 
 impl SlimphonicApp {
+    /// Why Save As can't run now, if it can't: a take's file lives in the hidden folder an
+    /// unsaved project's Save As deletes, and a take still being written keeps writing there.
+    pub(crate) fn save_as_blocked_reason(&self) -> Option<&'static str> {
+        (self.recording || !self.takes.active_takes.is_empty())
+            .then_some("Stop recording before Save As.")
+    }
+
     /// Saves everything currently open into `dir` and makes it this
     /// project's folder -- nothing is cleared (unlike `reset_to_blank_project`).
     /// Refuses a folder that has anything in it (unless it is this project's own), so a
     /// Save As can never overwrite or mix with another project. `Ok` as for `save_project`.
     pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<Option<String>, String> {
+        if let Some(reason) = self.save_as_blocked_reason() {
+            return Err(reason.to_string());
+        }
         let is_current = self.save.home.saved() == Some(dir.as_path());
         if !is_current && std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some())
         {

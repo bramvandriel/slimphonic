@@ -630,6 +630,18 @@ impl SlimphonicApp {
         );
     }
 
+    /// File > Save As…, greyed with the reason on hover while a take records.
+    pub(crate) fn save_as_menu_item(&self, ui: &mut egui::Ui) -> egui::Response {
+        let blocked = self.save_as_blocked_reason();
+        // not a pill: menu entry
+        let item = egui::Button::new("Save As…").shortcut_text("Ctrl+Shift+S");
+        let response = ui.add_enabled(blocked.is_none(), item);
+        match blocked {
+            Some(reason) => response.on_disabled_hover_text(reason),
+            None => response,
+        }
+    }
+
     /// The File menu's entries.
     fn file_menu_entries(&mut self, ui: &mut egui::Ui) {
         {
@@ -647,10 +659,7 @@ impl SlimphonicApp {
                 self.file_save();
                 ui.close();
             }
-            if ui
-                .add(shortcut("Save As…").shortcut_text("Ctrl+Shift+S"))
-                .clicked()
-            {
+            if self.save_as_menu_item(ui).clicked() {
                 self.file_save_as();
                 ui.close();
             }

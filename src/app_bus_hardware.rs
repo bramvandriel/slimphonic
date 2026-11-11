@@ -1500,9 +1500,8 @@ impl SlimphonicApp {
             .iter()
             .find(|t| t.id == bus_id)
             .and_then(|b| b.audio_input.clone());
-        self.finish_take(track_id);
+        self.release_track_input(track_id);
         let track = &mut self.tracks[take];
-        track.track.set_input(None);
         let arm = track.audio_input.as_ref().map_or(ArmState::Off, |b| b.arm);
         track.audio_input = parent.map(|bus| AudioInputBinding {
             origin: InputOrigin::Parent,

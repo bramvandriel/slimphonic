@@ -1703,12 +1703,9 @@ impl SlimphonicApp {
             if let Some(track) = self.tracks.get(idx) {
                 if track.kind == TrackKind::Recording {
                     let track_id = track.id;
-                    if self.takes.active_takes.contains_key(&track_id) {
-                        self.finish_take(track_id);
-                    }
+                    self.release_track_input(track_id);
                     if let Some(track) = self.tracks.get_mut(idx) {
                         track.audio_input = None;
-                        track.track.set_input(None);
                     }
                 }
             }

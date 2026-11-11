@@ -555,11 +555,10 @@ impl SlimphonicApp {
             .map(|t| t.id)
             .collect();
         for track_id in stale {
-            self.finish_take(track_id);
+            self.release_track_input(track_id);
             let name = self.track_name_of(track_id);
             if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) {
                 track.audio_input = None;
-                track.track.set_input(None);
             }
             self.status
                 .warn(format!("{name}: input cleared, its rope is gone"));
@@ -633,10 +632,6 @@ impl SlimphonicApp {
         if track.kind != TrackKind::Recording || track.is_take_track() {
             return;
         }
-        let track_id = track.id;
-        if self.takes.active_takes.contains_key(&track_id) {
-            self.finish_take(track_id);
-        }
         self.push_app_undo();
         self.bind_track_source(track_idx, source_track_id, channels);
     }
@@ -653,16 +648,16 @@ impl SlimphonicApp {
             InputChannels::Mono(_) => "Mono",
             InputChannels::Stereo(..) => "Stereo",
         };
-        let Some(track) = self.tracks.get_mut(track_idx) else {
+        let Some(track_id) = self.tracks.get(track_idx).map(|t| t.id) else {
             return;
         };
-        track.audio_input = Some(AudioInputBinding {
+        self.release_track_input(track_id);
+        self.tracks[track_idx].audio_input = Some(AudioInputBinding {
             origin: InputOrigin::Track { source_track_id },
             channels,
             display_name: format!("{source_name} ({label})"),
             arm: ArmState::WithDaw,
         });
-        track.track.set_input(None);
         self.reconnect_track_input(track_idx);
     }
 
@@ -761,8 +756,7 @@ impl SlimphonicApp {
     fn reconnect_inputs(&mut self, indices: &[usize]) {
         for &idx in indices {
             let track_id = self.tracks[idx].id;
-            self.finish_take(track_id);
-            self.tracks[idx].track.set_input(None);
+            self.release_track_input(track_id);
             self.reconnect_track_input(idx);
         }
     }
@@ -973,13 +967,10 @@ impl SlimphonicApp {
         let track_id = track.id;
         // A take in progress is finished (and its audio kept) rather
         // than silently dropped out from under the user.
-        if self.takes.active_takes.contains_key(&track_id) {
-            self.finish_take(track_id);
-        }
         self.push_app_undo();
+        self.release_track_input(track_id);
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.audio_input = None;
-            track.track.set_input(None);
         }
     }
 
@@ -1351,6 +1342,21 @@ impl SlimphonicApp {
             }
             Err(e) => self.status.error(e),
         }
+    }
+
+    /// Drops a track's capture and ends its running take first, so no take outlives its
+    /// input: the stop loop only visits tracks that still have one.
+    pub(crate) fn release_track_input(&mut self, track_id: u64) {
+        self.finish_take(track_id);
+        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) {
+            track.track.set_input(None);
+        }
+    }
+
+    /// `release_track_input` for a track already taken out of `self.tracks` (an undo restore).
+    pub(crate) fn release_detached_track_input(&mut self, track: &mut Track) {
+        self.finish_take(track.id);
+        track.track.set_input(None);
     }
 
     /// Ends a running take: its stop is resolved to a device frame by
@@ -2925,5 +2931,7 @@ pub(crate) mod take_tests {
 
 #[cfg(test)]
 mod alignment_tests;
+#[cfg(test)]
+mod release_input_tests;
 #[cfg(test)]
 mod track_input_tests;
