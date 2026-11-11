@@ -1669,6 +1669,169 @@ fn arming_an_input_bus_creates_its_take_track() {
     );
 }
 
+impl Rig {
+    /// Moves `bus`'s port to `channel` (mono), as the Bus window's port picker does.
+    fn set_bus_channel(&mut self, bus: u64, channel: u8) {
+        use crate::app_bus_hardware::PortPick;
+        use crate::ui::bus_window::BusAction;
+        self.app.apply_bus_action(
+            bus,
+            BusAction::SetPort(Some(PortPick::Audio {
+                device: "m4".into(),
+                ports: vec![format!("Input {}", channel + 1)],
+            })),
+        );
+    }
+
+    /// The channels `id`'s binding records and whether it follows its Bus (`Parent`).
+    fn binding_of(&self, id: u64) -> Option<(crate::app_inputs::InputChannels, bool)> {
+        let t = self.app.tracks.iter().find(|t| t.id == id)?;
+        let b = t.audio_input.as_ref()?;
+        Some((b.channels, matches!(b.origin, crate::InputOrigin::Parent)))
+    }
+}
+
+#[test]
+fn a_take_track_shows_no_input_button() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("take nobutton", vec![m4()]);
+        let _files = TakeFiles(rig.tag.clone());
+        let bus = rig.add_input_bus("m4", 1);
+        let take = rig.arm_bus(bus);
+        let idx = rig.app.tracks.iter().position(|t| t.id == take).unwrap();
+        assert!(!rig.app.tracks[idx].accepts_audio_input());
+        // Every way to give it an input of its own is refused.
+        let before = rig.binding_of(take);
+        let source = rig.inputs.source("m4");
+        rig.app.connect_track_input(
+            idx,
+            &source,
+            "Input 1",
+            crate::app_inputs::InputChannels::Mono(0),
+        );
+        rig.app.disconnect_track_input(idx);
+        rig.app
+            .connect_track_source(idx, bus, crate::app_inputs::InputChannels::Stereo(0, 1));
+        assert_eq!(rig.binding_of(take), before);
+        assert!(rig.app.dialogs.pending_feedback_confirm.is_none());
+    });
+}
+
+#[test]
+fn changing_the_bus_input_rebinds_the_take() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("take rebind", vec![m4()]);
+        let _files = TakeFiles(rig.tag.clone());
+        let bus = rig.add_input_bus("m4", 1);
+        let take = rig.arm_bus(bus);
+        assert_eq!(
+            rig.binding_of(take),
+            Some((crate::app_inputs::InputChannels::Mono(1), true))
+        );
+        rig.set_bus_channel(bus, 3);
+        assert_eq!(
+            rig.binding_of(take),
+            Some((crate::app_inputs::InputChannels::Mono(3), true))
+        );
+        assert_eq!(
+            rig.binding_of(take),
+            rig.binding_of(bus).map(|(c, _)| (c, true))
+        );
+    });
+}
+
+#[test]
+fn a_take_tracks_input_follows_its_bus_on_change_load_and_undo() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("take follows", vec![m4()]);
+        let _files = TakeFiles(rig.tag.clone());
+        let bus = rig.add_input_bus("m4", 1);
+        let take = rig.arm_bus(bus);
+        let follows = |rig: &Rig, channel: u8| {
+            assert_eq!(
+                rig.binding_of(take),
+                Some((crate::app_inputs::InputChannels::Mono(channel), true))
+            );
+            assert_eq!(
+                rig.binding_of(bus).map(|b| b.0),
+                Some(crate::app_inputs::InputChannels::Mono(channel))
+            );
+        };
+        rig.set_bus_channel(bus, 2);
+        follows(&rig, 2);
+        rig.app.undo();
+        follows(&rig, 1);
+        rig.app.redo();
+        follows(&rig, 2);
+
+        let dir =
+            std::env::temp_dir().join(format!("slimphonic-take-follows-{}", std::process::id()));
+        let _gone = OutDir(dir.clone());
+        rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+        rig.app
+            .save_project(crate::app_state::SaveTier::Manual)
+            .expect("saves");
+        rig.set_bus_channel(bus, 0);
+        rig.app.open_project(dir).expect("opens");
+        // Ids are renumbered by a load: find the take track by its role.
+        let take = rig
+            .app
+            .tracks
+            .iter()
+            .find(|t| t.is_take_track())
+            .map(|t| t.id)
+            .expect("the take track is back");
+        assert_eq!(
+            rig.binding_of(take),
+            Some((crate::app_inputs::InputChannels::Mono(2), true))
+        );
+    });
+}
+
+#[test]
+fn a_take_track_loaded_with_other_channels_rebinds_to_its_bus() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("take hand edit", vec![m4()]);
+        let _files = TakeFiles(rig.tag.clone());
+        let bus = rig.add_input_bus("m4", 1);
+        rig.arm_bus(bus);
+        let dir = std::env::temp_dir().join(format!("slimphonic-take-edit-{}", std::process::id()));
+        let _gone = OutDir(dir.clone());
+        rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+        rig.app
+            .save_project(crate::app_state::SaveTier::Manual)
+            .expect("saves");
+        let file = dir.join("project.json");
+        let json = std::fs::read_to_string(&file).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let mut edited = 0;
+        for t in value["tracks"].as_array_mut().unwrap() {
+            if t["audio_input"]["kind"] == "Parent" {
+                t["audio_input"]["channels"] = serde_json::json!({"kind": "Mono", "channel": 3});
+                edited += 1;
+            }
+        }
+        assert_eq!(edited, 1, "the take's Parent binding was found in {json}");
+        std::fs::write(&file, serde_json::to_string(&value).unwrap()).unwrap();
+        rig.app.open_project(dir).expect("opens");
+        let take = rig.app.tracks.iter().find(|t| t.is_take_track()).unwrap();
+        let bus = rig
+            .app
+            .tracks
+            .iter()
+            .find(|t| Some(t.id) == take.linked_to)
+            .unwrap();
+        assert_eq!(
+            take.audio_input.as_ref().map(|b| b.channels),
+            bus.audio_input.as_ref().map(|b| b.channels)
+        );
+        assert_eq!(
+            take.audio_input.as_ref().map(|b| b.channels),
+            Some(crate::app_inputs::InputChannels::Mono(1))
+        );
+    });
+}
+
 #[test]
 fn a_recording_take_track_saves_and_snapshots_the_users_mute() {
     crate::settings::with_temp_config_home(|| {

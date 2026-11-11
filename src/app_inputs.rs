@@ -528,7 +528,11 @@ impl SlimphonicApp {
             return;
         };
         let track = &self.tracks[track_idx];
-        if track.kind != TrackKind::Recording || track.audio_input.is_some() || track.is_frozen() {
+        if !track.accepts_audio_input()
+            || track.kind != TrackKind::Recording
+            || track.audio_input.is_some()
+            || track.is_frozen()
+        {
             return;
         }
         self.bind_track_source(track_idx, source_id, InputChannels::Stereo(0, 1));
@@ -626,7 +630,7 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.get(track_idx) else {
             return;
         };
-        if track.kind != TrackKind::Recording {
+        if track.kind != TrackKind::Recording || track.is_take_track() {
             return;
         }
         let track_id = track.id;
@@ -963,7 +967,7 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.get(track_idx) else {
             return;
         };
-        if track.audio_input.is_none() {
+        if track.audio_input.is_none() || track.is_take_track() {
             return;
         }
         let track_id = track.id;

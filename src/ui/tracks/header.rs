@@ -909,6 +909,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             row.track_rename_group.clear();
         } else if !modified_click(ui, i, &name_response, row) {
             match select_or_open(click, row.selection.is_sole(track.id)) {
+                // A take track's input is its Bus's: no dialog of its own.
+                SelectOpen::Open if track.is_take_track() => {}
                 SelectOpen::Open => {
                     row.actions.focus_track_idx = Some(i);
                     row.actions.refresh_sources_requested = true;
@@ -924,27 +926,31 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         let no_offers = Default::default();
         let capture = track.track.input_capture();
-        let action = audio_input_ui::draw_input_dialog_popup(
-            ui,
-            input_popup_id,
-            &name_response,
-            &audio_input_ui::InputDialogView {
-                sources: row.input_sources,
-                bound: row.bound_input_picks,
-                offers: row.input_offers.get(&track.id).unwrap_or(&no_offers),
-                gain: track
-                    .audio_input
-                    .as_ref()
-                    .and_then(|b| b.device_source_id())
-                    .and_then(|id| row.input_gains.get(id)),
-            },
-            track.id,
-            track.audio_input.as_ref(),
-            audio_input_ui::LevelInputs {
-                row: row.input_level,
-                capture: capture.as_deref(),
-            },
-        );
+        let action = (!track.is_take_track())
+            .then(|| {
+                audio_input_ui::draw_input_dialog_popup(
+                    ui,
+                    input_popup_id,
+                    &name_response,
+                    &audio_input_ui::InputDialogView {
+                        sources: row.input_sources,
+                        bound: row.bound_input_picks,
+                        offers: row.input_offers.get(&track.id).unwrap_or(&no_offers),
+                        gain: track
+                            .audio_input
+                            .as_ref()
+                            .and_then(|b| b.device_source_id())
+                            .and_then(|id| row.input_gains.get(id)),
+                    },
+                    track.id,
+                    track.audio_input.as_ref(),
+                    audio_input_ui::LevelInputs {
+                        row: row.input_level,
+                        capture: capture.as_deref(),
+                    },
+                )
+            })
+            .flatten();
         match action {
             Some(InputDialogAction::Connect {
                 source,

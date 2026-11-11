@@ -1356,7 +1356,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   a changed kind or signal unlinks it (`sync_child_track`: free, no input, no claim, takes kept).
   Its audio input is `InputOrigin::Parent` (saved as `AudioInputData::Parent`), resolved by
   `reconnect_track_input` to the Bus's own device pick, so the registry shares one device between
-  the two taps; a MIDI take track claims the Bus's port instead. The Bus never records
+  the two taps; a take track has no input dialog and `accepts_audio_input` refuses it, so `bind_take_to_parent` (run from `sync_child_track` on every Bus change) is the only writer of its input; a MIDI take track claims the Bus's port instead. The Bus never records
   (`update_recording` skips Buses): `set_track_arm` on a Bus arms its take track, and the Bus
   shows the arm back. The take track feeds its Bus by a computed rope (`Track::take_feed_edge`:
   in `connection_edges`, `stage_routes` and the Mixer's rope pass while either is selected, no

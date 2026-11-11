@@ -1733,6 +1733,7 @@ impl SlimphonicApp {
             warnings.push(problem);
         }
         self.refresh_bus_children();
+        self.align_take_inputs_with_buses();
         for problem in crate::track_layout::repair_heights(
             &mut self.tracks,
             &self.tracks_view.track_layout_config,

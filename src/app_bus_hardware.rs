@@ -356,9 +356,10 @@ impl Track {
     }
 
     /// Whether this track's live input can be bound to a sound-card source: a Recording
-    /// track, or a Bus standing for an audio Input.
+    /// track, or a Bus standing for an audio Input. A take track never: its input is its
+    /// Bus's (`InputOrigin::Parent`, set only by `bind_take_to_parent`).
     pub(crate) fn accepts_audio_input(&self) -> bool {
-        self.kind == TrackKind::Recording
+        (self.kind == TrackKind::Recording && !self.is_take_track())
             || (self.kind == TrackKind::Bus
                 && self
                     .hardware()
@@ -1479,6 +1480,26 @@ impl SlimphonicApp {
         });
         if self.tracks[take].audio_input.is_some() {
             self.reconnect_track_input(take);
+        }
+    }
+
+    /// After a load: each take track's binding takes its Bus's channels and name, so a
+    /// hand-edited file cannot leave the two apart. The reconnect that follows opens the capture.
+    pub(crate) fn align_take_inputs_with_buses(&mut self) {
+        let buses: Vec<(u64, Option<AudioInputBinding>)> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Bus)
+            .map(|t| (t.id, t.audio_input.clone()))
+            .collect();
+        for take in self.tracks.iter_mut().filter(|t| t.is_take_track()) {
+            let Some((_, parent)) = buses.iter().find(|(id, _)| Some(*id) == take.linked_to) else {
+                continue;
+            };
+            if let (Some(binding), Some(parent)) = (take.audio_input.as_mut(), parent) {
+                binding.channels = parent.channels;
+                binding.display_name = parent.display_name.clone();
+            }
         }
     }
 
