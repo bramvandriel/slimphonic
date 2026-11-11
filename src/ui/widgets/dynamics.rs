@@ -1367,12 +1367,12 @@ pub(crate) fn with_scroll_scope_state<R>(
 /// returns its lower row's size (`draw_panel`'s own return); the top row
 /// is `top_row_width` wide at least and `DYNAMICS_TOP_ROW_HEIGHT` tall.
 pub(crate) fn measure_dynamics_panel(
-    cell: &std::sync::OnceLock<egui::Vec2>,
+    cell: &crate::ui::panel_probe::PerScale<egui::Vec2>,
     top_row_width: f32,
     draw: impl FnOnce(&mut egui::Ui) -> egui::Vec2,
 ) -> egui::Vec2 {
-    use crate::ui::panel_probe::{measure_once, MEASURED_SIZE_SAFETY_MARGIN};
-    measure_once(cell, |ui| {
+    use crate::ui::panel_probe::MEASURED_SIZE_SAFETY_MARGIN;
+    cell.measure(|ui| {
         let size = draw(ui);
         egui::vec2(
             size.x.max(top_row_width),

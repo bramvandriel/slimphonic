@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 const MARKER: &str = "// not a pill:";
 
 /// Plugin-panel files: their buttons are plugin pills (`PillStyle::PANEL` on the pill core),
-/// so the stock-button audit leaves them out.
+/// so the stock-button audit leaves them out. A file whose pills are all `button_pill`
+/// (Schrittmacher, Groovebox) is not listed: a stock widget there fails the audit unless
+/// marked `// not a pill: <why>`.
 const PLUGIN_PANEL_FILES: &[&str] = &[
-    "src/ui/schrittmacher_ui.rs",
-    "src/ui/groovebox_ui.rs",
     "src/ui/triadic_synth_ui.rs",
     "src/ui/luthier_ui/top_view.rs",
     // The step row's cells are the Schrittmacher's and Groovebox's own pills.

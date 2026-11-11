@@ -127,7 +127,7 @@ impl SlimphonicApp {
                     .on_hover_text(format!("Click: select. Double-click, Enter or a second click: open its editor. Drag onto a track: place an instance. {}: rename. Right-click: rename/clone/delete.", rename_hint()))
             });
 
-            if response.drag_started() {
+            if row_drag_started(&response) {
                 self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
             }
             let click = list_click(ui, egui::Id::new(("midi_clip_row", midi_id)), &response);
@@ -180,7 +180,7 @@ impl SlimphonicApp {
                     ),
                 )
             });
-            if response.drag_started() {
+            if row_drag_started(&response) {
                 self.dragging = Some(match kind {
                     GeneratorTemplate::Midi(midi_kind) => DragPayload::NewGenerator(midi_kind),
                     GeneratorTemplate::Lfo => DragPayload::NewLfoMacher,
@@ -344,7 +344,7 @@ impl SlimphonicApp {
                         .on_hover_text(format!("Click: select. Double-click, Enter or a second click: open its curve editor. Drag onto an Automation track (a tempo clip: onto the Tempo row): place an instance. Right-click: rename, delete. {}: rename.", rename_hint()))
                 });
 
-                if response.drag_started() {
+                if row_drag_started(&response) {
                     self.dragging = Some(DragPayload::AutomationFromLibrary(clip_id));
                 }
                 let click = list_click(ui, egui::Id::new(("automation_clip_row", clip_id)), &response);

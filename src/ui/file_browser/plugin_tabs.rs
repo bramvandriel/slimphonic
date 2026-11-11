@@ -233,7 +233,7 @@ impl SlimphonicApp {
                              Drag onto an Instrument or Group lane: import it and place it there.",
                         )
                     });
-                    if response.drag_started() {
+                    if row_drag_started(&response) {
                         self.dragging = Some(DragPayload::MidiFile(file.clone()));
                     }
                     if response.clicked() {

@@ -405,20 +405,23 @@ pub(crate) fn draw_panel(
                 );
                 #[cfg(test)]
                 test_geometry::note(ui.ctx(), "minus".to_string(), minus);
-                let padding = ui.spacing().button_padding.x;
-                ui.spacing_mut().button_padding.x = 0.0;
                 let response = ui
-                    .put(minus, egui::Button::new("-"))
+                    .put(minus, |ui: &mut egui::Ui| {
+                        button_pill(ui, "-", false, arrow)
+                    })
                     .on_hover_text(format!("Remove the last row (pad {rows})"));
-                ui.spacing_mut().button_padding.x = padding;
                 if response.clicked() {
                     out.remove_row = true;
                 }
             }
-            let response = ui.put(plus, egui::Button::new("+")).on_hover_text(format!(
-                "Add a row: pad {}. Drop a sample here to load it onto that pad.",
-                rows + 1
-            ));
+            let response = ui
+                .put(plus, |ui: &mut egui::Ui| {
+                    button_pill(ui, "+", false, cols.pad)
+                })
+                .on_hover_text(format!(
+                    "Add a row: pad {}. Drop a sample here to load it onto that pad.",
+                    rows + 1
+                ));
             if response.clicked() {
                 out.add_row = true;
             }
@@ -986,6 +989,7 @@ fn draw_row(
                             step_tools_menu(ui, clipboard(ui.ctx()).is_some()).map(RowAction::Tool);
                         if row.last && i > 0 {
                             ui.separator();
+                            // not a pill: a row-menu entry
                             if ui
                                 .button("Remove row")
                                 .on_hover_text(format!("Remove this row and empty pad {}", i + 1))

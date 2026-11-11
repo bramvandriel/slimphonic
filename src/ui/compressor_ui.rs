@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::panel_probe::{probe_controls_from, probe_effect_slot};
+use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, label_knob_row, label_knob_row_width,
@@ -268,7 +268,7 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 }
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
-    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
+    static MEASURED: PerScale<egui::Vec2> = PerScale::new();
     measure_dynamics_panel(&MEASURED, 0.0, |ui| {
         let top_row = graph_size(ui, 0).x;
         let lower = draw_panel(ui, &probe_effect_slot("Compressor", probe_controls()));

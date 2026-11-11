@@ -1076,8 +1076,8 @@ pub(crate) fn probe_handle() -> Arc<InstrumentHandle> {
 /// the first): the pad `Grid` sizes its columns on a second pass, and the
 /// first one comes out narrower.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
-    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    *MEASURED.get_or_init(|| {
+    static MEASURED: super::panel_probe::PerScale<egui::Vec2> = super::panel_probe::PerScale::new();
+    MEASURED.get_or_make(|| {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let mut size = egui::Vec2::ZERO;

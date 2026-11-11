@@ -468,7 +468,7 @@ impl SlimphonicApp {
                     response.scroll_to_me(None);
                 }
             }
-            if response.drag_started() {
+            if row_drag_started(&response) {
                 self.dragging = Some(DragPayload::Wav(wav.to_path_buf()));
                 self.stop_sample_preview();
             }

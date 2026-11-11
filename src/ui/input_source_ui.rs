@@ -621,6 +621,7 @@ const GAIN_HOVER: &str = "The system's input volume for this source, relative to
 /// typed value), so the system is asked once per gesture, not once per frame.
 fn draw_gain_row(ui: &mut egui::Ui, state: GainRow) -> Option<f32> {
     use super::widgets::{knob_ui, KnobFormat, KnobSize};
+    use crate::edit_history::GestureEdge;
     let id = egui::Id::new("input_gain_knob");
     let held_id = id.with("held");
     let mut settled = None;
@@ -658,15 +659,24 @@ fn draw_gain_row(ui: &mut egui::Ui, state: GainRow) -> Option<f32> {
                 )
             });
         if why.is_some() {
+            ui.data_mut(|d| d.remove_temp::<f32>(held_id));
             return;
         }
-        if response.dragged() {
-            ui.data_mut(|d| d.insert_temp(held_id, value));
-        } else if let Some(h) = held {
-            ui.data_mut(|d| d.remove_temp::<f32>(held_id));
-            settled = Some(h);
-        } else if response.changed() {
-            settled = Some(value);
+        // One system call per gesture: a drag or a run of wheel notches only moves the held
+        // value; a reset or typed value settles at once.
+        match super::widgets::knob_gesture_edge(ui, id, &response) {
+            Some(GestureEdge::Instant) => {
+                ui.data_mut(|d| d.remove_temp::<f32>(held_id));
+                settled = Some(value);
+            }
+            Some(_) => ui.data_mut(|d| {
+                d.insert_temp(held_id, value);
+            }),
+            None if held.is_some() && super::widgets::knob_gesture_over(ui, id, &response) => {
+                ui.data_mut(|d| d.remove_temp::<f32>(held_id));
+                settled = held;
+            }
+            None => {}
         }
         response.on_hover_text(GAIN_HOVER);
     });
@@ -707,6 +717,72 @@ mod tests {
         assert_eq!(off, draw(ArmState::Off).2);
         assert_ne!(off, draw(ArmState::WithDaw).2);
         assert_ne!(draw(ArmState::WithDaw).2, draw(ArmState::ArmedForPlay).2);
+    }
+
+    /// One frame of the Gain row at time `time` (seconds), with the knob's centre found by
+    /// the first call; returns the settled value and the row's rect.
+    fn gain_frame(
+        ctx: &egui::Context,
+        time: f64,
+        events: impl FnOnce(egui::Pos2) -> Vec<egui::Event>,
+        centre: Option<egui::Pos2>,
+    ) -> (Option<f32>, egui::Pos2) {
+        let input = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 200.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut settled = None;
+        let mut knob = egui::Pos2::ZERO;
+        let events = events(centre.unwrap_or(egui::pos2(60.0, 30.0)));
+        crate::headless_frame::run_frame(ctx, input(events), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                let row = GainRow::Knob {
+                    db: 0.0,
+                    min: -20.0,
+                    max: 30.0,
+                };
+                let rect = ui
+                    .scope(|ui| settled = draw_gain_row(ui, row))
+                    .response
+                    .rect;
+                knob = rect.right_center() - egui::vec2(10.0, 0.0);
+            });
+        });
+        (settled, knob)
+    }
+
+    #[test]
+    fn a_run_of_wheel_notches_on_the_gain_knob_settles_once_when_it_ends() {
+        let ctx = crate::fonts::context();
+        let (_, _) = gain_frame(&ctx, 0.0, |_| Vec::new(), None);
+        let (_, centre) = gain_frame(&ctx, 0.1, |_| Vec::new(), None);
+        let notch = |at: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, 1.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                },
+            ]
+        };
+        let mut settles = 0;
+        for (i, time) in [1.0, 1.1, 1.2].into_iter().enumerate() {
+            let (settled, _) = gain_frame(&ctx, time, notch, Some(centre));
+            settles += usize::from(settled.is_some());
+            assert!(settled.is_none(), "notch {i} settled the gain at once");
+        }
+        let (settled, _) = gain_frame(&ctx, 1.3, |_| Vec::new(), Some(centre));
+        settles += usize::from(settled.is_some());
+        assert_eq!(settles, 0, "still inside the settle window");
+        let (settled, _) = gain_frame(&ctx, 2.0, |_| Vec::new(), Some(centre));
+        assert!(settled.is_some(), "the run ends in one settled value");
     }
 
     const SCOPE: TreeScope = TreeScope { owner: 3, epoch: 0 };

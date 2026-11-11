@@ -58,10 +58,22 @@ fn a_removed_eq_slot_frees_its_heatmap() {
         m.data
             .insert_temp(smoothed_spectrum_id(7, true), vec![0.0f32; 4])
     });
+    ctx.memory_mut(|m| {
+        m.data
+            .get_temp_mut_or_default::<ShownSlots>(shown_slots_id())
+            .insert(7)
+    });
     drop(history);
     assert_eq!(live_textures(&ctx), before + 1);
 
-    forget_slot(&ctx, 7);
+    forget_removed_slots(&ctx, || vec![7]);
+    assert_eq!(
+        live_textures(&ctx),
+        before + 1,
+        "a live slot keeps its heatmap"
+    );
+
+    forget_removed_slots(&ctx, Vec::new);
     assert_eq!(
         live_textures(&ctx),
         before,
@@ -76,4 +88,47 @@ fn a_removed_eq_slot_frees_its_heatmap() {
     assert!(ctx
         .memory(|m| m.data.get_temp::<Vec<f32>>(smoothed_spectrum_id(7, true)))
         .is_none());
+}
+
+#[test]
+fn deleting_a_track_with_an_eq_frees_its_heatmap() {
+    let Some(info) = crate::clap_host::scan_plugins()
+        .into_iter()
+        .find(|p| p.plugin_id == crate::BUNDLED_PARAMETRIC_EQ_ID)
+    else {
+        eprintln!("skipping: parametric_eq.clap not found");
+        return;
+    };
+    let ctx = crate::fonts::context();
+    let before = live_textures(&ctx);
+    let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+    let idx = app.add_track(crate::InstrumentKind::Bus);
+    let handle = app.tracks[idx].track.clone();
+    app.add_effect_to_chain(
+        &handle.effects,
+        &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+    );
+    let slot = handle.effects.snapshot()[0].clone();
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        draw_panel(ui, slot.id, &slot.controls, 48_000, None);
+    });
+    let history = HeatmapHistory::new();
+    history.maybe_push_row(&ctx, &vec![-30.0; DISPLAY_COLUMNS], 0.1, BACKGROUND);
+    ctx.memory_mut(|m| {
+        m.data
+            .insert_temp(heatmap_history_id(slot.id), history.clone())
+    });
+    drop(history);
+
+    app.forget_removed_eq_memory(&ctx);
+    assert_eq!(
+        live_textures(&ctx),
+        before + 1,
+        "the track still holds the EQ"
+    );
+
+    let id = app.tracks[idx].id;
+    app.delete_tracks(&[id], false);
+    app.forget_removed_eq_memory(&ctx);
+    assert_eq!(live_textures(&ctx), before, "the track's EQ left with it");
 }

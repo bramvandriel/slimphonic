@@ -301,7 +301,6 @@ impl SlimphonicApp {
             };
             let (name, path, dot_color) = (clip.name.clone(), clip.path.clone(), clip.color());
             let clip_ref = ClipRef::Sample(sample_id);
-            let color_menu = clip_color_menu(&self.clip_libraries(), clip_ref);
             ui.horizontal(|ui| {
                 let (dot_rect, _) =
                     ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -317,12 +316,13 @@ impl SlimphonicApp {
                         ),
                     )
                 });
-                if response.drag_started() {
+                if row_drag_started(&response) {
                     self.dragging = Some(DragPayload::Wav(path.clone()));
                     self.stop_sample_preview();
                 }
                 response.context_menu_until_closed(|ui| {
-                    if let Some(menu) = color_menu {
+                    // Built when the menu opens, not for every row every frame.
+                    if let Some(menu) = clip_color_menu(&self.clip_libraries(), clip_ref) {
                         if let Some(pick) = change_color_menu(ui, menu) {
                             *color_pick = Some((clip_ref, pick));
                         }

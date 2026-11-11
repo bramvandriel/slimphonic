@@ -18,7 +18,7 @@ use eframe::egui;
 
 use crate::effects::find_control;
 
-use super::panel_probe::{invisible_probe, probe_controls_from, PROBE_SALT};
+use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
     adsr_indices, button_pill, compute_waveform_peaks_rms_with, compute_waveform_peaks_with,
     control_drag_value, control_pills, db_format, draw_adsr_knob_cluster,
@@ -1683,8 +1683,8 @@ fn info_strip(
 /// (`StyleGuideAndTips.md` section 5), plus the safety margin. Constant:
 /// nothing in the panel changes size with its values or a sample.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
-    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    super::panel_probe::measure_once(&MEASURED, |ui| {
+    static MEASURED: PerScale<egui::Vec2> = PerScale::new();
+    MEASURED.measure(|ui| {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let mut cache = WaveformCache::default();

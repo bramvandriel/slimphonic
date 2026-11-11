@@ -11,7 +11,7 @@ use eframe::egui;
 use crate::effects::find_control as find;
 
 use super::panel_probe::{
-    invisible_probe, measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
+    invisible_probe, probe_controls_from, PerScale, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
 use super::widgets::{db_format, ms_time_format, PANEL_ROW_GAP, PERCENT_FORMAT};
 use super::widgets::{
@@ -344,8 +344,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
 /// This panel's real content size, headless-probed once and cached
 /// (`+4px` margin); the caller adds `2.0 * CENTRAL_PANEL_MARGIN`.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
-    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    measure_once(&MEASURED, |ui| {
+    static MEASURED: PerScale<egui::Vec2> = PerScale::new();
+    MEASURED.measure(|ui| {
         draw_panel_contents(ui, &probe_controls(), 1)
             + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })

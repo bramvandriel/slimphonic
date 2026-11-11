@@ -16,7 +16,7 @@ use wummsgeber_core::{ShapePreset, MAX_SHAPE_POINTS, MIN_SHAPE_POINTS, PRESETS};
 
 use super::automation_ui::{segment_screen_points, CurveEditRules, CurveMapping, EndPointTimes};
 use super::panel_probe::{
-    measure_once, probe_controls_from, probe_effect_slot, probe_frame, MEASURED_SIZE_SAFETY_MARGIN,
+    probe_controls_from, probe_effect_slot, probe_frame, PerScale, MEASURED_SIZE_SAFETY_MARGIN,
 };
 use super::timeline::paint_grid_line;
 use super::widgets::db_format;
@@ -164,6 +164,7 @@ struct PaneSize {
 }
 
 /// Every bottom pane's natural width and the row's common height.
+#[derive(Clone)]
 struct PaneLayout {
     widths: [f32; 5],
     height: f32,
@@ -175,9 +176,9 @@ struct PaneLayout {
 /// bounds the title's accent rule, which otherwise runs on to whatever
 /// width is left in the row; drawing every pane at the tallest one's
 /// height lines the row up.
-fn pane_layout() -> &'static PaneLayout {
-    static LAYOUT: std::sync::OnceLock<PaneLayout> = std::sync::OnceLock::new();
-    LAYOUT.get_or_init(|| {
+fn pane_layout() -> PaneLayout {
+    static LAYOUT: PerScale<PaneLayout> = PerScale::new();
+    LAYOUT.get_or_make(|| {
         let controls = probe_controls();
         let rects = probe_frame(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
@@ -205,8 +206,8 @@ fn pane_layout() -> &'static PaneLayout {
 /// is unbounded while the panel's own size is being measured
 /// (`StyleGuideAndTips.md` section 1).
 fn controls_row_width() -> f32 {
-    static WIDTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    measure_once(&WIDTH, |ui| {
+    static WIDTH: PerScale<f32> = PerScale::new();
+    WIDTH.measure(|ui| {
         let controls = probe_controls();
         ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
         ui.horizontal(|ui| {
@@ -961,8 +962,8 @@ impl CycleGrid {
 
 /// This panel's real measured content size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
-    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    measure_once(&MEASURED, |ui| {
+    static MEASURED: PerScale<egui::Vec2> = PerScale::new();
+    MEASURED.measure(|ui| {
         let slot = probe_effect_slot("Wummsgeber", probe_controls());
         let grid = SnapGrid::new(4, TimeSignature::COMMON);
         draw_panel(ui, &slot, grid, 120.0) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)

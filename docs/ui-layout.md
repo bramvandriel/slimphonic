@@ -599,7 +599,7 @@ and no other file in `src/ui` spells one as a literal; plus
 accent when on), `plugin_facts.rs` (the wrapper's facts line), `src/fonts.rs`
 (font definitions, `context()`, the breathing-room values), and `panel_probe.rs` (what a plugin panel
 measures itself with: its `probe_controls`, a probe `EffectSlot`,
-`measure_once`; each effect panel's `probe_controls` is tested against
+`PerScale::measure`; each effect panel's `probe_controls` is tested against
 the real bundled plugin).
 
 **The Tracks pane's** `ui/tracks.rs` is split into `ui/tracks/row.rs` (one

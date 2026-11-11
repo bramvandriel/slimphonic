@@ -1984,6 +1984,7 @@ impl eframe::App for SlimphonicApp {
             }
         }
         self.retired_tracks.clear();
+        self.forget_removed_eq_memory(ctx);
         self.ui_time = ctx.input(|i| i.time);
         settings::poll_files(self.ui_time);
         self.status.tick(self.ui_time);

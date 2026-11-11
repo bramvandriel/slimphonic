@@ -23,7 +23,7 @@ pub(in crate::ui) fn begin_plugin_drag(
     plugin: &AnyPluginInfo,
     dragging: &mut Option<DragPayload>,
 ) {
-    if response.drag_started() {
+    if row_drag_started(response) {
         *dragging = Some(DragPayload::Plugin(plugin.clone()));
     }
 }

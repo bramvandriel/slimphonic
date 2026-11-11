@@ -11,7 +11,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{
-    invisible_probe, probe_controls_from, probe_effect_slot, MEASURED_SIZE_SAFETY_MARGIN,
+    invisible_probe, probe_controls_from, probe_effect_slot, PerScale, MEASURED_SIZE_SAFETY_MARGIN,
     PROBE_SALT,
 };
 use super::widgets::{
@@ -388,8 +388,8 @@ fn measured_size_in(ctx: egui::Context) -> egui::Vec2 {
 }
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
-    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    *MEASURED.get_or_init(|| measured_size_in(crate::fonts::context()))
+    static MEASURED: PerScale<egui::Vec2> = PerScale::new();
+    MEASURED.get_or_make(|| measured_size_in(crate::fonts::context()))
 }
 
 /// Mirrors the plugin's `PARAM_SPECS` (name, min, max, default), in its

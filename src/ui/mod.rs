@@ -39,7 +39,7 @@ pub(crate) mod point_menu;
 pub(crate) use mixer::MasterMeterState;
 pub(crate) mod online_libraries_ui;
 pub(crate) mod panel_probe;
-mod parametric_eq_ui;
+pub(crate) mod parametric_eq_ui;
 pub(crate) mod plugin_facts;
 mod plugin_manager;
 pub(crate) mod preset_ui;

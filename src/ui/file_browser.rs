@@ -80,6 +80,12 @@ impl FileBrowser {
     }
 }
 
+/// Whether a Browser row's drag began: the primary button only, so a right- or middle-button
+/// drag over a row never picks it up (every row that starts a `DragPayload` asks this).
+fn row_drag_started(response: &egui::Response) -> bool {
+    response.drag_started_by(egui::PointerButton::Primary)
+}
+
 /// Whether `path`'s extension is one `symphonia` can decode; this list
 /// and the features in `Cargo.toml` must stay in sync. Also the Drum
 /// Kit's "Browse for sample" filter.

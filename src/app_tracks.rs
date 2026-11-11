@@ -821,6 +821,14 @@ impl SlimphonicApp {
         slots
     }
 
+    /// Frees the EQ panels' egui memory (heatmap texture included) for slots that left every
+    /// chain by any path.
+    pub(crate) fn forget_removed_eq_memory(&self, ctx: &egui::Context) {
+        crate::ui::parametric_eq_ui::forget_removed_slots(ctx, || {
+            self.all_effect_slots().iter().map(|s| s.id).collect()
+        });
+    }
+
     /// The editor window currently open, of any kind. The policy keeps it at
     /// one or none; it is derived from the windows' own flags, so nothing can
     /// drift from them.

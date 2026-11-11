@@ -61,7 +61,7 @@ mod canvas;
 mod ruler;
 mod top_view;
 
-use super::panel_probe::{measure_once, probe_frame_styled, MEASURED_SIZE_SAFETY_MARGIN};
+use super::panel_probe::{probe_frame_styled, PerScale, MEASURED_SIZE_SAFETY_MARGIN};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
     button_pill, knob_control_ui, pan_knob_control_ui, percent_of_control, step_fine_knobs,
@@ -2531,9 +2531,8 @@ pub(crate) fn measure_panel_size(
     controls: &[effects::EffectControl],
     workshop: bool,
 ) -> egui::Vec2 {
-    static MEASURED: [std::sync::OnceLock<egui::Vec2>; 2] =
-        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
-    measure_once(&MEASURED[usize::from(workshop)], |ui| {
+    static MEASURED: [PerScale<egui::Vec2>; 2] = [PerScale::new(), PerScale::new()];
+    MEASURED[usize::from(workshop)].measure(|ui| {
         let mut shown = workshop;
         let mut selection = Selection::default();
         draw_panel(ui, controls, None, 0, None, &mut shown, &mut selection)

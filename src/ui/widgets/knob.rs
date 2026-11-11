@@ -1553,6 +1553,22 @@ pub(crate) fn knob_gesture_edge(
     Some(scroll_gesture_edge(ui, scroll_id))
 }
 
+/// Whether the gesture `knob_gesture_edge` follows on this knob is over: no drag in progress
+/// and no wheel notch within `SCROLL_SETTLE_SECS`. For a knob whose change is costly to
+/// apply, so it is applied once per gesture, not per notch. Wakes the frame that settles it.
+pub(crate) fn knob_gesture_over(ui: &egui::Ui, id: egui::Id, response: &egui::Response) -> bool {
+    use crate::param_undo::SCROLL_SETTLE_SECS;
+    let since_notch = ui
+        .data(|d| d.get_temp::<f64>(id.with("gesture_scroll_at")))
+        .map(|at| ui.input(|i| i.time) - at);
+    let over = !response.dragged() && since_notch.is_none_or(|s| s >= SCROLL_SETTLE_SECS);
+    if !over && !response.dragged() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(SCROLL_SETTLE_SECS));
+    }
+    over
+}
+
 /// The edge of one wheel notch that changed a value: `Begin` when no notch did within
 /// `SCROLL_SETTLE_SECS`, else `Continue`, the settle clock kept under `scroll_id`.
 pub(crate) fn scroll_gesture_edge(

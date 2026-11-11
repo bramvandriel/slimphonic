@@ -294,7 +294,7 @@ fn top_bars(
     let bar = ui.horizontal(|ui| {
         let width = pill_width_for(ui, &["Clear all", "Randomize all", "Bake MIDI"]);
         let button = |ui: &mut egui::Ui, text: &str, hover: &str| {
-            ui.add_sized([width, TOGGLE_SIZE.y], egui::Button::new(text))
+            button_pill(ui, text, false, width)
                 .on_hover_text(hover)
                 .clicked()
         };

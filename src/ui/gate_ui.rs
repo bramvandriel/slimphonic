@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::panel_probe::{probe_controls_from, probe_effect_slot};
+use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, label_knob_row_width, label_knob_row_with,
@@ -269,7 +269,7 @@ const HOLD_FORMAT: KnobFormat = ms_time_format(0, 0.0);
 const RELEASE_FORMAT: KnobFormat = ms_time_format(0, 1.0);
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
-    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
+    static MEASURED: PerScale<egui::Vec2> = PerScale::new();
     measure_dynamics_panel(&MEASURED, GRAPH_SIZE.x, |ui| {
         draw_panel(ui, &probe_effect_slot("Gate", probe_controls()))
     })

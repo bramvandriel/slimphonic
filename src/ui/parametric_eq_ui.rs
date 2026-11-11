@@ -17,7 +17,7 @@ use crate::effects::{EffectControl, SpectrumTap};
 use crate::{name_color, theme};
 use biquad::{FilterKind, FilterParams};
 
-use super::panel_probe::{measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN};
+use super::panel_probe::{probe_controls_from, PerScale, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::db_format;
 use super::widgets::{
     button_pill, drag_axis_value, heat_color, knob_column, knob_control_ui,
@@ -794,9 +794,17 @@ fn heatmap_history_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_heatmap_history", slot_id))
 }
 
+/// The EQ slots whose memory exists, so the sweep can tell which have left every chain
+/// (egui memory cannot be listed by key).
+type ShownSlots = std::collections::BTreeSet<u64>;
+
+fn shown_slots_id() -> egui::Id {
+    egui::Id::new("parametric_eq_shown_slots")
+}
+
 /// Everything the panel keeps in egui memory for the EQ slot `slot_id`, including the
-/// heatmap's texture, dropped when the slot is removed.
-pub(crate) fn forget_slot(ctx: &egui::Context, slot_id: u64) {
+/// heatmap's texture.
+fn forget_slot(ctx: &egui::Context, slot_id: u64) {
     ctx.memory_mut(|m| {
         m.data.remove::<usize>(selected_band_id(slot_id));
         m.data
@@ -807,7 +815,26 @@ pub(crate) fn forget_slot(ctx: &egui::Context, slot_id: u64) {
                 .remove::<Vec<f32>>(smoothed_spectrum_id(slot_id, pre));
         }
         m.data.remove::<HeatmapHistory>(heatmap_history_id(slot_id));
+        m.data
+            .get_temp_mut_or_default::<ShownSlots>(shown_slots_id())
+            .remove(&slot_id);
     });
+}
+
+/// Frees the memory of every EQ slot that is no longer in `live()`, whichever way it left
+/// (chain pane, track delete, routing, replace, project load). `live` is only asked when an
+/// EQ has been shown.
+pub(crate) fn forget_removed_slots(ctx: &egui::Context, live: impl FnOnce() -> Vec<u64>) {
+    let shown = ctx
+        .memory(|m| m.data.get_temp::<ShownSlots>(shown_slots_id()))
+        .unwrap_or_default();
+    if shown.is_empty() {
+        return;
+    }
+    let live = live();
+    for slot_id in shown.into_iter().filter(|id| !live.contains(id)) {
+        forget_slot(ctx, slot_id);
+    }
 }
 
 /// The waterfall as one `DISPLAY_COLUMNS` by `HEATMAP_HISTORY_ROWS` image, newest row at
@@ -864,6 +891,11 @@ pub(crate) fn draw_panel(
     let sample_rate = sample_rate.max(1) as f32;
     let bands: [BandValues; BAND_COUNT] = std::array::from_fn(|i| read_band(controls, i));
 
+    ui.memory_mut(|m| {
+        m.data
+            .get_temp_mut_or_default::<ShownSlots>(shown_slots_id())
+            .insert(slot_id)
+    });
     let mut selected: usize = ui
         .memory(|m| m.data.get_temp(selected_band_id(slot_id)))
         .unwrap_or(0);
@@ -988,8 +1020,8 @@ pub(crate) const PANEL_WIDTH: f32 = 760.0;
 /// `probe_controls` (with an analyzer tap, so the Analyzer row counts)
 /// and cached; the effect editor's default height.
 pub(crate) fn measure_panel_height() -> f32 {
-    static MEASURED: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    measure_once(&MEASURED, |ui| {
+    static MEASURED: PerScale<f32> = PerScale::new();
+    MEASURED.measure(|ui| {
         let controls = probe_controls();
         let tap = SpectrumTap::new();
         ui.set_width(PANEL_WIDTH);

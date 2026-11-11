@@ -271,7 +271,7 @@ the panel's own knobs were tuned narrower). Instead:
 6. **A panel with an `egui::Grid` needs every pass of the probe frame.**
    `ctx.run` runs the frame again when a widget asks for a second pass,
    and a `Grid` sizes its columns on that second pass; the first comes
-   out narrower. `panel_probe::probe_frame`/`measure_once` draw only the
+   out narrower. `panel_probe::probe_frame`/`PerScale::measure` draw only the
    first pass (their closure is `FnOnce`), so the Drum Kit's pad grid
    measured 65 px short there. Measure such a panel in a `ctx.run` whose
    closure draws on every pass and keeps the last size
@@ -833,7 +833,7 @@ owns a unique name (or a directory of its own).
 `measure_dynamics_panel` sizes a panel around `DYNAMICS_TOP_ROW_HEIGHT`
 (150 px). A panel whose top is a scrolling scope over several panes does
 not fit that shape; it measures itself with its own probe
-(`invisible_probe` plus `measure_once`) instead of bending the shared
+(`invisible_probe` plus `PerScale::measure`) instead of bending the shared
 constant, and a test checks the probe's controls against the real
 plugin.
 

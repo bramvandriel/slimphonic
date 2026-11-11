@@ -99,6 +99,7 @@ impl SlimphonicApp {
         let mode_offers = self.open_editor_mode_offers();
         let (meter, bpm) = (self.time_sig(), self.tempo_bpm);
         let (tracks, tempo_instances) = (&self.tracks, &self.tempo_row.instances);
+        let playing = self.playing;
         let window_placements = &mut self.window_placements;
         // An LFO editor's output, applied after the loop that borrows the library.
         let mut lfo_outputs: Vec<(u64, super::lfo_macher_ui::WindowOutput)> = Vec::new();
@@ -140,7 +141,10 @@ impl SlimphonicApp {
                     placement_key,
                     ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
                 );
-                ctx.request_repaint();
+                // A stopped, untouched editor sleeps; egui repaints it on any input itself.
+                if playing || ctx.input(|i| i.pointer.any_down()) {
+                    ctx.request_repaint();
+                }
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     let offers = mode_offers
                         .iter()

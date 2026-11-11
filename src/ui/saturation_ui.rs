@@ -22,8 +22,8 @@ use waveshaping::{Waveshaper, CUSTOM_CURVE_MAX_POINTS, CUSTOM_CURVE_MIN_POINTS};
 
 use super::automation_ui::{paint_curve, CurveEditRules, CurveMapping, EndPointTimes};
 use super::panel_probe::{
-    invisible_probe, measure_once, probe_controls_from, probe_effect_slot,
-    MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
+    invisible_probe, probe_controls_from, probe_effect_slot, PerScale, MEASURED_SIZE_SAFETY_MARGIN,
+    PROBE_SALT,
 };
 use super::widgets::{control_pills, indexed_pills, PANEL_ROW_GAP};
 use super::widgets::{db_format, io_graph_frame, PERCENT_FORMAT};
@@ -165,8 +165,8 @@ fn draw_character_band(ui: &mut egui::Ui, ctrl: &effects::EffectControl, width: 
 fn panel_width() -> f32 {
     /// Room either side of a Character band label inside its pill.
     const BAND_PILL_TEXT_PADDING: f32 = 2.0;
-    static WIDTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    measure_once(&WIDTH, |ui| {
+    static WIDTH: PerScale<f32> = PerScale::new();
+    WIDTH.measure(|ui| {
         let controls = probe_controls();
         ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
         let row = ui
@@ -441,8 +441,8 @@ fn draw_output_pane(
 
 /// This panel's real measured content size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
-    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    measure_once(&MEASURED, |ui| {
+    static MEASURED: PerScale<egui::Vec2> = PerScale::new();
+    MEASURED.measure(|ui| {
         let slot = probe_effect_slot("Saturation", probe_controls());
         draw_panel(ui, &slot) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })

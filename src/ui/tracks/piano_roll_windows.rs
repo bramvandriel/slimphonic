@@ -226,9 +226,14 @@ impl SlimphonicApp {
                     placement_key,
                     ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
                 );
-                // Keep redrawing while open so notes lighting up from
-                // live playback/MIDI input show up promptly.
-                ctx.request_repaint();
+                // Redraw while notes can change under the editor (playback, a held pointer,
+                // live input lighting the keys); a stopped, quiet editor sleeps.
+                if transport_playing
+                    || ctx.input(|i| i.pointer.any_down())
+                    || lit.iter().any(|h| (0..128).any(|n| h.is_note_active(n)))
+                {
+                    ctx.request_repaint();
+                }
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     if let Some(panel_ctx) = generator_ctxs.get(&midi_id) {
                         let panel_ctx = generator_ui::GeneratorPanelCtx {

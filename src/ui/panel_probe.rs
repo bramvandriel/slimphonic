@@ -5,11 +5,12 @@
 //! `measure_once`). `StyleGuideAndTips.md` section 2: measure, don't
 //! guess.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
 use crate::effects;
+use crate::lock::LockIgnorePoison;
 
 /// A small pad on a measured size: egui's float slack could otherwise
 /// leave the window a fraction short and trigger scrollbars.
@@ -116,13 +117,40 @@ pub(crate) fn probe_frame_in<R>(ctx: egui::Context, draw: impl FnOnce(&mut egui:
     out.expect("the probe frame ran its panel")
 }
 
-/// `probe_frame`, once per process: the first call measures and caches in
-/// `cell`, every later one returns the cached value.
-pub(crate) fn measure_once<T: Clone>(
-    cell: &OnceLock<T>,
-    draw: impl FnOnce(&mut egui::Ui) -> T,
-) -> T {
-    cell.get_or_init(|| probe_frame(draw)).clone()
+/// A panel's measured value kept per display scale (`fonts::probe_pixels_per_point`): the
+/// layout changes with the scale, so a value measured at one scale is wrong at another.
+pub(crate) struct PerScale<T>(Mutex<Vec<(u32, T)>>);
+
+impl<T: Clone> PerScale<T> {
+    pub(crate) const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    /// The value for the current scale; `make` runs on the first ask at that scale (never
+    /// under the lock, so it may itself measure).
+    pub(crate) fn get_or_make(&self, make: impl FnOnce() -> T) -> T {
+        self.get_or_make_at(crate::fonts::probe_pixels_per_point(), make)
+    }
+
+    fn get_or_make_at(&self, scale: f32, make: impl FnOnce() -> T) -> T {
+        let key = scale.to_bits();
+        let found = self
+            .0
+            .lock_ignore_poison()
+            .iter()
+            .find(|e| e.0 == key)
+            .map(|e| e.1.clone());
+        found.unwrap_or_else(|| {
+            let value = make();
+            self.0.lock_ignore_poison().push((key, value.clone()));
+            value
+        })
+    }
+
+    /// `probe_frame` at the current scale, once per scale.
+    pub(crate) fn measure(&self, draw: impl FnOnce(&mut egui::Ui) -> T) -> T {
+        self.get_or_make(|| probe_frame(draw))
+    }
 }
 
 /// Draws `draw` in one headless frame and checks every pane heading's
@@ -377,4 +405,25 @@ pub(crate) fn knob_beside(
         });
     }
     best
+}
+
+#[cfg(test)]
+mod per_scale_tests {
+    use super::*;
+
+    #[test]
+    fn a_measurement_is_kept_per_display_scale_and_made_once() {
+        let cache = PerScale::<f32>::new();
+        let mut made = 0;
+        let mut ask = |scale: f32| {
+            cache.get_or_make_at(scale, || {
+                made += 1;
+                scale * 100.0
+            })
+        };
+        assert_eq!(ask(1.0), 100.0);
+        assert_eq!(ask(1.5), 150.0, "a new scale measures again");
+        assert_eq!(ask(1.0), 100.0);
+        assert_eq!(made, 2, "a repeated scale is served from the cache");
+    }
 }

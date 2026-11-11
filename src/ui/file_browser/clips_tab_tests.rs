@@ -252,6 +252,35 @@ fn dragging_a_template_starts_a_new_generator_drag() {
 }
 
 #[test]
+fn a_right_button_drag_over_a_template_picks_nothing_up() {
+    let mut app = app_with_a_generator_clip();
+    let ctx = crate::fonts::context();
+    let drawn = frame(&mut app, &ctx, Vec::new());
+    let start = drawn
+        .iter()
+        .find(|(t, _)| t == SCHRITTMACHER_TEMPLATE)
+        .unwrap()
+        .1
+        .center();
+    let press = |pressed| egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(start), press(true)],
+    );
+    for step in 1..=4 {
+        let pos = start + egui::vec2(20.0 * step as f32, 0.0);
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    assert!(app.dragging.is_none());
+}
+
+#[test]
 fn dragging_the_lfo_template_starts_a_new_lfo_macher_drag() {
     let mut app = app_with_a_generator_clip();
     let ctx = crate::fonts::context();
