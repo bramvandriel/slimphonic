@@ -43,10 +43,10 @@ pub(super) fn draw_slot_source_picker(
     };
     let not_routed_text =
         |t: &SidechainPick| egui::RichText::new(format!("{} (not routed)", t.name)).color(warn);
-    let selected_text = match selection {
-        SidechainSelection::None => egui::RichText::new("None"),
-        SidechainSelection::Routed(t) => pick_text(t),
-        SidechainSelection::NotRouted(t) => not_routed_text(t),
+    let (selected_text, selected_color) = match selection {
+        SidechainSelection::None => ("None".to_string(), None),
+        SidechainSelection::Routed(t) => (t.name.clone(), t.color),
+        SidechainSelection::NotRouted(t) => (format!("{} (not routed)", t.name), Some(warn)),
     };
     let (label, popup_name, new_label) = match kind {
         SlotInput::Sidechain => ("Sidechain:", "sidechain_source", "New sidechain input:"),
@@ -55,7 +55,11 @@ pub(super) fn draw_slot_source_picker(
     ui.label(bar_text(label));
     let popup_id = ui.make_persistent_id((popup_name, slot.id));
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let combo = combo_button(ui, selected_text, open, SIDECHAIN_COMBO_WIDTH);
+    let face = crate::ui::widgets::DropdownOpts::new(selected_text)
+        .width(SIDECHAIN_COMBO_WIDTH)
+        .truncate()
+        .color(selected_color);
+    let combo = crate::ui::widgets::dropdown_face(ui, face, open);
     if combo.clicked() {
         egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
@@ -152,53 +156,6 @@ pub(super) fn draw_slot_source_picker(
     new_source
 }
 
-/// A dropdown's closed look, `width` wide, as egui's combo box draws it:
-/// `text` at the left, truncated, and the arrow at the right; lit while
-/// its list is `open`.
-fn combo_button(ui: &mut egui::Ui, text: egui::RichText, open: bool, width: f32) -> egui::Response {
-    let height = ui.spacing().interact_size.y;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-    if ui.is_rect_visible(rect) {
-        let visuals = if open {
-            ui.visuals().widgets.open
-        } else {
-            *ui.style().interact(&response)
-        };
-        let painter = ui.painter();
-        painter.rect(
-            rect.expand(visuals.expansion),
-            visuals.corner_radius,
-            visuals.weak_bg_fill,
-            visuals.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
-        let inner = rect.shrink2(ui.spacing().button_padding);
-        let icon = egui::Vec2::splat(ui.spacing().icon_width);
-        let galley = egui::WidgetText::from(text).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            inner.width() - ui.spacing().icon_spacing - icon.x,
-            egui::TextStyle::Button,
-        );
-        let text_pos = egui::Align2::LEFT_CENTER
-            .align_size_within_rect(galley.size(), inner)
-            .min;
-        painter.galley(text_pos, galley, visuals.text_color());
-        // egui's own combo arrow: a downward triangle in the icon's box.
-        let icon_rect = egui::Align2::RIGHT_CENTER.align_size_within_rect(icon, inner);
-        let arrow = egui::Rect::from_center_size(
-            icon_rect.center(),
-            egui::vec2(icon_rect.width() * 0.7, icon_rect.height() * 0.45),
-        );
-        painter.add(egui::Shape::convex_polygon(
-            vec![arrow.left_top(), arrow.right_top(), arrow.center_bottom()],
-            visuals.fg_stroke.color,
-            egui::Stroke::NONE,
-        ));
-    }
-    response
-}
-
 /// Tests only: where the dropdown and each of its entries (`None` = the
 /// "None" entry) were drawn last frame, so a test can click them.
 #[cfg(test)]
@@ -279,12 +236,10 @@ pub(super) fn draw_claim_picker(
     let popup_id = ui.make_persistent_id(("midi_claims", track_id));
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let summary = crate::midi::routing::claim_summary(claims);
-    let combo = combo_button(
-        ui,
-        egui::RichText::new(summary),
-        open,
-        SIDECHAIN_COMBO_WIDTH,
-    );
+    let face = crate::ui::widgets::DropdownOpts::new(summary)
+        .width(SIDECHAIN_COMBO_WIDTH)
+        .truncate();
+    let combo = crate::ui::widgets::dropdown_face(ui, face, open);
     let combo = super::super::wrapper_overlay::hover_text(
         combo,
         layer,

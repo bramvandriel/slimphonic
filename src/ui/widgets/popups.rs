@@ -135,6 +135,8 @@ pub(crate) struct DropdownOpts {
     /// Its label in the panel's accent: the dropdown is "on", as a lit pill
     /// is (the Triadic Synth's LFO -> Osc rows).
     pub lit: bool,
+    /// Its label in this colour (a track's colour, a warning); `lit` wins.
+    pub color: Option<egui::Color32>,
 }
 
 impl DropdownOpts {
@@ -144,7 +146,13 @@ impl DropdownOpts {
             truncate: false,
             selected_text: selected_text.into(),
             lit: false,
+            color: None,
         }
+    }
+
+    pub(crate) fn color(mut self, color: Option<egui::Color32>) -> Self {
+        self.color = color;
+        self
     }
 
     pub(crate) fn lit(mut self, lit: bool) -> Self {
@@ -186,20 +194,15 @@ pub(crate) fn dropdown<R>(
             spacing.button_padding.y = 0.0;
             spacing.interact_size.y = PLUGIN_DROPDOWN_HEIGHT;
         }
-        let text = opts.selected_text;
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let icon_room = ui.spacing().icon_width + ui.spacing().icon_spacing;
-        let pad = ui.spacing().button_padding.x;
-        // The box's own text is invisible and only sizes the box, as egui sizes it (padding,
-        // the text, the arrow); the label is painted over it below.
-        let natural = ui
-            .painter()
-            .layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE)
-            .size()
-            .x;
+        let (font, pad, icon_room) = label_metrics(ui);
+        let natural = text_width(ui, &opts.selected_text, &font);
         let mut combo = egui::ComboBox::from_id_salt(id_salt)
             .icon(paint_flat_down_triangle)
-            .selected_text(egui::RichText::new(&text).color(egui::Color32::TRANSPARENT))
+            // The box's own text is invisible and only sizes the box, as egui sizes it
+            // (padding, the text, the arrow); the label is painted over it.
+            .selected_text(
+                egui::RichText::new(&opts.selected_text).color(egui::Color32::TRANSPARENT),
+            )
             .width(opts.width.unwrap_or(natural + 2.0 * pad + icon_room));
         if opts.truncate {
             combo = combo.wrap_mode(egui::TextWrapMode::Truncate);
@@ -210,37 +213,105 @@ pub(crate) fn dropdown<R>(
             inner = shown.inner;
             shown.response
         });
-        let rect = response.rect;
-        // The room egui's own label had: between the left padding and the arrow.
-        let text_area = egui::Rect::from_min_max(
-            rect.min + egui::vec2(pad, 0.0),
-            rect.max - egui::vec2(pad + icon_room, 0.0),
-        );
-        let text_color = if opts.lit {
-            accent
-        } else {
-            ui.style().interact(&response).text_color()
-        };
-        let mut job = egui::text::LayoutJob::simple_singleline(text, font, text_color);
-        if opts.truncate {
-            job.wrap = egui::text::TextWrapping::truncate_at_width(text_area.width().max(1.0));
-        }
-        let galley = ui.painter().layout_job(job);
-        // Centred in the whole box while it fits clear of the arrow on both sides, else in
-        // the room left of the arrow, so a label the box was sized for never loses letters.
-        let centred_room = rect.width() - 2.0 * (pad + icon_room);
-        let area = if galley.size().x <= centred_room {
-            rect
-        } else {
-            text_area
-        };
-        let at = egui::Align2::CENTER_CENTER.align_size_within_rect(galley.size(), area);
-        ui.painter()
-            .with_clip_rect(rect)
-            .galley(at.min, galley, egui::Color32::PLACEHOLDER);
+        paint_dropdown_label(ui, &response, &opts, accent);
         egui::InnerResponse::new(inner, response)
     })
     .inner
+}
+
+/// The label's font, the box's left padding and the arrow's room: what sizes a dropdown.
+fn label_metrics(ui: &egui::Ui) -> (egui::FontId, f32, f32) {
+    let spacing = ui.spacing();
+    (
+        egui::TextStyle::Button.resolve(ui.style()),
+        spacing.button_padding.x,
+        spacing.icon_width + spacing.icon_spacing,
+    )
+}
+
+fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
+        .size()
+        .x
+}
+
+/// A closed dropdown's label over its box `response.rect`: centred in the whole box while it
+/// fits clear of the arrow on both sides, else in the room left of the arrow, so a label the
+/// box was sized for never loses letters.
+fn paint_dropdown_label(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    opts: &DropdownOpts,
+    accent: egui::Color32,
+) {
+    let (font, pad, icon_room) = label_metrics(ui);
+    let rect = response.rect;
+    // The room egui's own label had: between the left padding and the arrow.
+    let text_area = egui::Rect::from_min_max(
+        rect.min + egui::vec2(pad, 0.0),
+        rect.max - egui::vec2(pad + icon_room, 0.0),
+    );
+    let text_color = if opts.lit {
+        accent
+    } else {
+        opts.color
+            .unwrap_or_else(|| ui.style().interact(response).text_color())
+    };
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(opts.selected_text.clone(), font, text_color);
+    if opts.truncate {
+        job.wrap = egui::text::TextWrapping::truncate_at_width(text_area.width().max(1.0));
+    }
+    let galley = ui.painter().layout_job(job);
+    let centred_room = rect.width() - 2.0 * (pad + icon_room);
+    let area = if galley.size().x <= centred_room {
+        rect
+    } else {
+        text_area
+    };
+    let at = egui::Align2::CENTER_CENTER.align_size_within_rect(galley.size(), area);
+    ui.painter()
+        .with_clip_rect(rect)
+        .galley(at.min, galley, egui::Color32::PLACEHOLDER);
+}
+
+/// A [`dropdown`]'s closed box as a plain button, for a list the caller opens itself (the
+/// wrapper bar's overlay pickers): the same flat field, centred label and flat down arrow,
+/// lit while the list is `open`. The caller toggles its list on the returned click.
+pub(crate) fn dropdown_face(ui: &mut egui::Ui, opts: DropdownOpts, open: bool) -> egui::Response {
+    let accent = ui.visuals().selection.bg_fill;
+    let (font, pad, icon_room) = label_metrics(ui);
+    let width = opts
+        .width
+        .unwrap_or_else(|| text_width(ui, &opts.selected_text, &font) + 2.0 * pad + icon_room);
+    let response = super::flat_field(ui, |ui| {
+        let size = egui::vec2(width, ui.spacing().interact_size.y);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            let visuals = if open {
+                ui.visuals().widgets.open
+            } else {
+                *ui.style().interact(&response)
+            };
+            ui.painter().rect(
+                rect.expand(visuals.expansion),
+                visuals.corner_radius,
+                visuals.weak_bg_fill,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+            let inner = rect.shrink2(ui.spacing().button_padding);
+            let icon = egui::Vec2::splat(ui.spacing().icon_width);
+            let icon_rect = egui::Align2::RIGHT_CENTER.align_size_within_rect(icon, inner);
+            paint_flat_down_triangle(ui, icon_rect, &visuals, open);
+        }
+        response
+    });
+    if ui.is_rect_visible(response.rect) {
+        paint_dropdown_label(ui, &response, &opts, accent);
+    }
+    response
 }
 
 /// A plugin panel's dropdown is tighter than the DAW's: the panels pack a dropdown into a
@@ -1223,6 +1294,55 @@ mod dropdown_tests {
     fn a_dropdown_points_down_even_where_its_list_opens_above() {
         let ours = triangles();
         assert!(matches!(ours[..], [(base, tip)] if tip > base), "{ours:?}");
+    }
+
+    /// What a frame paints, the invisible text of a ComboBox left out: rects, polygons and
+    /// the visible labels with their positions.
+    fn painted(draw: impl Fn(&mut egui::Ui)) -> Vec<String> {
+        let ctx = crate::fonts::context();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 120.0),
+            )),
+            ..Default::default()
+        };
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| draw(ui));
+        });
+        out.shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.job.sections[0].format.color.a() == 0 => None,
+                egui::Shape::Text(t) => Some(format!("{:?} {:?}", t.pos, t.galley.job.text)),
+                egui::Shape::Rect(r) => {
+                    Some(format!("{:?} {:?} {:?}", r.rect, r.fill, r.corner_radius))
+                }
+                egui::Shape::Path(p) => Some(format!("{:?} {:?}", p.points, p.fill)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The wrapper bar's pickers draw the closed box through the same label and arrow
+    /// painters as `dropdown`, so the two never drift apart.
+    #[test]
+    fn a_dropdown_face_paints_the_shapes_of_a_dropdown_with_the_same_text_and_width() {
+        let ours = painted(|ui| {
+            dropdown(
+                ui,
+                "ours",
+                DropdownOpts::new("Kick bus").width(150.0),
+                |ui| {
+                    ui.label("Kick bus");
+                },
+            );
+        });
+        let face = painted(|ui| {
+            dropdown_face(ui, DropdownOpts::new("Kick bus").width(150.0), false);
+        });
+        assert!(ours.len() >= 2, "{ours:?}");
+        assert_eq!(face, ours);
     }
 
     /// Every field's rect when hovered: the square drawn behind it is its exact rect.
