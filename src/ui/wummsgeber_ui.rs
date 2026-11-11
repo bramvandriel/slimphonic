@@ -1233,7 +1233,7 @@ mod pane_layout_tests {
                     .x
             })
         });
-        let margins = super::super::widgets::PANE_LEFT_MARGIN + super::super::widgets::PANE_MARGIN;
+        let margins = super::super::widgets::pane_horizontal_margins();
         for (rect, title) in rects.iter().zip(title_widths) {
             assert!(rect.width() >= title + margins, "{rect:?} vs title {title}");
         }

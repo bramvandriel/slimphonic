@@ -1694,11 +1694,11 @@ mod layout_tests {
             pane.height()
         );
         assert!(
-            content.max.x <= pane.max.x - super::super::widgets::PANE_MARGIN + 0.5,
+            content.max.x <= pane.max.x - super::super::widgets::PANE_RIGHT_MARGIN + 0.5,
             "Pad Settings content runs to x={}, past its pane ({pane:?})",
             content.max.x
         );
-        let inner_right = pane.max.x - super::super::widgets::PANE_MARGIN + 0.5;
+        let inner_right = pane.max.x - super::super::widgets::PANE_RIGHT_MARGIN + 0.5;
         let rect_of = |text: &str| {
             texts
                 .iter()
@@ -1890,7 +1890,8 @@ mod layout_tests {
         };
         let (glue, transients, warmth) = (label("glue"), label("transients"), label("warmth"));
         assert!(glue.max.y <= transients.min.y && transients.max.y <= warmth.min.y);
-        let knob_left = output_pane.max.x - super::super::widgets::PANE_MARGIN - KnobSize::M.px();
+        let knob_left =
+            output_pane.max.x - super::super::widgets::PANE_RIGHT_MARGIN - KnobSize::M.px();
         for rect in [glue, transients, warmth] {
             assert!(
                 rect.max.x < knob_left,

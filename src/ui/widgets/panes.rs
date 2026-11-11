@@ -6,11 +6,13 @@ use super::*;
 
 // Pane + pill button: the look shared by every dedicated plugin panel.
 
-/// The top/right/bottom margin: the rounded fill and the wrapped accent corner are drawn tight
-/// enough that content needs little room.
+/// The top and bottom margin: the rounded fill and the wrapped accent corner are drawn tight
+/// enough that content needs little vertical room.
 pub(crate) const PANE_MARGIN: f32 = 6.0;
-/// The left margin, 50% wider than `PANE_MARGIN`, so content clears the accent strip.
-pub(crate) const PANE_LEFT_MARGIN: f32 = PANE_MARGIN * 1.5;
+/// The left margin: the accent strip plus 10 points of clear room.
+pub(crate) const PANE_LEFT_MARGIN: f32 = PANE_ACCENT_EDGE_WIDTH + 10.0;
+/// The right margin: 10 points, so a knob or pill never sits on the rounded edge.
+pub(crate) const PANE_RIGHT_MARGIN: f32 = 10.0;
 /// The width of the accent strip visible down a pane's own left edge.
 pub(crate) const PANE_ACCENT_EDGE_WIDTH: f32 = 4.0;
 /// The corner radius of the pane fill's right corners.
@@ -83,7 +85,7 @@ fn styled_pane_in_state<R>(
     };
     let margin = egui::Margin {
         left: PANE_LEFT_MARGIN as i8,
-        right: PANE_MARGIN as i8,
+        right: PANE_RIGHT_MARGIN as i8,
         top: PANE_MARGIN as i8,
         bottom: PANE_MARGIN as i8,
     };
@@ -107,6 +109,8 @@ fn styled_pane_in_state<R>(
     }
     content_ui.spacing_mut().item_spacing = egui::vec2(KNOB_SPACING, KNOB_SPACING);
     let ret = add_contents(&mut content_ui);
+    #[cfg(test)]
+    assert_content_clears_the_side_margins(&content_ui, inner_rect, fixed_width);
     let mut final_rect = content_ui.min_rect() + margin;
     final_rect.max.y = final_rect.max.y.max(outer_bounds.min.y + min_height);
     if let Some(w) = fixed_width {
@@ -164,6 +168,23 @@ fn styled_pane_in_state<R>(
     (final_rect, ret)
 }
 
+/// Test support, run by every pane every test draws: a fixed-width pane's content stays inside
+/// the width its margins leave (a content-sized pane grows around its content, so it cannot
+/// overflow into them).
+#[cfg(test)]
+fn assert_content_clears_the_side_margins(
+    content: &egui::Ui,
+    inner: egui::Rect,
+    fixed_width: Option<f32>,
+) {
+    let used = content.min_rect();
+    assert!(
+        fixed_width.is_none()
+            || (used.min.x >= inner.min.x - 0.5 && used.max.x <= inner.max.x + 0.5),
+        "pane content {used:?} reaches into the side margins of {inner:?}"
+    );
+}
+
 /// The part of the accent plate that is painted: the left band the accent shows in, ending
 /// under the fill's flat interior.
 fn pane_plate_band(pane: egui::Rect) -> egui::Rect {
@@ -194,6 +215,33 @@ pub(crate) fn stretch_last(widths: &[f32], row_width: f32, gap: f32) -> Vec<f32>
         *last += (row_width - used).max(0.0);
     }
     out
+}
+
+#[cfg(test)]
+mod side_margin_tests {
+    use super::*;
+
+    fn pane_with_content_of(pane_width: f32, content_width: f32) {
+        let ctx = crate::fonts::context();
+        crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            styled_pane(ui, 0.0, Some(pane_width), |ui| {
+                ui.allocate_exact_size(egui::vec2(content_width, 10.0), egui::Sense::hover());
+            });
+        });
+    }
+
+    #[test]
+    fn no_pane_content_reaches_into_the_side_margins() {
+        let width = 100.0;
+        pane_with_content_of(width, width - pane_horizontal_margins());
+    }
+
+    #[test]
+    #[should_panic(expected = "reaches into the side margins")]
+    fn content_one_point_too_wide_is_caught() {
+        let width = 100.0;
+        pane_with_content_of(width, width - pane_horizontal_margins() + 1.0);
+    }
 }
 
 #[cfg(test)]
@@ -363,7 +411,7 @@ impl PaneHeading {
     /// Paints the rule to the inner right edge of `pane`, the rect of the
     /// [`styled_pane`] this heading sits in.
     pub(crate) fn finish_in_pane(self, ui: &egui::Ui, pane: egui::Rect) {
-        self.finish(ui, pane.max.x - PANE_MARGIN);
+        self.finish(ui, pane.max.x - PANE_RIGHT_MARGIN);
     }
 }
 
@@ -485,7 +533,7 @@ fn titled_pane_impl<R>(
     });
     let switch = switch_on.map(|on| {
         let center = egui::pos2(
-            rect.max.x - PANE_MARGIN - side / 2.0,
+            rect.max.x - PANE_RIGHT_MARGIN - side / 2.0,
             heading.text.center().y,
         );
         let at = egui::Rect::from_center_size(center, egui::vec2(side, side));
@@ -508,7 +556,7 @@ pub(crate) fn titled_pane_inner_width(ui: &egui::Ui, title: &str, content_width:
 
 /// A pane's left plus right content margin.
 pub(crate) const fn pane_horizontal_margins() -> f32 {
-    PANE_LEFT_MARGIN + PANE_MARGIN
+    PANE_LEFT_MARGIN + PANE_RIGHT_MARGIN
 }
 
 /// One "label ... knob" row `width` wide: the label flush left, the knob
@@ -618,7 +666,7 @@ pub(crate) fn assert_heading_rules_fit_their_panes(
         let (left, right) = (a.x.min(b.x), a.x.max(b.x));
         let fits = plates.iter().any(|p| {
             left >= p.min.x + PANE_LEFT_MARGIN - 0.5
-                && right <= p.max.x - PANE_MARGIN + 0.5
+                && right <= p.max.x - PANE_RIGHT_MARGIN + 0.5
                 && a.y > p.min.y
                 && a.y < p.max.y
         });
@@ -669,7 +717,9 @@ mod titled_pane_tests {
     #[test]
     fn the_rule_fits_a_fixed_width_pane_with_a_longer_title() {
         let (shapes, accent) = shapes_of(|ui| {
-            titled_pane(ui, "A rather long heading", 0.0, Some(60.0), |_| {});
+            let title = "A rather long heading";
+            let fitting = titled_pane_inner_width(ui, title, 0.0) + pane_horizontal_margins();
+            titled_pane(ui, title, 0.0, Some(fitting), |_| {});
             titled_pane(ui, "Short", 0.0, Some(160.0), |_| {});
         });
         assert_eq!(assert_heading_rules_fit_their_panes(&shapes, accent), 2);
@@ -1044,7 +1094,7 @@ mod pane_switch_tests {
     fn the_heading_switch_toggles_and_the_content_follows() {
         let (rect, resp, live) = run_pane(600.0, Some(200.0), false, vec![]);
         assert!(!live, "content is inactive while off");
-        assert!((resp.rect.right() - (rect.right() - PANE_MARGIN)).abs() < 1.0);
+        assert!((resp.rect.right() - (rect.right() - PANE_RIGHT_MARGIN)).abs() < 1.0);
         let at = resp.rect.center();
         let click = |pressed| egui::Event::PointerButton {
             pos: at,

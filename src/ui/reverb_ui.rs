@@ -584,12 +584,12 @@ mod tests {
     }
 
     /// Panes of 102 + 123 + 130 (label rows 82, 103, 110, 20 of margins
-    /// each) and two 4 gaps; measured 369 x 184 content (368 before egui 0.34's font renderer, 366 before 0.33's even kerning) (was 398 wide: one shared
+    /// each) and two 4 gaps; measured 381 x 184 content (369 before the wider pane side margins) (was 398 wide: one shared
     /// 130 pane width). Must not grow back.
     #[test]
-    fn the_reverb_panel_is_no_wider_than_369() {
+    fn the_reverb_panel_is_no_wider_than_381() {
         let size = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(size.x <= 369.0, "{size:?}");
+        assert!(size.x <= 381.0, "{size:?}");
     }
 
     #[test]

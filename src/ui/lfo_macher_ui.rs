@@ -690,7 +690,7 @@ fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
 // ------------------------------------------------------------------------ the example run
 
 /// The example run's drawn size, and its scrollbar's height.
-const VIEW_SIZE: egui::Vec2 = egui::vec2(760.0, 124.0);
+const VIEW_SIZE: egui::Vec2 = egui::vec2(772.0, 124.0);
 const SCROLLBAR_HEIGHT: f32 = 8.0;
 /// The closest the view zooms in to, in beats.
 const MIN_VISIBLE_BEATS: f32 = 2.0;

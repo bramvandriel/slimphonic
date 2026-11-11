@@ -675,8 +675,8 @@ mod tests {
 
     /// A pane's content area: inside its margins.
     fn inner(pane: egui::Rect) -> std::ops::RangeInclusive<f32> {
-        use super::super::widgets::{PANE_LEFT_MARGIN, PANE_MARGIN};
-        pane.left() + PANE_LEFT_MARGIN..=pane.right() - PANE_MARGIN
+        use super::super::widgets::{PANE_LEFT_MARGIN, PANE_RIGHT_MARGIN};
+        pane.left() + PANE_LEFT_MARGIN..=pane.right() - PANE_RIGHT_MARGIN
     }
 
     #[test]

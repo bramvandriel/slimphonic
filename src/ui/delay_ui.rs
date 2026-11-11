@@ -27,7 +27,7 @@ use super::widgets::{
     commit_control_edit, control_pill_row, declare_knob_taper, draw_link_marker, indexed_pills,
     label_knob_row, label_knob_row_width, labeled_knob_control_sized, pane_horizontal_margins,
     pill_width_tight, rate_control, titled_pane, titled_pane_inner_width, KnobFormat, KnobSize,
-    LabelKnobRow, RateSpec, RateState, PANEL_ROW_GAP, PILL_SPACING,
+    LabelKnobRow, RateSpec, RateState, KNOB_SPACING, PANEL_ROW_GAP, PILL_SPACING,
 };
 use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -307,9 +307,10 @@ struct CharacterRects {
     rows: Vec<LabelKnobRow>,
 }
 
-/// Gap between a pane's two halves.
-fn half_gap(ui: &egui::Ui) -> f32 {
-    2.0 * ui.spacing().item_spacing.x
+/// Gap between a pane's two halves: two of the spacing a pane's content is drawn with, which
+/// the panel's own `ui` (measuring the width before the pane exists) does not have.
+fn half_gap() -> f32 {
+    2.0 * KNOB_SPACING
 }
 
 /// Filter and Character in one pane: High Cut above Low Cut on the left,
@@ -331,7 +332,7 @@ fn draw_character_pane_rects(
     min_height: f32,
 ) -> (egui::Rect, CharacterRects) {
     let row_width = character_row_width(ui);
-    let content = cuts_column_width() + cuts_to_list_gap(ui) + row_width;
+    let content = cuts_column_width() + cuts_to_list_gap() + row_width;
     let width = titled_pane_inner_width(ui, CHARACTER_TITLE, content) + pane_horizontal_margins();
     let (rect, rects) = titled_pane(ui, CHARACTER_TITLE, min_height, Some(width), |ui| {
         ui.horizontal_top(|ui| {
@@ -353,7 +354,7 @@ fn draw_character_pane_rects(
                 })
                 .response
                 .rect;
-            ui.add_space(cuts_to_list_gap(ui) - ui.spacing().item_spacing.x);
+            ui.add_space(cuts_to_list_gap() - ui.spacing().item_spacing.x);
             let rows = ui
                 .vertical(|ui| character_contents(ui, c, salt, row_width))
                 .inner;
@@ -374,8 +375,8 @@ fn cuts_column_width() -> f32 {
 
 /// Extra clearance between the cuts column and the Character list: one
 /// small knob wide, so the two groups read as separate.
-fn cuts_to_list_gap(ui: &egui::Ui) -> f32 {
-    half_gap(ui) + KnobSize::S.px()
+fn cuts_to_list_gap() -> f32 {
+    half_gap() + KnobSize::S.px()
 }
 
 /// The Character list: label left, small knob right, one row per param,
@@ -457,7 +458,7 @@ fn draw_out_pane_rects(
     min_height: f32,
 ) -> (egui::Rect, OutRects) {
     let row_width = duck_row_width(ui);
-    let content = row_width + half_gap(ui) + time_column_width();
+    let content = row_width + half_gap() + time_column_width();
     let width = titled_pane_inner_width(ui, OUT_TITLE, content) + pane_horizontal_margins();
     let (rect, rects) = titled_pane(ui, OUT_TITLE, min_height, Some(width), |ui| {
         ui.horizontal_top(|ui| {
@@ -468,7 +469,7 @@ fn draw_out_pane_rects(
                 });
                 (half.response.rect, half.inner)
             };
-            ui.add_space(half_gap(ui) - ui.spacing().item_spacing.x);
+            ui.add_space(half_gap() - ui.spacing().item_spacing.x);
             let mix = ui
                 .vertical(|ui| {
                     if let Some(ctrl) = find(c, "Mix") {
@@ -664,13 +665,13 @@ mod width_ballooning_regression_probe {
                 });
             });
             assert!(
-                (size - egui::vec2(119.8, 126.0)).abs().max_elem() < 0.1,
+                (size - egui::vec2(128.8, 126.0)).abs().max_elem() < 0.1,
                 "synced={synced} {size:?}"
             );
         }
         let panel = measure_panel_size();
         assert!(
-            (panel - egui::vec2(539.9, 130.0)).abs().max_elem() < 0.1,
+            (panel - egui::vec2(579.9, 130.0)).abs().max_elem() < 0.1,
             "{panel:?}"
         );
     }
@@ -724,12 +725,12 @@ mod width_ballooning_regression_probe {
         assert_eq!(order, ["Time", "Character", "Feedback", "OUT"]);
     }
 
-    /// Measured 555.9 x 130 of content (554.9 before egui 0.34's font renderer) (Time is the tallest pane, the Character
+    /// Measured 575.9 x 130 of content (555.9 before the wider pane side margins) (Time is the tallest pane, the Character
     /// and OUT halves are shorter); the panel must not grow back.
     #[test]
     fn the_delay_panel_is_no_taller_than_130() {
         let content = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(content.x <= 556.0, "{content:?}");
+        assert!(content.x <= 576.0, "{content:?}");
         assert!(content.y <= 130.0, "{content:?}");
     }
 
@@ -961,7 +962,7 @@ mod width_ballooning_regression_probe {
         let (mut rects, mut gap, mut spacing) = (None, 0.0, 0.0);
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                gap = cuts_to_list_gap(ui);
+                gap = cuts_to_list_gap();
                 spacing = ui.spacing().item_spacing.x;
                 rects = Some(draw_character_pane_rects(ui, &controls, 1, 0.0).1);
             });

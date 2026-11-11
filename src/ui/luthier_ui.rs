@@ -2827,17 +2827,17 @@ mod tests {
         assert!(on.y > off.y + 40.0, "{off:?} -> {on:?}");
     }
 
-    /// Plan 29's budgets: the panel at most 1040 x 560 pt with Workshop
+    /// Plan 29's budgets: the panel at most 1060 x 560 pt with Workshop
     /// off (1000 until the inspector's kinds became a tab strip, whose
     /// padding made it 8 pt wider; 1040 since pills gained two spaces of
-    /// breathing room each side) and 1200 x 800 with it on (the 960 pt
+    /// breathing room each side, 1060 since the panes' side margins grew) and 1220 x 800 with it on (the 960 pt
     /// tall screens, less the desktop's bar, the title bar and the
     /// wrapper's bar).
     fn assert_within_budget(size: egui::Vec2, workshop: bool) {
         let budget = if workshop {
-            egui::vec2(1_200.0, 800.0)
+            egui::vec2(1_220.0, 800.0)
         } else {
-            egui::vec2(1_040.0, 560.0)
+            egui::vec2(1_060.0, 560.0)
         };
         assert!(size.x > 300.0 && size.y > 40.0, "{size:?}");
         assert!(

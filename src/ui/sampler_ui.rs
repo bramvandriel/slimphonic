@@ -846,6 +846,17 @@ fn root_readout(ui: &mut egui::Ui, root: &effects::EffectControl, active: bool) 
     let response = ui
         .horizontal(|ui| {
             ui.label("Root");
+            // As wide for "C4" as for "G#-1", so dragging never widens the pane's content.
+            let widest = (0..12u8)
+                .map(|n| {
+                    text_width(
+                        ui,
+                        &crate::midi_clip::note_name_in_key(n, None),
+                        egui::TextStyle::Button,
+                    )
+                })
+                .fold(0.0, f32::max);
+            ui.spacing_mut().interact_size.x = widest + 2.0 * ui.spacing().button_padding.x;
             super::widgets::control_drag_value(ui, root, active, |drag| {
                 drag.speed(0.1)
                     .range(min..=max)
@@ -1794,7 +1805,7 @@ fn read_adsr_params(handle: &InstrumentHandle) -> Option<resampling::AdsrParams>
 mod panel_tests {
     use super::*;
     use crate::ui::panel_probe::{find_text, walk};
-    use crate::ui::widgets::{PANE_MARGIN, WAVEFORM_EDITOR_HEIGHT};
+    use crate::ui::widgets::{PANE_MARGIN, PANE_RIGHT_MARGIN, WAVEFORM_EDITOR_HEIGHT};
 
     /// The Stretch pane says what Stretch does: the length factor, or that a
     /// sample at the song's tempo has nothing to stretch.
@@ -2129,7 +2140,7 @@ mod panel_tests {
     /// inner right edge, level with the title.
     fn envelope_switch_point(shapes: &[egui::epaint::ClippedShape]) -> egui::Pos2 {
         egui::pos2(
-            plates(shapes)[0].right() - PANE_MARGIN - 2.0,
+            plates(shapes)[0].right() - PANE_RIGHT_MARGIN - 2.0,
             text(shapes, "ENVELOPE").center().y,
         )
     }
@@ -2229,7 +2240,7 @@ mod panel_tests {
         let coarse = knob_under(&shapes, text(&shapes, "Coarse"));
         assert!(gain.width() > coarse.width(), "{gain:?} vs {coarse:?}");
         // At the pane's right edge: it is stretched or not, Gain ends there.
-        let gap = output.right() - PANE_MARGIN - knob_rect(gain, KnobSize::L).right();
+        let gap = output.right() - PANE_RIGHT_MARGIN - knob_rect(gain, KnobSize::L).right();
         assert!((0.0..=12.0).contains(&gap), "{gap}");
     }
 

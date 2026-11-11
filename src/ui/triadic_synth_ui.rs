@@ -1487,7 +1487,7 @@ mod output_pane_regression_probe {
     fn output_box_fits_the_three_row_height_it_is_given() {
         let handle = synthetic_handle(output_controls());
         let ctx = crate::fonts::context();
-        let target_width = 160.0_f32;
+        let target_width = 200.0_f32;
         let draw = |min_height: f32, pane_height: f32| {
             let mut height = 0.0_f32;
             let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
@@ -1531,7 +1531,7 @@ mod output_pane_regression_probe {
             &handle.controls,
             |ui| {
                 ui.horizontal(|ui| {
-                    draw_output_box(ui, &handle, &handle.controls, 1, 300.0, 160.0, 97.0)
+                    draw_output_box(ui, &handle, &handle.controls, 1, 300.0, 200.0, 97.0)
                 });
             },
         );

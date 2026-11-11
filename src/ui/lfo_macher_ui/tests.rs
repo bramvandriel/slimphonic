@@ -4,6 +4,7 @@
 use super::*;
 use crate::automation::lfo::LfoRate;
 use crate::automation::ClipMode;
+use crate::ui::widgets::{PANE_LEFT_MARGIN, PANE_RIGHT_MARGIN};
 use crate::SlimphonicApp;
 
 /// An LFO editor window driven through real `ctx.run` frames, applied to the app the way
@@ -372,7 +373,7 @@ fn the_pane_row_ends_where_the_example_run_does() {
     // Nothing spills: each fade knob is clear of its label and inside the pane.
     for label in ["Fade in", "Fade out"] {
         assert!(w.rect_of(label).right() < find(label).left(), "{label}");
-        assert!(find(label).right() <= pane("Fade").right() - PANE_MARGIN + 0.5);
+        assert!(find(label).right() <= pane("Fade").right() - PANE_RIGHT_MARGIN + 0.5);
     }
 }
 
@@ -407,7 +408,7 @@ fn the_rate_and_level_panes_line_up() {
         .bottom();
     assert!(bipolar.top() > knobs_bottom, "under the knobs");
     let level = super::test_geometry::find(&w.ctx, "pane:Level").unwrap();
-    let inner_middle = level.left() + (PANE_MARGIN * 1.5 + level.width() - PANE_MARGIN) / 2.0;
+    let inner_middle = level.left() + (PANE_LEFT_MARGIN + level.width() - PANE_RIGHT_MARGIN) / 2.0;
     assert!(
         (centre_x(bipolar) - inner_middle).abs() < 1.0,
         "centred in the pane"
@@ -665,7 +666,7 @@ fn the_fade_rows_put_the_label_left_and_the_knob_right() {
     );
     assert!(fade_in.bottom() <= fade_out.top());
     let pane = find("pane:Fade");
-    assert!(pane.right() - fade_in.right() < 2.0 * PANE_MARGIN);
+    assert!(pane.right() - fade_in.right() < PANE_LEFT_MARGIN + PANE_RIGHT_MARGIN);
 }
 
 #[test]
