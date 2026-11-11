@@ -131,6 +131,13 @@ impl Waveshaper for SoftClipCubic {
     }
 }
 
+/// `ln(cosh(x))` without `cosh` overflowing (it is inf past |x| of about 89, which ADAA
+/// turns into NaN): `|x| + ln(1 + e^(-2|x|)) - ln 2`, exact in the limit and finite for all x.
+fn ln_cosh(x: f32) -> f32 {
+    let a = x.abs();
+    a + (-2.0 * a).exp().ln_1p() - std::f32::consts::LN_2
+}
+
 /// Plain `tanh(x)`, a neutral default. `crates/warmth` is a level-matched
 /// biased-tanh stage of its own for the Drum Kit and future instruments.
 #[derive(Clone, Copy, Debug, Default)]
@@ -140,9 +147,9 @@ impl Waveshaper for TanhSaturate {
     fn eval(&self, x: f32) -> f32 {
         x.tanh()
     }
-    // ∫tanh(x)dx = ln(cosh(x)); fine for any x this plugin's Drive reaches.
+    // ∫tanh(x)dx = ln(cosh(x)).
     fn antiderivative(&self, x: f32) -> f32 {
-        x.cosh().ln()
+        ln_cosh(x)
     }
 }
 
@@ -174,7 +181,7 @@ impl Waveshaper for AsymmetricTube {
     }
     // ∫[tanh(x+bias) - tanh(bias)]dx = ln(cosh(x+bias)) - tanh(bias)*x.
     fn antiderivative(&self, x: f32) -> f32 {
-        (x + self.bias).cosh().ln() - self.bias.tanh() * x
+        ln_cosh(x + self.bias) - self.bias.tanh() * x
     }
 }
 
@@ -794,6 +801,29 @@ mod waveshaper_tests {
         assert_eq!(HardClip.eval(-2.0), -1.0);
         assert_eq!(HardClip.eval(0.5), 0.5);
         assert_eq!(HardClip.eval(2.0), 1.0);
+    }
+
+    #[test]
+    fn stable_antiderivative_matches_ln_cosh_where_both_are_finite() {
+        for i in -400..=400 {
+            let x = i as f32 * 0.05;
+            let naive = (x as f64).cosh().ln();
+            assert!(
+                (ln_cosh(x) as f64 - naive).abs() < 2e-6 * (1.0 + naive),
+                "x={x}"
+            );
+        }
+    }
+
+    #[test]
+    fn tanh_and_tube_antiderivatives_stay_finite_for_any_input() {
+        for x in [100.0f32, -100.0, 1e4, -1e4, 1e30, -1e30] {
+            assert!(TanhSaturate.antiderivative(x).is_finite(), "tanh x={x}");
+            assert!(
+                AsymmetricTube::default().antiderivative(x).is_finite(),
+                "tube x={x}"
+            );
+        }
     }
 
     #[test]

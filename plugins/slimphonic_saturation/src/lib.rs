@@ -348,6 +348,13 @@ impl AudioState {
         self.sleep_gap.forget();
     }
 
+    /// The host's `reset` (every Stop): the DSP memory is cleared, so Auto-Gain stands at its
+    /// rest as after a sleep, not where the last loud passage left it.
+    fn reset(&mut self, shared: &Shared) {
+        self.deactivate();
+        self.catch_up(shared);
+    }
+
     /// The per-block DSP pass, a plain method so tests call it without FFI.
     fn process_block(
         &mut self,
@@ -591,6 +598,11 @@ impl PluginInstance {
         let (shared, audio) = self.0.parts_mut();
         audio.process_block(shared, in_l, in_r, out_l, out_r)
     }
+
+    fn reset(&mut self) {
+        let (shared, audio) = self.0.parts_mut();
+        audio.reset(shared)
+    }
 }
 
 // clap_plugin vtable
@@ -618,7 +630,7 @@ unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        Plugin::audio_of(plugin).deactivate();
+        Plugin::audio_of(plugin).reset(Plugin::shared_of(plugin));
     })
 }
 
@@ -701,7 +713,8 @@ unsafe extern "C" fn audio_ports_get(
         info.flags = CLAP_AUDIO_PORT_IS_MAIN;
         info.channel_count = 2;
         info.port_type = c"stereo".as_ptr();
-        info.in_place_pair = 0;
+        // The block reads its input slices while writing the outputs, so in-place is unsafe.
+        info.in_place_pair = u32::MAX;
         true
     })
 }
@@ -793,6 +806,53 @@ mod tests {
         assert!(audio.auto_gain_smoother.value() > dsp::AUTO_GAIN_MIN + 0.01);
         audio.catch_up(shared);
         assert_eq!(audio.auto_gain_smoother.value(), dsp::AUTO_GAIN_MIN);
+    }
+
+    /// `reset` (every Stop) leaves Auto-Gain at its rest, as a fresh sleep would.
+    #[test]
+    fn reset_returns_to_the_start_up_state() {
+        let mut inst = PluginInstance::new();
+        inst.set_value(PARAM_AUTO_GAIN, 1.0);
+        inst.activate(48_000.0);
+        let loud: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+        inst.process_block(&loud, &loud, &mut l, &mut r);
+        inst.reset();
+        let (_, audio) = inst.0.parts_mut();
+        assert_eq!(audio.auto_gain_smoother.value(), dsp::AUTO_GAIN_MIN);
+    }
+
+    /// Tape and Tube at the top of Drive with Punish, fed a hot input, never produce inf or NaN
+    /// (the antiderivative's `cosh` overflowed past |x| of 89), and a later quiet block is clean.
+    #[test]
+    fn tape_and_tube_stay_finite_at_full_drive_and_punish_on_a_hot_input() {
+        for character in [0.0, 1.0] {
+            let mut inst = instance_with_params(
+                48_000.0,
+                &[
+                    (PARAM_CHARACTER, character),
+                    (PARAM_DRIVE_DB, 24.0),
+                    (PARAM_PUNISH, 1.0),
+                    (PARAM_MIX, 100.0),
+                    (PARAM_AUTO_GAIN, 1.0),
+                ],
+            );
+            let n = 4096;
+            let hot: Vec<f32> = (0..n).map(|i| (i as f32 * 0.1).sin() * 1.0e4).collect();
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            inst.process_block(&hot, &hot, &mut l, &mut r);
+            assert!(
+                l.iter().chain(&r).all(|s| s.is_finite()),
+                "character {character}: hot burst"
+            );
+            // A NaN would have latched in the DC blocker and survive into quiet input.
+            let quiet = vec![0.0f32; n];
+            inst.process_block(&quiet, &quiet, &mut l, &mut r);
+            assert!(
+                l.iter().chain(&r).all(|s| s.is_finite()),
+                "character {character}: after"
+            );
+        }
     }
 
     #[test]
