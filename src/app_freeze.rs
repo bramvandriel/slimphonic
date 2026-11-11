@@ -921,9 +921,10 @@ impl SlimphonicApp {
             .filter_map(|t| t.frozen.as_ref().map(|f| (t.id, f.render)))
             .collect();
         for snapshot in self
-            .app_undo_stack
+            .undo
+            .undo_stack
             .iter()
-            .chain(self.app_redo_stack.iter())
+            .chain(self.undo.redo_stack.iter())
             .chain(extra)
         {
             named.extend(snapshot.frozen_renders());
@@ -1805,7 +1806,7 @@ mod tests {
         app.add_midi_clip_at(idx, 0.0);
         keep_new_clips(&mut app);
         assert!(app.song_length_beats() > 0.0);
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         Rig {
             app,
             driver,
@@ -1992,9 +1993,9 @@ mod tests {
         let mut r = rig();
         r.freeze(TapPoint::Dry);
         assert_eq!(r.app.freeze.decodes, 1);
-        assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
+        assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
         r.app.unfreeze_tracks(&[r.id]);
-        assert_eq!(r.app.app_undo_stack.len(), 2, "one more");
+        assert_eq!(r.app.undo.undo_stack.len(), 2, "one more");
         r.app.undo();
         assert!(r.app.tracks[r.idx].is_frozen(), "undo of Unfreeze");
         r.app.undo();
@@ -2048,7 +2049,7 @@ mod tests {
         finish(&mut r.app);
         assert!(!r.app.tracks[r.idx].is_frozen());
         assert!(r.frozen_files().is_empty());
-        assert!(r.app.app_undo_stack.is_empty());
+        assert!(r.app.undo.undo_stack.is_empty());
         assert!(r.app.status.text().unwrap().contains("cancelled"));
     }
 
@@ -2062,7 +2063,7 @@ mod tests {
         assert!(!r.app.tracks[r.idx].is_frozen());
         assert!(r.frozen_files().is_empty(), "{:?}", r.frozen_files());
         assert!(r.app.status.text().unwrap().contains("failed"));
-        assert!(r.app.app_undo_stack.is_empty());
+        assert!(r.app.undo.undo_stack.is_empty());
     }
 
     #[test]
@@ -2313,7 +2314,7 @@ mod tests {
         r.app.audio.as_ref().unwrap().commit_routes();
         r.app.add_midi_clip_at(idx, 0.0);
         keep_new_clips(&mut r.app);
-        r.app.app_undo_stack.clear();
+        r.app.undo.undo_stack.clear();
         r.app.tracks[idx].id
     }
 
@@ -2378,8 +2379,8 @@ mod tests {
         assert!(dir.join("frozen").join(&render).is_file(), "undo names it");
         std::fs::write(dir.join("frozen").join("notes.txt"), b"keep").unwrap();
         std::fs::create_dir(dir.join("frozen").join("99-1.wav.d")).unwrap();
-        r.app.app_undo_stack.clear();
-        r.app.app_redo_stack.clear();
+        r.app.undo.undo_stack.clear();
+        r.app.undo.redo_stack.clear();
         r.app
             .save_project(crate::app_state::SaveTier::Manual)
             .unwrap();
@@ -2438,7 +2439,7 @@ mod tests {
         finish(&mut r.app);
         assert!(r.app.tracks.iter().all(|t| t.is_frozen()));
         assert_eq!(r.app.status.text(), Some("Froze 2 tracks."));
-        assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
+        assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
         let first = peak(&r.app.frozen_path(r.id, 1));
         let second = peak(&r.app.frozen_path(other, 1));
         assert!(second > first * 1.5, "each stem went to its own track");
@@ -2460,7 +2461,7 @@ mod tests {
             .apply_freeze_action(&[r.id, other], FreezeAction::Unfreeze);
         assert!(r.app.tracks.iter().all(|t| !t.is_frozen()));
         assert_eq!(r.app.status.text(), Some("Unfroze 2 tracks."));
-        assert_eq!(r.app.app_undo_stack.len(), 2);
+        assert_eq!(r.app.undo.undo_stack.len(), 2);
         r.app.undo();
         assert!(r.app.tracks.iter().all(|t| t.is_frozen()));
     }
@@ -2801,7 +2802,7 @@ mod tests {
         let mut r = frozen_rig(TapPoint::Dry);
         r.app.tempo_bpm = 90.0;
         assert!(goes_stale(&mut r.app, r.id));
-        let steps = r.app.app_undo_stack.len();
+        let steps = r.app.undo.undo_stack.len();
         r.app.apply_freeze_action(&[r.id], FreezeAction::Refreeze);
         assert!(r.app.freeze.is_running(), "{:?}", r.app.status.text());
         finish(&mut r.app);
@@ -2813,7 +2814,7 @@ mod tests {
             crate::time::seconds_at_beat(frozen.song_end_beats, 90.0)
         );
         assert!(peak(&r.app.frozen_path(r.id, 2)) > 0.1);
-        assert_eq!(r.app.app_undo_stack.len(), steps + 1);
+        assert_eq!(r.app.undo.undo_stack.len(), steps + 1);
         assert!(!goes_stale(&mut r.app, r.id), "a new baseline");
         r.app.undo();
         let back = r.app.tracks[r.idx].frozen.clone().unwrap();

@@ -1464,9 +1464,9 @@ pub(crate) mod sample_clip_instance_tests {
         app.undo();
         assert_eq!(ids(&app, idx), order, "one undo restores the order");
         // Already on top: no step is pushed.
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         app.bring_sample_instance_to_front(idx, order[1]);
-        assert_eq!(app.app_undo_stack.len(), steps);
+        assert_eq!(app.undo.undo_stack.len(), steps);
         std::fs::remove_file(&path).ok();
     }
 
@@ -1487,29 +1487,29 @@ pub(crate) mod sample_clip_instance_tests {
             side: FadeSide::In,
             kind: FadeEditKind::ResetCurve,
         };
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         app.apply_sample_fade_edit(track_id, edit);
-        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert_eq!(app.tracks[idx].sample_instances[0].fade_in, fresh);
         app.undo();
         assert_eq!(app.tracks[idx].sample_instances[0].fade_in, curved);
         // A reset that changes nothing pushes nothing.
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         let reset = FadeEdit {
             kind: FadeEditKind::ResetToAuto,
             ..edit
         };
         app.apply_sample_fade_edit(track_id, reset);
-        assert_eq!(app.app_undo_stack.len(), steps);
+        assert_eq!(app.undo.undo_stack.len(), steps);
         // A drag: the checkpoint at its start, then any number of frames.
         app.push_app_undo();
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         for frame in 0..5 {
             let fade = &mut app.tracks[idx].sample_instances[0].fade_out;
             set_manual_secs(fade, 0.1 * frame as f32);
             bend_tension(fade, 0.0, -3.0);
         }
-        assert_eq!(app.app_undo_stack.len(), steps, "the frames push nothing");
+        assert_eq!(app.undo.undo_stack.len(), steps, "the frames push nothing");
         app.undo();
         assert_eq!(app.tracks[idx].sample_instances[0].fade_out, fresh);
         std::fs::remove_file(&path).ok();
@@ -1541,9 +1541,9 @@ pub(crate) mod sample_clip_instance_tests {
         assert_eq!(gain_of(&app, idx, 0), -3.5, "one undo step");
         // At 0 dB already: nothing to reset, nothing pushed.
         app.tracks[idx].sample_instances[0].gain_db = 0.0;
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         app.apply_sample_gain_edit(track_id, reset);
-        assert_eq!(app.app_undo_stack.len(), steps);
+        assert_eq!(app.undo.undo_stack.len(), steps);
         std::fs::remove_file(&path).ok();
     }
 
@@ -1587,11 +1587,11 @@ pub(crate) mod sample_clip_instance_tests {
         let track_id = app.tracks[idx].id;
         // The press pushes the checkpoint; the frames after it push nothing.
         app.push_app_undo();
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         for _ in 0..6 {
             app.apply_sample_gain_edit(track_id, shift(order[0], -1.5));
         }
-        assert_eq!(app.app_undo_stack.len(), steps);
+        assert_eq!(app.undo.undo_stack.len(), steps);
         assert_eq!(gain_of(&app, idx, 0), -9.0);
         app.undo();
         assert_eq!(gain_of(&app, idx, 0), 0.0);
@@ -1968,9 +1968,9 @@ mod wav_meta_tests {
     fn stretch_to_song_tempo_toggles_and_is_one_undo_step() {
         let (mut app, wav) = app_with_two_stretched_clips("stretch_toggle");
         let (track, id) = (0, app.tracks[0].sample_instances[0].id);
-        let before = app.app_undo_stack.len();
+        let before = app.undo.undo_stack.len();
         app.toggle_stretch_to_tempo(track, id);
-        assert_eq!(app.app_undo_stack.len(), before + 1);
+        assert_eq!(app.undo.undo_stack.len(), before + 1);
         assert!((ratios(&app)[0] - 100.0 / 120.0).abs() < 1e-5);
         assert_eq!(ratios(&app)[1], 1.0, "only the picked clip");
         app.toggle_stretch_to_tempo(track, id);
@@ -2018,7 +2018,7 @@ mod wav_meta_tests {
         let before = app.song_settings();
         app.tempo_bpm = 90.0;
         app.push_song_step(crate::edit_history::GestureEdge::Instant, before);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         app.pending_tempo_restretch = Some((120.0, 90.0));
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
         let frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
@@ -2052,7 +2052,7 @@ mod wav_meta_tests {
         frame(&mut app, vec![press(false)]);
         assert_eq!(app.pending_tempo_restretch, None);
         assert!((ratios(&app)[0] - 120.0 / 90.0).abs() < 1e-4);
-        assert_eq!(app.app_undo_stack.len(), depth, "no step of its own");
+        assert_eq!(app.undo.undo_stack.len(), depth, "no step of its own");
         app.undo();
         assert_eq!(
             (app.tempo_bpm, ratios(&app)[0]),
@@ -2069,9 +2069,9 @@ mod wav_meta_tests {
             inst.stretch = crate::clip_mix::ClipStretch::ToTempo;
         }
         let sample_id = app.sample_library[0].id;
-        let before = app.app_undo_stack.len();
+        let before = app.undo.undo_stack.len();
         app.scale_sample_tempo(sample_id, 0.5);
-        assert_eq!(app.app_undo_stack.len(), before + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), before + 1, "one undo step");
         assert_eq!(app.sample_library[0].tempo_bpm, Some(50.0));
         for ratio in ratios(&app) {
             assert!((ratio - 50.0 / 120.0).abs() < 1e-5);

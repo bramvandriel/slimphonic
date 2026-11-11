@@ -1463,15 +1463,8 @@ struct SlimphonicApp {
     /// Ctrl+C / Ctrl+X in the Tracks pane; runtime only.
     clip_clipboard: Vec<app_clips::ClipboardClip>,
 
-    /// App-level undo/redo (structural actions); MIDI clips have their own.
-    app_undo_stack: Vec<app_undo::AppSnapshot>,
-    app_redo_stack: Vec<app_undo::AppSnapshot>,
-    /// Nesting depth of `as_one_undo_step`; above 0, checkpoints are folded
-    /// into the group's own.
-    app_undo_group_depth: u32,
-    /// The plugin parameters the main window's current gesture has changed
-    /// (`with_main_window_edits`); its step is pushed when the gesture ends.
-    param_gesture: param_undo::Gesture,
+    /// The main window's undo/redo history and gesture folding.
+    undo: app_state::UndoState,
     /// A hosted plugin's `clap.undo` `begin_change` pushed the checkpoint
     /// and its `change_made` hasn't arrived yet (`effects_ui::apply_undo_events`).
     plugin_change_open: bool,
@@ -1688,10 +1681,7 @@ impl SlimphonicApp {
             loaded_clip: None,
             clip_selection: Default::default(),
             clip_clipboard: Vec::new(),
-            app_undo_stack: Vec::new(),
-            app_redo_stack: Vec::new(),
-            app_undo_group_depth: 0,
-            param_gesture: Default::default(),
+            undo: Default::default(),
             plugin_change_open: false,
             duplicating_instance: None,
             save,

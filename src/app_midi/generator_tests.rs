@@ -127,12 +127,12 @@ fn an_instant_edit_is_one_app_undo_step_and_one_history_entry() {
     let mut app = app();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let before = clip_of(&app, id).generator.clone().unwrap();
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
 
     let g = edited(&app, id, |s| s.rows[1].velocity = 5);
     app.apply_generator_edits(vec![edit(id, g.clone(), GestureEdge::Instant)]);
 
-    assert_eq!(app.app_undo_stack.len(), depth + 1);
+    assert_eq!(app.undo.undo_stack.len(), depth + 1);
     let clip = clip_of(&app, id);
     assert_eq!(clip.generator.as_ref(), Some(&g));
     assert_eq!(
@@ -148,7 +148,7 @@ fn a_five_frame_drag_is_one_app_undo_step_and_one_history_entry() {
     let mut app = app();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let before = clip_of(&app, id).generator.clone().unwrap();
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
 
     for (frame, boost) in [10u8, 20, 30, 40, 50].into_iter().enumerate() {
         let g = edited(&app, id, |s| s.rows[1].velocity = boost);
@@ -160,7 +160,7 @@ fn a_five_frame_drag_is_one_app_undo_step_and_one_history_entry() {
         app.apply_generator_edits(vec![edit(id, g, gesture)]);
     }
 
-    assert_eq!(app.app_undo_stack.len(), depth + 1);
+    assert_eq!(app.undo.undo_stack.len(), depth + 1);
     assert_eq!(generator_of(&app, id).rows[1].velocity, 50);
     let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     let current = clip.generator.clone().unwrap();
@@ -446,14 +446,14 @@ fn setting_a_generator_clips_loop_by_hand_is_refused() {
 fn an_edit_for_a_plain_or_missing_clip_is_ignored() {
     let mut app = app();
     let plain = app.create_midi_clip(None);
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     let g = GeneratorKind::Schrittmacher.init();
     app.apply_generator_edits(vec![
         edit(plain, g.clone(), GestureEdge::Instant),
         edit(999, g, GestureEdge::Instant),
     ]);
     assert!(clip_of(&app, plain).generator.is_none());
-    assert_eq!(app.app_undo_stack.len(), depth);
+    assert_eq!(app.undo.undo_stack.len(), depth);
 }
 
 /// One 16-bar generator (eight rows of coprime lengths, every step on) placed

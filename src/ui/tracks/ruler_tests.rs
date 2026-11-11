@@ -21,7 +21,7 @@ fn app() -> (SlimphonicApp, FakeDriver, egui::Context) {
     let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);
     app.add_empty_instrument_track();
     // Only the gestures under test count.
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     app.grid_division = 1;
     app.snap_enabled = true;
     app.tracks_view.tracks_visible_bars = 4.0;
@@ -203,7 +203,7 @@ fn a_click_sets_the_start_position_and_seeks() {
     assert!(driver.pump(512));
     assert!(close(app.audio.as_ref().unwrap().playhead_beats(), 5.3));
     assert!(app.song_loop.range.is_none(), "a click makes no range");
-    assert!(app.app_undo_stack.is_empty(), "a click is no undo step");
+    assert!(app.undo.undo_stack.is_empty(), "a click is no undo step");
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn a_drag_on_an_empty_spot_creates_a_snapped_range() {
     assert_eq!(app.transport_start.start_beat, 4.0, "the start position");
     assert!(driver.pump(512));
     assert_eq!(app.audio.as_ref().unwrap().playhead_beats(), 4.0);
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
     app.undo();
     assert_eq!(bounds(&app), None);
 }
@@ -329,7 +329,7 @@ fn an_edge_drag_resizes_also_past_where_a_clip_would_stop() {
     );
     assert_eq!(bounds(&app), Some((1.0, 13.0)));
     assert_eq!(app.transport_start.start_beat, 1.0);
-    assert_eq!(app.app_undo_stack.len(), 2, "one step per gesture");
+    assert_eq!(app.undo.undo_stack.len(), 2, "one step per gesture");
     app.undo();
     assert_eq!(bounds(&app), Some((4.0, 13.0)));
 }
@@ -342,7 +342,7 @@ fn a_body_drag_moves_the_range() {
     drag(&mut app, &ctx, from, to);
     assert_eq!(bounds(&app), Some((8.0, 12.0)), "length kept, snapped");
     assert_eq!(app.transport_start.start_beat, 8.0);
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
 }
 
 #[test]
@@ -356,7 +356,7 @@ fn a_drag_under_the_minimum_is_a_click() {
     assert!(close(app.transport_start.start_beat, 4.0), "snapped");
     assert!(driver.pump(512));
     assert!(close(app.audio.as_ref().unwrap().playhead_beats(), 4.0));
-    assert!(app.app_undo_stack.is_empty(), "no undo step");
+    assert!(app.undo.undo_stack.is_empty(), "no undo step");
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn a_body_drag_back_to_where_it_started_leaves_no_undo_step() {
     let (from, to) = (at(&mut app, &ctx, 6.0), at(&mut app, &ctx, 6.2));
     drag(&mut app, &ctx, from, to);
     assert_eq!(bounds(&app), Some((4.0, 8.0)));
-    assert!(app.app_undo_stack.is_empty());
+    assert!(app.undo.undo_stack.is_empty());
 }
 
 #[test]
@@ -386,7 +386,7 @@ fn a_middle_drag_pans_and_edits_nothing() {
     assert!(app.tracks_view.tracks_scroll_beats > 1.0, "panned");
     assert_eq!(bounds(&app), None);
     assert_eq!(app.transport_start.start_beat, start_before);
-    assert!(app.app_undo_stack.is_empty());
+    assert!(app.undo.undo_stack.is_empty());
 }
 
 #[test]
@@ -405,7 +405,7 @@ fn a_right_click_on_the_range_removes_it() {
         app.transport_start.start_beat, 4.0,
         "the start position stays"
     );
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     app.undo();
     assert_eq!(bounds(&app), Some((4.0, 8.0)));
 }

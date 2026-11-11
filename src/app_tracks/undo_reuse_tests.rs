@@ -81,7 +81,7 @@ fn a_synth_windows_undo_touches_only_its_own_instrument() {
     let a = add_triadic(&mut app);
     let b = add_triadic(&mut app);
     let (ha, hb) = (clap_handle(&app, a), clap_handle(&app, b));
-    let app_undo_depth = app.app_undo_stack.len();
+    let app_undo_depth = app.undo.undo_stack.len();
     let up = GestureInput::default();
     for (idx, handle, value) in [(a, &ha, 0.3), (b, &hb, 0.6)] {
         let track = &mut app.tracks[idx];
@@ -95,7 +95,7 @@ fn a_synth_windows_undo_touches_only_its_own_instrument() {
     assert!(app.tracks[a].view.param_undo.undo(&ha.controls, None));
     assert_ne!(ha.controls[0].value.get(), 0.3, "A's knob went back");
     assert_eq!(hb.controls[0].value.get(), start_b, "B untouched");
-    assert_eq!(app.app_undo_stack.len(), app_undo_depth);
+    assert_eq!(app.undo.undo_stack.len(), app_undo_depth);
 
     // A structural edit and its app undo leave both knobs as they are.
     let a_now = ha.controls[0].value.get();

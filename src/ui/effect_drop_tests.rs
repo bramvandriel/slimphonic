@@ -283,14 +283,14 @@ fn a_reorder_drag_is_one_undo_step() {
         assert_eq!(rects.len(), 2);
         let (first, second) = (grab(rects[0]), grab(rects[1]));
 
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         drag_through(&mut app, &ctx, first, &[second]);
         assert_eq!(names(&app, idx), ["Reverb", "Gate"]);
-        assert_eq!(app.app_undo_stack.len(), steps + 1, "one step");
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
 
         drag_through(&mut app, &ctx, first, &[second, first]);
         assert_eq!(names(&app, idx), ["Reverb", "Gate"]);
-        assert_eq!(app.app_undo_stack.len(), steps + 1, "there and back: none");
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "there and back: none");
 
         app.undo();
         assert_eq!(names(&app, idx), ["Gate", "Reverb"]);
@@ -600,7 +600,7 @@ fn highlights(output: &egui::FullOutput) -> usize {
 fn a_plain_drag_from_a_slot_onto_another_track_moves_the_effect() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig();
-        let steps = r.app.app_undo_stack.len();
+        let steps = r.app.undo.undo_stack.len();
         let target = r.tracks_row(1);
         r.drag_to(target, egui::Modifiers::NONE);
         assert!(
@@ -613,7 +613,7 @@ fn a_plain_drag_from_a_slot_onto_another_track_moves_the_effect() {
         r.let_go(target, egui::Modifiers::NONE);
         assert_eq!(r.names(0), ["Reverb"]);
         assert_eq!(r.names(1), ["Gate"]);
-        assert_eq!(r.app.app_undo_stack.len(), steps + 1, "one undo step");
+        assert_eq!(r.app.undo.undo_stack.len(), steps + 1, "one undo step");
         assert!(r.app.dragging.is_none());
     });
 }
@@ -648,14 +648,14 @@ fn releasing_ctrl_mid_drag_turns_the_copy_into_a_move() {
 fn an_automation_row_does_not_highlight_and_refuses_the_drop() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig();
-        let steps = r.app.app_undo_stack.len();
+        let steps = r.app.undo.undo_stack.len();
         let target = r.tracks_row(2);
         r.drag_to(target, egui::Modifiers::NONE);
         let hover = r.frame(Vec::new(), egui::Modifiers::NONE);
         assert_eq!(highlights(&hover), 0, "no row lights up");
         r.let_go(target, egui::Modifiers::NONE);
         assert_eq!(r.names(0), ["Gate", "Reverb"]);
-        assert_eq!(r.app.app_undo_stack.len(), steps);
+        assert_eq!(r.app.undo.undo_stack.len(), steps);
         let msg = r.app.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("takes no effects"), "{msg}");
     });
@@ -795,7 +795,7 @@ fn saved_rig() -> (egui::Context, SlimphonicApp) {
     for _ in 0..3 {
         frame(&mut app, &ctx, Vec::new());
     }
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     app.mark_saved();
     (ctx, app)
 }
@@ -818,7 +818,7 @@ fn a_chain_power_click_is_one_step() {
     let at = probed_rect(&ctx, CHAIN_POWER_PROBE_ID).center();
     click_frames(&mut app, &ctx, at);
     assert!(!chain.effects.is_enabled());
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     assert!(app.has_unsaved_work());
     app.undo();
     assert!(chain.effects.is_enabled());
@@ -834,7 +834,7 @@ fn undo_of_a_bypass_click_restores_it_on_a_kept_slot() {
     let at = probed_rect(&ctx, EFFECT_SLOT_BYPASS_PROBE_ID).center();
     click_frames(&mut app, &ctx, at);
     assert!(slot.is_bypassed());
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     assert!(app.has_unsaved_work());
     app.undo();
     assert!(!slot.is_bypassed());

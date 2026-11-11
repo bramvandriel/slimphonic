@@ -320,7 +320,7 @@ fn no_lane_edit_touches_a_generated_clips_points() {
     let mut app = app();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let before = clip(&app, id).points.clone();
-    let undo_depth = app.app_undo_stack.len();
+    let undo_depth = app.undo.undo_stack.len();
     app.insert_automation_point(id, 1.0, 10.0);
     app.move_automation_point(id, 1, 1.0, 10.0, true);
     app.move_automation_point_value_only(id, 1, 10.0, true);
@@ -330,7 +330,7 @@ fn no_lane_edit_touches_a_generated_clips_points() {
     assert_eq!(clip(&app, id).points, before);
     assert!(!clip(&app, id).history.can_undo());
     assert_eq!(
-        app.app_undo_stack.len(),
+        app.undo.undo_stack.len(),
         undo_depth,
         "no undo step for a refused edit"
     );
@@ -640,9 +640,9 @@ fn an_edit_that_lengthens_the_fades_grows_a_short_instance_inside_the_same_undo_
     let mut app = app();
     let (track, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     app.tracks[track].automation_instances[0].placement.length = PlacementLength::Pinned(4.0);
-    let undo_depth = app.app_undo_stack.len();
+    let undo_depth = app.undo.undo_stack.len();
     app.apply_lfo_edits(vec![edit(id, faded(), GestureEdge::Instant)]);
-    assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one app step");
+    assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one app step");
     assert_eq!(
         app.tracks[track].automation_instances[0].placement.length,
         PlacementLength::Pinned(16.0)
@@ -685,7 +685,7 @@ fn the_editors_undo_restores_the_generator_but_not_the_grown_length() {
 fn a_drag_of_edits_is_one_undo_step_and_one_history_entry() {
     let mut app = app();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
-    let undo_depth = app.app_undo_stack.len();
+    let undo_depth = app.undo.undo_stack.len();
     for (depth, gesture) in [
         (60.0, GestureEdge::Begin),
         (70.0, GestureEdge::Continue),
@@ -697,7 +697,7 @@ fn a_drag_of_edits_is_one_undo_step_and_one_history_entry() {
         };
         app.apply_lfo_edits(vec![edit(id, lfo, gesture)]);
     }
-    assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+    assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
     assert_eq!(clip(&app, id).generator().unwrap().depth, 80.0);
     app.undo();
     assert_eq!(clip(&app, id).generator().unwrap().depth, 50.0);
@@ -712,7 +712,7 @@ fn an_edit_for_a_drawn_or_missing_clip_is_ignored() {
         edit(999, faded(), GestureEdge::Instant),
     ]);
     assert!(!clip(&app, drawn).is_generated());
-    assert!(app.app_undo_stack.is_empty());
+    assert!(app.undo.undo_stack.is_empty());
 }
 
 #[test]

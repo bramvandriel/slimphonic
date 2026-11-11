@@ -101,7 +101,7 @@ impl Rig {
     }
 
     fn undo_depth(&self) -> usize {
-        self.app.app_undo_stack.len()
+        self.app.undo.undo_stack.len()
     }
 }
 

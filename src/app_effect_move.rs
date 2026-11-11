@@ -292,7 +292,7 @@ mod tests {
         slots[1].set_bypassed(true);
         // No stream ticks here to deliver the changes to the plugins.
         slots.iter().for_each(|s| drop(s.save_state(None)));
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         (
             Rig {
                 app,
@@ -343,7 +343,7 @@ mod tests {
         assert!(copy.is_bypassed());
         assert_eq!(values(&copy), values(&gate));
         assert_eq!(r.slots(track(a)).len(), 2, "the original stays");
-        assert_eq!(r.app.app_undo_stack.len(), 1);
+        assert_eq!(r.app.undo.undo_stack.len(), 1);
     }
 
     #[test]
@@ -356,7 +356,7 @@ mod tests {
         let moved = r.slots(track(b));
         assert_eq!(moved.len(), 1);
         assert_eq!(values(&moved[0]), values(&delay));
-        assert_eq!(r.app.app_undo_stack.len(), 1);
+        assert_eq!(r.app.undo.undo_stack.len(), 1);
     }
 
     #[test]

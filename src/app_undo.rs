@@ -530,8 +530,8 @@ impl SlimphonicApp {
         let scope = crate::param_undo::EditScope::enter();
         draw(self);
         let input = crate::param_undo::GestureInput::from_ctx(ctx);
-        self.param_gesture.fold(scope.finish(), input);
-        match self.param_gesture.phase(input) {
+        self.undo.param_gesture.fold(scope.finish(), input);
+        match self.undo.param_gesture.phase(input) {
             crate::param_undo::Phase::Over => self.commit_param_gesture(),
             crate::param_undo::Phase::Settling => ctx.request_repaint_after(
                 std::time::Duration::from_secs_f64(crate::param_undo::SCROLL_SETTLE_SECS),
@@ -543,7 +543,7 @@ impl SlimphonicApp {
     /// Ends the main window's parameter gesture as one undo step: a checkpoint of the current
     /// state carrying the values the gesture started from.
     pub(crate) fn commit_param_gesture(&mut self) {
-        let gesture = std::mem::take(&mut self.param_gesture);
+        let gesture = std::mem::take(&mut self.undo.param_gesture);
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
         let params: Vec<_> = gesture
             .into_changed()
@@ -701,17 +701,17 @@ impl SlimphonicApp {
         // A parameter gesture still settling came first: its step goes under this one.
         self.commit_param_gesture();
         // Inside `as_one_undo_step`, its own checkpoint already covers it.
-        if self.app_undo_group_depth > 0 {
+        if self.undo.group_depth > 0 {
             return;
         }
         let mut snapshot = snapshot;
         snapshot.revision = crate::edit_history::edit_revision();
         crate::edit_history::note_edit();
-        self.app_undo_stack.push(snapshot);
-        if self.app_undo_stack.len() > 50 {
-            self.app_undo_stack.remove(0);
+        self.undo.undo_stack.push(snapshot);
+        if self.undo.undo_stack.len() > 50 {
+            self.undo.undo_stack.remove(0);
         }
-        self.app_redo_stack.clear();
+        self.undo.redo_stack.clear();
     }
 
     /// A reorder drag on chain `chain` ended with the slots in a new order:
@@ -719,7 +719,7 @@ impl SlimphonicApp {
     /// drag reorders live, frame by frame, so the checkpoint is the
     /// current state with that chain's order put back.
     pub(crate) fn effect_chain_reordered(&mut self, chain: crate::EffectChainId, before: &[u64]) {
-        if self.app_undo_group_depth > 0 {
+        if self.undo.group_depth > 0 {
             return;
         }
         let mut snapshot = self.snapshot_tracks();
@@ -756,7 +756,8 @@ impl SlimphonicApp {
         slot: &crate::effects::EffectSlot,
     ) {
         let has_entry = self
-            .app_undo_stack
+            .undo
+            .undo_stack
             .last_mut()
             .and_then(|s| s.chain_mut(chain))
             .is_some_and(|slots| slots.iter().any(|e| e.id == slot.id));
@@ -765,7 +766,8 @@ impl SlimphonicApp {
         }
         let removed = self.capture_effect(slot);
         if let Some(entry) = self
-            .app_undo_stack
+            .undo
+            .undo_stack
             .last_mut()
             .and_then(|s| s.chain_mut(chain))
             .and_then(|slots| slots.iter_mut().find(|e| e.id == slot.id))
@@ -841,10 +843,10 @@ impl SlimphonicApp {
     /// Every "nothing changed after all" retraction goes through this, so
     /// one inside `as_one_undo_step` can't pop the group's checkpoint.
     pub(crate) fn cancel_pending_undo(&mut self) {
-        if self.app_undo_group_depth > 0 {
+        if self.undo.group_depth > 0 {
             return;
         }
-        if let Some(popped) = self.app_undo_stack.pop() {
+        if let Some(popped) = self.undo.undo_stack.pop() {
             crate::edit_history::retract_edit(popped.revision);
         }
     }
@@ -864,9 +866,9 @@ impl SlimphonicApp {
     /// its drop).
     pub(crate) fn within_last_undo_step<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         crate::edit_history::note_edit();
-        self.app_undo_group_depth += 1;
+        self.undo.group_depth += 1;
         let result = f(self);
-        self.app_undo_group_depth -= 1;
+        self.undo.group_depth -= 1;
         result
     }
 
@@ -879,16 +881,17 @@ impl SlimphonicApp {
     pub(crate) fn forget_discarded_clip(&mut self, clip: ClipRef) {
         // Clip ids are never reused, so the last checkpoint without it is
         // the one taken right before it was made.
-        if let Some(made_at) = self.app_undo_stack.iter().rposition(|s| !s.has_clip(clip)) {
-            let removed = self.app_undo_stack.remove(made_at);
-            if made_at == self.app_undo_stack.len() {
+        if let Some(made_at) = self.undo.undo_stack.iter().rposition(|s| !s.has_clip(clip)) {
+            let removed = self.undo.undo_stack.remove(made_at);
+            if made_at == self.undo.undo_stack.len() {
                 crate::edit_history::retract_edit(removed.revision);
             }
         }
         for snapshot in self
-            .app_undo_stack
+            .undo
+            .undo_stack
             .iter_mut()
-            .chain(self.app_redo_stack.iter_mut())
+            .chain(self.undo.redo_stack.iter_mut())
         {
             snapshot.forget_clip(clip);
         }
@@ -922,7 +925,8 @@ impl SlimphonicApp {
             return;
         };
         if let Some(entry) = self
-            .app_undo_stack
+            .undo
+            .undo_stack
             .last_mut()
             .and_then(|snapshot| snapshot.tracks.iter_mut().find(|t| t.id == id))
         {
@@ -1278,8 +1282,8 @@ impl SlimphonicApp {
         step: crate::edit_history::UndoStep,
     ) -> bool {
         let stack = match step {
-            crate::edit_history::UndoStep::Undo => &self.app_undo_stack,
-            crate::edit_history::UndoStep::Redo => &self.app_redo_stack,
+            crate::edit_history::UndoStep::Undo => &self.undo.undo_stack,
+            crate::edit_history::UndoStep::Redo => &self.undo.redo_stack,
         };
         let Some(top) = stack.last() else {
             return false;
@@ -1339,12 +1343,12 @@ impl SlimphonicApp {
 
     pub(crate) fn undo(&mut self) {
         self.commit_param_gesture();
-        if let Some(snapshot) = self.app_undo_stack.pop() {
+        if let Some(snapshot) = self.undo.undo_stack.pop() {
             let mut current = self.snapshot_tracks();
             if !self.move_on_disk(&snapshot, &mut current) {
                 // The state stays as it is, and every older step names files that
                 // stand differently now.
-                self.app_undo_stack.clear();
+                self.undo.undo_stack.clear();
                 return;
             }
             // Before the restore, which may report a problem of its own.
@@ -1353,17 +1357,17 @@ impl SlimphonicApp {
             // The restored links are read by this frame's gates, before the per-frame pass.
             self.refresh_bus_children();
             crate::edit_history::note_edit();
-            self.app_redo_stack.push(current);
+            self.undo.redo_stack.push(current);
             self.pending_track_removal.clear();
         }
     }
 
     pub(crate) fn redo(&mut self) {
         self.commit_param_gesture();
-        if let Some(snapshot) = self.app_redo_stack.pop() {
+        if let Some(snapshot) = self.undo.redo_stack.pop() {
             let mut current = self.snapshot_tracks();
             if !self.move_on_disk(&snapshot, &mut current) {
-                self.app_redo_stack.clear();
+                self.undo.redo_stack.clear();
                 return;
             }
             self.status.info("Redo");
@@ -1371,7 +1375,7 @@ impl SlimphonicApp {
             // The restored links are read by this frame's gates, before the per-frame pass.
             self.refresh_bus_children();
             crate::edit_history::note_edit();
-            self.app_undo_stack.push(current);
+            self.undo.undo_stack.push(current);
             self.pending_track_removal.clear();
         }
     }
@@ -1671,7 +1675,7 @@ mod loop_range_undo_tests {
         assert!(gesture(&mut app, range(4.0, 10.0)), "resize");
         assert!(gesture(&mut app, range(6.0, 12.0)), "move");
         app.remove_loop_range();
-        assert_eq!(app.app_undo_stack.len(), 4);
+        assert_eq!(app.undo.undo_stack.len(), 4);
         let start = app.transport_start.start_beat;
         assert_eq!(start, 6.0);
 
@@ -1695,10 +1699,10 @@ mod loop_range_undo_tests {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         assert!(!gesture(&mut app, None));
         app.remove_loop_range();
-        assert!(app.app_undo_stack.is_empty());
+        assert!(app.undo.undo_stack.is_empty());
         assert!(gesture(&mut app, range(4.0, 8.0)));
         assert!(!gesture(&mut app, range(4.0, 8.0)), "dragged back");
-        assert_eq!(app.app_undo_stack.len(), 1);
+        assert_eq!(app.undo.undo_stack.len(), 1);
     }
 
     /// The range is saved work: each gesture is an undo step, so it marks
@@ -1739,12 +1743,12 @@ mod chain_power_undo_tests {
         let master = app.audio.as_ref().unwrap().master_effects.clone();
         track.effects.set_enabled(false);
         master.set_enabled(false);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         app.push_app_undo();
         track.effects.set_enabled(true);
         master.set_enabled(true);
         assert_eq!(
-            app.app_undo_stack.len(),
+            app.undo.undo_stack.len(),
             depth + 1,
             "toggling pushed nothing"
         );
@@ -2287,7 +2291,7 @@ mod song_settings_tests {
         for bpm in 122..140 {
             tempo_frame(&mut app, bpm as f32, GestureEdge::Continue);
         }
-        assert_eq!(app.app_undo_stack.len(), 1);
+        assert_eq!(app.undo.undo_stack.len(), 1);
         assert!(app.has_unsaved_work());
         app.undo();
         assert_eq!(app.tempo_bpm, 120.0);
@@ -2301,7 +2305,7 @@ mod song_settings_tests {
         app.tempo_bpm = 120.0;
         app.mark_saved();
         tempo_frame(&mut app, 97.5, GestureEdge::Instant);
-        assert_eq!(app.app_undo_stack.len(), 1);
+        assert_eq!(app.undo.undo_stack.len(), 1);
         assert!(app.has_unsaved_work());
         app.undo();
         assert_eq!(app.tempo_bpm, 120.0);
@@ -2390,12 +2394,12 @@ mod name_lane_target_tests {
         let id = app.create_midi_clip(None);
         let old = name_of(&app, id);
         app.mark_saved();
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         for typed in ["M", "My", "My ", "My Clip"] {
             app.live_rename_midi_clip(id, typed);
         }
         app.finalize_midi_clip_rename(id, "My Clip");
-        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert!(app.has_unsaved_work());
         app.undo();
         assert_eq!(name_of(&app, id), old);
@@ -2407,11 +2411,11 @@ mod name_lane_target_tests {
         let id = app.create_midi_clip(None);
         let old = name_of(&app, id);
         app.mark_saved();
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         app.live_rename_midi_clip(id, "Other");
         app.live_rename_midi_clip(id, &old);
         app.finalize_midi_clip_rename(id, &old);
-        assert_eq!(app.app_undo_stack.len(), steps);
+        assert_eq!(app.undo.undo_stack.len(), steps);
         assert!(!app.has_unsaved_work());
     }
 
@@ -2420,9 +2424,9 @@ mod name_lane_target_tests {
         let mut app = app();
         let id = app.create_midi_clip(None);
         app.mark_saved();
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         app.add_midi_clip_automation_at(id, MidiAutomationTarget::Cc(74), 0.0, 4.0);
-        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert!(app.has_unsaved_work());
         app.undo();
         assert_eq!(lane_instances(&app, id), 0);
@@ -2442,7 +2446,7 @@ mod name_lane_target_tests {
             .instances[0]
             .id;
         app.mark_saved();
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         app.remove_automation_instance(
             &crate::lane_owner::LaneOwner::MidiLane {
                 midi_clip_id: id,
@@ -2450,7 +2454,7 @@ mod name_lane_target_tests {
             },
             instance,
         );
-        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert!(app.has_unsaved_work());
         app.undo();
         assert_eq!(lane_instances(&app, id), 1);
@@ -2461,10 +2465,10 @@ mod name_lane_target_tests {
         let mut app = app();
         let id = app.create_midi_clip(None);
         app.mark_saved();
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         app.ensure_default_midi_clip_automation(id, MidiAutomationTarget::Cc(74));
         assert_eq!(lane_instances(&app, id), 1);
-        assert_eq!(app.app_undo_stack.len(), steps);
+        assert_eq!(app.undo.undo_stack.len(), steps);
         assert!(!app.has_unsaved_work());
     }
 
@@ -2474,13 +2478,13 @@ mod name_lane_target_tests {
         let idx = app.add_automation_track();
         let track = app.tracks[idx].id;
         app.mark_saved();
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target(1)));
-        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert!(app.has_unsaved_work());
         // Already present: no second step.
         app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target(1)));
-        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
         app.undo();
         assert!(app.tracks[idx].automation_targets.is_empty());
     }
@@ -2492,9 +2496,9 @@ mod name_lane_target_tests {
         let track = app.tracks[idx].id;
         app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target(1)));
         app.mark_saved();
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         app.apply_automation_targets_edit(track, AutomationTargetsAction::Remove(target(1)));
-        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert!(app.has_unsaved_work());
         app.undo();
         assert_eq!(app.tracks[idx].automation_targets, vec![target(1)]);
@@ -2514,9 +2518,9 @@ mod name_lane_target_tests {
             active: true,
         });
         app.mark_saved();
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         app.redetect_link_mode(0);
-        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert!(app.has_unsaved_work());
         app.undo();
         assert!(app.links[0].mode_overridden);

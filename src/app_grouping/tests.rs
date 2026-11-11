@@ -65,7 +65,7 @@ fn app_with(n: usize) -> (SlimphonicApp, Vec<u64>) {
         }
     }
     app.selection = Selection::None;
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     let ids = app.track_order();
     (app, ids)
 }
@@ -82,7 +82,7 @@ fn select(app: &mut SlimphonicApp, ids: &[u64]) {
 /// A group of `members` (by id), made the way the user makes one.
 fn group(app: &mut SlimphonicApp, members: &[u64]) -> u64 {
     let g = app.group_tracks(members).expect("grouped");
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     g
 }
 
@@ -108,7 +108,7 @@ fn grouping_adjacent_tracks_reroutes_their_master_routes_to_the_group() {
     assert_eq!(routes(&app, ids[1]), vec![to(g, 80.0), to(ids[3], 0.0)]);
     assert_eq!(routes(&app, ids[2]), vec![to(g, 100.0)]);
     assert_eq!(app.selection, Selection::single(g));
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
 
     app.undo();
     assert_eq!(
@@ -152,7 +152,7 @@ fn group_is_refused_for_a_grouped_track_or_a_group_with_a_reason() {
     let msg = app.status.text().unwrap_or_default().to_string();
     assert!(msg.contains("a Group can't go into another Group"), "{msg}");
     assert_eq!((app.track_order(), all_routes(&app)), before);
-    assert!(app.app_undo_stack.is_empty());
+    assert!(app.undo.undo_stack.is_empty());
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn ungroup_and_reroute_sends_the_connection_to_the_groups_output() {
         "just below the group"
     );
     assert_eq!(routes(&app, ids[0]), vec![to(ids[3], 50.0)]);
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     app.undo();
     assert_eq!((app.track_order(), all_routes(&app), parents(&app)), before);
 }
@@ -246,7 +246,7 @@ fn ctrl_shift_g_on_a_group_dissolves_it_and_on_a_member_ungroups_it() {
     for id in [ids[0], ids[1], ids[2]] {
         assert_eq!(routes(&app, id), vec![to(ids[3], 100.0)], "nobody silent");
     }
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
     app.undo();
     assert_eq!((app.track_order(), all_routes(&app), parents(&app)), before);
 
@@ -302,7 +302,7 @@ fn dropping_into_a_group_joins_it_and_out_of_it_reroutes() {
     );
     assert_eq!(parent(&app, ids[0]), Some(g));
     assert_eq!(routes(&app, ids[0]), vec![to(g, 100.0)]);
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
     // Track 1 dropped below the group's last child: out, rerouted to the
     // Group's own output.
     let slot = track_hierarchy::drop_slot_at(&app.tracks, &[ids[1]], ids[0], 0.9);
@@ -353,7 +353,7 @@ fn an_illegal_drop_snaps_back_with_a_reason() {
     );
     let msg = app.status.text().unwrap_or_default().to_string();
     assert!(msg.contains("can't go into another track"), "{msg}");
-    assert!(app.app_undo_stack.is_empty());
+    assert!(app.undo.undo_stack.is_empty());
     assert!(crate::app_grouping::drop_refused(
         &app.tracks,
         &app.selection,
@@ -418,7 +418,7 @@ fn deleting_a_group_asks_with_the_affected_track_count() {
     assert_eq!(app.tracks.len(), 6, "nothing deleted yet");
     app.answer_delete(2);
     assert_eq!(app.tracks.len(), 6, "Cancel");
-    assert!(app.app_undo_stack.is_empty());
+    assert!(app.undo.undo_stack.is_empty());
 }
 
 #[test]
@@ -440,7 +440,7 @@ fn ungroup_and_reroute_tracks_keeps_the_members_and_their_sound() {
     for id in [ids[0], ids[1], ids[2]] {
         assert_eq!(routes(&app, id), vec![to(ids[3], 100.0)], "nobody silent");
     }
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     app.undo();
     assert_eq!((app.track_order(), all_routes(&app), parents(&app)), before);
     assert_eq!(app.selection, Selection::single(g));
@@ -586,7 +586,7 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
     let mut linked_by_drop = 0;
     for round in 0..12 {
         let (mut app, _) = app_with(6);
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         for step in 0..20 {
             let ids = app.track_order();
             let pick = |rng: &mut Rng| ids[rng.below(ids.len())];
@@ -623,7 +623,7 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
                     }
                 }
                 4 => {
-                    if !app.app_undo_stack.is_empty() {
+                    if !app.undo.undo_stack.is_empty() {
                         app.undo();
                         continue;
                     }
@@ -655,10 +655,10 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
                     }
                 }
                 _ => {
-                    let undo_depth = app.app_undo_stack.len();
+                    let undo_depth = app.undo.undo_stack.len();
                     let sel = vec![pick(&mut rng)];
                     app.ungroup_tracks(&sel, LeaveMode::Reroute);
-                    if app.app_undo_stack.len() > undo_depth {
+                    if app.undo.undo_stack.len() > undo_depth {
                         app.undo();
                         assert_eq!(
                             (app.track_order(), all_routes(&app), parents(&app)),
@@ -722,7 +722,7 @@ fn folding_a_group_stores_its_members_heights_one_undo_step_each() {
     let before: Vec<HeightState> = drawn(&mut app);
     assert!(app.toggle_fold(g));
     assert!(track(&app, g).folded);
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     assert_eq!(state(&app, ids[1]), Collapsed);
     assert_eq!(
         track(&app, ids[1]).height_before_fold.map(|h| h.state),
@@ -734,7 +734,7 @@ fn folding_a_group_stores_its_members_heights_one_undo_step_each() {
         vec![Standard, Standard, Collapsed, Collapsed, Expanded]
     );
     assert!(app.toggle_fold(g));
-    assert_eq!(app.app_undo_stack.len(), 2);
+    assert_eq!(app.undo.undo_stack.len(), 2);
     assert_eq!(drawn(&mut app), before);
     assert!(app.tracks.iter().all(|t| t.height_before_fold.is_none()));
     app.undo();
@@ -747,10 +747,10 @@ fn folding_a_group_stores_its_members_heights_one_undo_step_each() {
     // A Group holding nothing has nothing to fold.
     let empty_idx = app.add_group_track();
     let empty = app.tracks[empty_idx].id;
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     assert!(!app.toggle_fold(empty));
     assert!(!track(&app, empty).folded);
-    assert!(app.app_undo_stack.is_empty());
+    assert!(app.undo.undo_stack.is_empty());
     // Nor does a track holding nothing.
     assert!(!app.toggle_fold(ids[0]));
 }
@@ -766,7 +766,7 @@ fn a_drop_out_of_a_folded_group_unfolds_the_track_and_one_into_it_folds() {
     set_state(&mut app, ids[1], Expanded);
     set_state(&mut app, ids[4], Expanded);
     assert!(app.toggle_fold(g));
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     // Out, to the top level below the Group.
     let slot = DropSlot::At {
         parent: None,
@@ -787,7 +787,7 @@ fn a_drop_out_of_a_folded_group_unfolds_the_track_and_one_into_it_folds() {
     );
     let row = app.tracks.iter().position(|t| t.id == ids[4]).unwrap();
     assert_eq!(drawn(&mut app)[row], Collapsed);
-    assert_eq!(app.app_undo_stack.len(), 2);
+    assert_eq!(app.undo.undo_stack.len(), 2);
     // Unfolding gives it its height back.
     assert!(app.toggle_fold(g));
     assert_eq!(state(&app, ids[4]), Expanded);
@@ -812,7 +812,7 @@ fn a_linked_automation_track_collapses_and_folds_with_its_parent() {
     let (mut app, ids) = app_with(3);
     let g = group(&mut app, &[ids[0]]);
     let auto = app.add_automation_for(ids[0], true).unwrap();
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     let row = |app: &SlimphonicApp, id: u64| app.tracks.iter().position(|t| t.id == id).unwrap();
     // Minus on the linked track collapses both, and vice versa.
     app.selection = Selection::single(auto);
@@ -855,14 +855,14 @@ fn a_track_folds_its_linked_automation_tracks() {
     let a1 = app.add_automation_for(ids[0], true).unwrap();
     let a2 = app.add_automation_for(ids[0], true).unwrap();
     let row = |app: &SlimphonicApp, id: u64| app.tracks.iter().position(|t| t.id == id).unwrap();
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     let before = drawn(&mut app);
 
     assert!(!app.toggle_fold(ids[2]), "nothing linked: nothing to fold");
-    assert!(app.app_undo_stack.is_empty());
+    assert!(app.undo.undo_stack.is_empty());
 
     assert!(app.toggle_fold(ids[0]));
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     let d = drawn(&mut app);
     assert_eq!(
         (d[row(&app, ids[0])], d[row(&app, a1)], d[row(&app, a2)]),
@@ -945,22 +945,22 @@ fn ctrl_0_resets_every_height_and_unfolds_as_one_undo_step() {
     set_state(&mut app, ids[0], Collapsed);
     set_state(&mut app, ids[3], Expanded);
     set_state(&mut app, g, Expanded);
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     let ctx = egui::Context::default();
     let before = drawn(&mut app);
 
     press_ctrl_0(&mut app, &ctx, true);
-    assert!(app.app_undo_stack.is_empty(), "ignored while typing");
+    assert!(app.undo.undo_stack.is_empty(), "ignored while typing");
     assert!(track(&app, g).folded);
 
     press_ctrl_0(&mut app, &ctx, false);
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
     assert!(app.tracks.iter().all(|t| !t.folded));
     assert!(app.tracks.iter().all(|t| t.height_before_fold.is_none()));
     assert_eq!(drawn(&mut app), vec![Standard; 6]);
     // Already all Standard: nothing, no undo step.
     press_ctrl_0(&mut app, &ctx, false);
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     app.undo();
     assert!(track(&app, g).folded);
     assert_eq!(drawn(&mut app), before);
@@ -1005,7 +1005,7 @@ fn an_instrument_is_never_loaded_onto_a_group_or_bus() {
         let kind = app.tracks[idx].kind;
         app.change_instrument_to_clap_plugin(idx, std::path::Path::new("x.clap"), "x", "X");
         assert_eq!(app.tracks[idx].kind, kind, "still a {kind:?}");
-        assert!(app.app_undo_stack.is_empty(), "no undo step for a refusal");
+        assert!(app.undo.undo_stack.is_empty(), "no undo step for a refusal");
         assert_eq!(
             crate::track_hierarchy::check_invariants(&app.tracks),
             Ok(())
@@ -1074,7 +1074,7 @@ fn an_instrument_dropped_on_a_group_becomes_a_new_member() {
         crate::track_hierarchy::check_invariants(&app.tracks),
         Ok(())
     );
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
     app.undo();
     assert_eq!(app.tracks.len(), before);
     assert!(app.tracks.iter().all(|t| t.id != new));

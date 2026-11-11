@@ -163,7 +163,7 @@ fn a_midi_file_drop_lands_on_an_instrument_lane_and_a_samples_lane_refuses_it() 
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let on_lane = |row: usize| probe.rows[row].1.center();
 
-    let undo_depth = app.app_undo_stack.len();
+    let undo_depth = app.undo.undo_stack.len();
     release_drag_at(
         &mut app,
         &ctx,
@@ -173,7 +173,7 @@ fn a_midi_file_drop_lands_on_an_instrument_lane_and_a_samples_lane_refuses_it() 
     let msg = app.status.text().unwrap_or_default().to_string();
     assert!(msg.contains("takes no MIDI clips"), "{msg}");
     assert!(app.midi_library.is_empty());
-    assert_eq!(app.app_undo_stack.len(), undo_depth);
+    assert_eq!(app.undo.undo_stack.len(), undo_depth);
     assert!(app.dragging.is_none());
 
     app.status.clear();
@@ -185,7 +185,7 @@ fn a_midi_file_drop_lands_on_an_instrument_lane_and_a_samples_lane_refuses_it() 
     );
     assert_eq!(app.midi_library.len(), 1);
     assert_eq!(app.tracks[inst].midi_instances.len(), 1);
-    assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+    assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
     assert_eq!(app.status.text(), None);
     std::fs::remove_file(&path).ok();
 }
@@ -421,7 +421,7 @@ fn a_placed_clip_released_in_the_empty_lanes_moves_to_a_new_track() {
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let view = view_of(&app);
-    let undo_depth = app.app_undo_stack.len();
+    let undo_depth = app.undo.undo_stack.len();
 
     let header = egui::pos2(probe.add_slot.left() + 5.0, probe.add_slot.center().y);
     let below_header = egui::pos2(header.x, probe.add_slot.bottom() + 100.0);
@@ -430,7 +430,7 @@ fn a_placed_clip_released_in_the_empty_lanes_moves_to_a_new_track() {
     }
     assert_eq!(app.tracks.len(), 1, "the header side takes no clip");
     assert_eq!(app.tracks[source].midi_instances.len(), 1);
-    assert_eq!(app.app_undo_stack.len(), undo_depth);
+    assert_eq!(app.undo.undo_stack.len(), undo_depth);
 
     let x = view.beat_to_x(probe.ruler, 4.3);
     let below = egui::pos2(x, probe.add_slot.bottom() + 100.0);
@@ -443,7 +443,7 @@ fn a_placed_clip_released_in_the_empty_lanes_moves_to_a_new_track() {
     assert_eq!(track.midi_instances.len(), 1);
     assert_eq!(track.midi_instances[0].id, instance_id);
     assert_eq!(track.midi_instances[0].start_beat, 4.0);
-    assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
 }
 
 /// The two input knobs sit side by side inside the row, Pan first then
@@ -593,7 +593,7 @@ fn dragging_a_selected_track_by_any_grip_moves_the_whole_selection() {
             let ids = app.track_order();
             app.click_track(1, crate::track_selection::ClickMods::Plain);
             app.click_track(3, crate::track_selection::ClickMods::Toggle);
-            app.app_undo_stack.clear();
+            app.undo.undo_stack.clear();
             // Grab track 3 and drop it on the upper part of row 0.
             let (start, end) = (grip_pos(&probe, 3, grip), upper_part(&probe, 0, grip));
             drag(&mut app, &ctx, start, end, 0.2);
@@ -603,7 +603,7 @@ fn dragging_a_selected_track_by_any_grip_moves_the_whole_selection() {
                 "{grip:?}: the two selected tracks gather above row 0"
             );
             assert_eq!(selected_rows(&app), vec![0, 1], "{grip:?}");
-            assert_eq!(app.app_undo_stack.len(), 1, "{grip:?}: one undo step");
+            assert_eq!(app.undo.undo_stack.len(), 1, "{grip:?}: one undo step");
             app.undo();
             assert_eq!(app.track_order(), ids, "{grip:?}");
             assert_eq!(selected_rows(&app), vec![1, 3], "{grip:?}");
@@ -617,7 +617,7 @@ fn dragging_an_unselected_track_moves_it_alone_and_selects_it() {
         for (mut app, ctx, probe) in [buses(5), empty_instruments(5)] {
             let ids = app.track_order();
             app.click_track(1, crate::track_selection::ClickMods::Plain);
-            app.app_undo_stack.clear();
+            app.undo.undo_stack.clear();
             let (start, end) = (grip_pos(&probe, 3, grip), upper_part(&probe, 0, grip));
             drag(&mut app, &ctx, start, end, 0.2);
             assert_eq!(
@@ -630,7 +630,7 @@ fn dragging_an_unselected_track_moves_it_alone_and_selects_it() {
                 vec![0],
                 "{grip:?}: it is the selection"
             );
-            assert_eq!(app.app_undo_stack.len(), 1, "{grip:?}: one undo step");
+            assert_eq!(app.undo.undo_stack.len(), 1, "{grip:?}: one undo step");
         }
     }
 }
@@ -645,7 +645,7 @@ fn a_track_dragged_into_and_out_of_a_group() {
     let ids = app.track_order();
     let g = app.group_tracks(&[ids[0], ids[1]]).unwrap();
     app.selection = crate::Selection::None;
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     // Rows: g, 0, 1, 2, 3.
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let at = |i: usize, f: f32| {
@@ -663,7 +663,7 @@ fn a_track_dragged_into_and_out_of_a_group() {
             gain: 100.0
         }]
     );
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
 
     // Out: below the group's last child (row 3, now ids[3]).
     let probe = layout_at(&mut app, &ctx, 1200.0);
@@ -729,7 +729,7 @@ fn a_drag_starting_on_mute_does_not_move_the_track() {
 fn mute_is_one_step() {
     let (mut app, ctx, probe) = buses(2);
     app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     app.mark_saved();
     let row = probe.rows[1].0;
     let at = egui::pos2(
@@ -738,7 +738,7 @@ fn mute_is_one_step() {
     );
     click(&mut app, &ctx, at);
     assert!(app.tracks[1].muted);
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     assert!(app.has_unsaved_work());
     app.undo();
     assert!(!app.tracks[1].muted);
@@ -755,7 +755,7 @@ fn a_click_on_the_name_still_selects_then_opens() {
     let probe = layout_at(&mut app, &ctx, 1200.0);
     app.selection = crate::Selection::None;
     let ids = app.track_order();
-    let undo_depth = app.app_undo_stack.len();
+    let undo_depth = app.undo.undo_stack.len();
     click(&mut app, &ctx, name_pos(&probe, 0));
     assert_eq!(selected_rows(&app), vec![0]);
     assert!(
@@ -770,7 +770,7 @@ fn a_click_on_the_name_still_selects_then_opens() {
     );
     assert!(app.dragging.is_none());
     assert_eq!(app.track_order(), ids);
-    assert_eq!(app.app_undo_stack.len(), undo_depth);
+    assert_eq!(app.undo.undo_stack.len(), undo_depth);
     let _ = std::fs::remove_file(path);
 }
 

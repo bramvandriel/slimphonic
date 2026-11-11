@@ -38,7 +38,7 @@ fn free_automation(app: &mut SlimphonicApp, targets: Vec<ParameterId>) -> u64 {
 
 fn settle(app: &mut SlimphonicApp) {
     app.selection = Selection::None;
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     app.status.clear();
 }
 
@@ -67,15 +67,15 @@ fn add_automation_links_below_the_parents_children_on_each_kind() {
             "each new one below the earlier ones"
         );
         assert_eq!(app.selection, Selection::single(second));
-        assert_eq!(app.app_undo_stack.len(), 2, "one undo step each");
+        assert_eq!(app.undo.undo_stack.len(), 2, "one undo step each");
         app.undo();
         app.undo();
         assert_eq!((app.track_order(), app.selection.clone()), before);
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
     }
     // A Recording track takes none.
     assert_eq!(app.add_automation_for(rec, true), None);
-    assert!(app.app_undo_stack.is_empty());
+    assert!(app.undo.undo_stack.is_empty());
     assert_eq!(add_automation_hover(TrackKind::Recording), None);
     assert_eq!(add_automation_hover(TrackKind::Automation), None);
     for kind in [
@@ -109,7 +109,7 @@ fn add_automation_on_a_group_adds_a_free_last_child_routed_to_it() {
         vec![RouteTarget::Track(g)],
         "like any track joining the Group"
     );
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     assert_eq!(track_hierarchy::check_invariants(&app.tracks), Ok(()));
     // Still a free track: it may automate anything.
     let ai = idx(&app, auto);
@@ -193,7 +193,7 @@ fn dropping_a_free_automation_track_onto_a_parent_links_it_or_refuses() {
     assert!(!app.drop_tracks(foreign, DropSlot::Into(ins)));
     assert_eq!(app.track_order(), order);
     assert_eq!(track(&app, foreign).linked_to, None);
-    assert!(app.app_undo_stack.is_empty());
+    assert!(app.undo.undo_stack.is_empty());
     let message = app.status.take().map(|n| n.text).unwrap_or_default();
     assert!(message.contains("Can't link"), "{message}");
     assert!(refused(&app, foreign, DropSlot::Into(ins)));
@@ -206,7 +206,7 @@ fn dropping_a_free_automation_track_onto_a_parent_links_it_or_refuses() {
     assert_eq!(track(&app, fits).linked_to, Some(ins));
     let message = app.status.take().map(|n| n.text).unwrap_or_default();
     assert!(message.contains("now linked"), "{message}");
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     // For good: it never moves on its own again.
     assert!(!app.drop_tracks(fits, DropSlot::END));
     assert_eq!(track(&app, fits).parent_id, Some(ins));
@@ -243,7 +243,7 @@ fn deleting_a_parent_says_how_many_linked_tracks_go_and_undo_restores_all() {
         app.status.text(),
         Some("Deleted 1 track with 2 linked automation tracks.")
     );
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     app.undo();
     assert_eq!(app.track_order(), before);
     for child in [a, b] {

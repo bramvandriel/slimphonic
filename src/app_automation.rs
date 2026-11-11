@@ -1220,7 +1220,7 @@ mod untouched_new_clip_tests {
     fn with_new_clip() -> (SlimphonicApp, usize, u64, usize) {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_automation_track();
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         app.add_automation_clip_at(idx, 4.0);
         let clip_id = app.tracks[idx].automation_instances[0].clip_id;
         assert!(
@@ -1229,7 +1229,7 @@ mod untouched_new_clip_tests {
                 .any(|c| c.id == clip_id && c.show_editor),
             "the new clip's editor opens"
         );
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
         (app, idx, clip_id, undo_depth)
     }
 
@@ -1251,7 +1251,7 @@ mod untouched_new_clip_tests {
             TrackKind::Automation,
             "the track stays"
         );
-        assert_eq!(app.app_undo_stack.len(), undo_depth, "no undo step left");
+        assert_eq!(app.undo.undo_stack.len(), undo_depth, "no undo step left");
     }
 
     #[test]
@@ -1280,7 +1280,7 @@ mod untouched_new_clip_tests {
         app.insert_automation_point(clip_id, 2.0, 80.0);
         app.close_automation_editor(clip_id);
         assert!(app.automation_library.iter().any(|c| c.id == clip_id));
-        assert!(app.app_undo_stack.len() > undo_depth);
+        assert!(app.undo.undo_stack.len() > undo_depth);
     }
 
     /// Only the first editor counts: a kept clip reopened and closed

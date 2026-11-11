@@ -58,10 +58,10 @@ fn save_as_of_an_unsaved_project_starts_a_fresh_undo_history() {
         app.push_app_undo();
         app.add_track(InstrumentKind::Bus);
         app.undo();
-        assert!(!app.app_undo_stack.is_empty() && !app.app_redo_stack.is_empty());
+        assert!(!app.undo.undo_stack.is_empty() && !app.undo.redo_stack.is_empty());
         app.save_project_as(rig.project()).expect("saves");
         assert!(!hidden.exists(), "the hidden folder went");
-        assert!(app.app_undo_stack.is_empty() && app.app_redo_stack.is_empty());
+        assert!(app.undo.undo_stack.is_empty() && app.undo.redo_stack.is_empty());
         app.undo();
         let saved = app.save_project(SaveTier::Manual).expect("still saves");
         assert_eq!(saved, None, "no warning either");

@@ -215,7 +215,7 @@ fn delete_and_backspace_remove_the_selected_placement() {
             app.sample_library.len(),
             app.automation_library.len(),
         );
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         frame(&mut app, &ctx, key(k));
         assert_eq!(
             placement_count(&app),
@@ -249,11 +249,11 @@ fn delete_and_backspace_remove_the_selected_placement() {
             ),
             "the library clips stay"
         );
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
         // Nothing selected any more: a second press is a no-op.
         frame(&mut app, &ctx, key(k));
         assert_eq!(placement_count(&app), before - 1);
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
         let _ = std::fs::remove_file(path);
     }
 }
@@ -301,7 +301,7 @@ fn right_clicking_a_placement_removes_just_it() {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let (count, depth) = (placement_count(&app), app.app_undo_stack.len());
+        let (count, depth) = (placement_count(&app), app.undo.undo_stack.len());
         frame(
             &mut app,
             &ctx,
@@ -310,7 +310,7 @@ fn right_clicking_a_placement_removes_just_it() {
         frame(&mut app, &ctx, vec![press(false)]);
         frame(&mut app, &ctx, Vec::new());
         assert_eq!(placement_count(&app), count, "nothing removed at {pos:?}");
-        assert_eq!(app.app_undo_stack.len(), depth, "no undo step at {pos:?}");
+        assert_eq!(app.undo.undo_stack.len(), depth, "no undo step at {pos:?}");
     }
     for pos in centres {
         let press = |pressed| egui::Event::PointerButton {
@@ -319,7 +319,7 @@ fn right_clicking_a_placement_removes_just_it() {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let (count, depth) = (placement_count(&app), app.app_undo_stack.len());
+        let (count, depth) = (placement_count(&app), app.undo.undo_stack.len());
         frame(
             &mut app,
             &ctx,
@@ -332,7 +332,7 @@ fn right_clicking_a_placement_removes_just_it() {
             count - 1,
             "one at a time, at {pos:?}"
         );
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
     }
     assert_eq!(placement_count(&app), 0);
     assert_eq!(libraries(&app), before_libraries, "the library clips stay");
@@ -348,7 +348,7 @@ fn a_right_drag_sweeps_placements_away_as_one_undo_step() {
     frame(&mut app, &ctx, Vec::new());
     let centres = placement_centres(&mut app, &ctx);
     assert_eq!(centres.len(), 4);
-    let (before, depth) = (placement_count(&app), app.app_undo_stack.len());
+    let (before, depth) = (placement_count(&app), app.undo.undo_stack.len());
     let press = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Secondary,
@@ -370,7 +370,7 @@ fn a_right_drag_sweeps_placements_away_as_one_undo_step() {
     frame(&mut app, &ctx, vec![press(centres[2], false)]);
     frame(&mut app, &ctx, Vec::new());
     assert_eq!(placement_count(&app), before - 3, "three placements swept");
-    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
     assert_eq!(app.status.text(), Some("3 clips removed (Ctrl+Z undoes)"));
     app.undo();
     assert_eq!(
@@ -551,7 +551,7 @@ fn the_automation_lanes_menu_starts_a_new_lfo_macher() {
         .memory(|m| m.area_rect(egui::Id::new("automation_lane_menu")))
         .expect("the menu was drawn");
     let entry = rect.center();
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     let plain = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -577,7 +577,7 @@ fn the_automation_lanes_menu_starts_a_new_lfo_macher() {
         made.is_generated() && !made.show_editor,
         "closed, a double-click opens it"
     );
-    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
     let _ = std::fs::remove_file(path);
 }
 
@@ -810,9 +810,9 @@ fn ctrl_d_selects_the_copy_and_is_one_undo_step() {
     let (mut app, path) = populated_app();
     let ctx = crate::fonts::context();
     select_trimmed_midi_placement(&mut app, &ctx);
-    let undo_depth = app.app_undo_stack.len();
+    let undo_depth = app.undo.undo_stack.len();
     frame_ctrl_d(&mut app, &ctx);
-    assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+    assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
     let (_, sel) = app.selected_clip_instance().expect("still selected");
     assert_eq!(sel.instance_id, app.tracks[0].midi_instances[1].id);
     app.undo();

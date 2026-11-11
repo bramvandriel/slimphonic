@@ -1152,7 +1152,7 @@ impl SlimphonicApp {
             }
             continues_duplicate = self.duplicating_instance == Some((kind, instance_id));
         }
-        let undo_depth = self.app_undo_stack.len();
+        let undo_depth = self.undo.undo_stack.len();
         let create_and_drop = |app: &mut Self| {
             let idx = match (drop, &payload) {
                 (NewTrackDrop::Instrument, DragPayload::Plugin(plugin))
@@ -1208,9 +1208,9 @@ impl SlimphonicApp {
             self.as_one_undo_step(create_and_drop)
         };
         // Nothing placed: undo the new track too, keeping the reason.
-        if !placed && self.app_undo_stack.len() > undo_depth {
+        if !placed && self.undo.undo_stack.len() > undo_depth {
             self.undo();
-            self.app_redo_stack.pop();
+            self.undo.redo_stack.pop();
         }
     }
 }
@@ -1250,10 +1250,10 @@ pub(super) mod drop_below_tracks_tests {
         snap: bool,
     ) -> usize {
         let tracks = app.tracks.len();
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         app.drop_below_tracks(drop, payload, beat, snap);
         assert_eq!(app.tracks.len(), tracks + 1, "one new track");
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
         tracks
     }
 
@@ -1311,9 +1311,9 @@ pub(super) mod drop_below_tracks_tests {
         app.computer_keys.keyboard.root = 2;
         app.computer_keys.keyboard.scale = crate::computer_keyboard::KeyboardScale::NaturalMinor;
         let idx = app.add_empty_instrument_track();
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         app.drop_on_track(idx, DragPayload::NewGenerator(kind), 6.1, true);
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
         assert_eq!(app.midi_library.len(), 1);
         let clip = &app.midi_library[0];
         let Some(crate::midi_generator::Generator::Schrittmacher(sm)) = &clip.generator else {
@@ -1381,10 +1381,10 @@ pub(super) mod drop_below_tracks_tests {
         let group = app.group_tracks(&[app.tracks[member].id]).unwrap();
         let group_idx = app.tracks.iter().position(|t| t.id == group).unwrap();
         for (idx, beat, expected) in [(idx, 6.1, 6.0), (group_idx, 2.9, 2.75)] {
-            let undo_depth = app.app_undo_stack.len();
+            let undo_depth = app.undo.undo_stack.len();
             let clips = app.midi_library.len();
             app.drop_on_track(idx, DragPayload::MidiFile(path.clone()), beat, true);
-            assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+            assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
             assert_eq!(app.midi_library.len(), clips + 1);
             let clip = app.midi_library.last().unwrap();
             assert!(clip.name.starts_with(&stem), "{}", clip.name);
@@ -1415,13 +1415,13 @@ pub(super) mod drop_below_tracks_tests {
         std::fs::write(&path, b"not a MIDI file at all").unwrap();
         let mut app = app();
         let idx = app.add_empty_instrument_track();
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         app.drop_on_track(idx, DragPayload::MidiFile(path.clone()), 4.0, true);
         let msg = app.status.text().unwrap_or_default().to_string();
         assert!(msg.starts_with("Failed to load"), "{msg}");
         assert!(app.midi_library.is_empty());
         assert!(app.tracks[idx].midi_instances.is_empty());
-        assert_eq!(app.app_undo_stack.len(), undo_depth);
+        assert_eq!(app.undo.undo_stack.len(), undo_depth);
         std::fs::remove_file(&path).ok();
     }
 
@@ -1527,9 +1527,9 @@ pub(super) mod drop_below_tracks_tests {
     fn a_dropped_lfo_macher_template_places_a_generated_clip_as_one_closed_undo_step() {
         let mut app = app();
         let idx = app.add_automation_track();
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         app.drop_on_track(idx, DragPayload::NewLfoMacher, 6.1, true);
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
         assert_eq!(app.automation_library.len(), 1);
         let clip = &app.automation_library[0];
         assert_eq!(clip.name, "LFO-macher 1");
@@ -1550,10 +1550,10 @@ pub(super) mod drop_below_tracks_tests {
         let mut app = app();
         let idx = app.add_automation_track();
         let clip = app.create_automation_clip(4.0);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         app.drop_on_track(idx, DragPayload::AutomationFromLibrary(clip), 2.0, true);
         assert_eq!(app.tracks[idx].automation_instances.len(), 1);
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
         assert!(app.tracks[idx].automation_instances.is_empty());
     }
@@ -1563,11 +1563,11 @@ pub(super) mod drop_below_tracks_tests {
         let mut app = app();
         let idx = app.add_automation_track();
         let clip = app.create_automation_clip(4.0);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         let loaded = crate::app_clips::LoadedClip::new(ClipRef::Automation(clip));
         app.place_clip(idx, loaded, 2.0, true);
         assert_eq!(app.tracks[idx].automation_instances.len(), 1);
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
         assert!(app.tracks[idx].automation_instances.is_empty());
     }
@@ -1582,12 +1582,12 @@ pub(super) mod drop_below_tracks_tests {
             .find(|c| c.id == clip)
             .unwrap()
             .domain = crate::automation::ClipDomain::Tempo;
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         app.drop_on_track(idx, DragPayload::AutomationFromLibrary(clip), 2.0, true);
         let loaded = crate::app_clips::LoadedClip::new(ClipRef::Automation(clip));
         app.place_clip(idx, loaded, 2.0, true);
         assert!(app.tracks[idx].automation_instances.is_empty());
-        assert_eq!(app.app_undo_stack.len(), depth, "no undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth, "no undo step");
     }
 
     #[test]
@@ -1820,7 +1820,7 @@ pub(super) mod drop_below_tracks_tests {
             let (source, id) = placed_clip(&mut app, kind, "below_tracks_dup");
             let original = placement_of(&app, source, kind, id).unwrap();
             let tracks = app.tracks.len();
-            let undo_depth = app.app_undo_stack.len();
+            let undo_depth = app.undo.undo_stack.len();
             let copy_id = match kind {
                 ClipKind::Midi => app.ids.next_midi_instance_id,
                 ClipKind::Sample => app.ids.next_sample_instance_id,
@@ -1841,7 +1841,7 @@ pub(super) mod drop_below_tracks_tests {
             );
             assert_eq!(app.tracks.len(), tracks + 1, "{kind:?}");
             assert_eq!(
-                app.app_undo_stack.len(),
+                app.undo.undo_stack.len(),
                 undo_depth + 1,
                 "{kind:?}: one step"
             );
@@ -1865,7 +1865,7 @@ pub(super) mod drop_below_tracks_tests {
     fn a_ctrl_dragged_copy_onto_a_lane_is_one_undo_step() {
         let mut app = app();
         let (source, id) = placed_clip(&mut app, ClipKind::Midi, "lane_dup");
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         let copy_id = app.ids.next_midi_instance_id;
         let copy = app.tracks[source]
             .clip_instance_copy(ClipKind::Midi, id)
@@ -1878,17 +1878,17 @@ pub(super) mod drop_below_tracks_tests {
             grab_offset_beats: 0.0,
         };
         app.drop_on_track(source, payload.clone(), 9.0, true);
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
         assert_eq!(instance_count(&app, source), 2);
         app.drop_on_track(source, payload, 12.0, true);
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 2);
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 2);
     }
 
     /// A placed clip that no longer exists creates no track.
     #[test]
     fn a_missing_placed_clip_creates_nothing() {
         let mut app = app();
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         app.drop_below_tracks(
             NewTrackDrop::EmptyInstrumentWithClip,
             DragPayload::Instance {
@@ -1901,7 +1901,7 @@ pub(super) mod drop_below_tracks_tests {
             true,
         );
         assert!(app.tracks.is_empty());
-        assert_eq!(app.app_undo_stack.len(), undo_depth);
+        assert_eq!(app.undo.undo_stack.len(), undo_depth);
     }
 
     /// A sample that can't be read leaves no empty track and no undo step
@@ -1909,7 +1909,7 @@ pub(super) mod drop_below_tracks_tests {
     #[test]
     fn an_unreadable_sample_on_the_empty_lanes_creates_nothing() {
         let mut app = app();
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         app.drop_below_tracks(
             NewTrackDrop::SamplesTrackWithClip,
             DragPayload::Wav("/nonexistent/slimphonic_missing.wav".into()),
@@ -1917,8 +1917,8 @@ pub(super) mod drop_below_tracks_tests {
             true,
         );
         assert!(app.tracks.is_empty());
-        assert_eq!(app.app_undo_stack.len(), undo_depth);
-        assert!(app.app_redo_stack.is_empty());
+        assert_eq!(app.undo.undo_stack.len(), undo_depth);
+        assert!(app.undo.redo_stack.is_empty());
         let reason = app.status.text().unwrap_or_default();
         assert_ne!(
             reason, "Undo",

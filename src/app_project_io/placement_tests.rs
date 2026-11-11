@@ -225,7 +225,7 @@ fn a_dropped_clip_does_not_mark_the_project_unsaved() {
         let app = open(&rig);
         assert_eq!(instance_counts(&app).0, 0);
         assert!(!app.differs_from_saved());
-        assert!(app.app_undo_stack.is_empty());
+        assert!(app.undo.undo_stack.is_empty());
     });
 }
 

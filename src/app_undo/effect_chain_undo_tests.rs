@@ -44,7 +44,7 @@ fn probe() -> AnyPluginInfo {
 fn app_with_bus() -> (SlimphonicApp, usize) {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = app.add_track(InstrumentKind::Bus);
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     (app, idx)
 }
 
@@ -93,12 +93,12 @@ fn adding_an_effect_is_one_undo_step() {
         let track = app.tracks[idx].track.clone();
         let chain = &track.effects;
         app.add_effect_to_chain(chain, &gate());
-        assert_eq!(app.app_undo_stack.len(), 1);
+        assert_eq!(app.undo.undo_stack.len(), 1);
         app.add_effect_to_chain(chain, &reverb());
         let kept = chain.snapshot();
 
         app.add_effect_to_chain_at(chain, &delay(), Some(1));
-        assert_eq!(app.app_undo_stack.len(), 3, "one step per add");
+        assert_eq!(app.undo.undo_stack.len(), 3, "one step per add");
         assert_eq!(names(chain), ["Gate", "Delay", "Reverb"]);
         let added = chain.snapshot()[1].clone();
         let set_to = (added.controls[0].min() * 2.0 + added.controls[0].max()) / 3.0;
@@ -115,7 +115,7 @@ fn adding_an_effect_is_one_undo_step() {
         assert_eq!(back.id, added.id, "the same slot id");
         assert!(!Arc::ptr_eq(&back, &added), "a rebuilt plugin");
         assert_eq!(back.controls[0].value.get(), set_to);
-        assert_eq!(app.app_undo_stack.len(), 3);
+        assert_eq!(app.undo.undo_stack.len(), 3);
 
         app.undo();
         app.undo();
@@ -127,10 +127,10 @@ fn adding_an_effect_is_one_undo_step() {
         app.add_effect_to_chain(chain, &AnyPluginInfo::from_arc(Arc::new(broken)));
         assert!(chain.snapshot().is_empty());
         assert!(
-            app.app_undo_stack.is_empty(),
+            app.undo.undo_stack.is_empty(),
             "a failed load leaves no step"
         );
-        assert_eq!(app.app_redo_stack.len(), 3, "nor clears the redo stack");
+        assert_eq!(app.undo.redo_stack.len(), 3, "nor clears the redo stack");
     });
 }
 
@@ -159,15 +159,15 @@ fn removing_an_effect_undoes_with_its_whole_state() {
         let auto = app.add_automation_track();
         let target = ParameterId::PluginParam(ParameterOwner::TrackEffect(track_id, removed.id), 0);
         assert!(app.tracks[auto].add_automation_target(target));
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
 
         app.remove_effect(EffectChainId::Track(track_id), removed.id);
-        assert_eq!(app.app_undo_stack.len(), steps + 1, "one step");
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
         assert_eq!(names(chain), ["Reverb", "Delay"]);
         assert!(app.tracks[auto].automation_targets.is_empty());
         assert_eq!(app.tracks[auto].lost_targets.len(), 1);
         // Only the removed slot's state rides on the checkpoint.
-        let checkpoint = app.app_undo_stack.last().unwrap();
+        let checkpoint = app.undo.undo_stack.last().unwrap();
         let stashed: Vec<_> = checkpoint
             .tracks
             .iter()
@@ -250,14 +250,14 @@ fn a_reorder_is_one_undo_step() {
         }
         let slots = chain.snapshot();
         let before = ids(chain);
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         // The drag's live reflow, then its end.
         chain.edit(|s| {
             let moved = s.remove(0);
             s.insert(2, moved);
         });
         app.effect_chain_reordered(EffectChainId::Track(track_id), &before);
-        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert_eq!(names(chain), ["Reverb", "Delay", "Gate"]);
 
         app.undo();
@@ -285,7 +285,7 @@ fn master_chain_edits_undo_and_redo() {
         let master = app.audio.as_ref().unwrap().master_effects.clone();
         app.add_effect_to_chain(&master, &gate());
         app.add_effect_to_chain(&master, &reverb());
-        assert_eq!(app.app_undo_stack.len(), 2);
+        assert_eq!(app.undo.undo_stack.len(), 2);
         let gate_slot = master.snapshot()[0].clone();
         control(&gate_slot, "Threshold").value.set(-30.0);
         // The callback delivers it, as it would long before any edit.
@@ -293,13 +293,13 @@ fn master_chain_edits_undo_and_redo() {
         let target = ParameterId::PluginParam(ParameterOwner::MasterEffect(gate_slot.id), 0);
         let auto = app.add_automation_track();
         assert!(app.tracks[auto].add_automation_target(target));
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
 
         let before = ids(&master);
         master.edit(|s| s.swap(0, 1));
         app.effect_chain_reordered(EffectChainId::Master, &before);
         app.remove_effect(EffectChainId::Master, gate_slot.id);
-        assert_eq!(app.app_undo_stack.len(), steps + 2);
+        assert_eq!(app.undo.undo_stack.len(), steps + 2);
         assert_eq!(names(&master), ["Reverb"]);
         assert!(app.tracks[auto].automation_targets.is_empty());
 
@@ -315,7 +315,7 @@ fn master_chain_edits_undo_and_redo() {
         app.redo();
         app.redo();
         assert_eq!(names(&master), ["Reverb"]);
-        while !app.app_undo_stack.is_empty() {
+        while !app.undo.undo_stack.is_empty() {
             app.undo();
         }
         assert!(master.snapshot().is_empty(), "both adds undone");
@@ -371,7 +371,8 @@ fn an_undone_removal_whose_plugin_vanished_comes_back_as_a_missing_slot() {
         app.remove_effect(EffectChainId::Track(track_id), removed.id);
         // The plugin is gone by the time of the undo.
         let entry = app
-            .app_undo_stack
+            .undo
+            .undo_stack
             .last_mut()
             .unwrap()
             .chain_mut(EffectChainId::Track(track_id))
@@ -421,7 +422,7 @@ fn an_undone_instrument_change_whose_plugin_vanished_comes_back_as_a_missing_slo
         app.stash_outgoing_instrument_state(idx);
         app.tracks[idx].track.set_instrument(None);
         app.tracks[idx].slot = crate::InstrumentSlot::Empty;
-        let snapshot = app.app_undo_stack.last_mut().unwrap();
+        let snapshot = app.undo.undo_stack.last_mut().unwrap();
         let entry = snapshot.tracks.iter_mut().find(|t| t.id == id).unwrap();
         let super::SlotSnap::Plugin { source, .. } = &mut entry.slot else {
             panic!("the checkpoint holds the Sampler");

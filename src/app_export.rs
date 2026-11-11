@@ -449,7 +449,7 @@ impl SlimphonicApp {
         };
         let stop_beat = map.beat_at(map.seconds_at(end_beats) + tail);
         let mut takes = Vec::new();
-        let undo_depth = self.app_undo_stack.len();
+        let undo_depth = self.undo.undo_stack.len();
         for &bus in live {
             let created = self.take_track_idx(bus).is_none();
             let Some(track_id) = self.ensure_child_track(bus) else {
@@ -643,7 +643,7 @@ impl SlimphonicApp {
             }
         }
         // The steps that made and removed the tracks go too: the history is as it was found.
-        while made_tracks && self.app_undo_stack.len() > pass.undo_depth {
+        while made_tracks && self.undo.undo_stack.len() > pass.undo_depth {
             self.cancel_pending_undo();
         }
     }

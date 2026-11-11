@@ -875,7 +875,7 @@ mod tests {
         }
         assert!(app.song_length_beats() > 0.0);
         app.selection = Selection::Master;
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         Rig {
             app,
             _driver: driver,
@@ -918,7 +918,7 @@ mod tests {
         let expected = (0.5 * tempo / 60.0).floor() as f32;
         assert_eq!(r.track().sample_instances[0].start_beat, expected);
         assert_eq!(r.samples(), vec!["Lead dry baked 1.wav".to_string()]);
-        assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
+        assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
         assert_eq!(r.app.status.text(), Some("Baked Lead dry."));
     }
 
@@ -1042,7 +1042,7 @@ mod tests {
             expressions: Vec::new(),
         });
         r.app.selection = Selection::Master;
-        r.app.app_undo_stack.clear();
+        r.app.undo.undo_stack.clear();
         (r, slot.id)
     }
 
@@ -1304,7 +1304,7 @@ mod tests {
         for (what, build, tap) in casualty_scenarios() {
             let mut r = rig(&format!("Casualty {what}"));
             build(&mut r);
-            r.app.app_undo_stack.clear();
+            r.app.undo.undo_stack.clear();
             let casualties = casualties_of(&r, tap);
             assert!(!casualties.is_empty(), "{what}: no casualty found");
             let lines: Vec<String> = casualties.iter().map(|c| c.line(&r.app)).collect();
@@ -1313,11 +1313,11 @@ mod tests {
             assert!(!r.app.freeze.is_running(), "{what}: it rendered unasked");
             let pending = r.app.bake.pending.as_ref().expect("the dialog is up");
             assert_eq!(pending.shown, casualties, "{what}");
-            assert!(r.app.app_undo_stack.is_empty(), "{what}");
+            assert!(r.app.undo.undo_stack.is_empty(), "{what}");
             r.app.answer_bake(true);
             run_to_the_end(&mut r);
             assert_eq!(r.track().kind, TrackKind::Sample, "{what}");
-            assert_eq!(r.app.app_undo_stack.len(), 1, "{what}: one undo step");
+            assert_eq!(r.app.undo.undo_stack.len(), 1, "{what}: one undo step");
             assert!(
                 r.app.bake_casualties_of(&[(r.id, tap)]).is_empty(),
                 "{what}: still a casualty after the clean-up"
@@ -1388,7 +1388,7 @@ mod tests {
         r.app.tracks[r.idx].midi_claims = vec![crate::midi::routing::MidiClaim {
             device: DeviceId::new("test:device"),
         }];
-        r.app.app_undo_stack.clear();
+        r.app.undo.undo_stack.clear();
         r.app.begin_bake(&[r.id], TapPoint::Wet);
         assert!(r.app.bake.pending.is_some());
         r.app.answer_bake(false);
@@ -1397,7 +1397,7 @@ mod tests {
         assert_eq!(r.track().kind, TrackKind::Instrument);
         assert_eq!(r.track().midi_claims.len(), 1);
         assert_eq!(r.track().track.effects.snapshot().len(), 1);
-        assert!(r.app.app_undo_stack.is_empty());
+        assert!(r.app.undo.undo_stack.is_empty());
         assert!(r.samples().is_empty());
     }
 
@@ -1429,13 +1429,13 @@ mod tests {
             1,
             "the rendered file waits for the answer"
         );
-        assert!(r.app.app_undo_stack.is_empty());
+        assert!(r.app.undo.undo_stack.is_empty());
         r.app.status.tick(10.0); // the user took a while to answer
         r.app.answer_bake(true);
         assert_eq!(r.track().kind, TrackKind::Sample);
         assert!(r.track().midi_claims.is_empty());
         assert_eq!(r.app.status.text(), Some("Baked Grew."));
-        assert_eq!(r.app.app_undo_stack.len(), 1);
+        assert_eq!(r.app.undo.undo_stack.len(), 1);
     }
 
     #[test]
@@ -1514,7 +1514,7 @@ mod tests {
     fn baking_two_selected_tracks_is_one_render_and_one_undo_step() {
         let mut r = rig("First");
         let (idx2, id2) = add_late_track(&mut r, "Second");
-        r.app.app_undo_stack.clear();
+        r.app.undo.undo_stack.clear();
         r.app.apply_freeze_action(
             &[r.id, id2],
             crate::app_freeze::FreezeAction::BakeWithEffects,
@@ -1522,7 +1522,7 @@ mod tests {
         run_to_the_end(&mut r);
         assert_eq!(r.track().kind, TrackKind::Sample);
         assert_eq!(r.app.tracks[idx2].kind, TrackKind::Sample);
-        assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
+        assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
         assert_eq!(
             r.samples(),
             vec![
@@ -1534,7 +1534,7 @@ mod tests {
         r.app.undo();
         assert_eq!(r.track().kind, TrackKind::Instrument);
         assert_eq!(r.app.tracks[idx2].kind, TrackKind::Instrument);
-        assert!(r.app.app_undo_stack.is_empty());
+        assert!(r.app.undo.undo_stack.is_empty());
     }
 
     #[test]
@@ -1600,7 +1600,7 @@ mod tests {
         r.app.begin_freeze(&[r.id], TapPoint::Wet);
         finish(&mut r.app);
         assert!(r.track().is_frozen());
-        r.app.app_undo_stack.clear();
+        r.app.undo.undo_stack.clear();
         r.bake(TapPoint::Wet);
         assert!(!r.track().is_frozen(), "{:?}", r.app.status.text());
         assert_eq!(r.track().kind, TrackKind::Sample);
@@ -1628,7 +1628,7 @@ mod tests {
         );
         assert_eq!(r.track().kind, TrackKind::Instrument);
         assert_eq!(r.track().track.effects.snapshot().len(), 1);
-        assert!(r.app.app_undo_stack.is_empty());
+        assert!(r.app.undo.undo_stack.is_empty());
         assert!(r.samples().is_empty());
         assert!(r.app.sample_library.is_empty());
     }

@@ -1987,7 +1987,7 @@ mod endpoint_click_tests {
             Some(100.0),
             "a new track feeds Master"
         );
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         // Sweep horizontally through the rope's belly, well either side.
         let belly = sample_cubic_bezier(rope_bezier(from, to, 0.0, 1400.0), 2)[1];
         let (start, end) = (belly - egui::vec2(40.0, 0.0), belly + egui::vec2(40.0, 0.0));
@@ -2006,7 +2006,7 @@ mod endpoint_click_tests {
         frame(&mut app, &ctx, vec![press(end, false)]);
         frame(&mut app, &ctx, Vec::new());
         assert_eq!(master_edge(&app, a), None, "the cable went");
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         assert_eq!(app.status.text(), Some("1 cable removed (Ctrl+Z undoes)"));
         app.undo();
         assert_eq!(master_edge(&app, a), Some(100.0), "undo brings it back");
@@ -2040,7 +2040,7 @@ mod endpoint_click_tests {
             .expect("the endpoints were drawn");
         let from = probe[&c_id].output.expect("C's OUT");
         let to = probe[&b_id].input;
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         let belly = sample_cubic_bezier(rope_bezier(from, to, 0.0, 1400.0), 2)[1];
         let (start, end) = (belly - egui::vec2(40.0, 0.0), belly + egui::vec2(40.0, 0.0));
         let press = |pos, pressed| egui::Event::PointerButton {
@@ -2058,7 +2058,7 @@ mod endpoint_click_tests {
         frame(&mut app, &ctx, vec![press(end, false)]);
         frame(&mut app, &ctx, Vec::new());
         assert!(app.tracks[c].route_targets.is_empty(), "the cable went");
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
         assert_eq!(app.tracks[c].route_targets.len(), 1, "undo brings it back");
     }
@@ -2408,7 +2408,7 @@ mod knob_gesture_tests {
         for k in 0..3 {
             run(&mut app, &ctx, k as f64 * 0.01, Vec::new());
         }
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         (ctx, app)
     }
 
@@ -2444,7 +2444,7 @@ mod knob_gesture_tests {
     }
 
     fn assert_one_unsaved_step(app: &SlimphonicApp) {
-        assert_eq!(app.app_undo_stack.len(), 1);
+        assert_eq!(app.undo.undo_stack.len(), 1);
         assert!(app.has_unsaved_work());
     }
 
@@ -2486,7 +2486,11 @@ mod knob_gesture_tests {
         assert_ne!(volume(&app, 1), start);
         assert_one_unsaved_step(&app);
         notch(&mut app, 3.0);
-        assert_eq!(app.app_undo_stack.len(), 2, "a notch after the settle time");
+        assert_eq!(
+            app.undo.undo_stack.len(),
+            2,
+            "a notch after the settle time"
+        );
         app.undo();
         app.undo();
         assert_eq!(volume(&app, 1), start);
@@ -2609,7 +2613,7 @@ mod knob_gesture_tests {
         let at = rect_of(&ctx, egui::Id::new(("mixer_vol", 1))).center();
         drag(&mut app, &ctx, 1.0, at, 8);
         assert_ne!(volume(&app, 1), default);
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         app.mark_saved();
         click(&mut app, &ctx, 2.0, at);
         click(&mut app, &ctx, 2.1, at);
@@ -2722,7 +2726,7 @@ mod knob_gesture_tests {
         for k in 0..3 {
             run(&mut app, &ctx, 0.5 + k as f64 * 0.01, Vec::new());
         }
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         (ctx, app)
     }
 
@@ -3111,7 +3115,7 @@ mod knob_gesture_tests {
         app.mark_saved();
         pull_cable(&mut app, &ctx);
         assert!(!app.routes_between(a, RouteTarget::Track(b)));
-        assert!(app.app_undo_stack.is_empty());
+        assert!(app.undo.undo_stack.is_empty());
         assert!(!app.has_unsaved_work());
     }
 
@@ -3128,7 +3132,7 @@ mod knob_gesture_tests {
         for k in 0..3 {
             run(&mut app, &ctx, 0.5 + k as f64 * 0.01, Vec::new());
         }
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         (ctx, app)
     }
 

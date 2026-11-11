@@ -198,7 +198,7 @@ fn undo_of_a_bypass_click_restores_a_slot_with_its_own_bypass_param() {
         app.add_effect_to_chain(&chain.effects, &probe());
         let slot = chain.effects.snapshot()[0].clone();
         assert!(slot.own_bypass().is_some());
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         slot.toggle_bypass_by_user();
         app.push_effect_step(crate::app_undo::EffectStep::Bypass(slot.id, false));
         assert!(slot.is_bypassed());

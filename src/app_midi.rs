@@ -1143,14 +1143,14 @@ mod midi_clip_naming_tests {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
-        let stack_len_before = app.app_undo_stack.len();
+        let stack_len_before = app.undo.undo_stack.len();
 
         for typed in ["R", "Re", "Ren", "Renamed Live"] {
             app.live_rename_midi_clip(id, typed);
         }
 
         assert_eq!(
-            app.app_undo_stack.len(),
+            app.undo.undo_stack.len(),
             stack_len_before + 1,
             "per-keystroke live renames must not flood the app-level undo stack"
         );
@@ -1744,7 +1744,7 @@ mod discarded_new_clip_undo_tests {
     fn app() -> (SlimphonicApp, usize, usize) {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_empty_instrument_track();
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         (app, idx, depth)
     }
 
@@ -1768,14 +1768,14 @@ mod discarded_new_clip_undo_tests {
     fn an_empty_new_clip_closed_leaves_the_undo_stack_as_it_was() {
         let (mut app, idx, depth) = app();
         let id = app.add_midi_clip_at(idx, 5.0);
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "made as one step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "made as one step");
         assert_eq!(app.tracks[idx].midi_instances.len(), 1);
         assert_eq!(app.tracks[idx].midi_instances[0].start_beat, 4.0);
 
         app.close_piano_roll(id);
         assert!(app.midi_library.iter().all(|c| c.id != id));
         assert!(app.tracks[idx].midi_instances.is_empty());
-        assert_eq!(app.app_undo_stack.len(), depth, "no ghost step");
+        assert_eq!(app.undo.undo_stack.len(), depth, "no ghost step");
         app.undo();
         assert!(app.tracks.is_empty(), "undo goes straight to the track add");
         assert!(app.midi_library.is_empty());
@@ -1791,7 +1791,7 @@ mod discarded_new_clip_undo_tests {
         let second = app.add_midi_clip_at(idx, 8.0);
         app.open_midi_clip_piano_roll(second, None);
         assert!(app.midi_library.iter().all(|c| c.id != first));
-        assert_eq!(app.app_undo_stack.len(), depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), depth + 1);
 
         // Undo the second clip: the first must not reappear.
         app.undo();
@@ -1802,7 +1802,7 @@ mod discarded_new_clip_undo_tests {
 
         app.close_piano_roll(second);
         assert!(app.midi_library.is_empty());
-        assert_eq!(app.app_undo_stack.len(), depth);
+        assert_eq!(app.undo.undo_stack.len(), depth);
     }
 
     /// Steps taken while the new clip's piano roll was open stay, without
@@ -1813,7 +1813,7 @@ mod discarded_new_clip_undo_tests {
         let id = app.add_midi_clip_at(idx, 0.0);
         let other = app.add_automation_track();
         app.close_piano_roll(id);
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "the track add stays");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "the track add stays");
         app.undo();
         assert_eq!(app.tracks.len(), other, "the automation track went");
         assert!(app.midi_library.is_empty(), "the clip stays gone");
@@ -1827,7 +1827,7 @@ mod discarded_new_clip_undo_tests {
         add_note(&mut app, id);
         app.close_piano_roll(id);
         assert!(app.midi_library.iter().any(|c| c.id == id));
-        assert_eq!(app.app_undo_stack.len(), depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), depth + 1);
     }
 
     #[test]
@@ -1873,7 +1873,7 @@ mod discarded_new_clip_undo_tests {
     fn untouched_new_automation_clips_opened_in_a_row_leave_no_steps() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_automation_track();
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         app.add_automation_clip_at(idx, 0.0);
         app.add_automation_clip_at(idx, 8.0);
         assert_eq!(
@@ -1886,7 +1886,7 @@ mod discarded_new_clip_undo_tests {
         app.close_automation_editor(second);
         assert!(app.automation_library.is_empty());
         assert!(app.tracks[idx].automation_instances.is_empty());
-        assert_eq!(app.app_undo_stack.len(), depth);
+        assert_eq!(app.undo.undo_stack.len(), depth);
         app.undo();
         assert!(app.tracks.is_empty(), "undo goes straight to the track add");
         assert!(app.automation_library.is_empty());

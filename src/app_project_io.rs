@@ -695,8 +695,8 @@ impl SlimphonicApp {
             // Everything was copied or moved in by the save.
             (Ok(_), Some(old)) => {
                 // Undo steps name files in the folder that goes now.
-                self.app_undo_stack.clear();
-                self.app_redo_stack.clear();
+                self.undo.undo_stack.clear();
+                self.undo.redo_stack.clear();
                 self.move_versions(&old);
                 let _ = std::fs::remove_dir_all(old);
             }
@@ -777,8 +777,8 @@ impl SlimphonicApp {
         self.purge_parked_samples();
         // Open raises these above the loaded ids; a blank project starts over.
         self.ids.reset();
-        self.app_undo_stack.clear();
-        self.app_redo_stack.clear();
+        self.undo.undo_stack.clear();
+        self.undo.redo_stack.clear();
         self.project_name = "Untitled Project".to_string();
         self.save.home = crate::app_state::ProjectHome::new_unsaved();
         self.freeze.set_scratch(self.save.home.dir().join("frozen"));
@@ -866,8 +866,8 @@ impl SlimphonicApp {
         } else {
             project::purge_cleaned_samples(&dir)
         };
-        self.app_undo_stack.clear();
-        self.app_redo_stack.clear();
+        self.undo.undo_stack.clear();
+        self.undo.redo_stack.clear();
         #[cfg(test)]
         failed_load_tests::panic_if_armed();
 

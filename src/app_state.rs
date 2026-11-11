@@ -21,6 +21,7 @@ mod takes;
 mod tempo_row;
 mod track_view;
 mod tracks_view;
+mod undo_state;
 mod written_files;
 
 #[cfg(test)]
@@ -43,4 +44,5 @@ pub(crate) use takes::Takes;
 pub(crate) use tempo_row::TempoRowState;
 pub(crate) use track_view::TrackView;
 pub(crate) use tracks_view::TracksView;
+pub(crate) use undo_state::UndoState;
 pub(crate) use written_files::WrittenFiles;

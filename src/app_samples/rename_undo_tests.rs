@@ -32,7 +32,7 @@ fn rig(name: &str) -> Rig {
     app.save_project(crate::app_state::SaveTier::Manual)
         .expect("save should succeed");
     let file = app.sample_library[0].path.clone();
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     Rig {
         app,
         dir,
@@ -119,7 +119,7 @@ fn a_rename_that_cannot_be_undone_drops_the_history_and_says_so() {
         r.app.undo();
 
         assert!(
-            r.app.app_undo_stack.is_empty(),
+            r.app.undo.undo_stack.is_empty(),
             "older steps name files that moved"
         );
         assert_eq!(

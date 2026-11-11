@@ -630,7 +630,7 @@ mod tests {
         );
         set(&mut app, x, vec![edge(RouteTarget::Track(y), 50.0)]);
         app.selection = Selection::None;
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         Rig {
             app,
             a,
@@ -706,7 +706,7 @@ mod tests {
         );
         let msg = rig.app.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("Rerouted 2 connections"), "{msg}");
-        assert_eq!(rig.app.app_undo_stack.len(), 1, "one undo step");
+        assert_eq!(rig.app.undo.undo_stack.len(), 1, "one undo step");
 
         rig.app.undo();
         assert_eq!(rig.app.track_order(), order_before);
@@ -742,7 +742,7 @@ mod tests {
         assert!(rig.app.dialogs.pending_delete.is_none());
         assert_eq!(rig.app.track_order(), order);
         assert_eq!(all_routes(&rig.app), before);
-        assert!(rig.app.app_undo_stack.is_empty(), "no undo step");
+        assert!(rig.app.undo.undo_stack.is_empty(), "no undo step");
     }
 
     #[test]
@@ -803,7 +803,7 @@ mod tests {
             vec![edge(RouteTarget::Master, 100.0)],
             "B already went to Master: merged"
         );
-        assert_eq!(rig.app.app_undo_stack.len(), 1);
+        assert_eq!(rig.app.undo.undo_stack.len(), 1);
         rig.app.undo();
         assert_eq!(rig.app.track_order(), order);
     }
@@ -960,8 +960,8 @@ mod tests {
             let mut rig = rig();
             let y_track = rig.app.tracks[idx(&rig.app, rig.y)].track.clone();
             let slot = gate_slot_on(&mut rig.app, &y_track.effects);
-            rig.app.app_undo_stack.clear();
-            let depth = rig.app.app_undo_stack.len();
+            rig.app.undo.undo_stack.clear();
+            let depth = rig.app.undo.undo_stack.len();
 
             rig.app.add_slot_route(
                 crate::effects::SlotInput::Midi,
@@ -974,7 +974,7 @@ mod tests {
             assert_eq!(slot.sidechain_source(), None, "the sidechain is untouched");
             assert!(rig.app.routes_between(rig.a, RouteTarget::Track(rig.y)));
             assert_eq!(listeners(&rig.app, rig.a), 1);
-            assert_eq!(rig.app.app_undo_stack.len(), depth + 1, "one step");
+            assert_eq!(rig.app.undo.undo_stack.len(), depth + 1, "one step");
 
             rig.app.undo();
             assert!(!rig.app.routes_between(rig.a, RouteTarget::Track(rig.y)));

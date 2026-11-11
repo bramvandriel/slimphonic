@@ -127,7 +127,7 @@ fn dragging_a_clip_edge_is_one_undo_step_that_restores_the_length() {
         let ctx = crate::fonts::context();
         let before = placement_spans(&mut app, &ctx);
         let right_edge = placement_edge_points(&mut app, &ctx)[3];
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         drag(
             &mut app,
             &ctx,
@@ -137,7 +137,7 @@ fn dragging_a_clip_edge_is_one_undo_step_that_restores_the_length() {
         );
         let after = placement_spans(&mut app, &ctx);
         assert!(after[1].1 > before[1].1 + 10.0, "the right edge moved out");
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
         let restored = placement_spans(&mut app, &ctx);
         assert_eq!(restored, before, "undo restores the length, others stay");
@@ -261,7 +261,7 @@ fn the_rename_shortcut_renames_every_selected_track_as_one_undo_step() {
             "{k:?}: the field is on the focus track"
         );
         assert_eq!(app.renames.track_rename_group, vec![first, focus]);
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         *app.renames.track_rename.buffer_mut() = "Drums".to_string();
         frame(&mut app, &ctx, key(egui::Key::Enter));
         let (a, b) = (app.tracks[0].name.clone(), app.tracks[2].name.clone());
@@ -271,7 +271,7 @@ fn the_rename_shortcut_renames_every_selected_track_as_one_undo_step() {
             (app.tracks[1].name.clone(), app.tracks[3].name.clone()),
             untouched
         );
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
     }
 }
 
@@ -351,7 +351,7 @@ fn a_free_automation_track_dragged_onto_an_instrument_links_or_snaps_back() {
     )];
     let foreign = app.tracks[foreign].id;
     app.selection = crate::Selection::None;
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     // Rows: ids[0], ids[1], fits, foreign.
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let at = |i: usize, f: f32| {
@@ -361,7 +361,7 @@ fn a_free_automation_track_dragged_onto_an_instrument_links_or_snaps_back() {
     let order = app.track_order();
     drag(&mut app, &ctx, name_pos(&probe, 3), at(0, 0.5), 0.2);
     assert_eq!(app.track_order(), order, "snapped back");
-    assert!(app.app_undo_stack.is_empty());
+    assert!(app.undo.undo_stack.is_empty());
     let message = app.status.text().unwrap_or_default().to_string();
     assert!(message.starts_with("Can't link"), "{message}");
 
@@ -370,7 +370,7 @@ fn a_free_automation_track_dragged_onto_an_instrument_links_or_snaps_back() {
     let linked = app.tracks.iter().find(|t| t.id == fits).unwrap();
     assert_eq!(linked.parent_id, Some(ids[0]));
     assert_eq!(linked.linked_to, Some(ids[0]));
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
 }
 
 /// Right-clicks `pos` and returns what the next frame paints (the menu
@@ -422,7 +422,7 @@ fn click_text(
 fn add_automation_from_the_menu_and_a_linked_tracks_delete_only_menu() {
     let (mut app, ctx, _) = empty_instruments(2);
     let ids = app.track_order();
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let texts = right_click_texts(&mut app, &ctx, name_pos(&probe, 0));
     click_text(&mut app, &ctx, &texts, "Add Automation");
@@ -431,7 +431,7 @@ fn add_automation_from_the_menu_and_a_linked_tracks_delete_only_menu() {
     assert_eq!(linked.kind, crate::TrackKind::Automation);
     assert_eq!(linked.linked_to, Some(ids[0]));
     let linked_id = linked.id;
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
 
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let texts: Vec<(String, egui::Pos2)> = right_click_texts(&mut app, &ctx, name_pos(&probe, 1));
@@ -542,11 +542,11 @@ fn a_refused_ctrl_set_copy_onto_a_frozen_track_leaves_nothing_behind() {
         let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (1, 8.0)]);
         app.clip_selection.extend(sels);
         app.tracks[1].frozen = Some(frozen_at(crate::audio::TapPoint::Dry));
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         drag_clip(&mut app, &ctx, (0, 4.0), (0, 7.0), egui::Modifiers::COMMAND);
         assert_eq!(midi_starts(&app, 0), vec![4.0]);
         assert_eq!(midi_starts(&app, 1), vec![8.0]);
-        assert_eq!(app.app_undo_stack.len(), depth, "no stray undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth, "no stray undo step");
     });
 }
 
@@ -698,7 +698,7 @@ fn an_input_gain_drag_on_a_tracks_row_is_one_step() {
         .data(|d| d.get_temp(egui::Id::new(("input_knob_rects", id))))
         .expect("the knobs are drawn");
     app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     app.mark_saved();
     let start = gain(&app);
     let at = gain_rect.center();
@@ -711,7 +711,7 @@ fn an_input_gain_drag_on_a_tracks_row_is_one_step() {
     );
     let moved = gain(&app);
     assert_ne!(moved, start);
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     assert!(app.has_unsaved_work());
     app.undo();
     assert_eq!(gain(&app), start);
@@ -954,17 +954,17 @@ fn a_collapsed_line_selects_on_a_click_and_expands_on_the_second() {
     // Off the line, inside the taller click band (and over the gap
     // into the next row's edge, which the band wins).
     let pos = egui::pos2(x, row.center().y + 3.0);
-    let undo_depth = app.app_undo_stack.len();
+    let undo_depth = app.undo.undo_stack.len();
     let primary = egui::PointerButton::Primary;
     click_with(&mut app, &ctx, pos, primary, egui::Modifiers::NONE);
     assert_eq!(selected_rows(&app), vec![0], "the click selects the track");
     assert_eq!(app.tracks[0].height.state, HeightState::Collapsed);
     assert!(app.selected_clip_instance().is_none(), "no clip selected");
     assert!(app.dragging.is_none() && !app.renames.track_rename.is(&app.tracks[0].id));
-    assert_eq!(app.app_undo_stack.len(), undo_depth);
+    assert_eq!(app.undo.undo_stack.len(), undo_depth);
     click_with(&mut app, &ctx, pos, primary, egui::Modifiers::NONE);
     assert_eq!(app.tracks[0].height.state, HeightState::Standard);
-    assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
     assert_eq!(layout_at(&mut app, &ctx, 1200.0).rows[0].0.height(), 38.0);
     app.undo();
     assert_eq!(app.tracks[0].height.state, HeightState::Collapsed);
@@ -1160,9 +1160,9 @@ fn a_multi_clip_trim_is_one_undo_step() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (1, 8.0)]);
         app.clip_selection.extend(sels);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         drag_clip_edge(&mut app, &ctx, 0, 5.99, 8.0);
-        assert_eq!(app.app_undo_stack.len(), depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), depth + 1);
         app.undo();
         assert_eq!(midi_spans(&app), [(4.0, 2.0), (8.0, 2.0)]);
     });

@@ -2195,9 +2195,9 @@ mod tests {
     fn changing_the_signal_clears_the_port_and_a_repeat_pick_is_no_undo_step() {
         let (mut app, id) = app_with_bus();
         app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
-        assert_eq!(app.app_undo_stack.len(), depth);
+        assert_eq!(app.undo.undo_stack.len(), depth);
         app.apply_bus_action(
             id,
             BusAction::SetPort(Some(PortPick::Midi {
@@ -2858,7 +2858,7 @@ mod tests {
         let row = &rig.app.bus_view(rig.out).unwrap().latency_rows[0];
         assert!(row.measured && row.hint.is_none());
         assert!(
-            !rig.app.app_undo_stack.is_empty(),
+            !rig.app.undo.undo_stack.is_empty(),
             "the result is an undo step"
         );
     }
@@ -3038,10 +3038,10 @@ mod tests {
         // was measured for changes, and that is a step of its own.
         rig.app
             .apply_bus_action(rig.input, BusAction::SetLatencyBase(rig.input, 300));
-        rig.app.app_undo_stack.clear();
+        rig.app.undo.undo_stack.clear();
         rig.measure();
         assert_eq!(rig.input_bus().latency_measured_for, Some(rig.out));
-        assert_eq!(rig.app.app_undo_stack.len(), 1, "one undo step");
+        assert_eq!(rig.app.undo.undo_stack.len(), 1, "one undo step");
         rig.app.undo();
         assert_eq!(rig.input_bus().latency_measured_for, None);
         assert_eq!(rig.input_bus().latency_base_frames, 300);
@@ -3107,9 +3107,9 @@ mod tests {
         let source = app.add_track(InstrumentKind::Sample);
         let source = app.tracks[source].id;
         assert!(app.connect_route(source, RouteTarget::Track(bus), 100.0));
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         app.apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Input)));
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         assert!(
             !app.tracks.iter().any(|t| t
                 .route_targets
@@ -3552,9 +3552,9 @@ mod tests {
         let idx = app.child_track_idx(bus).unwrap();
         let (send, clip) = (app.tracks[idx].id, keep_clip(&mut app, idx));
         let before = hardware_of(&app, bus);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         app.apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Input)));
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
         assert_eq!(hardware_of(&app, bus), before);
         let back = send_track_of(&app, bus);

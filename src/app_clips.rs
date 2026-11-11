@@ -1796,13 +1796,13 @@ mod clip_color_tests {
         let _ = std::fs::remove_file(path);
 
         let pick = name_color::swatch_color(2, 5);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         app.set_clip_color(clip, Some(pick));
         assert_eq!(app.clip_libraries().own_color(clip), Some((pick, true)));
-        assert_eq!(app.app_undo_stack.len(), depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), depth + 1);
         app.set_clip_color(clip, Some(pick));
         assert_eq!(
-            app.app_undo_stack.len(),
+            app.undo.undo_stack.len(),
             depth + 1,
             "the same pick is no step"
         );
@@ -1837,9 +1837,9 @@ mod clip_color_tests {
         let midi_id = app.create_midi_clip(Some(track));
         let clip = ClipRef::Midi(midi_id);
         assert_eq!(app.clip_libraries().own_color(clip), None);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         app.set_clip_color(clip, Some(name_color::swatch_color(1, 1)));
-        assert_eq!(app.app_undo_stack.len(), depth, "nothing to change");
+        assert_eq!(app.undo.undo_stack.len(), depth, "nothing to change");
     }
 
     /// A pick on a normally neutral track (Bus, Automation, Samples, an
@@ -1857,10 +1857,10 @@ mod clip_color_tests {
             let neutral = crate::ui::tracks::track_color(&app.tracks[idx]);
             let pick = name_color::swatch_color(n, n + 1);
             assert_ne!(neutral, pick);
-            let depth = app.app_undo_stack.len();
+            let depth = app.undo.undo_stack.len();
             app.set_track_color(idx, Some(pick));
             assert_eq!(crate::ui::tracks::track_color(&app.tracks[idx]), pick);
-            assert_eq!(app.app_undo_stack.len(), depth + 1);
+            assert_eq!(app.undo.undo_stack.len(), depth + 1);
             app.undo();
             assert_eq!(crate::ui::tracks::track_color(&app.tracks[idx]), neutral);
         }
@@ -1872,10 +1872,10 @@ mod clip_color_tests {
         let synth = app.add_track(InstrumentKind::TriadicSynth);
         let from_name = crate::ui::tracks::track_color(&app.tracks[synth]);
         let pick = name_color::swatch_color(4, 2);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         app.set_track_color(synth, Some(pick));
         assert_eq!(crate::ui::tracks::track_color(&app.tracks[synth]), pick);
-        assert_eq!(app.app_undo_stack.len(), depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), depth + 1);
         app.undo();
         assert_eq!(
             crate::ui::tracks::track_color(&app.tracks[synth]),

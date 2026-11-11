@@ -435,7 +435,7 @@ mod tests {
                 inst,
             ));
         app.playhead_beats = 5.0;
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         press(&mut app, &ctx, egui::Key::E, CTRL);
         let instances = &app.tracks[synth].midi_instances;
         assert_eq!(instances.len(), 2);
@@ -460,7 +460,7 @@ mod tests {
             Some(right.id),
             "the right half is selected"
         );
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
         assert_eq!(app.tracks[synth].midi_instances.len(), 1);
 
@@ -490,14 +490,14 @@ mod tests {
             app.clip_selection.extend([sel]);
         }
         app.playhead_beats = 5.0;
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         press(&mut app, &ctx, egui::Key::E, CTRL);
         assert_eq!(app.tracks[a].midi_instances.len(), 2);
         assert_eq!(app.tracks[b].midi_instances.len(), 2);
         let resolved = app.clip_selection_resolved();
         assert_eq!(resolved.len(), 2, "both right halves are selected");
         assert!(resolved.iter().all(|(_, _, p)| p.start_beat == 5.0));
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
         assert_eq!(app.tracks[a].midi_instances.len(), 1);
         assert_eq!(app.tracks[b].midi_instances.len(), 1);
@@ -531,10 +531,10 @@ mod tests {
     #[test]
     fn right_moves_the_selected_clips_by_a_grid_step_as_one_undo_step() {
         let (mut app, ctx, [a, b]) = two_selected_clips([4.0, 6.0]);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         press(&mut app, &ctx, egui::Key::ArrowRight, egui::Modifiers::NONE);
         assert_eq!((start_of(&app, a), start_of(&app, b)), (4.25, 6.25));
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
         assert_eq!((start_of(&app, a), start_of(&app, b)), (4.0, 6.0));
     }
@@ -557,10 +557,10 @@ mod tests {
     #[test]
     fn left_moves_nothing_when_a_selected_clip_is_at_the_start() {
         let (mut app, ctx, [a, b]) = two_selected_clips([0.0, 6.0]);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         press(&mut app, &ctx, egui::Key::ArrowLeft, egui::Modifiers::NONE);
         assert_eq!((start_of(&app, a), start_of(&app, b)), (0.0, 6.0));
-        assert_eq!(app.app_undo_stack.len(), depth, "no undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth, "no undo step");
     }
 
     #[test]

@@ -67,7 +67,7 @@ fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
     }
 
     // Minus on the Standard row: both selected tracks collapse.
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     let primary = egui::PointerButton::Primary;
     click_with(
         &mut app,
@@ -81,7 +81,7 @@ fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
     };
     use HeightState::*;
     assert_eq!(states(&app), vec![Collapsed, Standard, Collapsed, Standard]);
-    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
     assert_eq!(selected_rows(&app), vec![0, 2], "the selection is kept");
     app.undo();
     assert_eq!(states(&app), vec![Standard, Standard, Expanded, Standard]);
@@ -101,7 +101,7 @@ fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
         egui::Modifiers::NONE,
     );
     assert_eq!(states(&app), vec![Expanded, Standard, Expanded, Standard]);
-    assert_eq!(app.app_undo_stack.len(), depth + 1);
+    assert_eq!(app.undo.undo_stack.len(), depth + 1);
     // Minus on an Expanded row: both back to Standard.
     let probe = layout_at(&mut app, &fresh, 1200.0);
     assert_eq!(probe.rows[0].0.height(), 76.0);
@@ -113,13 +113,13 @@ fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
         egui::Modifiers::NONE,
     );
     assert_eq!(states(&app), vec![Standard; 4]);
-    assert_eq!(app.app_undo_stack.len(), depth + 2);
+    assert_eq!(app.undo.undo_stack.len(), depth + 2);
 
     // A click on the lane beside the buttons is still the lane's.
     let beside = minus(0).center() - egui::vec2(60.0, 0.0);
     click_with(&mut app, &fresh, beside, primary, egui::Modifiers::NONE);
     assert_eq!(selected_rows(&app), vec![0]);
-    assert_eq!(app.app_undo_stack.len(), depth + 2);
+    assert_eq!(app.undo.undo_stack.len(), depth + 2);
 }
 
 /// A drawn waveform scales with its clip: the same audio fills a clip
@@ -465,7 +465,7 @@ fn the_fold_triangle_folds_and_unfolds_a_group() {
     let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
     let g = app.group_tracks(&[ids[0], ids[1]]).unwrap();
     app.selection = crate::Selection::None;
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     app.refresh_track_layout();
     let ctx = crate::fonts::context();
     let open = layout_at(&mut app, &ctx, 1200.0);
@@ -493,7 +493,7 @@ fn the_fold_triangle_folds_and_unfolds_a_group() {
         egui::Modifiers::NONE,
     );
     assert!(app.tracks[0].folded);
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
     app.refresh_track_layout();
     let folded_probe = layout_at(&mut app, &ctx, 1200.0);
     let collapsed = crate::settings::TrackLayoutConfig::DEFAULT.collapsed_height;
@@ -517,7 +517,7 @@ fn the_fold_triangle_folds_and_unfolds_a_group() {
         egui::Modifiers::NONE,
     );
     assert!(!app.tracks[0].folded);
-    assert_eq!(app.app_undo_stack.len(), 2);
+    assert_eq!(app.undo.undo_stack.len(), 2);
     app.refresh_track_layout();
     let reopened = layout_at(&mut app, &ctx, 1200.0);
     assert_eq!(reopened.rows, open.rows);
@@ -536,7 +536,7 @@ fn the_fold_triangle_folds_a_tracks_linked_automation() {
     let auto_row = app.tracks.iter().position(|t| t.id == auto).unwrap();
     let plain_row = app.tracks.iter().position(|t| t.id == ids[1]).unwrap();
     app.selection = crate::Selection::None;
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     app.refresh_track_layout();
     let ctx = crate::fonts::context();
     let open = layout_at(&mut app, &ctx, 1200.0);
@@ -564,7 +564,7 @@ fn the_fold_triangle_folds_a_tracks_linked_automation() {
     let (pan, _) = knobs.expect("an Instrument has input knobs");
     assert!(area.right() <= pan.left(), "left of the input knobs");
 
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     click_with(
         &mut app,
         &ctx,
@@ -573,7 +573,7 @@ fn the_fold_triangle_folds_a_tracks_linked_automation() {
         egui::Modifiers::NONE,
     );
     assert!(app.tracks[0].folded);
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
     app.refresh_track_layout();
     let collapsed = crate::settings::TrackLayoutConfig::DEFAULT.collapsed_height;
     let folded_probe = layout_at(&mut app, &ctx, 1200.0);
@@ -600,7 +600,7 @@ fn the_fold_triangle_folds_a_tracks_linked_automation() {
         egui::Modifiers::NONE,
     );
     assert!(!app.tracks[0].folded);
-    assert_eq!(app.app_undo_stack.len(), 2);
+    assert_eq!(app.undo.undo_stack.len(), 2);
     app.refresh_track_layout();
     assert_eq!(layout_at(&mut app, &ctx, 1200.0).rows, open.rows);
 }
@@ -731,12 +731,12 @@ fn dragging_one_of_three_selected_clips_moves_all_three_in_one_undo_step() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (0, 12.0), (1, 8.0)]);
         app.clip_selection.extend(sels);
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         drag_clip(&mut app, &ctx, (0, 4.0), (0, 7.0), egui::Modifiers::NONE);
         assert_eq!(midi_starts(&app, 0), vec![6.0, 14.0]);
         assert_eq!(midi_starts(&app, 1), vec![10.0]);
         assert_eq!(app.clip_selection_resolved().len(), 3, "still selected");
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
         app.undo();
         assert_eq!(midi_starts(&app, 0), vec![4.0, 12.0]);
         assert_eq!(midi_starts(&app, 1), vec![8.0]);
@@ -772,7 +772,7 @@ fn a_copy_drag_of_a_selected_set_moves_three_copies_and_selects_them() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (0, 12.0), (1, 8.0)]);
         app.clip_selection.extend(sels.clone());
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         drag_clip(&mut app, &ctx, (0, 4.0), (0, 7.0), egui::Modifiers::COMMAND);
         let mut row0 = midi_starts(&app, 0);
         row0.sort_by(f32::total_cmp);
@@ -783,7 +783,7 @@ fn a_copy_drag_of_a_selected_set_moves_three_copies_and_selects_them() {
         let selected: Vec<_> = app.clip_selection.iter().copied().collect();
         assert_eq!(selected.len(), 3);
         assert!(selected.iter().all(|s| !sels.contains(s)), "the copies");
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
         app.undo();
         assert_eq!(midi_starts(&app, 0), vec![4.0, 12.0]);
         assert_eq!(midi_starts(&app, 1), vec![8.0]);
@@ -828,7 +828,7 @@ fn ctrl_v_pastes_the_copied_block_at_the_playhead_on_the_selected_track_in_one_u
         frame_ctrl_key(&mut app, &ctx, egui::Key::C);
         app.playhead_beats = 8.0;
         app.selection = crate::Selection::single(app.tracks[2].id);
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         frame_ctrl_key(&mut app, &ctx, egui::Key::V);
         assert_eq!(midi_starts(&app, 2), vec![8.0]);
         assert_eq!(midi_starts(&app, 3), vec![9.0]);
@@ -840,7 +840,7 @@ fn ctrl_v_pastes_the_copied_block_at_the_playhead_on_the_selected_track_in_one_u
             .all(|s| s.track_id() == Some(app.tracks[2].id)
                 || s.track_id() == Some(app.tracks[3].id)));
         assert_eq!(app.clip_selection_resolved().len(), 2, "live selection");
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
         app.undo();
         assert!(app.tracks[2].midi_instances.is_empty());
         assert!(app.tracks[3].midi_instances.is_empty());
@@ -867,11 +867,11 @@ fn a_paste_row_that_cannot_hold_the_clip_is_skipped_and_reported() {
 fn ctrl_x_removes_the_originals_in_one_undo_step_and_the_paste_still_works() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, ctx) = two_clips_for_the_clipboard();
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         frame_ctrl_key(&mut app, &ctx, egui::Key::X);
         assert!(app.tracks[0].midi_instances.is_empty());
         assert!(app.tracks[1].midi_instances.is_empty());
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
         app.undo();
         assert_eq!(midi_starts(&app, 0), vec![2.0]);
         assert_eq!(midi_starts(&app, 1), vec![3.0]);
@@ -902,9 +902,9 @@ fn pasting_an_empty_clipboard_changes_nothing_and_takes_no_undo_step() {
         let (mut app, ctx) = two_clips_for_the_clipboard();
         app.clip_selection.clear();
         app.selection = crate::Selection::single(app.tracks[2].id);
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         frame_ctrl_key(&mut app, &ctx, egui::Key::V);
-        assert_eq!(app.app_undo_stack.len(), undo_depth);
+        assert_eq!(app.undo.undo_stack.len(), undo_depth);
         assert!(app.tracks[2].midi_instances.is_empty());
     });
 }
@@ -914,14 +914,14 @@ fn ctrl_d_on_two_selected_clips_copies_the_block_after_itself() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 0.0), (1, 1.0)]);
         app.clip_selection.extend(sels.clone());
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         frame_ctrl_d(&mut app, &ctx);
         assert_eq!(midi_starts(&app, 0), vec![0.0, 3.0]);
         assert_eq!(midi_starts(&app, 1), vec![1.0, 4.0]);
         let selected: Vec<_> = app.clip_selection.iter().copied().collect();
         assert_eq!(selected.len(), 2);
         assert!(selected.iter().all(|s| !sels.contains(s)), "the copies");
-        assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+        assert_eq!(app.undo.undo_stack.len(), undo_depth + 1);
     });
 }
 

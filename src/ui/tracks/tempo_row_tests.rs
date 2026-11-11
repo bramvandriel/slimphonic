@@ -364,10 +364,10 @@ fn dragging_the_start_tempo_triangle_sets_the_tempo_in_one_undo_step_and_asks_to
     let x = view_of(&app).beat_to_x(lane, 0.0) + 3.0;
     let from = egui::pos2(x, held_value_y(lane, percent_of_bpm(120.0)));
     let to = egui::pos2(x, held_value_y(lane, percent_of_bpm(150.0)));
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
     assert_eq!(app.tempo_bpm, 150.0, "snapped to a whole BPM");
-    assert_eq!(app.app_undo_stack.len(), depth + 1, "one step per drag");
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one step per drag");
     assert_eq!(app.pending_tempo_restretch, Some((120.0, 150.0)));
     assert!(app.tempo_row.instances.is_empty(), "no clip was made");
     app.undo();
@@ -450,11 +450,11 @@ fn a_click_selects_a_tempo_clip_and_delete_removes_it() {
     });
     assert!(outlined, "the selected stroke is drawn");
 
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     frame(&mut app, &ctx, key(egui::Key::Delete));
     assert!(app.tempo_row.instances.is_empty());
     assert!(app.clip_selection.is_empty());
-    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
     app.undo();
     assert_eq!(app.tempo_row.instances.len(), 1);
 }
@@ -479,7 +479,7 @@ fn ctrl_c_ctrl_v_pastes_a_tempo_clip_onto_the_row_and_a_knob_clip_onto_the_track
 
     app.focus_track(track);
     app.playhead_beats = 16.0;
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     ctrl_key(&mut app, &ctx, egui::Key::V);
     let starts = |list: &[crate::AutomationClipInstance]| {
         let mut v: Vec<f32> = list.iter().map(|i| i.start_beat).collect();
@@ -491,7 +491,7 @@ fn ctrl_c_ctrl_v_pastes_a_tempo_clip_onto_the_row_and_a_knob_clip_onto_the_track
         starts(&app.tracks[track].automation_instances),
         vec![4.0, 16.0]
     );
-    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
     assert_eq!(app.clip_selection.len(), 2, "the copies are selected");
     // The tempo clip never lands on a track, whatever row is selected.
     assert!(app.tracks[track].automation_instances.iter().all(|i| app
@@ -508,12 +508,12 @@ fn ctrl_d_duplicates_a_tempo_clip_on_the_row() {
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let at = row_clip_point(&app, &probe, 2.0);
     click(&mut app, &ctx, at);
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     ctrl_key(&mut app, &ctx, egui::Key::D);
     assert_eq!(app.tempo_row.instances.len(), 2);
     assert!(app.tempo_row.instances.iter().all(|i| i.clip_id == clip));
     assert_eq!(app.tempo_row.instances[1].start_beat, 4.0);
-    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
     assert_eq!(app.clip_selection.len(), 1);
     assert_eq!(
         app.clip_selection.focus().map(|s| s.instance_id),
@@ -548,7 +548,7 @@ fn a_set_move_moves_row_and_track_members_in_time() {
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let from = row_clip_point(&app, &probe, 6.0);
     let to = row_clip_point(&app, &probe, 10.0);
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
     let row_start = app.tempo_row.instances[0].start_beat;
     let track_start = app.tracks[track].automation_instances[0].start_beat;
@@ -559,7 +559,7 @@ fn a_set_move_moves_row_and_track_members_in_time() {
     );
     assert_eq!(app.tempo_row.instances.len(), 1);
     assert_eq!(app.tracks[track].automation_instances.len(), 1);
-    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
     app.undo();
     assert_eq!(app.tempo_row.instances[0].start_beat, 4.0);
     assert_eq!(app.tracks[track].automation_instances[0].start_beat, 4.0);
@@ -618,11 +618,11 @@ fn the_clip_menu_on_a_tempo_clip_opens_renames_and_removes() {
     );
     app.renames.clip_rename.finish();
     // Remove.
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     pick_menu_entry(&mut app, &ctx, 2.0, 3.0);
     assert!(app.tempo_row.instances.is_empty());
     assert!(app.dialogs.clip_menu.is_none());
-    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
 }
 
 /// Presses at `from` and moves to `to` with the button still down.
@@ -659,7 +659,7 @@ fn a_set_drag_started_on_a_track_moves_its_row_members_too() {
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let from = track_clip_point(&app, &probe, track, 6.0) + OFF_CURVE;
     let to = row_clip_point(&app, &probe, 10.0);
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
     let row_start = app.tempo_row.instances[0].start_beat;
     let track_start = app.tracks[track].automation_instances[0].start_beat;
@@ -668,7 +668,7 @@ fn a_set_drag_started_on_a_track_moves_its_row_members_too() {
         row_start, track_start,
         "each member moved by the same travel"
     );
-    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
     app.undo();
     assert_eq!(app.tempo_row.instances[0].start_beat, 4.0);
     assert_eq!(app.tracks[track].automation_instances[0].start_beat, 4.0);
@@ -718,7 +718,7 @@ fn ctrl_set_drag_from_the_row_copies_every_member() {
         command: true,
         ..egui::Modifiers::NONE
     };
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     drag_with(&mut app, &ctx, from, to, ctrl);
     assert_eq!(app.tempo_row.instances.len(), 2);
     assert_eq!(app.tracks[track].automation_instances.len(), 2);
@@ -733,7 +733,7 @@ fn ctrl_set_drag_from_the_row_copies_every_member() {
     assert_eq!(tracked[0], 4.0, "the originals stay");
     assert!(row[1] > 4.0);
     assert_eq!(row[1], tracked[1], "the copies moved together");
-    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
 }
 
 #[test]
@@ -742,7 +742,7 @@ fn a_lone_track_clip_dropped_on_the_row_is_refused_with_a_status_line() {
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let from = track_clip_point(&app, &probe, track, 6.0) + OFF_CURVE;
     let to = row_clip_point(&app, &probe, 12.0);
-    let depth = app.app_undo_stack.len();
+    let depth = app.undo.undo_stack.len();
     drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
     assert_eq!(app.tracks[track].automation_instances[0].start_beat, 4.0);
     assert_eq!(app.tempo_row.instances.len(), 1);
@@ -751,7 +751,7 @@ fn a_lone_track_clip_dropped_on_the_row_is_refused_with_a_status_line() {
         app.status.text(),
         Some(crate::app_tempo_row::REFUSED_ON_THE_ROW)
     );
-    assert_eq!(app.app_undo_stack.len(), depth, "no undo step");
+    assert_eq!(app.undo.undo_stack.len(), depth, "no undo step");
 }
 
 #[test]
@@ -825,13 +825,13 @@ fn a_row_started_ctrl_set_copy_keeps_the_selection_whatever_the_outcome() {
             command: true,
             ..egui::Modifiers::NONE
         };
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         drag_with(&mut app, &ctx, from, to, ctrl);
         assert_eq!(app.clip_selection.len(), 2, "frozen {frozen}");
         let made = if frozen { 1 } else { 2 };
         assert_eq!(app.tempo_row.instances.len(), made);
         assert_eq!(app.tracks[track].automation_instances.len(), made);
-        assert_eq!(app.app_undo_stack.len(), depth + usize::from(!frozen));
+        assert_eq!(app.undo.undo_stack.len(), depth + usize::from(!frozen));
     }
 }
 

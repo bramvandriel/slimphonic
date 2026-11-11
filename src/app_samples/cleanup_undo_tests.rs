@@ -32,7 +32,7 @@ fn rig(name: &str) -> Rig {
         .expect("save should succeed");
     let kept = app.sample_library[0].path.clone();
     std::fs::write(dir.join("samples").join("stray.wav"), b"stray bytes").unwrap();
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     Rig {
         app,
         dir,
@@ -86,7 +86,7 @@ fn a_clean_up_with_nothing_unused_is_no_undo_step() {
         let mut r = rig("nothing");
         std::fs::remove_file(stray(&r)).unwrap();
         assert_eq!(r.app.cleanup_unused_samples(), 0);
-        assert!(r.app.app_undo_stack.is_empty());
+        assert!(r.app.undo.undo_stack.is_empty());
     });
 }
 
@@ -189,7 +189,7 @@ fn delete_removes_the_clip_its_placements_and_parks_its_file() {
         assert!(!r.kept.exists());
         let name = r.kept.file_name().unwrap();
         assert!(r.dir.join("samples").join(".cleaned").join(name).exists());
-        assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
+        assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
     });
 }
 

@@ -8,7 +8,7 @@ fn app_with_buses(n: usize) -> SlimphonicApp {
         app.add_track(InstrumentKind::Bus);
     }
     app.selection = crate::Selection::None;
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     app
 }
 
@@ -51,7 +51,7 @@ fn deleting_several_tracks_is_one_undo_step_restoring_order_and_selection() {
     app.request_delete_tracks(&targets);
     assert_eq!(app.tracks.len(), 2);
     assert_eq!(app.selection, crate::Selection::None);
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
 
     app.undo();
     assert_eq!(app.track_order(), order_before);
@@ -74,11 +74,11 @@ fn renaming_several_tracks_is_one_undo_step_with_unique_names() {
     assert_eq!(app.tracks[0].name, "Drums");
     assert_eq!(app.tracks[2].name, "Drums 1");
     assert_eq!(app.tracks[1].name, names_before[1], "unselected kept");
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
 
     // Renaming again to the same names changes nothing.
     app.rename_tracks(&targets, "Drums");
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
 
     app.select_track(3);
     app.undo();
@@ -107,10 +107,10 @@ fn a_block_drag_gathers_the_selection_and_undoes_in_one_step() {
     let order: Vec<usize> = app.track_order().into_iter().map(pos).collect();
     assert_eq!(order, vec![1, 3, 2, 6, 7, 4, 5, 8, 9, 10]);
     assert_eq!(app.selection, selection_before, "the selection moves along");
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
     // Dropped where it already is: nothing moves, no undo step.
     assert!(!app.drop_tracks(ids[5], above(Some(ids[3]))));
-    assert_eq!(app.app_undo_stack.len(), 1);
+    assert_eq!(app.undo.undo_stack.len(), 1);
     // To the end: the block keeps together.
     assert!(app.drop_tracks(ids[5], above(None)));
     let order: Vec<usize> = app.track_order().into_iter().map(pos).collect();
@@ -160,7 +160,7 @@ pub(crate) fn add_linked_automation(app: &mut SlimphonicApp, parent_idx: usize) 
     let order = crate::track_hierarchy::preorder(&app.tracks);
     app.reorder_tracks(&order);
     app.selection = crate::Selection::None;
-    app.app_undo_stack.clear();
+    app.undo.undo_stack.clear();
     id
 }
 
@@ -175,7 +175,7 @@ fn deleting_a_parent_takes_its_linked_children_and_undo_brings_all_back() {
     let targets = app.menu_targets(1);
     app.request_delete_tracks(&targets);
     assert_eq!(app.track_order(), vec![ids[0], ids[2]]);
-    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
 
     app.undo();
     assert_eq!(app.track_order(), before);

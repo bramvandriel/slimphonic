@@ -199,7 +199,7 @@ impl PianoRollRig {
 fn the_piano_rolls_automation_lane_ctrl_drag_copies_an_instance() {
     let (mut app, midi_id) = app_with_lane();
     let mut rig = PianoRollRig::new(&mut app, midi_id);
-    let steps = app.app_undo_stack.len();
+    let steps = app.undo.undo_stack.len();
     let (from, to) = (rig.at(&app, 2.0), rig.at(&app, 6.0));
     rig.drag(&mut app, from, to, CTRL);
     let lane = lane_instances(&app, midi_id);
@@ -211,7 +211,7 @@ fn the_piano_rolls_automation_lane_ctrl_drag_copies_an_instance() {
         (starts[1] - 4.0).abs() < 0.1,
         "the other moved 4 beats: {starts:?}"
     );
-    assert_eq!(app.app_undo_stack.len(), steps + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
     app.undo();
     assert_eq!(lane_instances(&app, midi_id).len(), 1);
 }
@@ -220,7 +220,7 @@ fn the_piano_rolls_automation_lane_ctrl_drag_copies_an_instance() {
 fn the_piano_rolls_automation_lane_trims_an_instance_edge() {
     let (mut app, midi_id) = app_with_lane();
     let mut rig = PianoRollRig::new(&mut app, midi_id);
-    let steps = app.app_undo_stack.len();
+    let steps = app.undo.undo_stack.len();
     let (from, to) = (rig.at(&app, 3.98), rig.at(&app, 5.98));
     rig.drag(&mut app, from, to, egui::Modifiers::NONE);
     let lane = lane_instances(&app, midi_id);
@@ -230,7 +230,7 @@ fn the_piano_rolls_automation_lane_trims_an_instance_edge() {
         "the right edge moved out: {lane:?}"
     );
     assert_eq!(lane[0].1, 0.0);
-    assert_eq!(app.app_undo_stack.len(), steps + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
     app.undo();
     assert_eq!(lane_instances(&app, midi_id)[0].2, 4.0);
 }
@@ -469,14 +469,14 @@ fn set_value_on_the_piano_rolls_lane() {
         .clone();
     let clip_id = give_the_clip_two_points(&mut app, &instances);
     let mut rig = PianoRollRig::new(&mut app, midi_id);
-    let steps = app.app_undo_stack.len();
+    let steps = app.undo.undo_stack.len();
     let menu = rig.open_first_point_menu(&mut app);
     rig.click(&mut app, menu.min + egui::vec2(12.0, 12.0));
     rig.frame(&mut app, Vec::new(), egui::Modifiers::NONE);
     rig.type_text(&mut app, 2, "75");
     assert_eq!(point_value(&app, clip_id, 1), 75.0);
     assert_eq!(point_value(&app, clip_id, 2), 60.0);
-    assert_eq!(app.app_undo_stack.len(), steps + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
     app.undo();
     assert_eq!(point_value(&app, clip_id, 1), 40.0);
 }
@@ -501,7 +501,7 @@ fn set_value_on_the_tracks_lane() {
     );
     let first = egui::pos2(map.beat_to_x(0.0) + 1.0, map.value_to_y(40.0));
     let mut time = 0.0;
-    let steps = app.app_undo_stack.len();
+    let steps = app.undo.undo_stack.len();
     let mut run = |app: &mut SlimphonicApp, events: Vec<egui::Event>, modifiers| {
         time += 0.05;
         let mut actions = Vec::new();
@@ -565,5 +565,5 @@ fn set_value_on_the_tracks_lane() {
     run(&mut app, Vec::new(), none);
     assert_eq!(point_value(&app, clip_id, 1), 10.0);
     assert_eq!(point_value(&app, clip_id, 2), 60.0);
-    assert_eq!(app.app_undo_stack.len(), steps + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
 }

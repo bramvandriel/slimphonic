@@ -463,11 +463,11 @@ mod midi_record_tests {
     #[test]
     fn no_events_no_clip() {
         let (mut app, _) = recording_app();
-        let undo_depth = app.app_undo_stack.len();
+        let undo_depth = app.undo.undo_stack.len();
         app.update_midi_recording();
         stop(&mut app);
         assert!(app.midi_library.is_empty());
-        assert_eq!(app.app_undo_stack.len(), undo_depth, "no undo step");
+        assert_eq!(app.undo.undo_stack.len(), undo_depth, "no undo step");
         assert_eq!(app.status.text(), Some("Nothing recorded"));
     }
 
@@ -587,9 +587,9 @@ mod midi_record_tests {
             &mut app,
             &[event(lane, on(60), 5.0), event(lane, off(60), 5.5)],
         );
-        let before = app.app_undo_stack.len();
+        let before = app.undo.undo_stack.len();
         stop(&mut app);
-        assert_eq!(app.app_undo_stack.len(), before + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), before + 1, "one undo step");
         assert_eq!(app.midi_library[0].name, "Keys take 1");
         assert_eq!(app.tracks[0].midi_instances.len(), 1);
         assert_eq!(app.tracks[0].midi_instances[0].start_beat, 4.0);

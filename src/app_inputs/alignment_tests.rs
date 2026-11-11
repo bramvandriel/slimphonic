@@ -2042,7 +2042,7 @@ impl Rig {
                 })
                 .collect(),
             library: self.app.sample_library.len(),
-            undo_steps: self.app.app_undo_stack.len(),
+            undo_steps: self.app.undo.undo_stack.len(),
             take_files: take_files(tag),
         }
     }
@@ -2162,14 +2162,14 @@ fn the_real_time_pass_leaves_the_project_unchanged() {
         dlg.choices.high_quality = false;
         dlg.choices.folder = Some(out.0.clone());
         dlg.choices.name = "bare".to_string();
-        let (tracks, undo) = (rig.app.tracks.len(), rig.app.app_undo_stack.len());
+        let (tracks, undo) = (rig.app.tracks.len(), rig.app.undo.undo_stack.len());
         let _ = rig.run_export();
         assert!(
             rig.app.take_track_idx(bare).is_none(),
             "its take track is gone"
         );
         assert_eq!(rig.app.tracks.len(), tracks);
-        assert_eq!(rig.app.app_undo_stack.len(), undo);
+        assert_eq!(rig.app.undo.undo_stack.len(), undo);
         assert!(
             rig.app.take_track_idx(bus).is_some(),
             "the earlier one stays"

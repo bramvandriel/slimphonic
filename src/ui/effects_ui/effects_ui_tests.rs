@@ -4,7 +4,7 @@ use crate::clap_host::PendingUndoEvent::*;
 fn undo_depth_after(events: Vec<crate::clap_host::PendingUndoEvent>) -> usize {
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
     apply_undo_events(&mut app, events);
-    app.app_undo_stack.len()
+    app.undo.undo_stack.len()
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn a_drag_on_a_filters_and_effects_knob_is_one_main_window_undo_step() {
             }
             events
         };
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         let mut script = vec![pointer(knob, None), pointer(knob, Some(true))];
         for step in 1..=4 {
             script.push(pointer(knob + egui::vec2(0.0, 10.0 * step as f32), None));
@@ -102,7 +102,11 @@ fn a_drag_on_a_filters_and_effects_knob_is_one_main_window_undo_step() {
         frames(&mut app, script);
         let dragged = mix.value.get();
         assert_ne!(dragged, start, "the drag moved the knob");
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one step for the drag");
+        assert_eq!(
+            app.undo.undo_stack.len(),
+            depth + 1,
+            "one step for the drag"
+        );
         assert_eq!(
             slot.param_undo.lock_ignore_poison().pushed(),
             0,

@@ -185,7 +185,7 @@ fn a_click_on_the_lit_pill_changes_nothing() {
     let mut w = Window::new();
     w.click("Sine");
     assert_eq!(w.history_depth(), 0);
-    assert!(w.app.app_undo_stack.is_empty());
+    assert!(w.app.undo.undo_stack.is_empty());
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn a_knob_drag_is_one_undo_step_and_the_editors_undo_steps_it_back() {
     w.drag(knob, knob - egui::vec2(0.0, 24.0), 8);
     assert!(w.lfo().depth > 50.0, "{}", w.lfo().depth);
     assert_eq!(w.history_depth(), 1, "the whole drag is one entry");
-    assert_eq!(w.app.app_undo_stack.len(), 1, "and one app step");
+    assert_eq!(w.app.undo.undo_stack.len(), 1, "and one app step");
     // The editor's own undo.
     let mut clip_lfo = w.lfo();
     let undone = step_history(
@@ -1149,7 +1149,7 @@ fn the_mode_joins_the_lfo_history_and_editor_undo_brings_it_back() {
     w.pick_mode("Add");
     assert_eq!(w.mode(), ClipMode::Add);
     assert_eq!(w.history_depth(), 1, "the mode is one history entry");
-    assert_eq!(w.app.app_undo_stack.len(), 1, "and one app step");
+    assert_eq!(w.app.undo.undo_stack.len(), 1, "and one app step");
     w.click("Square");
     assert_eq!(w.history_depth(), 2);
     w.click(crate::ui::icons::UNDO);

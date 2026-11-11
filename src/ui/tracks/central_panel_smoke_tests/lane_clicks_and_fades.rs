@@ -503,7 +503,7 @@ fn a_pointer_drag_on_the_semicircle_changes_the_gain_in_one_undo_step() {
         let ctx = crate::fonts::context();
         let (lane, x0, x1) = sample_clip_box(&mut app, &ctx);
         let start = egui::pos2((x0 + x1) / 2.0, lane.bottom() - 4.0);
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         drag_with(
             &mut app,
             &ctx,
@@ -517,7 +517,7 @@ fn a_pointer_drag_on_the_semicircle_changes_the_gain_in_one_undo_step() {
             app.tracks[2].sample_instances[0].start_beat, 1.0,
             "not moved"
         );
-        assert_eq!(app.app_undo_stack.len(), steps + 1, "one step");
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
         app.undo();
         assert_eq!(app.tracks[2].sample_instances[0].gain_db, 0.0);
         let _ = std::fs::remove_file(path);
@@ -535,7 +535,7 @@ fn dragging_the_lower_right_grip_stretches_and_is_one_undo_step() {
             &crate::tempo_map::TempoMap::flat(120.0),
         );
         let start = egui::pos2(x1 - 4.0, lane.bottom() - 4.0);
-        let steps = app.app_undo_stack.len();
+        let steps = app.undo.undo_stack.len();
         drag_with(
             &mut app,
             &ctx,
@@ -551,7 +551,7 @@ fn dragging_the_lower_right_grip_stretches_and_is_one_undo_step() {
         assert_eq!(inst.start_beat, 1.0, "the start stays");
         let after = inst.length_beats(&app.sample_library, &app.song_map());
         assert!(after > before, "{after} vs {before}");
-        assert_eq!(app.app_undo_stack.len(), steps + 1, "one step");
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
         app.undo();
         let inst = &app.tracks[2].sample_instances[0];
         assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Off);
@@ -847,11 +847,11 @@ fn delete_removes_every_selected_clip_as_one_undo_step() {
         let spots = placement_centres(&mut app, &ctx);
         select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
         let before = placement_count(&app);
-        let depth = app.app_undo_stack.len();
+        let depth = app.undo.undo_stack.len();
         frame(&mut app, &ctx, key(egui::Key::Delete));
         assert_eq!(placement_count(&app), before - 2);
         assert!(app.clip_selection.is_empty());
-        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
         assert_eq!(placement_count(&app), before);
         let _ = std::fs::remove_file(path);

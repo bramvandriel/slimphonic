@@ -251,7 +251,7 @@ fn key_press(key: egui::Key) -> egui::Event {
 fn a_knob_drag_is_one_undo_step_and_ctrl_z_undoes_the_whole_gesture() {
     let mut w = Window::new();
     let before = w.generator();
-    let depth = w.app.app_undo_stack.len();
+    let depth = w.app.undo.undo_stack.len();
     let knob = w.rect(&knob_key(&w, "off", Some(0))).center();
 
     w.drag(knob, knob + egui::vec2(0.0, -50.0), 5);
@@ -262,7 +262,7 @@ fn a_knob_drag_is_one_undo_step_and_ctrl_z_undoes_the_whole_gesture() {
         "{}",
         after.rows[0].offset_pct
     );
-    assert_eq!(w.app.app_undo_stack.len(), depth + 1, "one app undo step");
+    assert_eq!(w.app.undo.undo_stack.len(), depth + 1, "one app undo step");
     assert_eq!(w.history_depth(), 1, "one entry in the editor's history");
 
     w.ctrl_z();
@@ -326,7 +326,7 @@ fn a_five_frame_drag_sends_one_begin_and_continues() {
 #[test]
 fn a_vertical_drag_on_a_step_sets_its_velocity_as_one_undo_step() {
     let mut w = Window::new();
-    let depth = w.app.app_undo_stack.len();
+    let depth = w.app.undo.undo_stack.len();
     let bank = w.rect("bank1");
     let step = crate::ui::widgets::step_row_size(16, 4).x / 16.0;
     let at = egui::pos2(bank.left() + step * 2.5, bank.center().y);
@@ -334,7 +334,7 @@ fn a_vertical_drag_on_a_step_sets_its_velocity_as_one_undo_step() {
     let steps = w.generator().rows[1].steps;
     assert!(steps[2] > 20, "{steps:?}");
     assert!(steps.iter().enumerate().all(|(i, &v)| i == 2 || v == 0));
-    assert_eq!(w.app.app_undo_stack.len(), depth + 1);
+    assert_eq!(w.app.undo.undo_stack.len(), depth + 1);
     assert_eq!(w.history_depth(), 1);
     w.ctrl_z();
     assert_eq!(w.generator().rows[1].steps, [OFF; 16]);
@@ -488,7 +488,7 @@ fn the_note_selector_commits_a_typed_pitch_class_and_ignores_junk() {
     assert_eq!(before, 43, "G2");
     let rect = w.rect("note0");
     let pitch = egui::pos2(rect.left() + 8.0, rect.center().y);
-    let depth = w.app.app_undo_stack.len();
+    let depth = w.app.undo.undo_stack.len();
     for (typed, expected) in [("H", 43), ("A", 45)] {
         w.plain(vec![egui::Event::PointerMoved(pitch)]);
         w.plain(vec![button(true, pitch)]);
@@ -500,7 +500,7 @@ fn the_note_selector_commits_a_typed_pitch_class_and_ignores_junk() {
         assert_eq!(w.generator().rows[0].note, expected, "after {typed:?}");
     }
     assert_eq!(
-        w.app.app_undo_stack.len(),
+        w.app.undo.undo_stack.len(),
         depth + 1,
         "only the good name is an edit"
     );
@@ -511,7 +511,7 @@ fn dragging_the_octave_box_is_one_undo_step_and_stays_in_the_range() {
     let mut w = Window::new();
     let rect = w.rect("note0");
     let octave = egui::pos2(rect.right() - 6.0, rect.center().y);
-    let depth = w.app.app_undo_stack.len();
+    let depth = w.app.undo.undo_stack.len();
     w.drag(octave, octave + egui::vec2(0.0, -400.0), 8);
     let note = w.generator().rows[0].note;
     assert!(NOTE_RANGE.contains(&note), "{note}");
@@ -520,7 +520,7 @@ fn dragging_the_octave_box_is_one_undo_step_and_stays_in_the_range() {
         "octaves or the B8 clamp: {note}"
     );
     assert!(note > 43);
-    assert_eq!(w.app.app_undo_stack.len(), depth + 1);
+    assert_eq!(w.app.undo.undo_stack.len(), depth + 1);
     assert_eq!(w.history_depth(), 1);
 }
 
@@ -535,7 +535,7 @@ fn a_preset_load_is_one_edit_one_undo_step() {
     let queued = host.take_loaded();
     assert_eq!(queued.len(), 1);
 
-    let depth = w.app.app_undo_stack.len();
+    let depth = w.app.undo.undo_stack.len();
     let before = w.generator();
     w.app.apply_generator_edits(
         queued
@@ -550,7 +550,7 @@ fn a_preset_load_is_one_edit_one_undo_step() {
             .collect(),
     );
     assert_eq!(w.generator(), *waterfall);
-    assert_eq!(w.app.app_undo_stack.len(), depth + 1);
+    assert_eq!(w.app.undo.undo_stack.len(), depth + 1);
     assert_eq!(w.history_depth(), 1);
     w.ctrl_z();
     assert_eq!(w.generator(), before);
@@ -1169,7 +1169,7 @@ fn bake_midi_bakes_the_rendered_notes_in_one_undo_step_and_undo_restores_the_gen
     let notes_before = w.clip().notes.clone();
     let loop_before = (w.clip().loop_start, w.clip().loop_end);
     assert!(!notes_before.is_empty());
-    let depth = w.app.app_undo_stack.len();
+    let depth = w.app.undo.undo_stack.len();
 
     w.plain(Vec::new());
     let bake = w.rect("bake").center();
@@ -1181,7 +1181,7 @@ fn bake_midi_bakes_the_rendered_notes_in_one_undo_step_and_undo_restores_the_gen
     assert!(clip.generator.is_none());
     assert_eq!(clip.notes, notes_before);
     assert_eq!((clip.loop_start, clip.loop_end), loop_before);
-    assert_eq!(w.app.app_undo_stack.len(), depth + 1, "one app undo step");
+    assert_eq!(w.app.undo.undo_stack.len(), depth + 1, "one app undo step");
 
     w.app.undo();
     assert!(

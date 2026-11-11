@@ -185,13 +185,13 @@ fn retry_after_the_plugin_reappears_restores_it_with_its_state_in_one_undo_step(
             "still absent: nothing changes"
         );
         assert!(
-            rig.app.app_undo_stack.is_empty(),
+            rig.app.undo.undo_stack.is_empty(),
             "a failed retry leaves no step"
         );
         rig.install_libraries();
-        let steps = rig.app.app_undo_stack.len();
+        let steps = rig.app.undo.undo_stack.len();
         assert!(rig.app.retry_missing(target));
-        assert_eq!(rig.app.app_undo_stack.len(), steps + 1);
+        assert_eq!(rig.app.undo.undo_stack.len(), steps + 1);
         let live = rig.slots()[0].clone();
         assert!(
             live.missing.is_none() && live.id == id,
@@ -238,14 +238,14 @@ fn a_rescan_that_finds_the_plugin_retries_every_missing_slot() {
         rig.app.available_plugins = Vec::new();
         rig.app.retry_missing_found_by_scan();
         assert_eq!(
-            rig.app.app_undo_stack.len(),
+            rig.app.undo.undo_stack.len(),
             0,
             "an empty scan finds nothing"
         );
         rig.app.available_plugins = found;
         rig.app.retry_missing_found_by_scan();
         assert_eq!(
-            rig.app.app_undo_stack.len(),
+            rig.app.undo.undo_stack.len(),
             1,
             "one undo step for the whole rescan"
         );
@@ -273,11 +273,11 @@ fn locate_rebinds_the_path_and_keeps_the_state() {
         let moved = rig.scratch.0.join("elsewhere").join("test_probe.clap");
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::copy(real, &moved).unwrap();
-        let steps = rig.app.app_undo_stack.len();
+        let steps = rig.app.undo.undo_stack.len();
         rig.app
             .locate_missing(target, &moved)
             .expect("the file holds the plugin");
-        assert_eq!(rig.app.app_undo_stack.len(), steps + 1);
+        assert_eq!(rig.app.undo.undo_stack.len(), steps + 1);
         let live = rig.slots()[0].clone();
         assert!(live.missing.is_none() && live.id == id);
         assert_eq!(live.source.path(), moved);
@@ -309,7 +309,7 @@ fn locate_refuses_a_file_without_that_plugin_id() {
         let why = rig.app.locate_missing(target, &other).unwrap_err();
         assert!(why.contains("holds no plugin"), "{why}");
         assert!(rig.app.missing_at(target).is_some(), "still a placeholder");
-        assert!(rig.app.app_undo_stack.is_empty(), "no step for a refusal");
+        assert!(rig.app.undo.undo_stack.is_empty(), "no step for a refusal");
     });
 }
 
@@ -352,9 +352,9 @@ fn replace_lists_and_removes_the_automation_and_links_after_continue() {
         assert!(lines.iter().any(|l| l.contains("target")));
         assert!(lines.iter().any(|l| l.contains("controller link")));
         assert_eq!(rig.app.links.len(), 1, "listing cuts nothing");
-        let steps = rig.app.app_undo_stack.len();
+        let steps = rig.app.undo.undo_stack.len();
         assert!(rig.app.replace_missing(target, &probe()));
-        assert_eq!(rig.app.app_undo_stack.len(), steps + 1);
+        assert_eq!(rig.app.undo.undo_stack.len(), steps + 1);
         assert!(rig.app.replace_casualties(target).is_empty());
         assert!(rig.app.links.is_empty());
         let slots = rig.slots();
@@ -372,9 +372,9 @@ fn remove_takes_the_placeholder_away_in_one_undo_step() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("remove");
         let target = rig.effect(1);
-        let steps = rig.app.app_undo_stack.len();
+        let steps = rig.app.undo.undo_stack.len();
         rig.app.apply_missing_action(target, MissingAction::Remove);
-        assert_eq!(rig.app.app_undo_stack.len(), steps + 1);
+        assert_eq!(rig.app.undo.undo_stack.len(), steps + 1);
         assert_eq!(rig.slots().len(), 1);
         rig.app.undo();
         assert_eq!(rig.slots().len(), 2);
@@ -386,7 +386,7 @@ fn remove_takes_the_placeholder_away_in_one_undo_step() {
             .tracks
             .iter()
             .any(|t| t.id == rig.synth && matches!(t.slot, InstrumentSlot::Empty)));
-        assert_eq!(rig.app.app_undo_stack.len(), steps + 1);
+        assert_eq!(rig.app.undo.undo_stack.len(), steps + 1);
         rig.app.undo();
         assert!(rig.app.missing_at(synth).is_some());
     });

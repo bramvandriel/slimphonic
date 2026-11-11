@@ -97,13 +97,13 @@ fn a_dropped_txt_is_refused_with_a_line() {
     let mut app = app();
     let idx = app.add_track(InstrumentKind::Sample);
     app.focus_track(idx);
-    let undo_depth = app.app_undo_stack.len();
+    let undo_depth = app.undo.undo_stack.len();
     drop_files(&mut app, &[&path]);
     assert_eq!(
         app.status.text(),
         Some("slimphonic_os_drop_notes.txt: not an audio or MIDI file")
     );
-    assert_eq!(app.app_undo_stack.len(), undo_depth);
+    assert_eq!(app.undo.undo_stack.len(), undo_depth);
     assert!(app.tracks[idx].sample_instances.is_empty());
 }
 
@@ -115,7 +115,7 @@ fn three_dropped_files_are_one_undo_step() {
     let mut app = app();
     let idx = app.add_track(InstrumentKind::Sample);
     app.focus_track(idx);
-    let undo_depth = app.app_undo_stack.len();
+    let undo_depth = app.undo.undo_stack.len();
     drop_files(&mut app, &[&a, &b, &mid]);
     assert_eq!(app.tracks[idx].sample_instances.len(), 2);
     let first_end = app.tracks[idx].sample_instances[0].start_beat
@@ -129,7 +129,7 @@ fn three_dropped_files_are_one_undo_step() {
         2,
         "the MIDI file made an Instrument track"
     );
-    assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+    assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
     app.undo();
     assert_eq!(app.tracks.len(), 1);
     assert!(app.tracks[idx].sample_instances.is_empty());

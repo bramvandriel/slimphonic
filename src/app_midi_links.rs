@@ -692,7 +692,7 @@ mod tests {
     }
 
     fn steps(app: &SlimphonicApp) -> usize {
-        app.app_undo_stack.len()
+        app.undo.undo_stack.len()
     }
 
     #[test]
@@ -1408,9 +1408,9 @@ mod automation_record_tests {
             None,
         );
         move_at_beat(&mut r.app, 64, 1);
-        let depth = r.app.app_undo_stack.len();
+        let depth = r.app.undo.undo_stack.len();
         stop(&mut r.app);
-        assert_eq!(r.app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(r.app.undo.undo_stack.len(), depth + 1, "one undo step");
         assert_eq!(r.app.midi_library.len(), 1);
         assert_eq!(r.app.automation_library.len(), 1);
         let said = r.app.status.text().unwrap_or_default().to_string();

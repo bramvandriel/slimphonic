@@ -927,11 +927,11 @@ mod tests {
         assert_eq!(input_bus(&app, input).applied_latency_frames(), 720);
         let row = &app.bus_view(input).unwrap().latency_rows[0];
         assert!((row.applied_ms - 720.0 / row.frames_per_ms).abs() < 0.01);
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         app.apply_bus_action(input, BusAction::SetLatencyBase(input, 240));
         assert_eq!(input_bus(&app, input).latency_base_frames, 240);
         assert_eq!(input_bus(&app, input).latency_trim, 0.0);
-        assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+        assert_eq!(app.undo.undo_stack.len(), 1, "one undo step");
         app.undo();
         assert_eq!(input_bus(&app, input).latency_base_frames, 480);
         assert_eq!(input_bus(&app, input).latency_trim, 0.5);

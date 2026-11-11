@@ -253,8 +253,8 @@ impl SlimphonicApp {
                     // are handled in `main.rs`.
                     match crate::ui::widgets::undo_redo_request_daw(
                         ui,
-                        !self.app_undo_stack.is_empty(),
-                        !self.app_redo_stack.is_empty(),
+                        !self.undo.undo_stack.is_empty(),
+                        !self.undo.redo_stack.is_empty(),
                     ) {
                         Some(crate::edit_history::UndoStep::Undo) => self.undo(),
                         Some(crate::edit_history::UndoStep::Redo) => self.redo(),
@@ -2342,7 +2342,7 @@ mod quit_tests {
         app.mark_saved();
         app.file_new();
         assert!(app.tracks.is_empty() && app.save.home.is_unsaved());
-        assert!(app.app_undo_stack.is_empty() && !app.dialogs.new_project_dialog_open);
+        assert!(app.undo.undo_stack.is_empty() && !app.dialogs.new_project_dialog_open);
         assert!(!app.has_unsaved_work());
         assert_eq!(app.status.text(), Some("New project."));
     }

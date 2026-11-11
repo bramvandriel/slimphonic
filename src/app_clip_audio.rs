@@ -189,9 +189,10 @@ impl SlimphonicApp {
         let mut keep: HashSet<ClipAudioKey> = self.wanted_clip_keys().into_iter().collect();
         let mut named: HashSet<u64> = HashSet::new();
         for snapshot in self
-            .app_undo_stack
+            .undo
+            .undo_stack
             .iter()
-            .chain(self.app_redo_stack.iter())
+            .chain(self.undo.redo_stack.iter())
             .chain(extra)
         {
             named.extend(snapshot.placed_sample_ids());
@@ -763,7 +764,7 @@ mod tests {
             .position(|t| !t.sample_instances.is_empty())
             .unwrap();
         let instance = app.tracks[idx].sample_instances[0].id;
-        app.app_undo_stack.clear();
+        app.undo.undo_stack.clear();
         app.remove_sample_instance(idx, instance);
         app.prune_decoded_caches(None);
         assert!(
@@ -777,8 +778,8 @@ mod tests {
         assert_eq!(schedule_of(&app).clips.len(), 1);
         // Remove it again and forget the history: nothing names the sample now.
         app.remove_sample_instance(idx, instance);
-        app.app_undo_stack.clear();
-        app.app_redo_stack.clear();
+        app.undo.undo_stack.clear();
+        app.undo.redo_stack.clear();
         app.prune_decoded_caches(None);
         assert!(app.clip_audio.cache.get(&one(id), RATE).is_none());
         std::fs::remove_file(path).ok();
