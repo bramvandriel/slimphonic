@@ -37,6 +37,7 @@ Paths are relative to `src/`.
 | `app_supervisor_tests.rs` | Test-only: respawn once, no respawn after a clean exit, SIGTERM or a missing marker, the crash window, the SIGTERM forwarding. |
 | `app_versions.rs` | Versions on disk: `write_version` copies `project.json`, `midi/` and `plugins/` into `<home>/versions/<yyyymmdd-hhmmss>-<opened|manual|timed>/`, the keep rules (`names_to_prune`), `list_versions`, the hooks `save_project` calls, `revert_to` and the Revert dialog. |
 | `app_versions_tests.rs` | Test-only: when each kind is written, the keep rules, Revert, versions moving with Save As. |
+| `app_save_undo_tests.rs` | Test-only: Save As out of the hidden folder starts a fresh undo history; undo after a regular save still saves; a missing sample source skips one clip with a warning. |
 | `app_state/session_marker.rs` | `SessionMarker` (project folder, pid, process start time, boot id, `Stage`, takes), its JSON file in `settings::sessions_dir()` and the liveness test; `SessionMarkerState` in `SaveState`. |
 | `app_state/autosave_tests.rs` | Test-only: `due`'s rule (quiet time, cap, playing vs stopped, blocked). |
 | `app_state/written_files.rs` | `WrittenFiles`: hashes of the files the last save wrote, so an unchanged file is not rewritten (memory only; inside `SaveState`). |
@@ -72,6 +73,7 @@ Paths are relative to `src/`.
 | `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
 | `app_inputs/alignment_tests/jack_live.rs` | Test-only, ignored (`SLIMPHONIC_JACK_LIVE=1`): the whole app on a silent JACK engine records the built-in microphone on two tracks (sample-identical) and a software loopback (lands on the grid). |
 | `app_inputs/track_input_tests.rs` | Test-only: a Recording track's input from a rope, whole app on the fake backend: placement on the beat, the rope rule, the project file, the dialog's offers. |
+| `app_inputs/release_input_tests.rs` | Test-only: an undo that drops or removes a track's input ends its take; autosave resumes; Save As is refused during a take and the File menu greys it. |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. |
 | `app_midi/claim_tests.rs` | Test-only: devices, claims and pool routing through the real app (two devices, pads to a Drum Kit, reconnect, save/load, undo). |
 | `app_midi_links.rs` | Controller links on the session: the mailbox drained per frame into knob moves, the Latch automation recorder. |

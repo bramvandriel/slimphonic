@@ -18,6 +18,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_autosave.rs` | The autosave scheduler (`autosave_tick`, what blocks it, the take-start hook); the tiers themselves are `save_project` in `app_project_io.rs`. | `docs/session-model.md` |
 | `app_versions.rs` | Versions on disk (opened, manual, timed; ten kept) and File > Revert to…. | `docs/session-model.md` |
 | `app_versions_tests.rs` | Test-only: the version kinds, keep rules and Revert. | `docs/session-model.md` |
+| `app_save_undo_tests.rs` | Test-only: Save As of an unsaved project clears undo, a regular save survives undo, a missing sample source costs a warning. | `docs/session-model.md` |
 | `app_tempo_row.rs` | The tempo row in the session: `song_map()` (the row compiled around the start tempo, cached), `placed_tempo_row`, `refresh_tempo_row` and the placement rule (`clip_fits`, `place_automation_instance`). | `docs/session-model.md` |
 | `app_tempo_menu.rs` | What the tempo field's menu and the start-tempo triangle do: Tap (`tap_tempo`), the field's stopped/playing value and start-tempo edit, and the restretch question of start-tempo edits only. | `docs/session-model.md` |
 | `app_state.rs` | The `SlimphonicApp` state groups (`app_state/`): `Takes`, `ComputerKeys`, `Renames`, `Dialogs`, `PerfReadouts`, `SaveState`, `IdCounters`, `TracksView` and `TrackView` (inside `Track`) so far, one struct per concern. | `docs/session-model.md` |

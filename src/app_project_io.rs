@@ -618,6 +618,20 @@ pub(crate) fn is_project_dir(dir: &std::path::Path) -> bool {
     dir.join("project.json").is_file()
 }
 
+/// Whether a sample a save would copy into the project is gone from disk (a stale path, such
+/// as an undo step naming a file Save As removed). It keeps its path and costs one warning
+/// line, not the whole save.
+fn source_is_missing(path: &Path, owner: &str) -> bool {
+    if path.is_file() {
+        return false;
+    }
+    crate::plugin_files::warn(format!(
+        "{owner}: sample {} is missing and was not copied",
+        path.display()
+    ));
+    true
+}
+
 /// A loaded plugin's controls beside its saved parameter values.
 type SavedBases = (Vec<effects::EffectControl>, Vec<(String, f32)>);
 
@@ -670,6 +684,9 @@ impl SlimphonicApp {
         match (&result, hidden) {
             // Everything was copied or moved in by the save.
             (Ok(_), Some(old)) => {
+                // Undo steps name files in the folder that goes now.
+                self.app_undo_stack.clear();
+                self.app_redo_stack.clear();
                 self.move_versions(&old);
                 let _ = std::fs::remove_dir_all(old);
             }
@@ -2143,7 +2160,9 @@ impl SlimphonicApp {
                 InstrumentSlot::Plugin(handle) if copies_media => {
                     let current = handle.sample_path.lock_ignore_poison().clone();
                     if let Some(path) = current {
-                        if !project::is_in_samples_dir(&dir, &path) {
+                        if !project::is_in_samples_dir(&dir, &path)
+                            && !source_is_missing(&path, &track.name)
+                        {
                             let new_path = project::copy_into_samples(&dir, &path)
                                 .map_err(|e| e.to_string())?;
                             *handle.sample_path.lock_ignore_poison() = Some(new_path);
@@ -2170,6 +2189,11 @@ impl SlimphonicApp {
             // A sound downloaded for the project is filed under the name the user gave it
             // in the Project list, not the site's (Bram, 2026-10-30). Copied, not moved:
             // an undo step from before the save still names the staged file.
+            if !project::is_in_samples_dir(&dir, &clip.path)
+                && source_is_missing(&clip.path, &clip.name)
+            {
+                continue;
+            }
             if clip.path.starts_with(&staging) {
                 let samples = dir.join("samples");
                 std::fs::create_dir_all(&samples).map_err(|e| e.to_string())?;

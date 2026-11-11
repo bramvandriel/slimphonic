@@ -42,6 +42,8 @@ mod app_project_io;
 mod app_routing;
 mod app_rt_raise;
 mod app_samples;
+#[cfg(test)]
+mod app_save_undo_tests;
 mod app_session_marker;
 #[cfg(test)]
 mod app_session_marker_tests;
