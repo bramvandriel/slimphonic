@@ -230,7 +230,7 @@ impl LogReporter {
 /// always.
 /// `SLIMPHONIC_PLUGIN_DEBUG=1`: plugins' DEBUG log lines and our own notes on what a plugin
 /// asked for and did not get reach stderr, and plugins' stdout stays on the terminal
-/// (`plugin_output.rs`). Read once.
+/// (`app_log.rs`). Read once.
 pub(crate) fn plugin_debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("SLIMPHONIC_PLUGIN_DEBUG").is_some_and(|v| v == "1"))

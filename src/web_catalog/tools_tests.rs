@@ -1025,7 +1025,7 @@ fn only_tools_rs_spawns_processes() {
     let exempt = [
         "web_catalog/tools.rs",
         "ui/native_gui_live_tests.rs",
-        "plugin_output/tests.rs",
+        "app_log/tests.rs",
         // A `sleep` child that must still die on SIGTERM after the handler is installed.
         "platform/signals.rs",
     ];

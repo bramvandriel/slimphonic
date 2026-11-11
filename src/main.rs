@@ -31,6 +31,7 @@ mod app_groovebox_song_tests;
 mod app_grouping;
 mod app_inputs;
 mod app_keys;
+mod app_log;
 mod app_midi;
 mod app_midi_links;
 mod app_midi_record;
@@ -125,7 +126,6 @@ mod plugin_key;
 mod plugin_library;
 mod plugin_lifecycle;
 mod plugin_log;
-mod plugin_output;
 mod plugin_prefs;
 mod plugin_readouts;
 mod plugin_restart;
@@ -2713,7 +2713,7 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = app_supervisor::supervise() {
         std::process::exit(code);
     }
-    plugin_output::redirect_for_gui_run();
+    app_log::redirect_for_gui_run();
     platform::signals::on_terminate(|| {
         app_session_marker::request_terminate(
             app_session_marker::TERMINATE_GRACE,

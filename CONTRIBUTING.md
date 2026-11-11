@@ -71,6 +71,12 @@ says (`cargo build --release`, copy the `.so` to
 in `src/clap_host/bundled_plugin_tests.rs` load the committed binaries,
 so commit the rebuilt binary together with its source.
 
+## The app log
+
+Stderr (status lines, plugin failures, panics with file and line) is also written to
+`~/.cache/slimphonic/slimphonic.log` in the GUI run, 2 MB per file with one rotated
+`slimphonic.log.1`; `src/app_log.rs` has the details.
+
 ## The plugin catalogue
 
 The list of installable plugins (the Instruments and Effects tabs' From web section) is not edited here: additions

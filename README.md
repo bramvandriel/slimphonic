@@ -103,4 +103,7 @@ GPL-compatible and applies per file; it is used unmodified.
 The licences of all third-party crates are listed in `THIRD-PARTY-LICENSES.txt` (the app) and
 `plugins/<name>/THIRD-PARTY-LICENSES.txt` (each plugin), generated with `cargo-about`.
 
+The app also writes its messages (and what plugins print) to `~/.cache/slimphonic/slimphonic.log`
+(at most 2 MB, plus the previous file as `slimphonic.log.1`): look there after a crash.
+
 VST is a registered trademark of Steinberg Media Technologies GmbH.

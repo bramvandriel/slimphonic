@@ -34,7 +34,7 @@ altogether. What was seen on Bram's Windows machine, for the record:
 | Amped - Stevie T | `createInstance` failed before the COM `TUID` layout; an amp simulator, not for tests |
 
 Done on day 1: the `x86-64-v2` target for `windows-msvc`; the fifteen plugins built for it;
-`platform::memory` (working set), `platform::stdout` (pipe redirect: the standard handle and
+`platform::memory` (working set), `platform::stdout` (stdout/stderr pipe redirect: the standard handle and
 the C runtime's fd 1; local time); VST3 on Windows (`InitDll`, the single-file `.vst3`
 layout, the COM `TUID` layout and HRESULT result codes in `vst3_abi`, class ids written and
 read in their canonical text form everywhere); the embedded catalogue is empty off Linux.
@@ -84,7 +84,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | `platform::fs` | `chmod 755`, `is_file` + mode bit, `statvfs`, `renameat2(RENAME_EXCHANGE)`, `getpwuid_r`, `gnu_get_libc_version` | no mode bits (no-op); `PATHEXT` via `candidate_names`; `GetDiskFreeSpaceExW`; `ReplaceFileW` or a `MoveFileExW` pair (`place` falls back to remove + rename on `Unsupported`); none (`dirs::home_dir` serves); none (an unknown glibc never blocks) | `platform::fs` tests, `web_catalog` install tests |
 | `platform::process` | `/proc/<pid>` exists; `ExitStatusExt::signal`; `/proc/self/exe` | `OpenProcess` + `GetExitCodeProcess` (stub says "alive"); none; `current_exe` | `platform::process` tests, `tools::candidate_names` test |
 | `platform::{cpu,memory,pressure}` | sysfs core topology, `/proc/self/statm`, `/proc/pressure/cpu` | half the logical CPUs; no memory reading; no pressure reading (all `None`): `GetLogicalProcessorInformationEx`, `GetProcessMemoryInfo` only if wanted | `platform::cpu`, `memory`, `pressure` tests |
-| `platform::stdout` | the process's stdout moved onto a pipe, local calendar time (`localtime_r`) | a stub today; a pipe redirect (`SetStdHandle`) and the local time | `platform::stdout` tests |
+| `platform::stdout` | the process's stdout and stderr moved onto pipes, local calendar time (`localtime_r`) | a stub today; a pipe redirect (`SetStdHandle`) and the local time | `platform::stdout` tests |
 | `platform/os` | `Os::CURRENT`, `target_folder`, `Display` | nothing; the per-OS tables key on it | `platform::os` tests |
 | Plugin search roots (`clap_host/scan.rs` `system_roots`, `vst3_host/scan.rs` `default_roots`, `ladspa.rs` `search_paths_for`) | the Linux folders; macOS `Library/Audio/Plug-Ins` filled in; LADSPA Linux only | confirm `%COMMONPROGRAMFILES%\CLAP`/`VST3` and `%LOCALAPPDATA%\Programs\Common\CLAP`/`VST3` (written from memory) | `roots_for_the_three_systems` in each file |
 | VST3 bundle binary (`plugin_library::bundle_binary`) | `Contents/x86_64-linux`, `.so` | confirm `Contents/x86_64-win`, `.vst3` (from memory) | `bundle_binary_per_os`, `the_vst3_bundle_subdir_is_one_literal` |

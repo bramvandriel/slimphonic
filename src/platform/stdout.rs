@@ -1,5 +1,5 @@
-//! The process's stdout moved onto a pipe the app reads, and the local calendar time:
-//! what `plugin_output.rs` needs from the OS.
+//! The process's stdout or stderr moved onto a pipe the app reads, and the local calendar
+//! time: what `app_log.rs` needs from the OS.
 
 use std::time::SystemTime;
 
@@ -13,52 +13,77 @@ pub(crate) struct LocalTime {
     pub minute: u32,
 }
 
-impl LocalTime {
-    /// The calendar day alone, for comparing two moments.
-    pub(crate) fn day(self) -> (i32, u32, u32) {
-        (self.year, self.month, self.day)
-    }
+/// Which of the process's output streams to move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stream {
+    Stdout,
+    Stderr,
 }
 
-/// Points fd 1 at a new pipe and returns its read end. Everything written to stdout from
-/// then on, by the app, a plugin's C code or a child process inheriting it, arrives there.
-/// The read end is closed in child processes.
+/// A stream moved onto a pipe: `pipe` is the read end, `original` what the stream pointed at
+/// before (the terminal), for a reader that passes the bytes on.
+pub(crate) struct Redirected {
+    pub pipe: std::fs::File,
+    pub original: std::fs::File,
+}
+
+/// Points the stream's fd (1 or 2) at a new pipe. Everything written to it from then on, by
+/// the app, a plugin's C code or a child process inheriting it, arrives on `pipe`. Both
+/// returned files are closed in child processes.
 #[cfg(target_os = "linux")]
-pub(crate) fn stdout_into_pipe() -> std::io::Result<std::fs::File> {
+pub(crate) fn stream_into_pipe(stream: Stream) -> std::io::Result<Redirected> {
     use std::os::fd::FromRawFd;
+    let target = match stream {
+        Stream::Stdout => libc::STDOUT_FILENO,
+        Stream::Stderr => libc::STDERR_FILENO,
+    };
+    // SAFETY: duplicates a descriptor of ours; the copy is owned by the File below.
+    let saved = unsafe { libc::fcntl(target, libc::F_DUPFD_CLOEXEC, 3) };
+    if saved < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `saved` was just opened and nothing else owns it.
+    let original = unsafe { std::fs::File::from_raw_fd(saved) };
     let mut fds = [0 as libc::c_int; 2];
     // SAFETY: `fds` is two ints, as pipe2 writes.
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
     let [read, write] = fds;
-    // SAFETY: both fds were just opened and are ours; dup2 gives fd 1 its own copy of the
-    // write end (without CLOEXEC, so children inherit it), after which ours is closed.
+    // SAFETY: both fds were just opened and are ours; dup2 gives the stream its own copy of
+    // the write end (without CLOEXEC, so children inherit it), after which ours is closed.
     unsafe {
-        if libc::dup2(write, libc::STDOUT_FILENO) < 0 {
+        if libc::dup2(write, target) < 0 {
             let error = std::io::Error::last_os_error();
             libc::close(read);
             libc::close(write);
             return Err(error);
         }
         libc::close(write);
-        Ok(std::fs::File::from_raw_fd(read))
+        Ok(Redirected {
+            pipe: std::fs::File::from_raw_fd(read),
+            original,
+        })
     }
 }
 
-/// Windows has two stdouts: the process's standard handle, which Rust's `stdout` and a
-/// plugin with its own C runtime read when they write or load, and the shared C runtime's
-/// fd 1, which a plugin built against it writes through. Both are pointed at the pipe's
-/// write end; the read end is not inherited by child processes.
+/// Windows has two of each stream: the process's standard handle, which Rust's `stdout` and
+/// a plugin with its own C runtime read when they write or load, and the shared C runtime's
+/// fd (1 or 2), which a plugin built against it writes through. Both are pointed at the
+/// pipe's write end; the read end is not inherited by child processes.
 #[cfg(windows)]
-pub(crate) fn stdout_into_pipe() -> std::io::Result<std::fs::File> {
+pub(crate) fn stream_into_pipe(stream: Stream) -> std::io::Result<Redirected> {
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+        CloseHandle, DuplicateHandle, SetHandleInformation, DUPLICATE_SAME_ACCESS, HANDLE,
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-    use windows_sys::Win32::System::Console::{SetStdHandle, STD_OUTPUT_HANDLE};
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
     use windows_sys::Win32::System::Pipes::CreatePipe;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     // The C runtime's own calls (the UCRT every MSVC build links).
     extern "C" {
@@ -67,6 +92,35 @@ pub(crate) fn stdout_into_pipe() -> std::io::Result<std::fs::File> {
     }
     const O_WRONLY: i32 = 0x0001;
     const O_BINARY: i32 = 0x8000;
+    let (std_handle, fd) = match stream {
+        Stream::Stdout => (STD_OUTPUT_HANDLE, 1),
+        Stream::Stderr => (STD_ERROR_HANDLE, 2),
+    };
+
+    // A private copy of what the stream points at now, kept for the reader.
+    // SAFETY: the standard handle is read, then duplicated within this process into a live
+    // local; a missing handle is an error, not a pointer.
+    let original = unsafe {
+        let current = GetStdHandle(std_handle);
+        if current.is_null() || current == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::other("the stream has no handle"));
+        }
+        let mut copy: HANDLE = std::ptr::null_mut();
+        let process = GetCurrentProcess();
+        if DuplicateHandle(
+            process,
+            current,
+            process,
+            &mut copy,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        std::fs::File::from_raw_handle(copy)
+    };
 
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -91,25 +145,28 @@ pub(crate) fn stdout_into_pipe() -> std::io::Result<std::fs::File> {
         return fail(std::io::Error::last_os_error());
     }
     // SAFETY: `write` is a live handle; the fd takes it over and is never closed, so the
-    // handle stays valid as the standard handle for the rest of the run. `_dup2` gives fd 1
-    // its own duplicate.
+    // handle stays valid as the standard handle for the rest of the run. `_dup2` gives the
+    // stream's fd its own duplicate.
     unsafe {
-        let fd = _open_osfhandle(write as isize, O_WRONLY | O_BINARY);
-        if fd < 0 {
+        let pipe_fd = _open_osfhandle(write as isize, O_WRONLY | O_BINARY);
+        if pipe_fd < 0 {
             return fail(std::io::Error::other("_open_osfhandle failed"));
         }
-        if _dup2(fd, 1) != 0 {
-            return Err(std::io::Error::other("_dup2 onto fd 1 failed"));
+        if _dup2(pipe_fd, fd) != 0 {
+            return Err(std::io::Error::other("_dup2 onto the stream's fd failed"));
         }
-        if SetStdHandle(STD_OUTPUT_HANDLE, write) == 0 {
+        if SetStdHandle(std_handle, write) == 0 {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(std::fs::File::from_raw_handle(read))
+        Ok(Redirected {
+            pipe: std::fs::File::from_raw_handle(read),
+            original,
+        })
     }
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-pub(crate) fn stdout_into_pipe() -> std::io::Result<std::fs::File> {
+pub(crate) fn stream_into_pipe(_stream: Stream) -> std::io::Result<Redirected> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 

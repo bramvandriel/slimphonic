@@ -115,7 +115,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `platform/os.rs` | `Os` (Linux, Windows, MacOs) with `Os::CURRENT` by cfg, its `Display` and `target_folder`: the value the per-OS tables key on, and the two seam shapes. |
 | `platform/cpu.rs` | The count of performance cores (not SMT siblings) worth running audio workers on; sysfs on Linux. |
 | `platform/memory.rs` | The app's resident memory for the Top menu's readout; `/proc/self/statm` on Linux. |
-| `platform/stdout.rs` | Moving fd 1 onto a pipe the app reads (`stdout_into_pipe`) and the local calendar time (`local_time`), for `plugin_output.rs`. |
+| `platform/stdout.rs` | Moving fd 1 or 2 onto a pipe the app reads (`stream_into_pipe`, keeping the old target for a terminal copy) and the local calendar time (`local_time`), for `app_log.rs`. |
 | `platform/signals.rs` | `on_terminate`: SIGTERM, SIGHUP and SIGINT arrive as a callback on a thread (the handler only writes a pipe byte; no signal mask), for the terminate path in `app_session_marker.rs`. | `docs/session-model.md` |
 | `platform/test_tmp.rs` | Test builds only: one temporary root per test run (`TMPDIR` set before `main`, removed at exit, roots of dead runs swept). |
 | `platform/pressure.rs` | Linux pressure stall information: the share of the last ten seconds in which a runnable task waited for a CPU. |
