@@ -20,7 +20,8 @@ impl SlimphonicApp {
         // Consumed one frame after `handle_list_navigation` set
         // it; see `BrowserSelection::scroll_to_selection`.
         let scroll_to_selection = std::mem::take(&mut self.browser_selection.scroll_to_selection);
-        self.sample_dir_cache.refresh(ui.input(|i| i.time));
+        let idle = !self.playing && !self.recording;
+        self.sample_dir_cache.refresh(ui.input(|i| i.time), idle);
         // Always visible: the one way besides the tab's right-click
         // menu to open the add flow.
         egui::Panel::bottom("sample_libraries_add_button")
@@ -60,7 +61,7 @@ impl SlimphonicApp {
                 // that state is untouched and back once the query
                 // clears (sub-folders work the same way, see
                 // `draw_sample_library_body`).
-                let searching = search_active(self.browser_filters.get(self.left_tab));
+                let searching = search_active(self.browser_filters.applied(self.left_tab));
                 egui::ScrollArea::vertical()
                     .id_salt("sample_libraries_scroll")
                     .animated(false)
@@ -133,6 +134,15 @@ impl SlimphonicApp {
                                             .start(root.clone(), name.clone());
                                         ui.close();
                                     }
+                                    // not a pill: menu entry
+                                    if ui
+                                        .button("Rescan")
+                                        .on_hover_text("Read this library's folders again")
+                                        .clicked()
+                                    {
+                                        self.sample_dir_cache.rescan(&root);
+                                        ui.close();
+                                    }
                                 });
                                 if rename_click(ui, ListClick::of(&header), &header) {
                                     self.renames
@@ -169,7 +179,7 @@ impl SlimphonicApp {
                     (false, false)
                 };
                 if let Some(path) = self.browser_selection.sample.clone() {
-                    if path.is_dir() {
+                    if self.sample_dir_cache.is_folder_row(&path) {
                         if enter_pressed || right_pressed {
                             self.expand_sample_dir(&path);
                         }

@@ -104,6 +104,7 @@ fn the_filter_reaches_the_libraries_and_not_the_project_rows() {
         app.browser_filters
             .get_mut(LeftTab::Samples)
             .push_str("tom");
+        app.browser_filters.settle_samples(&ctx, 0.0, true);
         // A few frames: the directory cache fills in the background.
         let mut drawn = Vec::new();
         for _ in 0..50 {

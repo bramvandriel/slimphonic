@@ -26,6 +26,7 @@ mod pickers;
 mod plugin_rows;
 mod plugin_tabs;
 mod sample_libraries;
+mod sample_search;
 mod samples_tab;
 
 pub(super) use clips_tab::automation_clip_color;
@@ -160,6 +161,9 @@ pub(crate) enum LeftTab {
     Clips,
 }
 
+/// How long the Samples query rests after the last keystroke before the search runs on it.
+pub(crate) const SEARCH_DEBOUNCE_SECS: f64 = 0.2;
+
 /// One filter/search string per Browser tab — a plain, single-key
 /// switch to each field, not a `HashMap` (no need for `LeftTab` to be
 /// `Hash`, and every tab's slot always exists, so `get`/`get_mut` never
@@ -171,6 +175,12 @@ pub(crate) enum LeftTab {
 #[derive(Default)]
 pub(crate) struct BrowserFilters {
     samples: String,
+    /// The Samples query the search runs on: `samples` once it has rested
+    /// (`SEARCH_DEBOUNCE_SECS`), so the field itself never lags.
+    samples_applied: String,
+    /// What `samples` read last frame, and when it last changed (`ui.input` time).
+    samples_seen: String,
+    samples_changed_at: f64,
     instruments: String,
     effects: String,
     clips: String,
@@ -183,6 +193,33 @@ impl BrowserFilters {
             LeftTab::Instruments => &self.instruments,
             LeftTab::Effects => &self.effects,
             LeftTab::Clips => &self.clips,
+        }
+    }
+
+    /// The query the tab's list is filtered by: the Samples tab's lags its typed text by the
+    /// debounce, every other tab filters by what is typed.
+    pub(super) fn applied(&self, tab: LeftTab) -> &str {
+        match tab {
+            LeftTab::Samples => &self.samples_applied,
+            _ => self.get(tab),
+        }
+    }
+
+    /// Once per frame: applies the typed Samples query when it has rested for
+    /// `SEARCH_DEBOUNCE_SECS`, or at once with `at_once` (Enter, Up, Down).
+    pub(super) fn settle_samples(&mut self, ctx: &egui::Context, now: f64, at_once: bool) {
+        if self.samples != self.samples_seen {
+            self.samples_seen.clone_from(&self.samples);
+            self.samples_changed_at = now;
+        }
+        if self.samples == self.samples_applied {
+            return;
+        }
+        let wait = SEARCH_DEBOUNCE_SECS - (now - self.samples_changed_at);
+        if at_once || wait <= 0.0 {
+            self.samples_applied.clone_from(&self.samples);
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
     }
 
@@ -301,6 +338,17 @@ impl SlimphonicApp {
                 if tab_just_switched {
                     filter_response.request_focus();
                 }
+                if self.left_tab == LeftTab::Samples {
+                    let (now, at_once) = ui.input(|i| {
+                        (
+                            i.time,
+                            [egui::Key::Enter, egui::Key::ArrowUp, egui::Key::ArrowDown]
+                                .iter()
+                                .any(|k| i.key_pressed(*k)),
+                        )
+                    });
+                    self.browser_filters.settle_samples(ui.ctx(), now, at_once);
+                }
                 // A leading Space in an empty filter box is dropped and falls
                 // through to the global Play/Stop; only the very first keystroke.
                 if filter_was_empty && self.browser_filters.get(self.left_tab) == " " {
@@ -354,7 +402,7 @@ impl SlimphonicApp {
                     return false;
                 };
                 // A search lists files only; a folder's field wouldn't show.
-                if path.is_dir() && search_active(self.browser_filters.get(self.left_tab)) {
+                if path.is_dir() && search_active(self.browser_filters.applied(self.left_tab)) {
                     return false;
                 }
                 let name = path
@@ -409,6 +457,9 @@ mod plugin_tabs_tests;
 
 #[cfg(test)]
 mod sample_libraries_tests;
+
+#[cfg(test)]
+mod sample_search_tests;
 
 #[cfg(test)]
 mod samples_tab_tests;

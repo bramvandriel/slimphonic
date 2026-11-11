@@ -126,6 +126,7 @@ Paths are relative to `src/`.
 | `ui/file_browser/plugin_tabs_tests.rs` | Test-only: the Instruments and Effects tabs through the real Browser: visibility tiers, category grouping, From web, selection. |
 | `ui/file_browser/clips_tab_tests.rs` | Test-only: the Clips tab: context menus, generator templates, clip colours. |
 | `ui/file_browser/pickers_tests.rs` | Test-only: the folder browser's pick and confirm. |
+| `ui/file_browser/sample_search_tests.rs` | Test-only: the Samples search through real frames: the memo, debounce, folder sweep, Rescan and "Indexing…". |
 | `ui/file_browser/samples_tab_tests.rs` | Test-only: the Samples tab's Project section and its place above the filter box. |
 | `ui/file_browser/sample_libraries_tests.rs` | Test-only: the sample library dialog. |
 | `ui/luthier_ui/canvas.rs` | The Luthier top view's canvas: cabinet, holes, bridge, strings, rattles and mics drawn from the plugin's params. |
@@ -148,6 +149,7 @@ Paths are relative to `src/`.
 | `ui/file_browser/pickers.rs` | The standalone pickers: `draw_sample_picker`, `draw_file_picker` and its cached listing, `draw_folder_browser`, `FolderPick`, `dir_up_header`. |
 | `ui/file_browser/plugin_rows.rs` | A plugin row and its menu, the tab tree (`draw_plugin_tree`: Native, Discovered, From web, Hidden), grouping, category menu, hidden and unloadable rows, `open_url`, `begin_plugin_drag`. |
 | `ui/file_browser/plugin_tabs.rs` | The Insts and Effects tabs: `draw_plugin_tab`, and the Clips tab's MIDI file browser. |
+| `ui/file_browser/sample_search.rs` | The Samples search: a per-library name index built on a `OneShot` (until it lands the library shows "Indexing…"), ranked results memoized per (query, index version) with display strings ready; `SampleDirCache` owns it, so `clear`, the 4 s idle mtime sweep and Rescan make an index rebuild. The typed query reaches it 200 ms after the last key or at once on Enter/Up/Down (`BrowserFilters::settle_samples`, `applied`). |
 | `ui/file_browser/samples_tab.rs` | The Samples tab body: `draw_samples_tab`, the Project section, sample clip rows. |
 | `ui/file_browser/clips_tab.rs` | The Clips tab: `draw_clips_tab`, the sample-clip colour menu, MIDI, generator and Automation rows; a MIDI or Automation clip wears its first track's colour (`automation_clip_color`: the DAW accent on the Tempo row only, grey unplaced). |
 | `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |

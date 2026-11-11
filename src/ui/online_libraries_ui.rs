@@ -661,7 +661,8 @@ impl crate::SlimphonicApp {
         order: &mut Vec<std::path::PathBuf>,
         scroll_to_selection: bool,
     ) {
-        let searching = super::file_browser::search_active(self.browser_filters.get(self.left_tab));
+        let searching =
+            super::file_browser::search_active(self.browser_filters.applied(self.left_tab));
         let unavailable = self.online().unavailable().map(str::to_string);
         let service_count = self.online().recipes.len();
         let mut open_site = None;

@@ -190,6 +190,17 @@ pub(super) fn frame(
     ctx: &egui::Context,
     events: Vec<egui::Event>,
 ) -> Vec<(String, egui::Rect)> {
+    frame_at(app, ctx, None, events)
+}
+
+/// `frame` at the clock time `time` (seconds), for what depends on it (the search debounce,
+/// the folder sweep).
+pub(super) fn frame_at(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    time: Option<f64>,
+    events: Vec<egui::Event>,
+) -> Vec<(String, egui::Rect)> {
     fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match shape {
             egui::Shape::Text(t) => out.push((
@@ -204,6 +215,7 @@ pub(super) fn frame(
     let input = egui::RawInput {
         screen_rect: Some(screen),
         events,
+        time,
         ..Default::default()
     };
     let output = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_file_browser(ui));
@@ -217,6 +229,25 @@ pub(super) fn frame(
 
 pub(super) fn lists(texts: &[(String, egui::Rect)], needle: &str) -> bool {
     texts.iter().any(|(text, _)| text.contains(needle))
+}
+
+/// Types `query` into the Samples filter, applies it at once (Enter's rule) and draws frames
+/// until the libraries' indexes have arrived; returns the last frame's texts.
+pub(super) fn search_for(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    query: &str,
+) -> Vec<(String, egui::Rect)> {
+    *app.browser_filters.get_mut(LeftTab::Samples) = query.to_string();
+    app.browser_filters.settle_samples(ctx, 0.0, true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let texts = frame(app, ctx, Vec::new());
+        if !lists(&texts, "Indexing") || std::time::Instant::now() > deadline {
+            return texts;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// The search covers a library the user collapsed (its
@@ -262,11 +293,8 @@ fn a_search_lists_a_collapsed_librarys_samples_and_leaves_it_collapsed() {
         "collapsed by the click"
     );
 
-    app.browser_filters
-        .get_mut(LeftTab::Samples)
-        .push_str("kick");
     assert!(
-        lists(&frame(&mut app, &ctx, Vec::new()), "kick_drum"),
+        lists(&search_for(&mut app, &ctx, "kick"), "kick_drum"),
         "the search lists the collapsed library's sample"
     );
 

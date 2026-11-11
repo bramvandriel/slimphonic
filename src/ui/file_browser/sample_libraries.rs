@@ -1,6 +1,7 @@
 //! Sample libraries: `SampleLibrary`, path remapping, the cached directory listing, the Samples tab
 //! tree, the libraries manager window and its edits.
 
+use super::sample_search::{SampleSearch, SearchResult};
 use super::*;
 use crate::ui::widgets::icon_label_after;
 use crate::ui::widgets::MenuUntilClosedExt;
@@ -52,7 +53,7 @@ fn remap_paths_under(set: &mut std::collections::HashSet<PathBuf>, old: &Path, n
 /// (subdirectories, sample files) directly inside `dir`, sorted. One
 /// real filesystem read; the Samples tab only ever goes through
 /// `SampleDirCache`, never calls this per frame.
-fn read_dir_listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+pub(super) fn read_dir_listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut dirs = Vec::new();
     let mut wavs = Vec::new();
     if let Ok(read_dir) = std::fs::read_dir(dir) {
@@ -97,19 +98,21 @@ struct CachedDirListing {
 /// touches the filesystem: re-listing each expanded folder per frame
 /// (a `read_dir` plus one `stat` per entry) measured ~6 ms per folder on
 /// a FUSE-mounted sample pack, and every animated scroll or held arrow
-/// key paid that on every frame. Freshness comes from a once-a-second
+/// key paid that on every frame. Freshness comes from a four-second
 /// mtime sweep of the folders on screen, plus explicit `clear`s where
-/// the app itself renames or deletes samples.
+/// the app itself renames or deletes samples. Search mode does not walk these listings: it
+/// reads the per-library name index in `search`, which this cache keeps current too.
 #[derive(Default)]
 pub(crate) struct SampleDirCache {
     entries: std::collections::HashMap<PathBuf, CachedDirListing>,
     /// `ui.input().time` of the last mtime sweep.
     last_refresh: f64,
+    pub(crate) search: SampleSearch,
 }
 
 impl SampleDirCache {
     /// How often `refresh` actually stats the on-screen folders.
-    const REFRESH_INTERVAL_SECS: f64 = 1.0;
+    const REFRESH_INTERVAL_SECS: f64 = 4.0;
 
     /// (subdirectories, sample files) of `dir`, listing it on first use.
     pub(crate) fn listing(&mut self, dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -121,26 +124,12 @@ impl SampleDirCache {
         (entry.dirs.clone(), entry.wavs.clone())
     }
 
-    /// Every sample file anywhere under `root`, sorted, for search mode;
-    /// walked through the same per-folder cache so the sweep keeps it
-    /// fresh too.
-    pub(crate) fn files_under(&mut self, root: &Path) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(dir) = pending.pop() {
-            let (dirs, wavs) = self.listing(&dir);
-            out.extend(wavs);
-            pending.extend(dirs);
-        }
-        crate::natural_order::sort_paths(&mut out);
-        out
-    }
-
-    /// Once per `REFRESH_INTERVAL_SECS`: re-list any drawn folder whose
-    /// mtime moved (or that vanished), and forget the ones not drawn
-    /// since the previous sweep. Call once per frame with the frame time.
-    pub(crate) fn refresh(&mut self, now: f64) {
-        if now - self.last_refresh < Self::REFRESH_INTERVAL_SECS {
+    /// Every 4 s while `idle` (nothing playing or recording): re-list any tree folder whose
+    /// mtime moved (or that vanished), and forget the ones not drawn since the previous
+    /// sweep. A moved folder makes its library's search index rebuild. Call once per frame
+    /// with the frame time.
+    pub(crate) fn refresh(&mut self, now: f64, idle: bool) {
+        if !idle || now - self.last_refresh < Self::REFRESH_INTERVAL_SECS {
             return;
         }
         self.last_refresh = now;
@@ -149,13 +138,27 @@ impl SampleDirCache {
             if Self::modified(dir) != entry.modified {
                 *entry = Self::list(dir);
                 entry.used = true;
+                self.search.mark_stale_under(dir);
             }
         }
+    }
+
+    /// A library's Rescan entry: forget what is cached under `root`; its folders and its
+    /// search index are read again.
+    pub(crate) fn rescan(&mut self, root: &Path) {
+        self.entries.retain(|dir, _| !dir.starts_with(root));
+        self.search.mark_stale_under(root);
+    }
+
+    /// The ranked files under `root` matching `query`, from the library's index.
+    pub(crate) fn search(&mut self, ctx: &egui::Context, root: &Path, query: &str) -> SearchResult {
+        self.search.search(ctx, root, query)
     }
 
     /// Forget everything; the next frame re-lists what it draws.
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.search.mark_all_stale();
     }
 
     /// Whether `path` is a folder row the tree drew, answered from the
@@ -265,27 +268,25 @@ impl SlimphonicApp {
         scroll_to_selection: bool,
     ) {
         let root = root.to_path_buf();
-        if search_active(self.browser_filters.get(self.left_tab)) {
-            let all = self.sample_dir_cache.files_under(&root);
-            let wavs: Vec<PathBuf> =
-                filter_and_rank(&all, self.browser_filters.get(self.left_tab), |p| {
-                    p.file_name().and_then(|s| s.to_str()).unwrap_or("")
-                })
-                .into_iter()
-                .cloned()
-                .collect();
-            for wav in &wavs {
-                // Show the subfolder path to tell same-named files apart.
-                let display = wav.strip_prefix(&root).unwrap_or(wav).display().to_string();
-                self.draw_sample_file_row(
-                    ui,
-                    wav,
-                    order,
-                    0.0,
-                    &display,
-                    &display,
-                    scroll_to_selection,
-                );
+        let query = self.browser_filters.applied(self.left_tab).to_string();
+        if search_active(&query) {
+            match self.sample_dir_cache.search(ui.ctx(), &root, &query) {
+                SearchResult::Indexing => {
+                    ui.weak("Indexing…");
+                }
+                SearchResult::Hits(hits) => {
+                    for hit in hits.iter() {
+                        self.draw_sample_file_row(
+                            ui,
+                            &hit.path,
+                            order,
+                            0.0,
+                            &hit.display,
+                            &hit.display,
+                            scroll_to_selection,
+                        );
+                    }
+                }
             }
         } else {
             self.draw_sample_tree_node(ui, &root, 0, expanded, order, scroll_to_selection);
@@ -551,7 +552,17 @@ impl SlimphonicApp {
             dialog,
             &rows,
         );
+        let added: Vec<PathBuf> = edits
+            .iter()
+            .filter_map(|e| match e {
+                super::super::library_dialog::LibraryEdit::Add { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
         self.apply_sample_library_edits(edits);
+        for root in &added {
+            self.sample_dir_cache.search.index(ctx, root);
+        }
         if close {
             self.sample_library_manager = None;
         }

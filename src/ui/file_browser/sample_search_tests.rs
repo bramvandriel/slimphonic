@@ -1,0 +1,201 @@
+//! Test-only: the Samples search through real frames: the memo, the debounce, the folder
+//! sweep, Rescan and the first search's "Indexing…".
+
+use super::navigation_tests::{frame, frame_at, lists, search_for};
+use super::*;
+use crate::app_samples::sample_clip_instance_tests::write_test_wav;
+
+/// A library folder under the system temp dir, removed when the rig drops.
+struct Rig(PathBuf);
+
+impl Rig {
+    fn new(tag: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "slimphonic_sample_search_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+
+    fn wav(&self, name: &str) {
+        write_test_wav(&self.0.join(name), 44100, 441);
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn app_with_library(rig: &Rig, ctx: &egui::Context) -> SlimphonicApp {
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    app.left_tab = LeftTab::Samples;
+    app.sample_libraries = vec![SampleLibrary::new("Drums".into(), rig.0.clone())];
+    app
+}
+
+fn key(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn an_unchanged_query_does_no_work_on_later_frames() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("memo");
+        rig.wav("kick_drum.wav");
+        let ctx = crate::fonts::context();
+        let mut app = app_with_library(&rig, &ctx);
+        assert!(lists(&search_for(&mut app, &ctx, "kick"), "kick_drum"));
+        let ranks = app.sample_dir_cache.search.ranks;
+        assert_eq!(ranks, 1, "ranked once for the one query");
+        for _ in 0..5 {
+            assert!(lists(&frame(&mut app, &ctx, Vec::new()), "kick_drum"));
+        }
+        assert_eq!(app.sample_dir_cache.search.ranks, ranks);
+        assert!(
+            !app.sample_dir_cache.is_folder_row(&rig.0),
+            "a search lists no folder through the tree cache"
+        );
+    });
+}
+
+#[test]
+fn typing_applies_the_query_200_ms_after_the_last_key_and_at_once_on_enter() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("debounce");
+        rig.wav("kick_drum.wav");
+        let ctx = crate::fonts::context();
+        let mut app = app_with_library(&rig, &ctx);
+        let applied =
+            |app: &SlimphonicApp| app.browser_filters.applied(LeftTab::Samples).to_string();
+
+        frame_at(&mut app, &ctx, Some(1.0), Vec::new());
+        app.browser_filters
+            .get_mut(LeftTab::Samples)
+            .push_str("kic");
+        frame_at(&mut app, &ctx, Some(1.1), Vec::new());
+        assert_eq!(applied(&app), "", "typed, not yet applied");
+        app.browser_filters.get_mut(LeftTab::Samples).push('k');
+        frame_at(&mut app, &ctx, Some(1.25), Vec::new());
+        assert_eq!(applied(&app), "", "another key restarts the wait");
+        frame_at(&mut app, &ctx, Some(1.4), Vec::new());
+        assert_eq!(applied(&app), "", "150 ms after the last key");
+        frame_at(&mut app, &ctx, Some(1.46), Vec::new());
+        assert_eq!(applied(&app), "kick", "210 ms after the last key");
+
+        app.browser_filters.get_mut(LeftTab::Samples).push('x');
+        frame_at(&mut app, &ctx, Some(2.0), Vec::new());
+        assert_eq!(applied(&app), "kick");
+        frame_at(&mut app, &ctx, Some(2.01), vec![key(egui::Key::Enter)]);
+        assert_eq!(applied(&app), "kickx", "Enter applies at once");
+    });
+}
+
+#[test]
+fn the_folder_sweep_runs_every_4_seconds_only_while_idle_and_only_for_tree_folders() {
+    let rig = Rig::new("sweep");
+    rig.wav("one.wav");
+    let tree = rig.0.join("tree");
+    let hidden = rig.0.join("searched_only");
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::create_dir_all(&hidden).unwrap();
+    let mut cache = SampleDirCache::default();
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(30));
+    let wavs = |cache: &mut SampleDirCache, dir: &Path| cache.listing(dir).1.len();
+
+    assert_eq!(wavs(&mut cache, &tree), 0);
+    pause();
+    write_test_wav(&tree.join("a.wav"), 44100, 441);
+    cache.refresh(100.0, false);
+    assert_eq!(wavs(&mut cache, &tree), 0, "playing: no sweep");
+    cache.refresh(100.0, true);
+    assert_eq!(
+        wavs(&mut cache, &tree),
+        1,
+        "idle: the changed folder is read again"
+    );
+
+    pause();
+    write_test_wav(&tree.join("b.wav"), 44100, 441);
+    cache.refresh(102.0, true);
+    assert_eq!(wavs(&mut cache, &tree), 1, "2 s later: too soon");
+    cache.refresh(104.1, true);
+    assert_eq!(wavs(&mut cache, &tree), 2, "4 s later: swept");
+
+    // A folder not drawn since the last sweep is dropped, not read.
+    pause();
+    write_test_wav(&tree.join("c.wav"), 44100, 441);
+    cache.refresh(108.2, true);
+    assert_eq!(
+        wavs(&mut cache, &tree),
+        3,
+        "drawn since the last sweep: kept and swept"
+    );
+    cache.refresh(112.3, true);
+    cache.refresh(116.4, true);
+    assert!(!cache.is_folder_row(&tree), "not drawn since: forgotten");
+    assert!(!cache.is_folder_row(&hidden), "a search never lists it");
+}
+
+#[test]
+fn rescan_finds_a_new_file_and_a_search_shows_it() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("rescan");
+        rig.wav("kick_one.wav");
+        let ctx = crate::fonts::context();
+        let mut app = app_with_library(&rig, &ctx);
+        assert!(lists(&search_for(&mut app, &ctx, "kick"), "kick_one"));
+        rig.wav("kick_two.wav");
+        assert!(
+            !lists(&frame(&mut app, &ctx, Vec::new()), "kick_two"),
+            "nothing watches the folder"
+        );
+        app.sample_dir_cache.rescan(&rig.0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut texts = frame(&mut app, &ctx, Vec::new());
+        while !lists(&texts, "kick_two") && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            texts = frame(&mut app, &ctx, Vec::new());
+        }
+        assert!(lists(&texts, "kick_two"), "{texts:?}");
+        assert!(lists(&texts, "kick_one"));
+    });
+}
+
+#[test]
+fn the_first_search_shows_indexing_and_then_the_results() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("indexing");
+        rig.wav("kick_drum.wav");
+        let ctx = crate::fonts::context();
+        let mut app = app_with_library(&rig, &ctx);
+        *app.browser_filters.get_mut(LeftTab::Samples) = "kick".into();
+        app.browser_filters.settle_samples(&ctx, 0.0, true);
+        let first = frame(&mut app, &ctx, Vec::new());
+        assert!(lists(&first, "Indexing"), "{first:?}");
+        assert!(!lists(&first, "kick_drum"));
+        let done = search_for(&mut app, &ctx, "kick");
+        assert!(!lists(&done, "Indexing"));
+        assert!(lists(&done, "kick_drum"));
+        assert!(!app.sample_dir_cache.search.is_indexing());
+    });
+}
+
+#[test]
+fn a_symlink_back_up_the_tree_is_indexed_once_and_the_walk_ends() {
+    let rig = Rig::new("loop");
+    std::fs::create_dir_all(rig.0.join("a")).unwrap();
+    rig.wav("a/kick.wav");
+    std::os::unix::fs::symlink(&rig.0, rig.0.join("a/up")).unwrap();
+    let files = super::sample_search::scan(&rig.0);
+    assert_eq!(files.len(), 1, "the looped folder is walked once");
+}

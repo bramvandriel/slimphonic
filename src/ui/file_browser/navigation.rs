@@ -2,6 +2,7 @@
 //! the selected-row fill, and the search ranking and file stepping the tabs share.
 
 use super::*;
+use std::borrow::Cow;
 
 /// One row of a plugin tab's flattened keyboard-nav `order`: a catalogue entry or an
 /// actionable item. Generic so the Instruments and Effects tabs share it.
@@ -130,14 +131,30 @@ pub(super) fn filter_and_rank<'a, T>(
     if !search_active(query) {
         return items.iter().collect();
     }
-    let q = query.to_lowercase();
+    rank_matches(
+        items,
+        &query.to_lowercase(),
+        |item| Cow::Owned(name_of(item).to_lowercase()),
+        &name_of,
+    )
+}
+
+/// The ranking itself, for names already lowercased (`lower_of`) so a search over an index
+/// lowercases nothing: prefix matches of `query_lower` first, then the rest that contain it,
+/// each group in natural order of `name_of`.
+pub(super) fn rank_matches<'a, T>(
+    items: &'a [T],
+    query_lower: &str,
+    lower_of: impl Fn(&T) -> Cow<str>,
+    name_of: impl Fn(&T) -> &str,
+) -> Vec<&'a T> {
     let mut prefix: Vec<&T> = Vec::new();
     let mut contains: Vec<&T> = Vec::new();
     for item in items {
-        let name = name_of(item).to_lowercase();
-        if name.starts_with(&q) {
+        let name = lower_of(item);
+        if name.starts_with(query_lower) {
             prefix.push(item);
-        } else if name.contains(&q) {
+        } else if name.contains(query_lower) {
             contains.push(item);
         }
     }
