@@ -2768,7 +2768,7 @@ impl SlimphonicApp {
     /// Renames a sample file in place to `desired` (extension included),
     /// updating every `sample_path` and library `path` pointing at it.
     /// `Err` (nothing touched) if `desired` is empty, exists, or the
-    /// rename fails.
+    /// rename fails. One app undo step (`rename_on_disk_with_undo`).
     pub(crate) fn rename_sample_file(
         &mut self,
         old_path: &Path,
@@ -2791,7 +2791,7 @@ impl SlimphonicApp {
         if new_path.exists() {
             return Err(format!("{desired} already exists."));
         }
-        std::fs::rename(old_path, &new_path).map_err(|e| e.to_string())?;
+        self.rename_on_disk_with_undo(old_path, &new_path)?;
         for track in &mut self.tracks {
             if let InstrumentSlot::Plugin(handle) = &track.slot {
                 let mut sample_path = handle.sample_path.lock_ignore_poison();
@@ -2853,7 +2853,7 @@ impl SlimphonicApp {
         if new_dir.exists() {
             return Err(format!("{desired} already exists."));
         }
-        std::fs::rename(old_dir, &new_dir).map_err(|e| e.to_string())?;
+        self.rename_on_disk_with_undo(old_dir, &new_dir)?;
         let remap = |p: &Path| crate::ui::remap_path(p, old_dir, &new_dir);
         for track in &mut self.tracks {
             if let InstrumentSlot::Plugin(handle) = &track.slot {
@@ -2868,13 +2868,21 @@ impl SlimphonicApp {
                 clip.path = moved;
             }
         }
+        self.follow_sample_move(old_dir, &new_dir);
+        Ok(new_dir)
+    }
+
+    /// Everything the Browser stores about a path that moved on disk (library roots, open
+    /// folders, the selection) follows it; the one rule for a rename and for its undo and redo.
+    pub(crate) fn follow_sample_move(&mut self, old: &Path, new: &Path) {
+        let remap = |p: &Path| crate::ui::remap_path(p, old, new);
         let mut roots_moved = false;
         for library in &mut self.sample_libraries {
             if let Some(moved) = remap(&library.root) {
                 library.root = moved;
                 roots_moved = true;
             }
-            library.remap_expanded(old_dir, &new_dir);
+            library.remap_expanded(old, new);
         }
         if roots_moved {
             self.persist_sample_libraries();
@@ -2882,9 +2890,6 @@ impl SlimphonicApp {
         if let Some(moved) = self.browser_selection.sample.as_deref().and_then(remap) {
             self.browser_selection.sample = Some(moved);
         }
-        self.sample_dir_cache.clear();
-        self.preview_decoder.clear();
-        Ok(new_dir)
     }
 }
 

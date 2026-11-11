@@ -106,6 +106,7 @@ Paths are relative to `src/`.
 | `app_routing.rs` | Routing edits: adding a connection through the one cycle check; the Bus and Group delete dialogs. |
 | `app_samples.rs` | Sample clip/instance lifecycle (`SampleLibraryClip`/`SampleClipInstance`) and the Sampler loading paths. |
 | `app_samples/cleanup_undo_tests.rs` | Test-only: Clean Up Unused WAVs as an undo step (park, undo, redo, purge on close). |
+| `app_samples/rename_undo_tests.rs` | Test-only: a sample file or folder rename as an undo step (move back, move forward, the blocked case). |
 | `app_samples/playback_tests.rs` | Test-only: a placed sample clip played by the whole app on the fake backend. |
 | `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the `[smoke]` line, closes normally. |
 | `app_tracks.rs` | Track, instrument and effect lifecycle; the plugin-editor window lifecycle and one-editor policy (`open_editor`, `close_editor`). |

@@ -443,8 +443,6 @@ impl SlimphonicApp {
                     match self.rename_sample_file(wav, &desired) {
                         Ok(()) => {
                             self.renames.sample_rename.finish();
-                            self.sample_dir_cache.clear();
-                            self.preview_decoder.clear();
                         }
                         Err(e) => self.status.error(e),
                     }

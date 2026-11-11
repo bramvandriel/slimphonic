@@ -1714,6 +1714,8 @@ pub(crate) mod sample_clip_instance_tests {
 mod cleanup_undo_tests;
 #[cfg(test)]
 mod playback_tests;
+#[cfg(test)]
+mod rename_undo_tests;
 
 #[cfg(test)]
 mod wav_meta_tests {

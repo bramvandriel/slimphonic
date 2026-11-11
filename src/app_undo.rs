@@ -153,6 +153,10 @@ pub(crate) struct AppSnapshot {
     /// restores (empty in every other checkpoint): written as user edits, and the
     /// values they replaced go to the reverse step (`restore_params`).
     params: Vec<(crate::parameters::ParameterId, f32)>,
+    /// A sample file or folder rename on disk, `(from, to)`: crossing this checkpoint, in
+    /// either direction, moves `from` to `to` first (`move_on_disk`). The other checkpoints
+    /// name files as they stand, so none is rewritten.
+    disk_move: Option<(PathBuf, PathBuf)>,
 }
 
 /// The project-wide values that have no track to live on. Master volume and pan travel
@@ -511,6 +515,7 @@ impl SlimphonicApp {
             song: self.song_settings(),
             parked_samples: self.save.parked_samples.clone(),
             params: Vec::new(),
+            disk_move: None,
         }
     }
 
@@ -1287,10 +1292,61 @@ impl SlimphonicApp {
         }
     }
 
+    /// Crosses `snapshot`'s disk move, if it has one, and gives `current` the way back. On a
+    /// failure (the name taken, the file moved or deleted outside the app) the status bar says
+    /// so and `false` is returned with nothing touched.
+    fn move_on_disk(&mut self, snapshot: &AppSnapshot, current: &mut AppSnapshot) -> bool {
+        let Some((from, to)) = &snapshot.disk_move else {
+            return true;
+        };
+        // `rename` would silently replace a file on Linux.
+        let moved = if to.exists() {
+            Err(format!("{} already exists", to.display()))
+        } else {
+            std::fs::rename(from, to).map_err(|e| e.to_string())
+        };
+        if let Err(why) = moved {
+            self.status.error(format!(
+                "Can't rename {} to {}: {why}. Undo history cleared.",
+                from.display(),
+                to.display()
+            ));
+            return false;
+        }
+        current.disk_move = Some((to.clone(), from.clone()));
+        self.follow_sample_move(from, to);
+        self.sample_dir_cache.clear();
+        self.preview_decoder.clear();
+        true
+    }
+
+    /// Renames `old` to `new` on disk as an undo step of its own: undo moves it back, redo
+    /// forward (`move_on_disk`). The caller has checked `new` is free; the links are its to
+    /// update afterwards.
+    pub(crate) fn rename_on_disk_with_undo(
+        &mut self,
+        old: &Path,
+        new: &Path,
+    ) -> Result<(), String> {
+        let mut snapshot = self.snapshot_tracks();
+        snapshot.disk_move = Some((new.to_path_buf(), old.to_path_buf()));
+        std::fs::rename(old, new).map_err(|e| e.to_string())?;
+        self.push_app_undo_snapshot(snapshot);
+        self.sample_dir_cache.clear();
+        self.preview_decoder.clear();
+        Ok(())
+    }
+
     pub(crate) fn undo(&mut self) {
         self.commit_param_gesture();
         if let Some(snapshot) = self.app_undo_stack.pop() {
             let mut current = self.snapshot_tracks();
+            if !self.move_on_disk(&snapshot, &mut current) {
+                // The state stays as it is, and every older step names files that
+                // stand differently now.
+                self.app_undo_stack.clear();
+                return;
+            }
             // Before the restore, which may report a problem of its own.
             self.status.info("Undo");
             self.restore_snapshot(snapshot, &mut current);
@@ -1306,6 +1362,10 @@ impl SlimphonicApp {
         self.commit_param_gesture();
         if let Some(snapshot) = self.app_redo_stack.pop() {
             let mut current = self.snapshot_tracks();
+            if !self.move_on_disk(&snapshot, &mut current) {
+                self.app_redo_stack.clear();
+                return;
+            }
             self.status.info("Redo");
             self.restore_snapshot(snapshot, &mut current);
             // The restored links are read by this frame's gates, before the per-frame pass.
