@@ -198,7 +198,6 @@ fn live_devices_lists_the_server() {
 
 mod process_body {
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::mpsc::channel;
     use std::sync::Arc;
 
     use crate::audio_backend::jack::callbacks::{
@@ -265,7 +264,7 @@ mod process_body {
 
     fn rig(process: Box<dyn Process>) -> (AudioSide, Shared, Arc<Events>) {
         let events = Arc::new(Events::default());
-        let (tid_tx, _rx) = channel();
+        let (tid_tx, _rx) = crate::rt_priority::tid_channel();
         let audio = AudioSide {
             process,
             interleaved: vec![0.0; MAX_BLOCK_FRAMES * OUT_CHANNELS],
@@ -900,7 +899,6 @@ mod stream_on_fake_server {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::ffi::{c_char, c_int, c_ulong, c_void};
-    use std::sync::mpsc::channel;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -982,7 +980,7 @@ mod stream_on_fake_server {
             library_path: String::new(),
         }));
         let handle = 0x10 as JackClient;
-        let (tid_tx, _rx) = channel();
+        let (tid_tx, _rx) = crate::rt_priority::tid_channel();
         let state = Box::new(ProcessState::new(
             Shared::new(Arc::new(FrameClock::default()), Arc::new(Quiet), 48_000),
             Box::new(Silent),
@@ -1045,7 +1043,6 @@ mod extra_outputs {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::ffi::{c_char, c_int, c_ulong, c_void, CStr};
-    use std::sync::mpsc::channel;
     use std::sync::Arc;
 
     use super::{name, resolve, table, REQUIRED};
@@ -1119,7 +1116,7 @@ mod extra_outputs {
     }
 
     fn rig() -> (AudioSide, Shared) {
-        let (tid_tx, _rx) = channel();
+        let (tid_tx, _rx) = crate::rt_priority::tid_channel();
         let audio = AudioSide {
             process: Box::new(Writes),
             interleaved: vec![0.0; MAX_BLOCK_FRAMES * OUT_CHANNELS],

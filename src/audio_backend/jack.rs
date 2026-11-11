@@ -137,7 +137,7 @@ impl JackBackend {
             client.register_port("out_1", api::PORT_IS_OUTPUT)?,
             client.register_port("out_2", api::PORT_IS_OUTPUT)?,
         ];
-        let (tid_tx, tid_rx) = std::sync::mpsc::channel::<i32>();
+        let (tid_tx, tid_rx) = crate::rt_priority::tid_channel();
         let state = Box::new(ProcessState::new(
             Shared::new(clock, events, rate),
             process,

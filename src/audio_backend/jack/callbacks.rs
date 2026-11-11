@@ -4,13 +4,12 @@
 //! never allocates.
 
 use std::ffi::{c_int, c_void};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
 
 use super::api::{self, jack_latency_range_t, LATENCY_CAPTURE, LATENCY_PLAYBACK};
 use super::client::Client;
 use super::stream::{AudioSide, ProcessState, Shared, MAX_BLOCK_FRAMES, OUT_CHANNELS};
-use crate::audio_backend::{frames_to_ns, run_block, BlockTiming, ExtraOutputs};
+use crate::audio_backend::{frames_to_ns, run_block_caught, BlockTiming, ExtraOutputs};
 use crate::platform::rt::current_thread_id;
 use crate::rt_priority::enable_flush_denormals;
 
@@ -188,7 +187,7 @@ fn process_cycle(state: &ProcessState, nframes: u32) -> c_int {
     // SAFETY: this is the process callback.
     let audio = unsafe { state.audio() };
     if !audio.tid_sent {
-        let _ = audio.tid_tx.send(current_thread_id());
+        let _ = audio.tid_tx.try_send(current_thread_id());
         audio.tid_sent = true;
         enable_flush_denormals();
     }
@@ -325,18 +324,16 @@ pub fn render_cycle(
         ..
     } = audio;
     let block = &mut interleaved[..frames * OUT_CHANNELS];
-    let rendered = catch_unwind(AssertUnwindSafe(|| {
-        run_block(
-            &mut **process,
-            &shared.clock,
-            block,
-            OUT_CHANNELS,
-            shared.sample_rate,
-            timing,
-            extra,
-        );
-    }));
-    if rendered.is_err() {
+    let rendered = run_block_caught(
+        &mut **process,
+        &shared.clock,
+        block,
+        OUT_CHANNELS,
+        shared.sample_rate,
+        timing,
+        extra,
+    );
+    if !rendered {
         left.fill(0.0);
         right.fill(0.0);
         shared.events.shutdown(PANICKED);

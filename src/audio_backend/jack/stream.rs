@@ -9,7 +9,7 @@
 use std::cell::UnsafeCell;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,7 +35,7 @@ pub struct AudioSide {
     /// `MAX_BLOCK_FRAMES * OUT_CHANNELS` samples, never resized.
     pub interleaved: Vec<f32>,
     pub tid_sent: bool,
-    pub tid_tx: Sender<i32>,
+    pub tid_tx: SyncSender<i32>,
 }
 
 /// What any callback may read or write: atomics and handles, no interior the process
@@ -117,7 +117,7 @@ impl ProcessState {
     pub fn new(
         shared: Shared,
         process: Box<dyn Process>,
-        tid_tx: Sender<i32>,
+        tid_tx: SyncSender<i32>,
         api: &'static JackApi,
         client: super::api::JackClient,
         ports: [JackPort; OUT_CHANNELS],

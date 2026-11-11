@@ -1004,7 +1004,7 @@ impl AudioEngine {
     /// where no further audio block may come to deliver the note-offs.
     /// Bumps the generation, then polls each track's acknowledgement every
     /// 2 ms, for at most `timeout`, stopping early once the callback's
-    /// heartbeat hasn't moved for 50 ms (the stream is dead). Tracks that
+    /// heartbeat hasn't moved for `stream_dead_after` (the stream is dead). Tracks that
     /// didn't acknowledge get `TrackHandle::reset_offline`.
     pub fn reset_all_and_wait(&self, timeout: std::time::Duration) {
         let target = self.shared.reset_generation.fetch_add(1, Ordering::Release) + 1;
@@ -1324,17 +1324,32 @@ fn wait_for_reset_acks(
     tracks.iter().filter(pending).cloned().collect()
 }
 
+/// The running stream's block period in ns, stored by the callback each block. One engine
+/// runs at a time; a second one in a test only moves the bound within `stream_dead_after`.
+static BLOCK_PERIOD_NS: AtomicU64 = AtomicU64::new(0);
+
+/// How long a stalled heartbeat must stand still before the stream counts as dead: 50 ms, or
+/// three block periods when blocks are longer (a 4096-frame JACK block is 85 ms).
+fn stream_dead_after() -> std::time::Duration {
+    dead_after_for_block_period(BLOCK_PERIOD_NS.load(Ordering::Relaxed))
+}
+
+pub(crate) fn dead_after_for_block_period(period_ns: u64) -> std::time::Duration {
+    const FLOOR: std::time::Duration = std::time::Duration::from_millis(50);
+    FLOOR.max(std::time::Duration::from_nanos(period_ns.saturating_mul(3)))
+}
+
 /// Polls `done` every `poll` until it holds (returns `true`), `timeout`
-/// passed, or the callback's `heartbeat` stood still for 50 ms (no audio
-/// block is coming). For a GUI-side wait on something only the audio
-/// thread does.
+/// passed, or the callback's `heartbeat` stood still for `stream_dead_after`
+/// (no audio block is coming). For a GUI-side wait on something only the
+/// audio thread does.
 pub(crate) fn wait_while_callback_runs(
     heartbeat: &AtomicU64,
     timeout: std::time::Duration,
     poll: std::time::Duration,
     mut done: impl FnMut() -> bool,
 ) -> bool {
-    const STREAM_DEAD_AFTER: std::time::Duration = std::time::Duration::from_millis(50);
+    let dead_after = stream_dead_after();
     let start = std::time::Instant::now();
     let mut last_beat = heartbeat.load(Ordering::Relaxed);
     let mut last_beat_at = start;
@@ -1348,7 +1363,7 @@ pub(crate) fn wait_while_callback_runs(
             last_beat = beat;
             last_beat_at = now;
         }
-        if now - start >= timeout || now - last_beat_at >= STREAM_DEAD_AFTER {
+        if now - start >= timeout || now - last_beat_at >= dead_after {
             return false;
         }
         std::thread::sleep(poll);
@@ -1403,6 +1418,10 @@ impl Process for EngineProcess {
             drift,
         } = self;
         let (out_channels, sample_rate) = (block.out_channels, block.sample_rate);
+        BLOCK_PERIOD_NS.store(
+            block.frames as u64 * 1_000_000_000 / sample_rate.max(1) as u64,
+            Ordering::Relaxed,
+        );
         // Read only with the cause log on and no render running.
         let logging = shared.cost_log.is_some() && !shared.render.is_active();
         let process_start = logging.then(std::time::Instant::now);

@@ -271,6 +271,16 @@ fn found_or_raised(tid: i32, role: RtRole, exact: Option<u32>) -> RtOutcome {
     }
 }
 
+/// The channel a callback hands its thread id over. Bounded, so its buffer exists before the
+/// first callback and `try_send` allocates nothing there (an unbounded `channel` allocates its
+/// first block on the first send).
+pub(crate) fn tid_channel() -> (
+    std::sync::mpsc::SyncSender<i32>,
+    std::sync::mpsc::Receiver<i32>,
+) {
+    std::sync::mpsc::sync_channel(1)
+}
+
 /// Raises the audio thread to real-time scheduling, on a helper thread:
 /// cpal owns the callback thread (its id arrives via `tid_rx` on the
 /// first callback) and the RealtimeKit D-Bus round trip has no bounded

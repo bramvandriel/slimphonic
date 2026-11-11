@@ -220,6 +220,36 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
     );
 }
 
+/// A Bus fed by 40 tracks keeps 40 incoming edges: the first block must not grow that list.
+#[test]
+fn mix_callback_does_not_allocate_when_a_bus_is_fed_by_forty_tracks() {
+    let bus = TrackHandle::new(0);
+    bus.set_routes_to_master(true);
+    let mut tracks = vec![bus.clone()];
+    for id in 1..=40 {
+        let source = TrackHandle::new(id);
+        source.set_instrument(Some(Box::new(ConstantInstrument)));
+        source.set_route_targets(vec![(bus.clone(), 100.0)]);
+        tracks.push(source);
+    }
+    let harness = MixHarness::new(tracks);
+    harness.playing.store(true, Ordering::Relaxed);
+    let mut scratch = BlockScratch::new(256);
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    harness.render_into(&mut scratch);
+    assert_eq!(
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count()
+        ),
+        before,
+        "(allocations, frees) in the first block of a 40-track fan-in"
+    );
+}
+
 /// Step 4.2: with every buffer pre-sized, not even the *first* block
 /// (a full `MAX_BLOCK_FRAMES` one, with notes, a route into a bus,
 /// track automation and a live input) allocates or frees, and neither

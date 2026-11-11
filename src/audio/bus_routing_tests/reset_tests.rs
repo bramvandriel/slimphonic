@@ -143,6 +143,16 @@ fn waiting_for_acks_gives_up_early_on_a_dead_stream() {
 }
 
 #[test]
+fn a_stream_counts_as_dead_after_three_block_periods_but_never_under_50_ms() {
+    let ms = std::time::Duration::from_millis;
+    assert_eq!(crate::audio::dead_after_for_block_period(0), ms(50));
+    assert_eq!(crate::audio::dead_after_for_block_period(5_333_333), ms(50));
+    // A 4096-frame block at 48 kHz is 85.3 ms.
+    let long = 4096 * 1_000_000_000 / 48_000;
+    assert!(crate::audio::dead_after_for_block_period(long) > ms(250));
+}
+
+#[test]
 fn reset_offline_resets_and_renders_once_off_the_calling_thread() {
     let (track, calls) = spy_track(1);
     track.note_on(60, 100);

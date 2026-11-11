@@ -165,8 +165,9 @@ impl TaskScratch {
 /// Tracks the routing scratch is sized for up front. More grows it once,
 /// on the audio thread: rare enough to accept.
 pub(super) const ROUTING_TRACKS_RESERVED: usize = 64;
-/// Routes (and sidechain edges) per track the scratch is sized for.
-pub(super) const ROUTING_EDGES_RESERVED: usize = 16;
+/// Routes (and sidechain edges) per track the scratch is sized for: one to every other track
+/// the scratch is sized for, so no fan-in or fan-out within them grows an edge list.
+pub(super) const ROUTING_EDGES_RESERVED: usize = ROUTING_TRACKS_RESERVED;
 /// Automated targets the pass is sized for up front. More grows it once, on the audio
 /// thread: rare enough to accept.
 pub(super) const AUTOMATION_TARGETS_RESERVED: usize = 256;

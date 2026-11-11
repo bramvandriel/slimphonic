@@ -728,6 +728,32 @@ pub(crate) fn run_block(
     });
 }
 
+/// [`run_block`] behind `catch_unwind`: `false` when the block panicked (the caller silences
+/// its output and reports the stream dead). A panic must not unwind into the backend's C
+/// callback frames.
+pub(crate) fn run_block_caught(
+    process: &mut dyn Process,
+    clock: &FrameClock,
+    output: &mut [f32],
+    out_channels: usize,
+    sample_rate: u32,
+    timing: BlockTiming,
+    extra_outputs: ExtraOutputs<'_>,
+) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_block(
+            process,
+            clock,
+            output,
+            out_channels,
+            sample_rate,
+            timing,
+            extra_outputs,
+        );
+    }))
+    .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -775,6 +801,36 @@ mod tests {
             ExtraOutputs::empty(),
         );
         assert_eq!(probe.0, Some((None, 0, 0, 0, 0)));
+    }
+
+    #[test]
+    fn run_block_caught_reports_a_panicking_block_instead_of_unwinding() {
+        struct Panics;
+        impl Process for Panics {
+            fn process(&mut self, _: &mut DuplexBlock<'_>) {
+                panic!("a plugin bug");
+            }
+        }
+        let mut output = [0.0f32; 8];
+        let rendered = run_block_caught(
+            &mut Panics,
+            &FrameClock::default(),
+            &mut output,
+            2,
+            48_000,
+            BlockTiming::default(),
+            ExtraOutputs::empty(),
+        );
+        assert!(!rendered);
+    }
+
+    #[test]
+    fn the_thread_id_channel_takes_the_first_send_without_allocating() {
+        let (tx, rx) = crate::rt_priority::tid_channel();
+        let before = alloc_counter::thread_alloc_count();
+        tx.try_send(7).unwrap();
+        assert_eq!(alloc_counter::thread_alloc_count(), before);
+        assert_eq!(rx.recv().unwrap(), 7);
     }
 
     #[test]

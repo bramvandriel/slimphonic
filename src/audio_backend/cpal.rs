@@ -9,12 +9,12 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
 use super::{
-    run_block, AudioBackend, AudioStream, BlockTiming, DeviceInfo, ExtraOutputs, StreamCallbacks,
-    StreamFormat, StreamRequest,
+    run_block_caught, AudioBackend, AudioStream, BlockTiming, DeviceInfo, ExtraOutputs,
+    StreamCallbacks, StreamFormat, StreamRequest,
 };
 use crate::audio_input::AudioInputBackend;
 use crate::platform::rt::current_thread_id;
-use crate::rt_priority::{enable_flush_denormals, raise_audio_thread_priority_async};
+use crate::rt_priority::{enable_flush_denormals, raise_audio_thread_priority_async, tid_channel};
 
 /// See the module doc.
 pub struct CpalBackend {
@@ -115,7 +115,7 @@ impl AudioBackend for CpalBackend {
         let mut priority_tid_sent = false;
         // Priority escalation happens on the helper thread; here it's one
         // syscall and a channel send.
-        let (tid_tx, tid_rx) = std::sync::mpsc::channel::<i32>();
+        let (tid_tx, tid_rx) = tid_channel();
         raise_audio_thread_priority_async(tid_rx, None);
         // The previous callback's output timestamp and frame count, for xrun
         // detection. Fresh per stream, so the first callback after a rebuild
@@ -130,7 +130,7 @@ impl AudioBackend for CpalBackend {
                     // the same instant.
                     let callback_ns = crate::live_events::now_ns();
                     if !priority_tid_sent {
-                        let _ = tid_tx.send(current_thread_id());
+                        let _ = tid_tx.try_send(current_thread_id());
                         priority_tid_sent = true;
                         enable_flush_denormals();
                     }
@@ -158,7 +158,7 @@ impl AudioBackend for CpalBackend {
                             |d| d.as_nanos() as u64,
                         );
                     // Inputs come through the per-device captures, not here.
-                    run_block(
+                    let rendered = run_block_caught(
                         &mut *process,
                         &clock,
                         output,
@@ -174,6 +174,10 @@ impl AudioBackend for CpalBackend {
                         // Extra outputs need JACK (the trait default refuses them).
                         ExtraOutputs::empty(),
                     );
+                    if !rendered {
+                        output.fill(0.0);
+                        events.shutdown("cpal callback panicked");
+                    }
                 },
                 move |err| error_events.stream_error(&err.to_string()),
                 None,
