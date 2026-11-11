@@ -4,6 +4,7 @@
 //! pop-out window. The knob-cluster helpers live in `ui/widgets/`.
 
 mod chain_pane;
+mod control_layout;
 mod effect_window;
 mod generic_panel;
 mod header_controls;
@@ -45,6 +46,7 @@ use crate::{
 };
 
 pub(crate) use chain_pane::{effects_pane_height, instrument_editor_view};
+pub(crate) use control_layout::{control_layout, effect_knob_formats};
 #[cfg(test)]
 pub(crate) use effect_window::feed_effect_wrapper_keys;
 #[cfg(test)]
@@ -364,6 +366,9 @@ fn draw_plugin_error(ui: &mut egui::Ui, readouts: &crate::plugin_readouts::Plugi
 
 #[cfg(test)]
 mod chain_pane_tests;
+
+#[cfg(test)]
+mod control_layout_tests;
 
 #[cfg(test)]
 mod effect_window_tests;

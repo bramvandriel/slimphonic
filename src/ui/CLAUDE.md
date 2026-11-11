@@ -138,6 +138,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/effect_window_tests.rs` | Test-only: the wrapper windows: one bar and one tab rule, Claim MIDI, modal hide, owner accent. |
 | `ui/effects_ui/header_controls_tests.rs` | Test-only: the chain power toggle and the effect slot header knobs. |
 | `ui/effects_ui/generic_panel_tests.rs` | Test-only: the one generic panel: parameter order, rows, many parameters, keep-on-one-core. |
+| `ui/effects_ui/control_layout_tests.rs` | Test-only: a 5,000-parameter slot's layout built once over many frames, rebuilt after a rescan or a swap. |
 | `ui/effects_ui/chain_pane_tests.rs` | Test-only: the effect chain pane: knob tapers and the mini curve slots. |
 | `ui/effects_ui/source_pickers_tests.rs` | Test-only: the sidechain picker. |
 | `ui/effects_ui/effects_ui_tests.rs` | Test-only: undo events from the effects pane, and a pane knob's drag as one main-window undo step. |
@@ -198,6 +199,7 @@ Paths are relative to `src/`.
 | `ui/tracks/tracks_drop_zone_tests.rs` | Test-only: the header/lane drop zones and the empty-area drop. |
 | `ui/tracks/voice_info_readout_tests.rs` | Test-only: the voices-of-capacity readout text. |
 | `ui/effects_ui/generic_panel.rs` | The Generic tab: `PluginRow`, the value box, `generic_control_row`/`generic_control_list`, the CLAP parameter and global menus, `draw_generic_panel`, the keep-on-one-core row. |
+| `ui/effects_ui/control_layout.rs` | What the panels derive from a whole control list, memoized per list until `effects::control_info_generation` moves (a rescan, a swap, a new slot): the promoted control, the module grouping (`control_layout`) and the knob formats (`effect_knob_formats`). |
 | `ui/effects_ui/header_controls.rs` | The slot header knob (`draw_header_knob`), `bypass_toggle` and the chain power toggle. |
 | `ui/effects_ui/wrapper_bar.rs` | The wrapper bar: `wrapper_bar_panel`/`wrapper_bar_strip`, the tab strip, native-size caps and `wrapper_window_size`, the GUI scale and keyboard pills, the external-window button, the editor retry pill, the scale/keys/sleep/one-core pick appliers. |
 | `ui/effects_ui/native_gui_service.rs` | Native GUI embedding: `PluginGuiAccess`/`NativeGuiAccess`, `draw_native_gui_or_fallback`, the hidden-GUI service schedule, companion placement. |

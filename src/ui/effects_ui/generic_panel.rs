@@ -455,9 +455,10 @@ pub(super) fn generic_control_list(
     context_menu: bool,
 ) -> DrawnRows {
     let mut drawn = DrawnRows::default();
-    let visible: Vec<usize> = (0..controls.len())
-        .filter(|&i| !controls[i].flags().hidden() && !skip(i))
-        .collect();
+    let layout = control_layout(ui.ctx(), controls);
+    let shown = |members: &[usize]| members.iter().copied().filter(|&i| !skip(i)).count();
+    let visible =
+        shown(&layout.plain) + layout.modules.iter().map(|(_, m)| shown(m)).sum::<usize>();
     // Only rows in view are laid out (a plugin may have thousands: Fire has
     // 4634): a row out of view takes the height it had when last drawn
     // (remembered per row, a plain row's height until then) as empty space.
@@ -484,31 +485,21 @@ pub(super) fn generic_control_list(
         drawn.rows.push((i, row_kind(controls[i].flags())));
         drawn.rects.push(rects);
     };
-    for &i in visible
-        .iter()
-        .filter(|&&i| controls[i].meta().module.is_empty())
-    {
+    for &i in layout.plain.iter().filter(|&&i| !skip(i)) {
         row(ui, &mut drawn, i);
-    }
-    let mut modules: Vec<Arc<str>> = Vec::new();
-    for &i in &visible {
-        let module = controls[i].meta().module;
-        if !module.is_empty() && !modules.contains(&module) {
-            modules.push(module);
-        }
     }
     // Two panels in one window may share a module name.
     ui.push_id(controls.as_ptr(), |ui| {
-        for module in modules {
+        for (module, members) in &layout.modules {
+            if shown(members) == 0 {
+                continue;
+            }
             drawn.headers.push(module.to_string());
-            egui::CollapsingHeader::new(&*module)
-                .default_open(visible.len() <= MODULES_OPEN_UP_TO)
+            egui::CollapsingHeader::new(&**module)
+                .default_open(visible <= MODULES_OPEN_UP_TO)
                 .icon(plain_fold_icon)
                 .show(ui, |ui| {
-                    for &i in visible
-                        .iter()
-                        .filter(|&&i| controls[i].meta().module == module)
-                    {
+                    for &i in members.iter().filter(|&&i| !skip(i)) {
                         row(ui, &mut drawn, i);
                     }
                 });

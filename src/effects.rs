@@ -444,8 +444,35 @@ pub struct ControlInfo {
     meta: Mutex<ControlMeta>,
 }
 
+/// Bumped whenever any control is made or has its name, metadata or range replaced, so a
+/// panel can memoize what it works out from a whole control list (which control a header
+/// promotes, the knob formats, the module grouping) and redo it only after a change: a
+/// plugin's parameter rescan, a plugin swap or a new slot. Per thread in a test build, so
+/// the tests running side by side do not invalidate each other's memo.
+#[cfg(not(test))]
+static CONTROL_INFO_GENERATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+thread_local! {
+    static CONTROL_INFO_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn control_info_generation() -> u64 {
+    #[cfg(not(test))]
+    return CONTROL_INFO_GENERATION.load(Ordering::Relaxed);
+    #[cfg(test)]
+    CONTROL_INFO_GENERATION.with(|g| g.get())
+}
+
+fn bump_control_info_generation() {
+    #[cfg(not(test))]
+    CONTROL_INFO_GENERATION.fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    CONTROL_INFO_GENERATION.with(|g| g.set(g.get() + 1));
+}
+
 impl ControlInfo {
     fn new(name: &str) -> Self {
+        bump_control_info_generation();
         Self {
             name: Mutex::new(Arc::from(name)),
             meta: Mutex::new(ControlMeta::default()),
@@ -508,14 +535,15 @@ impl EffectControl {
     /// Main thread; every clone sees it.
     pub fn set_meta(&self, meta: ControlMeta) {
         *self.info.meta.lock_ignore_poison() = meta;
+        bump_control_info_generation();
     }
 
     /// A plugin's `RESCAN_INFO`: the name, metadata and range as it now
     /// declares them. Main thread; every clone sees it.
     pub fn set_info(&self, name: &str, meta: ControlMeta, min: f32, max: f32, default: f32) {
         *self.info.name.lock_ignore_poison() = Arc::from(name);
-        self.set_meta(meta);
         self.range.set(min, max, default);
+        self.set_meta(meta);
     }
 
     /// The plugin cleared this parameter's automation: the user's claim on

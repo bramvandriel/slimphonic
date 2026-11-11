@@ -300,10 +300,11 @@ pub(super) fn draw_effect_editor_window(
                                 |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
                                     slot.with_native_gui_mut(|g| f(g));
                                 };
+                            let promoted = control_layout(ui.ctx(), &slot.controls).promoted;
                             head_actions = draw_generic_panel(
                                 ui,
                                 &slot.controls,
-                                header_knob_index(&slot.controls),
+                                promoted,
                                 facts,
                                 None,
                                 !slot.readouts.keep_awake(),

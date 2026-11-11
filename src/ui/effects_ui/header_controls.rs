@@ -142,53 +142,56 @@ pub(super) fn draw_header_knob(
     accent: Option<egui::Color32>,
     layer: BarLayer,
 ) -> Option<egui::Rect> {
-    header_knob_index(&slot.controls).map(|index| {
-        let control = &slot.controls[index];
-        let format = panel_knob_formats(slot.source.plugin_id(), false, &slot.controls)[index]
-            .unwrap_or(KnobFormat::Raw {
-                decimals: 2,
-                suffix: "",
-            });
-        let draw = |ui: &mut egui::Ui| {
-            // Above a docked GUI its readout and type-in box stay in the bar, left of
-            // it: the bar is the one place the plugin does not cover, and typing
-            // needs this window's keyboard focus, which an overlay window never takes.
-            let popups = match layer {
-                BarLayer::Plain => KnobPopups::Below,
-                BarLayer::Overlay { .. } => KnobPopups::Left,
+    control_layout(ui.ctx(), &slot.controls)
+        .promoted
+        .map(|index| {
+            let control = &slot.controls[index];
+            let format = effect_knob_formats(ui.ctx(), slot.source.plugin_id(), &slot.controls)
+                [index]
+                .unwrap_or(KnobFormat::Raw {
+                    decimals: 2,
+                    suffix: "",
+                });
+            let draw = |ui: &mut egui::Ui| {
+                // Above a docked GUI its readout and type-in box stay in the bar, left of
+                // it: the bar is the one place the plugin does not cover, and typing
+                // needs this window's keyboard focus, which an overlay window never takes.
+                let popups = match layer {
+                    BarLayer::Plain => KnobPopups::Below,
+                    BarLayer::Overlay { .. } => KnobPopups::Left,
+                };
+                // A salt of its own: a bundled panel may draw this control too, in the same window.
+                let response = knob_control_ui_with_popups(
+                    ui,
+                    egui::Id::new(("header_knob", slot.id)),
+                    control,
+                    KnobSize::S,
+                    format,
+                    popups,
+                );
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::new(("header_knob", slot.id)).with("test_rect"),
+                        response.rect,
+                    )
+                });
+                let text = format!(
+                    "{}: {}",
+                    control.name(),
+                    format.display(control.value.get())
+                );
+                super::super::wrapper_overlay::hover_text(response, layer, text).rect
             };
-            // A salt of its own: a bundled panel may draw this control too, in the same window.
-            let response = knob_control_ui_with_popups(
-                ui,
-                egui::Id::new(("header_knob", slot.id)),
-                control,
-                KnobSize::S,
-                format,
-                popups,
-            );
-            #[cfg(test)]
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(
-                    egui::Id::new(("header_knob", slot.id)).with("test_rect"),
-                    response.rect,
-                )
-            });
-            let text = format!(
-                "{}: {}",
-                control.name(),
-                format.display(control.value.get())
-            );
-            super::super::wrapper_overlay::hover_text(response, layer, text).rect
-        };
-        match accent {
-            Some(accent) => {
-                ui.scope(|ui| {
-                    *ui.visuals_mut() = theme::plugin_visuals(accent);
-                    draw(ui)
-                })
-                .inner
+            match accent {
+                Some(accent) => {
+                    ui.scope(|ui| {
+                        *ui.visuals_mut() = theme::plugin_visuals(accent);
+                        draw(ui)
+                    })
+                    .inner
+                }
+                None => draw(ui),
             }
-            None => draw(ui),
-        }
-    })
+        })
 }

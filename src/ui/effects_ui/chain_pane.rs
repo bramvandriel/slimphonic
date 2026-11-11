@@ -470,6 +470,12 @@ pub(super) fn draw_effect_chain_ui(
                                     // and drag still scroll): shown, it covered the
                                     // right-aligned knobs. A hovered knob claims the
                                     // wheel itself (`knob_at_rect`).
+                                    let param_rows = slot.controls.len()
+                                        - usize::from(
+                                            control_layout(ui.ctx(), &slot.controls)
+                                                .promoted
+                                                .is_some(),
+                                        );
                                     egui::ScrollArea::vertical()
                                         .scroll_bar_visibility(
                                             egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
@@ -485,11 +491,7 @@ pub(super) fn draw_effect_chain_ui(
                                                 - curve_height)
                                                 .max(0.0),
                                         )
-                                        .show_rows(ui, slot_param_row_height(ui), {
-                                            let promoted = header_knob_index(&slot.controls);
-                                            slot.controls.len()
-                                                - usize::from(promoted.is_some())
-                                        }, |ui, rows| {
+                                        .show_rows(ui, slot_param_row_height(ui), param_rows, |ui, rows| {
                                             // Only the rows in view are laid out: a
                                             // plugin with thousands of parameters (Fire:
                                             // 4634) cost ~12 ms a frame in release, far
@@ -498,21 +500,20 @@ pub(super) fn draw_effect_chain_ui(
                                             // declares its taper as it draws, and the
                                             // editor window may draw the same control
                                             // this frame (`declare_knob_taper`).
-                                            let formats = panel_knob_formats(
+                                            let formats = effect_knob_formats(
+                                                ui.ctx(),
                                                 slot.source.plugin_id(),
-                                                false,
                                                 &slot.controls,
                                             );
-                                            let promoted = header_knob_index(&slot.controls);
-                                            let shown = slot
-                                                .controls
-                                                .iter()
-                                                .zip(formats)
-                                                .enumerate()
-                                                .filter(|(p, _)| promoted != Some(*p));
-                                            for (p, (control, format)) in
-                                                shown.skip(rows.start).take(rows.len())
-                                            {
+                                            let promoted =
+                                                control_layout(ui.ctx(), &slot.controls).promoted;
+                                            for row in rows {
+                                                // The promoted control has no row of its own.
+                                                let p = row + usize::from(
+                                                    promoted.is_some_and(|h| row >= h),
+                                                );
+                                                let (control, format) =
+                                                    (&slot.controls[p], formats[p]);
                                                 right_aligned_knob(
                                                     ui,
                                                     &control.name(),
