@@ -1055,6 +1055,47 @@ pub fn assert_dense_param_events_never_allocate(
     assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
 }
 
+/// The shared parameter-timing test for an effect: a step of param `id` to
+/// `value` at frame 700 of a 1024-frame block lands on that frame. The
+/// block with the event must equal, bit for bit, the same input rendered as
+/// two blocks split at frame 700 with the event at the start of the second;
+/// equal to a run without the event before frame 700 (not applied at frame
+/// 0); and different after it (the param is audible on this input).
+pub fn assert_param_step_lands_on_its_frame(
+    new: impl Fn() -> TestPlugin,
+    id: u32,
+    value: f64,
+    input: &[f32],
+) {
+    const AT: usize = 700;
+    assert!(input.len() > AT);
+    let frames = input.len();
+    let run = |events: &[ClapEventParamValue], split: bool| {
+        let plugin = new();
+        let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
+        if split {
+            let (a, b) = (&input[..AT], &input[AT..]);
+            let (l1, l2) = l.split_at_mut(AT);
+            let (r1, r2) = r.split_at_mut(AT);
+            plugin.process_params(Some((a, a)), l1, r1, &[]);
+            plugin.process_params(Some((b, b)), l2, r2, &[param_event(0, id, value)]);
+        } else {
+            plugin.process_params(Some((input, input)), &mut l, &mut r, events);
+        }
+        l
+    };
+    let stepped = run(&[param_event(AT as u32, id, value)], false);
+    let split = run(&[], true);
+    let untouched = run(&[], false);
+    assert_eq!(stepped, split, "a step at frame {AT} equals a split block");
+    assert_eq!(stepped[..AT], untouched[..AT], "nothing changes before it");
+    assert_ne!(
+        stepped[AT..],
+        untouched[AT..],
+        "the step is audible after it"
+    );
+}
+
 /// The shared concurrency test. One thread runs `process` (a decaying
 /// noise input for an effect, a note every few blocks for an instrument,
 /// a `reset` now and then) until `TARGET_BLOCKS` blocks and `TARGET_LOADS`

@@ -93,6 +93,72 @@ impl ParamEvents {
     }
 }
 
+/// One stretch of a block between two parameter-event frames: the events
+/// to apply first (`params`, indices into the sorted list) and the frames
+/// to render after them (`frames`, possibly empty).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Segment {
+    pub params: std::ops::Range<usize>,
+    pub frames: std::ops::Range<usize>,
+}
+
+/// Walks a block in the segments its sorted parameter events cut it into, so
+/// each value lands on its own frame: apply `params`, re-derive what depends
+/// on them, render `frames`. The first segment always comes, even with no
+/// event at frame 0 (re-derive from what `state_load` left in the atomics);
+/// events at or past the block's end form a last segment with no frames.
+/// A block of 0 frames is one segment holding every event.
+///
+/// ```ignore
+/// let mut walk = SegmentWalker::new(frame_count);
+/// while let Some(seg) = walk.next(&inst.events) {
+///     inst.apply_params(shared, seg.params);
+///     render(seg.frames);
+/// }
+/// ```
+pub struct SegmentWalker {
+    frame_count: usize,
+    start: usize,
+    next_event: usize,
+    done: bool,
+}
+
+impl SegmentWalker {
+    pub fn new(frame_count: usize) -> Self {
+        Self {
+            frame_count,
+            start: 0,
+            next_event: 0,
+            done: false,
+        }
+    }
+
+    /// The next segment of `events` (the same sorted list every call), or
+    /// `None` once the block and its events are used up.
+    pub fn next(&mut self, events: &[ParamEvent]) -> Option<Segment> {
+        if self.done {
+            return None;
+        }
+        let frame_of = |e: &ParamEvent| (e.0 as usize).min(self.frame_count);
+        let first = self.next_event;
+        let applied = events[first..]
+            .iter()
+            .take_while(|e| frame_of(e) <= self.start)
+            .count();
+        self.next_event = first + applied;
+        let end = events
+            .get(self.next_event)
+            .map_or(self.frame_count, frame_of);
+        let segment = Segment {
+            params: first..self.next_event,
+            frames: self.start..end,
+        };
+        self.start = end;
+        self.done = end >= self.frame_count && self.next_event >= events.len();
+        Some(segment)
+    }
+}
+
 impl std::ops::Deref for ParamEvents {
     type Target = [ParamEvent];
     fn deref(&self) -> &[ParamEvent] {
@@ -239,5 +305,41 @@ mod tests {
         let before: Vec<ParamEvent> = events.to_vec();
         events.sort();
         assert_eq!(events.to_vec(), before);
+    }
+
+    #[test]
+    fn the_walker_applies_each_event_at_its_frame_and_renders_between() {
+        let events = [(0, 1, 0.0), (4, 2, 0.0), (4, 3, 0.0), (9, 4, 0.0)];
+        let mut walk = SegmentWalker::new(16);
+        let mut got = Vec::new();
+        while let Some(s) = walk.next(&events) {
+            got.push((s.params, s.frames));
+        }
+        assert_eq!(got, vec![(0..1, 0..4), (1..3, 4..9), (3..4, 9..16)]);
+    }
+
+    #[test]
+    fn the_walker_always_gives_a_first_segment_and_clamps_late_events() {
+        let mut walk = SegmentWalker::new(8);
+        let s = walk.next(&[]).unwrap();
+        assert_eq!((s.params, s.frames), (0..0, 0..8));
+        assert!(walk.next(&[]).is_none());
+
+        let events = [(8, 1, 0.0), (500, 2, 0.0)];
+        let mut walk = SegmentWalker::new(8);
+        let a = walk.next(&events).unwrap();
+        let b = walk.next(&events).unwrap();
+        assert_eq!((a.params, a.frames), (0..0, 0..8));
+        assert_eq!((b.params, b.frames), (0..2, 8..8));
+        assert!(walk.next(&events).is_none());
+    }
+
+    #[test]
+    fn the_walker_gives_a_block_of_no_frames_every_event_in_one_segment() {
+        let events = [(3, 1, 0.0), (7, 2, 0.0)];
+        let mut walk = SegmentWalker::new(0);
+        let s = walk.next(&events).unwrap();
+        assert_eq!((s.params, s.frames), (0..2, 0..0));
+        assert!(walk.next(&events).is_none());
     }
 }

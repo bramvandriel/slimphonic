@@ -16,7 +16,7 @@ use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
-    LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams,
+    LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, SegmentWalker,
 };
 use dynamics_core::{
     DetectorMode, DynamicsProcessor, GainComputer, GainMode, LookaheadBuffer, GATE_HYSTERESIS_DB,
@@ -133,9 +133,6 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
 ];
 
-/// Upper bound on frames-per-block this plugin ever expects — matches
-/// `effects::MAX_BLOCK_FRAMES` on the host side.
-const MAX_BLOCK_FRAMES: usize = 8192;
 /// `Lookahead`'s own max (10ms) at a generously high sample rate —
 /// sizes `LookaheadBuffer`'s fixed capacity once, up front.
 const MAX_LOOKAHEAD_SAMPLES: u32 = (LOOKAHEAD_SECS * 192_000.0) as u32;
@@ -213,8 +210,17 @@ struct AudioState {
 }
 
 impl AudioState {
+    /// Applies `params` (indices into this block's events) to the atomics,
+    /// then re-derives from them.
+    fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) {
+        for &(_, id, value) in &self.events[params] {
+            shared.set_value(id, value);
+        }
+        self.apply_derived_state(shared);
+    }
+
     /// Recomputes every derived value (curve, envelope times, sidechain
-    /// corners, lookahead) from the atomics, once per event sub-block.
+    /// corners, lookahead) from the atomics.
     fn apply_derived_state(&mut self, shared: &Shared) {
         let threshold_db = shared.params[PARAM_THRESHOLD as usize].get();
         let ratio = shared.params[PARAM_RATIO as usize].get();
@@ -373,27 +379,25 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
-        let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
+        let frame_count = proc.frames_count as usize;
 
-        // Param events bucketed by sample offset, processed in segments.
         inst.events.clear();
-        for (time, id, value) in param_values(proc.in_events) {
-            shared.set_value(id, value);
-            inst.events.push((time, id, value));
+        for event in param_values(proc.in_events) {
+            inst.events.push(event);
         }
         inst.events.sort();
 
-        // Re-derived every block: param changes from `state_load`/`flush`
-        // (main thread) only write the atomics.
-        inst.apply_derived_state(shared);
-
-        if proc.audio_outputs_count == 0 || frame_count == 0 {
+        let silent = proc.audio_outputs_count == 0
+            || frame_count == 0
+            || (*proc.audio_outputs).channel_count < 2
+            || (*proc.audio_outputs).data32.is_null();
+        if silent {
+            // No audio to render: every event still lands in the atomics, and the
+            // state is re-derived (`state_load`/`flush` only write the atomics).
+            inst.apply_params(shared, 0..inst.events.len());
             return CLAP_PROCESS_CONTINUE;
         }
         let output = &mut *proc.audio_outputs;
-        if output.channel_count < 2 || output.data32.is_null() {
-            return CLAP_PROCESS_CONTINUE;
-        }
         let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
         let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
@@ -401,6 +405,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         if proc.audio_inputs_count == 0 || (*proc.audio_inputs).data32.is_null() {
             out_l.fill(0.0);
             out_r.fill(0.0);
+            inst.apply_params(shared, 0..inst.events.len());
             return CLAP_PROCESS_CONTINUE;
         }
         let main_in = &*proc.audio_inputs;
@@ -413,7 +418,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
         // The external sidechain: only when the param is on and a host actually
         // connected it; otherwise the main input's level.
-        let external_wanted = shared.params[PARAM_SIDECHAIN as usize].get() >= 0.5;
         let sidechain: Option<(&[f32], &[f32])> = if proc.audio_inputs_count >= 2 {
             let sc_in = &*proc.audio_inputs.add(1);
             if sc_in.data32.is_null() {
@@ -430,29 +434,15 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         } else {
             None
         };
-        let (detector_l, detector_r) = pick_detector(external_wanted, sidechain, (main_l, main_r));
 
-        let mut event_idx = 0;
-        let mut segment_start = 0usize;
+        let mut walk = SegmentWalker::new(frame_count);
         let mut input_level_db = f32::NEG_INFINITY;
-        loop {
-            // Apply every event landing exactly at `segment_start` before
-            // rendering the segment that begins here.
-            let mut any_applied = false;
-            while event_idx < inst.events.len()
-                && inst.events[event_idx].0 as usize <= segment_start
-            {
-                event_idx += 1;
-                any_applied = true;
-            }
-            if any_applied {
-                inst.apply_derived_state(shared);
-            }
-            let segment_end = inst
-                .events
-                .get(event_idx)
-                .map(|&(t, _, _)| (t as usize).min(frame_count))
-                .unwrap_or(frame_count);
+        while let Some(segment) = walk.next(&inst.events) {
+            inst.apply_params(shared, segment.params);
+            // The Sidechain param can change mid-block like any other.
+            let external_wanted = shared.params[PARAM_SIDECHAIN as usize].get() >= 0.5;
+            let (detector_l, detector_r) =
+                pick_detector(external_wanted, sidechain, (main_l, main_r));
             let threshold_db = inst.processor.computer.threshold_db;
             let range_db = shared.params[PARAM_RANGE as usize].get();
             let hold_samples = ((shared.params[PARAM_HOLD as usize].get() / 1000.0)
@@ -461,7 +451,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 .max(0.0) as u32;
             let mix = shared.params[PARAM_MIX as usize].get() / 100.0;
             inst.mix.follow(mix);
-            for i in segment_start..segment_end {
+            for i in segment.frames {
                 let dl = inst.lookahead_l.process(main_l[i]);
                 let dr = inst.lookahead_r.process(main_r[i]);
                 let (level_l_db, level_r_db) = inst
@@ -490,10 +480,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 let mix = inst.mix.tick();
                 out_l[i] = dl * (1.0 - mix) + dl * gain_l.gain_linear * mix;
                 out_r[i] = dr * (1.0 - mix) + dr * gain_r.gain_linear * mix;
-            }
-            segment_start = segment_end;
-            if segment_start >= frame_count {
-                break;
             }
         }
 
@@ -596,7 +582,7 @@ unsafe extern "C" fn audio_ports_get(
             info.flags = CLAP_AUDIO_PORT_IS_MAIN;
             info.channel_count = 2;
             info.port_type = c"stereo".as_ptr();
-            info.in_place_pair = 0;
+            info.in_place_pair = u32::MAX;
             return true;
         }
         match index {
@@ -606,7 +592,7 @@ unsafe extern "C" fn audio_ports_get(
                 info.flags = CLAP_AUDIO_PORT_IS_MAIN;
                 info.channel_count = 2;
                 info.port_type = c"stereo".as_ptr();
-                info.in_place_pair = 0;
+                info.in_place_pair = u32::MAX;
                 true
             }
             1 => {
@@ -654,6 +640,20 @@ mod alloc_tests {
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
+    }
+
+    /// A param step at frame N takes effect at frame N, not at frame 0.
+    #[test]
+    fn a_param_step_lands_on_its_own_frame() {
+        let input: Vec<f32> = (0..1024u32)
+            .map(|i| (((i * 7919) % 211) as f32 / 211.0 - 0.5) * 0.8)
+            .collect();
+        clap_test_host::assert_param_step_lands_on_its_frame(
+            || clap_test_host::TestPlugin::new(&super::clap_entry, super::PLUGIN_ID),
+            super::PARAM_MIX,
+            0.0,
+            &input,
+        );
     }
 
     /// A block of 5000 param events (past `PARAM_EVENT_CAPACITY`) allocates nothing:

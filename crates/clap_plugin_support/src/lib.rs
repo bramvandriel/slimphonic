@@ -14,7 +14,8 @@
 //!   parameter;
 //! - [`param_values`] and [`ParamEvents`]: a block's parameter events decoded
 //!   once, into a fixed-capacity list that never grows on the audio thread,
-//!   sorted without allocating;
+//!   sorted without allocating; [`SegmentWalker`] cuts a block at those events so
+//!   each value lands on its own frame;
 //! - [`note_events`]: a block's note events decoded once ([`NoteEvent`]: note on/off/
 //!   choke/expression, MIDI notes folded in, `-1` wildcards as [`NoteMatch`] `None`s);
 //! - [`MainThreadCell`]: main-thread-only state (a GUI) inside the shared
@@ -69,7 +70,9 @@ pub use latency::{LatencyCell, PluginLatency};
 pub use main_thread::MainThreadCell;
 pub use mini_curve::{curve_value, mini_curve_ext, MiniCurve, MiniCurveHost};
 pub use note_events::{note_events, NoteEvent, NoteMatch, TimedNoteEvent};
-pub use param_events::{param_values, ParamEvent, ParamEvents, PARAM_EVENT_CAPACITY};
+pub use param_events::{
+    param_values, ParamEvent, ParamEvents, Segment, SegmentWalker, PARAM_EVENT_CAPACITY,
+};
 pub use params::{parse_leading_number, ParamSpec, PluginParams};
 pub use render::{PluginRender, RenderMode};
 pub use sleep::{
