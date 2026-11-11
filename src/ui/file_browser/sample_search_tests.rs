@@ -199,3 +199,51 @@ fn a_symlink_back_up_the_tree_is_indexed_once_and_the_walk_ends() {
     let files = super::sample_search::scan(&rig.0);
     assert_eq!(files.len(), 1, "the looped folder is walked once");
 }
+
+/// A hit list costs what is in view, not what matched (Samples search, review U2).
+#[test]
+fn a_search_with_twenty_thousand_hits_lays_out_only_the_visible_rows() {
+    let rig = Rig::new("many_hits");
+    for i in 0..20_000 {
+        std::fs::File::create(rig.0.join(format!("kick_{i:05}.wav"))).unwrap();
+    }
+    let ctx = crate::fonts::context();
+    let mut app = app_with_library(&rig, &ctx);
+    let texts = search_for(&mut app, &ctx, "kick");
+    let drawn = texts.iter().filter(|(t, _)| t.contains("kick_")).count();
+    assert!(
+        (10..100).contains(&drawn),
+        "only the rows in a 700 px window are laid out, got {drawn}"
+    );
+}
+
+/// The keyboard order holds every hit, laid out or not, and the view follows the selection.
+#[test]
+fn arrow_keys_still_step_through_every_hit() {
+    let rig = Rig::new("arrow_hits");
+    for i in 0..200 {
+        rig.wav(&format!("kick_{i:03}.wav"));
+    }
+    let ctx = crate::fonts::context();
+    let mut app = app_with_library(&rig, &ctx);
+    app.browser_active = true;
+    search_for(&mut app, &ctx, "kick");
+    for _ in 0..200 {
+        frame(&mut app, &ctx, vec![key(egui::Key::ArrowDown)]);
+    }
+    let selected = app.browser_selection.sample.clone().expect("a selection");
+    assert!(
+        selected.ends_with("kick_199.wav"),
+        "reached the last hit: {selected:?}"
+    );
+    // The scroll request lands a frame or two after the last step.
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = frame(&mut app, &ctx, Vec::new());
+    }
+    assert!(lists(&texts, "kick_199"), "scrolled the last hit into view");
+    assert!(
+        !lists(&texts, "kick_005"),
+        "and the top rows out of the laid-out range"
+    );
+}
