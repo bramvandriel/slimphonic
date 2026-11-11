@@ -533,7 +533,7 @@ impl SlimphonicApp {
                             layout_probe.ruler = ruler;
                         }
 
-                        let bound_input_picks = audio_input_ui::bound_picks(&self.tracks);
+                        let bound_input_picks = super::input_source_ui::bound_picks(&self.tracks);
                         // What each row draws as, from the selection and the
                         // hierarchy; drawing never reads the selection itself.
                         let row_visuals =

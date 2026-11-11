@@ -944,7 +944,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                     },
                     track.id,
                     track.audio_input.as_ref(),
-                    audio_input_ui::LevelInputs {
+                    super::super::input_source_ui::LevelInputs {
                         row: row.input_level,
                         capture: capture.as_deref(),
                     },

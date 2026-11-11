@@ -26,6 +26,7 @@ mod gate_ui;
 pub(crate) mod generator_ui;
 pub(crate) mod groovebox_ui;
 pub(crate) mod icons;
+pub(crate) mod input_source_ui;
 pub(crate) mod lfo_macher_ui;
 mod library_dialog;
 mod limiter_ui;

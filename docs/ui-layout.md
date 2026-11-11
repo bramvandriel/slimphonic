@@ -471,13 +471,13 @@ text-edit guards. In the piano roll the box is the same widget; the arrow
 keys transpose the selected notes and ring only a lone note, and the precision
 modifier with Left/Right nudges by `FINE_NUDGE_BEATS` instead of a grid step.
 
-**The Recording track's source popup** (`ui/audio_input_ui.rs`): the left column, *Audio source*, is a
+**The Recording track's source popup** (`ui/audio_input_ui.rs`, built from the shared `ui/input_source_ui.rs`, which the Bus window will reuse): the left column, *Audio source*, is a
 tree in a 480 px scroll area: **Connected tracks** (the roped tracks; a new one comes from pulling a
-rope in the Mixer) and **Audio interfaces**, both drawn by `draw_pick_folder`: a triangle and the name,
+rope in the Mixer) and **Audio interfaces**, both drawn by `draw_pick_folder` (each category can be left out, and an outputs mode lists playback ports by device): a triangle and the name,
 the Mono/Stereo or channel picks below, closed until opened (the categories start open, so the first
 two levels show). Then a folded **Hidden** category holding the folded "Internal / computer audio",
 which also takes this app's own JACK client. An empty category keeps its header and a weak hint; fold
-state is egui memory, not saved. The arm pills and "Go wild" share one width (the widest label plus 12 px
+state is egui memory, not saved, and starts over at every opening (`open_epoch` in the folder ids). The arm pills and "Go wild" share one width (the widest label plus 12 px
 each side); Disconnect has its own width with the same padding.
 
 ## The Bus window
