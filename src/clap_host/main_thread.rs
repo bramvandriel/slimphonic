@@ -75,6 +75,9 @@ pub(crate) static ALL_RESCANS_LOGGED: std::sync::atomic::AtomicUsize =
 /// with a parameter without calling `latency.changed`.
 pub(super) const LATENCY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// More names than a key range times its channels is a plugin bug.
+const MAX_NOTE_NAMES: u32 = 128 * 16;
+
 impl ClapMainThread {
     pub(super) fn new(core: Arc<ClapPluginCore>, params: ParamMirror) -> Self {
         let gui = unsafe { ClapGui::lookup(core.plugin_ptr) };
@@ -691,7 +694,8 @@ impl ClapMainThread {
         };
         let plugin_ptr = self.core.plugin_ptr;
         unsafe {
-            let count = ((*ext).count)(plugin_ptr);
+            // One name per MIDI key at most; a garbage count must not size an allocation.
+            let count = ((*ext).count)(plugin_ptr).min(MAX_NOTE_NAMES);
             let mut names = Vec::with_capacity(count as usize);
             for i in 0..count {
                 let mut raw: ClapNoteName = std::mem::zeroed();

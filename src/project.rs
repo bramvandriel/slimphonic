@@ -1616,7 +1616,7 @@ fn step_lane<const N: usize>(
     if given.is_empty() {
         return lane;
     }
-    if given.len() != N || given.iter().any(|v| v.abs() > limit) {
+    if given.len() != N || given.iter().any(|v| !(-limit..=limit).contains(v)) {
         warnings.push(format!(
             "{what} must be {N} values of -{limit}..{limit}; cleared"
         ));

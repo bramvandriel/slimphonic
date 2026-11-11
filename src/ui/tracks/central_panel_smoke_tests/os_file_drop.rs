@@ -137,3 +137,32 @@ fn three_dropped_files_are_one_undo_step() {
         std::fs::remove_file(p).ok();
     }
 }
+
+#[test]
+fn a_dropped_wav_skips_a_frozen_selected_track_and_makes_a_new_one() {
+    let path = temp_wav("os_drop_frozen", 44100, 4410);
+    let mut app = app();
+    let idx = app.add_track(InstrumentKind::Sample);
+    app.tracks[idx].frozen = Some(crate::Frozen {
+        render: 1,
+        tap: crate::audio::TapPoint::Dry,
+        start_beat: 0.0,
+        frames: 4800,
+        sample_rate: 48_000,
+        song_end_secs: 4.0,
+        meter_denominator: 4,
+        song_end_beats: 8.0,
+        stale: false,
+        stale_why: String::new(),
+        baseline: None,
+    });
+    app.focus_track(idx);
+    drop_files(&mut app, &[&path]);
+    assert!(
+        app.tracks[idx].sample_instances.is_empty(),
+        "the frozen track took nothing"
+    );
+    assert_eq!(app.tracks.len(), 2, "a new Samples track took the file");
+    assert_eq!(app.tracks[1].sample_instances.len(), 1);
+    std::fs::remove_file(&path).ok();
+}

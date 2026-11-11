@@ -635,10 +635,12 @@ impl SlimphonicApp {
                 dir.display()
             ));
         }
-        self.project_name = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Untitled Project".to_string());
+        let previous_name = std::mem::replace(
+            &mut self.project_name,
+            dir.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Untitled Project".to_string()),
+        );
         if !is_current {
             self.save.autosave.forget_files();
         }
@@ -661,7 +663,10 @@ impl SlimphonicApp {
                 self.move_versions(&old);
                 let _ = std::fs::remove_dir_all(old);
             }
-            (Err(_), _) => self.save.home = previous,
+            (Err(_), _) => {
+                self.save.home = previous;
+                self.project_name = previous_name;
+            }
             _ => {}
         }
         result

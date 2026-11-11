@@ -574,10 +574,14 @@ pub fn smf_bytes(
     (file, warning)
 }
 
+/// Sounding notes by (channel, key), oldest first: overlapping notes of one key (the piano roll
+/// allows them) each end at their own note-off, first in, first out.
+type HeldNotes = std::collections::HashMap<(u8, u8), std::collections::VecDeque<HeldNote>>;
+
 /// A bend (curve 0), pressure (1) or CC74 (2) value arriving on a member channel: a point on
 /// the curve of every note sounding on it, `tick - start` after its note-on.
 fn add_points(
-    active: &mut std::collections::HashMap<(u8, u8), HeldNote>,
+    active: &mut HeldNotes,
     channel: u8,
     tick: u32,
     division: u32,
@@ -586,8 +590,9 @@ fn add_points(
 ) {
     for held in active
         .iter_mut()
-        .filter(|(&(ch, _), h)| ch == channel && h.start <= tick)
-        .map(|(_, h)| h)
+        .filter(|(&(ch, _), _)| ch == channel)
+        .flat_map(|(_, queue)| queue.iter_mut())
+        .filter(|h| h.start <= tick)
     {
         let offset = (tick - held.start) as f32 / division as f32;
         push_point(&mut held.curves[curve], offset, value);
@@ -682,8 +687,7 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     let mut loop_end_beat = None;
     let mut loop_start_beat = None;
     // Sounding notes by (channel, key).
-    let mut active: std::collections::HashMap<(u8, u8), HeldNote> =
-        std::collections::HashMap::new();
+    let mut active = HeldNotes::new();
     // MPE: the member channels of the lower zone once its configuration message is read,
     // each channel's selected RPN, pitch-bend range, bend and pressure.
     let mut mpe_members = 0u8;
@@ -878,14 +882,14 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                             value,
                         }]
                     };
-                    active.insert(
-                        (channel, note),
-                        HeldNote {
+                    active
+                        .entry((channel, note))
+                        .or_default()
+                        .push_back(HeldNote {
                             start: tick,
                             velocity: vel,
                             curves: starts.map(start_point),
-                        },
-                    );
+                        });
                 } else if hi == 0x80 || hi == 0x90 {
                     // Note-on velocity 0 is a note-off with no velocity of its own.
                     let release_velocity = if hi == 0x80 {
@@ -893,7 +897,8 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                     } else {
                         crate::midi_clip::DEFAULT_RELEASE_VELOCITY
                     };
-                    if let Some(held) = active.remove(&(channel, note)) {
+                    let held = active.get_mut(&(channel, note)).and_then(|q| q.pop_front());
+                    if let Some(held) = held {
                         let mut expressions = Vec::new();
                         for (kind, points) in SMF_KINDS.into_iter().zip(held.curves) {
                             if points.iter().all(|p| p.value == kind.default_value()) {
@@ -1429,6 +1434,30 @@ mod tests {
             contents.notes,
             warnings.into_status_message("x").unwrap_or_default(),
         )
+    }
+
+    #[test]
+    fn overlapping_and_duplicate_notes_of_one_key_all_survive_a_round_trip() {
+        let notes = [
+            tuned(60, 0.0, 2.0, 0.0, 0.0),
+            tuned(60, 1.0, 2.0, 0.0, 0.0),
+            tuned(64, 4.0, 1.0, 0.0, 0.0),
+            tuned(64, 4.0, 1.0, 0.0, 0.0),
+        ];
+        let (read, _) = round_trip("overlap", &notes);
+        let spans: Vec<_> = read
+            .iter()
+            .map(|n| (n.note, n.start_beat, n.length_beats))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (60, 0.0, 2.0),
+                (60, 1.0, 2.0),
+                (64, 4.0, 1.0),
+                (64, 4.0, 1.0)
+            ]
+        );
     }
 
     #[test]

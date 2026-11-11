@@ -178,6 +178,9 @@ impl ClapGui {
             let mut width = 0u32;
             let mut height = 0u32;
             if !(gui.get_size)(plugin_ptr, &mut width, &mut height) {
+                // Undone, so the next open tries again instead of reading the cached `None`.
+                (gui.destroy)(plugin_ptr);
+                self.created = false;
                 return None;
             }
             let mut size = (width.max(1), height.max(1));

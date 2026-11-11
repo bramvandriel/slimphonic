@@ -20,6 +20,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::errors::Error as SymphoniaError;
 
+/// Runs a `symphonia` call that may panic on a crafted file (a 0 Hz WAV header panics in
+/// `TimeBase::new`) and turns the panic into an error.
+fn guarded<T>(op: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(op))
+        .unwrap_or_else(|_| Err("the audio decoder failed on this file".to_string()))
+}
+
 /// One decoded packet, interleaved at the file's own channel count.
 pub struct Packet<'a> {
     pub samples: &'a [f32],
@@ -58,6 +65,10 @@ pub struct AudioFileDecoder {
 
 impl AudioFileDecoder {
     pub fn open(path: &Path) -> Result<Self, String> {
+        guarded(|| Self::open_unguarded(path))
+    }
+
+    fn open_unguarded(path: &Path) -> Result<Self, String> {
         use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
         use symphonia::core::formats::FormatOptions;
         use symphonia::core::io::MediaSourceStream;
@@ -90,6 +101,9 @@ impl AudioFileDecoder {
             .ok_or("no supported audio track found in this file")?;
         let track_id = track.id;
         let header_sample_rate = track.codec_params.sample_rate;
+        if header_sample_rate == Some(0) {
+            return Err("the file says its sample rate is 0 Hz".to_string());
+        }
         let header_channels = track.codec_params.channels.map(|c| c.count() as u16);
         let frame_count = track.codec_params.n_frames;
         let decoder = symphonia::default::get_codecs()
@@ -142,7 +156,7 @@ impl AudioFileDecoder {
             if self.frame_count.is_some_and(|n| self.frames_out >= n) {
                 return Ok(None);
             }
-            let packet = match self.format.next_packet() {
+            let packet = match guarded(|| Ok(self.format.next_packet()))? {
                 Ok(p) => p,
                 // A truncated trailing packet and a clean end of stream
                 // both surface as an IO error; keep what was decoded.
@@ -152,7 +166,8 @@ impl AudioFileDecoder {
             if packet.track_id() != self.track_id {
                 continue;
             }
-            let decoded = match self.decoder.decode(&packet) {
+            let decoder = &mut self.decoder;
+            let decoded = match guarded(|| Ok(decoder.decode(&packet)))? {
                 Ok(d) => d,
                 // A single bad packet mid-stream shouldn't sink an
                 // otherwise-decodable file.
@@ -329,6 +344,20 @@ mod tests {
             assert_eq!(mono.channels, 1, "{name} is a mono file");
             assert_eq!(mono.samples.len() * 2, stereo.len(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_wav_header_saying_0_hz_is_an_error_not_a_panic() {
+        let dir = TestDir::new("audio_decode");
+        let path = dir.join("zero_rate.wav");
+        wav_writer::write_wav_f32(&path, 1, 44_100, &[0.5; 64]).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        // The fmt chunk's sample rate sits at byte 24 of a canonical header.
+        assert_eq!(&bytes[12..16], b"fmt ");
+        bytes[24..28].copy_from_slice(&0u32.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(decode_audio_file(&path).is_err());
+        assert!(decode_mono_or_stereo(&path).is_err());
     }
 
     #[test]

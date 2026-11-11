@@ -232,6 +232,23 @@ fn a_track_frozen_dry_plays_the_buffer_through_its_live_effect_and_fader() {
 }
 
 #[test]
+fn a_stopped_frozen_track_is_silent_instead_of_repeating_one_block() {
+    let rig = rig(1);
+    let buffer = signal(2 * BEAT as usize);
+    rig.track.set_frozen(frozen(&buffer, 0, TapPoint::Dry));
+    let harness = playing_at(vec![rig.track.clone()], BLOCK as u64);
+    harness.playing.store(false, Ordering::Relaxed);
+    for _ in 0..3 {
+        harness.render_block();
+        assert!(
+            tap_of(&rig.track).iter().all(|&s| s == 0.0),
+            "silence while stopped"
+        );
+    }
+    assert_eq!(rig.track.frozen_blocks_played.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn a_track_that_is_not_frozen_counts_no_frozen_blocks() {
     let rig = rig(1);
     let harness = playing_at(vec![rig.track.clone()], 0);

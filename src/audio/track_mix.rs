@@ -332,8 +332,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     let frozen_mode = track.frozen_mode();
     // A frozen buffer takes the place of the strip up to its tap: the dry
     // one of the instrument and the input stage, the wet one of everything
-    // up to the sidechain tap. Either way it lands in `track_scratch` now.
-    if frozen_mode != FROZEN_NONE {
+    // up to the sidechain tap. Either way it lands in `track_scratch` now. Stopped, it plays
+    // nothing, as the clip player does: the parked playhead would repeat one block.
+    if frozen_mode != FROZEN_NONE && is_playing {
         let played = match track.frozen.current() {
             Some(frozen) => frozen.as_ref().as_ref().is_some_and(|frozen| {
                 frozen.copy_block(

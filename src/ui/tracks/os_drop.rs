@@ -14,7 +14,10 @@ impl SlimphonicApp {
             return;
         }
         let base = self.app_undo_stack.len();
-        let focus = self.focus_track_idx();
+        // A frozen track takes no new clip: the drop goes to a new track instead.
+        let focus = self
+            .focus_track_idx()
+            .filter(|&i| !self.tracks[i].is_frozen());
         let start = self.playhead_beats;
         // Where the next audio / MIDI file goes: track index and beat.
         let mut audio_at = focus

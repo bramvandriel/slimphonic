@@ -387,6 +387,9 @@ impl Effect for Vst3Effect {
             if channels >= 2 {
                 buffer[base + 1] = out_r[frame];
             }
+            for c in 2..channels {
+                buffer[base + c] = (out_l[frame] + out_r[frame]) * 0.5;
+            }
         }
     }
 }

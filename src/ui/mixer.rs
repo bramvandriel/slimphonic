@@ -267,7 +267,8 @@ fn connector_pair_ui(
     let gain_drag = needle && press.is_some_and(on_in);
     let mut pulling_cable = has_out && already_pulling;
     let value_before = *value;
-    if response.dragged() {
+    // Only a primary drag pulls a cable or turns the gain: a right drag is the eraser.
+    if response.dragged_by(egui::PointerButton::Primary) {
         if gain_drag {
             *value = (*value - response.drag_delta().y * 0.6).clamp(0.0, crate::VOLUME_MAX);
         } else if has_out && !pulling_cable {
@@ -2661,11 +2662,21 @@ mod knob_gesture_tests {
         from: egui::Pos2,
         to: egui::Pos2,
     ) {
+        drag_between_by(app, ctx, from, to, LEFT);
+    }
+
+    fn drag_between_by(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        from: egui::Pos2,
+        to: egui::Pos2,
+        by: egui::PointerButton,
+    ) {
         run(
             app,
             ctx,
             1.0,
-            vec![egui::Event::PointerMoved(from), button(from, true, LEFT)],
+            vec![egui::Event::PointerMoved(from), button(from, true, by)],
         );
         for k in 1..=4 {
             let pos = from + (to - from) * (k as f32 / 4.0);
@@ -2676,7 +2687,7 @@ mod knob_gesture_tests {
                 vec![egui::Event::PointerMoved(pos)],
             );
         }
-        run(app, ctx, 1.3, vec![button(to, false, LEFT)]);
+        run(app, ctx, 1.3, vec![button(to, false, by)]);
         run(app, ctx, 1.5, Vec::new());
     }
 
@@ -2761,6 +2772,27 @@ mod knob_gesture_tests {
         assert!(!app.routes_between(b, RouteTarget::Track(c)), "no cable");
         let gain = app.tracks[0].route_targets[0].gain;
         assert!(gain < 50.0, "dragging down lowered the gain: {gain}");
+    }
+
+    #[test]
+    fn a_right_or_middle_drag_on_a_connector_pulls_no_cable_and_turns_no_gain() {
+        for by in [egui::PointerButton::Secondary, egui::PointerButton::Middle] {
+            let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
+            let (b, c) = (app.tracks[1].id, app.tracks[2].id);
+            let to = row_of(&ctx, c).center();
+            let input = endpoint_of(&ctx, b).input;
+            drag_between_by(&mut app, &ctx, input, to, by);
+            assert_eq!(
+                app.tracks[0].route_targets[0].gain, 50.0,
+                "{by:?}: gain kept"
+            );
+            let out = endpoint_of(&ctx, b).output.expect("OUT");
+            drag_between_by(&mut app, &ctx, out, to, by);
+            assert!(
+                !app.routes_between(b, RouteTarget::Track(c)),
+                "{by:?}: no cable"
+            );
+        }
     }
 
     #[test]

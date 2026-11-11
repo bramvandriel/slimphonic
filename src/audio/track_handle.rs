@@ -956,14 +956,14 @@ impl TrackHandle {
     }
 
     /// The Sampler's playhead as of the last rendered block, `None` when
-    /// no voice is active — lock-free (see `plugin_readouts`).
+    /// no voice is active: atomics behind a GUI-side lock the audio thread never takes.
     pub fn sampler_playhead(&self) -> Option<f32> {
         self.readouts.lock_ignore_poison().sampler_playhead()
     }
 
     /// Slim Luthier's voices and CPU budget as of the last rendered
-    /// block; `None` for any other instrument — lock-free (see
-    /// `plugin_readouts`).
+    /// block; `None` for any other instrument: atomics behind a GUI-side lock the audio
+    /// thread never takes.
     pub fn luthier_readouts(&self) -> Option<crate::plugin_readouts::LuthierReadout> {
         self.readouts.lock_ignore_poison().luthier()
     }

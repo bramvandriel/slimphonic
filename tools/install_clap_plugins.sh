@@ -63,7 +63,7 @@ for entry in "${PLUGINS[@]}"; do
   fi
   echo "==> Building $dir"
   (cd "$plugin_dir" && cargo build --release --quiet)
-  so_file="$plugin_dir/target/release/$so_name"
+  so_file="${CARGO_TARGET_DIR:-$plugin_dir/target}/release/$so_name"
   if [[ ! -f "$so_file" ]]; then
     echo "!! Expected $so_file not found, skipping $dir" >&2
     continue

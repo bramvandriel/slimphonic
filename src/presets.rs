@@ -259,7 +259,12 @@ pub(crate) fn save_preset(path: &Path, preset: &PresetFile) -> Result<(), String
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(preset).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| e.to_string())
+    crate::platform::fs::write_atomic(
+        path,
+        text.as_bytes(),
+        crate::platform::fs::Durability::Synced,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Applies `preset.params` to `controls` by name, clamped to each
