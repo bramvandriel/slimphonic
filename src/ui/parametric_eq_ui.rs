@@ -740,6 +740,15 @@ struct HeatmapHistoryInner {
     /// One `DISPLAY_COLUMNS`-long row per entry.
     rows: VecDeque<Vec<f32>>,
     seconds_since_last_row: f32,
+    /// The rows as one image, rewritten only when a row arrives (every
+    /// `HEATMAP_ROW_INTERVAL_SECONDS`, not every frame); freed with the history.
+    texture: Option<egui::TextureHandle>,
+}
+
+// Where an image is built: the tests assert it happens per row, not per frame.
+#[cfg(test)]
+thread_local! {
+    static HEATMAP_IMAGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl HeatmapHistory {
@@ -747,11 +756,19 @@ impl HeatmapHistory {
         Self(Arc::new(Mutex::new(HeatmapHistoryInner {
             rows: VecDeque::with_capacity(HEATMAP_HISTORY_ROWS),
             seconds_since_last_row: HEATMAP_ROW_INTERVAL_SECONDS,
+            texture: None,
         })))
     }
 
-    /// Pushes a row if enough time has passed, dropping the oldest.
-    fn maybe_push_row(&self, columns: &[f32], dt: f32) {
+    /// Pushes a row if enough time has passed, dropping the oldest, and uploads the new
+    /// image of the whole history (its fade shifts with every row).
+    fn maybe_push_row(
+        &self,
+        ctx: &egui::Context,
+        columns: &[f32],
+        dt: f32,
+        background: egui::Color32,
+    ) {
         let mut inner = self.0.lock_ignore_poison();
         inner.seconds_since_last_row += dt;
         if inner.seconds_since_last_row < HEATMAP_ROW_INTERVAL_SECONDS {
@@ -762,6 +779,14 @@ impl HeatmapHistory {
             inner.rows.pop_front();
         }
         inner.rows.push_back(columns.to_vec());
+        #[cfg(test)]
+        HEATMAP_IMAGES.with(|n| n.set(n.get() + 1));
+        let image = heatmap_image(&inner.rows, background);
+        let options = egui::TextureOptions::NEAREST;
+        match &mut inner.texture {
+            Some(texture) => texture.set(image, options),
+            none => *none = Some(ctx.load_texture("parametric_eq_heatmap", image, options)),
+        }
     }
 }
 
@@ -769,44 +794,50 @@ fn heatmap_history_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_heatmap_history", slot_id))
 }
 
-/// The Heatmap mode: a waterfall, newest row at the bottom, each row
-/// fading toward `background` as it climbs (`HEATMAP_FADE_EXPONENT`).
-fn draw_heatmap(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    history: &HeatmapHistoryInner,
-    background: egui::Color32,
-) {
-    if history.rows.is_empty() {
-        return;
-    }
-    let row_h = rect.height() / HEATMAP_HISTORY_ROWS as f32;
-    let col_w = rect.width() / DISPLAY_COLUMNS as f32;
+/// Everything the panel keeps in egui memory for the EQ slot `slot_id`, including the
+/// heatmap's texture, dropped when the slot is removed.
+pub(crate) fn forget_slot(ctx: &egui::Context, slot_id: u64) {
+    ctx.memory_mut(|m| {
+        m.data.remove::<usize>(selected_band_id(slot_id));
+        m.data
+            .remove::<AnalyzerToggles>(analyzer_toggles_id(slot_id));
+        m.data.remove::<DisplayMode>(display_mode_id(slot_id));
+        for pre in [true, false] {
+            m.data
+                .remove::<Vec<f32>>(smoothed_spectrum_id(slot_id, pre));
+        }
+        m.data.remove::<HeatmapHistory>(heatmap_history_id(slot_id));
+    });
+}
+
+/// The waterfall as one `DISPLAY_COLUMNS` by `HEATMAP_HISTORY_ROWS` image, newest row at
+/// the bottom, each row fading toward `background` as it climbs (`HEATMAP_FADE_EXPONENT`).
+/// A row not yet pushed stays transparent. A fixed per-row height, so rows don't stretch as
+/// the history fills.
+fn heatmap_image(rows: &VecDeque<Vec<f32>>, background: egui::Color32) -> egui::ColorImage {
     let background = egui::Rgba::from(background);
-    let mut mesh = egui::epaint::Mesh::default();
-    // A fixed per-row height so rows don't stretch as the history fills.
-    for (age, row) in history.rows.iter().rev().enumerate() {
-        if age >= HEATMAP_HISTORY_ROWS {
-            break;
-        }
-        let y1 = rect.bottom() - age as f32 * row_h;
-        let y0 = y1 - row_h;
+    let mut image = egui::ColorImage::filled(
+        [DISPLAY_COLUMNS, HEATMAP_HISTORY_ROWS],
+        egui::Color32::TRANSPARENT,
+    );
+    for (age, row) in rows.iter().rev().take(HEATMAP_HISTORY_ROWS).enumerate() {
+        let y = HEATMAP_HISTORY_ROWS - 1 - age;
         let keep = (1.0 - age as f32 / HEATMAP_HISTORY_ROWS as f32).powf(HEATMAP_FADE_EXPONENT);
-        for (col, &db) in row.iter().enumerate() {
-            let x0 = rect.left() + col as f32 * col_w;
-            let x1 = x0 + col_w;
+        for (col, &db) in row.iter().take(DISPLAY_COLUMNS).enumerate() {
             let hot = egui::Rgba::from(heat_color(analyzer_norm(db) * HEATMAP_INTENSITY));
-            let color = egui::Color32::from(hot * keep + background * (1.0 - keep));
-            let base = mesh.vertices.len() as u32;
-            mesh.colored_vertex(egui::pos2(x0, y0), color);
-            mesh.colored_vertex(egui::pos2(x1, y0), color);
-            mesh.colored_vertex(egui::pos2(x1, y1), color);
-            mesh.colored_vertex(egui::pos2(x0, y1), color);
-            mesh.indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            image.pixels[y * DISPLAY_COLUMNS + col] =
+                egui::Color32::from(hot * keep + background * (1.0 - keep));
         }
     }
-    painter.add(egui::Shape::mesh(mesh));
+    image
+}
+
+/// The Heatmap mode: the waterfall image stretched over `rect`.
+fn draw_heatmap(painter: &egui::Painter, rect: egui::Rect, history: &HeatmapHistoryInner) {
+    if let Some(texture) = &history.texture {
+        let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        painter.image(texture.id(), rect, whole, egui::Color32::WHITE);
+    }
 }
 
 /// `controls` index past the bands: Output Gain, the plugin's one
@@ -1056,9 +1087,8 @@ fn draw_graph(
     if display_mode == DisplayMode::Heatmap {
         let (waterfall, _) = heatmap_layers(spectrum_pre, spectrum_post);
         if let (Some(columns), Some(history)) = (waterfall, heatmap) {
-            history.maybe_push_row(columns, dt);
-            let inner = history.0.lock_ignore_poison();
-            draw_heatmap(&painter, rect, &inner, visuals.extreme_bg_color);
+            history.maybe_push_row(ui.ctx(), columns, dt, visuals.extreme_bg_color);
+            draw_heatmap(&painter, rect, &history.0.lock_ignore_poison());
         }
     }
     // Post keeps its blue; Pre reuses the Sampler's dim-background grey,
@@ -1635,6 +1665,9 @@ mod band_tests {
 
 #[cfg(test)]
 mod analyzer_tests;
+
+#[cfg(test)]
+mod heatmap_tests;
 
 #[cfg(test)]
 mod gain_state_tests {

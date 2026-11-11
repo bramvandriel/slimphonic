@@ -145,6 +145,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/effects_ui_tests.rs` | Test-only: undo events from the effects pane, and a pane knob's drag as one main-window undo step. |
 | `ui/effects_ui/native_gui_service_tests.rs` | Test-only: the native GUI service. |
 | `ui/parametric_eq_ui/analyzer_tests.rs` | Test-only: the EQ analyzer draws continuously across the FFT crossover and band-width seams. |
+| `ui/parametric_eq_ui/heatmap_tests.rs` | Test-only: the EQ heatmap's image is rebuilt per row, not per frame, and a removed slot frees it. |
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/file_browser/navigation.rs` | `NavItem`, `BrowserSelection`, `handle_list_navigation`, the selected-row fill, `filter_and_rank`, `search_active`, `step_file_selection`. |

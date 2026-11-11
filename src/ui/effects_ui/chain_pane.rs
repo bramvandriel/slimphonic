@@ -1153,6 +1153,7 @@ impl SlimphonicApp {
             self.effect_chain_reordered(chain_id, &before);
         }
         if let Some(slot) = edits.removed {
+            super::super::parametric_eq_ui::forget_slot(ctx, slot);
             self.remove_effect(chain_id, slot);
         }
         if let Some((slot, action)) = edits.missing {
