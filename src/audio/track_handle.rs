@@ -1224,10 +1224,31 @@ impl TrackHandle {
         timing: &crate::live_events::LiveTiming,
         capture: &crate::live_events::BlockCapture,
     ) {
+        self.drain_live_events_filtered(instrument, timing, capture, false);
+    }
+
+    /// `drain_live_events`; with `releases_only` (a muted track) every event still reaches
+    /// `capture` but only note-offs reach the instrument, so a note held before the mute ends
+    /// and nothing queued fires on unmute.
+    pub(crate) fn drain_live_events_filtered(
+        &self,
+        instrument: &mut dyn Instrument,
+        timing: &crate::live_events::LiveTiming,
+        capture: &crate::live_events::BlockCapture,
+        releases_only: bool,
+    ) {
         use crate::live_events::LiveEvent;
         while let Some((event, t_ns, source)) = self.live_events.pop_timed() {
             let offset = timing.offset(t_ns);
             capture.capture(event, source, self.id, offset);
+            if releases_only
+                && !matches!(
+                    event,
+                    LiveEvent::NoteOff { .. } | LiveEvent::NoteOffVelocity { .. }
+                )
+            {
+                continue;
+            }
             match event {
                 LiveEvent::NoteOn {
                     note,

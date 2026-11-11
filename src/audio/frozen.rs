@@ -34,22 +34,28 @@ impl FrozenAudio {
         self.tap
     }
 
-    /// The block `render_track` plays: see `copy_block`.
+    /// The block `render_track` plays: see `copy_block`. Silence from `stop_offset` on (a
+    /// render's stop in this block), where the clip player cuts too.
     pub(super) fn copy_block(
         &self,
         base: u64,
         loop_start: u64,
         wrap_at: Option<u32>,
+        stop_offset: Option<u32>,
         out: &mut [f32],
         channels: usize,
     ) {
+        let play_frames = stop_offset.map_or(usize::MAX, |s| s as usize);
+        let (play, silent) =
+            out.split_at_mut((play_frames.saturating_mul(channels)).min(out.len()));
+        silent.fill(0.0);
         copy_block(
             &self.buffer,
             self.start_sample,
             base,
             loop_start,
             wrap_at,
-            out,
+            play,
             channels,
         );
     }
@@ -201,5 +207,13 @@ mod tests {
         let mut wide = vec![9.0; 8];
         copy_block(&buffer, 0, 0, 0, None, &mut wide, 4);
         assert_eq!(wide, [1.0, 0.5, 0.0, 0.0, 0.25, 0.75, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_stop_offset_cuts_the_block_to_silence() {
+        let frozen = FrozenAudio::new(Arc::new(ramp(100)), 0, TapPoint::Wet);
+        let mut out = vec![9.0; 16];
+        frozen.copy_block(0, 0, None, Some(3), &mut out, 2);
+        assert_eq!(lefts(&out, 2), vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     }
 }

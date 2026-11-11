@@ -208,6 +208,21 @@ fn a_rope_whose_source_stays_silent_records_silence_and_the_take_keeps_its_lengt
 }
 
 #[test]
+fn a_muted_rope_fed_recording_track_still_cuts_its_take() {
+    let source = source_track(1, Box::new(SongRamp));
+    let (recording, feed) = recording_track(2, 1);
+    recording.set_muted(true);
+    source.set_route_targets(vec![(recording.clone(), 100.0)]);
+    let harness = playing(vec![source, recording]);
+    let take = record_blocks(&harness, &feed, 3);
+    assert_eq!(take.len(), 3 * 256 * 2, "the window is cut while muted");
+    assert!(
+        take.iter().any(|s| *s != 0.0),
+        "with what the rope delivered"
+    );
+}
+
+#[test]
 fn no_allocation_on_the_audio_thread_while_recording_from_a_track() {
     let source = source_track(1, Box::new(SongRamp));
     let (recording, feed) = recording_track(2, 1);

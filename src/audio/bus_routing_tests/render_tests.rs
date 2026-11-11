@@ -473,6 +473,26 @@ fn a_note_held_across_the_range_end_ends_on_the_end_frame() {
 }
 
 #[test]
+fn an_export_tail_plays_no_frozen_audio_past_the_range_end() {
+    let (mut engine, _driver) = fake_engine();
+    let (track, _) = add_track(&engine, Vec::new(), 0.0, false);
+    // Two beats of constant audio, more than the range needs.
+    let frames = 2 * BEAT as usize;
+    let buffer = Arc::new(AudioBuffer {
+        samples: vec![0.25; frames * 2],
+        frames,
+    });
+    track.set_frozen(Some(FrozenAudio::new(buffer, 0, TapPoint::Wet)));
+    let dir = TempDir::new("frozen-tail");
+    // The end falls inside a block.
+    let end_beats = 1.0 + 100.0 / BEAT as f64;
+    let (samples, audio, _) = render(&mut engine, job(0.0, end_beats, TailMode::RingOut, &dir));
+    assert_eq!(audio.frames, BEAT + 100, "the file ends on the range end");
+    assert!(samples[samples.len() - 1] != 0.0);
+    audio.remove_files();
+}
+
+#[test]
 fn plugin_latency_is_trimmed_off_the_start() {
     let (mut engine, _driver) = fake_engine();
     let (track, _) = add_track(&engine, vec![note(60, 0.0, 0.5)], 0.0, true);

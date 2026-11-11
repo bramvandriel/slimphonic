@@ -313,9 +313,26 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 capture.discard_monitor();
             }
         }
-        // A take track records the live events routed to it while muted, and plays none.
-        if track.drain_monitor.load(Ordering::Relaxed) && !rendering {
-            track.capture_live_events(&live_timing, capture);
+        if !rendering {
+            // A rope-fed Recording track keeps cutting its take while muted.
+            hand_rope_to_input(ctx, i, transport.frame_clock, out_channels, block_len);
+            if track.drain_monitor.load(Ordering::Relaxed) {
+                // A take track records the live events routed to it while muted, and plays none.
+                track.capture_live_events(&live_timing, capture);
+            } else if let Ok(mut slot) = track.instrument.try_lock_audio() {
+                // Any other track drains its ring too, so nothing queued fires on unmute; only
+                // note-offs reach the instrument. A busy instrument leaves the ring for next block.
+                if let Some(instrument) = slot.as_mut() {
+                    track.drain_live_events_filtered(
+                        instrument.as_mut(),
+                        &live_timing,
+                        capture,
+                        true,
+                    );
+                } else {
+                    track.capture_live_events(&live_timing, capture);
+                }
+            }
         }
         // Its buffers keep last block's stamp, so no reader takes them.
         return;
@@ -341,6 +358,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                     effective_base,
                     loop_start,
                     wrap_at,
+                    stop_offset,
                     track_scratch,
                     out_channels,
                 );

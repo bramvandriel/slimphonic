@@ -374,3 +374,44 @@ fn the_live_event_drain_marks_events_live() {
         [("on", true), ("off", true), ("pb", true), ("cc", true)]
     );
 }
+
+type MutedRig = (
+    Arc<TrackHandle>,
+    Arc<Mutex<Vec<(u8, bool, u32)>>>,
+    MixHarness,
+);
+
+fn muted_track_with_events() -> MutedRig {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let track = TrackHandle::new(1);
+    track.set_instrument(Some(Box::new(OffsetTrackingInstrument {
+        events: events.clone(),
+    })));
+    let harness = MixHarness::new(vec![track.clone()]);
+    (track, events, harness)
+}
+
+#[test]
+fn notes_played_to_a_muted_track_do_not_fire_on_unmute() {
+    let (track, events, harness) = muted_track_with_events();
+    track.set_muted(true);
+    track.note_on(60, 100);
+    harness.render_block();
+    track.set_muted(false);
+    harness.render_block();
+    assert!(events.lock_ignore_poison().is_empty());
+}
+
+#[test]
+fn a_note_held_before_mute_is_released_while_muted() {
+    let (track, events, harness) = muted_track_with_events();
+    track.note_on(60, 100);
+    harness.render_block();
+    track.set_muted(true);
+    track.note_off(60);
+    harness.render_block();
+    let events = events.lock_ignore_poison();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], (60, true, 0));
+    assert_eq!((events[1].0, events[1].1), (60, false));
+}
