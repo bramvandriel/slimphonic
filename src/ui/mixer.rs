@@ -372,6 +372,23 @@ const NEW_ROPE_FADE_SECS: f64 = 0.5;
 const DRAG_CABLE_STIFFNESS: f32 = 900.0;
 const DRAG_CABLE_DAMPING: f32 = 60.0;
 
+/// Longest step the drag cable's spring integrates at once: past about 1/30 s an explicit step
+/// of this stiff spring overshoots more each frame, so a slow frame made the cable swing wider and
+/// wider while held.
+const DRAG_CABLE_MAX_STEP: f32 = 1.0 / 240.0;
+
+/// Moves the drag cable's eased end one frame (`dt` seconds) toward `cursor`, in steps short
+/// enough to stay stable at any frame rate.
+fn chase_cursor(pos: &mut egui::Pos2, velocity: &mut egui::Vec2, cursor: egui::Pos2, dt: f32) {
+    let steps = (dt / DRAG_CABLE_MAX_STEP).ceil().max(1.0);
+    let step = dt / steps;
+    for _ in 0..steps as usize {
+        let accel = (cursor - *pos) * DRAG_CABLE_STIFFNESS - *velocity * DRAG_CABLE_DAMPING;
+        *velocity += accel * step;
+        *pos += *velocity * step;
+    }
+}
+
 /// The four control points of a cable's curve, shared by `draw_rope` and
 /// `point_near_rope`. Both ends leave horizontally (to the right) and the
 /// arc widens with the distance; `right_limit` (the window's right edge)
@@ -1395,10 +1412,7 @@ impl SlimphonicApp {
                     .unwrap_or(theme::palette().waveform_selected);
                 let dt = ctx.input(|i| i.stable_dt).min(0.05);
                 let visual_pos = self.drag_cable_visual_pos.get_or_insert(cursor);
-                let accel = (cursor - *visual_pos) * DRAG_CABLE_STIFFNESS
-                    - self.drag_cable_velocity * DRAG_CABLE_DAMPING;
-                self.drag_cable_velocity += accel * dt;
-                *visual_pos += self.drag_cable_velocity * dt;
+                chase_cursor(visual_pos, &mut self.drag_cable_velocity, cursor, dt);
                 draw_rope(
                     &rope_painter,
                     from,
@@ -2938,6 +2952,26 @@ mod knob_gesture_tests {
     }
 
     /// A rope's width at its base and at its tip.
+    #[test]
+    fn the_drag_cable_settles_on_the_cursor_even_at_a_slow_frame_rate() {
+        for dt in [1.0 / 120.0, 1.0 / 60.0, 1.0 / 30.0, 1.0 / 20.0] {
+            let (mut pos, mut velocity) = (egui::pos2(0.0, 0.0), egui::Vec2::ZERO);
+            let cursor = egui::pos2(400.0, 200.0);
+            let mut worst = 0.0_f32;
+            for frame in 0..200 {
+                chase_cursor(&mut pos, &mut velocity, cursor, dt);
+                if frame > 0 {
+                    worst = worst.max((pos - cursor).length());
+                }
+            }
+            assert!((pos - cursor).length() < 0.5, "dt {dt}: ends at {pos:?}");
+            assert!(
+                worst <= (cursor - egui::Pos2::ZERO).length(),
+                "dt {dt}: overshoots"
+            );
+        }
+    }
+
     fn rope_widths(pts: [egui::Pos2; 4], taper: RopeTaper) -> (f32, f32) {
         let mesh = tapered_ribbon_mesh(pts, egui::Color32::WHITE, taper);
         let at = |i: usize| (mesh.vertices[i].pos - mesh.vertices[i + 1].pos).length();
