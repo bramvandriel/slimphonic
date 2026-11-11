@@ -225,6 +225,123 @@ pub(crate) fn strip_glow(
     Some(egui::Shape::mesh(mesh))
 }
 
+/// The side of the pane texture's tile, in texels (one texel is one physical pixel on screen).
+const PANE_NOISE_SIZE: usize = 128;
+/// The grain's strength in luminance levels on the pane fill: white texels lighten the face by
+/// up to this many, black ones darken it by as many, so the face keeps its average grey.
+const PANE_NOISE_LEVELS: f32 = 4.0;
+/// No texel is more opaque than this, so a very dark or light pane fill cannot turn the grain
+/// into speckle.
+const PANE_NOISE_MAX_ALPHA: f32 = 40.0;
+/// Lattice cells across the tile for each octave; each divides the tile size, so the tile wraps.
+const PANE_NOISE_OCTAVES: [usize; 3] = [16, 32, 64];
+const PANE_NOISE_SEED: u64 = 0x05EE_D0FA_9A4E;
+
+/// One periodic Perlin octave: a gradient lattice of `cells` x `cells` that wraps, so the field
+/// is seamless over `cells` lattice units in both directions.
+fn perlin_octave(cells: usize, rng: &mut xorshift::XorShift64Star) -> impl Fn(f32, f32) -> f32 {
+    let gradients: Vec<(f32, f32)> = (0..cells * cells)
+        .map(|_| {
+            let angle = rng.next_f32() * std::f32::consts::TAU;
+            (angle.cos(), angle.sin())
+        })
+        .collect();
+    move |x, y| {
+        let (cx, cy) = (x.floor(), y.floor());
+        let (fx, fy) = (x - cx, y - cy);
+        let corner = |dx: usize, dy: usize| {
+            let gx = (cx as usize + dx) % cells;
+            let gy = (cy as usize + dy) % cells;
+            let (ux, uy) = gradients[gy * cells + gx];
+            ux * (fx - dx as f32) + uy * (fy - dy as f32)
+        };
+        let fade = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+        let (u, v) = (fade(fx), fade(fy));
+        let top = corner(0, 0) + u * (corner(1, 0) - corner(0, 0));
+        let bottom = corner(0, 1) + u * (corner(1, 1) - corner(0, 1));
+        top + v * (bottom - top)
+    }
+}
+
+/// The pane texture's tile: white where the noise is positive, black where negative. The alpha
+/// follows the noise magnitude so that, over the palette's pane fill, the strongest texel moves
+/// the luminance by `PANE_NOISE_LEVELS` either way (black needs far more alpha than white on a
+/// dark face). Swap the algorithm (white noise, say) by replacing this body.
+fn pane_noise_tile(size: usize) -> egui::ColorImage {
+    let mut rng = xorshift::XorShift64Star::new(PANE_NOISE_SEED);
+    let octaves: Vec<_> = PANE_NOISE_OCTAVES
+        .iter()
+        .map(|&cells| (cells, perlin_octave(cells, &mut rng)))
+        .collect();
+    let mut noise = Vec::with_capacity(size * size);
+    for y in 0..size {
+        for x in 0..size {
+            let mut sum = 0.0;
+            for (i, (cells, octave)) in octaves.iter().enumerate() {
+                let scale = *cells as f32 / size as f32;
+                sum += octave(x as f32 * scale, y as f32 * scale) / (1 << i) as f32;
+            }
+            noise.push(sum);
+        }
+    }
+    let peak = noise.iter().fold(f32::EPSILON, |m, n| m.max(n.abs()));
+    let face = crate::theme::palette().pane_fill.r() as f32;
+    let alpha_for = |room: f32, n: f32| {
+        (n.abs() / peak * PANE_NOISE_LEVELS * 255.0 / room.max(1.0))
+            .round()
+            .min(PANE_NOISE_MAX_ALPHA) as u8
+    };
+    let rgba: Vec<u8> = noise
+        .iter()
+        .flat_map(|&n| {
+            if n > 0.0 {
+                let a = alpha_for(255.0 - face, n);
+                [255, 255, 255, a]
+            } else {
+                [0, 0, 0, alpha_for(face, n)]
+            }
+        })
+        .collect();
+    egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba)
+}
+
+/// The tile's texture, generated and uploaded the first time a pane face asks for it.
+fn pane_noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::new("slimphonic_pane_noise");
+    if let Some(texture) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return texture;
+    }
+    let texture = ctx.load_texture(
+        "pane_noise",
+        pane_noise_tile(PANE_NOISE_SIZE),
+        egui::TextureOptions::LINEAR_REPEAT,
+    );
+    ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+    texture
+}
+
+/// A pane face's grain: `rect` filled with the tiled noise, one texel per physical pixel and
+/// anchored to the screen, so neighbouring panes continue one pattern and a resize does not
+/// swim it. Rich look only.
+pub(crate) fn pane_texture(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    rounding: egui::CornerRadius,
+) -> Option<egui::Shape> {
+    if !rich(painter) {
+        return None;
+    }
+    let ctx = painter.ctx();
+    let texture = pane_noise_texture(ctx);
+    let to_tiles = ctx.pixels_per_point() / PANE_NOISE_SIZE as f32;
+    let uv = egui::Rect::from_min_max(rect.min * to_tiles, rect.max * to_tiles);
+    Some(
+        egui::epaint::RectShape::filled(rect, rounding, egui::Color32::WHITE)
+            .with_texture(texture.id(), uv)
+            .into(),
+    )
+}
+
 /// Two translucent wide strokes under an arc polyline.
 pub(crate) fn glow_stroke(painter: &egui::Painter, points: &[egui::Pos2], color: egui::Color32) {
     if !rich(painter) {
@@ -403,5 +520,96 @@ mod tests {
             .vertices
             .iter()
             .all(|v| v.pos.y >= 10.0 && v.pos.y <= 70.0));
+    }
+
+    /// Each texel's luminance shift on the palette's pane fill, in levels.
+    fn tile_shifts() -> Vec<f32> {
+        let face = crate::theme::palette().pane_fill.r() as f32;
+        pane_noise_tile(PANE_NOISE_SIZE)
+            .pixels
+            .iter()
+            .map(|c| {
+                let a = c.a() as f32 / 255.0;
+                if c.r() > 0 {
+                    (255.0 - face) * a
+                } else {
+                    -face * a
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_noise_tile_wraps_seamlessly() {
+        let shifts = tile_shifts();
+        let at = |x: usize, y: usize| shifts[y * PANE_NOISE_SIZE + x];
+        let last = PANE_NOISE_SIZE - 1;
+        // The seam steps no more than the largest step between neighbours inside the tile.
+        let inner = (0..PANE_NOISE_SIZE)
+            .flat_map(|i| (0..last).map(move |j| (i, j)))
+            .flat_map(|(i, j)| {
+                [
+                    (at(j + 1, i) - at(j, i)).abs(),
+                    (at(i, j + 1) - at(i, j)).abs(),
+                ]
+            })
+            .fold(0.0, f32::max);
+        for i in 0..PANE_NOISE_SIZE {
+            assert!((at(0, i) - at(last, i)).abs() <= inner, "left/right at {i}");
+            assert!((at(i, 0) - at(i, last)).abs() <= inner, "top/bottom at {i}");
+        }
+    }
+
+    #[test]
+    fn the_noise_tile_is_subtle() {
+        let shifts = tile_shifts();
+        let (lo, hi) = shifts
+            .iter()
+            .fold((0.0f32, 0.0f32), |(l, h), &d| (l.min(d), h.max(d)));
+        assert!(
+            hi <= PANE_NOISE_LEVELS + 0.5 && -lo <= PANE_NOISE_LEVELS + 0.5,
+            "{lo}..{hi}"
+        );
+        assert!(
+            (hi + lo).abs() <= 1.0,
+            "lightens by {hi}, darkens by {}",
+            -lo
+        );
+        let mean = shifts.iter().sum::<f32>() / shifts.len() as f32;
+        assert!(mean.abs() < 0.5, "mean shift {mean}");
+    }
+
+    #[test]
+    fn the_pane_texture_is_made_once() {
+        let ctx = egui::Context::default();
+        Look::set(&ctx, Look::Rich);
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+                let painter = ui.painter().clone();
+                for _ in 0..2 {
+                    let Some(egui::Shape::Rect(r)) = pane_texture(&painter, rect(), 3.0.into())
+                    else {
+                        panic!("rich look textures");
+                    };
+                    ids.push(r.fill_texture_id());
+                }
+            });
+        }
+        assert_eq!(ids.len(), 6);
+        assert!(ids.iter().all(|id| *id == ids[0]));
+        assert_eq!(
+            ctx.tex_manager().read().num_allocated(),
+            2,
+            "fonts and the tile"
+        );
+    }
+
+    #[test]
+    fn the_flat_look_draws_no_texture() {
+        let flat = shapes(Look::Flat, |p| {
+            assert!(pane_texture(p, rect(), 3.0.into()).is_none());
+        });
+        assert!(flat.is_empty());
     }
 }

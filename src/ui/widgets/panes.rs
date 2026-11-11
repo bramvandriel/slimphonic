@@ -88,10 +88,11 @@ fn styled_pane_in_state<R>(
         bottom: PANE_MARGIN as i8,
     };
     // Placeholders reserved before `add_contents` runs, so all end up behind the real widgets
-    // it draws, in this paint order: plate, glow, fill.
+    // it draws, in this paint order: plate, glow, fill, grain.
     let plate_idx = ui.painter().add(egui::Shape::Noop);
     let glow_idx = ui.painter().add(egui::Shape::Noop);
     let fill_idx = ui.painter().add(egui::Shape::Noop);
+    let grain_idx = ui.painter().add(egui::Shape::Noop);
 
     let outer_bounds = ui.available_rect_before_wrap();
     let mut inner_rect = outer_bounds - margin;
@@ -139,19 +140,25 @@ fn styled_pane_in_state<R>(
             ui.painter().set(glow_idx, glow);
         }
     }
+    let fill_rounding = egui::CornerRadius {
+        nw: PANE_FILL_LEFT_ROUNDING as u8,
+        sw: PANE_FILL_LEFT_ROUNDING as u8,
+        ne: PANE_ROUNDING as u8,
+        se: PANE_ROUNDING as u8,
+    };
+    let fill = pane_fill_rect(final_rect);
     ui.painter().set(
         fill_idx,
         egui::Shape::rect_filled(
-            pane_fill_rect(final_rect),
-            egui::CornerRadius {
-                nw: PANE_FILL_LEFT_ROUNDING as u8,
-                sw: PANE_FILL_LEFT_ROUNDING as u8,
-                ne: PANE_ROUNDING as u8,
-                se: PANE_ROUNDING as u8,
-            },
+            fill,
+            fill_rounding,
             ui.visuals().widgets.noninteractive.bg_fill,
         ),
     );
+    // The grain is the panel's material, so an inactive pane keeps it.
+    if let Some(grain) = super::look::pane_texture(ui.painter(), fill, fill_rounding) {
+        ui.painter().set(grain_idx, grain);
+    }
     ui.allocate_rect(final_rect, egui::Sense::hover());
 
     (final_rect, ret)
