@@ -82,7 +82,7 @@ Paths are relative to `src/`.
 |---|---|
 | `ui/widgets/buttons.rs` | `pill_core` and its `PillStyle`s (DAW, PANEL, and TRACK for the Tracks rows' name pill) with the corner-square hover; the DAW helpers `pill`, `pill_sized`, `pill_button(_enabled)`, `pill_toggle`, `daw_toggle_button`; `flat_field`; the drag ghost, undo/redo buttons. Lesson 25. |
 | `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value. |
-| `ui/widgets/dynamics.rs` | The transfer-curve graph (with its live level dot) and waveform overlay of Gate, Compressor, Limiter; no gain-reduction meter (removed 2026-11-05). |
+| `ui/widgets/dynamics.rs` | The transfer-curve graph (with its live level dot) and waveform overlay of Gate, Compressor, Limiter, Saturation, plus the Transient Shaper's scroll scope: columns binned on absolute stamps, the right edge gliding at the audio rate (`glide_end`), repaints only while a strip moves; no gain-reduction meter. |
 | `ui/widgets/envelope_edit.rs` | The fade envelope as a polyline, the one under the pointer and the vertical tension drag; shared by the LFO-macher editor and the Tracks lane's clip fades. |
 | `ui/widgets/file_drop.rs` | `OsFileDrop::capture` and `kind_of`: files dragged in from the OS file manager (hovering, dropped, audio / MIDI / other), read once for the main window, the Drum Kit and the instrument editors. |
 | `ui/widgets/form_row.rs` | `form_row` and `fixed_cell`: a form dialog's `label ... controls` row, the label left in a fixed column, the controls right-aligned in the next (the Export dialog and the Bus window). |
