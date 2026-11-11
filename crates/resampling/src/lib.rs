@@ -729,6 +729,10 @@ impl Voice {
     /// lifted; `gate` additionally enters the envelope's Release. `false`
     /// leaves the voice at full level until the source ends (the
     /// Sampler's "Envelope" toggle off).
+    fn is_released(&self) -> bool {
+        self.release_started_at.is_some() || self.release_ahead.is_some()
+    }
+
     fn trigger_release(&mut self, gate: bool) {
         if self.release_started_at.is_none() && self.release_ahead.is_none() {
             // A keep-tempo voice has not yet read what the key press would have played by
@@ -1126,9 +1130,41 @@ impl VoicePool {
     /// Releases every active voice matching `note`; `gate` is forwarded to
     /// [`Voice::trigger_release`].
     pub fn note_off(&mut self, note: u8, gate: bool) {
+        self.note_off_where(gate, |n, _| n == note);
+    }
+
+    /// Releases every voice whose `(note, note_id)` `pick` accepts (a host's
+    /// wildcard note-off); `gate` as in [`Self::note_off`].
+    pub fn note_off_where(&mut self, gate: bool, pick: impl Fn(u8, i64) -> bool) {
         for voice in &mut self.voices {
-            if voice.note == note {
+            if pick(voice.note, voice.note_id) {
                 voice.trigger_release(gate);
+            }
+        }
+    }
+
+    /// How many voices have had their key released (their release point is
+    /// recorded even where the envelope ignores a note-off).
+    pub fn released_voice_count(&self) -> usize {
+        self.voices.iter().filter(|v| v.is_released()).count()
+    }
+
+    /// Immediately removes every voice whose `(note, note_id)` `pick`
+    /// accepts, appending each to `finished` while it has room (never
+    /// growing it, so no allocation): a host's choke, whose voices still owe
+    /// a note-end.
+    pub fn choke_where(&mut self, pick: impl Fn(u8, i64) -> bool, finished: &mut Vec<(u8, i64)>) {
+        let mut i = 0;
+        while i < self.voices.len() {
+            let v = &self.voices[i];
+            if pick(v.note, v.note_id) {
+                if finished.len() < finished.capacity() {
+                    finished.push((v.note, v.note_id));
+                }
+                let voice = self.voices.remove(i);
+                Self::recycle(&mut self.kt, voice);
+            } else {
+                i += 1;
             }
         }
     }
@@ -1675,6 +1711,28 @@ mod tests {
         let notes: Vec<u8> = pool.voices.iter().map(|v| v.note).collect();
         assert!(!notes.contains(&60), "oldest voice should have been stolen");
         assert!(notes.contains(&61) && notes.contains(&62));
+    }
+
+    #[test]
+    fn note_off_where_and_choke_where_pick_by_note_and_id() {
+        let mut pool = VoicePool::new(4, 1000.0);
+        let params = AdsrParams::default();
+        pool.note_on(60, 1, 1.0, params, 1.0);
+        pool.note_on(60, 2, 1.0, params, 1.0);
+        pool.note_on(62, 3, 1.0, params, 1.0);
+        pool.note_off_where(true, |note, id| note == 60 && id == 2);
+        assert_eq!(pool.released_voice_count(), 1);
+        let mut finished = Vec::with_capacity(8);
+        pool.choke_where(|note, _| note == 60, &mut finished);
+        finished.sort();
+        assert_eq!(finished, vec![(60, 1), (60, 2)]);
+        assert_eq!(pool.active_voice_count(), 1);
+        // A full list drops the report, never grows.
+        let mut full = Vec::with_capacity(1);
+        full.push((0u8, 0i64));
+        pool.choke_where(|_, _| true, &mut full);
+        assert_eq!((full.len(), full.capacity()), (1, 1));
+        assert_eq!(pool.active_voice_count(), 0);
     }
 
     #[test]

@@ -36,9 +36,10 @@ use stretch::{stretch_offline, StretchInput, TimeMap};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
-    apply_f64_values, does_nothing, ext, ext_lookup, host_extension, read_f64_values,
-    request_callback, returns_true, stream_read_exact, stream_write_all, transport_tempo,
-    write_c_string, Instance, LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams,
+    apply_f64_values, does_nothing, ext, ext_lookup, host_extension, note_events, param_values,
+    read_f64_values, request_callback, returns_true, stream_read_exact, stream_write_all,
+    transport_tempo, write_c_string, Instance, LatencyCell, NoteEvent, NoteMatch, ParamSpec,
+    PluginInfo, PluginLatency, PluginParams,
 };
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -432,10 +433,17 @@ enum Pending {
         note_id: i64,
         velocity: f32,
     },
-    NoteOff {
-        key: u8,
-    },
-    Choke,
+    NoteOff(NoteMatch),
+    Choke(NoteMatch),
+}
+
+/// The voices a host's address names. Voices carry a key and a note id but no
+/// channel (one set of voices for the instrument), so the channel is not
+/// matched.
+fn addressed(note: NoteMatch) -> impl Fn(u8, i64) -> bool {
+    move |key, note_id| {
+        note.key.is_none_or(|k| k == key) && note.note_id.is_none_or(|id| i64::from(id) == note_id)
+    }
 }
 
 /// Every parameter as an atomic: written by param events and
@@ -969,6 +977,63 @@ impl AudioState {
         }
     }
 
+    /// Applies one note event now. Finished voices (a choke's) land in
+    /// `finished_voices` for the caller to time.
+    fn apply(&mut self, params: &Params, pending: Pending) {
+        match pending {
+            Pending::NoteOn {
+                key,
+                note_id,
+                velocity,
+            } => {
+                let ratio = self.playback_ratio_for_note(params, key as i32);
+                let envelope = params.envelope_params();
+                // Read once at note-on; a later change doesn't move a playing
+                // voice.
+                let start_frame = self
+                    .markers(params)
+                    .regions(self.render_asset().frame_count())
+                    .0
+                    .start as f64;
+                if params.keep_tempo_active() {
+                    // The playhead moves by the sample-rate ratio alone, whatever the key.
+                    let tempo_speed = self.asset.sample_rate as f32 / self.sample_rate as f32;
+                    self.voice_pool.note_on_keep_tempo(
+                        key,
+                        note_id,
+                        ratio,
+                        envelope,
+                        start_frame,
+                        velocity,
+                        tempo_speed,
+                    );
+                } else {
+                    self.voice_pool.note_on_at(
+                        key,
+                        note_id,
+                        ratio,
+                        envelope,
+                        start_frame,
+                        velocity,
+                    );
+                }
+                let delay = params.start_delay_frames(self.sample_rate);
+                if delay > 0 {
+                    self.voice_pool.delay_newest(key, delay);
+                }
+            }
+            // Ungated whenever Envelope is off, so a note-off never chokes the
+            // sample early; the release point is still recorded for
+            // `LoopMode::UntilRelease`.
+            Pending::NoteOff(note) => self
+                .voice_pool
+                .note_off_where(params.envelope_active.get() >= 0.5, addressed(note)),
+            Pending::Choke(note) => self
+                .voice_pool
+                .choke_where(addressed(note), &mut self.finished_voices),
+        }
+    }
+
     /// The tuning ratio combined with the ratio between the asset's native
     /// rate and the session rate, so a 44.1kHz sample in a 48kHz session
     /// isn't ~9% sharp. `resampling` is deliberately rate-agnostic.
@@ -1377,6 +1442,13 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 /// Sends a `CLAP_EVENT_NOTE_END` for `(note, note_id)` at `time`. A host
 /// that tracks note ids matches on it; one that doesn't (this host sends
 /// `-1`) falls back to `key`/`channel`.
+/// Moves `voices` to `notes` stamped `time`, while `notes` has room: a note-end
+/// lost past it is better than an allocation in `process`.
+fn collect_finished(voices: &mut Vec<(u8, i64)>, notes: &mut Vec<(u32, u8, i64)>, time: u32) {
+    let room = notes.capacity() - notes.len();
+    notes.extend(voices.drain(..).take(room).map(|(n, id)| (time, n, id)));
+}
+
 unsafe fn send_note_end(out_events: *const ClapOutputEvents, time: u32, note: u8, note_id: i64) {
     if out_events.is_null() {
         return;
@@ -1446,54 +1518,36 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // offset-aligned segments: a note starts or stops at its exact
         // sample. `inst.segments` is always fully drained below, so it's
         // already empty here on every call -- no separate clear needed.
+        // Every param event is applied now, so every segment sees the
+        // block's final param state.
+        for (_, id, value) in param_values(proc.in_events) {
+            params.set_value(id, value);
+        }
         let mut order = 0u32;
-        if !proc.in_events.is_null() {
-            let events = &*proc.in_events;
-            let n = (events.size)(proc.in_events);
-            for i in 0..n {
-                let header = (events.get)(proc.in_events, i);
-                if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID {
-                    continue;
-                }
-                match (*header).event_type {
-                    CLAP_EVENT_PARAM_VALUE => {
-                        let ev = &*(header as *const ClapEventParamValue);
-                        params.set_value(ev.param_id, ev.value);
-                    }
-                    CLAP_EVENT_NOTE_ON => {
-                        let ev = &*(header as *const ClapEventNote);
-                        if ev.key >= 0 {
-                            // Clamped defensively: FFI-sourced.
-                            let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
-                            order += 1;
-                            inst.segments.push((
-                                (*header).time,
-                                order,
-                                Pending::NoteOn {
-                                    key: ev.key as u8,
-                                    note_id: ev.note_id as i64,
-                                    velocity,
-                                },
-                            ));
-                        }
-                    }
-                    CLAP_EVENT_NOTE_OFF => {
-                        let ev = &*(header as *const ClapEventNote);
-                        if ev.key >= 0 {
-                            order += 1;
-                            inst.segments.push((
-                                (*header).time,
-                                order,
-                                Pending::NoteOff { key: ev.key as u8 },
-                            ));
-                        }
-                    }
-                    CLAP_EVENT_NOTE_CHOKE => {
-                        order += 1;
-                        inst.segments.push(((*header).time, order, Pending::Choke));
-                    }
-                    _ => {}
-                }
+        for (time, event) in note_events(proc.in_events) {
+            let pending = match event {
+                NoteEvent::On {
+                    key,
+                    note_id,
+                    velocity,
+                    ..
+                } => Pending::NoteOn {
+                    key,
+                    note_id: note_id.map_or(-1, i64::from),
+                    velocity: velocity as f32,
+                },
+                NoteEvent::Off(note) => Pending::NoteOff(note),
+                NoteEvent::Choke(note) => Pending::Choke(note),
+                NoteEvent::Expression { .. } | NoteEvent::Midi(_) => continue,
+            };
+            if inst.segments.len() < SEGMENTS_CAPACITY {
+                order += 1;
+                inst.segments.push((time, order, pending));
+            } else {
+                // Past the room for this block's events (no allocation in
+                // `process`): applied at the block's start instead.
+                inst.apply(params, pending);
+                collect_finished(&mut inst.finished_voices, &mut inst.finished_notes, 0);
             }
         }
         // In place, no allocation (a stable sort may allocate a buffer).
@@ -1502,8 +1556,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
         shared.sync_latency();
 
-        // Every `PARAM_VALUE` event was applied in the scan above, so every
-        // segment sees the block's final param state.
         let interp_quality = interp_quality_from_param(params.interp_quality.get());
         let loop_settings = inst.loop_settings(params);
 
@@ -1535,62 +1587,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     cursor as usize,
                     time as usize,
                 );
-                finished_notes.extend(
-                    inst.finished_voices
-                        .drain(..)
-                        .map(|(note, note_id)| (time, note, note_id)),
-                );
+                collect_finished(&mut inst.finished_voices, &mut finished_notes, time);
             }
-            match pending {
-                Pending::NoteOn {
-                    key,
-                    note_id,
-                    velocity,
-                } => {
-                    let ratio = inst.playback_ratio_for_note(params, key as i32);
-                    let envelope = params.envelope_params();
-                    // Read once at note-on; a later change doesn't move a playing
-                    // voice.
-                    let start_frame = inst
-                        .markers(params)
-                        .regions(inst.render_asset().frame_count())
-                        .0
-                        .start as f64;
-                    if params.keep_tempo_active() {
-                        // The playhead moves by the sample-rate ratio alone, whatever the key.
-                        let tempo_speed = inst.asset.sample_rate as f32 / inst.sample_rate as f32;
-                        inst.voice_pool.note_on_keep_tempo(
-                            key,
-                            note_id,
-                            ratio,
-                            envelope,
-                            start_frame,
-                            velocity,
-                            tempo_speed,
-                        );
-                    } else {
-                        inst.voice_pool.note_on_at(
-                            key,
-                            note_id,
-                            ratio,
-                            envelope,
-                            start_frame,
-                            velocity,
-                        );
-                    }
-                    let delay = params.start_delay_frames(inst.sample_rate);
-                    if delay > 0 {
-                        inst.voice_pool.delay_newest(key, delay);
-                    }
-                }
-                // Ungated whenever Envelope is off, so a note-off never chokes the
-                // sample early; the release point is still recorded for
-                // `LoopMode::UntilRelease`.
-                Pending::NoteOff { key } => inst
-                    .voice_pool
-                    .note_off(key, params.envelope_active.get() >= 0.5),
-                Pending::Choke => inst.voice_pool.reset(),
-            }
+            inst.apply(params, pending);
+            collect_finished(&mut inst.finished_voices, &mut finished_notes, time);
             cursor = time;
         }
         if (cursor as usize) < frame_count {
@@ -1603,10 +1603,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 cursor as usize,
                 frame_count,
             );
-            finished_notes.extend(
-                inst.finished_voices
-                    .drain(..)
-                    .map(|(note, note_id)| (frame_count as u32, note, note_id)),
+            collect_finished(
+                &mut inst.finished_voices,
+                &mut finished_notes,
+                frame_count as u32,
             );
         }
 
@@ -2117,6 +2117,45 @@ mod alloc_tests {
 }
 
 #[cfg(test)]
+mod dense_note_tests {
+    use super::*;
+    use clap_test_host::{EventList, TestPlugin, TimedEvent};
+
+    /// More note events than a block has room for (`SEGMENTS_CAPACITY`) are
+    /// applied at the block's start, never pushed past the scratch list:
+    /// `process` allocates and frees nothing, and the output stays finite.
+    #[test]
+    fn a_block_with_more_events_than_capacity_allocates_nothing() {
+        const BLOCK: usize = 256;
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let events: Vec<TimedEvent> = (0..SEGMENTS_CAPACITY * 4)
+            .map(|i| {
+                let time = (i * BLOCK / (SEGMENTS_CAPACITY * 4)) as u32;
+                let key = 36 + (i % 40) as i16;
+                match i % 3 {
+                    0 => TimedEvent::On(time, key, 0.8),
+                    1 => TimedEvent::Choke(time, key - 1),
+                    _ => TimedEvent::Off(time, key - 2),
+                }
+            })
+            .collect();
+        let list = EventList::new(&events);
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        for _ in 0..4 {
+            plugin.process_events(None, &mut l, &mut r, &list);
+        }
+        let allocs = alloc_counter::thread_alloc_count();
+        let frees = alloc_counter::thread_free_count();
+        for _ in 0..8 {
+            plugin.process_events(None, &mut l, &mut r, &list);
+            assert!(l.iter().chain(&r).all(|s| s.is_finite()));
+        }
+        assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
+        assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
+    }
+}
+
+#[cfg(test)]
 mod thread_safety_tests {
     /// The shared baseline: params, state and latency from the main thread
     /// while `process` runs. The plugin's own handoff test below also
@@ -2214,6 +2253,39 @@ mod handoff_tests {
         /// `process` with the given note events (on, off, choke), all at
         /// offset 0. No allocation here.
         fn process_events(&self, l: &mut [f32], r: &mut [f32], notes: &[ClapEventNote]) {
+            self.process_events_out(l, r, notes, std::ptr::null());
+        }
+
+        /// The note-ends the plugin sent in one block of `notes`, as `(key, note id)`.
+        fn note_ends(&self, notes: &[ClapEventNote]) -> Vec<(i16, i32)> {
+            unsafe extern "C" fn try_push(
+                list: *const ClapOutputEvents,
+                header: *const ClapEventHeader,
+            ) -> bool {
+                let ends = &mut *((*list).ctx as *mut Vec<(i16, i32)>);
+                if (*header).event_type == CLAP_EVENT_NOTE_END {
+                    let ev = &*(header as *const ClapEventNote);
+                    ends.push((ev.key, ev.note_id));
+                }
+                true
+            }
+            let mut ends = Vec::new();
+            let out = ClapOutputEvents {
+                ctx: &mut ends as *mut Vec<(i16, i32)> as *mut c_void,
+                try_push,
+            };
+            let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+            self.process_events_out(&mut l, &mut r, notes, &out);
+            ends
+        }
+
+        fn process_events_out(
+            &self,
+            l: &mut [f32],
+            r: &mut [f32],
+            notes: &[ClapEventNote],
+            out_events: *const ClapOutputEvents,
+        ) {
             struct Events<'a>(&'a [ClapEventNote]);
             unsafe extern "C" fn size(list: *const ClapInputEvents) -> u32 {
                 let events = &*((*list).ctx as *const Events);
@@ -2249,7 +2321,7 @@ mod handoff_tests {
                 audio_inputs_count: 0,
                 audio_outputs_count: 1,
                 in_events: &in_events,
-                out_events: std::ptr::null(),
+                out_events,
             };
             unsafe { ((*self.ptr).process)(self.ptr, &process) };
         }
@@ -2314,6 +2386,126 @@ mod handoff_tests {
             key,
             velocity: 1.0,
         }
+    }
+
+    /// A note event addressed by key, channel and note id.
+    fn addressed_note(event_type: u16, key: i16, channel: i16, id: i32) -> ClapEventNote {
+        ClapEventNote {
+            channel,
+            note_id: id,
+            ..note_event(event_type, key)
+        }
+    }
+
+    /// A plugin holding a long sample with notes 60 and 62 sounding, two
+    /// voices on key 60 (ids 1 and 2) and one on 62 (id 3).
+    fn three_voices() -> Plugin {
+        let plugin = Plugin::new();
+        assert!(plugin.load(&raw_pcm(48_000, 0.5)));
+        let on = |key, id| addressed_note(CLAP_EVENT_NOTE_ON, key, 0, id);
+        let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+        plugin.process_events(&mut l, &mut r, &[on(60, 1), on(60, 2), on(62, 3)]);
+        assert_eq!(plugin.audio().voice_pool.active_voice_count(), 3);
+        plugin
+    }
+
+    /// Voices released after one more block of `off`.
+    fn released(plugin: &Plugin, off: &[ClapEventNote]) -> usize {
+        let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+        plugin.process_events(&mut l, &mut r, off);
+        plugin.audio().voice_pool.released_voice_count()
+    }
+
+    /// A NaN or infinite value must not reach a parameter (a NaN polyphony
+    /// once meant no voices at all).
+    #[test]
+    fn a_nan_param_value_is_ignored() {
+        use clap_test_host::{param_event, TestPlugin};
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let before = plugin.get_value(PARAM_POLYPHONY).unwrap();
+        let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+        let events = [
+            param_event(0, PARAM_POLYPHONY, f64::NAN),
+            param_event(1, PARAM_POLYPHONY, f64::INFINITY),
+        ];
+        plugin.process_params(None, &mut l, &mut r, &events);
+        assert_eq!(plugin.get_value(PARAM_POLYPHONY), Some(before));
+    }
+
+    #[test]
+    fn a_wildcard_note_off_releases_every_voice_of_that_key() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = three_voices();
+        // Channel and note id are wildcards: both voices of key 60 release.
+        let off = addressed_note(CLAP_EVENT_NOTE_OFF, 60, -1, -1);
+        assert_eq!(released(&plugin, &[off]), 2, "both voices of key 60");
+    }
+
+    #[test]
+    fn a_note_off_with_a_note_id_releases_only_that_voice() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = three_voices();
+        let off = addressed_note(CLAP_EVENT_NOTE_OFF, 60, -1, 2);
+        assert_eq!(released(&plugin, &[off]), 1);
+    }
+
+    #[test]
+    fn a_wildcard_key_note_off_releases_every_voice() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = three_voices();
+        let off = addressed_note(CLAP_EVENT_NOTE_OFF, -1, -1, -1);
+        assert_eq!(released(&plugin, &[off]), 3);
+    }
+
+    #[test]
+    fn a_midi_note_on_and_off_play_and_release_a_voice() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        use clap_test_host::{EventList, TestPlugin, TimedEvent};
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+        let voices = || {
+            unsafe { super::Plugin::audio_of(plugin.ptr()) }
+                .voice_pool
+                .active_voice_count()
+        };
+        let released = || {
+            unsafe { super::Plugin::audio_of(plugin.ptr()) }
+                .voice_pool
+                .released_voice_count()
+        };
+        plugin.process_events(
+            None,
+            &mut l,
+            &mut r,
+            &EventList::new(&[TimedEvent::Midi(0, 0x90, 64, 100)]),
+        );
+        assert_eq!((voices(), released()), (1, 0));
+        plugin.process_events(
+            None,
+            &mut l,
+            &mut r,
+            &EventList::new(&[TimedEvent::Midi(0, 0x80, 64, 0)]),
+        );
+        assert_eq!(released(), 1);
+    }
+
+    /// A choke removes its voices at once and tells the host each note ended.
+    #[test]
+    fn a_choke_ends_its_voices_and_reports_note_end() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = three_voices();
+        let choke = addressed_note(CLAP_EVENT_NOTE_CHOKE, 60, -1, -1);
+        let mut ends = plugin.note_ends(&[choke]);
+        ends.sort();
+        assert_eq!(ends, vec![(60, 1), (60, 2)]);
+        assert_eq!(
+            plugin.audio().voice_pool.active_voice_count(),
+            1,
+            "key 62 plays on"
+        );
+        let all = addressed_note(CLAP_EVENT_NOTE_CHOKE, -1, -1, -1);
+        assert_eq!(plugin.note_ends(&[all]), vec![(62, 3)]);
+        assert_eq!(plugin.audio().voice_pool.active_voice_count(), 0);
     }
 
     /// Stereo white-ish noise as raw PCM, `frames` long.

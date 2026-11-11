@@ -21,7 +21,7 @@ look, not one large file.
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
 | `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |
-| `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread. |
+| `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread; `note_events.rs`, a block's note events decoded once (`NoteEvent`: on, off, choke, expression, MIDI notes folded in, `-1` wildcards as `NoteMatch` `None`s). |
 | `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
 | `crates/compressor/` | A small stereo-linked VCA-style bus compressor with a mix knob; the Drum Kit's "glue". |
 | `crates/crossover/` | Linkwitz-Riley 4th-order crossover splitting into in-phase low and high bands (`Lr4Crossover`, `StereoLr4`). |
