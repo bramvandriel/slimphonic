@@ -153,13 +153,20 @@ pub(super) unsafe fn enumerate_params(
                 continue;
             }
             let name = c_char_array_to_string(&param_info.name);
-            let default = param_info.default_value as f32;
+            // A plugin's NaN or infinity never becomes a control's value: it would
+            // wedge the parameter (no delta check against NaN is ever true).
+            let min = param_info.min_value as f32;
+            let default = [param_info.default_value as f32, min]
+                .into_iter()
+                .find(|v| v.is_finite())
+                .unwrap_or(0.0);
             // The plugin's *current* value, not its declared default: the
             // two differ whenever an instance starts from something other
             // than its defaults (a restored state, a plugin's own init
             // patch), and the host's copy must match what's really there.
             let mut current = param_info.default_value;
-            let current = if (params.get_value)(plugin_ptr, param_info.id, &mut current) {
+            let read = (params.get_value)(plugin_ptr, param_info.id, &mut current);
+            let current = if read && (current as f32).is_finite() {
                 current as f32
             } else {
                 default
@@ -168,14 +175,9 @@ pub(super) unsafe fn enumerate_params(
             param_ids.push(param_info.id);
             param_cookies.push(std::sync::atomic::AtomicPtr::new(param_info.cookie));
             param_atomics.push(atomic.clone());
-            let control = EffectControl::new(
-                name,
-                atomic,
-                param_info.min_value as f32,
-                param_info.max_value as f32,
-                default,
-            )
-            .with_meta(control_meta(&param_info));
+            let control =
+                EffectControl::new(name, atomic, min, param_info.max_value as f32, default)
+                    .with_meta(control_meta(&param_info));
             param_gestures.push(control.gesture_seq.clone());
             param_heard.push(control.heard.clone());
             controls.push(control);

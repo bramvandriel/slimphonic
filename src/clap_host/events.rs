@@ -29,8 +29,13 @@ const MAX_QUEUED_EVENT_SIZE: usize = {
         }
         i += 1;
     }
-    max
+    // Rounded up: each push may add up to EVENT_ALIGN - 1 bytes of padding.
+    max.next_multiple_of(EVENT_ALIGN)
 };
+
+/// Every event starts on this boundary: the structs hold `f64`/`i64` fields, and a plugin
+/// reads them through a typed pointer (misaligned, that is undefined behaviour).
+const EVENT_ALIGN: usize = 8;
 
 /// Events per block a plugin's lists are sized for beyond three per param
 /// (gesture begin, value, end): notes, MIDI and the transport. More only grows the list once.
@@ -58,7 +63,10 @@ impl EventList {
     }
 
     pub(super) fn push<T>(&mut self, event: T) {
-        let offset = self.arena.len();
+        // Padding keeps each event aligned (a 20-byte gesture would otherwise misalign
+        // everything after it); the arena base is the allocator's, at least 8-aligned.
+        let offset = self.arena.len().next_multiple_of(EVENT_ALIGN);
+        self.arena.resize(offset, 0);
         let bytes = unsafe {
             std::slice::from_raw_parts(&event as *const T as *const u8, std::mem::size_of::<T>())
         };

@@ -2,6 +2,7 @@
 //! and activation, the warm-up block, state output and the context menu.
 
 use super::*;
+use crate::plugin_source::MAX_PLUGIN_STATE_BYTES;
 
 /// A `clap.context-menu` item decoded for `ui/effects_ui.rs`.
 pub(crate) enum ClapMenuItem {
@@ -471,7 +472,8 @@ impl ClapPluginCore {
         #[cfg(test)]
         plugin_calls::note_get_value();
         let ok = unsafe { ((*self.params_ext).get_value)(self.plugin_ptr, id, &mut out) };
-        ok.then_some(out as f32)
+        let value = out as f32;
+        (ok && value.is_finite()).then_some(value)
     }
 
     /// The plugin's full `clap.state` blob (a synth's patch, a drum kit's
@@ -1112,19 +1114,31 @@ pub(super) unsafe fn process_silent_block(
 }
 
 /// A `clap.state` output stream into a `Vec`.
-struct VecOStream(Vec<u8>);
+pub(super) struct VecOStream(pub(super) Vec<u8>);
 
-unsafe extern "C" fn vec_ostream_write(
+pub(super) unsafe extern "C" fn vec_ostream_write(
     stream: *const ClapOStream,
     buffer: *const c_void,
     size: u64,
 ) -> i64 {
-    let out = &mut *((*stream).ctx as *mut VecOStream);
-    out.0.extend_from_slice(std::slice::from_raw_parts(
-        buffer as *const u8,
-        size as usize,
-    ));
-    size as i64
+    clap_abi::ffi_guard(-1, || {
+        if stream.is_null() || (*stream).ctx.is_null() || (buffer.is_null() && size > 0) {
+            return -1;
+        }
+        if size == 0 {
+            return 0;
+        }
+        // Past the cap is a runaway plugin, not a state.
+        let out = &mut *((*stream).ctx as *mut VecOStream);
+        if size as usize > MAX_PLUGIN_STATE_BYTES.saturating_sub(out.0.len()) {
+            return -1;
+        }
+        out.0.extend_from_slice(std::slice::from_raw_parts(
+            buffer as *const u8,
+            size as usize,
+        ));
+        size as i64
+    })
 }
 
 /// The transport event both hosts send with every block. Beat time is in

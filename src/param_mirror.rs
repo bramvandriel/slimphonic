@@ -375,11 +375,16 @@ pub(crate) fn adopt_plugin_param_value(
 /// the base. It latches Absolute automation only if an Absolute lane covers the control.
 /// `delivered` is the caller's: a CLAP plugin holds the value, a VST3 processor does not
 /// (it was edited in the controller).
-pub(crate) fn adopt_plugin_edit(control: &crate::effects::EffectControl, value: f32) {
+/// A non-finite value is refused (it would wedge the control): `false`.
+pub(crate) fn adopt_plugin_edit(control: &crate::effects::EffectControl, value: f32) -> bool {
+    if !value.is_finite() {
+        return false;
+    }
     if control.heard.lanes() & LANE_ABSOLUTE != 0 {
         control.latch_automation_override();
     }
     control.value.set(value);
+    true
 }
 
 /// `adopt_plugin_param_value` without the override latch: for a

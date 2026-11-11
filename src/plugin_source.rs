@@ -17,6 +17,10 @@ use crate::plugin_format::PluginFormat;
 use crate::plugin_key::PluginKey;
 use crate::{clap_host, ladspa, vst3_host};
 
+/// The most state a plugin may hand the host through a stream (CLAP `clap.state` save, VST3
+/// `IBStream`): a runaway or hostile plugin must not exhaust memory with one write or seek.
+pub(crate) const MAX_PLUGIN_STATE_BYTES: usize = 1 << 30;
+
 /// Where a plugin came from: dispatches a bundled plugin to its own panel
 /// and reconstructs the plugin on project reload or undo.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

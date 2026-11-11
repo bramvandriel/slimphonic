@@ -747,6 +747,65 @@ fn the_track_name_and_color_reach_a_vst3_info_listener_only_on_change() {
 }
 
 #[test]
+fn a_vst3_perform_edit_is_clamped_to_the_normalized_range_and_a_nan_is_refused() {
+    let control = EffectControl::new(
+        "Gain".to_string(),
+        Arc::new(AtomicF32::new(0.5)),
+        0.0,
+        1.0,
+        0.5,
+    );
+    let mut gui = synthetic_gui(vec![control.clone()], vec![7], None);
+    let perform = |gui: &mut Vst3Gui, value: f64| {
+        unsafe {
+            let vtbl = &*(*(gui.host_handler_ptr as *const *const IComponentHandlerVtbl));
+            (vtbl.perform_edit)(gui.host_handler_ptr, 7, value);
+        }
+        gui.pump();
+    };
+    perform(&mut gui, 7.0);
+    assert_eq!(control.value.get(), 1.0, "clamped to the top");
+    perform(&mut gui, f64::NAN);
+    assert_eq!(control.value.get(), 1.0, "a NaN leaves the value alone");
+    perform(&mut gui, 0.25);
+    assert_eq!(control.value.get(), 0.25, "a later edit still lands");
+}
+
+#[test]
+fn a_host_stream_refuses_a_seek_or_write_past_the_state_cap() {
+    let mut stream = MemBStreamObj::new(vec![1, 2, 3]);
+    let s = &mut stream as *mut MemBStreamObj as *mut c_void;
+    unsafe {
+        let vtbl = &*(*(s as *const *const IBStreamVtbl));
+        let mut at = 0i64;
+        assert_eq!((vtbl.seek)(s, i64::MAX, 0, &mut at), K_INVALID_ARGUMENT);
+        assert_eq!((vtbl.seek)(s, 1, 2, &mut at), K_RESULT_OK, "end + 1");
+        assert_eq!(at, 4);
+        assert_eq!(
+            (vtbl.seek)(s, i64::MAX, 1, &mut at),
+            K_INVALID_ARGUMENT,
+            "no overflow"
+        );
+        assert_eq!(
+            (vtbl.seek)(s, i64::MIN, 2, &mut at),
+            K_INVALID_ARGUMENT,
+            "negative"
+        );
+        let cap = crate::plugin_source::MAX_PLUGIN_STATE_BYTES as i64;
+        assert_eq!((vtbl.seek)(s, cap + 1, 0, &mut at), K_INVALID_ARGUMENT);
+        assert_eq!(stream.data.len(), 3, "nothing was resized");
+        let mut written = 0;
+        assert_eq!((vtbl.seek)(s, cap, 0, &mut at), K_RESULT_OK);
+        assert_eq!(
+            (vtbl.write)(s, [0u8; 1].as_ptr().cast(), 1, &mut written),
+            K_INVALID_ARGUMENT,
+            "a write past the cap"
+        );
+        assert_eq!(stream.data.len(), 3);
+    }
+}
+
+#[test]
 fn perform_edit_writes_the_atomic_and_begin_end_toggle_user_controlled() {
     let control = EffectControl::new(
         "Gain".to_string(),

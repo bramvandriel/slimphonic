@@ -13,6 +13,7 @@
 //! Regenerate after a deliberate change:
 //! `SLIMPHONIC_UPDATE_GOLDEN=1 cargo test clap_contract`.
 
+use super::plugin_core::{vec_ostream_write, VecOStream};
 use super::*;
 use std::fmt::Write as _;
 
@@ -445,4 +446,68 @@ fn clap_contract_matches_golden_for_every_bundled_plugin() {
         "{}\n(regenerate after a deliberate change: SLIMPHONIC_UPDATE_GOLDEN=1 cargo test clap_contract)",
         mismatches.join("\n")
     );
+}
+
+/// A 20-byte gesture event between 8-byte-aligned ones must not misalign what follows:
+/// a plugin reads `f64` fields through a typed pointer.
+#[test]
+fn every_event_pointer_is_eight_aligned_after_mixed_pushes() {
+    let header = |size: usize, event_type| ClapEventHeader {
+        size: size as u32,
+        time: 0,
+        space_id: CLAP_CORE_EVENT_SPACE_ID,
+        event_type,
+        flags: 0,
+    };
+    let mut events = EventList::with_capacity(8);
+    for _ in 0..4 {
+        events.push(ClapEventParamGesture {
+            header: header(
+                std::mem::size_of::<ClapEventParamGesture>(),
+                CLAP_EVENT_PARAM_GESTURE_BEGIN,
+            ),
+            param_id: 1,
+        });
+        events.push(ClapEventParamValue {
+            header: header(
+                std::mem::size_of::<ClapEventParamValue>(),
+                CLAP_EVENT_PARAM_VALUE,
+            ),
+            param_id: 1,
+            cookie: std::ptr::null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value: 0.5,
+        });
+    }
+    let list = ClapInputEvents {
+        ctx: &mut events as *mut EventList as *mut c_void,
+        size: events_size,
+        get: events_get,
+    };
+    let count = unsafe { events_size(&list) };
+    assert_eq!(count, 8);
+    for i in 0..count {
+        let at = unsafe { events_get(&list, i) };
+        assert_eq!(at as usize % 8, 0, "event {i}");
+    }
+}
+
+#[test]
+fn a_state_stream_write_refuses_null_and_oversized_input() {
+    let mut sink = VecOStream(Vec::new());
+    let stream = ClapOStream {
+        ctx: &mut sink as *mut VecOStream as *mut c_void,
+        write: vec_ostream_write,
+    };
+    unsafe {
+        assert_eq!(vec_ostream_write(&stream, std::ptr::null(), 4), -1);
+        assert_eq!(vec_ostream_write(&stream, std::ptr::null(), 0), 0);
+        let big = crate::plugin_source::MAX_PLUGIN_STATE_BYTES as u64 + 1;
+        assert_eq!(vec_ostream_write(&stream, [1u8].as_ptr().cast(), big), -1);
+        assert_eq!(vec_ostream_write(&stream, [1u8, 2].as_ptr().cast(), 2), 2);
+    }
+    assert_eq!(sink.0, [1, 2]);
 }

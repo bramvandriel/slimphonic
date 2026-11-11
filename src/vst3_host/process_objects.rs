@@ -2,6 +2,7 @@
 //! and the in-memory state stream.
 
 use super::*;
+use crate::plugin_source::MAX_PLUGIN_STATE_BYTES;
 
 // Host-implemented `IParameterChanges`/`IParamValueQueue`, in both
 // directions: the input list the host fills before `process`, and the
@@ -497,14 +498,21 @@ unsafe extern "C" fn bs_write(
         }
         let s = &mut *(this as *mut MemBStreamObj);
         let n = num_bytes.max(0) as usize;
+        let Some(end) = s
+            .pos
+            .checked_add(n)
+            .filter(|&e| e <= MAX_PLUGIN_STATE_BYTES)
+        else {
+            return K_INVALID_ARGUMENT;
+        };
         if n > 0 {
             let src = std::slice::from_raw_parts(buffer as *const u8, n);
-            if s.pos + n > s.data.len() {
-                s.data.resize(s.pos + n, 0);
+            if end > s.data.len() {
+                s.data.resize(end, 0);
             }
-            s.data[s.pos..s.pos + n].copy_from_slice(src);
+            s.data[s.pos..end].copy_from_slice(src);
         }
-        s.pos += n;
+        s.pos = end;
         if !num_bytes_written.is_null() {
             *num_bytes_written = n as i32;
         }
@@ -515,14 +523,16 @@ unsafe extern "C" fn bs_seek(this: *mut c_void, pos: i64, mode: i32, result: *mu
     clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
         let s = &mut *(this as *mut MemBStreamObj);
         let new_pos = match mode {
-            0 => pos,                       // kIBSeekSet
-            1 => s.pos as i64 + pos,        // kIBSeekCur
-            2 => s.data.len() as i64 + pos, // kIBSeekEnd
+            0 => Some(pos),                              // kIBSeekSet
+            1 => (s.pos as i64).checked_add(pos),        // kIBSeekCur
+            2 => (s.data.len() as i64).checked_add(pos), // kIBSeekEnd
             _ => return K_INVALID_ARGUMENT,
         };
-        if new_pos < 0 {
+        // A position past the cap would make the next write resize without bound.
+        let Some(new_pos) = new_pos.filter(|&p| (0..=MAX_PLUGIN_STATE_BYTES as i64).contains(&p))
+        else {
             return K_INVALID_ARGUMENT;
-        }
+        };
         s.pos = new_pos as usize;
         if !result.is_null() {
             *result = s.pos as i64;

@@ -288,3 +288,36 @@ fn outside_an_adjustment_the_poll_adopts_as_before() {
         "latched, like a knob edit"
     );
 }
+
+#[test]
+fn a_nan_from_the_plugin_does_not_wedge_the_parameter() {
+    let mut r = rig(0);
+    r.clap().inject_param_value_for_test(0, f32::NAN);
+    assert_eq!(r.poll(), None, "a NaN read is refused");
+    assert_eq!(r.controls[0].value.get(), BASE);
+
+    // A rescan of the values reads it too.
+    r.clap()
+        .readouts()
+        .request_param_rescan(CLAP_PARAM_RESCAN_VALUES);
+    let controls = r.controls.clone();
+    r.clap()
+        .main_thread_mut()
+        .unwrap()
+        .apply_param_rescan(&controls);
+    assert_eq!(r.controls[0].value.get(), BASE);
+
+    // Its edit signal inside a gesture is refused as well.
+    let mut r = rig(LANE_ADJUST);
+    r.stamp(0.7);
+    r.block();
+    r.plugin_sends(CLAP_EVENT_PARAM_GESTURE_BEGIN, 0.0);
+    r.plugin_sends(CLAP_EVENT_PARAM_VALUE, f32::NAN);
+    assert_eq!(r.edits(), Vec::<usize>::new());
+    assert_eq!(r.controls[0].value.get(), BASE);
+
+    // A later edit still reaches the control.
+    r.plugin_sends(CLAP_EVENT_PARAM_VALUE, 0.9);
+    assert_eq!(r.edits(), vec![0]);
+    assert!((r.controls[0].value.get() - 0.9).abs() < 1e-6);
+}

@@ -393,6 +393,10 @@ impl Vst3Gui {
                 ComponentEdit::Perform(id, value) => {
                     if let Some(index) = self.dirty_params.index_of(id) {
                         let v = value as f32;
+                        if !v.is_finite() {
+                            continue;
+                        }
+                        let v = v.clamp(0.0, 1.0);
                         if self.params.is_adjusted(index) {
                             // The plugin's own signal: the base, whatever the lane holds.
                             crate::param_mirror::adopt_plugin_edit(&self.controls[index], v);
@@ -473,14 +477,16 @@ impl Vst3Gui {
     /// parameter the plugin changed on its own while its editor is
     /// closed, the one case `sync_controls_to_editor`/`Vst3Gui::pump`
     /// can't reach (both only run while a view exists and is being
-    /// pumped). `None` only when this instance never had a controller
-    /// at all (no parameters were ever found, so nothing to poll).
+    /// pumped). `None` when this instance never had a controller
+    /// at all (no parameters were ever found, so nothing to poll) or the
+    /// controller reports a non-finite value; the rest is clamped to 0..=1.
     pub(crate) fn live_param_value(&self, index: usize) -> Option<f64> {
         let param_id = *self.param_ids.get(index)?;
         let controller = self.controller_obj?;
         unsafe {
             let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
-            Some((controller_vtbl.get_param_normalized)(controller, param_id))
+            let value = (controller_vtbl.get_param_normalized)(controller, param_id);
+            value.is_finite().then(|| value.clamp(0.0, 1.0))
         }
     }
 

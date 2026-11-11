@@ -467,9 +467,10 @@ impl ClapMainThread {
                 continue;
             }
             if edit.gestured {
-                crate::param_mirror::adopt_plugin_edit(control, edit.value);
-                self.params.set_delivered(index, edit.value);
-                adopted.push(index);
+                if crate::param_mirror::adopt_plugin_edit(control, edit.value) {
+                    self.params.set_delivered(index, edit.value);
+                    adopted.push(index);
+                }
             } else {
                 self.core.host_data.guard.log_once(
                     CLAP_LOG_INFO,
