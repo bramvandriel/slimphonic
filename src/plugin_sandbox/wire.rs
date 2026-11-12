@@ -91,7 +91,8 @@ pub(crate) struct Replay<'a> {
 /// `WireParam::kind`: the control's value.
 pub(crate) const PARAM_VALUE: u32 = 0;
 /// `WireParam::kind`: what an adjustment lane makes of the control in the job's block
-/// (`HeardSlot::stamp` with the job's `block_serial`); the value stays the base.
+/// (`HeardSlot::stamp` with the job's `block_serial`); the value stays the base. Sent in every
+/// job whose block the lane stamps, so the child's stamps lapse when the app's do.
 pub(crate) const PARAM_HEARD: u32 = 1;
 /// `WireParam::kind`: the user took (`GESTURE_BEGIN`) or let go of the control.
 pub(crate) const PARAM_GESTURE_BEGIN: u32 = 2;

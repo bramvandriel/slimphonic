@@ -252,6 +252,26 @@ impl ParamMirror {
         any
     }
 
+    /// Calls `f(index, heard, value)` for every param an adjustment lane stamped in block
+    /// `serial`, moved or not, after `queue_pending` walked `in_flight` for that block (a walk
+    /// that met no heard value means none is stamped). The walk sends a heard value only when
+    /// it moves; a mirror in another process holds the stamp only through this.
+    pub(crate) fn for_each_heard(
+        &self,
+        in_flight: &InFlight,
+        serial: u64,
+        mut f: impl FnMut(usize, f32, f32),
+    ) {
+        if !in_flight.walk_again {
+            return;
+        }
+        for (i, heard) in self.heard.iter().enumerate() {
+            if let Some(value) = heard.at(serial) {
+                f(i, value, self.values[i].get());
+            }
+        }
+    }
+
     /// Records the values `queue_pending` sent as delivered, once the
     /// plugin has applied them, and empties `in_flight`. Audio half only.
     pub(crate) fn commit(&self, in_flight: &mut InFlight) {

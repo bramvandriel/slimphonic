@@ -150,6 +150,48 @@ fn automation_from_an_absolute_and_an_add_lane_reaches_the_plugin_exactly_as_in_
 }
 
 #[test]
+fn a_steady_add_lane_is_heard_in_every_block_and_its_end_on_the_same_block_as_in_process() {
+    const FRAMES: usize = 60_000;
+    let input = signal(FRAMES);
+    let lane = |controls: &[EffectControl], e: &mut Box<dyn Effect>, at: usize| {
+        set_transport_at(e, at);
+        let tone = control(controls, "Tone");
+        tone.heard.set_lanes(LANE_ADJUST);
+        // The same offset in every block; a few blocks miss the lock, and half way the lane
+        // is deleted.
+        let missed = (17_000..18_000).contains(&at);
+        if at < FRAMES / 2 && !missed {
+            tone.heard
+                .stamp(&tone.value, at as u64, tone.value.get() + 60.0);
+        }
+    };
+    let expected = assert_exact_with(&saturation(), &input, lane);
+    let still = assert_exact_with(&saturation(), &input, |_, e, at| set_transport_at(e, at));
+    assert_ne!(expected, still, "the lane is heard");
+}
+
+#[test]
+fn a_knob_turned_under_an_add_lane_that_ends_at_no_offset_leaves_the_new_base_as_in_process() {
+    const FRAMES: usize = 60_000;
+    let input = signal(FRAMES);
+    let lane = |controls: &[EffectControl], e: &mut Box<dyn Effect>, at: usize| {
+        set_transport_at(e, at);
+        let tone = control(controls, "Tone");
+        tone.heard.set_lanes(LANE_ADJUST);
+        if at >= 10_000 {
+            tone.value.set(-40.0);
+        }
+        // The lane ends heard at the base the knob was turned to, then stops (a Stop).
+        let offset = if at < 20_000 { 60.0 } else { 0.0 };
+        if at < 30_000 {
+            tone.heard
+                .stamp(&tone.value, at as u64, tone.value.get() + offset);
+        }
+    };
+    assert_exact_with(&saturation(), &input, lane);
+}
+
+#[test]
 fn a_knob_moved_between_calls_reaches_the_plugin_on_the_same_call_as_in_process() {
     let input = signal(40_000);
     assert_exact_with(&saturation(), &input, |controls, e, at| {

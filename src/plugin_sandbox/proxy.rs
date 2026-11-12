@@ -12,7 +12,7 @@ use super::wire::{
     JOB_TRANSPORT, PARAM_GESTURE_BEGIN, PARAM_GESTURE_END, PARAM_HEARD, PARAM_VALUE,
 };
 use super::{Host, SYNC_TIMEOUT};
-use crate::atomic_value::HeardSlot;
+use crate::atomic_value::{AtomicF32, HeardSlot};
 use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
 use crate::instrument::TransportInfo;
 use crate::note_input::NOTE_EVENT_ROOM;
@@ -107,6 +107,10 @@ pub(super) struct ParamLink {
     /// Per control, the seq of the newest job that carried its value: a plugin edit tagged
     /// with an older seq is one the app has overwritten since.
     pub sent_seq: Arc<[AtomicU64]>,
+    /// Per control, the value the child's control holds as far as the app knows: the last
+    /// one posted or adopted from the child. Under a stamp the walk sends the heard value, not
+    /// the control's own; one that moved meanwhile goes out with the stamp.
+    pub child_values: Arc<[AtomicF32]>,
 }
 
 impl ParamLink {
@@ -119,6 +123,10 @@ impl ParamLink {
         Self {
             mirror,
             sent_seq: controls.iter().map(|_| AtomicU64::new(0)).collect(),
+            child_values: controls
+                .iter()
+                .map(|c| AtomicF32::new(c.value.get()))
+                .collect(),
         }
     }
 }
@@ -168,9 +176,11 @@ pub(crate) struct SandboxedEffect {
     params: ParamLink,
     /// What the walk queued and the gesture edges sent (`ParamMirror::queue_pending`).
     in_flight: InFlight,
-    /// The controls' heard slots, to tell a heard value from a value (`PARAM_HEARD`).
+    /// The controls' heard slots, to tell a heard value from a value: the walk's heard values
+    /// go out with the stamps (`PARAM_HEARD`).
     heard: Vec<HeardSlot>,
-    /// The walk's output for the next post. Allocated once, three a control at most.
+    /// The walk's output for the next post. Allocated once, four a control at most: a
+    /// gesture's edges, the value and a heard value.
     param_entries: Vec<WireParam>,
 }
 
@@ -199,7 +209,7 @@ impl SandboxedEffect {
             void_next_call: false,
             in_flight: params.mirror.in_flight(),
             heard: controls.iter().map(|c| c.heard.clone()).collect(),
-            param_entries: Vec::with_capacity(3 * controls.len()),
+            param_entries: Vec::with_capacity(4 * controls.len()),
             params,
         }
     }
@@ -246,21 +256,32 @@ impl SandboxedEffect {
             ..
         } = self;
         param_entries.clear();
+        let entry = |kind, index: usize, value| WireParam {
+            kind,
+            index: index as u32,
+            value,
+        };
         params.mirror.queue_pending(in_flight, serial, |event| {
-            let (kind, index, value) = match event {
-                ParamEvent::Value(i, value) if heard[i].at(serial).is_some() => {
-                    (PARAM_HEARD, i, value)
+            param_entries.push(match event {
+                // Sent below, with every stamp.
+                ParamEvent::Value(i, _) if heard[i].at(serial).is_some() => return,
+                ParamEvent::Value(i, value) => entry(PARAM_VALUE, i, value),
+                ParamEvent::GestureBegin(i) => entry(PARAM_GESTURE_BEGIN, i, 0.0),
+                ParamEvent::GestureEnd(i) => entry(PARAM_GESTURE_END, i, 0.0),
+            })
+        });
+        // The child's controls are stamped in exactly the blocks the app's are, over the
+        // app's own value, so the end of a lane (deleted, a Stop, a missed lock) falls back to
+        // the same value on the same block.
+        params
+            .mirror
+            .for_each_heard(in_flight, serial, |i, heard, value| {
+                if value.to_bits() != params.child_values[i].get().to_bits() {
+                    param_entries.push(entry(PARAM_VALUE, i, value));
                 }
-                ParamEvent::Value(i, value) => (PARAM_VALUE, i, value),
-                ParamEvent::GestureBegin(i) => (PARAM_GESTURE_BEGIN, i, 0.0),
-                ParamEvent::GestureEnd(i) => (PARAM_GESTURE_END, i, 0.0),
-            };
-            param_entries.push(WireParam {
-                kind,
-                index: index as u32,
-                value,
+                param_entries.push(entry(PARAM_HEARD, i, heard));
             });
-        })
+        !param_entries.is_empty()
     }
 
     /// After a post of the walk's entries: posted (`Some(seq)`) they count as sent, the values
@@ -272,7 +293,9 @@ impl SandboxedEffect {
         };
         for entry in &self.param_entries {
             if entry.kind == PARAM_VALUE {
-                self.params.sent_seq[entry.index as usize].store(seq, Ordering::Release);
+                let index = entry.index as usize;
+                self.params.sent_seq[index].store(seq, Ordering::Release);
+                self.params.child_values[index].set(entry.value);
             }
         }
         self.params.mirror.commit(&mut self.in_flight);

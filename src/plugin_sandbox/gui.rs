@@ -231,14 +231,17 @@ impl NativeGui for SandboxedGui {
                 }
                 // A value the app's control could not hold, or one the app has overwritten.
                 EDIT_VALUE if !edit.value.is_finite() || self.sent_since(index, edit.seq) => {}
-                EDIT_VALUE if self.params.mirror.is_adjusted(index) => {
-                    if adopt_plugin_edit(control, edit.value) {
-                        self.params.mirror.set_delivered(index, edit.value);
-                        adopted.push(index);
-                    }
-                }
                 EDIT_VALUE => {
-                    if let Some(waiting) = self.waiting.get_mut(index) {
+                    // Adopted or not, the child's control holds it.
+                    if let Some(held) = self.params.child_values.get(index) {
+                        held.set(edit.value);
+                    }
+                    if self.params.mirror.is_adjusted(index) {
+                        if adopt_plugin_edit(control, edit.value) {
+                            self.params.mirror.set_delivered(index, edit.value);
+                            adopted.push(index);
+                        }
+                    } else if let Some(waiting) = self.waiting.get_mut(index) {
                         if waiting.replace((edit.value, edit.seq)).is_none() {
                             self.queue.push_back(index);
                         }

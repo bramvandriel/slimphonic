@@ -41,6 +41,9 @@ const TICK: Duration = Duration::from_millis(20);
 /// `PARAM_POLL_DIRTY_BUDGET`).
 const DIRTY_READS_PER_TICK: usize = 256;
 
+/// Tries at the hosted effect's lock before a job waiting for it yields its core.
+const LOCK_SPINS: u32 = 1000;
+
 /// How long a save waits for the jobs posted before it.
 const SAVE_WAIT: Duration = Duration::from_secs(1);
 
@@ -380,32 +383,58 @@ struct Scratch {
     notes: Vec<TapEvent>,
 }
 
+impl Scratch {
+    fn new() -> Self {
+        Self {
+            audio: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
+            sidechain: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
+            notes: Vec::with_capacity(NOTE_EVENT_ROOM),
+        }
+    }
+}
+
 /// Runs jobs as they are posted, sleeping on the doorbell between them. Reading the ring count
 /// before looking for work is what makes a post made in between wake the wait at once.
 fn job_loop(block: &Block, audio_half: &AudioMutex<Option<Hosted>>) {
-    let mut scratch = Scratch {
-        audio: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
-        sidechain: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
-        notes: Vec::with_capacity(NOTE_EVENT_ROOM),
-    };
+    let mut scratch = Scratch::new();
     loop {
         let seen = block.bell.value();
         while let Some(job) = block.next_job() {
-            // A load holds the lock before the app posts anything; a render-mode switch may hold
-            // it for a restart cycle, and the job then plays its input, as a busy slot plays dry
-            // in-process.
-            let mut guard = audio_half.try_lock_audio().ok();
-            match guard.as_deref_mut().and_then(Option::as_mut) {
-                Some(hosted) => hosted.run(block, &job, &mut scratch),
-                None => {
-                    in_pieces(block, &job, &mut scratch.audio, |_, _| {});
-                    spin_for(job.spin_ns);
-                }
-            }
-            drop(guard);
+            run_job(block, audio_half, &job, &mut scratch);
             block.finish(&job);
         }
         block.bell.wait(seen, IDLE_WAIT);
+    }
+}
+
+/// One job on the hosted effect, or an echo with a set spin while nothing is hosted. The main
+/// thread holds the lock only for a moment (the load's swap, a render-mode switch taking the
+/// plugin over), and a job skipped meanwhile would lose its values and notes, which the app
+/// counts as delivered: the job waits, spinning, then yielding. This loop is not the app's
+/// callback; a job finished late plays as late in the app, and is counted there.
+fn run_job(
+    block: &Block,
+    audio_half: &AudioMutex<Option<Hosted>>,
+    job: &Job,
+    scratch: &mut Scratch,
+) {
+    let mut spins = 0;
+    let mut guard = loop {
+        match audio_half.try_lock_audio() {
+            Ok(guard) => break guard,
+            Err(_) if spins < LOCK_SPINS => {
+                spins += 1;
+                std::hint::spin_loop();
+            }
+            Err(_) => std::thread::yield_now(),
+        }
+    };
+    match guard.as_mut() {
+        Some(hosted) => hosted.run(block, job, scratch),
+        None => {
+            in_pieces(block, job, &mut scratch.audio, |_, _| {});
+            spin_for(job.spin_ns);
+        }
     }
 }
 
@@ -480,3 +509,7 @@ pub(super) fn spin_for(ns: u32) {
         std::hint::spin_loop();
     }
 }
+
+#[cfg(test)]
+#[path = "child_tests.rs"]
+mod tests;
