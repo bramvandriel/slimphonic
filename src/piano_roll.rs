@@ -776,7 +776,7 @@ fn draw_loop_ruler(
                 ),
                 egui::Align2::LEFT_CENTER,
                 "loop start",
-                egui::FontId::proportional(9.0),
+                crate::fonts::small_font(),
                 start_color,
             );
         }
@@ -812,7 +812,7 @@ fn draw_loop_ruler(
             ),
             egui::Align2::LEFT_CENTER,
             "loop end",
-            egui::FontId::proportional(9.0),
+            crate::fonts::small_font(),
             loop_color,
         );
     }
@@ -1006,7 +1006,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 override_name
                     .map(str::to_string)
                     .unwrap_or_else(|| note_name_in_key(note, note_key)),
-                egui::FontId::proportional(9.0),
+                crate::fonts::small_font(),
                 label_color,
             );
         }
@@ -1134,7 +1134,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             .unwrap_or_else(|| pitch_class_name_in_key(n.note, note_key));
         let galley = grid_painter.layout_no_wrap(
             label,
-            egui::FontId::proportional(9.0),
+            crate::fonts::small_font(),
             crate::theme::palette().clip_text.gamma_multiply(0.7),
         );
         if note_label_fits(r.size(), galley.size()) {

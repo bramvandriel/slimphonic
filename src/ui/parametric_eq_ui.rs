@@ -1154,7 +1154,7 @@ fn draw_graph(
             egui::pos2(x + 2.0, rect.bottom() - 2.0),
             egui::Align2::LEFT_BOTTOM,
             label,
-            egui::FontId::proportional(9.0),
+            crate::fonts::small_font(),
             visuals.weak_text_color(),
         );
     }
@@ -1209,7 +1209,7 @@ fn draw_graph(
                 egui::pos2(rect.left() + 2.0, y),
                 egui::Align2::LEFT_BOTTOM,
                 format!("{db:+.0}"),
-                egui::FontId::proportional(9.0),
+                crate::fonts::small_font(),
                 visuals.weak_text_color(),
             );
         }

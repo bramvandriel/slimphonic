@@ -39,6 +39,15 @@ pub(crate) fn apply_text_style_sizes(ctx: &egui::Context) {
     ctx.set_global_style(style);
 }
 
+/// The one small text size across the DAW: the Triadic's "wheel" toggle, a knob's centre value,
+/// axis and lane labels. A size, not a `TextStyle`, because these labels are painted with a
+/// `FontId` in place and no widget looks a style up.
+pub(crate) const SMALL_FONT_SIZE: f32 = 9.0;
+
+pub(crate) fn small_font() -> egui::FontId {
+    egui::FontId::proportional(SMALL_FONT_SIZE)
+}
+
 /// The scale the window runs at, for the headless contexts below: a glyph's advance snaps to a
 /// whole physical pixel, so text measures a few points differently at 1.0 than at 1.5.
 static PROBE_PIXELS_PER_POINT: std::sync::atomic::AtomicU32 =

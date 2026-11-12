@@ -183,7 +183,7 @@ fn draw(ui: &egui::Ui, rect: egui::Rect, cx: Ctx<'_>, resp: &egui::Response) {
     let exciter = cx.sel.exciter;
     let painter = ui.painter().with_clip_rect(rect.expand(1.0));
     let ink = ui.visuals().text_color();
-    let small = egui::FontId::proportional(9.0);
+    let small = crate::fonts::small_font();
     let y = rect.center().y + 3.0;
     let (bridge, nut) = (x_of(rect, 0.0), x_of(rect, span_cm()));
     painter.line_segment(

@@ -141,7 +141,7 @@ pub(super) fn draw_midi_instance(
             clip_rect.left_top() + egui::vec2(3.0, 1.0),
             egui::Align2::LEFT_TOP,
             label,
-            egui::FontId::proportional(9.0),
+            crate::fonts::small_font(),
             theme::palette().clip_text,
         );
     }
@@ -350,7 +350,7 @@ pub(super) fn draw_lane(
                 clip_rect.left_top() + egui::vec2(3.0, 1.0),
                 egui::Align2::LEFT_TOP,
                 name,
-                egui::FontId::proportional(9.0),
+                crate::fonts::small_font(),
                 theme::palette().clip_text,
             );
         }

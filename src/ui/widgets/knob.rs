@@ -497,6 +497,7 @@ pub(crate) fn knob_control_ui_with_popups(
                 PLUGIN_KNOB_FILL,
                 ring_accent,
                 popups,
+                false,
             )
         })
     } else {
@@ -514,6 +515,7 @@ pub(crate) fn knob_control_ui_with_popups(
             PLUGIN_KNOB_FILL,
             ring_accent,
             popups,
+            false,
         );
         (resp, before, v)
     };
@@ -1313,10 +1315,43 @@ pub(crate) fn knob_ui(
         fill,
         ring_accent,
         KnobPopups::Below,
+        false,
     )
 }
 
-/// `knob_ui` with its value readout and type-in box at `popups`.
+/// `knob_ui` with its formatted value written in the knob's centre, in the small font: for a
+/// knob whose number is what you read it by (a step row's note length). Same size and hit area.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn knob_ui_value_in_centre(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    size: KnobSize,
+    default: f32,
+    format: KnobFormat,
+    fill: Option<egui::Color32>,
+    ring_accent: Option<egui::Color32>,
+) -> egui::Response {
+    knob_ui_with_popups(
+        ui,
+        id,
+        value,
+        min,
+        max,
+        size,
+        default,
+        format,
+        fill,
+        ring_accent,
+        KnobPopups::Below,
+        true,
+    )
+}
+
+/// `knob_ui` with its value readout and type-in box at `popups`; `value_in_centre` as
+/// `KnobFace::value_in_centre`.
 #[allow(clippy::too_many_arguments)]
 fn knob_ui_with_popups(
     ui: &mut egui::Ui,
@@ -1330,6 +1365,7 @@ fn knob_ui_with_popups(
     fill: Option<egui::Color32>,
     ring_accent: Option<egui::Color32>,
     popups: KnobPopups,
+    value_in_centre: bool,
 ) -> egui::Response {
     let size = size.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
@@ -1347,6 +1383,7 @@ fn knob_ui_with_popups(
             ring_accent,
             centered: false,
             no_hardware_link: false,
+            value_in_centre,
         },
         popups,
     )
@@ -1388,6 +1425,7 @@ pub(crate) fn pan_knob_ui(
             ring_accent: Some(ring_accent),
             centered: true,
             no_hardware_link: false,
+            value_in_centre: false,
         },
         KnobPopups::Below,
     )
@@ -1423,6 +1461,7 @@ pub(crate) fn plain_bipolar_knob_ui(
             ring_accent: Some(ring_accent),
             centered: true,
             no_hardware_link: true,
+            value_in_centre: false,
         },
         KnobPopups::Below,
     )
@@ -1489,6 +1528,7 @@ pub(crate) fn vu_knob_ui(
             ring_accent,
             centered: false,
             no_hardware_link: false,
+            value_in_centre: false,
         },
         KnobPopups::Below,
     );
@@ -1722,6 +1762,7 @@ pub(crate) fn nested_knob_ui(
         ring_accent: Some(accent),
         centered: false,
         no_hardware_link: false,
+        value_in_centre: false,
     };
     let (outer_rect, _) =
         ui.allocate_exact_size(egui::vec2(outer_size, outer_size), egui::Sense::hover());
@@ -1786,6 +1827,9 @@ pub(crate) struct KnobFace {
     /// `true` leaves "Link to the last moved hardware knob" out of the knob's menu: the
     /// knob is no parameter, so a link would bind the last touched one instead.
     pub no_hardware_link: bool,
+    /// Write the formatted value centred in the knob, in the small font, over the arc; the
+    /// pointer then starts outside the text.
+    pub value_in_centre: bool,
 }
 
 /// `knob_at_rect`'s accent-arc start/end angle. `centered` (see
@@ -2192,8 +2236,16 @@ fn knob_at_rect(
         // no arc to show it. Requested live: "I have trouble reading
         // the value of the buttons since we removed the white line."
         let pointer_dir = egui::vec2(end_angle.cos(), end_angle.sin());
+        let pointer_from = if face.value_in_centre {
+            POINTER_CLEAR_OF_VALUE
+        } else {
+            0.0
+        };
         painter.line_segment(
-            [center, center + pointer_dir * radius * 0.85],
+            [
+                center + pointer_dir * radius * pointer_from,
+                center + pointer_dir * radius * 0.85,
+            ],
             egui::Stroke::new(1.5_f32, egui::Color32::WHITE), // line, not a border: the pointer
         );
     } else {
@@ -2210,8 +2262,22 @@ fn knob_at_rect(
         );
     }
 
+    if face.value_in_centre {
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            format.display(*value),
+            crate::fonts::small_font(),
+            ui.visuals().weak_text_color(),
+        );
+    }
+
     response
 }
+
+/// Where a pointer starts, as a fraction of the radius, when the value is written in the
+/// knob's centre: the pointer stays a tick at the rim and the digits are not crossed.
+const POINTER_CLEAR_OF_VALUE: f32 = 0.7;
 
 /// Exact param names that opt a CLAP instrument into the ADSR knob
 /// cluster, in order; a host-side name-matching convenience, not a CLAP
@@ -3132,5 +3198,98 @@ mod nested_right_click_tests {
         left_click(&ctx, egui::pos2(outer.right() + 40.0, outer.top()));
         assert!(!menu_open(&ctx, "inner"));
         assert!(!editing(&ctx, "inner"));
+    }
+}
+
+#[cfg(test)]
+mod centre_value_tests {
+    use super::*;
+
+    /// One frame of an M knob at 16 (0..64); returns its rect and the texts drawn with their
+    /// centres, font size and colour.
+    fn draw(centre: bool) -> (egui::Rect, Vec<(String, egui::Pos2, f32, egui::Color32)>) {
+        let ctx = crate::fonts::context();
+        let mut rect = egui::Rect::NOTHING;
+        let mut value = 16.0_f32;
+        let full = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let knob = if centre {
+                    knob_ui_value_in_centre
+                } else {
+                    knob_ui
+                };
+                rect = knob(
+                    ui,
+                    egui::Id::new("centre_value"),
+                    &mut value,
+                    0.0,
+                    64.0,
+                    KnobSize::M,
+                    1.0,
+                    KnobFormat::Raw {
+                        decimals: 0,
+                        suffix: "",
+                    },
+                    Some(egui::Color32::BLACK),
+                    Some(egui::Color32::RED),
+                )
+                .rect;
+            },
+        );
+        let texts = full
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()).center(),
+                    t.galley.job.sections[0].format.font_id.size,
+                    t.galley.job.sections[0].format.color,
+                )),
+                _ => None,
+            })
+            .collect();
+        (rect, texts)
+    }
+
+    fn ctx_weak_text() -> egui::Color32 {
+        crate::fonts::context()
+            .global_style()
+            .visuals
+            .weak_text_color()
+    }
+
+    #[test]
+    fn a_centre_value_knob_paints_its_formatted_value_centred_in_the_small_size() {
+        let (rect, texts) = draw(true);
+        let [(text, centre, size, color)] = texts.as_slice() else {
+            panic!("one text expected: {texts:?}");
+        };
+        assert_eq!(text, "16");
+        assert!(
+            (*centre - rect.center()).length() < 0.5,
+            "{centre:?} vs {rect:?}"
+        );
+        assert_eq!(*size, crate::fonts::SMALL_FONT_SIZE);
+        assert_eq!(*color, ctx_weak_text());
+    }
+
+    #[test]
+    fn the_knob_keeps_its_size_and_hit_area_with_a_centre_value() {
+        let (plain, texts) = draw(false);
+        assert!(texts.is_empty(), "a plain knob writes no text: {texts:?}");
+        let (centre, _) = draw(true);
+        assert_eq!(plain, centre);
+        assert_eq!(
+            centre.size(),
+            egui::vec2(KnobSize::M.px(), KnobSize::M.px())
+        );
     }
 }

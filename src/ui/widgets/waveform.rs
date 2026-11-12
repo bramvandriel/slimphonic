@@ -384,7 +384,7 @@ pub(crate) fn draw_tempo_grid(
             egui::pos2(x + 2.0, plot_rect.top() + 1.0),
             egui::Align2::LEFT_TOP,
             format!("{}", bar + 1),
-            egui::FontId::proportional(9.0),
+            crate::fonts::small_font(),
             visuals.weak_text_color(),
         );
     }

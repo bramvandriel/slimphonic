@@ -18,6 +18,8 @@ pub(crate) struct IntKnob {
     pub(crate) hover: &'static str,
     pub(crate) accent: egui::Color32,
     pub(crate) size: KnobSize,
+    /// The number is written in the knob's centre (the Groovebox's Len), not only on hover.
+    pub(crate) value_in_centre: bool,
 }
 
 impl IntKnob {
@@ -42,7 +44,12 @@ impl IntKnob {
             .memory(|m| m.data.get_temp::<f32>(raw_id))
             .filter(|r| r.round() as i32 == value)
             .unwrap_or(value as f32);
-        let response = knob_ui(
+        let knob = if self.value_in_centre {
+            knob_ui_value_in_centre
+        } else {
+            knob_ui
+        };
+        let response = knob(
             ui,
             self.id,
             &mut raw,

@@ -925,7 +925,7 @@ fn mic_glyph(painter: &egui::Painter, g: &MicGlyph, marks: Marks) {
         g.pos,
         egui::Align2::CENTER_CENTER,
         g.label,
-        egui::FontId::proportional(9.0),
+        crate::fonts::small_font(),
         INK,
     );
 }

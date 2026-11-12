@@ -139,9 +139,6 @@ const MOD_GRID_GAP: f32 = 2.0;
 /// The wider gap between the type matrix and the wheel/Amount column:
 /// those two set how much, not which kind of, modulation.
 const MOD_AMOUNT_GAP: f32 = 8.0;
-/// The mod-wheel toggle's own small font (few users touch it).
-const MOD_WHEEL_TOGGLE_FONT_SIZE: f32 = 9.0;
-
 /// One type pill's width: the widest of Off/FM/AM/RM plus
 /// `MOD_PILL_PAD` either side.
 fn mod_cell_width(ui: &egui::Ui) -> f32 {
@@ -161,7 +158,7 @@ fn mod_amount_column_width(ui: &egui::Ui) -> f32 {
     pill_width_padded(
         ui,
         &["wheel"],
-        &egui::FontId::proportional(MOD_WHEEL_TOGGLE_FONT_SIZE),
+        &crate::fonts::small_font(),
         2.0 * MOD_PILL_PAD,
         KnobSize::M.px(),
     )
@@ -755,7 +752,7 @@ fn mod_contents(
                             "wheel",
                             on,
                             amount_col,
-                            MOD_WHEEL_TOGGLE_FONT_SIZE,
+                            crate::fonts::SMALL_FONT_SIZE,
                         )
                         .on_hover_text("Connect to mod wheel of midi keyboard")
                         .clicked()
@@ -1403,7 +1400,9 @@ mod pane_height_regression_probe {
                     assert!(cell >= width(label, crate::UI_FONT_SIZE) + 2.0 * MOD_PILL_PAD);
                 }
                 let amount = mod_amount_column_width(ui);
-                assert!(amount >= width("wheel", MOD_WHEEL_TOGGLE_FONT_SIZE) + 2.0 * MOD_PILL_PAD);
+                assert!(
+                    amount >= width("wheel", crate::fonts::SMALL_FONT_SIZE) + 2.0 * MOD_PILL_PAD
+                );
                 assert!(amount >= KnobSize::M.px());
                 assert_eq!(
                     mod_content_width(ui),

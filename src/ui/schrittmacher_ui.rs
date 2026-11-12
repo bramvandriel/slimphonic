@@ -455,6 +455,7 @@ fn draw_row(
             hover,
             accent: ctx.accent,
             size: KnobSize::M,
+            value_in_centre: false,
         };
         let len = knob(
             "len",

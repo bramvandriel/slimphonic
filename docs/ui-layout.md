@@ -125,6 +125,7 @@ conversation, not ad hoc descriptions like "the left panel":
   viewport, placed through `WindowPlacements` under a per-entry key
   (`web_inspector::placement_key`).
 - **Groovebox song pattern in the lane:** a Groovebox with no MIDI draws its pattern from 0 to the song's last bar as a faint clip (`lane_draw::draw_midi_instance`, loop points at every pass), not clickable and not in the model (`app_groovebox_song.rs`).
+- **Groovebox row knobs:** Len writes its number in the knob's centre (`IntKnob::value_in_centre`, the small font, `fonts::SMALL_FONT_SIZE`); Offs and Vel show theirs on hover and drag.
 - **Tracks** (`CentralPanel`, `ui/tracks.rs`) — the track list, top to
   bottom, one row per `Track` regardless of `TrackKind` (see the root `CLAUDE.md`, "Core data-model patterns"). Per row, left to right: a gutter holding
   the hierarchy's indentation (`ui/tracks/indent.rs`: one narrow dark

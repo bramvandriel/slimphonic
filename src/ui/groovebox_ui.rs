@@ -878,28 +878,31 @@ fn draw_row(
         });
 
         let accent = ui.visuals().selection.bg_fill;
-        let knob = |what: &'static str, min, max, default, suffix, hover| IntKnob {
-            id: egui::Id::new(("groovebox_row_knob", what, row.salt, i)),
-            min,
-            max,
-            default,
-            suffix,
-            signed: suffix == "%",
-            hover,
-            accent,
-            size: KnobSize::M,
-        };
+        // Only the length is read as a number; the offset and velocity read by their pointer.
+        let knob =
+            |what: &'static str, min, max, default, suffix, hover, value_in_centre| IntKnob {
+                id: egui::Id::new(("groovebox_row_knob", what, row.salt, i)),
+                min,
+                max,
+                default,
+                suffix,
+                signed: suffix == "%",
+                hover,
+                accent,
+                size: KnobSize::M,
+                value_in_centre,
+            };
         let timing = [
             (
-                knob("len", 1, MAX_STEPS as i32, 1, "", LEN_HELP),
+                knob("len", 1, MAX_STEPS as i32, 1, "", LEN_HELP, true),
                 i32::from(current.note_length),
             ),
             (
-                knob("off", -100, 100, 0, "%", OFF_HELP),
+                knob("off", -100, 100, 0, "%", OFF_HELP, false),
                 i32::from(current.offset_pct),
             ),
             (
-                knob("vel", 1, 127, 100, "", VEL_HELP),
+                knob("vel", 1, 127, 100, "", VEL_HELP, false),
                 i32::from(current.velocity),
             ),
         ];

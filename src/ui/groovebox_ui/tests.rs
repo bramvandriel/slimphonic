@@ -964,3 +964,20 @@ fn the_name_round_trips_through_the_project_file() {
     .unwrap();
     assert!(!unnamed.contains("name"), "no name, no key: {unnamed}");
 }
+
+#[test]
+fn the_groovebox_len_knob_shows_its_length() {
+    let w = Window::new();
+    let knob = w.rect(&format!("ctl{}", MODE_AT + 1));
+    let length = w.groovebox().pattern().rows[0].note_length.to_string();
+    // The same digits may be drawn elsewhere (a header, a step); the one inside the knob counts.
+    let shown = w
+        .text_at
+        .iter()
+        .find(|(t, at)| *t == length && knob.contains(at.center()))
+        .unwrap_or_else(|| panic!("{length:?} not drawn in {knob:?}: {:?}", w.text_at));
+    assert!(
+        (shown.1.center() - knob.center()).length() < 0.5,
+        "{shown:?} vs {knob:?}"
+    );
+}
