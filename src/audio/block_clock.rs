@@ -334,6 +334,7 @@ pub(super) fn begin_block<'a>(
         frame_clock: out_frame,
         system_time_ns: block_start_ns.min(i64::MAX as u64) as i64,
         block_serial: routing_scratch.block_serial,
+        offline: rendering || shared.freewheeling.load(Ordering::Relaxed),
     };
     // The GUI's view of which block is current; stored before the automation pass stamps it.
     shared

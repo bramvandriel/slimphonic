@@ -206,6 +206,14 @@ fn bench_sandbox() {
     bench::run();
 }
 
+/// Run alone: `cargo test --release bench_smoke_song_sandboxed -- --ignored --nocapture
+/// --test-threads=1`.
+#[test]
+#[ignore = "benchmark: run alone, in release"]
+fn bench_smoke_song_sandboxed() {
+    bench::smoke_song();
+}
+
 pub(super) fn prefs_with_sandbox_on(
     source: &crate::plugin_source::PluginSource,
 ) -> crate::plugin_prefs::PluginPrefs {

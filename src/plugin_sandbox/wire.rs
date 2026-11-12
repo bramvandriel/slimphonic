@@ -317,14 +317,24 @@ impl Block {
         self.posted.load(Ordering::Acquire)
     }
 
-    /// Waits, at most `timeout`, until the child has finished job `seq`; whether it has. The
-    /// bell wakes one sleeper, so each sleep is short: another waiter costs a slice, not the
-    /// whole timeout.
+    /// Waits, at most `timeout`, until the child has finished job `seq`; whether it has.
     pub(crate) fn wait_done(&self, seq: u64, timeout: Duration) -> bool {
+        self.wait_until(timeout, || self.done_seq() >= seq)
+    }
+
+    /// Waits, at most `timeout`, until the child has finished every frame before `end`; whether
+    /// it has. An offline render's wait (`SandboxedEffect`).
+    pub(crate) fn wait_done_end(&self, end: u64, timeout: Duration) -> bool {
+        self.wait_until(timeout, || self.done_end() >= end)
+    }
+
+    /// The bell wakes one sleeper, so each sleep is short: another waiter costs a slice, not the
+    /// whole timeout.
+    fn wait_until(&self, timeout: Duration, done: impl Fn() -> bool) -> bool {
         let until = Instant::now() + timeout;
         loop {
             let seen = self.result_bell.value();
-            if self.done_seq() >= seq {
+            if done() {
                 return true;
             }
             let left = until.saturating_duration_since(Instant::now());

@@ -41,6 +41,9 @@ pub struct TransportInfo {
     /// The engine's block serial for this block (`EngineShared::block_serial`): which
     /// heard values are current (`EffectControl::delivered_value`). 0 outside the engine.
     pub block_serial: u64,
+    /// The block has no deadline (an offline render, JACK freewheel): a sandboxed plugin's
+    /// output is waited for instead of playing late.
+    pub offline: bool,
 }
 
 impl TransportInfo {

@@ -211,7 +211,11 @@ graph" below):
 - A sandboxed effect's audio half (`plugin_sandbox::proxy::SandboxedEffect`) sits in the
   same `AudioMutex` and touches only the shared block: its atomics, `copy_nonoverlapping`
   into and out of the rings, and the doorbell's `FUTEX_WAKE`. It never waits for the child:
-  frames not back in time play the input (`docs/plugin-hosting.md`, "Sandbox").
+  frames not back in time play the input (`docs/plugin-hosting.md`, "Sandbox"), except in a
+  block with no deadline (`TransportInfo::offline`: a render, JACK freewheel), where it waits
+  up to 2 s and a render fails naming the plugin (`render::note_stalled_plugin`). Its latency
+  is the plugin's plus the pipeline delay, so compensation and the render's trims need nothing
+  of their own.
 - A placed note's expressions and release velocity are fixed-size `Copy` data on the audio
   path (`ExpressionValues` in `PlacedMidiNote` and `Onset`, `scheduled_release`'s
   `[AtomicU8; 128]` per pitch): no allocation, nothing new to free.

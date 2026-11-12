@@ -19,6 +19,8 @@ pub(crate) mod wire;
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
+mod engine_tests;
+#[cfg(test)]
 mod param_tests;
 #[cfg(test)]
 mod proxy_tests;
@@ -45,7 +47,8 @@ pub(crate) const HOST_ENV: &str = "SLIMPHONIC_PLUGIN_HOST";
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a request the GUI waits on (a save, the controls) may take before it gives its
-/// fallback answer, and how long a flush with no stream waits for the child.
+/// fallback answer, how long a flush with no stream waits for the child, and how long a block
+/// with no deadline (a render) waits for its frames before the render fails.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// `Some(exit code)` when this process is a plugin host child: it has run its whole life and

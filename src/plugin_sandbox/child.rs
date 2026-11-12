@@ -144,6 +144,21 @@ fn serve(
                     .map(|state| state.encode()),
             )
         }
+        Request::RenderOffline(offline) => {
+            let gui = kept.as_mut().and_then(|kept| kept.native_gui.as_mut());
+            let (hard_realtime, latency) = gui.map_or((false, 0), |gui| {
+                // No heartbeat: the job loop runs no handshake, so a restart cycle the switch
+                // needs runs here holding the audio half's lock.
+                let switch = crate::plugin_host::with_restart_context(audio_half, None, |ctx| {
+                    gui.set_render_offline(offline, ctx)
+                });
+                (switch.hard_realtime, gui.query_latency())
+            });
+            Reply::RenderSwitched {
+                hard_realtime,
+                latency,
+            }
+        }
         Request::Controls => Reply::Controls(
             kept.iter()
                 .flat_map(|kept| kept.controls.controls.iter().map(ControlSpec::of))
@@ -371,7 +386,9 @@ fn job_loop(block: &Block, audio_half: &AudioMutex<Option<Hosted>>) {
     loop {
         let seen = block.bell.value();
         while let Some(job) = block.next_job() {
-            // Only a load holds the lock, and the app posts nothing before its reply.
+            // A load holds the lock before the app posts anything; a render-mode switch may hold
+            // it for a restart cycle, and the job then plays its input, as a busy slot plays dry
+            // in-process.
             let mut guard = audio_half.try_lock_audio().ok();
             match guard.as_deref_mut().and_then(Option::as_mut) {
                 Some(hosted) => hosted.run(block, &job, &mut scratch),

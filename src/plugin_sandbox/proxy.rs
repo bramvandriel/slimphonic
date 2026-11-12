@@ -2,7 +2,8 @@
 //! plugin would, posts each call's input, sidechain, transport, notes and parameter values to
 //! the host child and plays what came back one pipeline delay `D` earlier
 //! (`docs/plugin-hosting.md`, sandbox). Its audio half touches only the shared block's atomics,
-//! the rings and the doorbell: no allocation, no lock, no wait.
+//! the rings and the doorbell: no allocation, no lock, and no wait but in a block with no
+//! deadline (`TransportInfo::offline`).
 
 use super::gui::SandboxedGui;
 use super::link::{ControlSpec, Load, Reply, Request};
@@ -18,7 +19,7 @@ use crate::note_input::NOTE_EVENT_ROOM;
 use crate::note_log::TapEvent;
 use crate::param_mirror::{InFlight, ParamEvent, ParamMirror};
 use crate::plugin_source::{Instantiated, PluginFacts, PluginSource, SavedPluginState};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,7 +32,8 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Loads `source` as an effect in a host child of its own, with the output `stream_block`
 /// frames (the stream's block size, else `DEFAULT_DELAY_FRAMES`) behind the input. The
 /// effect's controls are the plugin's own, as declared, and its main-thread half is a
-/// `SandboxedGui`; its latency is the plugin's alone.
+/// `SandboxedGui`; its latency is the plugin's plus that delay, so delay compensation lines it
+/// up as any latent plugin.
 pub(super) fn instantiate_effect(
     source: &PluginSource,
     display_name: &str,
@@ -64,15 +66,30 @@ pub(super) fn instantiate_effect(
         Some(state) => Some(state.clone()),
         None => loaded.state.and_then(|bytes| source.decode_state(bytes)),
     };
-    let effect = SandboxedEffect::new(host.wire.clone(), delay, params.clone(), &controls);
-    let gui = SandboxedGui::new(host, source.clone(), params, loaded.latency, last_state);
+    let latency = loaded.latency + delay;
+    let delay = Arc::new(AtomicU32::new(delay));
+    let effect = SandboxedEffect::new(
+        host.wire.clone(),
+        delay.clone(),
+        display_name,
+        params.clone(),
+        &controls,
+    );
+    let gui = SandboxedGui::new(
+        host,
+        source.clone(),
+        params,
+        loaded.latency,
+        delay,
+        last_state,
+    );
     Ok(Instantiated {
         plugin: Box::new(effect),
         controls,
         state_refused: loaded.state_refused,
         native_gui: Some(Box::new(gui)),
         facts: PluginFacts {
-            latency: loaded.latency,
+            latency,
             ..Default::default()
         },
     })
@@ -111,8 +128,12 @@ pub(crate) struct SandboxedEffect {
     wire: Arc<Wire>,
     /// The ring position of the next call's first frame.
     w: u64,
-    /// The pipeline delay `D`, fixed for the proxy's life.
+    /// The pipeline delay `D`. It only grows, to a call longer than it (`process_stereo`).
     delay: u64,
+    /// `delay` for the main-thread half, which reports the plugin's latency plus it.
+    published_delay: Arc<AtomicU32>,
+    /// The plugin's name, for a render that fails waiting for it.
+    name: Arc<str>,
     /// Frames before this position are void: they play the input in place (priming, and what
     /// was in flight at a reset or a skipped stretch).
     void_until: u64,
@@ -136,19 +157,28 @@ pub(crate) struct SandboxedEffect {
     heard: Vec<HeardSlot>,
     /// The walk's output for the next post. Allocated once, three a control at most.
     param_entries: Vec<WireParam>,
-    /// Frames that were not back from the child in time and played as input.
+    /// Frames that were not back from the child in time, or came while `D` grew, and played as
+    /// input.
     late_frames: u64,
     /// Calls not posted because the child was a whole ring behind.
     skipped_calls: u64,
 }
 
 impl SandboxedEffect {
-    fn new(wire: Arc<Wire>, delay: u32, params: ParamLink, controls: &[EffectControl]) -> Self {
-        let delay = u64::from(delay);
+    fn new(
+        wire: Arc<Wire>,
+        published_delay: Arc<AtomicU32>,
+        name: &str,
+        params: ParamLink,
+        controls: &[EffectControl],
+    ) -> Self {
+        let delay = u64::from(published_delay.load(Ordering::Relaxed));
         Self {
             wire,
             w: delay,
             delay,
+            published_delay,
+            name: Arc::from(name),
             void_until: delay,
             pending_flags: 0,
             transport: TransportInfo::default(),
@@ -257,6 +287,17 @@ impl SandboxedEffect {
     /// frames of `buffer` the plugin's output replaced; the rest keep the input (void or late).
     fn process_stereo(&mut self, buffer: &mut [f32], sidechain: Option<&[f32]>) -> (usize, usize) {
         let frames = (buffer.len() / CHANNELS) as u64;
+        if frames > self.delay {
+            // Read `D` late, a longer call would read frames it posts itself, which the child
+            // cannot have finished: `D` grows to it for good (a quantum that changed live may
+            // change again), this call plays its input, counted, and the latency republishes
+            // as L + D.
+            self.delay = frames;
+            self.published_delay.store(frames as u32, Ordering::Relaxed);
+            self.w = self.w.max(frames);
+            self.void_until = self.w;
+            self.late_frames += frames;
+        }
         if std::mem::take(&mut self.void_next_call) {
             self.void_until = self.w;
         }
@@ -286,6 +327,15 @@ impl SandboxedEffect {
         let from = self.w - self.delay;
         let end = from + frames;
         let first = self.void_until.clamp(from, end);
+        // With no deadline (a render, freewheel) the child is waited for, so the output is
+        // exact; a child silent for the whole timeout fails the render.
+        if self.transport.offline
+            && block.done_end() < end
+            && first < end
+            && !block.wait_done_end(end, SYNC_TIMEOUT)
+        {
+            crate::audio::note_stalled_plugin(&self.name);
+        }
         let back = block.done_end().min(self.w).clamp(first, end);
         let (a, b) = ((first - from) as usize, (back - from) as usize);
         block.read_output(first, &mut buffer[a * CHANNELS..b * CHANNELS]);

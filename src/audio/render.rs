@@ -44,6 +44,20 @@ pub(crate) struct RenderMode {
 
 const NO_STEM: u64 = u64::MAX;
 
+thread_local! {
+    /// A plugin that could not deliver a block in time (a sandboxed one whose child stopped
+    /// answering). A render runs every block on its own thread, the one its sink runs on, and
+    /// the sink fails the render naming it.
+    static STALLED_PLUGIN: std::cell::RefCell<Option<Arc<str>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A plugin rendering on this thread could not deliver its block in time: a render on it fails
+/// with "`name` stopped answering". Outside a render (JACK freewheel) nothing reads it.
+pub(crate) fn note_stalled_plugin(name: &Arc<str>) {
+    STALLED_PLUGIN.set(Some(name.clone()));
+}
+
 impl RenderMode {
     pub(super) fn new() -> Self {
         Self {
@@ -756,6 +770,10 @@ impl OfflineSink for RenderSink {
     fn block(&mut self, output: &[f32], out_channels: usize) -> OfflineFlow {
         if self.progress.cancel.load(Ordering::Acquire) {
             self.progress.set_phase(RenderPhase::Cancelled);
+            return OfflineFlow::Stop;
+        }
+        if let Some(name) = STALLED_PLUGIN.take() {
+            self.progress.fail(format!("{name} stopped answering."));
             return OfflineFlow::Stop;
         }
         if !self.settled {

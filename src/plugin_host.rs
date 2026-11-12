@@ -76,28 +76,15 @@ impl PluginHost {
         .flatten()
     }
 
-    /// Runs `f` on the main-thread half with a `RestartContext` that takes `audio`'s lock as
-    /// the audio thread's stand-in. `heartbeat`: see `RestartContext`.
+    /// Runs `f` on the main-thread half with a `RestartContext` for `audio`
+    /// (`with_restart_context`).
     fn with_restart_context<T, R>(
         &self,
         audio: &AudioMutex<T>,
         heartbeat: Option<&AtomicU64>,
         f: impl FnOnce(&mut dyn NativeGui, &RestartContext) -> R,
     ) -> Option<R> {
-        let with_audio_lock = |f: &mut dyn FnMut()| {
-            crate::lock::as_audio_thread(|| match audio.try_lock_audio() {
-                Ok(_held) => {
-                    f();
-                    true
-                }
-                Err(_) => false,
-            })
-        };
-        let ctx = RestartContext {
-            heartbeat,
-            with_audio_lock: &with_audio_lock,
-        };
-        self.with_native_gui_mut(|gui| f(gui, &ctx))
+        self.with_native_gui_mut(|gui| with_restart_context(audio, heartbeat, |ctx| f(gui, ctx)))
     }
 
     /// Main thread: services the plugin's pending restart request; the owner stores what the
@@ -148,6 +135,28 @@ impl PluginHost {
         }
         self.with_native_gui_mut(|gui| gui.save_state()).flatten()
     }
+}
+
+/// Runs `f` with a `RestartContext` that takes `audio`'s lock as the audio thread's stand-in.
+/// `heartbeat`: see `RestartContext`.
+pub(crate) fn with_restart_context<T, R>(
+    audio: &AudioMutex<T>,
+    heartbeat: Option<&AtomicU64>,
+    f: impl FnOnce(&RestartContext) -> R,
+) -> R {
+    let with_audio_lock = |f: &mut dyn FnMut()| {
+        crate::lock::as_audio_thread(|| match audio.try_lock_audio() {
+            Ok(_held) => {
+                f();
+                true
+            }
+            Err(_) => false,
+        })
+    };
+    f(&RestartContext {
+        heartbeat,
+        with_audio_lock: &with_audio_lock,
+    })
 }
 
 /// The latency and sidechain flag a finished restart leaves, `None` for `GaveUp` (nothing

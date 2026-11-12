@@ -23,6 +23,9 @@ pub(crate) enum Request {
     /// Every control as the plugin declares it now (after a rescan); answered by
     /// `Reply::Controls`.
     Controls,
+    /// Switch the plugin to its offline render mode or back (`NativeGui::set_render_offline`);
+    /// answered by `Reply::RenderSwitched`.
+    RenderOffline(bool),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -32,6 +35,11 @@ pub(crate) enum Reply {
     /// `SavedPluginState::encode`'s bytes; `None` for a plugin that keeps none or declined.
     State(Option<Vec<u8>>),
     Controls(Vec<ControlSpec>),
+    /// `RenderSwitch::hard_realtime`, and the plugin's own latency after the switch.
+    RenderSwitched {
+        hard_realtime: bool,
+        latency: u32,
+    },
 }
 
 /// What `PluginSource::instantiate_effect` takes, plus the shape of the audio the jobs bring.

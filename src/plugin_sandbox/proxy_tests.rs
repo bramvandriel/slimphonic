@@ -278,7 +278,7 @@ fn a_sandboxed_effect_allocates_frees_and_waits_on_nothing_even_with_its_child_g
 }
 
 #[test]
-fn the_instantiate_reply_lists_the_same_controls_and_latency_as_an_in_process_load() {
+fn the_instantiate_reply_lists_the_same_controls_and_latency_plus_the_delay_as_in_process() {
     let mut reference = in_process();
     let loaded = sandboxed(256);
     let specs = |controls: &[crate::effects::EffectControl]| {
@@ -290,7 +290,7 @@ fn the_instantiate_reply_lists_the_same_controls_and_latency_as_an_in_process_lo
         .native_gui
         .as_mut()
         .expect("a CLAP main-thread half");
-    assert_eq!(loaded.facts.latency, gui.query_latency());
+    assert_eq!(loaded.facts.latency, gui.query_latency() + 256);
     // A saved state crosses too and is taken.
     let state = gui.save_state().expect("Saturation saves a state");
     let source = saturation();
@@ -299,6 +299,47 @@ fn the_instantiate_reply_lists_the_same_controls_and_latency_as_an_in_process_lo
     let with_state = instantiate_effect(&source, "Saturation", RATE, Some(&state), hosting, None)
         .expect("Saturation loads with its state");
     assert!(!with_state.state_refused);
+}
+
+/// A call longer than `D` (a JACK quantum grown live) grows `D` to it for good: that call plays
+/// its input, counted as late, the slot's latency republishes once as the plugin's plus the new
+/// `D`, and from the next call on, shorter ones too, the output is exact at the new `D`.
+#[test]
+fn a_longer_call_grows_the_delay_with_one_counted_gap_then_plays_exactly_at_the_new_delay() {
+    const SHORT: usize = 256;
+    const LONG: usize = 1024;
+    const GROWS_AT: usize = 40 * SHORT;
+    let calls: Vec<usize> = std::iter::repeat_n(SHORT, 40)
+        .chain(std::iter::repeat_n(LONG, 10))
+        .chain(std::iter::repeat_n(SHORT, 40))
+        .collect();
+    let input = signal(calls.iter().sum());
+    let mut reference = in_process();
+    let expected = render(&mut reference.plugin, &input, &calls, |_, _, _| {});
+    let mut loaded = sandboxed(SHORT as u32);
+    let gui = loaded.native_gui.as_mut().expect("a main-thread half");
+    let own = gui.query_latency() - SHORT as u32;
+    let mut republished = Vec::new();
+    let got = render(&mut loaded.plugin, &input, &calls, |e, at, _| {
+        proxy(e).settle();
+        republished.extend(gui.latency_if_due().map(|latency| (at, latency)));
+    });
+    assert_eq!(republished, [(GROWS_AT + LONG, own + LONG as u32)]);
+    assert_eq!(gui.query_latency(), own + LONG as u32);
+    let bits = |s: &[f32], t: usize| [s[2 * t].to_bits(), s[2 * t + 1].to_bits()];
+    for t in 0..input.len() / CHANNELS {
+        let want = match t {
+            _ if t < SHORT || (GROWS_AT..GROWS_AT + LONG).contains(&t) => bits(&input, t),
+            _ if t < GROWS_AT => bits(&expected, t - SHORT),
+            _ => bits(&expected, t - LONG),
+        };
+        assert_eq!(bits(&got, t), want, "frame {t}");
+    }
+    let proxy = proxy(&mut loaded.plugin);
+    assert_eq!(
+        (proxy.late_frames(), proxy.skipped_calls()),
+        (LONG as u64, 0)
+    );
 }
 
 #[test]

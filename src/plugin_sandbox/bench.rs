@@ -2,7 +2,7 @@
 //! `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`, run alone.
 //! Each row prints one `[sandbox-bench]` line; the pass rules are in the plan's "U0 gate and
 //! report". A host child here is an echo that spins a tenth of the period, standing in for a
-//! plugin.
+//! plugin. `smoke_song` is the row with real plugins: `bench_smoke_song_sandboxed`.
 
 use super::child::spin_for;
 use super::wire::{Replay, CHANNELS};
@@ -349,4 +349,111 @@ pub(super) fn run() {
     std::thread::scope(|scope| {
         scope.spawn(|| loaded(&mut lanes));
     });
+}
+
+/// The bundled effects the smoke row sandboxes, in turn.
+const BUNDLED_EFFECTS: [(&str, &str, &str); 9] = [
+    (
+        "slimphonic_parametric_eq",
+        "parametric_eq.clap",
+        crate::BUNDLED_PARAMETRIC_EQ_ID,
+    ),
+    ("slimphonic_delay", "delay.clap", crate::BUNDLED_DELAY_ID),
+    ("slimphonic_reverb", "reverb.clap", crate::BUNDLED_REVERB_ID),
+    ("slimphonic_gate", "gate.clap", crate::BUNDLED_GATE_ID),
+    (
+        "slimphonic_compressor",
+        "compressor.clap",
+        crate::BUNDLED_COMPRESSOR_ID,
+    ),
+    (
+        "slimphonic_limiter",
+        "limiter.clap",
+        crate::BUNDLED_LIMITER_ID,
+    ),
+    (
+        "slimphonic_wummsgeber",
+        "wummsgeber.clap",
+        crate::BUNDLED_WUMMSGEBER_ID,
+    ),
+    (
+        "slimphonic_saturation",
+        "saturation.clap",
+        crate::BUNDLED_SATURATION_ID,
+    ),
+    (
+        "slimphonic_transient_shaper",
+        "transient_shaper.clap",
+        crate::BUNDLED_TRANSIENT_SHAPER_ID,
+    ),
+];
+
+/// The smoke song (`app_smoke`) on the fake backend with 16 bundled effects sandboxed at
+/// `SMOKE_FRAMES`, 8 behind the song's own two on its track and 8 on Master, played in blocks
+/// paced at real time on this (normal-priority) thread for `SMOKE_SECS`: how many frames
+/// came back from the children too late, and how many calls found a ring full.
+pub(super) fn smoke_song() {
+    const SMOKE_FRAMES: usize = 256;
+    const SMOKE_EFFECTS: usize = 16;
+    const SMOKE_SECS: u64 = 20;
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).expect("fake device");
+    let mut app = crate::SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+    app.build_smoke_song().expect("the smoke song builds");
+    let track = app.tracks[0].track.clone();
+    let master = app
+        .audio
+        .as_ref()
+        .expect("an engine")
+        .master_effects
+        .clone();
+    let chains = [&track.effects, &*master];
+    let mut slots = Vec::new();
+    for i in 0..SMOKE_EFFECTS {
+        let (dir, file, id) = BUNDLED_EFFECTS[i % BUNDLED_EFFECTS.len()];
+        let source = super::proxy_tests::bundled(dir, file, id);
+        let loaded = super::instantiate_effect(
+            &source,
+            file,
+            48_000,
+            None,
+            super::Hosting::Sandboxed,
+            Some(SMOKE_FRAMES as u32),
+        )
+        .expect("a bundled effect loads in a host child");
+        let slot = crate::effects::EffectSlot::from_parts(
+            file.to_string(),
+            source,
+            loaded.controls,
+            loaded.plugin,
+            loaded.native_gui,
+            loaded.facts,
+            None,
+        );
+        chains[i % 2].edit(|chain| chain.push(slot.clone()));
+        slots.push(slot);
+    }
+    app.toggle_playback();
+    app.publish_midi_notes(4.0);
+    let period = period_ns(SMOKE_FRAMES);
+    let blocks = SMOKE_SECS * RATE / SMOKE_FRAMES as u64;
+    let start = now_ns();
+    for block in 0..blocks {
+        until_monotonic_ns(start + block * period);
+        assert!(driver.pump(SMOKE_FRAMES), "the stream runs");
+    }
+    let (mut late, mut skipped) = (0, 0);
+    for slot in &slots {
+        let mut processor = slot.processor.lock_structural();
+        let proxy = processor
+            .as_any_mut()
+            .downcast_mut::<super::proxy::SandboxedEffect>()
+            .expect("a sandboxed effect");
+        late += proxy.late_frames();
+        skipped += proxy.skipped_calls();
+    }
+    println!(
+        "[sandbox-bench] smoke effects={SMOKE_EFFECTS} frames={SMOKE_FRAMES} secs={SMOKE_SECS} \
+         blocks={blocks} sandbox_late_frames={late} sandbox_skipped_calls={skipped}"
+    );
 }

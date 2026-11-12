@@ -4,8 +4,9 @@
 //! edit ring and are adopted by the in-process rules; a save asks the child over the socket and
 //! falls back to the last good state when the child does not answer.
 //!
-//! Only the parameter rows and the save are here; the plugin's window, restarts, text and the
-//! rest keep the trait's defaults until the units that bring them.
+//! Only the parameter rows, the latency, the render-mode switch and the save are here; the
+//! plugin's window, restarts, text and the rest keep the trait's defaults until the units that
+//! bring them.
 
 use super::link::{Reply, Request};
 use super::proxy::ParamLink;
@@ -13,10 +14,11 @@ use super::wire::{EDIT_CONTROLS, EDIT_GESTURE_BEGIN, EDIT_GESTURE_END, EDIT_VALU
 use super::{Host, SYNC_TIMEOUT};
 use crate::effects::EffectControl;
 use crate::param_mirror::{adopt_plugin_edit, adopt_plugin_param_value};
-use crate::plugin_gui::NativeGui;
+use crate::plugin_gui::{NativeGui, RenderSwitch, RestartContext};
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) struct SandboxedGui {
@@ -25,8 +27,13 @@ pub(crate) struct SandboxedGui {
     /// To read a saved state back (`PluginSource::decode_state`).
     source: PluginSource,
     params: ParamLink,
-    /// The plugin's own latency, as the load reported it.
+    /// The plugin's own latency, as the load or the last render-mode switch reported it.
     latency: u32,
+    /// The pipeline delay `D`, which the audio half grows: the slot's latency is
+    /// `latency` plus it, so delay compensation lines the plugin up as any latent one.
+    delay: Arc<AtomicU32>,
+    /// The latency last reported (`latency_if_due` reports a change).
+    reported: u32,
     /// Per control, the value the plugin moved it to and the seq it was tagged with, waiting
     /// for the poll's `adopt_param_value`.
     waiting: Vec<Option<(f32, u64)>>,
@@ -43,6 +50,7 @@ impl SandboxedGui {
         source: PluginSource,
         params: ParamLink,
         latency: u32,
+        delay: Arc<AtomicU32>,
         last_state: Option<SavedPluginState>,
     ) -> Self {
         Self {
@@ -51,6 +59,8 @@ impl SandboxedGui {
             waiting: vec![None; params.sent_seq.len()],
             params,
             latency,
+            reported: latency + delay.load(Ordering::Relaxed),
+            delay,
             queue: VecDeque::new(),
             last_state,
         }
@@ -110,10 +120,34 @@ impl NativeGui for SandboxedGui {
     }
     fn destroy(&mut self) {}
     fn query_latency(&mut self) -> u32 {
-        self.latency
+        self.reported = self.latency + self.delay.load(Ordering::Relaxed);
+        self.reported
     }
     fn latency_if_due(&mut self) -> Option<u32> {
-        None
+        let now = self.latency + self.delay.load(Ordering::Relaxed);
+        (now != self.reported).then(|| self.query_latency())
+    }
+
+    /// Forwarded to the child, which switches the plugin; its latency there may change with
+    /// the mode, and is reported from the next `latency_if_due`. A child that does not answer
+    /// leaves the switch undone.
+    fn set_render_offline(&mut self, offline: bool, _ctx: &RestartContext) -> RenderSwitch {
+        match self
+            .host
+            .request(&Request::RenderOffline(offline), SYNC_TIMEOUT)
+        {
+            Ok(Reply::RenderSwitched {
+                hard_realtime,
+                latency,
+            }) => {
+                self.latency = latency;
+                RenderSwitch {
+                    hard_realtime,
+                    restart: None,
+                }
+            }
+            _ => RenderSwitch::default(),
+        }
     }
 
     fn next_dirty_param(&mut self) -> Option<usize> {
