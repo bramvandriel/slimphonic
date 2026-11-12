@@ -981,3 +981,21 @@ fn the_groovebox_len_knob_shows_its_length() {
         "{shown:?} vs {knob:?}"
     );
 }
+
+#[test]
+fn the_choke_knob_shows_its_group_in_its_centre() {
+    let w = Window::new();
+    let knob = w.rect("ctl3");
+    let handle = w.app.tracks[w.idx].slot.handle().unwrap().clone();
+    let group = handle.controls[SLOT_CHOKE_GROUP].value.get().round() as usize;
+    let label = CHOKE_LABELS[group];
+    let shown = w
+        .text_at
+        .iter()
+        .find(|(t, at)| *t == label && knob.contains(at.center()))
+        .unwrap_or_else(|| panic!("{label:?} not drawn in {knob:?}: {:?}", w.text_at));
+    assert!(
+        (shown.1.center() - knob.center()).length() < 0.5,
+        "{shown:?} vs {knob:?}"
+    );
+}

@@ -466,6 +466,18 @@ pub(crate) fn knob_control_ui(
     knob_control_ui_with_popups(ui, id, control, size, format, KnobPopups::Below)
 }
 
+/// `knob_control_ui` with its formatted value written in the knob's centre, as
+/// `knob_ui_value_in_centre` (a choke group's letter). Same size and hit area.
+pub(crate) fn knob_control_ui_value_in_centre(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+) -> egui::Response {
+    control_knob(ui, id, control, size, format, KnobPopups::Below, true)
+}
+
 /// `knob_control_ui` with its value readout and type-in box at `popups`.
 pub(crate) fn knob_control_ui_with_popups(
     ui: &mut egui::Ui,
@@ -474,6 +486,19 @@ pub(crate) fn knob_control_ui_with_popups(
     size: KnobSize,
     format: KnobFormat,
     popups: KnobPopups,
+) -> egui::Response {
+    control_knob(ui, id, control, size, format, popups, false)
+}
+
+/// The one body of the control knobs above; `value_in_centre` as `KnobFace::value_in_centre`.
+fn control_knob(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+    popups: KnobPopups,
+    value_in_centre: bool,
 ) -> egui::Response {
     // Every caller of `knob_control_ui` is plugin-panel code, running
     // inside a `theme::plugin_visuals(accent)` scope — the accent is
@@ -497,7 +522,7 @@ pub(crate) fn knob_control_ui_with_popups(
                 PLUGIN_KNOB_FILL,
                 ring_accent,
                 popups,
-                false,
+                value_in_centre,
             )
         })
     } else {
@@ -515,7 +540,7 @@ pub(crate) fn knob_control_ui_with_popups(
             PLUGIN_KNOB_FILL,
             ring_accent,
             popups,
-            false,
+            value_in_centre,
         );
         (resp, before, v)
     };

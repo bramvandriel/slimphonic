@@ -21,10 +21,11 @@ use super::drumkit_ui::{
 use super::effects_ui::AppDrag;
 use super::preset_ui::{BAR_CELL, BAR_GAP};
 use super::widgets::{
-    audition_step, button_pill, db_format, knob_control_ui, pan_knob_control_ui, pill_width_for,
-    pill_width_tight, release_due_auditions, step_cell_left, step_row, step_row_size,
-    step_tools_menu, text_width, widget_state_scope, IntKnob, KnobFormat, KnobSize, StepHit,
-    StepLanes, StepRowStyle, StepTool, WidgetState, PILL_SPACING, STEP_SHORTCUTS,
+    audition_step, button_pill, db_format, knob_control_ui, knob_control_ui_value_in_centre,
+    pan_knob_control_ui, pill_width_for, pill_width_tight, release_due_auditions, step_cell_left,
+    step_row, step_row_size, step_tools_menu, text_width, widget_state_scope_why, IntKnob,
+    KnobFormat, KnobSize, StepHit, StepLanes, StepRowStyle, StepTool, WidgetState, PILL_SPACING,
+    STEP_SHORTCUTS,
 };
 use crate::edit_history::GestureEdge;
 use crate::midi_generator::groovebox::{
@@ -49,12 +50,15 @@ const HEADER_FONT_SIZE: f32 = 11.0;
 const PRESET_BAR_WIDTH: f32 = 4.0 * BAR_CELL + 3.0 * BAR_GAP;
 // Each knob column is as wide as its header label (at least the knob).
 const CONTROL_LABELS: [&str; 8] = ["Vol", "Pan", "Tune", "Choke", "Mode", "Len", "Offs", "Vel"];
-/// A Choke knob's positions: none, then the groups' letters.
+/// A Choke knob's positions: none (a dash, to fit inside the knob), then the groups' letters.
 const CHOKE_LABELS: [&str; 17] = [
-    "none", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
+    "\u{2013}", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
 ];
 const LEN_HELP: &str = "Note length, in steps of the row. A note stops at the row's next hit, \
 and a pad in Run plays its sample to the end whatever this says.";
+/// The hover of an inactive Len knob: its inactive cover swallows the knob's own hover and drag.
+const LEN_IN_RUN: &str = "Note length does nothing on a pad in Run, which plays its sample to the \
+end: pick Gate or Env in Mode to set it";
 const OFF_HELP: &str = "Timing offset: shifts every step of the row by a share of one step. \
 A negative offset on step 1 lands at the end of the pattern.";
 const VEL_HELP: &str = "The row's velocity: a normal step plays at it, louder and softer steps in \
@@ -859,14 +863,16 @@ fn draw_row(
         });
         cell(ui, row_rect, controls[3].0, cols.knob, |ui| {
             let format = KnobFormat::StepLabels(&CHOKE_LABELS);
-            let _r = knob_control_ui(
+            let _r = knob_control_ui_value_in_centre(
                 ui,
                 knob_id("choke"),
                 control(SLOT_CHOKE_GROUP),
                 KnobSize::M,
                 format,
             )
-            .on_hover_text("Choke group: a hit silences the other pads of its group");
+            .on_hover_text(
+                "Choke group (\u{2013}: none): a hit silences the other pads of its group",
+            );
             #[cfg(test)]
             test_geometry::note(ui.ctx(), "ctl3".to_string(), _r.rect);
         });
@@ -910,7 +916,7 @@ fn draw_row(
             // A pad in Run plays its sample to the end: its note length does nothing there.
             let active = k != 0 || super::drumkit_ui::pad_mode(handle, i) != 0;
             let (edit, _rect) = cell(ui, row_rect, controls[MODE_AT + 1 + k].0, cols.knob, |ui| {
-                widget_state_scope(ui, WidgetState::active_if(active), |ui| {
+                widget_state_scope_why(ui, WidgetState::active_if(active), LEN_IN_RUN, |ui| {
                     knob.show(ui, *value)
                 })
             });
