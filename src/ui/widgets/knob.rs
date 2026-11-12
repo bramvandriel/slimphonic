@@ -2232,8 +2232,9 @@ fn knob_at_rect(
 
         let (arc_start_angle, end_angle) = arc_angles(start_angle, sweep, t, face.centered);
         // Centered mode collapses to a zero-length arc exactly at the
-        // range's own midpoint (t == 0.5): nothing is painted then.
-        if !face.centered || (t - 0.5).abs() > f32::EPSILON {
+        // range's own midpoint (t == 0.5): nothing is painted then. A knob
+        // that writes its value in its centre is read by that, not by an arc.
+        if !face.value_in_centre && (!face.centered || (t - 0.5).abs() > f32::EPSILON) {
             const ARC_SEGMENTS: usize = 24;
             let arc_points: Vec<egui::Pos2> = (0..=ARC_SEGMENTS)
                 .map(|i| {
@@ -2293,11 +2294,21 @@ fn knob_at_rect(
             egui::Align2::CENTER_CENTER,
             format.display(*value),
             crate::fonts::small_font(),
-            ui.visuals().weak_text_color(),
+            centre_value_color(ui, &response),
         );
     }
 
     response
+}
+
+/// A centre value's colour, as a dropdown's label: the darker grey while the knob is inactive,
+/// a brighter one while it can be turned, near white under the pointer or a drag.
+fn centre_value_color(ui: &egui::Ui, response: &egui::Response) -> egui::Color32 {
+    if takes_raw_input(ui) {
+        ui.style().interact(response).text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    }
 }
 
 /// Where a pointer starts, as a fraction of the radius, when the value is written in the
@@ -3230,44 +3241,74 @@ mod nested_right_click_tests {
 mod centre_value_tests {
     use super::*;
 
-    /// One frame of an M knob at 16 (0..64); returns its rect and the texts drawn with their
-    /// centres, font size and colour.
-    fn draw(centre: bool) -> (egui::Rect, Vec<(String, egui::Pos2, f32, egui::Color32)>) {
+    type Texts = Vec<(String, egui::Pos2, f32, egui::Color32)>;
+
+    /// How the test knob is drawn: with its value in the centre or not, inactive or not, with
+    /// the pointer over it or not.
+    #[derive(Clone, Copy, Default)]
+    struct Setup {
+        centre: bool,
+        inactive: bool,
+        hovered: bool,
+    }
+
+    const ACCENT: egui::Color32 = egui::Color32::RED;
+
+    /// An M knob at 16 (0..64), drawn twice (the second frame with the pointer on it when
+    /// `hovered`); returns its rect, the texts drawn with their centres, font size and colour,
+    /// and whether anything was stroked in the accent (the arc).
+    fn draw_with(setup: Setup) -> (egui::Rect, Texts, bool) {
         let ctx = crate::fonts::context();
         let mut rect = egui::Rect::NOTHING;
         let mut value = 16.0_f32;
-        let full = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(200.0, 200.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                let knob = if centre {
-                    knob_ui_value_in_centre
-                } else {
-                    knob_ui
-                };
-                rect = knob(
-                    ui,
-                    egui::Id::new("centre_value"),
-                    &mut value,
-                    0.0,
-                    64.0,
-                    KnobSize::M,
-                    1.0,
-                    KnobFormat::Raw {
-                        decimals: 0,
-                        suffix: "",
-                    },
-                    Some(egui::Color32::BLACK),
-                    Some(egui::Color32::RED),
-                )
-                .rect;
-            },
-        );
+        let mut frame = |events: Vec<egui::Event>, rect: &mut egui::Rect| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(200.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let state = if setup.inactive {
+                        WidgetState::Inactive
+                    } else {
+                        WidgetState::Active
+                    };
+                    widget_state_scope(ui, state, |ui| {
+                        let knob = if setup.centre {
+                            knob_ui_value_in_centre
+                        } else {
+                            knob_ui
+                        };
+                        *rect = knob(
+                            ui,
+                            egui::Id::new("centre_value"),
+                            &mut value,
+                            0.0,
+                            64.0,
+                            KnobSize::M,
+                            1.0,
+                            KnobFormat::Raw {
+                                decimals: 0,
+                                suffix: "",
+                            },
+                            Some(egui::Color32::BLACK),
+                            Some(ACCENT),
+                        )
+                        .rect;
+                    });
+                },
+            )
+        };
+        let first = frame(Vec::new(), &mut rect);
+        let full = if setup.hovered {
+            frame(vec![egui::Event::PointerMoved(rect.center())], &mut rect)
+        } else {
+            first
+        };
         let texts = full
             .shapes
             .iter()
@@ -3281,14 +3322,77 @@ mod centre_value_tests {
                 _ => None,
             })
             .collect();
+        let arc = full.shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Path(p) => p.stroke.color == egui::epaint::ColorMode::Solid(ACCENT),
+            _ => false,
+        });
+        (rect, texts, arc)
+    }
+
+    fn draw(centre: bool) -> (egui::Rect, Texts) {
+        let (rect, texts, _) = draw_with(Setup {
+            centre,
+            ..Setup::default()
+        });
         (rect, texts)
     }
 
-    fn ctx_weak_text() -> egui::Color32 {
-        crate::fonts::context()
-            .global_style()
-            .visuals
-            .weak_text_color()
+    fn visuals() -> egui::Visuals {
+        crate::fonts::context().global_style().visuals.clone()
+    }
+
+    fn centre_colour(setup: Setup) -> egui::Color32 {
+        let (_, texts, _) = draw_with(setup);
+        let [(_, _, _, color)] = texts.as_slice() else {
+            panic!("one text expected: {texts:?}");
+        };
+        *color
+    }
+
+    #[test]
+    fn a_centre_value_knob_draws_no_arc_and_a_plain_one_does() {
+        let (_, _, plain_arc) = draw_with(Setup::default());
+        assert!(plain_arc, "the plain knob shows its value as an arc");
+        let (_, _, centre_arc) = draw_with(Setup {
+            centre: true,
+            ..Setup::default()
+        });
+        assert!(!centre_arc, "the centre value replaces the arc");
+    }
+
+    #[test]
+    fn a_centre_value_is_dark_grey_inactive_brighter_active_and_near_white_hovered() {
+        let v = visuals();
+        let active = centre_colour(Setup {
+            centre: true,
+            ..Setup::default()
+        });
+        let hovered = centre_colour(Setup {
+            centre: true,
+            hovered: true,
+            ..Setup::default()
+        });
+        let inactive = centre_colour(Setup {
+            centre: true,
+            inactive: true,
+            ..Setup::default()
+        });
+        assert_eq!(
+            active,
+            v.widgets.inactive.text_color(),
+            "as a dropdown's label"
+        );
+        assert_eq!(
+            hovered,
+            v.widgets.hovered.text_color(),
+            "as a hovered dropdown's label"
+        );
+        assert_ne!(active, hovered);
+        let mut dimmed = v.clone();
+        apply_inactive_visuals(&mut dimmed);
+        assert_eq!(inactive, dimmed.weak_text_color(), "the darker grey");
+        let lum = |c: egui::Color32| u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b());
+        assert!(lum(inactive) < lum(active) && lum(active) < lum(hovered));
     }
 
     #[test]
@@ -3303,7 +3407,7 @@ mod centre_value_tests {
             "{centre:?} vs {rect:?}"
         );
         assert_eq!(*size, crate::fonts::SMALL_FONT_SIZE);
-        assert_eq!(*color, ctx_weak_text());
+        assert_eq!(*color, visuals().widgets.inactive.text_color());
     }
 
     #[test]
