@@ -232,6 +232,19 @@ pub(crate) trait NativeGui: Send {
         false
     }
 
+    /// Why the plugin's process stopped, once its main-thread half has seen it (a sandboxed
+    /// plugin's host child, checked in `tick`); `None` while it runs and for a plugin in the
+    /// app's own process. The slot then plays its input until the user restarts it.
+    fn failure(&mut self) -> Option<PluginFailure> {
+        None
+    }
+
+    /// What a plugin in a process of its own lost since the last call, for the dropout
+    /// counters, and its failure the first time it is seen. Once per GUI frame.
+    fn take_child_news(&mut self) -> ChildNews {
+        ChildNews::default()
+    }
+
     /// Downcast to the CLAP main-thread half, for what this trait
     /// deliberately doesn't generalize: CLAP's `clap.undo`/
     /// `clap.preset-load` queues and state saves. VST3 has no equivalent
@@ -265,6 +278,38 @@ pub(crate) struct RestartContext<'a> {
     /// thread's stand-in (`lock::as_audio_thread` + `try_lock_audio`), for
     /// that closure only; `false`, without running it, if the lock is busy.
     pub with_audio_lock: &'a dyn Fn(&mut dyn FnMut()) -> bool,
+}
+
+/// Why a plugin's own process stopped (`NativeGui::failure`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PluginFailure {
+    /// It died: a crash, or an exit nobody asked for.
+    Crashed,
+    /// It had work pending and finished none for two checks in a row, and was killed.
+    StoppedResponding,
+}
+
+impl PluginFailure {
+    /// What follows the plugin's name: "Reverb crashed".
+    pub(crate) fn describe(self) -> &'static str {
+        match self {
+            PluginFailure::Crashed => "crashed",
+            PluginFailure::StoppedResponding => "stopped responding",
+        }
+    }
+}
+
+/// `NativeGui::take_child_news`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChildNews {
+    /// Frames that played as input because the live child was late
+    /// (`DropoutCounters::sandbox_late_frames`); a dead child's are not counted.
+    pub late_frames: u64,
+    /// Calls not posted because the child was a whole ring behind
+    /// (`DropoutCounters::sandbox_skipped_calls`).
+    pub skipped_calls: u64,
+    /// The failure, the first time it is reported.
+    pub failed: Option<PluginFailure>,
 }
 
 /// What `NativeGui::set_render_offline` did.

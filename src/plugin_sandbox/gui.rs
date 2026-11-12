@@ -2,22 +2,25 @@
 //! so the parameter poll, saving and undo find it like any other (`docs/plugin-hosting.md`,
 //! sandbox). It owns the host child. The plugin's own edits arrive through the shared block's
 //! edit ring and are adopted by the in-process rules; a save asks the child over the socket and
-//! falls back to the last good state when the child does not answer.
+//! falls back to the last good state when the child does not answer. Each frame's `tick`
+//! looks at the child (`Host::check`, once a second); a dead one is reported once, with what
+//! the slot lost, through `take_child_news`.
 //!
-//! Only the parameter rows, the latency, the render-mode switch and the save are here; the
-//! plugin's window, restarts, text and the rest keep the trait's defaults until the units that
-//! bring them.
+//! Only the parameter rows, the latency, the render-mode switch, the save and the failure are
+//! here; the plugin's window, restarts, text and the rest keep the trait's defaults until the
+//! units that bring them.
 
 use super::link::{Reply, Request};
-use super::proxy::ParamLink;
+use super::proxy::{ParamLink, Shared};
 use super::wire::{EDIT_CONTROLS, EDIT_GESTURE_BEGIN, EDIT_GESTURE_END, EDIT_VALUE, OUT_EDITS};
 use super::{Host, SYNC_TIMEOUT};
+use crate::audio::DropsSeen;
 use crate::effects::EffectControl;
 use crate::param_mirror::{adopt_plugin_edit, adopt_plugin_param_value};
-use crate::plugin_gui::{NativeGui, RenderSwitch, RestartContext};
+use crate::plugin_gui::{ChildNews, NativeGui, PluginFailure, RenderSwitch, RestartContext};
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,8 +33,15 @@ pub(crate) struct SandboxedGui {
     /// The plugin's own latency, as the load or the last render-mode switch reported it.
     latency: u32,
     /// The pipeline delay `D`, which the audio half grows: the slot's latency is
-    /// `latency` plus it, so delay compensation lines the plugin up as any latent one.
-    delay: Arc<AtomicU32>,
+    /// `latency` plus it, so delay compensation lines the plugin up as any latent one. Also
+    /// the audio half's losses.
+    shared: Arc<Shared>,
+    /// What of those losses `take_child_news` has handed over.
+    late_seen: DropsSeen,
+    skipped_seen: DropsSeen,
+    /// Why the child stopped, once `tick` has seen it; and whether that has been reported.
+    failure: Option<PluginFailure>,
+    failure_reported: bool,
     /// The latency last reported (`latency_if_due` reports a change).
     reported: u32,
     /// Per control, the value the plugin moved it to and the seq it was tagged with, waiting
@@ -50,7 +60,7 @@ impl SandboxedGui {
         source: PluginSource,
         params: ParamLink,
         latency: u32,
-        delay: Arc<AtomicU32>,
+        shared: Arc<Shared>,
         last_state: Option<SavedPluginState>,
     ) -> Self {
         Self {
@@ -59,8 +69,12 @@ impl SandboxedGui {
             waiting: vec![None; params.sent_seq.len()],
             params,
             latency,
-            reported: latency + delay.load(Ordering::Relaxed),
-            delay,
+            reported: latency + shared.delay.load(Ordering::Relaxed),
+            shared,
+            late_seen: DropsSeen::default(),
+            skipped_seen: DropsSeen::default(),
+            failure: None,
+            failure_reported: false,
             queue: VecDeque::new(),
             last_state,
         }
@@ -120,12 +134,33 @@ impl NativeGui for SandboxedGui {
     }
     fn destroy(&mut self) {}
     fn query_latency(&mut self) -> u32 {
-        self.reported = self.latency + self.delay.load(Ordering::Relaxed);
+        self.reported = self.latency + self.shared.delay.load(Ordering::Relaxed);
         self.reported
     }
     fn latency_if_due(&mut self) -> Option<u32> {
-        let now = self.latency + self.delay.load(Ordering::Relaxed);
+        let now = self.latency + self.shared.delay.load(Ordering::Relaxed);
         (now != self.reported).then(|| self.query_latency())
+    }
+
+    fn tick(&mut self) {
+        if self.failure.is_none() {
+            self.failure = self.host.check();
+        }
+    }
+
+    fn failure(&mut self) -> Option<PluginFailure> {
+        self.failure
+    }
+
+    fn take_child_news(&mut self) -> ChildNews {
+        let failed = self.failure.filter(|_| !self.failure_reported);
+        self.failure_reported |= failed.is_some();
+        let (late, skipped) = (&self.shared.late_frames, &self.shared.skipped_calls);
+        ChildNews {
+            late_frames: self.late_seen.new_drops(late.load(Ordering::Relaxed)),
+            skipped_calls: self.skipped_seen.new_drops(skipped.load(Ordering::Relaxed)),
+            failed,
+        }
     }
 
     /// Forwarded to the child, which switches the plugin; its latency there may change with
@@ -224,6 +259,10 @@ impl NativeGui for SandboxedGui {
         if !self.params.mirror.any_pending() {
             return true;
         }
+        // A dead child's proxy posts nothing.
+        if self.failure.is_some() {
+            return false;
+        }
         // The job after the next one: the next may have walked before this call.
         let carried = self.host.wire.posted() + 2;
         crate::audio::wait_while_callback_runs(
@@ -237,6 +276,9 @@ impl NativeGui for SandboxedGui {
     /// The plugin's state once every job posted so far is done, so it holds every value sent;
     /// the last good state when the child does not answer in time or declines.
     fn save_state(&mut self) -> Option<SavedPluginState> {
+        if self.failure.is_some() {
+            return self.last_state.clone();
+        }
         let after = self.host.wire.posted();
         if let Ok(Reply::State(Some(bytes))) = self
             .host

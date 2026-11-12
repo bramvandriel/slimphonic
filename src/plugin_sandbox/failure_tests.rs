@@ -1,0 +1,386 @@
+//! A sandboxed plugin whose child crashes, hangs or stalls (the probe's fault triggers, which act
+//! only in a host child): the slot plays its input at its latency, the main-thread half's check
+//! names the failure, a hang is killed, a stall costs only the frames it held, and in the app the
+//! failure shows in the slot and the wrapper bar, stops counting once flagged, refuses Freeze
+//! and Bake, and Restart brings the plugin back from its last good state. The child is this test
+//! binary re-run (`tests::host_child_entry`).
+
+use super::proxy_tests::{
+    assert_shifted, bundled, in_process_of, proxy, render_with, sandboxed_of, signal,
+};
+use super::wire::CHANNELS;
+use crate::audio::{dropout_total, TapPoint};
+use crate::effects::{Effect, EffectControl, EffectSlot};
+use crate::plugin_gui::{NativeGui, PluginFailure};
+use crate::plugin_source::{Instantiated, PluginSource};
+use crate::{AnyPluginInfo, SlimphonicApp};
+use eframe::egui;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const DELAY: usize = 256;
+
+fn probe() -> PluginSource {
+    let info = crate::clap_host::test_probe_tests::probe_info();
+    bundled("slimphonic_test_probe", "test_probe.clap", &info.plugin_id)
+}
+
+fn control<'a>(controls: &'a [EffectControl], name: &str) -> &'a EffectControl {
+    controls
+        .iter()
+        .find(|c| c.has_name(name))
+        .unwrap_or_else(|| panic!("a control named {name}"))
+}
+
+fn gui(loaded: &mut Instantiated<Box<dyn Effect>>) -> &mut dyn NativeGui {
+    loaded
+        .native_gui
+        .as_deref_mut()
+        .expect("a main-thread half")
+}
+
+/// One call of `input` through `effect`, as the chain makes it; what it played.
+fn call(effect: &mut Box<dyn Effect>, input: &[f32]) -> Vec<f32> {
+    let mut buffer = input.to_vec();
+    crate::lock::as_audio_thread(|| effect.process(&mut buffer, CHANNELS, 48_000));
+    buffer
+}
+
+/// Runs the main-thread half's per-frame `tick` until it reports a failure (at most 5 s): the
+/// failure and how long it took.
+fn tick_until_failed(gui: &mut dyn NativeGui) -> (PluginFailure, Duration) {
+    let started = Instant::now();
+    loop {
+        gui.tick();
+        if let Some(failure) = gui.failure() {
+            return (failure, started.elapsed());
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "never noticed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_crash_leaves_the_slot_playing_its_input_at_its_latency_and_the_next_check_says_crashed() {
+    let mut loaded = sandboxed_of(&probe(), DELAY as u32, None);
+    let latency = gui(&mut loaded).query_latency();
+    let input = signal(DELAY);
+    for _ in 0..4 {
+        call(&mut loaded.plugin, &input);
+        proxy(&mut loaded.plugin).settle();
+    }
+    control(&loaded.controls, "Crash").value.set(1.0);
+    call(&mut loaded.plugin, &input);
+    let (failure, _) = tick_until_failed(gui(&mut loaded));
+    assert_eq!(failure, PluginFailure::Crashed);
+    assert_eq!(gui(&mut loaded).take_child_news().failed, Some(failure));
+    for _ in 0..4 {
+        assert_eq!(
+            call(&mut loaded.plugin, &input),
+            input,
+            "it plays its input"
+        );
+    }
+    let news = gui(&mut loaded).take_child_news();
+    assert_eq!(news.late_frames, 0, "a dead child's frames are not counted");
+    assert_eq!(news.failed, None, "the failure is reported once");
+    let gui = gui(&mut loaded);
+    assert_eq!(gui.query_latency(), latency, "the latency still includes D");
+    assert_eq!(gui.latency_if_due(), None);
+    let started = Instant::now();
+    assert!(gui.save_state().is_some(), "the last good state");
+    assert!(started.elapsed() < Duration::from_millis(100), "no wait");
+}
+
+#[test]
+fn a_hang_is_killed_two_to_three_seconds_after_its_last_finished_job_and_stopped_responding() {
+    let mut loaded = sandboxed_of(&probe(), DELAY as u32, None);
+    let input = signal(DELAY);
+    for _ in 0..4 {
+        call(&mut loaded.plugin, &input);
+        proxy(&mut loaded.plugin).settle();
+    }
+    control(&loaded.controls, "Hang").value.set(1.0);
+    call(&mut loaded.plugin, &input);
+    let (failure, took) = tick_until_failed(gui(&mut loaded));
+    assert_eq!(failure, PluginFailure::StoppedResponding);
+    // Two to three checks of a second each, and the frames' and a loaded machine's slack.
+    assert!(
+        (Duration::from_secs(2)..Duration::from_millis(3500)).contains(&took),
+        "{took:?}"
+    );
+    assert_eq!(
+        call(&mut loaded.plugin, &input),
+        input,
+        "it plays its input"
+    );
+}
+
+/// The child sleeps through `STALLED` calls made without waiting for it, as real time would:
+/// those calls play their input, counted as late, and once it has caught up the output is the
+/// in-process output shifted by `D` again, bit for bit.
+#[test]
+fn a_stall_longer_than_the_delay_counts_its_late_frames_then_plays_exactly_again() {
+    const STALL_AT: usize = 20;
+    const STALLED: usize = 8;
+    let input = signal(60 * DELAY);
+    let stall = |controls: &[EffectControl], at: usize| {
+        if at == STALL_AT * DELAY {
+            control(controls, "Stall").value.set(300.0);
+        }
+    };
+    let mut reference = in_process_of(&probe(), None);
+    let controls = reference.controls.clone();
+    let expected = render_with(
+        &mut reference.plugin,
+        &input,
+        CHANNELS,
+        None,
+        &[DELAY],
+        |_, at, _| stall(&controls, at),
+    );
+    let mut loaded = sandboxed_of(&probe(), DELAY as u32, None);
+    let controls = loaded.controls.clone();
+    let late = (STALL_AT + 1) * DELAY..(STALL_AT + 1 + STALLED) * DELAY;
+    let got = render_with(
+        &mut loaded.plugin,
+        &input,
+        CHANNELS,
+        None,
+        &[DELAY],
+        |e, at, _| {
+            if !late.contains(&at) {
+                proxy(e).settle();
+            }
+            stall(&controls, at);
+        },
+    );
+    assert_shifted(&input, &expected, &got, DELAY, |t| {
+        t < DELAY || late.contains(&t)
+    });
+    let proxy = proxy(&mut loaded.plugin);
+    assert_eq!(
+        (proxy.late_frames(), proxy.skipped_calls()),
+        ((STALLED * DELAY) as u64, 0)
+    );
+}
+
+/// A copy of the probe outside the bundled folders, where the user's pref can send it out of
+/// process as any third-party plugin; the folder goes with it.
+struct ThirdPartyProbe {
+    dir: PathBuf,
+    plugin: AnyPluginInfo,
+}
+
+impl ThirdPartyProbe {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic-sandbox-failure-{name}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("test_probe.clap");
+        let bundled =
+            crate::plugin_library::bundled_clap("slimphonic_test_probe", "test_probe.clap");
+        std::fs::copy(bundled, &copy).unwrap();
+        let info = crate::clap_host::plugins_in_file(&copy)
+            .expect("the copy scans")
+            .remove(0);
+        Self {
+            dir,
+            plugin: AnyPluginInfo::from_arc(Arc::new(info)),
+        }
+    }
+}
+
+impl Drop for ThirdPartyProbe {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The app on the fake backend with one track whose only effect is the sandboxed probe.
+/// Dropped in field order: the app (and the child) before the probe's folder.
+struct Rig {
+    app: SlimphonicApp,
+    driver: crate::audio_backend::fake::FakeDriver,
+    ctx: egui::Context,
+    track: u64,
+    _probe: ThirdPartyProbe,
+}
+
+const SCREEN: egui::Vec2 = egui::vec2(1200.0, 700.0);
+
+impl Rig {
+    fn new() -> Self {
+        let probe = ThirdPartyProbe::new("app");
+        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);
+        let key = probe.plugin.source().key().expect("a keyed plugin");
+        app.web_catalog.prefs.set_sandboxed(&key, true).unwrap();
+        let idx = app.add_empty_instrument_track();
+        let chain = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&chain.effects, &probe.plugin);
+        app.select_track(idx);
+        let track = app.tracks[idx].id;
+        Self {
+            app,
+            driver,
+            ctx,
+            track,
+            _probe: probe,
+        }
+    }
+
+    fn slot(&self) -> Arc<EffectSlot> {
+        let track = self.app.tracks.iter().find(|t| t.id == self.track).unwrap();
+        track.track.effects.snapshot()[0].clone()
+    }
+
+    /// One block of audio and the app's per-frame plugin services.
+    fn block(&mut self) {
+        assert!(self.driver.pump(DELAY), "the engine runs");
+        self.app.refresh_latency_caches();
+        self.app.service_plugin_callbacks();
+    }
+
+    /// One frame drawing the Filters & Effects pane, or the effect windows.
+    fn frame(&mut self, windows: bool, events: Vec<egui::Event>) -> egui::FullOutput {
+        let time = self.ctx.input(|i| i.time) + 0.01;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            if windows {
+                let _ = app.draw_effect_windows(&ui.ctx().clone());
+            } else {
+                app.draw_bottom_panel(ui);
+            }
+        })
+    }
+
+    fn counter(&self, name: &str) -> u64 {
+        let snapshot = self.app.audio.as_ref().unwrap().dropouts().snapshot();
+        snapshot.iter().find(|(c, _)| c.name == name).unwrap().1
+    }
+
+    fn total(&self) -> u64 {
+        dropout_total(&self.app.audio.as_ref().unwrap().dropouts().snapshot())
+    }
+}
+
+fn is_sandboxed(slot: &EffectSlot) -> bool {
+    slot.with_native_gui_mut(|gui| gui.as_sandboxed_mut().is_some())
+        .unwrap_or(false)
+}
+
+#[test]
+fn a_crashed_slot_shows_counts_refuses_freezing_and_restarts_from_its_last_good_state() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new();
+        crate::headless_frame::draw_viewports_in_the_frame(&rig.ctx);
+        let slot = rig.slot();
+        assert!(is_sandboxed(&slot), "the pref sends it out of process");
+        let name = slot.display_name.clone();
+        let latency = slot.latency.load(Ordering::Relaxed);
+        for _ in 0..4 {
+            rig.block();
+        }
+        control(&slot.controls, "Crash").value.set(1.0);
+        let started = Instant::now();
+        while slot.failure().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(5), "never noticed");
+            rig.block();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(slot.failure(), Some(PluginFailure::Crashed));
+        let line = format!("{name} crashed; it now plays dry. Restart it from its slot.");
+        assert_eq!(rig.app.status.text(), Some(line.as_str()));
+        assert_eq!(slot.latency.load(Ordering::Relaxed), latency);
+
+        // What was late before the check stays counted; from the flag on the slot plays dry
+        // without counting, so a slot left crashed does not bury real losses.
+        let (late, total) = (rig.counter("sandbox_late_frames"), rig.total());
+        assert!(total >= late);
+        for _ in 0..10 {
+            rig.block();
+        }
+        assert_eq!(rig.counter("sandbox_late_frames"), late);
+
+        rig.app.begin_freeze(&[rig.track], TapPoint::Wet);
+        assert_eq!(
+            rig.app.status.text(),
+            Some(format!("{name} crashed").as_str())
+        );
+        assert!(!rig.app.freeze.is_running());
+        rig.app.begin_bake(&[rig.track], TapPoint::Wet);
+        assert_eq!(
+            rig.app.status.text(),
+            Some(format!("{name} crashed").as_str())
+        );
+
+        let notice = format!("{} {name} crashed —", crate::ui::icons::WARNING);
+        slot.show_editor.store(true, Ordering::Relaxed);
+        let window = rig.frame(true, Vec::new());
+        assert!(find(&window, &notice).is_some(), "in the wrapper bar");
+        assert!(find(&window, "Restart").is_some());
+        rig.frame(false, Vec::new());
+        let pane = rig.frame(false, Vec::new());
+        assert!(find(&pane, &notice).is_some(), "in the slot");
+        let restart = find(&pane, "Restart").expect("the slot's Restart").center();
+        for pressed in [true, false] {
+            rig.frame(
+                false,
+                vec![
+                    egui::Event::PointerMoved(restart),
+                    egui::Event::PointerButton {
+                        pos: restart,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+
+        let new = rig.slot();
+        assert!(!Arc::ptr_eq(&new, &slot), "a new instance");
+        assert_eq!(new.id, slot.id, "the same slot");
+        assert!(is_sandboxed(&new), "the pref still sends it out of process");
+        assert!(
+            new.show_editor.load(Ordering::Relaxed),
+            "the editor stays open"
+        );
+        assert_eq!(
+            control(&new.controls, "Crash").value.get(),
+            0.0,
+            "the last good state, saved before the crash"
+        );
+        let done_end = || {
+            new.with_native_gui_mut(|gui| gui.as_sandboxed_mut().unwrap().host().wire.done_end())
+                .unwrap()
+        };
+        let started = Instant::now();
+        while done_end() == 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "it processes again"
+            );
+            rig.block();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(new.failure(), None);
+    });
+}
+
+fn find(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
+    crate::ui::panel_probe::find_text(&out.shapes, text)
+}

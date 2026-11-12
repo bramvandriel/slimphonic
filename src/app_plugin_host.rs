@@ -1,10 +1,12 @@
 //! Per-frame host services for hosted plugins beyond their parameters
 //! (`app_tracks::poll_plugin_params`): what a plugin asked the main thread
 //! for (`service_plugin_callbacks`: `on_main_thread`, ready run-loop fds),
-//! the `clap.log` drain, and telling each plugin which track it is on.
+//! what a sandboxed plugin's child lost or whether it died, the `clap.log`
+//! drain, and telling each plugin which track it is on.
 
 use std::collections::HashMap;
 
+use crate::audio::DropoutCounters;
 use crate::clap_host::AutomationIndication;
 use crate::effects::EffectControl;
 use crate::parameters::{ParameterId, ParameterOwner};
@@ -16,7 +18,7 @@ use clap_abi::{
     CLAP_PARAM_INDICATION_AUTOMATION_PRESENT,
 };
 use eframe::egui;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The longest a plugin's `request_callback` or `latency_changed` waits
 /// for the GUI to service it while idle (playback repaints every frame).
@@ -32,12 +34,30 @@ pub(crate) const PLUGIN_SERVICE_INTERVAL: std::time::Duration =
 type AutomatedParams = HashMap<ParameterId, Option<egui::Color32>>;
 
 /// One effect slot's share of `service_plugin_callbacks`; a restart's
-/// report is pushed onto `restarts` with the slot's name.
+/// report is pushed onto `restarts` with the slot's name, and the status line
+/// for a sandboxed plugin that died onto `failures`.
 fn service_slot(
     slot: &crate::effects::EffectSlot,
     heartbeat: Option<&AtomicU64>,
+    dropouts: Option<&DropoutCounters>,
     restarts: &mut Vec<(String, RestartReport, bool)>,
+    failures: &mut Vec<String>,
 ) {
+    let news = slot
+        .with_native_gui_mut(|gui| gui.take_child_news())
+        .unwrap_or_default();
+    if let Some(dropouts) = dropouts {
+        let add = |counter: &AtomicU64, n| counter.fetch_add(n, Ordering::Relaxed);
+        add(&dropouts.sandbox_late_frames, news.late_frames);
+        add(&dropouts.sandbox_skipped_calls, news.skipped_calls);
+    }
+    if let Some(failure) = news.failed {
+        failures.push(format!(
+            "{} {}; it now plays dry. Restart it from its slot.",
+            slot.display_name,
+            failure.describe()
+        ));
+    }
     let bits = slot.readouts.take_attention();
     if bits & !ATTENTION_RESTART != 0 {
         slot.with_native_gui_mut(|gui| gui.service_attention(bits & !ATTENTION_RESTART));
@@ -143,14 +163,17 @@ impl SlimphonicApp {
     /// blocks of its cycle (`clap_host::restart`), counted in the dropout
     /// counters' `plugin_restarts`. The status bar says "<plugin>
     /// restarted." (at most once per `RESTART_NOTICE_SECS`), and always
-    /// says when one was refused or is asking in a loop.
+    /// says when one was refused or is asking in a loop. A sandboxed plugin's
+    /// losses go into the dropout counters, and its death into the status bar.
     pub(crate) fn service_plugin_callbacks(&mut self) {
         let heartbeat = self
             .audio
             .as_ref()
             .filter(|audio| audio.has_stream())
             .map(|audio| audio.heartbeat_counter());
+        let dropouts = self.audio.as_ref().map(|audio| audio.dropouts());
         let mut restarts = Vec::new();
+        let mut failures = Vec::new();
         for track in &self.tracks {
             let bits = track.track.instrument_readouts().take_attention();
             if bits & !ATTENTION_RESTART != 0 {
@@ -168,13 +191,16 @@ impl SlimphonicApp {
                 }
             }
             for slot in track.track.effects.snapshot() {
-                service_slot(&slot, heartbeat, &mut restarts);
+                service_slot(&slot, heartbeat, dropouts, &mut restarts, &mut failures);
             }
         }
         if let Some(audio) = &self.audio {
             for slot in audio.master_effects.snapshot() {
-                service_slot(&slot, heartbeat, &mut restarts);
+                service_slot(&slot, heartbeat, dropouts, &mut restarts, &mut failures);
             }
+        }
+        if let Some(failure) = failures.pop() {
+            self.status.warn(failure);
         }
         if restarts.is_empty() {
             return;

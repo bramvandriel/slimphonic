@@ -350,6 +350,15 @@ fn a_save_the_child_does_not_answer_gives_the_last_good_state_in_about_two_secon
     // SAFETY: signals to our own child.
     let send = |sig| assert_eq!(unsafe { libc::kill(pid, sig) }, 0);
     send(libc::SIGSTOP);
+    // `kill` returns before the child stops; under load it could still finish the next job
+    // and answer. Waiting for the stop report (not a reap) leaves it stopped first.
+    let mut status = 0;
+    // SAFETY: our own child; `WUNTRACED` returns its stop without reaping it.
+    assert_eq!(
+        unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) },
+        pid
+    );
+    assert!(libc::WIFSTOPPED(status));
     let second = drive.min() + 3.0;
     drive.value.set(second);
     call(&mut loaded.plugin, 2, DELAY);

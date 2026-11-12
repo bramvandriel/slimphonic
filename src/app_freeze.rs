@@ -480,30 +480,37 @@ impl SlimphonicApp {
         self.begin_freeze_run(tracks, RunPurpose::Refreeze);
     }
 
-    /// Says "<plugin> is missing" and returns true if a track in `track_ids`
-    /// has a plugin that is not running (instrument or effect): a render
-    /// would bake the silence or the dry signal into the file. A frozen
-    /// track still plays the file it has.
+    /// Says "<plugin> is missing" (or "<plugin> crashed", a sandboxed one
+    /// whose process died) and returns true if a track in `track_ids` has a
+    /// plugin that is not running (instrument or effect): a render would bake
+    /// the silence or the dry signal into the file. A frozen track still
+    /// plays the file it has.
     pub(crate) fn refuse_for_missing_plugin(&mut self, track_ids: &[u64]) -> bool {
-        let missing = self
+        let not_running = |slot: &crate::effects::EffectSlot| match &slot.missing {
+            Some(m) => Some(format!("{} is missing", m.display_name)),
+            None => slot
+                .failure()
+                .map(|f| format!("{} {}", slot.display_name, f.describe())),
+        };
+        let refusal = self
             .tracks
             .iter()
             .filter(|t| track_ids.contains(&t.id))
             .find_map(|t| {
                 t.slot
                     .missing()
-                    .map(|m| m.display_name.clone())
+                    .map(|m| format!("{} is missing", m.display_name))
                     .or_else(|| {
                         t.track
                             .effects
                             .snapshot()
                             .iter()
-                            .find_map(|s| s.missing.as_ref().map(|m| m.display_name.clone()))
+                            .find_map(|s| not_running(s))
                     })
             });
-        match missing {
-            Some(name) => {
-                self.status.warn(format!("{name} is missing"));
+        match refusal {
+            Some(refusal) => {
+                self.status.warn(refusal);
                 true
             }
             None => false,

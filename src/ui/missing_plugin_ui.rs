@@ -1,7 +1,8 @@
 //! The look and the dialogs of a missing plugin (`missing_plugin.rs`): the
 //! warning slot body, the actions as menu items and as pills in a wrapper
-//! window, the Locate file picker and the Replace dialog. What the actions do
-//! is `app_missing.rs`.
+//! window, the Locate file picker and the Replace dialog; and the same
+//! warning, with Restart, for a sandboxed plugin whose process died. What the
+//! actions do is `app_missing.rs`.
 
 use std::path::PathBuf;
 
@@ -12,14 +13,39 @@ use super::widgets::pill_button;
 use crate::app_missing::{MissingAction, MissingTarget};
 use crate::missing_plugin::MissingPlugin;
 use crate::plugin_format::PluginFormat;
+use crate::plugin_gui::PluginFailure;
 use crate::SlimphonicApp;
+
+/// ⚠ and `text` in the warning colour: the line a plugin that is not running shows.
+fn warning_line(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let warn = ui.visuals().warn_fg_color;
+    ui.label(egui::RichText::new(format!("{} {text}", icons::WARNING)).color(warn))
+}
 
 /// What fills a missing effect slot's box under its header: ⚠ and "Missing" in the
 /// warning colour; the hover gives the reason.
 pub(super) fn missing_slot_body(ui: &mut egui::Ui, missing: &MissingPlugin) {
-    let warn = ui.visuals().warn_fg_color;
-    ui.label(egui::RichText::new(format!("{} Missing", icons::WARNING)).color(warn))
-        .on_hover_text(missing.reason.describe());
+    warning_line(ui, "Missing").on_hover_text(missing.reason.describe());
+}
+
+/// A plugin whose own process died, in its slot's box and its wrapper bar: "⚠ <plugin>
+/// crashed —" and Restart; Restart when pressed.
+pub(super) fn failed_notice(
+    ui: &mut egui::Ui,
+    name: &str,
+    failure: PluginFailure,
+) -> Option<MissingAction> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        warning_line(ui, &format!("{name} {} —", failure.describe()));
+        if pill_button(ui, "Restart")
+            .on_hover_text("Load it again from its last saved state; it plays dry until then")
+            .clicked()
+        {
+            picked = Some(MissingAction::Restart);
+        }
+    });
+    picked
 }
 
 /// Whether Locate can look for `missing` in another file: it needs the plugin's id,

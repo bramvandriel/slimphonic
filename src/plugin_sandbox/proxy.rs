@@ -3,7 +3,7 @@
 //! the host child and plays what came back one pipeline delay `D` earlier
 //! (`docs/plugin-hosting.md`, sandbox). Its audio half touches only the shared block's atomics,
 //! the rings and the doorbell: no allocation, no lock, and no wait but in a block with no
-//! deadline (`TransportInfo::offline`).
+//! deadline (`TransportInfo::offline`). Once the block is marked dead it plays its input.
 
 use super::gui::SandboxedGui;
 use super::link::{ControlSpec, Load, Reply, Request};
@@ -67,10 +67,13 @@ pub(super) fn instantiate_effect(
         None => loaded.state.and_then(|bytes| source.decode_state(bytes)),
     };
     let latency = loaded.latency + delay;
-    let delay = Arc::new(AtomicU32::new(delay));
+    let shared = Arc::new(Shared {
+        delay: AtomicU32::new(delay),
+        ..Default::default()
+    });
     let effect = SandboxedEffect::new(
         host.wire.clone(),
-        delay.clone(),
+        shared.clone(),
         display_name,
         params.clone(),
         &controls,
@@ -80,7 +83,7 @@ pub(super) fn instantiate_effect(
         source.clone(),
         params,
         loaded.latency,
-        delay,
+        shared,
         last_state,
     );
     Ok(Instantiated {
@@ -120,6 +123,18 @@ impl ParamLink {
     }
 }
 
+/// What the audio half publishes for the main-thread half: the pipeline delay, which the slot's
+/// latency includes, and what the child cost in audio, which the dropout counters add.
+#[derive(Default)]
+pub(super) struct Shared {
+    /// `D`. It only grows, to a call longer than it (`process_stereo`).
+    pub delay: AtomicU32,
+    /// Frames that played as input because the live child was late.
+    pub late_frames: AtomicU64,
+    /// Calls not posted because the child was a whole ring behind.
+    pub skipped_calls: AtomicU64,
+}
+
 /// An effect hosted in a child process. Ring positions count frames from `D`: a call's input
 /// goes to the ring at `w` and its output is read from `w - D`, so the plugin's output reaches
 /// the chain `D` frames late.
@@ -130,8 +145,8 @@ pub(crate) struct SandboxedEffect {
     w: u64,
     /// The pipeline delay `D`. It only grows, to a call longer than it (`process_stereo`).
     delay: u64,
-    /// `delay` for the main-thread half, which reports the plugin's latency plus it.
-    published_delay: Arc<AtomicU32>,
+    /// `delay` and the losses, for the main-thread half.
+    shared: Arc<Shared>,
     /// The plugin's name, for a render that fails waiting for it.
     name: Arc<str>,
     /// Frames before this position are void: they play the input in place (priming, and what
@@ -157,27 +172,22 @@ pub(crate) struct SandboxedEffect {
     heard: Vec<HeardSlot>,
     /// The walk's output for the next post. Allocated once, three a control at most.
     param_entries: Vec<WireParam>,
-    /// Frames that were not back from the child in time, or came while `D` grew, and played as
-    /// input.
-    late_frames: u64,
-    /// Calls not posted because the child was a whole ring behind.
-    skipped_calls: u64,
 }
 
 impl SandboxedEffect {
     fn new(
         wire: Arc<Wire>,
-        published_delay: Arc<AtomicU32>,
+        shared: Arc<Shared>,
         name: &str,
         params: ParamLink,
         controls: &[EffectControl],
     ) -> Self {
-        let delay = u64::from(published_delay.load(Ordering::Relaxed));
+        let delay = u64::from(shared.delay.load(Ordering::Relaxed));
         Self {
             wire,
             w: delay,
             delay,
-            published_delay,
+            shared,
             name: Arc::from(name),
             void_until: delay,
             pending_flags: 0,
@@ -191,8 +201,6 @@ impl SandboxedEffect {
             heard: controls.iter().map(|c| c.heard.clone()).collect(),
             param_entries: Vec::with_capacity(3 * controls.len()),
             params,
-            late_frames: 0,
-            skipped_calls: 0,
         }
     }
 
@@ -208,12 +216,19 @@ impl SandboxedEffect {
 
     #[cfg(test)]
     pub(crate) fn late_frames(&self) -> u64 {
-        self.late_frames
+        self.shared.late_frames.load(Ordering::Relaxed)
     }
 
     #[cfg(test)]
     pub(crate) fn skipped_calls(&self) -> u64 {
-        self.skipped_calls
+        self.shared.skipped_calls.load(Ordering::Relaxed)
+    }
+
+    /// Audio thread: adds to a loss counter (`Shared`); most calls add nothing.
+    fn count(counter: &AtomicU64, n: u64) {
+        if n > 0 {
+            counter.fetch_add(n, Ordering::Relaxed);
+        }
     }
 }
 
@@ -287,16 +302,24 @@ impl SandboxedEffect {
     /// frames of `buffer` the plugin's output replaced; the rest keep the input (void or late).
     fn process_stereo(&mut self, buffer: &mut [f32], sidechain: Option<&[f32]>) -> (usize, usize) {
         let frames = (buffer.len() / CHANNELS) as u64;
+        if self.wire.is_dead() {
+            // Nothing will come back: the input plays and a render cannot wait. Not counted:
+            // the failure is reported once, and a slot left dead would bury real losses.
+            if self.transport.offline {
+                crate::audio::note_stalled_plugin(&self.name);
+            }
+            self.notes.clear();
+            return (0, 0);
+        }
         if frames > self.delay {
             // Read `D` late, a longer call would read frames it posts itself, which the child
             // cannot have finished: `D` grows to it for good (a quantum that changed live may
-            // change again), this call plays its input, counted, and the latency republishes
-            // as L + D.
+            // change again), this call plays its input (a gap, not a loss: the stream changed,
+            // not the child), and the latency republishes as L + D.
             self.delay = frames;
-            self.published_delay.store(frames as u32, Ordering::Relaxed);
+            self.shared.delay.store(frames as u32, Ordering::Relaxed);
             self.w = self.w.max(frames);
             self.void_until = self.w;
-            self.late_frames += frames;
         }
         if std::mem::take(&mut self.void_next_call) {
             self.void_until = self.w;
@@ -317,7 +340,7 @@ impl SandboxedEffect {
             None => {
                 // These frames and their notes never reach the child; reading their ring slots
                 // would play stale audio.
-                self.skipped_calls += 1;
+                Self::count(&self.shared.skipped_calls, 1);
                 self.void_until = self.w + frames;
                 self.pending_flags &= !JOB_NOTES;
             }
@@ -339,7 +362,7 @@ impl SandboxedEffect {
         let back = block.done_end().min(self.w).clamp(first, end);
         let (a, b) = ((first - from) as usize, (back - from) as usize);
         block.read_output(first, &mut buffer[a * CHANNELS..b * CHANNELS]);
-        self.late_frames += end - back;
+        Self::count(&self.shared.late_frames, end - back);
         self.w += frames;
         (a, b)
     }

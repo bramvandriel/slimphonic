@@ -239,6 +239,12 @@ fn a_reset_mid_stream_plays_the_frames_in_flight_as_input_then_the_reset_plugin_
     assert_shifted(&input, &expected, &got, DELAY, |t| {
         t < DELAY || (RESET_AT..RESET_AT + DELAY).contains(&t)
     });
+    let proxy = proxy(&mut loaded.plugin);
+    assert_eq!(
+        (proxy.late_frames(), proxy.skipped_calls()),
+        (0, 0),
+        "priming and a reset play input but lose nothing"
+    );
 }
 
 #[test]
@@ -302,10 +308,11 @@ fn the_instantiate_reply_lists_the_same_controls_and_latency_plus_the_delay_as_i
 }
 
 /// A call longer than `D` (a JACK quantum grown live) grows `D` to it for good: that call plays
-/// its input, counted as late, the slot's latency republishes once as the plugin's plus the new
-/// `D`, and from the next call on, shorter ones too, the output is exact at the new `D`.
+/// its input (not counted: the stream changed, not the child), the slot's latency republishes
+/// once as the plugin's plus the new `D`, and from the next call on, shorter ones too, the
+/// output is exact at the new `D`.
 #[test]
-fn a_longer_call_grows_the_delay_with_one_counted_gap_then_plays_exactly_at_the_new_delay() {
+fn a_longer_call_grows_the_delay_with_one_uncounted_gap_then_plays_exactly_at_the_new_delay() {
     const SHORT: usize = 256;
     const LONG: usize = 1024;
     const GROWS_AT: usize = 40 * SHORT;
@@ -336,10 +343,7 @@ fn a_longer_call_grows_the_delay_with_one_counted_gap_then_plays_exactly_at_the_
         assert_eq!(bits(&got, t), want, "frame {t}");
     }
     let proxy = proxy(&mut loaded.plugin);
-    assert_eq!(
-        (proxy.late_frames(), proxy.skipped_calls()),
-        (LONG as u64, 0)
-    );
+    assert_eq!((proxy.late_frames(), proxy.skipped_calls()), (0, 0));
 }
 
 #[test]

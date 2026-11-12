@@ -427,11 +427,14 @@ mod generic_control_list {
                 (9, Stepped),
                 (10, Stepped),
                 (11, Stepped),
-                (12, Slider)
+                (12, Slider),
+                (13, Stepped),
+                (14, Stepped),
+                (15, Stepped)
             ],
             "index 1 (Hidden) is absent, every other row keeps its index"
         );
-        assert_eq!(controls.len(), 13);
+        assert_eq!(controls.len(), 16);
         assert_eq!(&*controls[1].name(), "Hidden");
         assert_eq!(&*controls[6].name(), "Shape");
     }
@@ -442,7 +445,7 @@ mod generic_control_list {
         let drawn = draw(&controls, None, 1);
         assert_eq!(
             drawn.headers,
-            ["Probe/Flags", "Probe/Enum", "Probe/Control"]
+            ["Probe/Flags", "Probe/Enum", "Probe/Control", "Probe/Fault"]
         );
         let plain: Vec<_> = ["A", "B"]
             .iter()

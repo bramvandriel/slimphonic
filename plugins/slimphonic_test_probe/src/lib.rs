@@ -72,6 +72,13 @@
 //! its GUI would: Plain takes the value, reported through the output events
 //! as a gesture begin, the value and a gesture end. A state load moves it
 //! without editing.
+//!
+//! The fault triggers, for the app's sandbox tests (`plugin_sandbox`): in
+//! `process`, "Crash" at or above 0.5 writes through a null pointer, "Hang"
+//! at or above 0.5 never returns, and "Stall" moving to a value above 0
+//! sleeps that many milliseconds, once. They act only inside a plugin host
+//! child (the process has [`HOST_CHILD_ENV`] set): a test that hosts the
+//! probe in-process, or sweeps every parameter, never takes itself down.
 
 use clap_abi::*;
 use clap_plugin_support::{
@@ -112,7 +119,19 @@ pub const MAX_RENDER_LATENCY: f64 = 48_000.0;
 pub const PARAM_SILENT_LATENCY: u32 = 11;
 /// Moved above 0, edits Plain to its value from the plugin's side (see the top of the file).
 pub const PARAM_SELF_EDIT: u32 = 12;
-const PARAM_COUNT: u32 = 13;
+/// At or above 0.5, `process` writes through a null pointer (see the top of the file).
+pub const PARAM_CRASH: u32 = 13;
+/// At or above 0.5, `process` never returns.
+pub const PARAM_HANG: u32 = 14;
+/// Moved to a value above 0, `process` sleeps that many milliseconds once.
+pub const PARAM_STALL: u32 = 15;
+/// The longest Stall, in milliseconds.
+pub const MAX_STALL_MS: f64 = 10_000.0;
+const PARAM_COUNT: u32 = 16;
+
+/// Set in a plugin host child's environment by the app (`plugin_sandbox::HOST_ENV`): the
+/// fault triggers act only there.
+pub const HOST_CHILD_ENV: &str = "SLIMPHONIC_PLUGIN_HOST";
 
 const SHAPE_NAME: &str = "Shape";
 const SHAPE_NAME_RENAMED: &str = "Shape (renamed)";
@@ -152,6 +171,9 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     )
     .stepped(),
     ParamSpec::in_module("Probe/Control", "Self Edit", 0.0, 1.0, 0.0),
+    ParamSpec::in_module("Probe/Fault", "Crash", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::in_module("Probe/Fault", "Hang", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::in_module("Probe/Fault", "Stall", 0.0, MAX_STALL_MS, 0.0).stepped(),
 ];
 
 /// What `clap.tail` reports.
@@ -293,6 +315,10 @@ struct Shared {
     rendered_latency: AtomicU32,
     /// What `clap.latency` reports: the render latency plus the Silent Latency parameter.
     latency: LatencyCell,
+    /// The fault triggers act: this process is a plugin host child.
+    faults_armed: bool,
+    /// The Stall value last acted on, as `f64` bits.
+    stall_seen: AtomicU64,
 }
 
 impl Shared {
@@ -311,6 +337,30 @@ impl Shared {
             render: RenderMode::default(),
             rendered_latency: AtomicU32::new(0),
             latency: LatencyCell::new(0),
+            faults_armed: std::env::var_os(HOST_CHILD_ENV).is_some(),
+            stall_seen: AtomicU64::new(0.0f64.to_bits()),
+        }
+    }
+
+    /// The fault triggers' effect in `process` (see the top of the file), in a host child only.
+    fn follow_faults(&self) {
+        if !self.faults_armed {
+            return;
+        }
+        if self.value(PARAM_CRASH).unwrap_or(0.0) >= 0.5 {
+            // SAFETY: none; the crash is the point. Volatile, so the write is not optimised out.
+            unsafe {
+                std::ptr::write_volatile(std::hint::black_box(std::ptr::null_mut::<u32>()), 1)
+            };
+        }
+        while self.value(PARAM_HANG).unwrap_or(0.0) >= 0.5 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let stall = self.value(PARAM_STALL).unwrap_or(0.0);
+        if self.stall_seen.swap(stall.to_bits(), Ordering::Relaxed) != stall.to_bits()
+            && stall > 0.0
+        {
+            std::thread::sleep(std::time::Duration::from_secs_f64(stall / 1000.0));
         }
     }
 
@@ -468,9 +518,13 @@ impl PluginParams for Shared {
                 let index = value.round().clamp(0.0, 2.0) as usize;
                 Some(SHAPE_TEXTS[index].to_string())
             }
-            PARAM_STEPPED | PARAM_BYPASS | PARAM_RENAME_TRIGGER | PARAM_RESTART_TRIGGER => {
-                Some(format!("{}", value.round() as i64))
-            }
+            PARAM_STEPPED
+            | PARAM_BYPASS
+            | PARAM_RENAME_TRIGGER
+            | PARAM_RESTART_TRIGGER
+            | PARAM_CRASH
+            | PARAM_HANG
+            | PARAM_STALL => Some(format!("{}", value.round() as i64)),
             _ => Self::spec(id).map(|_| format!("{value:.2}")),
         }
     }
@@ -716,6 +770,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         shared.request_rename_callback(Plugin::host_of(plugin));
         shared.follow_restart_trigger(Plugin::host_of(plugin), true);
         shared.follow_self_edit(proc.out_events);
+        shared.follow_faults();
         CLAP_PROCESS_CONTINUE
     })
 }

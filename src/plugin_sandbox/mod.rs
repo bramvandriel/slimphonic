@@ -3,8 +3,10 @@
 //! frames from a shared block (`wire.rs`) one pipeline delay later (`proxy.rs`), with the
 //! parameter values going in and the plugin's own edits coming back through the same block
 //! (`gui.rs` is the app's main-thread half). Loading and saving go over a socket as small
-//! messages (`link.rs`). Instruments, the plugin's own window and failure handling come in
-//! later units.
+//! messages (`link.rs`). Once a second the main-thread half looks at the child: a dead one, or
+//! one that stopped finishing work and is killed, marks the block dead and the slot plays its
+//! input until the user restarts it (`Host::check`). Instruments and the plugin's own window
+//! come in later units.
 //!
 //! The child is our own binary started with `SLIMPHONIC_PLUGIN_HOST=<json>` and dispatched
 //! from `main` beside the other child modes. Its fd 0 is a socket that delivers the shared
@@ -21,6 +23,8 @@ mod bench;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
+mod failure_tests;
+#[cfg(test)]
 mod param_tests;
 #[cfg(test)]
 mod proxy_tests;
@@ -29,6 +33,7 @@ mod tests;
 
 use crate::effects::Effect;
 use crate::platform::shm::SharedMemory;
+use crate::plugin_gui::PluginFailure;
 use crate::plugin_prefs::PluginPrefs;
 use crate::plugin_source::{Instantiated, PluginSource, SavedPluginState};
 use crate::web_catalog::tools::{self, PluginHostChild};
@@ -50,6 +55,10 @@ const READY_TIMEOUT: Duration = Duration::from_secs(5);
 /// fallback answer, how long a flush with no stream waits for the child, and how long a block
 /// with no deadline (a render) waits for its frames before the render fails.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How often the main-thread half looks at the child (`Host::check`). A child that finishes no
+/// job for two checks in a row with work pending is killed: within two to three of these.
+const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// `Some(exit code)` when this process is a plugin host child: it has run its whole life and
 /// `main` exits with the code. `None` for a normal start.
@@ -117,6 +126,27 @@ pub(crate) struct Host {
     pub wire: Arc<Wire>,
     /// The last request's number (`request`).
     last_request: u64,
+    watch: Watch,
+}
+
+/// What `Host::check` saw last.
+struct Watch {
+    /// When it last looked (monotonic), or a request last ended.
+    at: Instant,
+    /// The child's `done_seq` then.
+    done_seq: u64,
+    /// The checks in a row that found work pending and `done_seq` where it was.
+    stuck: u32,
+}
+
+impl Watch {
+    fn new() -> Self {
+        Self {
+            at: Instant::now(),
+            done_seq: 0,
+            stuck: 0,
+        }
+    }
 }
 
 impl Host {
@@ -137,12 +167,54 @@ impl Host {
             child,
             wire: Arc::new(Wire::new(memory)?),
             last_request: 0,
+            watch: Watch::new(),
         })
+    }
+
+    /// Once `CHECK_INTERVAL` has passed: whether the child died (`Crashed`), or has had jobs
+    /// pending without finishing one for two checks in a row and is killed now
+    /// (`StoppedResponding`); jobs, not frames, since a skipped slot's parameter jobs carry
+    /// none. Either way the block is marked dead, so the audio half stops posting and nothing
+    /// waits for the child any more. Main thread, once per frame.
+    pub(crate) fn check(&mut self) -> Option<PluginFailure> {
+        let now = Instant::now();
+        if now < self.watch.at + CHECK_INTERVAL {
+            return None;
+        }
+        self.watch.at = now;
+        let failure = if self.exited().is_some() {
+            Some(PluginFailure::Crashed)
+        } else {
+            let done_seq = self.wire.done_seq();
+            let stuck = self.wire.posted() > done_seq && done_seq == self.watch.done_seq;
+            self.watch.stuck = if stuck { self.watch.stuck + 1 } else { 0 };
+            self.watch.done_seq = done_seq;
+            (self.watch.stuck >= 2).then(|| {
+                self.kill();
+                PluginFailure::StoppedResponding
+            })
+        };
+        if failure.is_some() {
+            self.wire.mark_dead();
+        }
+        failure
     }
 
     /// Sends `request` and waits up to `timeout` for the child's reply. A reply to an earlier
     /// request that gave up is read past.
     fn request(
+        &mut self,
+        request: &link::Request,
+        timeout: Duration,
+    ) -> std::io::Result<link::Reply> {
+        let reply = self.exchange(request, timeout);
+        // The child may have held its jobs for the request (a render switch, a save): the hang
+        // check starts over after it.
+        self.watch = Watch::new();
+        reply
+    }
+
+    fn exchange(
         &mut self,
         request: &link::Request,
         timeout: Duration,
@@ -164,19 +236,17 @@ impl Host {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // the failure handling reads it (unit U3a)
+    #[cfg(test)]
     pub(crate) fn id(&self) -> u32 {
         self.child.id()
     }
 
     /// The exit status once the child is gone (reaped).
-    #[cfg_attr(not(test), allow(dead_code))] // the failure handling polls it (unit U3a)
     pub(crate) fn exited(&mut self) -> Option<std::process::ExitStatus> {
         self.child.exited()
     }
 
     /// Ends the child at once.
-    #[cfg_attr(not(test), allow(dead_code))] // the hang kill (unit U3a)
     pub(crate) fn kill(&self) {
         crate::platform::process::kill(self.child.id());
     }

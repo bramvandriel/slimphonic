@@ -10,6 +10,12 @@ use std::time::{Duration, Instant};
 /// (every normal run) it does nothing.
 #[test]
 fn host_child_entry() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os(super::HOST_ENV).is_some() {
+        // The probe's Crash trigger kills test children on purpose: no core dump for them.
+        // SAFETY: sets this process's own dump flag.
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
+    }
     if let Some(code) = super::child_mode_entry() {
         std::process::exit(code);
     }

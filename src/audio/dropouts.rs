@@ -75,10 +75,18 @@ pub struct DropoutCounters {
     /// A JACK capture device's feed was busy for a cycle: that input has a gap of silence
     /// in its takes and its monitor (`jack/input.rs`).
     pub input_feed_missed: AtomicU64,
+    /// Frames a sandboxed plugin's slot played as its input because the live host child was
+    /// late (`plugin_sandbox`); added by the GUI (`NativeGui::take_child_news`). The
+    /// pipeline's priming, a reset, the delay growing to a longer call and a dead child's slot
+    /// (reported once, in the Status bar and the slot) are not counted.
+    pub sandbox_late_frames: AtomicU64,
+    /// Calls a sandboxed plugin's slot did not send its host child, which was a whole ring
+    /// behind; their frames play as input. Added by the GUI, as above.
+    pub sandbox_skipped_calls: AtomicU64,
 }
 
 /// How many counters there are; `named` returns exactly this many.
-const COUNTER_COUNT: usize = 20;
+const COUNTER_COUNT: usize = 22;
 
 /// What the CPU popup's four default readings are called and mean.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -276,6 +284,14 @@ impl DropoutCounters {
             (
                 Counter::new("input_feed_missed", Loss(OtherAudio)),
                 &self.input_feed_missed,
+            ),
+            (
+                Counter::new("sandbox_late_frames", Loss(OtherAudio)),
+                &self.sandbox_late_frames,
+            ),
+            (
+                Counter::new("sandbox_skipped_calls", Loss(OtherAudio)),
+                &self.sandbox_skipped_calls,
             ),
         ]
     }

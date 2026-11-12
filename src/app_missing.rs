@@ -1,7 +1,8 @@
 //! What the user can do with a missing plugin (`missing_plugin.rs`): Retry,
 //! Locate, Install, Replace and Remove, on an instrument slot or an effect
-//! slot, each one app undo step. The buttons and dialogs are
-//! `ui/missing_plugin_ui.rs`; this file is the session-model side.
+//! slot, each one app undo step; and Restart, for a sandboxed plugin whose
+//! process died. The buttons and dialogs are `ui/missing_plugin_ui.rs`; this
+//! file is the session-model side.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -40,6 +41,9 @@ impl MissingTarget {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MissingAction {
+    /// A crashed plugin (`PluginFailure`), not a missing one: "Reload plugin", from the
+    /// last good state its main-thread half kept.
+    Restart,
     Retry,
     Locate,
     Install,
@@ -127,10 +131,19 @@ impl SlimphonicApp {
 
     /// Does `action` on `target`; Locate and Replace open their dialogs.
     pub(crate) fn apply_missing_action(&mut self, target: MissingTarget, action: MissingAction) {
+        if action == MissingAction::Restart {
+            match target {
+                MissingTarget::Effect(chain, slot) => self.reload_effect(chain, slot),
+                MissingTarget::Instrument(track) => self.reload_instrument(track),
+            }
+            return;
+        }
         let Some(missing) = self.missing_at(target) else {
             return;
         };
         match action {
+            // Done above: a crashed plugin is no placeholder.
+            MissingAction::Restart => {}
             MissingAction::Retry => {
                 self.retry_missing(target);
             }

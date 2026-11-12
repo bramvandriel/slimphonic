@@ -356,6 +356,21 @@ pub(super) fn draw_effect_chain_ui(
                         // frame's already-visible default border read as
                         // "another pane behind it," not one changed
                         // border).
+                        let failure = slot.failure();
+                        // Why the plugin is not running, which the name's hover says.
+                        let trouble = match (&slot.missing, failure) {
+                            (Some(missing), _) => Some(format!(
+                                "{} is missing: {}",
+                                slot.display_name,
+                                missing.reason.describe()
+                            )),
+                            (None, Some(failure)) => Some(format!(
+                                "{} {}; it plays dry until restarted",
+                                slot.display_name,
+                                failure.describe()
+                            )),
+                            (None, None) => None,
+                        };
                         let border = if *selected_slot == Some(slot.id) {
                             egui::Stroke::new(theme::BORDER_WIDTH, accent)
                         } else {
@@ -374,25 +389,22 @@ pub(super) fn draw_effect_chain_ui(
                                 let look = slot_look(bypassed, accent, ui.visuals());
                                 // The knobs' value arcs read `selection.bg_fill`.
                                 ui.visuals_mut().selection.bg_fill = look.knob_accent;
-                                ui.visuals_mut().override_text_color = match &slot.missing {
-                                    // The warning colour all through, so a missing slot reads at a glance.
+                                // The warning colour all through, so a missing or crashed slot
+                                // reads at a glance.
+                                ui.visuals_mut().override_text_color = match trouble {
                                     Some(_) => Some(ui.visuals().warn_fg_color),
                                     None => look.text,
                                 };
                                 ui.vertical(|ui| {
                                     ui.horizontal(|ui| {
-                                        let (shown_name, name_hover) = match &slot.missing {
-                                            Some(missing) => (
+                                        let (shown_name, name_hover) = match trouble.clone() {
+                                            Some(why) => (
                                                 format!(
                                                     "{} {}",
                                                     icons::WARNING,
                                                     truncate_label(&slot.display_name, 14)
                                                 ),
-                                                format!(
-                                                    "{} is missing: {}",
-                                                    slot.display_name,
-                                                    missing.reason.describe()
-                                                ),
+                                                why,
                                             ),
                                             None => (
                                                 truncate_label(&slot.display_name, 16),
@@ -457,6 +469,14 @@ pub(super) fn draw_effect_chain_ui(
                                     });
                                     if let Some(missing) = &slot.missing {
                                         missing_slot_body(ui, missing);
+                                        return;
+                                    }
+                                    if let Some(failure) = failure {
+                                        if let Some(action) =
+                                            failed_notice(ui, &slot.display_name, failure)
+                                        {
+                                            missing_action = Some((slot.id, action));
+                                        }
                                         return;
                                     }
                                     let curve_height =

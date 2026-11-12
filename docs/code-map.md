@@ -131,7 +131,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, shared by every bundled instrument. | `docs/plugin-hosting.md` |
 | `midi_take.rs` | A MIDI take: what one track's recorder collects between its first note-on and Stop, and the pure rules around it. | `docs/session-model.md` |
 | `missing_plugin.rs` | `MissingPlugin`: a plugin that was not found or failed to start, kept in its slot with its saved params and state; a missing instrument is silent, a missing effect passes audio through. | `docs/plugin-hosting.md` |
-| `app_missing.rs` | What the user does with a missing plugin: Retry (also the rescan's automatic retry), Locate, Install, Replace with its confirm, Remove; each one undo step. UI in `ui/missing_plugin_ui.rs`. | `docs/plugin-hosting.md` |
+| `app_missing.rs` | What the user does with a missing plugin: Retry (also the rescan's automatic retry), Locate, Install, Replace with its confirm, Remove; each one undo step. Restart for a sandboxed plugin whose child died. UI in `ui/missing_plugin_ui.rs`. | `docs/plugin-hosting.md` |
 | `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; per-note expressions as `NoteExpressionData`. | `docs/session-model.md` |
 | `published.rs` | `Published<T>`: GUI-built values handed to the audio thread through a mailbox, with no shared lock. | `src/audio/CLAUDE.md` |
 | `routing_graph.rs` | The routing graph's one cycle check and the reroute a deleted Bus leaves behind. | `docs/session-model.md` |

@@ -330,7 +330,12 @@ conversation, not ad hoc descriptions like "the left panel":
   clip light that latches until clicked. An active
   slot's header underline, curve and knob arcs are in the track's accent (Master's selection accent on Master); a
   bypassed slot's underline is plain and its curve, knob arcs and text
-  grey (`slot_look`).
+  grey (`slot_look`). A slot whose plugin is not running is in the warning
+  colour all through, its name behind ⚠ and the reason in the name's hover:
+  a missing one says "⚠ Missing" (its menu adds Retry, Locate…, Install and
+  Replace…); a sandboxed one whose child died says "⚠ <plugin> crashed —" (or
+  "stopped responding") with a Restart pill, the same line its wrapper bar shows
+  (`missing_plugin_ui::failed_notice`).
 - **Plugin wrapper window** (`ui/effects_ui.rs`, instrument and effect
   editors alike): a bar of tabs at `TAB_STRIP_HEIGHT` (the selected tab
   drawn in front of its neighbours, no separator before the buttons,

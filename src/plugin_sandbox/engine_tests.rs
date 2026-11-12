@@ -11,8 +11,9 @@ use crate::audio::{AudioEngine, RenderError, RenderJob, RenderedAudio, TailMode,
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
 use crate::effects::EffectSlot;
 use crate::instrument::{Instrument, TransportInfo};
+use crate::plugin_source::PluginSource;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -56,14 +57,23 @@ impl Instrument for SignalInstrument {
 /// A Saturation slot hosted as `hosting` says, its delay the one the app would choose for
 /// `engine`'s stream.
 fn saturation_slot(engine: &AudioEngine, hosting: Hosting) -> Arc<EffectSlot> {
-    let source = saturation();
+    slot_of(engine, saturation(), "Saturation", hosting)
+}
+
+/// `source`'s slot, named `name`, hosted as `hosting` says, as `saturation_slot`.
+fn slot_of(
+    engine: &AudioEngine,
+    source: PluginSource,
+    name: &str,
+    hosting: Hosting,
+) -> Arc<EffectSlot> {
     let stream_block = engine
         .buffer_size_frames
         .or(engine.observed_buffer_frames());
-    let loaded = instantiate_effect(&source, "Saturation", RATE, None, hosting, stream_block)
-        .expect("Saturation loads");
+    let loaded = instantiate_effect(&source, name, RATE, None, hosting, stream_block)
+        .expect("the plugin loads");
     EffectSlot::from_parts(
-        "Saturation".to_string(),
+        name.to_string(),
         source,
         loaded.controls,
         loaded.plugin,
@@ -323,4 +333,43 @@ fn a_child_that_stops_answering_fails_the_render_by_name_within_about_two_second
         (Duration::from_secs(2)..Duration::from_secs(4)).contains(&took),
         "{took:?}"
     );
+}
+
+/// A child that crashes in an Export fails the render by name as soon as the main-thread half's
+/// once-a-second check sees it die, not after the render waited 2 s for each block.
+#[test]
+fn a_crash_during_an_export_fails_it_by_name_at_the_next_check_not_after_a_two_second_wait() {
+    let (mut engine, _driver) = fake_engine();
+    let info = crate::clap_host::test_probe_tests::probe_info();
+    let probe =
+        super::proxy_tests::bundled("slimphonic_test_probe", "test_probe.clap", &info.plugin_id);
+    let slot = slot_of(&engine, probe, "Probe", Hosting::Sandboxed);
+    signal_track(&engine, 1, 80.0, Some(slot.clone()));
+    let crash = slot.controls.iter().find(|c| c.has_name("Crash")).unwrap();
+    crash.value.set(1.0);
+    let dir = TempDir::new("crash");
+    let started = Instant::now();
+    engine
+        .begin_render(export_job(&dir, 600.0))
+        .expect("the render starts");
+    let stop = AtomicBool::new(false);
+    let end = std::thread::scope(|scope| {
+        // The GUI's per-frame pass, which runs the check.
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                slot.refresh_latency();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let end = engine.wait_render();
+        stop.store(true, Ordering::Relaxed);
+        end
+    })
+    .expect("a render ran");
+    let took = started.elapsed();
+    assert_eq!(
+        end.result.err(),
+        Some(RenderError::Failed("Probe stopped answering.".to_string()))
+    );
+    assert!(took < Duration::from_millis(1800), "{took:?}");
 }

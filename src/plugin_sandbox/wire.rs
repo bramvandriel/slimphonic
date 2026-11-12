@@ -12,7 +12,7 @@ use crate::note_log::{TapEvent, TapKind};
 use crate::platform::doorbell::Doorbell;
 use crate::platform::shm::SharedMemory;
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Frames in each audio ring: the most the app may run ahead of the child.
@@ -253,6 +253,8 @@ pub(crate) struct Block {
     done_seq: AtomicU64,
     /// Frames before this position are in the output ring (child writes).
     done_end: AtomicU64,
+    /// The child is gone (app writes, `mark_dead`): nothing it owes will come.
+    dead: AtomicBool,
     jobs: [UnsafeCell<Job>; JOBS],
     input: UnsafeCell<[f32; RING_SAMPLES]>,
     sidechain: UnsafeCell<[f32; RING_SAMPLES]>,
@@ -317,6 +319,17 @@ impl Block {
         self.posted.load(Ordering::Acquire)
     }
 
+    /// App: the child died or was killed. Every wait on it ends at once, now and later, and
+    /// the proxy stops posting.
+    pub(crate) fn mark_dead(&self) {
+        self.dead.store(true, Ordering::Release);
+        self.result_bell.ring();
+    }
+
+    pub(crate) fn is_dead(&self) -> bool {
+        self.dead.load(Ordering::Acquire)
+    }
+
     /// Waits, at most `timeout`, until the child has finished job `seq`; whether it has.
     pub(crate) fn wait_done(&self, seq: u64, timeout: Duration) -> bool {
         self.wait_until(timeout, || self.done_seq() >= seq)
@@ -336,6 +349,9 @@ impl Block {
             let seen = self.result_bell.value();
             if done() {
                 return true;
+            }
+            if self.is_dead() {
+                return false;
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {

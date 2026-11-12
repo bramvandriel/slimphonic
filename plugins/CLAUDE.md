@@ -13,7 +13,7 @@ running app has the old one mmap'd and dies with SIGBUS):
 `_saturation`, `_transient_shaper`, `_triadic_synth`, `_wummsgeber` (all effects except
 Drum Kit, Luthier, Sampler and Triadic Synth).
 `slimphonic_test_probe` is a test fixture, not a product: it
-records what a host sends it and the lifecycle calls it gets, asks for a restart on a param edge, sits outside every scan root and out of
+records what a host sends it and the lifecycle calls it gets, asks for a restart on a param edge, crashes, hangs or stalls on a param inside a sandbox host child only, sits outside every scan root and out of
 the install script. Every one builds on `crates/clap_plugin_support` for its
 CLAP plumbing, so its own `lib.rs` holds only its DSP, its parameter
 table and whatever extensions are its own.

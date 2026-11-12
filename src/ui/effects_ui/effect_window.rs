@@ -189,6 +189,12 @@ pub(super) fn draw_effect_editor_window(
                 }
                 external_window_button(ctx, ui, &access, &slot.display_name);
                 editor_retry_pill(ui, Some(slot.source.path()));
+                if let Some(failure) = slot.failure() {
+                    ui.add_space(WRAPPER_BAR_GAP);
+                    if let Some(action) = failed_notice(ui, &slot.display_name, failure) {
+                        missing_action = Some(action);
+                    }
+                }
                 for kind in [SlotInput::Sidechain, SlotInput::Midi] {
                     if slot.has_input(kind) {
                         ui.add_space(WRAPPER_BAR_GAP);
