@@ -244,13 +244,17 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   exists, nothing depends on an old project-file shape or API. Rename,
   restructure or remove outright when it makes the code cleaner; no
   deprecated aliases, no migration layers "just in case". Revisit at v1.0.
-- **Before every commit:** `scripts/ritual.sh` (`--help` for its options:
-  `--no-smoke`, `--crate <path>`, `--plugin <name>`). It runs build, test
-  and clippy with warnings denied on stable and on `+1.99.1`, `cargo fmt
-  --check`, and the release smoke run (`SLIMPHONIC_SMOKE=1`, which plays a
-  built-in song and prints one `[smoke]` line with the dropout counters,
-  then `[smoke] shutdown done`). All of it clean before a change is done.
-  CI (`.github/workflows/ci.yml`) runs the same for the app and for each
+- **Before every commit:** `scripts/ritual.sh --auto` (`--help` for the tiers and the other
+  options). It picks a tier from the changed files and prints it, the deciding file and the
+  steps: **docs** (`*.md`, `docs/`, `.claude/`) runs the source-reading audits; **normal**
+  (`src/ui/`, `fonts.rs`, `theme.rs`, `assets/` but presets, the palette) runs build, the
+  whole test suite, clippy on stable, fmt and licences; **full** (every other path, and any
+  doubt) is the whole ritual: build, test, clippy with warnings denied on stable and on
+  `+1.99.1`, `cargo fmt --check`, licences and the release smoke runs (`SLIMPHONIC_SMOKE=1`,
+  which plays a built-in song and prints one `[smoke]` line with the dropout counters, then
+  `[smoke] shutdown done`), plus `--crate`/`--plugin` for each changed crate or plugin. Plain
+  `scripts/ritual.sh` is still the full ritual. All of it clean before a change is done.
+  CI (`.github/workflows/ci.yml`, daily, also the `+1.99.1` clippy) runs the same for the app and for each
   `crates/*` and `plugins/*` project separately, with warnings denied
   through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`, so a crate's own
   tests must keep compiling even when only the app uses it.

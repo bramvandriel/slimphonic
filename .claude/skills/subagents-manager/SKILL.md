@@ -61,7 +61,7 @@ in this order, and keep the whole brief under about a page:
   symlink makes it readable).
 - **Reading list**: the files above plus at most one area `CLAUDE.md` or `docs/` file,
   then the words "nothing else".
-- **Proof**: the filtered test commands, then `scripts/ritual.sh --no-smoke` (never
+- **Proof**: the filtered test commands, then `scripts/ritual.sh --auto --no-smoke` (never
   the full ritual: the smoke run plays the song out loud, and only the managing
   session runs it, once, on `master` after the merge; Bram, 2026-10-18)
   (`--crate`/`--plugin` for a crate or plugin). Name every test case to write.
@@ -79,12 +79,14 @@ in this order, and keep the whole brief under about a page:
    the changed files, stash them aside first; otherwise cherry-pick.
 3. `git cherry-pick <hash>` onto `master` in the main checkout. Never checkout or
    switch branches there.
-4. Check master on top of what the agent checked. The agent ran `scripts/ritual.sh
+4. Check master on top of what the agent checked. The agent ran `scripts/ritual.sh --auto
    --no-smoke` on its commit. If master did not move since the agent's base, the
    cherry-picked tree is exactly the tree it checked (`git diff <agent-commit> HEAD` is
-   empty): run only `scripts/ritual.sh --smoke-only` on master (the release build with the
-   warm main target, and the audible smoke run, which belongs to the managing session alone).
-   If master moved, or the diff is not empty, run the full `scripts/ritual.sh` on master.
+   empty): run `scripts/ritual.sh --merge-check` on master. It takes the tier over the
+   unpushed commits (`origin/master..HEAD`): full gets the release build and both smoke runs
+   (audible, the managing session's alone); docs and normal print "no smoke needed" and pass
+   (`--dry-run` shows the decision first; `--smoke-only` still forces the smoke runs).
+   If master moved, or the diff is not empty, run `scripts/ritual.sh --auto` on master.
    `ritual.sh` holds a machine-wide lock (`/tmp/slimphonic-smoke.lock`) around the smoke
    run, so two rituals never play at once.
 5. Check the ritual's "files past 4,000 lines" warning: a file new to the list gets a split

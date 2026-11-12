@@ -62,10 +62,12 @@ turn it into one clean commit, cheaply.
 ## How you prove it
 
 1. The brief's filtered test commands first (fast, targeted).
-2. Then `scripts/ritual.sh --no-smoke` (always `--no-smoke`, even if a brief says
-   "full ritual": the smoke run plays out loud and belongs to the managing session) from the worktree root with the brief's
-   `CARGO_TARGET_DIR` exported; `--crate <path>` or `--plugin <name>` if the brief
-   says the change lives in a crate or plugin. Read `scripts/ritual.sh --help` only
+2. Then `scripts/ritual.sh --auto --no-smoke` (always `--no-smoke`, even if a brief says
+   "full ritual": the smoke run plays out loud and belongs to the managing session) from the
+   worktree root with the brief's `CARGO_TARGET_DIR` exported. It picks the tier from your diff
+   (docs, normal or full; a changed crate or plugin adds its own run) and prints it: report the
+   printed tier with the summary line. Add `--crate <path>` / `--plugin <name>` only for a
+   project your diff does not touch. Read `scripts/ritual.sh --help` only
    if a flag is unclear.
 3. A failure you did not cause: report it verbatim and move on after one retry. Do not
    loop on it. A failure you did cause: fix it, rerun.
