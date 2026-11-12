@@ -1,4 +1,4 @@
-use super::wire::{Block, Replay, Wire, CHANNELS, JOBS, RING_FRAMES};
+use super::wire::{Block, Replay, Wire, WireEvent, CHANNELS, JOBS, RING_FRAMES};
 use super::{bench, Host};
 use super::{hosting_for, Hosting, Policy};
 use crate::platform::doorbell::{Doorbell, Wait};
@@ -96,7 +96,7 @@ fn the_block_refuses_a_post_that_would_overrun_the_child() {
 }
 
 #[test]
-fn every_kind_of_note_event_crosses_the_block_unchanged_including_across_the_rings_end() {
+fn every_kind_of_note_event_crosses_the_block_unchanged_with_its_live_flag_across_the_rings_end() {
     use crate::midi_clip::NoteExpressionKind;
     use crate::note_log::{TapEvent, TapKind};
     let kinds = [
@@ -119,14 +119,20 @@ fn every_kind_of_note_event_crosses_the_block_unchanged_including_across_the_rin
             offset_frames: i as u32,
         })
         .collect();
+    // Every other one played live.
+    let sent: Vec<(TapEvent, bool)> = notes.iter().map(|n| (*n, n.key % 2 == 1)).collect();
+    let on_wire: Vec<WireEvent> = sent
+        .iter()
+        .map(|(n, live)| WireEvent::of(n, *live))
+        .collect();
     let wire = Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap();
-    let mut back = Vec::with_capacity(crate::note_input::NOTE_EVENT_ROOM);
+    let mut back = Vec::new();
     let room = super::wire::IN_EVENTS / notes.len() + 1;
     // Enough posts, each finished at once, to wrap the ring of notes.
     for i in 0..room as u64 {
         let replay = Replay {
             flags: super::wire::JOB_NOTES,
-            notes: &notes,
+            notes: &on_wire,
             ..Default::default()
         };
         assert!(
@@ -135,8 +141,8 @@ fn every_kind_of_note_event_crosses_the_block_unchanged_including_across_the_rin
         );
         let job = wire.next_job().unwrap();
         back.clear();
-        wire.read_events(&job, &mut back);
-        assert_eq!(back, notes, "post {i}");
+        wire.read_events(&job, |event, live| back.push((event, live)));
+        assert_eq!(back, sent, "post {i}");
         wire.finish(&job);
     }
 }

@@ -1,22 +1,25 @@
-//! The app's side of a sandboxed effect: `SandboxedEffect` stands in the effect chain where the
-//! plugin would, posts each call's input, sidechain, transport, notes and parameter values to
-//! the host child and plays what came back one pipeline delay `D` earlier
-//! (`docs/plugin-hosting.md`, sandbox). Its audio half touches only the shared block's atomics,
-//! the rings and the doorbell: no allocation, no lock, and no wait but in a block with no
-//! deadline (`TransportInfo::offline`). Once the block is marked dead it plays its input.
+//! The app's side of a sandboxed plugin: `SandboxedEffect` stands in the effect chain and
+//! `SandboxedInstrument` in the instrument slot where the plugin would. Both run one
+//! `Pipeline`, which posts each call's input (an instrument's is silence), sidechain, transport,
+//! notes and parameter values to the host child and plays what came back one pipeline delay `D`
+//! earlier, with the notes the plugin sent (`docs/plugin-hosting.md`, sandbox). Its audio half
+//! touches only the shared block's atomics, the rings and the doorbell: no allocation, no lock,
+//! and no wait but in a block with no deadline (`TransportInfo::offline`). Once the block is
+//! marked dead an effect plays its input and an instrument is silent.
 
 use super::gui::SandboxedGui;
-use super::link::{ControlSpec, Load, Reply, Request};
+use super::link::{ControlSpec, Load, PluginKind, Reply, Request};
 use super::wire::{
-    Replay, Wire, WireParam, CHANNELS, JOB_DISCONTINUITY, JOB_FLUSH_ONLY, JOB_NOTES, JOB_RESET,
-    JOB_TRANSPORT, PARAM_GESTURE_BEGIN, PARAM_GESTURE_END, PARAM_HEARD, PARAM_VALUE,
+    Replay, Wire, WireEvent, WireParam, CHANNELS, JOB_DISCONTINUITY, JOB_FLUSH_ONLY, JOB_NOTES,
+    JOB_RESET, JOB_TRANSPORT, PARAM_GESTURE_BEGIN, PARAM_GESTURE_END, PARAM_HEARD, PARAM_VALUE,
 };
 use super::{Host, SYNC_TIMEOUT};
 use crate::atomic_value::{AtomicF32, HeardSlot};
-use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
-use crate::instrument::TransportInfo;
-use crate::note_input::NOTE_EVENT_ROOM;
-use crate::note_log::TapEvent;
+use crate::effects::{Effect, EffectControl, ParamCell, MAX_BLOCK_FRAMES};
+use crate::instrument::{Instrument, TransportInfo};
+use crate::midi_clip::NoteExpressionKind;
+use crate::note_input::{NOTE_BLOCK_CAPACITY, NOTE_EVENT_ROOM};
+use crate::note_log::{TapEvent, TapKind};
 use crate::param_mirror::{InFlight, ParamEvent, ParamMirror};
 use crate::plugin_source::{Instantiated, PluginFacts, PluginSource, SavedPluginState};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -29,11 +32,7 @@ pub(crate) const DEFAULT_DELAY_FRAMES: u32 = 1024;
 /// How long a child gets to load its plugin; a big library takes seconds.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Loads `source` as an effect in a host child of its own, with the output `stream_block`
-/// frames (the stream's block size, else `DEFAULT_DELAY_FRAMES`) behind the input. The
-/// effect's controls are the plugin's own, as declared, and its main-thread half is a
-/// `SandboxedGui`; its latency is the plugin's plus that delay, so delay compensation lines it
-/// up as any latent plugin.
+/// Loads `source` as an effect in a host child of its own (`instantiate`).
 pub(super) fn instantiate_effect(
     source: &PluginSource,
     display_name: &str,
@@ -41,8 +40,43 @@ pub(super) fn instantiate_effect(
     state: Option<&SavedPluginState>,
     stream_block: Option<u32>,
 ) -> Result<Instantiated<Box<dyn Effect>>, String> {
+    let kind = PluginKind::Effect;
+    instantiate(kind, source, display_name, sample_rate, state, stream_block).map(|loaded| {
+        loaded.map(|pipeline| Box::new(SandboxedEffect::new(pipeline)) as Box<dyn Effect>)
+    })
+}
+
+/// Loads `source` as an instrument in a host child of its own (`instantiate`).
+pub(super) fn instantiate_instrument(
+    source: &PluginSource,
+    display_name: &str,
+    sample_rate: u32,
+    state: Option<&SavedPluginState>,
+    stream_block: Option<u32>,
+) -> Result<Instantiated<Box<dyn Instrument>>, String> {
+    let kind = PluginKind::Instrument;
+    let loaded = instantiate(kind, source, display_name, sample_rate, state, stream_block)?;
+    let cells = loaded.controls.iter().map(EffectControl::cell).collect();
+    Ok(loaded
+        .map(|pipeline| Box::new(SandboxedInstrument::new(pipeline, cells)) as Box<dyn Instrument>))
+}
+
+/// Loads `source` as `kind` in a host child of its own, with the output `stream_block` frames
+/// (the stream's block size, else `DEFAULT_DELAY_FRAMES`) behind the input. The controls are
+/// the plugin's own, as declared, and its main-thread half is a `SandboxedGui`; its latency is
+/// the plugin's plus that delay, so delay compensation lines it up as any latent plugin. The
+/// pipeline is what the proxy of that kind runs.
+fn instantiate(
+    kind: PluginKind,
+    source: &PluginSource,
+    display_name: &str,
+    sample_rate: u32,
+    state: Option<&SavedPluginState>,
+    stream_block: Option<u32>,
+) -> Result<Instantiated<Pipeline>, String> {
     let mut host = Host::start().map_err(|e| format!("the plugin host did not start: {e}"))?;
     let request = Request::Instantiate(Load {
+        kind,
         source: source.clone(),
         display_name: display_name.to_string(),
         sample_rate,
@@ -71,7 +105,7 @@ pub(super) fn instantiate_effect(
         delay: AtomicU32::new(delay),
         ..Default::default()
     });
-    let effect = SandboxedEffect::new(
+    let pipeline = Pipeline::new(
         host.wire.clone(),
         shared.clone(),
         display_name,
@@ -87,7 +121,7 @@ pub(super) fn instantiate_effect(
         last_state,
     );
     Ok(Instantiated {
-        plugin: Box::new(effect),
+        plugin: pipeline,
         controls,
         state_refused: loaded.state_refused,
         native_gui: Some(Box::new(gui)),
@@ -98,7 +132,7 @@ pub(super) fn instantiate_effect(
     })
 }
 
-/// What both halves of a sandboxed effect know of its parameters.
+/// What both halves of a sandboxed plugin know of its parameters.
 #[derive(Clone)]
 pub(super) struct ParamLink {
     /// The controls' values, and what was last posted for each as `delivered`: the walk sends
@@ -114,7 +148,7 @@ pub(super) struct ParamLink {
 }
 
 impl ParamLink {
-    fn new(controls: &[EffectControl]) -> Self {
+    pub(super) fn new(controls: &[EffectControl]) -> Self {
         let mirror = ParamMirror::with_gestures(
             controls.iter().map(|c| c.value.clone()).collect(),
             controls.iter().map(|c| c.gesture_seq.clone()).collect(),
@@ -135,7 +169,7 @@ impl ParamLink {
 /// latency includes, and what the child cost in audio, which the dropout counters add.
 #[derive(Default)]
 pub(super) struct Shared {
-    /// `D`. It only grows, to a call longer than it (`process_stereo`).
+    /// `D`. It only grows, to a call longer than it (`Pipeline::run`).
     pub delay: AtomicU32,
     /// Frames that played as input because the live child was late.
     pub late_frames: AtomicU64,
@@ -143,34 +177,38 @@ pub(super) struct Shared {
     pub skipped_calls: AtomicU64,
 }
 
-/// An effect hosted in a child process. Ring positions count frames from `D`: a call's input
-/// goes to the ring at `w` and its output is read from `w - D`, so the plugin's output reaches
-/// the chain `D` frames late.
-pub(crate) struct SandboxedEffect {
+/// What either proxy does with the child, call by call. Ring positions count frames from `D`: a
+/// call's input goes to the ring at `w` and its output is read from `w - D`, so the plugin's
+/// output (and the notes it sends) reach the app `D` frames late.
+pub(crate) struct Pipeline {
     /// The block shared with the child, which the main-thread half (`SandboxedGui`) owns.
     wire: Arc<Wire>,
     /// The ring position of the next call's first frame.
     w: u64,
-    /// The pipeline delay `D`. It only grows, to a call longer than it (`process_stereo`).
+    /// The pipeline delay `D`. It only grows, to a call longer than it (`Pipeline::run`).
     delay: u64,
     /// `delay` and the losses, for the main-thread half.
     shared: Arc<Shared>,
     /// The plugin's name, for a render that fails waiting for it.
     name: Arc<str>,
-    /// Frames before this position are void: they play the input in place (priming, and what
-    /// was in flight at a reset or a skipped stretch).
+    /// Frames before this position are void: an effect plays its input in place, an instrument
+    /// silence (priming, and what was in flight at a reset or a skipped stretch).
     void_until: u64,
     /// Job flags waiting for the next post.
     pending_flags: u32,
     /// The latest `set_transport`, sent with the next post (`JOB_TRANSPORT`).
     transport: TransportInfo,
     playhead_samples: u64,
-    /// What `set_notes` handed over since the last post (`JOB_NOTES`). Allocated once.
-    notes: Vec<TapEvent>,
-    /// A call on a stream that is not stereo, mapped to the stereo the wire carries
-    /// (`process_other_channels`). Allocated once.
-    stereo: Vec<f32>,
-    stereo_sidechain: Vec<f32>,
+    /// The notes handed over since the last post (`JOB_NOTES`): an effect's `set_notes`, an
+    /// instrument's event calls. Allocated once.
+    notes: Vec<WireEvent>,
+    /// The notes the plugin sent with the frames the last call played, offsets into that call
+    /// (`take_output_events`). Allocated once.
+    sent: Vec<TapEvent>,
+    /// Events refused for want of room since `take_dropped_events` last looked, and the
+    /// child's own count (`Wire::dropped_events`) as it last read it.
+    dropped: u64,
+    child_dropped: u64,
     /// `deliver_pending_params` ran: the slot was skipped, so what is in flight is stale.
     void_next_call: bool,
     params: ParamLink,
@@ -184,8 +222,8 @@ pub(crate) struct SandboxedEffect {
     param_entries: Vec<WireParam>,
 }
 
-impl SandboxedEffect {
-    fn new(
+impl Pipeline {
+    pub(super) fn new(
         wire: Arc<Wire>,
         shared: Arc<Shared>,
         name: &str,
@@ -204,8 +242,9 @@ impl SandboxedEffect {
             transport: TransportInfo::default(),
             playhead_samples: 0,
             notes: Vec::with_capacity(NOTE_EVENT_ROOM),
-            stereo: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
-            stereo_sidechain: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
+            sent: Vec::with_capacity(NOTE_EVENT_ROOM),
+            dropped: 0,
+            child_dropped: 0,
             void_next_call: false,
             in_flight: params.mirror.in_flight(),
             heard: controls.iter().map(|c| c.heard.clone()).collect(),
@@ -240,9 +279,7 @@ impl SandboxedEffect {
             counter.fetch_add(n, Ordering::Relaxed);
         }
     }
-}
 
-impl SandboxedEffect {
     /// Walks the controls as an in-process audio half does (`ParamMirror::queue_pending`, in
     /// this block's serial) into `param_entries`: what the next post carries. Whether anything
     /// is to be sent.
@@ -321,10 +358,12 @@ impl SandboxedEffect {
         posted
     }
 
-    /// One stereo call: posts it and plays what is back of the frames `D` earlier. Returns the
+    /// One stereo call: posts `buffer` as its input and plays what is back of the frames `D`
+    /// earlier, keeping the notes the plugin sent with them (`take_output_events`). Returns the
     /// frames of `buffer` the plugin's output replaced; the rest keep the input (void or late).
-    fn process_stereo(&mut self, buffer: &mut [f32], sidechain: Option<&[f32]>) -> (usize, usize) {
+    fn run(&mut self, buffer: &mut [f32], sidechain: Option<&[f32]>) -> (usize, usize) {
         let frames = (buffer.len() / CHANNELS) as u64;
+        self.sent.clear();
         if self.wire.is_dead() {
             // Nothing will come back: the input plays and a render cannot wait. Not counted:
             // the failure is reported once, and a slot left dead would bury real losses.
@@ -388,9 +427,102 @@ impl SandboxedEffect {
         let back = block.done_end().min(self.w).clamp(first, end);
         let (a, b) = ((first - from) as usize, (back - from) as usize);
         block.read_output(first, &mut buffer[a * CHANNELS..b * CHANNELS]);
+        // A note goes with its frame: one sent with a frame played void or late is dropped
+        // with that frame's audio.
+        let (sent, dropped) = (&mut self.sent, &mut self.dropped);
+        block.take_notes(back, |frame, mut event| {
+            if frame < first {
+                return;
+            }
+            if sent.len() == sent.capacity() {
+                *dropped += 1;
+                return;
+            }
+            event.offset_frames = (frame - from) as u32;
+            sent.push(event);
+        });
         Self::count(&self.shared.late_frames, end - back);
         self.w += frames;
         (a, b)
+    }
+
+    fn set_transport(&mut self, transport: &TransportInfo, playhead_samples: u64) {
+        self.transport = *transport;
+        self.playhead_samples = playhead_samples;
+        self.pending_flags |= JOB_TRANSPORT;
+    }
+
+    /// One event for the next post, admitted as an in-process instrument's queue admits it
+    /// (`note_input::admit`); a refused one is counted as dropped. Never grows `notes`.
+    fn queue(&mut self, event: TapEvent, live: bool) {
+        let class = crate::note_input::class_of_tap(&event);
+        if crate::note_input::admit(self.notes.len(), NOTE_BLOCK_CAPACITY, class) {
+            self.notes.push(WireEvent::of(&event, live));
+            self.pending_flags |= JOB_NOTES;
+        } else {
+            self.dropped += 1;
+        }
+    }
+
+    /// The bypass, mute and freeze paths call this in blocks that skip the plugin: the frames
+    /// in flight then belong to audio before the gap. The plugin follows edits and automation
+    /// meanwhile, as in-process: pending values go out in a job of no frames.
+    fn deliver_pending_params(&mut self) {
+        self.void_next_call = true;
+        self.post_params_only();
+    }
+
+    /// A save with no stream: the pending values reach the plugin before its state is read
+    /// (`SandboxedGui::save_state` asks for it after every posted job).
+    fn flush_params_offline(&mut self) {
+        if let Some(seq) = self.post_params_only() {
+            self.wire.wait_done(seq, SYNC_TIMEOUT);
+        }
+    }
+
+    /// What is in flight is void; the plugin itself resets before the next frames. A Stop and
+    /// the start of a render come here: what is in flight is cut, not played out, as the
+    /// in-process reset cuts a tail.
+    fn reset(&mut self) {
+        self.void_until = self.w;
+        self.pending_flags |= JOB_RESET;
+    }
+
+    /// Hands `f` the notes the plugin sent with the frames the last call played, offsets into
+    /// that call, `D` frames after the input that made them, as the audio.
+    // Plugin MIDI-out (not built yet) takes them from here, as it will from an in-process
+    // plugin's `PluginReadouts::note_out`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn take_output_events(&mut self, f: impl FnMut(TapEvent)) {
+        self.sent.drain(..).for_each(f);
+    }
+
+    /// The events refused for want of room since the last call, here and in the child.
+    fn take_dropped_events(&mut self) -> u64 {
+        let child = self.wire.dropped_events();
+        let new = child.saturating_sub(self.child_dropped);
+        self.child_dropped = self.child_dropped.max(child);
+        std::mem::take(&mut self.dropped) + new
+    }
+}
+
+/// An effect hosted in a child process: its calls go through the `Pipeline`, its output plays
+/// `D` frames late and void frames keep the input.
+pub(crate) struct SandboxedEffect {
+    pub(super) pipeline: Pipeline,
+    /// A call on a stream that is not stereo, mapped to the stereo the wire carries
+    /// (`process_other_channels`). Allocated once.
+    stereo: Vec<f32>,
+    stereo_sidechain: Vec<f32>,
+}
+
+impl SandboxedEffect {
+    fn new(pipeline: Pipeline) -> Self {
+        Self {
+            pipeline,
+            stereo: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
+            stereo_sidechain: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
+        }
     }
 
     /// A stream whose device has no stereo format (cpal falls back to another count): the
@@ -416,7 +548,9 @@ impl SandboxedEffect {
                 to_stereo(s, channels, packed);
                 &*packed
             });
-        let (a, b) = self.process_stereo(&mut stereo[..frames * CHANNELS], sidechain);
+        let (a, b) = self
+            .pipeline
+            .run(&mut stereo[..frames * CHANNELS], sidechain);
         for frame in a..b {
             let (left, right) = (stereo[frame * CHANNELS], stereo[frame * CHANNELS + 1]);
             let out = &mut buffer[frame * channels..(frame + 1) * channels];
@@ -457,58 +591,233 @@ impl Effect for SandboxedEffect {
         match channels {
             0 => {}
             CHANNELS => {
-                self.process_stereo(buffer, sidechain);
+                self.pipeline.run(buffer, sidechain);
             }
             _ => self.process_other_channels(buffer, sidechain, channels),
         }
     }
 
     fn set_transport(&mut self, transport: &TransportInfo, playhead_samples: u64) {
-        self.transport = *transport;
-        self.playhead_samples = playhead_samples;
-        self.pending_flags |= JOB_TRANSPORT;
+        self.pipeline.set_transport(transport, playhead_samples);
     }
 
     fn set_notes(&mut self, notes: &[TapEvent]) {
         // Never grows: the slot hands over at most `NOTE_EVENT_ROOM`.
-        let room = NOTE_EVENT_ROOM - self.notes.len();
-        self.notes
-            .extend_from_slice(&notes[..notes.len().min(room)]);
-        self.pending_flags |= JOB_NOTES;
+        let pipeline = &mut self.pipeline;
+        let room = NOTE_EVENT_ROOM - pipeline.notes.len();
+        let notes = &notes[..notes.len().min(room)];
+        pipeline
+            .notes
+            .extend(notes.iter().map(|event| WireEvent::of(event, false)));
+        pipeline.pending_flags |= JOB_NOTES;
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
 
-    /// The bypass, mute and freeze paths call this in blocks that skip `process`: the frames
-    /// in flight then belong to audio before the gap. The plugin follows edits and automation
-    /// meanwhile, as in-process: pending values go out in a job of no frames.
     fn deliver_pending_params(&mut self) {
-        self.void_next_call = true;
-        self.post_params_only();
+        self.pipeline.deliver_pending_params();
     }
 
-    /// A save with no stream: the pending values reach the plugin before its state is read
-    /// (`SandboxedGui::save_state` asks for it after every posted job).
     fn flush_params_offline(&mut self) {
-        if let Some(seq) = self.post_params_only() {
-            self.wire.wait_done(seq, SYNC_TIMEOUT);
-        }
+        self.pipeline.flush_params_offline();
     }
 
-    /// What is in flight plays as input; the plugin itself resets before the next frames. A
-    /// Stop (the chain's panic pass) and the start of a render come here: what is in flight is
-    /// cut, not played out, as the in-process reset cuts a tail.
+    /// Void frames keep the input: what is in flight plays as input.
     fn reset(&mut self) {
-        self.void_until = self.w;
-        self.pending_flags |= JOB_RESET;
+        self.pipeline.reset();
     }
 
     /// A sample-rate change: what is in flight was made at the old rate, so it is voided and
     /// the plugin reset as by `reset`. The child keeps the plugin at its load rate.
     fn reactivate(&mut self, _sample_rate: u32) -> bool {
+        self.pipeline.reset();
+        true
+    }
+}
+
+/// An instrument hosted in a child process: its event calls go to the child in the job of the
+/// next `render`, which adds the child's output into the track `D` frames late; void frames,
+/// and every frame once the child is dead, add silence.
+pub(crate) struct SandboxedInstrument {
+    pub(super) pipeline: Pipeline,
+    /// The controls' cells, for the automation pass (`param_cells`).
+    cells: Vec<ParamCell>,
+    /// The call's frames as they cross the wire: silence in, the plugin's output back.
+    /// Allocated once.
+    stereo: Vec<f32>,
+}
+
+impl SandboxedInstrument {
+    pub(super) fn new(pipeline: Pipeline, cells: Vec<ParamCell>) -> Self {
+        Self {
+            pipeline,
+            cells,
+            stereo: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
+        }
+    }
+
+    fn queue(&mut self, kind: TapKind, key: u8, channel: u8, a: f32, at: u32, live: bool) {
+        let event = TapEvent::new(kind, key, channel & 0x0F, a, at);
+        self.pipeline.queue(event, live);
+    }
+}
+
+impl Instrument for SandboxedInstrument {
+    fn note_on(&mut self, note: u8, velocity: u8) {
+        self.note_on_at(note, velocity, 0, 0, false);
+    }
+
+    fn note_off(&mut self, note: u8) {
+        self.note_off_at(note, 0, 0, 0, false);
+    }
+
+    fn note_on_at(&mut self, note: u8, velocity: u8, channel: u8, offset_frames: u32, live: bool) {
+        let velocity = f32::from(velocity);
+        self.queue(
+            TapKind::NoteOn,
+            note,
+            channel,
+            velocity,
+            offset_frames,
+            live,
+        );
+    }
+
+    fn note_off_at(&mut self, note: u8, velocity: u8, channel: u8, offset_frames: u32, live: bool) {
+        let velocity = f32::from(velocity);
+        self.queue(
+            TapKind::NoteOff,
+            note,
+            channel,
+            velocity,
+            offset_frames,
+            live,
+        );
+    }
+
+    fn note_expression_at(
+        &mut self,
+        note: u8,
+        channel: u8,
+        note_id: i32,
+        kind: NoteExpressionKind,
+        value: f32,
+        offset_frames: u32,
+        live: bool,
+    ) {
+        let mut event = TapEvent::new(
+            TapKind::Expression(kind),
+            note,
+            channel & 0x0F,
+            value,
+            offset_frames,
+        );
+        event.note_id = note_id;
+        self.pipeline.queue(event, live);
+    }
+
+    fn control_change(&mut self, cc: u8, value: u8) {
+        self.control_change_at(cc, value, 0, 0, false);
+    }
+
+    fn pitch_bend(&mut self, value_14bit: u16) {
+        self.pitch_bend_at(value_14bit, 0, 0, false);
+    }
+
+    fn control_change_at(
+        &mut self,
+        cc: u8,
+        value: u8,
+        channel: u8,
+        offset_frames: u32,
+        live: bool,
+    ) {
+        let (cc, value) = (cc & 0x7F, f32::from(value & 0x7F));
+        self.queue(
+            TapKind::ControlChange,
+            cc,
+            channel,
+            value,
+            offset_frames,
+            live,
+        );
+    }
+
+    fn pitch_bend_at(&mut self, value_14bit: u16, channel: u8, offset_frames: u32, live: bool) {
+        let value = f32::from(value_14bit.min(0x3FFF));
+        self.queue(TapKind::PitchBend, 0, channel, value, offset_frames, live);
+    }
+
+    /// Posts the queued events and silence for the call's frames, and adds what the child made
+    /// of the frames `D` earlier into `output` as an in-process instrument adds its output.
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        out_channels: usize,
+        _sample_rate: u32,
+        gain_l: f32,
+        gain_r: f32,
+        transport: &TransportInfo,
+    ) {
+        if out_channels == 0 {
+            return;
+        }
+        let frames = (output.len() / out_channels).min(MAX_BLOCK_FRAMES);
+        let stereo = &mut self.stereo[..frames * CHANNELS];
+        stereo.fill(0.0);
+        self.pipeline
+            .set_transport(transport, transport.playhead_samples);
+        let (a, b) = self.pipeline.run(stereo, None);
+        for frame in a..b {
+            let (l, r) = (stereo[frame * CHANNELS], stereo[frame * CHANNELS + 1]);
+            let out = &mut output[frame * out_channels..(frame + 1) * out_channels];
+            out[0] += l * gain_l;
+            if let Some((second, rest)) = out[1..].split_first_mut() {
+                *second += r * gain_r;
+                let mono = (l + r) * 0.5 * (gain_l + gain_r) * 0.5;
+                rest.iter_mut().for_each(|c| *c += mono);
+            }
+        }
+    }
+
+    /// What is in flight is void (silent); as in-process, what was queued is dropped except
+    /// note-offs, and the child's instrument ends its notes in its own reset.
+    fn reset(&mut self) {
+        self.pipeline.notes.retain(|event| {
+            event
+                .tap()
+                .is_some_and(|event| event.kind == TapKind::NoteOff)
+        });
+        self.pipeline.reset();
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn deliver_pending_params(&mut self) {
+        self.pipeline.deliver_pending_params();
+    }
+
+    /// Reads a word the child writes: this runs on the audio thread.
+    fn take_dropped_events(&mut self) -> u64 {
+        self.pipeline.take_dropped_events()
+    }
+
+    fn flush_params_offline(&mut self) {
+        self.pipeline.flush_params_offline();
+    }
+
+    /// A sample-rate change voids and resets as `reset`; the child keeps the plugin at its
+    /// load rate.
+    fn reactivate(&mut self, _sample_rate: u32) -> bool {
         self.reset();
         true
+    }
+
+    fn param_cells(&self) -> &[ParamCell] {
+        &self.cells
     }
 }

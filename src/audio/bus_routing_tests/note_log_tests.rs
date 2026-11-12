@@ -242,7 +242,7 @@ fn an_instrument_track_fed_from_another_tracks_log_plays_its_notes() {
     let mut copy = Vec::with_capacity(NOTE_LOG_ROOM);
     assert!(source.copy_note_log(source_serial, &mut copy, &DropoutCounters::default()));
     for event in &copy {
-        event.replay(&mut receiver);
+        event.replay(&mut receiver, false);
     }
     let mut sent = source_events.lock_ignore_poison().clone();
     sent.sort_by_key(|&(_, _, offset)| offset);

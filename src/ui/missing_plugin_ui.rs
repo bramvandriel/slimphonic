@@ -28,8 +28,8 @@ pub(super) fn missing_slot_body(ui: &mut egui::Ui, missing: &MissingPlugin) {
     warning_line(ui, "Missing").on_hover_text(missing.reason.describe());
 }
 
-/// A plugin whose own process died, in its slot's box and its wrapper bar: "⚠ <plugin>
-/// crashed —" and Restart; Restart when pressed.
+/// A plugin whose own process died, in its effect slot's box and its wrapper bar (an
+/// instrument's too): "⚠ <plugin> crashed —" and Restart; Restart when pressed.
 pub(super) fn failed_notice(
     ui: &mut egui::Ui,
     name: &str,
@@ -39,7 +39,7 @@ pub(super) fn failed_notice(
     ui.horizontal_wrapped(|ui| {
         warning_line(ui, &format!("{name} {} —", failure.describe()));
         if pill_button(ui, "Restart")
-            .on_hover_text("Load it again from its last saved state; it plays dry until then")
+            .on_hover_text("Load it again from its last saved state")
             .clicked()
         {
             picked = Some(MissingAction::Restart);

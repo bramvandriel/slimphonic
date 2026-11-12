@@ -172,7 +172,15 @@ pub struct PluginReadouts {
     keep_awake: AtomicBool,
     /// The last blocks' applied gain, for a panel's scrolling scope.
     gain_ring: GainRing,
+    /// Where the note and MIDI events the plugin sends go (`note_out`). Unset in the app's
+    /// process, where they are dropped: plugin MIDI-out plugs its sink in here. A sandbox
+    /// child sets it to the ring that carries them back to the app.
+    note_out: std::sync::OnceLock<NoteOutSink>,
 }
+
+/// `PluginReadouts::set_note_out`: called on the audio thread inside `process`, with the
+/// event's frame in that call as its offset; must neither allocate nor block.
+pub type NoteOutSink = Box<dyn Fn(&crate::note_log::TapEvent) + Send + Sync>;
 
 /// `PluginReadouts::attention`: the plugin asked for `on_main_thread`
 /// (`request_callback`).
@@ -499,6 +507,20 @@ impl PluginReadouts {
     pub fn param_changed(&self, id: u32) {
         if !self.changed_params.push(id) {
             self.mark_params_dirty();
+        }
+    }
+
+    /// Main thread, once: sends the plugin's note output to `sink` from now on. `false` when
+    /// one was set already.
+    pub fn set_note_out(&self, sink: NoteOutSink) -> bool {
+        self.note_out.set(sink).is_ok()
+    }
+
+    /// Audio thread, inside `process`: a note or MIDI event the plugin sent, `offset_frames`
+    /// into the call.
+    pub fn note_out(&self, event: &crate::note_log::TapEvent) {
+        if let Some(sink) = self.note_out.get() {
+            sink(event);
         }
     }
 

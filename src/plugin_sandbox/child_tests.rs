@@ -1,14 +1,20 @@
 //! The child's job loop on its own, in this process: a job against a hosted effect that only
-//! records what it is handed.
+//! records what it is handed, and a hosted instrument whose notes come back to a proxy on the
+//! same block.
 
-use super::{run_job, Hosted, Scratch, SharedControls};
+use super::{notes_to_app, run_job, Hosted, Plugin, Scratch, SharedControls};
 use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
+use crate::instrument::Instrument;
 use crate::lock::AudioMutex;
 use crate::note_log::{TapEvent, TapKind};
 use crate::platform::shm::SharedMemory;
-use crate::plugin_sandbox::wire::{Replay, Wire, WireParam, CHANNELS, JOB_NOTES, PARAM_VALUE};
+use crate::plugin_sandbox::proxy::{ParamLink, Pipeline, SandboxedInstrument, Shared};
+use crate::plugin_sandbox::wire::{
+    Replay, Wire, WireEvent, WireParam, CHANNELS, JOB_NOTES, PARAM_VALUE,
+};
 use crate::plugin_sleep::HeldNotes;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -39,11 +45,12 @@ fn a_job_that_finds_the_plugin_locked_waits_for_it_and_delivers_its_values_and_n
     );
     let seen = Arc::new(Mutex::new(Vec::new()));
     let audio_half = AudioMutex::new(Some(Hosted {
-        effect: Box::new(Recorder(seen.clone())),
+        plugin: Plugin::Effect(Box::new(Recorder(seen.clone()))),
         sample_rate: 48_000,
         max_frames: MAX_BLOCK_FRAMES,
         controls: Arc::new(SharedControls::new(vec![control.clone()])),
         held: HeldNotes::default(),
+        note_frame: Arc::new(AtomicU64::new(0)),
     }));
     let note = TapEvent {
         kind: TapKind::NoteOn,
@@ -56,7 +63,7 @@ fn a_job_that_finds_the_plugin_locked_waits_for_it_and_delivers_its_values_and_n
     };
     let replay = Replay {
         flags: JOB_NOTES,
-        notes: &[note],
+        notes: &[WireEvent::of(&note, false)],
         params: &[WireParam {
             kind: PARAM_VALUE,
             index: 0,
@@ -87,5 +94,66 @@ fn a_job_that_finds_the_plugin_locked_waits_for_it_and_delivers_its_values_and_n
         *seen.lock().unwrap(),
         [note],
         "the job's note reached the plugin"
+    );
+}
+
+/// The fake CLAP instrument, sending each note it is handed back out on the same frame, hosted
+/// as a child hosts it, behind a sandboxed instrument on the same block: each note comes back to
+/// the proxy with the call that plays its frame, `D` frames after the call that sent it in, at
+/// the same offset.
+#[test]
+fn a_note_the_plugin_sends_reaches_the_proxy_on_its_own_frame_one_pipeline_delay_late() {
+    const DELAY: u32 = 256;
+    const CALL: usize = 64;
+    let wire = Arc::new(Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap());
+    let state = Arc::new(crate::clap_host::fake_plugin::FakeState::default());
+    state.echo_notes.store(true, Ordering::Relaxed);
+    let (mut instrument, controls) =
+        crate::clap_host::fake_plugin::fake_instrument(state, "Echo", MAX_BLOCK_FRAMES);
+    let (_main_thread, facts) = crate::plugin_source::detach_instrument(&mut instrument);
+    let audio_half = AudioMutex::new(Some(Hosted {
+        plugin: Plugin::Instrument(instrument),
+        sample_rate: 48_000,
+        max_frames: MAX_BLOCK_FRAMES,
+        controls: Arc::new(SharedControls::new(controls.clone())),
+        held: HeldNotes::default(),
+        note_frame: notes_to_app(&wire, &facts.readouts),
+    }));
+    let shared = Arc::new(Shared {
+        delay: AtomicU32::new(DELAY),
+        ..Default::default()
+    });
+    let params = ParamLink::new(&controls);
+    let pipeline = Pipeline::new(wire.clone(), shared, "Echo", params, &controls);
+    let mut sandboxed = SandboxedInstrument::new(pipeline, Vec::new());
+    let mut scratch = Scratch::new();
+    let mut back = Vec::new();
+    let mut output = vec![0.0; CALL * CHANNELS];
+    crate::lock::as_audio_thread(|| {
+        for call in 0..12 {
+            match call {
+                0 => sandboxed.note_on_at(60, 100, 0, 5, false),
+                1 => sandboxed.note_off_at(60, 0, 0, 30, false),
+                _ => {}
+            }
+            let transport = crate::instrument::TransportInfo::default();
+            sandboxed.render(&mut output, CHANNELS, 48_000, 1.0, 1.0, &transport);
+            sandboxed.pipeline.take_output_events(|event| {
+                back.push((event.kind, call * CALL + event.offset_frames as usize))
+            });
+            // The child's turn: every job posted so far, as its loop would run them.
+            while let Some(job) = wire.next_job() {
+                run_job(&wire, &audio_half, &job, &mut scratch);
+                wire.finish(&job);
+            }
+        }
+    });
+    let delay = DELAY as usize;
+    assert_eq!(
+        back,
+        [
+            (TapKind::NoteOn, delay + 5),
+            (TapKind::NoteOff, delay + CALL + 30)
+        ]
     );
 }

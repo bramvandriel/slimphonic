@@ -4,6 +4,7 @@
 //! way in either dialect.
 
 use super::*;
+use crate::midi_clip::NoteExpressionKind;
 use crate::note_log::{TapEvent, TapKind};
 use crate::plugin_sleep::HeldNotes;
 
@@ -71,6 +72,67 @@ pub(super) fn expression_to_clap(
         K::Tuning => (CLAP_NOTE_EXPRESSION_TUNING, value as f64),
         K::Pressure => (CLAP_NOTE_EXPRESSION_PRESSURE, value as f64),
         K::Brightness => (CLAP_NOTE_EXPRESSION_BRIGHTNESS, value as f64),
+    }
+}
+
+/// `expression_to_clap` the other way: a session expression and its value, `None` for an id
+/// the session has no kind for (volume, vibrato).
+fn expression_from_clap(expression_id: i32, value: f64) -> Option<(NoteExpressionKind, f32)> {
+    use NoteExpressionKind as K;
+    let kind = K::ALL
+        .into_iter()
+        .find(|&kind| expression_to_clap(kind, 0.0).0 == expression_id)?;
+    let value = match kind {
+        K::Pan => value * 2.0 - 1.0,
+        _ => value,
+    };
+    Some((kind, value as f32))
+}
+
+/// A note, note expression or MIDI event a plugin sent (`clap_output_events.try_push`) as the
+/// session's event at its frame; `None` for any other event, or one too short for its type.
+///
+/// # Safety
+/// `header` points at an event of `header.size` bytes.
+pub(super) unsafe fn tap_of_output_event(header: &ClapEventHeader) -> Option<TapEvent> {
+    let size = header.size as usize;
+    let event = header as *const ClapEventHeader;
+    match header.event_type {
+        CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF if size >= size_of::<ClapEventNote>() => {
+            let note = &*(event as *const ClapEventNote);
+            let kind = if header.event_type == CLAP_EVENT_NOTE_ON {
+                TapKind::NoteOn
+            } else {
+                TapKind::NoteOff
+            };
+            let velocity = (note.velocity.clamp(0.0, 1.0) * 127.0) as f32;
+            let mut tap = TapEvent::new(
+                kind,
+                note.key.clamp(0, 127) as u8,
+                note.channel.clamp(0, 15) as u8,
+                velocity,
+                header.time,
+            );
+            tap.note_id = note.note_id;
+            Some(tap)
+        }
+        CLAP_EVENT_NOTE_EXPRESSION if size >= size_of::<ClapEventNoteExpression>() => {
+            let e = &*(event as *const ClapEventNoteExpression);
+            let (kind, value) = expression_from_clap(e.expression_id, e.value)?;
+            let mut tap = TapEvent::new(
+                TapKind::Expression(kind),
+                e.key.clamp(0, 127) as u8,
+                e.channel.clamp(0, 15) as u8,
+                value,
+                header.time,
+            );
+            tap.note_id = e.note_id;
+            Some(tap)
+        }
+        CLAP_EVENT_MIDI if size >= size_of::<ClapEventMidi>() => {
+            TapEvent::from_midi((*(event as *const ClapEventMidi)).data, header.time)
+        }
+        _ => None,
     }
 }
 

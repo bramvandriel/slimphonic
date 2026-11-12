@@ -61,6 +61,12 @@ impl PluginHost {
         drop(self.native_gui.lock_ignore_poison().take());
     }
 
+    /// Why the plugin's own process stopped (`NativeGui::failure`); `None` while it runs, and
+    /// for a plugin in the app's process.
+    pub fn failure(&self) -> Option<crate::plugin_gui::PluginFailure> {
+        self.with_native_gui_mut(|gui| gui.failure()).flatten()
+    }
+
     /// The plugin's current latency in samples, raw; `None` without a main-thread half.
     pub fn query_latency(&self) -> Option<u32> {
         self.with_native_gui_mut(|gui| gui.query_latency())

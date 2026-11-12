@@ -1,12 +1,12 @@
-//! Crash-isolated plugin hosting (`docs/plugin-hosting.md`, sandbox): an effect the user's
-//! pref sends out of process runs in a host child of its own, which processes each call's
-//! frames from a shared block (`wire.rs`) one pipeline delay later (`proxy.rs`), with the
-//! parameter values going in and the plugin's own edits coming back through the same block
-//! (`gui.rs` is the app's main-thread half). Loading and saving go over a socket as small
-//! messages (`link.rs`). Once a second the main-thread half looks at the child: a dead one, or
-//! one that stopped finishing work and is killed, marks the block dead and the slot plays its
-//! input until the user restarts it (`Host::check`). Instruments and the plugin's own window
-//! come in later units.
+//! Crash-isolated plugin hosting (`docs/plugin-hosting.md`, sandbox): an effect or an
+//! instrument the user's pref sends out of process runs in a host child of its own, which
+//! processes each call's frames from a shared block (`wire.rs`) one pipeline delay later
+//! (`proxy.rs`), with the parameter values and notes going in and the plugin's own edits and
+//! notes coming back through the same block (`gui.rs` is the app's main-thread half). Loading
+//! and saving go over a socket as small messages (`link.rs`). Once a second the main-thread half
+//! looks at the child: a dead one, or one that stopped finishing work and is killed, marks the
+//! block dead and the slot plays its input (an instrument is silent) until the user restarts it
+//! (`Host::check`). The plugin's own window comes in a later unit.
 //!
 //! The child is our own binary started with `SLIMPHONIC_PLUGIN_HOST=<json>` and dispatched
 //! from `main` beside the other child modes. Its fd 0 is a socket that delivers the shared
@@ -25,13 +25,17 @@ mod engine_tests;
 #[cfg(test)]
 mod failure_tests;
 #[cfg(test)]
+mod instrument_tests;
+#[cfg(test)]
 mod param_tests;
 #[cfg(test)]
 mod proxy_tests;
 #[cfg(test)]
 mod tests;
 
+use crate::audio::AudioBuffer;
 use crate::effects::Effect;
+use crate::instrument::Instrument;
 use crate::platform::shm::SharedMemory;
 use crate::plugin_gui::PluginFailure;
 use crate::plugin_prefs::PluginPrefs;
@@ -72,7 +76,8 @@ pub(crate) fn child_mode_entry() -> Option<i32> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Hosting {
     InProcess,
-    /// In a child process of its own, behind `proxy::SandboxedEffect`.
+    /// In a child process of its own, behind `proxy::SandboxedEffect` or
+    /// `proxy::SandboxedInstrument`.
     Sandboxed,
 }
 
@@ -115,6 +120,27 @@ pub(crate) fn instantiate_effect(
         Hosting::InProcess => source.instantiate_effect(display_name, sample_rate, state),
         Hosting::Sandboxed => {
             proxy::instantiate_effect(source, display_name, sample_rate, state, stream_block)
+        }
+    }
+}
+
+/// `instantiate_effect` for an instrument. `sample` (the bundled Sampler's, which is never
+/// sandboxed outside tests) is not forwarded to a child.
+pub(crate) fn instantiate_instrument(
+    source: &PluginSource,
+    display_name: &str,
+    sample_rate: u32,
+    state: Option<&SavedPluginState>,
+    sample: Option<&AudioBuffer>,
+    hosting: Hosting,
+    stream_block: Option<u32>,
+) -> Result<Instantiated<Box<dyn Instrument>>, String> {
+    match hosting {
+        Hosting::InProcess => {
+            source.instantiate_instrument(display_name, sample_rate, state, sample)
+        }
+        Hosting::Sandboxed => {
+            proxy::instantiate_instrument(source, display_name, sample_rate, state, stream_block)
         }
     }
 }

@@ -15,7 +15,7 @@ const MAX_MESSAGE_BYTES: usize = 1 << 30;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
-    /// Host `source` as an effect; answered by `Reply::Instantiated`.
+    /// Host `source` as an effect or an instrument; answered by `Reply::Instantiated`.
     Instantiate(Load),
     /// The plugin's state once job `after` is done, so it holds every value posted before the
     /// request; answered by `Reply::State`.
@@ -42,9 +42,18 @@ pub(crate) enum Reply {
     },
 }
 
-/// What `PluginSource::instantiate_effect` takes, plus the shape of the audio the jobs bring.
+/// What the child hosts the plugin as: the trait its jobs are replayed on.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PluginKind {
+    Effect,
+    Instrument,
+}
+
+/// What `PluginSource::instantiate_effect` (or `_instrument`) takes, plus the shape of the
+/// audio the jobs bring.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Load {
+    pub kind: PluginKind,
     pub source: PluginSource,
     pub display_name: String,
     pub sample_rate: u32,

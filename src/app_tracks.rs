@@ -748,11 +748,15 @@ impl SlimphonicApp {
         let buffer = sample.and_then(|(path, warnings)| {
             audio::load_audio_file_resampled_reporting(path, sample_rate, warnings).ok()
         });
-        let loaded = source.instantiate_instrument(
+        let (hosting, stream_block) = self.hosting_of(source);
+        let loaded = crate::plugin_sandbox::instantiate_instrument(
+            source,
             display_name,
             sample_rate,
             saved_state,
             buffer.as_deref(),
+            hosting,
+            stream_block,
         )?;
         crate::ui::seed_control_tapers(source.plugin_id(), true, &loaded.controls);
         // Over the blob too: an autosave while playing pairs fresh values with an older blob.
@@ -1225,6 +1229,21 @@ impl SlimphonicApp {
         Ok((slot, state_refused))
     }
 
+    /// Where `source` runs (`plugin_sandbox::hosting_for`, by the user's pref), and the
+    /// stream's block size, which a sandboxed plugin's pipeline delay starts at.
+    fn hosting_of(&self, source: &PluginSource) -> (crate::plugin_sandbox::Hosting, Option<u32>) {
+        let hosting = crate::plugin_sandbox::hosting_for(
+            source,
+            &self.web_catalog.prefs,
+            crate::plugin_sandbox::Policy::Normal,
+        );
+        let stream_block = self
+            .audio
+            .as_ref()
+            .and_then(|a| a.buffer_size_frames.or(a.observed_buffer_frames()));
+        (hosting, stream_block)
+    }
+
     /// A new slot for `source`, in no chain yet, restoring `saved_state` if
     /// given: the slot and whether that state was refused, or why the
     /// plugin failed to load.
@@ -1235,15 +1254,7 @@ impl SlimphonicApp {
         saved_state: Option<&SavedPluginState>,
     ) -> Result<(Arc<effects::EffectSlot>, bool), String> {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let hosting = crate::plugin_sandbox::hosting_for(
-            source,
-            &self.web_catalog.prefs,
-            crate::plugin_sandbox::Policy::Normal,
-        );
-        let stream_block = self
-            .audio
-            .as_ref()
-            .and_then(|a| a.buffer_size_frames.or(a.observed_buffer_frames()));
+        let (hosting, stream_block) = self.hosting_of(source);
         let loaded = crate::plugin_sandbox::instantiate_effect(
             source,
             display_name,

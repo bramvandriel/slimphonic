@@ -464,6 +464,12 @@ fn draw_instrument_window(
                     &slot_label,
                 );
                 editor_retry_pill(ui, Some(&facts.path));
+                if let Some(failure) = track_handle.instrument_failure() {
+                    ui.add_space(WRAPPER_BAR_GAP);
+                    if let Some(action) = failed_notice(ui, &slot_label, failure) {
+                        missing_action = Some(action);
+                    }
+                }
                 {
                     ui.add_space(WRAPPER_BAR_GAP);
                     undo_step = super::super::widgets::undo_redo_request(

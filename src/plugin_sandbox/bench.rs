@@ -449,8 +449,8 @@ pub(super) fn smoke_song() {
             .as_any_mut()
             .downcast_mut::<super::proxy::SandboxedEffect>()
             .expect("a sandboxed effect");
-        late += proxy.late_frames();
-        skipped += proxy.skipped_calls();
+        late += proxy.pipeline.late_frames();
+        skipped += proxy.pipeline.skipped_calls();
     }
     println!(
         "[sandbox-bench] smoke effects={SMOKE_EFFECTS} frames={SMOKE_FRAMES} secs={SMOKE_SECS} \

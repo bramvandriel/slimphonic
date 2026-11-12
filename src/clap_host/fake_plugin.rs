@@ -126,6 +126,9 @@ pub(crate) struct FakeState {
     pub record_events: AtomicBool,
     /// Every note on/off and note expression `process` was handed, in order.
     pub events_seen: std::sync::Mutex<Vec<SeenNoteEvent>>,
+    /// Sends every note on/off it is handed back out (`out_events`), on the same frame: a
+    /// plugin with a note output.
+    pub echo_notes: AtomicBool,
     /// Every `clap.gui` call, answered with `clap.gui` in `answers`: a GUI
     /// that only floats on X11 (its own window, never embedded). Logged as
     /// "create floating", "scale", "title <t>", "show", "hide", "destroy".
@@ -462,6 +465,10 @@ unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProc
         let at = (header.time as usize).clamp(from, frames.min(level.len()));
         level[from..at].fill(held);
         from = at;
+        if s.echo_notes.load(Ordering::Relaxed) {
+            let out = &*p.out_events;
+            (out.try_push)(out, header);
+        }
         let note = &*(header as *const ClapEventHeader as *const ClapEventNote);
         held = if header.event_type == CLAP_EVENT_NOTE_ON {
             note.velocity as f32

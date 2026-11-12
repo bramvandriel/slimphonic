@@ -1,13 +1,15 @@
 //! The plugin host child's side: map the block the app sent, answer "ready", run the job loop
 //! on an audio thread, and serve the app's requests (`link.rs`) on the main thread until the
 //! app's end of the socket closes. A job writes the app's parameter values into the hosted
-//! effect's controls and replays what the effect was handed in the app (`set_transport`,
-//! `set_notes`, `process_with_sidechain`) on its frames; with nothing hosted yet it is an echo
-//! with a set spin (the benchmark's stand-in). Between requests the main thread runs the
-//! plugin's main-thread chores, as the app's per-frame pass does in-process, and reports what
-//! the plugin moved on its own back through the block.
+//! plugin's controls and replays what it was handed in the app on its frames: an effect's
+//! `set_transport`, `set_notes` and `process_with_sidechain`, an instrument's note and
+//! controller calls and `render`. The notes the plugin sends go back through the block, stamped
+//! with their frame. With nothing hosted yet a job is an echo with a set spin (the benchmark's
+//! stand-in). Between requests the main thread runs the plugin's main-thread chores, as the
+//! app's per-frame pass does in-process, and reports what the plugin moved on its own back
+//! through the block.
 
-use super::link::{self, ControlSpec, Load, Loaded, Reply, Request};
+use super::link::{self, ControlSpec, Load, Loaded, PluginKind, Reply, Request};
 use super::wire::{
     Block, Job, Wire, WireEdit, CHANNELS, EDIT_CONTROLS, EDIT_GESTURE_BEGIN, EDIT_GESTURE_END,
     EDIT_VALUE, JOB_DISCONTINUITY, JOB_FLUSH_ONLY, JOB_NOTES, JOB_RESET, JOB_SIDECHAIN,
@@ -15,6 +17,7 @@ use super::wire::{
 };
 use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
+use crate::instrument::Instrument;
 use crate::lock::AudioMutex;
 use crate::note_input::NOTE_EVENT_ROOM;
 use crate::note_log::TapEvent;
@@ -41,25 +44,49 @@ const TICK: Duration = Duration::from_millis(20);
 /// `PARAM_POLL_DIRTY_BUDGET`).
 const DIRTY_READS_PER_TICK: usize = 256;
 
-/// Tries at the hosted effect's lock before a job waiting for it yields its core.
+/// Tries at the hosted plugin's lock before a job waiting for it yields its core.
 const LOCK_SPINS: u32 = 1000;
 
 /// How long a save waits for the jobs posted before it.
 const SAVE_WAIT: Duration = Duration::from_secs(1);
 
-/// The audio half the job loop runs.
+/// The audio half the job loop runs, as the request's `PluginKind` loaded it.
+enum Plugin {
+    Effect(Box<dyn Effect>),
+    Instrument(Box<dyn Instrument>),
+}
+
+impl Plugin {
+    fn reset(&mut self) {
+        match self {
+            Plugin::Effect(effect) => effect.reset(),
+            Plugin::Instrument(instrument) => instrument.reset(),
+        }
+    }
+
+    fn deliver_pending_params(&mut self) {
+        match self {
+            Plugin::Effect(effect) => effect.deliver_pending_params(),
+            Plugin::Instrument(instrument) => instrument.deliver_pending_params(),
+        }
+    }
+}
+
 struct Hosted {
-    effect: Box<dyn Effect>,
+    plugin: Plugin,
     sample_rate: u32,
     /// The most frames one `process` call gets.
     max_frames: usize,
     controls: Arc<SharedControls>,
-    /// The notes the effect was handed and not yet released, kept as the in-process effect
+    /// The notes the plugin was handed and not yet released, kept as the in-process plugin
     /// keeps them, for a gap to end (`JOB_DISCONTINUITY`).
     held: HeldNotes,
+    /// The ring position of the call's first frame, which the notes the plugin sends during it
+    /// are stamped from (`PluginReadouts::note_out`, set at the load).
+    note_frame: Arc<AtomicU64>,
 }
 
-/// The hosted effect's controls and what the app holds for each as far as the child knows: the
+/// The hosted plugin's controls and what the app holds for each as far as the child knows: the
 /// job loop writes the app's values in, the main thread reports whatever else moved them (the
 /// plugin's own edits).
 pub(super) struct SharedControls {
@@ -136,12 +163,15 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
 /// Answers one request on the main thread.
 fn serve(
     request: Request,
-    block: &Block,
+    wire: &Arc<Wire>,
     audio_half: &AudioMutex<Option<Hosted>>,
     kept: &mut Option<Kept>,
 ) -> Reply {
+    let block: &Block = wire;
     match request {
-        Request::Instantiate(load) => Reply::Instantiated(instantiate(load, audio_half, kept)),
+        Request::Instantiate(load) => {
+            Reply::Instantiated(instantiate(load, wire, audio_half, kept))
+        }
         Request::SaveState { after } => {
             // The jobs posted before the request carry every value the app sent.
             block.wait_done(after, SAVE_WAIT);
@@ -174,10 +204,11 @@ fn serve(
     }
 }
 
-/// Loads the effect on this (main) thread, as the app does in-process, and hands its audio half
-/// to the job loop.
+/// Loads the plugin on this (main) thread, as the app does in-process, and hands its audio half
+/// to the job loop; the notes it sends go to the block's ring, stamped with their frame.
 fn instantiate(
     load: Load,
+    wire: &Arc<Wire>,
     audio_half: &AudioMutex<Option<Hosted>>,
     kept: &mut Option<Kept>,
 ) -> Result<Loaded, String> {
@@ -188,9 +219,16 @@ fn instantiate(
         return Err(format!("the sandbox carries {CHANNELS} channels"));
     }
     let state = load.state.and_then(|bytes| load.source.decode_state(bytes));
-    let loaded =
-        load.source
-            .instantiate_effect(&load.display_name, load.sample_rate, state.as_ref())?;
+    let (source, name, rate) = (&load.source, &load.display_name, load.sample_rate);
+    let loaded = match load.kind {
+        PluginKind::Effect => source
+            .instantiate_effect(name, rate, state.as_ref())?
+            .map(Plugin::Effect),
+        PluginKind::Instrument => source
+            .instantiate_instrument(name, rate, state.as_ref(), None)?
+            .map(Plugin::Instrument),
+    };
+    let note_frame = notes_to_app(wire, &loaded.facts.readouts);
     let mut native_gui = loaded.native_gui;
     let latency = native_gui.as_mut().map_or(0, |gui| gui.query_latency());
     // Without a state to fall back on, the app keeps the one the plugin starts with.
@@ -204,11 +242,12 @@ fn instantiate(
     let specs = loaded.controls.iter().map(ControlSpec::of).collect();
     let controls = Arc::new(SharedControls::new(loaded.controls));
     *audio_half.lock_structural() = Some(Hosted {
-        effect: loaded.plugin,
+        plugin: loaded.plugin,
         sample_rate: load.sample_rate,
         max_frames: (load.max_frames as usize).clamp(1, MAX_BLOCK_FRAMES),
         controls: controls.clone(),
         held: HeldNotes::default(),
+        note_frame,
     });
     *kept = Some(Kept {
         native_gui,
@@ -223,6 +262,19 @@ fn instantiate(
         state_refused: loaded.state_refused,
         state: start_state,
     })
+}
+
+/// Sends the notes the plugin behind `readouts` sends to the app through `wire`, each stamped
+/// with its output frame: the returned word, which the job loop sets to each call's first
+/// frame, plus the note's offset into the call.
+fn notes_to_app(wire: &Arc<Wire>, readouts: &PluginReadouts) -> Arc<AtomicU64> {
+    let note_frame = Arc::new(AtomicU64::new(0));
+    let (to_app, frame) = (wire.clone(), note_frame.clone());
+    readouts.set_note_out(Box::new(move |event| {
+        let at = frame.load(Ordering::Relaxed) + u64::from(event.offset_frames);
+        to_app.push_note(at, event);
+    }));
+    note_frame
 }
 
 impl Kept {
@@ -347,7 +399,7 @@ impl SharedControls {
         }
     }
 
-    /// Job loop: writes a job's parameter values into the controls, where the hosted effect's
+    /// Job loop: writes a job's parameter values into the controls, where the hosted plugin's
     /// own walk (`ParamMirror`) delivers them as in-process, and records them as the app's.
     fn apply(&self, block: &Block, job: &Job) {
         block.read_params(job, |param| {
@@ -407,7 +459,7 @@ fn job_loop(block: &Block, audio_half: &AudioMutex<Option<Hosted>>) {
     }
 }
 
-/// One job on the hosted effect, or an echo with a set spin while nothing is hosted. The main
+/// One job on the hosted plugin, or an echo with a set spin while nothing is hosted. The main
 /// thread holds the lock only for a moment (the load's swap, a render-mode switch taking the
 /// plugin over), and a job skipped meanwhile would lose its values and notes, which the app
 /// counts as delivered: the job waits, spinning, then yielding. This loop is not the app's
@@ -439,19 +491,19 @@ fn run_job(
 }
 
 impl Hosted {
-    /// The calls the chain made in the app, in its order. A job is one call: the app's never
-    /// exceed `MAX_BLOCK_FRAMES`, which is `max_frames`, so the pieces are there only to keep a
-    /// longer one's output defined.
+    /// The calls the app made, in its order. A job is one call: the app's never exceed
+    /// `MAX_BLOCK_FRAMES`, which is `max_frames`, so the pieces are there only to keep a longer
+    /// one's output defined.
     fn run(&mut self, block: &Block, job: &Job, scratch: &mut Scratch) {
         self.controls.apply(block, job);
         if job.flags & JOB_FLUSH_ONLY != 0 {
-            self.effect.deliver_pending_params();
+            self.plugin.deliver_pending_params();
             return;
         }
         let notes = &mut scratch.notes;
         notes.clear();
         if job.flags & (JOB_RESET | JOB_DISCONTINUITY) != 0 {
-            self.effect.reset();
+            self.plugin.reset();
             // A reset forgets the held notes, as in-process. After a gap their note-offs may
             // have been in the calls never posted: each gets its own, after the reset, as an
             // instrument's reset ends its notes (a plugin may ignore the reset).
@@ -462,27 +514,59 @@ impl Hosted {
                 self.held.clear();
             }
         }
-        if job.flags & JOB_TRANSPORT != 0 {
-            self.effect
-                .set_transport(&job.transport, job.playhead_samples);
-        }
-        if job.flags & JOB_NOTES != 0 {
-            block.read_events(job, notes);
-        }
-        if job.flags & JOB_NOTES != 0 || !notes.is_empty() {
-            notes.iter().for_each(|event| self.held.follow_tap(event));
-            self.effect.set_notes(notes);
+        let held = &mut self.held;
+        match &mut self.plugin {
+            Plugin::Effect(effect) => {
+                if job.flags & JOB_TRANSPORT != 0 {
+                    effect.set_transport(&job.transport, job.playhead_samples);
+                }
+                if job.flags & JOB_NOTES != 0 {
+                    // Never grows: a job carries at most what the slot hands over.
+                    block.read_events(job, |event, _| {
+                        if notes.len() < notes.capacity() {
+                            notes.push(event);
+                        }
+                    });
+                }
+                if job.flags & JOB_NOTES != 0 || !notes.is_empty() {
+                    notes.iter().for_each(|event| held.follow_tap(event));
+                    effect.set_notes(notes);
+                }
+            }
+            Plugin::Instrument(instrument) => {
+                let instrument = &mut **instrument;
+                for release in notes.iter() {
+                    release.replay(instrument, false);
+                }
+                block.read_events(job, |event, live| {
+                    held.follow_tap(&event);
+                    event.replay(instrument, live);
+                });
+            }
         }
         let piece = &mut scratch.audio[..self.max_frames * CHANNELS];
+        let (plugin, note_frame, rate) = (&mut self.plugin, &self.note_frame, self.sample_rate);
         in_pieces(block, job, piece, |start, samples| {
-            let sidechain = (job.flags & JOB_SIDECHAIN != 0).then(|| {
-                let sidechain = &mut scratch.sidechain[..samples.len()];
-                block.read_sidechain(start, sidechain);
-                &*sidechain
-            });
-            self.effect
-                .process_with_sidechain(samples, sidechain, CHANNELS, self.sample_rate);
+            note_frame.store(start, Ordering::Relaxed);
+            match plugin {
+                Plugin::Effect(effect) => {
+                    let sidechain = (job.flags & JOB_SIDECHAIN != 0).then(|| {
+                        let sidechain = &mut scratch.sidechain[..samples.len()];
+                        block.read_sidechain(start, sidechain);
+                        &*sidechain
+                    });
+                    effect.process_with_sidechain(samples, sidechain, CHANNELS, rate);
+                }
+                // The job's input is silence (`SandboxedInstrument` posts no audio): the
+                // instrument adds into it, at unity as the engine renders it.
+                Plugin::Instrument(instrument) => {
+                    instrument.render(samples, CHANNELS, rate, 1.0, 1.0, &job.transport)
+                }
+            }
         });
+        if let Plugin::Instrument(instrument) = &mut self.plugin {
+            block.add_dropped_events(instrument.take_dropped_events());
+        }
     }
 }
 

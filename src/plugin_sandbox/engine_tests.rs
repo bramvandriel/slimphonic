@@ -1,11 +1,11 @@
-//! A sandboxed effect in the engine on the fake backend, against the same plugin in-process:
-//! delay compensation lines it up with in-process tracks, an Export and a Freeze render come
-//! out bit for bit the same, a child that stops answering fails the render by name, and the
-//! parallel graph's workers render it as the callback does. Freewheel (JACK's offline mode)
-//! makes the live runs wait for the child, so they are exact too.
+//! A sandboxed effect or instrument in the engine on the fake backend, against the same plugin
+//! in-process: delay compensation lines it up with in-process tracks, an Export (and a Freeze)
+//! render comes out bit for bit the same, a child that stops answering fails the render by
+//! name, and the parallel graph's workers render it as the callback does. Freewheel (JACK's
+//! offline mode) makes the live runs wait for the child, so they are exact too.
 
 use super::proxy_tests::{saturation, RATE};
-use super::{instantiate_effect, Hosting};
+use super::{instantiate_effect, instantiate_instrument, Hosting};
 use crate::audio::{test_signal, TrackHandle};
 use crate::audio::{AudioEngine, RenderError, RenderJob, RenderedAudio, TailMode, TapPoint};
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
@@ -170,6 +170,78 @@ fn a_sandboxed_track_and_an_in_process_one_reach_master_sample_aligned() {
     );
 }
 
+/// A track playing the smoke song's clip on the Triadic Synth hosted as `hosting` says, its
+/// delay the one the app would choose for `engine`'s stream, into Master.
+fn synth_track(engine: &AudioEngine, id: u64, hosting: Hosting) -> Arc<TrackHandle> {
+    let source = super::proxy_tests::bundled(
+        "slimphonic_triadic_synth",
+        "triadic_synth.clap",
+        crate::BUNDLED_TRIADIC_SYNTH_ID,
+    );
+    let stream_block = engine
+        .buffer_size_frames
+        .or(engine.observed_buffer_frames());
+    let loaded = instantiate_instrument(&source, "Synth", RATE, None, None, hosting, stream_block)
+        .expect("the synth loads");
+    let track = engine.add_track(id);
+    track.install_instrument(Some(loaded.plugin), loaded.native_gui, loaded.facts);
+    let notes = crate::app_smoke::smoke_clip(1)
+        .notes
+        .iter()
+        .map(|n| crate::audio::PlacedMidiNote {
+            note: n.note,
+            start_beat: n.start_beat,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+            release_velocity: n.release_velocity,
+            expressions: Default::default(),
+        })
+        .collect();
+    track.set_midi_notes(notes);
+    track.set_output_gain(100.0);
+    track.set_pan(50.0);
+    track.set_routes_to_master(true);
+    engine.commit_routes();
+    track
+}
+
+/// Two tracks playing the same notes on the Triadic Synth, one sandboxed: delay compensation
+/// holds the in-process one back by the pipeline delay, so the master is the master of the same
+/// two tracks both in-process, that delay late, bit for bit.
+#[test]
+fn a_sandboxed_instrument_track_and_an_in_process_one_reach_master_sample_aligned() {
+    const BLOCKS: usize = 200;
+    let (mut latencies, mut clip) = ((0, 0), 0);
+    let mixed = freewheel(BLOCKS, |engine| {
+        clip = crate::oversampling::latency_frames(engine.oversampling_factor()) as usize;
+        let sandboxed = synth_track(engine, 1, Hosting::Sandboxed);
+        let in_process = synth_track(engine, 2, Hosting::InProcess);
+        latencies = (
+            sandboxed.instrument_latency() as usize,
+            in_process.instrument_latency() as usize,
+        );
+        engine.set_playing(true);
+    });
+    let in_process = freewheel(BLOCKS, |engine| {
+        for id in [1, 2] {
+            synth_track(engine, id, Hosting::InProcess);
+        }
+        engine.set_playing(true);
+    });
+    let (late, own) = latencies;
+    assert!(late > own, "the sandboxed synth reports its pipeline delay");
+    let delay = late - own;
+    assert!(
+        in_process.iter().any(|&s| s.abs() > 0.05),
+        "the notes sound"
+    );
+    let from = late + clip + BLOCK;
+    assert_eq!(
+        bits(&mixed[2 * from..]),
+        bits(&in_process[2 * (from - delay)..in_process.len() - 2 * delay])
+    );
+}
+
 /// Graph workers 0 to 3 render tracks with sandboxed slots bit for bit as the serial mix.
 #[test]
 fn every_worker_count_from_zero_to_three_renders_sandboxed_slots_as_the_serial_mix() {
@@ -276,6 +348,33 @@ fn an_export_through_a_sandboxed_effect_is_bit_identical_to_one_in_process() {
     );
     assert_eq!(
         bits(&master(Hosting::Sandboxed, "export-sandboxed")),
+        bits(&in_process)
+    );
+}
+
+#[test]
+fn an_export_through_a_sandboxed_instrument_is_bit_identical_to_one_in_process() {
+    let master = |hosting, name| {
+        let (mut engine, _driver) = fake_engine();
+        synth_track(&engine, 1, hosting);
+        let dir = TempDir::new(name);
+        engine
+            .begin_render(export_job(&dir, RANGE_BEATS))
+            .expect("the render starts");
+        let end = engine.wait_render().expect("a render ran");
+        assert_eq!(end.lost_blocks(), 0);
+        let audio = end.result.expect("rendered");
+        let samples = wav_samples(audio.master.as_ref().expect("a master file"));
+        audio.remove_files();
+        samples
+    };
+    let in_process = master(Hosting::InProcess, "synth-export-in-process");
+    assert!(
+        in_process.iter().any(|&s| s.abs() > 0.05),
+        "the notes sound"
+    );
+    assert_eq!(
+        bits(&master(Hosting::Sandboxed, "synth-export-sandboxed")),
         bits(&in_process)
     );
 }

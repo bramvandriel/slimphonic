@@ -1,7 +1,8 @@
 //! The block the app and a plugin host child share (`docs/plugin-hosting.md`, sandbox): the
 //! input, sidechain and output rings of audio, the rings of notes and parameter values going in,
 //! the job descriptors that say which frames to process and what the child replays before them,
-//! the ring of the plugin's own parameter edits coming back, and the words each side publishes. Every field has one writer; a word the other side reads is an atomic published
+//! the rings of the plugin's own parameter edits and notes coming back, and the words each side
+//! publishes. Every field has one writer; a word the other side reads is an atomic published
 //! with Release and read with Acquire, and so is everything written before it.
 //!
 //! Zero bytes are a valid, idle block, which is what a fresh memfd holds.
@@ -30,14 +31,18 @@ pub(crate) const IN_EVENTS: usize = 4 * crate::note_input::NOTE_BLOCK_CAPACITY;
 pub(crate) const IN_PARAMS: usize = 16384;
 /// Entries in the ring of the plugin's own edits coming back, drained every GUI frame.
 pub(crate) const OUT_EDITS: usize = 1024;
+/// Entries in the ring of the notes the plugin sends back, drained by the proxy every call.
+pub(crate) const OUT_NOTES: usize = IN_EVENTS;
 
 const RING_SAMPLES: usize = RING_FRAMES * CHANNELS;
 
 /// `Job::flags`: reset the plugin before this job's frames (`Effect::reset`).
 pub(crate) const JOB_RESET: u32 = 1;
-/// `Job::flags`: call `set_transport` with the job's copy first.
+/// `Job::flags`: call an effect's `set_transport` with the job's copy first (an instrument
+/// renders every job with it).
 pub(crate) const JOB_TRANSPORT: u32 = 2;
-/// `Job::flags`: call `set_notes` with the job's events first.
+/// `Job::flags`: call an effect's `set_notes` with the job's events first (an instrument's are
+/// replayed in every job).
 pub(crate) const JOB_NOTES: u32 = 4;
 /// `Job::flags`: the sidechain ring holds the job's frames (`process_with_sidechain`'s `Some`).
 pub(crate) const JOB_SIDECHAIN: u32 = 8;
@@ -84,7 +89,7 @@ pub(crate) struct Replay<'a> {
     pub playhead_samples: u64,
     /// As long as the input; only its first `input.len()` samples are sent.
     pub sidechain: Option<&'a [f32]>,
-    pub notes: &'a [TapEvent],
+    pub notes: &'a [WireEvent],
     pub params: &'a [WireParam],
 }
 
@@ -185,8 +190,8 @@ impl<T: Copy, const N: usize> Ring<T, N> {
 }
 
 /// A `TapEvent` as it crosses the block: plain numbers, so the side reading it checks them
-/// (`tap`) instead of trusting an enum written by the other process. The notes a plugin sends
-/// back (a later unit) will use it too, in a ring of their own.
+/// (`tap`) instead of trusting an enum written by the other process. The notes going in and
+/// the notes the plugin sends back (`WireNote`) both cross as these.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct WireEvent {
@@ -195,6 +200,8 @@ pub(crate) struct WireEvent {
     kind: u32,
     key: u8,
     channel: u8,
+    /// Played by a person just now (`Instrument::note_on_at`'s `live`): 1, else 0.
+    live: u8,
     note_id: i32,
     a: f32,
     b: f32,
@@ -202,7 +209,7 @@ pub(crate) struct WireEvent {
 }
 
 impl WireEvent {
-    fn of(event: &TapEvent) -> Self {
+    pub(crate) fn of(event: &TapEvent, live: bool) -> Self {
         let kind = match event.kind {
             TapKind::NoteOn => 0,
             TapKind::NoteOff => 1,
@@ -219,6 +226,7 @@ impl WireEvent {
             kind,
             key: event.key,
             channel: event.channel,
+            live: u8::from(live),
             note_id: event.note_id,
             a: event.a,
             b: event.b,
@@ -227,7 +235,7 @@ impl WireEvent {
     }
 
     /// The event, `None` for a kind no side writes.
-    fn tap(&self) -> Option<TapEvent> {
+    pub(crate) fn tap(&self) -> Option<TapEvent> {
         let kind = match self.kind {
             0 => TapKind::NoteOn,
             1 => TapKind::NoteOff,
@@ -245,6 +253,18 @@ impl WireEvent {
             offset_frames: self.offset_frames,
         })
     }
+
+    pub(crate) fn live(&self) -> bool {
+        self.live != 0
+    }
+}
+
+/// A note the plugin sent, at ring position `frame`: the output frame it goes with.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct WireNote {
+    pub frame: u64,
+    pub event: WireEvent,
 }
 
 #[repr(C)]
@@ -271,6 +291,11 @@ pub(crate) struct Block {
     in_params: Ring<WireParam, IN_PARAMS>,
     /// The plugin's own edits coming back (the child's main thread writes, the GUI reads).
     out_edits: Ring<WireEdit, OUT_EDITS>,
+    /// The notes the plugin sends back (the child's audio thread writes, the proxy reads).
+    out_notes: Ring<WireNote, OUT_NOTES>,
+    /// The events the hosted instrument refused for want of room, and the notes it sent that
+    /// found the ring full, since the load (child writes).
+    dropped_events: AtomicU64,
 }
 
 /// Where `frames` frames starting at ring position `start` lie: the first piece's ring frame
@@ -342,7 +367,7 @@ impl Block {
     }
 
     /// Waits, at most `timeout`, until the child has finished every frame before `end`; whether
-    /// it has. An offline render's wait (`SandboxedEffect`).
+    /// it has. An offline render's wait (`Pipeline`).
     pub(crate) fn wait_done_end(&self, end: u64, timeout: Duration) -> bool {
         self.wait_until(timeout, || self.done_end() >= end)
     }
@@ -418,7 +443,7 @@ impl Block {
                 );
             }
             self.in_events
-                .write(events_start, replay.notes.iter().map(WireEvent::of));
+                .write(events_start, replay.notes.iter().copied());
             self.in_params
                 .write(params_start, replay.params.iter().copied());
             *self.jobs[(seq - 1) as usize % JOBS].get() = Job {
@@ -497,16 +522,15 @@ impl Block {
         }
     }
 
-    /// Child: appends a posted job's events to `into`, as many as it has room for (it never
-    /// grows); an event of a kind no app writes is left out.
-    pub(crate) fn read_events(&self, job: &Job, into: &mut Vec<TapEvent>) {
-        let room = into.capacity() - into.len();
-        let count = (job.events as usize).min(IN_EVENTS).min(room);
-        for i in 0..count as u64 {
+    /// Child: each of a posted job's events, in order, with whether it was played live; an
+    /// event of a kind no app writes is left out.
+    pub(crate) fn read_events(&self, job: &Job, mut f: impl FnMut(TapEvent, bool)) {
+        for i in 0..u64::from(job.events).min(IN_EVENTS as u64) {
             // SAFETY: the app wrote the job's events before posting it, and does not overwrite
             // them before `finish` passes them.
-            if let Some(event) = unsafe { self.in_events.read(job.events_start + i) }.tap() {
-                into.push(event);
+            let event = unsafe { self.in_events.read(job.events_start + i) };
+            if let Some(tap) = event.tap() {
+                f(tap, event.live());
             }
         }
     }
@@ -546,6 +570,52 @@ impl Block {
         let edit = unsafe { self.out_edits.read(at) };
         self.out_edits.finish_to(at + 1);
         Some(edit)
+    }
+
+    /// Child's audio thread: a note the plugin sent with output frame `frame`; `false` (and
+    /// counted as dropped) when the ring is full.
+    pub(crate) fn push_note(&self, frame: u64, event: &TapEvent) -> bool {
+        let Some(at) = self.out_notes.room_for(1) else {
+            self.add_dropped_events(1);
+            return false;
+        };
+        let note = WireNote {
+            frame,
+            event: WireEvent::of(event, false),
+        };
+        // SAFETY: as `push_edits`.
+        unsafe { self.out_notes.write(at, std::iter::once(note)) };
+        true
+    }
+
+    /// App's audio thread: hands `f` each note the plugin sent with an output frame before
+    /// `end`, oldest first; one for a later frame stays.
+    pub(crate) fn take_notes(&self, end: u64, mut f: impl FnMut(u64, TapEvent)) {
+        for at in self.out_notes.unread() {
+            // SAFETY: published by `push_note` (the Acquire in `unread`); not overwritten
+            // before `finish_to` passes it.
+            let note = unsafe { self.out_notes.read(at) };
+            if note.frame >= end {
+                break;
+            }
+            if let Some(event) = note.event.tap() {
+                f(note.frame, event);
+            }
+            self.out_notes.finish_to(at + 1);
+        }
+    }
+
+    /// Child: `n` more events dropped (`dropped_events`).
+    pub(crate) fn add_dropped_events(&self, n: u64) {
+        if n > 0 {
+            self.dropped_events.fetch_add(n, Ordering::Release);
+        }
+    }
+
+    /// App: the events the child dropped since the load (`dropped_events`); a wild child's
+    /// word only grows what the app reports.
+    pub(crate) fn dropped_events(&self) -> u64 {
+        self.dropped_events.load(Ordering::Acquire)
     }
 
     /// Child: writes `samples` as the output frames at `start`, before `finish` publishes them.

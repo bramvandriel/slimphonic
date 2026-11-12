@@ -294,7 +294,7 @@ fn a_gestured_plugin_edit_of_a_control_an_add_lane_adjusts_becomes_its_base_as_i
                     .as_any_mut()
                     .downcast_mut::<super::proxy::SandboxedEffect>()
                 {
-                    effect.settle();
+                    effect.pipeline.settle();
                 }
                 adopted.extend(poll(gui(loaded), &controls));
             },

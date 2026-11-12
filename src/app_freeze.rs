@@ -501,6 +501,11 @@ impl SlimphonicApp {
                     .missing()
                     .map(|m| format!("{} is missing", m.display_name))
                     .or_else(|| {
+                        let name = &t.slot.handle()?.display_name;
+                        let failure = t.track.instrument_failure()?;
+                        Some(format!("{name} {}", failure.describe()))
+                    })
+                    .or_else(|| {
                         t.track
                             .effects
                             .snapshot()

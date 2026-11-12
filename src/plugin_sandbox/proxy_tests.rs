@@ -4,7 +4,7 @@
 //! re-run (`tests::host_child_entry`).
 
 use super::link::{self, ControlSpec};
-use super::proxy::SandboxedEffect;
+use super::proxy::{Pipeline, SandboxedEffect};
 use super::tests::prefs_with_sandbox_on;
 use super::wire::CHANNELS;
 use super::{hosting_for, instantiate_effect, Hosting, Policy};
@@ -64,11 +64,12 @@ fn sandboxed(delay: u32) -> Instantiated<Box<dyn Effect>> {
     sandboxed_of(&saturation(), delay, None)
 }
 
-pub(super) fn proxy(effect: &mut Box<dyn Effect>) -> &mut SandboxedEffect {
-    effect
+pub(super) fn proxy(effect: &mut Box<dyn Effect>) -> &mut Pipeline {
+    &mut effect
         .as_any_mut()
         .downcast_mut::<SandboxedEffect>()
         .expect("a sandboxed effect")
+        .pipeline
 }
 
 /// Loud enough to drive the saturation, and a different signal on each channel.
@@ -602,7 +603,7 @@ impl StoppedChild {
         Self(pid)
     }
 
-    pub(super) fn of(loaded: &mut Instantiated<Box<dyn Effect>>) -> Self {
+    pub(super) fn of<P>(loaded: &mut Instantiated<P>) -> Self {
         let gui = loaded
             .native_gui
             .as_deref_mut()

@@ -1084,7 +1084,7 @@ impl EffectSlot {
     /// Why the plugin's own process stopped (`NativeGui::failure`): the slot passes its input
     /// until it is restarted. `None` while it runs, and for a plugin in the app's process.
     pub fn failure(&self) -> Option<crate::plugin_gui::PluginFailure> {
-        self.with_native_gui_mut(|gui| gui.failure()).flatten()
+        self.host.failure()
     }
 
     /// Main thread, once per frame: see `PluginHost::tick`.

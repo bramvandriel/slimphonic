@@ -167,23 +167,22 @@ fn a_stall_longer_than_the_delay_counts_its_late_frames_then_plays_exactly_again
     );
 }
 
-/// A copy of the probe outside the bundled folders, where the user's pref can send it out of
-/// process as any third-party plugin; the folder goes with it.
-struct ThirdPartyProbe {
+/// A copy of a bundled plugin (`crate_dir`'s `file`) outside the bundled folders, where the
+/// user's pref can send it out of process as any third-party plugin; the folder goes with it.
+struct ThirdPartyCopy {
     dir: PathBuf,
     plugin: AnyPluginInfo,
 }
 
-impl ThirdPartyProbe {
-    fn new(name: &str) -> Self {
+impl ThirdPartyCopy {
+    fn new(name: &str, crate_dir: &str, file: &str) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "slimphonic-sandbox-failure-{name}-{}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let copy = dir.join("test_probe.clap");
-        let bundled =
-            crate::plugin_library::bundled_clap("slimphonic_test_probe", "test_probe.clap");
+        let copy = dir.join(file);
+        let bundled = crate::plugin_library::bundled_clap(crate_dir, file);
         std::fs::copy(bundled, &copy).unwrap();
         let info = crate::clap_host::plugins_in_file(&copy)
             .expect("the copy scans")
@@ -195,20 +194,21 @@ impl ThirdPartyProbe {
     }
 }
 
-impl Drop for ThirdPartyProbe {
+impl Drop for ThirdPartyCopy {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
-/// The app on the fake backend with one track whose only effect is the sandboxed probe.
-/// Dropped in field order: the app (and the child) before the probe's folder.
+/// The app on the fake backend with one track whose only effect is the sandboxed probe (or
+/// whose instrument is a sandboxed synth). Dropped in field order: the app (and the child)
+/// before the plugin's folder.
 struct Rig {
     app: SlimphonicApp,
     driver: crate::audio_backend::fake::FakeDriver,
     ctx: egui::Context,
     track: u64,
-    _probe: ThirdPartyProbe,
+    _probe: ThirdPartyCopy,
 }
 
 const SCREEN: egui::Vec2 = egui::vec2(1200.0, 700.0);
@@ -216,16 +216,35 @@ const SCREEN: egui::Vec2 = egui::vec2(1200.0, 700.0);
 impl Rig {
     /// `name` keeps each test's probe folder its own.
     fn new(name: &str) -> Self {
-        let probe = ThirdPartyProbe::new(name);
+        let probe = ThirdPartyCopy::new(name, "slimphonic_test_probe", "test_probe.clap");
+        Self::with(probe, |app, idx, plugin| {
+            let chain = app.tracks[idx].track.clone();
+            app.add_effect_to_chain(&chain.effects, plugin);
+        })
+    }
+
+    /// A copy of the Triadic Synth as the track's instrument.
+    fn with_synth(name: &str) -> Self {
+        let synth = ThirdPartyCopy::new(name, "slimphonic_triadic_synth", "triadic_synth.clap");
+        Self::with(synth, |app, idx, plugin| {
+            app.change_instrument_to_plugin(idx, &plugin.source(), "Synth");
+        })
+    }
+
+    /// The app with `plugin` sent out of process by the user's pref, and one empty instrument
+    /// track that `add` puts it on.
+    fn with(
+        plugin: ThirdPartyCopy,
+        add: impl FnOnce(&mut SlimphonicApp, usize, &AnyPluginInfo),
+    ) -> Self {
         let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);
-        let key = probe.plugin.source().key().expect("a keyed plugin");
+        let key = plugin.plugin.source().key().expect("a keyed plugin");
         app.web_catalog.prefs.set_sandboxed(&key, true).unwrap();
         let idx = app.add_empty_instrument_track();
-        let chain = app.tracks[idx].track.clone();
-        app.add_effect_to_chain(&chain.effects, &probe.plugin);
+        add(&mut app, idx, &plugin.plugin);
         app.select_track(idx);
         let track = app.tracks[idx].id;
         Self {
@@ -233,7 +252,7 @@ impl Rig {
             driver,
             ctx,
             track,
-            _probe: probe,
+            _probe: plugin,
         }
     }
 
@@ -452,4 +471,129 @@ fn a_child_killed_in_the_middle_of_a_save_leaves_the_previous_state_in_the_proje
 
 fn find(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
     crate::ui::panel_probe::find_text(&out.shapes, text)
+}
+
+/// The sandboxed synth's track, sounding, then its child killed: once the check sees it the
+/// instrument is silent, its name pill wears the warning, Freeze is refused, the wrapper bar
+/// shows Restart, and Restart brings it back, sandboxed, from its last good state.
+#[test]
+fn a_crashed_instrument_is_silent_shows_on_its_pill_refuses_freezing_and_restarts() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::with_synth("instrument");
+        crate::headless_frame::draw_viewports_in_the_frame(&rig.ctx);
+        let idx = rig
+            .app
+            .tracks
+            .iter()
+            .position(|t| t.id == rig.track)
+            .unwrap();
+        let handle = rig.app.tracks[idx].track.clone();
+        let sandboxed = || {
+            handle
+                .with_native_gui_mut(|gui| gui.as_sandboxed_mut().is_some())
+                .unwrap_or(false)
+        };
+        assert!(sandboxed(), "the pref sends it out of process");
+        let controls = &rig.app.tracks[idx].slot.handle().unwrap().controls;
+        control(controls, "Sustain").value.set(0.55);
+        // A note on every beat, so one starts soon after the restart.
+        let notes = (0..1_000).map(|beat| crate::audio::PlacedMidiNote {
+            note: 60,
+            start_beat: beat as f32,
+            length_beats: 0.5,
+            velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
+        });
+        handle.set_midi_notes(notes.collect());
+        rig.app.audio.as_ref().unwrap().set_playing(true);
+        let started = Instant::now();
+        while rig.driver.output().iter().all(|s| s.abs() < 0.001) {
+            assert!(started.elapsed() < Duration::from_secs(5), "never sounded");
+            rig.block();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pill = format!("{} {}", crate::ui::icons::WARNING, rig.app.tracks[idx].name);
+        let tracks = |rig: &mut Rig| {
+            let time = rig.ctx.input(|i| i.time) + 0.01;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+                time: Some(time),
+                ..Default::default()
+            };
+            let app = &mut rig.app;
+            crate::headless_frame::run_frame(&rig.ctx, input, |ui| app.draw_central_panel(ui))
+        };
+        assert!(find(&tracks(&mut rig), &pill).is_none(), "no warning yet");
+
+        handle.with_native_gui_mut(|gui| gui.as_sandboxed_mut().unwrap().host().kill());
+        let started = Instant::now();
+        while handle.instrument_failure().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(5), "never noticed");
+            rig.block();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(handle.instrument_failure(), Some(PluginFailure::Crashed));
+        assert_eq!(
+            rig.app.status.text(),
+            Some("Synth crashed; it is now silent. Restart it from its editor window.")
+        );
+        for _ in 0..4 {
+            rig.block();
+            assert!(rig.driver.output().iter().all(|&s| s == 0.0), "silent");
+        }
+        assert!(find(&tracks(&mut rig), &pill).is_some(), "on its name pill");
+
+        rig.app.begin_freeze(&[rig.track], TapPoint::Wet);
+        assert_eq!(rig.app.status.text(), Some("Synth crashed"));
+        assert!(!rig.app.freeze.is_running());
+
+        rig.app.tracks[idx].view.show_editor = true;
+        let notice = format!("{} Synth crashed —", crate::ui::icons::WARNING);
+        let window = |rig: &mut Rig, events| {
+            let time = rig.ctx.input(|i| i.time) + 0.01;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let app = &mut rig.app;
+            crate::headless_frame::run_frame(&rig.ctx, input, |ui| {
+                app.draw_instrument_windows(&ui.ctx().clone())
+            })
+        };
+        window(&mut rig, Vec::new());
+        let bar = window(&mut rig, Vec::new());
+        assert!(find(&bar, &notice).is_some(), "in the wrapper bar");
+        let restart = find(&bar, "Restart").expect("the bar's Restart").center();
+        for pressed in [true, false] {
+            window(
+                &mut rig,
+                vec![
+                    egui::Event::PointerMoved(restart),
+                    egui::Event::PointerButton {
+                        pos: restart,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+
+        assert_eq!(handle.instrument_failure(), None, "a new instance");
+        assert!(sandboxed(), "the pref still sends it out of process");
+        let back = &rig.app.tracks[idx].slot.handle().unwrap().controls;
+        assert_eq!(control(back, "Sustain").value.get(), 0.55, "as it was");
+        let started = Instant::now();
+        while rig.driver.output().iter().all(|s| s.abs() < 0.001) {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "it sounds again"
+            );
+            rig.block();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
 }

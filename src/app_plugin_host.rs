@@ -10,7 +10,7 @@ use crate::audio::DropoutCounters;
 use crate::clap_host::AutomationIndication;
 use crate::effects::EffectControl;
 use crate::parameters::{ParameterId, ParameterOwner};
-use crate::plugin_gui::{PluginTrackInfo, RestartReport, TrackRole};
+use crate::plugin_gui::{ChildNews, PluginTrackInfo, RestartReport, TrackRole};
 use crate::plugin_readouts::ATTENTION_RESTART;
 use crate::{name_color, plugin_log, InstrumentSlot, SlimphonicApp, Track, TrackKind};
 use clap_abi::{
@@ -43,21 +43,9 @@ fn service_slot(
     restarts: &mut Vec<(String, RestartReport, bool)>,
     failures: &mut Vec<String>,
 ) {
-    let news = slot
-        .with_native_gui_mut(|gui| gui.take_child_news())
-        .unwrap_or_default();
-    if let Some(dropouts) = dropouts {
-        let add = |counter: &AtomicU64, n| counter.fetch_add(n, Ordering::Relaxed);
-        add(&dropouts.sandbox_late_frames, news.late_frames);
-        add(&dropouts.sandbox_skipped_calls, news.skipped_calls);
-    }
-    if let Some(failure) = news.failed {
-        failures.push(format!(
-            "{} {}; it now plays dry. Restart it from its slot.",
-            slot.display_name,
-            failure.describe()
-        ));
-    }
+    let news = slot.with_native_gui_mut(|gui| gui.take_child_news());
+    let fallback = "it now plays dry. Restart it from its slot";
+    count_child_news(news, &slot.display_name, fallback, dropouts, failures);
     let bits = slot.readouts.take_attention();
     if bits & !ATTENTION_RESTART != 0 {
         slot.with_native_gui_mut(|gui| gui.service_attention(bits & !ATTENTION_RESTART));
@@ -66,6 +54,27 @@ fn service_slot(
         if let Some(report) = slot.service_restart(heartbeat) {
             restarts.push((slot.display_name.clone(), report, true));
         }
+    }
+}
+
+/// A sandboxed plugin's news (`NativeGui::take_child_news`): what its child lost goes into the
+/// dropout counters, and its failure, once, onto `failures` as "<name> crashed; <fallback>.",
+/// the fallback saying how it sounds now and where Restart is.
+fn count_child_news(
+    news: Option<ChildNews>,
+    name: &str,
+    fallback: &str,
+    dropouts: Option<&DropoutCounters>,
+    failures: &mut Vec<String>,
+) {
+    let news = news.unwrap_or_default();
+    if let Some(dropouts) = dropouts {
+        let add = |counter: &AtomicU64, n| counter.fetch_add(n, Ordering::Relaxed);
+        add(&dropouts.sandbox_late_frames, news.late_frames);
+        add(&dropouts.sandbox_skipped_calls, news.skipped_calls);
+    }
+    if let Some(failure) = news.failed {
+        failures.push(format!("{name} {}; {fallback}.", failure.describe()));
     }
 }
 
@@ -175,6 +184,13 @@ impl SlimphonicApp {
         let mut restarts = Vec::new();
         let mut failures = Vec::new();
         for track in &self.tracks {
+            let name = match track.slot.handle() {
+                Some(handle) => handle.display_name.as_str(),
+                None => track.name.as_str(),
+            };
+            let news = track.track.with_native_gui_mut(|gui| gui.take_child_news());
+            let fallback = "it is now silent. Restart it from its editor window";
+            count_child_news(news, name, fallback, dropouts, &mut failures);
             let bits = track.track.instrument_readouts().take_attention();
             if bits & !ATTENTION_RESTART != 0 {
                 track
@@ -183,11 +199,7 @@ impl SlimphonicApp {
             }
             if bits & ATTENTION_RESTART != 0 {
                 if let Some(report) = track.track.service_instrument_restart(heartbeat) {
-                    let name = match track.slot.handle() {
-                        Some(handle) => handle.display_name.clone(),
-                        None => track.name.clone(),
-                    };
-                    restarts.push((name, report, false));
+                    restarts.push((name.to_string(), report, false));
                 }
             }
             for slot in track.track.effects.snapshot() {

@@ -41,16 +41,17 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_sleep.rs` | `SleepTracker`, `SleepHint`: when the audio half may stop calling a quiet plugin's `process`. |
 | `plugin_source.rs` | `PluginSource`, `SavedPluginState`, `Instantiated` (the plugin, its controls, its `native_gui` and its `PluginFacts`), `detach_effect`/`detach_instrument` (the only downcasts of a freshly loaded plugin): a loaded plugin's identity, saved state and facts, any format. |
 | `plugin_source/facts_tests.rs` | Test-only: `detach_effect`/`detach_instrument` against the fake CLAP plugins and the bundled Gate. |
-| `plugin_sandbox/mod.rs` | Crash-isolated hosting ("Sandbox" below): `hosting_for` (where a plugin runs: the user's `PluginPrefs::sandboxed`, never for a bundled plugin, `Policy::IncludeBundled` for tests), `instantiate_effect` (the app's one effect load: in-process or through the proxy), the host child's entry (`SLIMPHONIC_PLUGIN_HOST`, dispatched in `main` beside the other child modes) and `Host`, which creates the shared block, starts the child, sends it requests and once a second looks at it (`check`: a dead child, or one stuck with work pending, which it kills). |
-| `plugin_sandbox/wire.rs` | The `#[repr(C)]` block the app and the child share: input, sidechain and output rings, the rings of notes (`WireEvent`) and parameter values (`WireParam`) going in and of the plugin's own edits coming back (`WireEdit`), all one `Ring` type; job descriptors (flags, the transport copy, the notes' and values' ranges), the done words, two doorbells, the app's `dead` word; `post` (with a `Replay`), `read_output`, `take_edit`, `wait_done`, `wait_done_end`, `mark_dead` (app), `next_job`, `read_input`, `read_sidechain`, `read_events`, `read_params`, `write_output`, `finish`, `push_edits` (child). |
-| `plugin_sandbox/link.rs` | The socket's messages, length-prefixed JSON, each request numbered and its reply repeating the number: `Request::Instantiate(Load)` / `Reply::Instantiated(Loaded)`, `SaveState { after }` / `State`, `Controls` / `Controls`, `RenderOffline` / `RenderSwitched`; `ControlSpec` (a control's name, value, range, default, module, flags and steps; `apply_to` re-declares a control); `send`, `recv`. |
-| `plugin_sandbox/proxy.rs` | `SandboxedEffect`: the effect the chain holds for a sandboxed plugin; walks the controls (`ParamMirror::queue_pending`, every stamped one again: `for_each_heard`) and posts each call with its values, transport, notes and sidechain, plays the output `D` frames late (`D` grows to a longer call; offline it waits for the child), voids what is in flight at a reset or after a skipped stretch, posts values alone in a job of no frames for a skipped slot or a save with no stream, maps a stream that is not stereo onto the wire's stereo, plays its input once the block is dead. `ParamLink`: what both halves know of the parameters (what was last posted, when, and what the child's controls hold); `Shared`: the delay and the losses the audio half publishes. `proxy::instantiate_effect` starts a child and loads the plugin in it. |
+| `plugin_sandbox/mod.rs` | Crash-isolated hosting ("Sandbox" below): `hosting_for` (where a plugin runs: the user's `PluginPrefs::sandboxed`, never for a bundled plugin, `Policy::IncludeBundled` for tests), `instantiate_effect` and `instantiate_instrument` (the app's one effect load and one instrument load: in-process or through the proxy), the host child's entry (`SLIMPHONIC_PLUGIN_HOST`, dispatched in `main` beside the other child modes) and `Host`, which creates the shared block, starts the child, sends it requests and once a second looks at it (`check`: a dead child, or one stuck with work pending, which it kills). |
+| `plugin_sandbox/wire.rs` | The `#[repr(C)]` block the app and the child share: input, sidechain and output rings, the rings of notes (`WireEvent`, with its `live` flag) and parameter values (`WireParam`) going in and of the plugin's own edits (`WireEdit`) and notes (`WireNote`: a `WireEvent` and its output frame) coming back, all one `Ring` type, and the child's count of dropped events; job descriptors (flags, the transport copy, the notes' and values' ranges), the done words, two doorbells, the app's `dead` word; `post` (with a `Replay`), `read_output`, `take_edit`, `wait_done`, `wait_done_end`, `mark_dead`, `take_notes`, `dropped_events` (app), `next_job`, `read_input`, `read_sidechain`, `read_events`, `read_params`, `write_output`, `finish`, `push_edits`, `push_note`, `add_dropped_events` (child). |
+| `plugin_sandbox/link.rs` | The socket's messages, length-prefixed JSON, each request numbered and its reply repeating the number: `Request::Instantiate(Load)` (its `PluginKind`: effect or instrument) / `Reply::Instantiated(Loaded)`, `SaveState { after }` / `State`, `Controls` / `Controls`, `RenderOffline` / `RenderSwitched`; `ControlSpec` (a control's name, value, range, default, module, flags and steps; `apply_to` re-declares a control); `send`, `recv`. |
+| `plugin_sandbox/proxy.rs` | `Pipeline`, what both proxies run: walks the controls (`ParamMirror::queue_pending`, every stamped one again: `for_each_heard`) and posts each call with its values, transport, notes and sidechain, plays the output `D` frames late (`D` grows to a longer call; offline it waits for the child), voids what is in flight at a reset or after a skipped stretch, posts values alone in a job of no frames for a skipped slot or a save with no stream, maps a stream that is not stereo onto the wire's stereo, plays its input once the block is dead, keeps the notes the plugin sent with the frames it played (`take_output_events`) and counts the events refused (`take_dropped_events`). `SandboxedEffect` (the effect the chain holds for a sandboxed plugin) and `SandboxedInstrument` (the instrument a track holds: its event calls queued as the in-process instrument admits them, silence posted as its input, the output added at the call's gains, silent when void or dead) wrap it. `ParamLink`: what both halves know of the parameters (what was last posted, when, and what the child's controls hold); `Shared`: the delay and the losses the audio half publishes. `proxy::instantiate_effect` and `instantiate_instrument` start a child and load the plugin in it as that kind. |
 | `plugin_sandbox/gui.rs` | `SandboxedGui`: the slot's `NativeGui` for a sandboxed plugin, owning the child; adopts the plugin's own edits by the in-process rules unless the app sent the control a value since, re-declares the controls after a rescan, reports the plugin's latency plus `D`, forwards the render-mode switch, waits for parameter delivery and saves through the child with the last good state as the fallback; its `tick` runs `Host::check`, and `take_child_news` hands the losses and a failure to the per-frame pass. |
-| `plugin_sandbox/child.rs` | The child's life: map the block received on fd 0, run the job loop on an audio thread (each job writes the app's values into the controls, then is replayed on the hosted effect as the chain called it: `set_transport`, `set_notes`, `process_with_sidechain`, waiting while the main thread holds the effect's lock; an echo with a set spin while nothing is hosted), serve requests on the main thread and between them run the plugin's main-thread chores and report what it moved itself (`SharedControls::report`), leave when the socket closes. |
-| `plugin_sandbox/child_tests.rs` | Test-only: the child's job loop in this process: a job that finds the hosted effect locked waits for it and delivers its values and notes. |
+| `plugin_sandbox/child.rs` | The child's life: map the block received on fd 0, host the plugin as the request's kind (`Plugin`: an effect or an instrument), run the job loop on an audio thread (each job writes the app's values into the controls, then is replayed on the hosted plugin as the app called it: an effect's `set_transport`, `set_notes`, `process_with_sidechain`, an instrument's event calls and `render`, waiting while the main thread holds the plugin's lock; the notes the plugin sends go back stamped with their frame, `notes_to_app`; an echo with a set spin while nothing is hosted), serve requests on the main thread and between them run the plugin's main-thread chores and report what it moved itself (`SharedControls::report`), leave when the socket closes. |
+| `plugin_sandbox/child_tests.rs` | Test-only: the child's job loop in this process: a job that finds the hosted effect locked waits for it and delivers its values and notes; the fake CLAP instrument's echoed notes reach a `SandboxedInstrument` on the same block on their own frame, `D` late. |
+| `plugin_sandbox/instrument_tests.rs` | Test-only: a sandboxed Triadic Synth against in-process: a note starts on its own frame `D` late; mid-call events match a call split at their frames; notes on ragged offsets, an expression, a live controller and pitch bends across a tempo ramp, a seek and loop wraps in calls of 64/256/37/256/200 are bit for bit the in-process output `D` late; a note-on stalled across its note-off is silent one block after the child recovers; no allocation or wait over 1,000 blocks of notes, and silence with the child gone. |
 | `plugin_sandbox/tests.rs` | Test-only: doorbell, block, note-event round trip, echo, `PDEATHSIG` and `kill` tests; the child half is `host_child_entry`; the ignored `bench_sandbox` and `bench_smoke_song_sandboxed`. |
-| `plugin_sandbox/engine_tests.rs` | Test-only: a sandboxed Saturation in the engine on the fake backend against in-process: delay compensation keeps it sample-aligned with an in-process track (freewheeling, so exact), an Export and a Freeze come out bit for bit the same, a child killed before a render fails it by name in about 2 s, one that crashes in an Export fails it at the next check, graph workers 0 to 3 render it as the serial mix. |
-| `plugin_sandbox/failure_tests.rs` | Test-only: the probe's Crash, Hang and Stall in its child: a crash plays the input at the same latency and is named at the next check; a hang is killed 2 to 3 s after its last finished job; a stall counts its late frames, then plays exactly again; in the app a crash shows in the slot and the wrapper bar, stops adding to the dropout counters once flagged, refuses Freeze and Bake, and Restart brings the plugin back, sandboxed, from its last good state; a child killed in the middle of a project save leaves the previous state bytes in the project and in the undo entry of the effect's removal. |
+| `plugin_sandbox/engine_tests.rs` | Test-only: a sandboxed Saturation, and a sandboxed Triadic Synth playing notes, in the engine on the fake backend against in-process: delay compensation keeps each sample-aligned with an in-process track (freewheeling, so exact), an Export (and the effect's Freeze) comes out bit for bit the same, a child killed before a render fails it by name in about 2 s, one that crashes in an Export fails it at the next check, graph workers 0 to 3 render it as the serial mix. |
+| `plugin_sandbox/failure_tests.rs` | Test-only: the probe's Crash, Hang and Stall in its child: a crash plays the input at the same latency and is named at the next check; a sandboxed synth whose child is killed goes silent, wears ⚠ on its name pill, refuses Freeze and restarts from its wrapper bar; a hang is killed 2 to 3 s after its last finished job; a stall counts its late frames, then plays exactly again; in the app a crash shows in the slot and the wrapper bar, stops adding to the dropout counters once flagged, refuses Freeze and Bake, and Restart brings the plugin back, sandboxed, from its last good state; a child killed in the middle of a project save leaves the previous state bytes in the project and in the undo entry of the effect's removal. |
 | `plugin_sandbox/param_tests.rs` | Test-only: a sandboxed plugin's parameters against in-process: Absolute and Add lane automation (a steady offset, its end on the same block, a knob turned under a lane that ends at no offset) and a knob moved between calls, exact shifted by `D`; the probe's own edit adopted, an edit older than a value sent since declined, a gestured edit of an adjusted control becoming the base, a rescan re-declaring the controls; a save right after an edit, with no stream, and with the child stopped (the last good state in about 2 s); no allocation or wait with values moving both ways; a full parameter ring skipping. |
 | `plugin_sandbox/proxy_tests.rs` | Test-only: sandboxed plugins against the in-process ones, shifted by `D` (Saturation at 64, 256 and ragged calls, a three-channel stream, un-bypass or unmute, unfreeze and Stop playing nothing from before the gap; Wummsgeber across tempo changes, a seek and loop wraps; a Compressor keyed by a sidechain; the Triadic Synth playing `set_notes`), no allocation or wait over 1,000 blocks with all of it flowing, a full ring of notes skipping, a note-on whose note-off fell in refused calls silent one block after the stopped child runs again, no allocation or wait across that gap (`StoppedChild`: a SIGSTOPped child), the controls and latency of the reply, `D` growing once with one gap, not counted. |
 | `plugin_sandbox/bench.rs` | Test-only: the `[sandbox-bench]` rows (parent call, child overhead, doorbell, spawn, misses, loaded); run alone with `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`. `smoke_song`: the smoke song with 16 bundled effects sandboxed, pumped at real-time pace in 256-frame blocks, prints `sandbox_late_frames` (`bench_smoke_song_sandboxed`). |
@@ -552,12 +553,13 @@ alone force out with `Policy::IncludeBundled`) runs in a host child of its own: 
 under `SLIMPHONIC_PLUGIN_HOST`, killed and reaped when its proxy drops, and killed by the
 kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.PluginSandbox.md`.
 
-- **Load.** `app_tracks::instantiate_effect_slot`, the funnel for adding, reloading, undo
-  and project load, asks `hosting_for` and calls `plugin_sandbox::instantiate_effect`. The
-  sandboxed arm starts a child and sends `Request::Instantiate` (source, sample rate, most
-  frames per call, channels, the encoded state); the child runs the same
-  `PluginSource::instantiate_effect` on its main thread and answers with every control's
-  declaration (`ControlSpec`), the plugin's latency and whether the state was refused.
+- **Load.** `app_tracks::instantiate_effect_slot` and `try_load_instrument_onto_track`, the
+  funnels for adding, reloading, undo and project load, ask `hosting_for` (`hosting_of`) and
+  call `plugin_sandbox::instantiate_effect` / `instantiate_instrument`. The sandboxed arm starts
+  a child and sends `Request::Instantiate` (the kind, source, sample rate, most frames per call,
+  channels, the encoded state); the child runs the same `PluginSource::instantiate_effect` (or
+  `_instrument`) on its main thread and answers with every control's declaration
+  (`ControlSpec`), the plugin's latency and whether the state was refused.
 - **Audio.** `SandboxedEffect::process_with_sidechain` copies the call's input into the shared
   input ring at ring position `w` (the sidechain, when there is one, into the sidechain ring
   beside it), rings the doorbell, and plays the output ring's `[w - D, w - D + n)`
@@ -589,8 +591,31 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
   leaves no note hanging. Values need no snapshot: a refused walk's values stay pending, so that
   job carries every one that moved, and a reset keeps a plugin's values; nothing in-process keeps
   an effect's controller or pitch-bend state, so none is re-sent. A job posted but finished late
-  is no gap: its notes reach the plugin, only its audio plays as input. The notes a plugin
-  sends back are meant for a second ring of the same `WireEvent`s (instruments' unit).
+  is no gap: its notes reach the plugin, only its audio plays as input.
+- **Instruments.** `SandboxedInstrument` runs the same `Pipeline`: its event calls
+  (`note_on_at`, `note_off_at`, `note_expression_at`, `control_change_at`, `pitch_bend_at`, with
+  their offsets, channels and `live` flags) are queued as `WireEvent`s under the in-process
+  instrument's admission rule (`note_input::admit`, refusals counted), and `render` posts them
+  with the transport and silence as the call's input; the child replays them in order
+  (`TapEvent::replay`) and renders at unity into that silence, and the proxy adds what came back
+  `D` frames later into the track at the call's gains, mapped as `ClapInstrument` maps stereo onto
+  the stream. Void frames, and every frame once the child is dead, add silence. `reset` drops the
+  queued events but note-offs, as in-process, then voids; the child's instrument ends its own
+  notes in its reset, and after a gap the child also ends every note it holds (`HeldNotes`).
+  `take_dropped_events`, which the audio thread calls after `render`, adds the proxy's refusals to
+  the child's count (`Wire::dropped_events`: the hosted instrument's own and note-out overflow).
+  `param_cells` are the app's controls' cells, so automation writes the values the walk sends.
+  The track's instrument latency is `SandboxedGui`'s L + D, so delay compensation lines the track
+  up. A sample (the bundled Sampler's, never sandboxed outside tests) is not forwarded.
+- **Notes out.** The child sets the hosted plugin's `PluginReadouts::note_out` sink at the load
+  (`notes_to_app`): every CLAP `out_events` NOTE_ON, NOTE_OFF, NOTE_EXPRESSION and MIDI event
+  (`note_events::tap_of_output_event`), from an effect or an instrument, goes into the ring of
+  notes coming back, stamped with its output frame (the call's first frame plus its time). The
+  proxy, after reading a call's output, takes the notes with frames before what it played back;
+  one with a void or late frame is dropped with its audio, the rest wait, offset into that call,
+  for `Pipeline::take_output_events`: `D` frames after the input that made them, as the audio.
+  In the app's process `note_out` has no sink and the events are dropped: plugin MIDI-out plugs
+  its sink in there, and takes a sandboxed plugin's from `take_output_events`.
 - **Latency and offline.** The slot's latency is the plugin's own plus `D`
   (`SandboxedGui::query_latency`; a grown `D` republishes through `latency_if_due`), so delay
   compensation lines a sandboxed effect up exactly as any latent plugin, and Export, Freeze and
@@ -652,22 +677,27 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
   the child ends at once, the proxy posts nothing and plays its input, and a render or freewheel
   block names the plugin at once (`note_stalled_plugin`) instead of after 2 s. The slot keeps its
   latency (L + D), `save_state` answers the last good state without asking, and
-  `NativeGui::failure` is what the look reads ("⚠ Reverb crashed —" and Restart, in the slot
-  and the wrapper bar: `missing_plugin_ui::failed_notice`). Restart is `MissingAction::Restart`,
-  the wrapper's "Reload plugin" (`reload_effect`): same slot id, automation, links and editor,
-  from the last good state, back in a child since the pref is unchanged. The per-frame
-  `service_plugin_callbacks` takes each slot's `take_child_news`: frames played as input
+  `NativeGui::failure` (`PluginHost::failure`) is what the look reads ("⚠ Reverb crashed —" and
+  Restart, in the slot and the wrapper bar: `missing_plugin_ui::failed_notice`; for an instrument
+  a ⚠ on the track's name pill, whose hover says so, and the notice in its wrapper bar). Restart
+  is `MissingAction::Restart`, the wrapper's "Reload plugin" (`reload_effect`,
+  `reload_instrument`): same slot id, automation, links and editor, from the last good state,
+  back in a child since the pref is unchanged. A crashed instrument is silent, and
+  `refuse_for_missing_plugin` refuses Freeze and Bake for it as for a crashed slot. The per-frame
+  `service_plugin_callbacks` takes each slot's and each instrument's `take_child_news`: frames played as input
   because the live child was late go into `sandbox_late_frames` and calls not posted into
   `sandbox_skipped_calls` (both in `dropout_total` and the `[smoke]` line; priming, a reset,
   `D` growing and a dead child's slot are not counted, so a crashed slot left alone does not
   bury real losses), and the failure, once, into the Status bar: "Reverb crashed; it
-  now plays dry. Restart it from its slot." The probe's fault parameters (Crash, Hang, Stall)
+  now plays dry. Restart it from its slot." ("Synth crashed; it is now silent. Restart it from
+  its editor window." for an instrument). The probe's fault parameters (Crash, Hang, Stall)
   act only inside a host child; a test child turns its core dumps off.
-- **Not forwarded yet:** the notes the plugin sends, the plugin's window and the other
-  `NativeGui` rows (they keep the trait's defaults: no editor, no text), restarts and a rescan
-  that changes the parameter count (the request stays owed in the child), a cleared parameter's
-  automation, readouts and `cpu_load`, `reactivate` (a sample-rate change voids and resets, but
-  keeps the child at its load rate). Instruments always load in-process.
+- **Not forwarded yet:** a VST3 plugin's output events (the hosts pass no output event list,
+  so a sandboxed VST3 sends no notes back), the plugin's window and the other `NativeGui` rows
+  (they keep the trait's defaults: no editor, no text), restarts and a rescan that changes the
+  parameter count (the request stays owed in the child), a cleared parameter's automation,
+  readouts (the Sampler's playhead, meters) and `cpu_load`, `reactivate` (a sample-rate change
+  voids and resets, but keeps the child at its load rate), and an instrument's sample.
 
 ## 13. Diagnosing a live-reported plugin-hosting segfault
 

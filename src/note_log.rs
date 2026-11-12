@@ -46,58 +46,58 @@ pub struct TapEvent {
 }
 
 impl TapEvent {
-    /// The note-off that ends a held note at a block's first frame, for a note whose own
-    /// note-off will not come (a muted or rerouted source, a gap in a sandboxed plugin's jobs).
-    pub fn release(channel: u8, key: u8) -> Self {
+    /// An event with no note id.
+    pub fn new(kind: TapKind, key: u8, channel: u8, a: f32, offset_frames: u32) -> Self {
         Self {
-            kind: TapKind::NoteOff,
+            kind,
             key,
             channel,
             note_id: -1,
-            a: 0.0,
+            a,
             b: 0.0,
-            offset_frames: 0,
+            offset_frames,
         }
     }
 
-    /// Hands the event to `instrument` as the scheduler would have.
-    #[cfg(test)]
-    pub fn replay(&self, instrument: &mut dyn Instrument) {
+    /// The note-off that ends a held note at a block's first frame, for a note whose own
+    /// note-off will not come (a muted or rerouted source, a gap in a sandboxed plugin's jobs).
+    pub fn release(channel: u8, key: u8) -> Self {
+        Self::new(TapKind::NoteOff, key, channel, 0.0, 0)
+    }
+
+    /// Hands the event to `instrument` as the scheduler would have; `live` as
+    /// `Instrument::note_on_at`'s (a sandboxed instrument's child replays its calls so).
+    pub fn replay(&self, instrument: &mut dyn Instrument, live: bool) {
+        let (key, channel, at) = (self.key, self.channel, self.offset_frames);
         match self.kind {
-            TapKind::NoteOn => instrument.note_on_at(
-                self.key,
-                self.a as u8,
-                self.channel,
-                self.offset_frames,
-                false,
-            ),
-            TapKind::NoteOff => instrument.note_off_at(
-                self.key,
-                self.a as u8,
-                self.channel,
-                self.offset_frames,
-                false,
-            ),
-            TapKind::Expression(kind) => instrument.note_expression_at(
-                self.key,
-                self.channel,
-                self.note_id,
-                kind,
-                self.a,
-                self.offset_frames,
-                false,
-            ),
-            TapKind::ControlChange => instrument.control_change_at(
-                self.key,
-                self.a as u8,
-                self.channel,
-                self.offset_frames,
-                false,
-            ),
-            TapKind::PitchBend => {
-                instrument.pitch_bend_at(self.a as u16, self.channel, self.offset_frames, false)
+            TapKind::NoteOn => instrument.note_on_at(key, self.a as u8, channel, at, live),
+            TapKind::NoteOff => instrument.note_off_at(key, self.a as u8, channel, at, live),
+            TapKind::Expression(kind) => {
+                instrument.note_expression_at(key, channel, self.note_id, kind, self.a, at, live)
             }
+            TapKind::ControlChange => {
+                instrument.control_change_at(key, self.a as u8, channel, at, live)
+            }
+            TapKind::PitchBend => instrument.pitch_bend_at(self.a as u16, channel, at, live),
         }
+    }
+
+    /// Three raw MIDI bytes at `offset_frames` as an event: a note on or off, a controller or
+    /// a pitch bend; `None` for any other message.
+    pub fn from_midi(data: [u8; 3], offset_frames: u32) -> Option<Self> {
+        let (status, d1, d2) = (data[0] & 0xF0, data[1] & 0x7F, data[2] & 0x7F);
+        let (kind, key, a) = match status {
+            0x90 if d2 > 0 => (TapKind::NoteOn, d1, f32::from(d2)),
+            0x80 | 0x90 => (TapKind::NoteOff, d1, f32::from(d2)),
+            0xB0 => (TapKind::ControlChange, d1, f32::from(d2)),
+            0xE0 => (
+                TapKind::PitchBend,
+                0,
+                f32::from(u16::from(d1) | u16::from(d2) << 7),
+            ),
+            _ => return None,
+        };
+        Some(Self::new(kind, key, data[0] & 0x0F, a, offset_frames))
     }
 }
 
@@ -147,18 +147,6 @@ impl<'a> RecordingSink<'a> {
             self.dropped += 1;
         }
     }
-
-    fn event(kind: TapKind, key: u8, channel: u8, a: f32, offset_frames: u32) -> TapEvent {
-        TapEvent {
-            kind,
-            key,
-            channel,
-            note_id: -1,
-            a,
-            b: 0.0,
-            offset_frames,
-        }
-    }
 }
 
 impl Instrument for RecordingSink<'_> {
@@ -166,21 +154,21 @@ impl Instrument for RecordingSink<'_> {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.note_on(note, velocity);
         }
-        self.push(Self::event(TapKind::NoteOn, note, 0, velocity as f32, 0));
+        self.push(TapEvent::new(TapKind::NoteOn, note, 0, velocity as f32, 0));
     }
 
     fn note_off(&mut self, note: u8) {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.note_off(note);
         }
-        self.push(Self::event(TapKind::NoteOff, note, 0, 0.0, 0));
+        self.push(TapEvent::new(TapKind::NoteOff, note, 0, 0.0, 0));
     }
 
     fn note_on_at(&mut self, note: u8, velocity: u8, channel: u8, offset_frames: u32, live: bool) {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.note_on_at(note, velocity, channel, offset_frames, live);
         }
-        self.push(Self::event(
+        self.push(TapEvent::new(
             TapKind::NoteOn,
             note,
             channel,
@@ -193,7 +181,7 @@ impl Instrument for RecordingSink<'_> {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.note_off_at(note, velocity, channel, offset_frames, live);
         }
-        self.push(Self::event(
+        self.push(TapEvent::new(
             TapKind::NoteOff,
             note,
             channel,
@@ -215,7 +203,7 @@ impl Instrument for RecordingSink<'_> {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.note_expression_at(note, channel, note_id, kind, value, offset_frames, live);
         }
-        let mut event = Self::event(
+        let mut event = TapEvent::new(
             TapKind::Expression(kind),
             note,
             channel,
@@ -230,14 +218,26 @@ impl Instrument for RecordingSink<'_> {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.control_change(cc, value);
         }
-        self.push(Self::event(TapKind::ControlChange, cc, 0, value as f32, 0));
+        self.push(TapEvent::new(
+            TapKind::ControlChange,
+            cc,
+            0,
+            value as f32,
+            0,
+        ));
     }
 
     fn pitch_bend(&mut self, value_14bit: u16) {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.pitch_bend(value_14bit);
         }
-        self.push(Self::event(TapKind::PitchBend, 0, 0, value_14bit as f32, 0));
+        self.push(TapEvent::new(
+            TapKind::PitchBend,
+            0,
+            0,
+            value_14bit as f32,
+            0,
+        ));
     }
 
     fn control_change_at(
@@ -251,7 +251,7 @@ impl Instrument for RecordingSink<'_> {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.control_change_at(cc, value, channel, offset_frames, live);
         }
-        self.push(Self::event(
+        self.push(TapEvent::new(
             TapKind::ControlChange,
             cc,
             channel,
@@ -264,7 +264,7 @@ impl Instrument for RecordingSink<'_> {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.pitch_bend_at(value_14bit, channel, offset_frames, live);
         }
-        self.push(Self::event(
+        self.push(TapEvent::new(
             TapKind::PitchBend,
             0,
             channel,

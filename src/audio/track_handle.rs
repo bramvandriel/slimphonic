@@ -1006,6 +1006,12 @@ impl TrackHandle {
             .unwrap_or_default()
     }
 
+    /// Why the instrument's own process stopped (`NativeGui::failure`): it is silent until it
+    /// is restarted. `None` while it runs, and for an instrument in the app's process.
+    pub fn instrument_failure(&self) -> Option<crate::plugin_gui::PluginFailure> {
+        self.host.failure()
+    }
+
     /// The instrument's latency as the audio thread reads it.
     pub fn instrument_latency(&self) -> u32 {
         self.instrument_latency.load(Ordering::Relaxed)

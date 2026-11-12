@@ -96,6 +96,19 @@ pub(crate) struct Instantiated<P> {
     pub facts: PluginFacts,
 }
 
+impl<P> Instantiated<P> {
+    /// The same load, its plugin turned into `Q` (a sandbox child hosts either kind as one).
+    pub(crate) fn map<Q>(self, f: impl FnOnce(P) -> Q) -> Instantiated<Q> {
+        Instantiated {
+            plugin: f(self.plugin),
+            controls: self.controls,
+            state_refused: self.state_refused,
+            native_gui: self.native_gui,
+            facts: self.facts,
+        }
+    }
+}
+
 /// What the app asks a loaded plugin before it is published, answered where the format is
 /// known so nothing above `PluginSource::instantiate_*` names a concrete plugin type. A fact
 /// a format or a plugin kind does not give stays at its default (`false`, silent readouts).

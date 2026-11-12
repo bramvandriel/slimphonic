@@ -107,7 +107,8 @@ pub(super) unsafe extern "C" fn events_get(
 /// drag costs one read per frame rather than a pass over every param.
 /// The value and the plugin's gesture state go to `PluginReadouts::param_value_event`
 /// too: while an automation adjusts the param, only an edit inside a gesture counts.
-/// Note-end and other events are still discarded.
+/// Notes and MIDI go to `PluginReadouts::note_out` (dropped in the app's process until plugin
+/// MIDI-out has a sink there); note-end and other events are discarded.
 pub(super) unsafe extern "C" fn out_events_try_push(
     list: *const ClapOutputEvents,
     event: *const ClapEventHeader,
@@ -141,7 +142,11 @@ pub(super) unsafe extern "C" fn out_events_try_push(
                 header.event_type == CLAP_EVENT_PARAM_GESTURE_BEGIN,
             );
         }
-        _ => {}
+        _ => {
+            if let Some(event) = super::note_events::tap_of_output_event(header) {
+                (*ctx).note_out(&event);
+            }
+        }
     }
     true
 }

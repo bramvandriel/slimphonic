@@ -218,6 +218,24 @@ pub(super) fn track_shows_mute_solo(kind: crate::TrackKind) -> bool {
     kind != crate::TrackKind::Automation
 }
 
+/// Why the track's instrument is not playing, for its name pill's ⚠ and hover: missing, or
+/// its sandboxed process died.
+fn instrument_trouble(track: &crate::Track) -> Option<String> {
+    if let Some(missing) = track.slot.missing() {
+        return Some(format!(
+            "{} is missing: {}",
+            missing.display_name,
+            missing.reason.describe()
+        ));
+    }
+    let name = &track.slot.handle()?.display_name;
+    let failure = track.track.instrument_failure()?;
+    Some(format!(
+        "{name} {}; it is silent until restarted from its editor window",
+        failure.describe()
+    ))
+}
+
 /// The shared track-row name button every `TrackKind` renders through: a
 /// `[NAME_COL_WIDTH, KNOB_SIZE]` pill in `PillStyle::TRACK` (bare while unselected, so the
 /// row's tint shows; filled with `highlight` while `selected`). What a click does is the
@@ -230,8 +248,8 @@ pub(super) fn draw_track_name_button(
     // The ❄'s hover text when the track is frozen (`Track::freeze_hover`),
     // and whether it is out of date (the ❄ then wears the warning colour).
     frozen: Option<(String, bool)>,
-    // The reason the track's instrument is missing (the hover); the name then
-    // wears a ⚠ in the warning colour.
+    // Why the track's instrument is not playing (the hover): missing, or crashed. The name
+    // then wears a ⚠ in the warning colour.
     missing: Option<String>,
 ) -> egui::Response {
     name_pill(ui, true, selected, highlight, label, frozen, missing)
@@ -1045,10 +1063,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track
                 .freeze_hover()
                 .map(|hover| (hover, track.is_frozen_stale())),
-            track
-                .slot
-                .missing()
-                .map(|m| format!("{} is missing: {}", m.display_name, m.reason.describe())),
+            instrument_trouble(track),
         );
         let name_response = name_drag(i, track.id, name_response, row);
         // An empty Instrument track's name button picks a

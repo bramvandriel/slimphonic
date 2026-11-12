@@ -2,8 +2,9 @@
 
 Loaded when a file under `src/plugin_sandbox/` is read. Crash-isolated hosting: a third-party
 plugin the user sends out of process runs in a host child (our own binary under
-`SLIMPHONIC_PLUGIN_HOST`); the app keeps a proxy (`SandboxedEffect`, the audio half) and
-`SandboxedGui` (the `NativeGui`, which owns the child). The output is the in-process output `D`
+`SLIMPHONIC_PLUGIN_HOST`); the app keeps a proxy (`SandboxedEffect` or `SandboxedInstrument`,
+the audio half, both running one `Pipeline`) and `SandboxedGui` (the `NativeGui`, which owns the
+child). The output is the in-process output `D`
 frames late, bit for bit. **The full mechanism, rule by rule, is `docs/plugin-hosting.md`
 "Sandbox"** (Map rows too); read the bullet for what you change. The plan, with what each unit
 builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-keeps).
@@ -15,35 +16,46 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
   never make the app copy outside the mapping.
 - The proxy's audio half allocates, frees, locks and waits on nothing (a render's bounded
   `wait_done_end` aside). `src/audio/CLAUDE.md` "Real-time rules" bind it.
-- `D` only grows. Void frames (below `void_until`) of an effect keep the input in place.
+- `D` only grows. Void frames (below `void_until`) of an effect keep the input in place; an
+  instrument's add silence. A note the plugin sends goes with its frame: void or late, it is
+  dropped with that frame's audio.
 - One request/reply channel (`link.rs`, numbered, 2 s fallback); never a second channel.
 - A spawn happens on the GUI thread only (`PR_SET_PDEATHSIG` follows the spawning thread), through
   `web_catalog::tools::spawn_plugin_host`; OS calls stay in `src/platform/`.
 
 ## Where the app touches it
 
-- Load: `app_tracks::instantiate_effect_slot` → `hosting_for` → `plugin_sandbox::instantiate_effect`.
-- Per frame: `app_plugin_host.rs` `service_slot` (`take_child_news`, the failure line) and
+- Load: `app_tracks::instantiate_effect_slot` / `try_load_instrument_onto_track` → `hosting_of`
+  (`hosting_for`) → `plugin_sandbox::instantiate_effect` / `instantiate_instrument`.
+- Per frame: `app_plugin_host.rs` `service_plugin_callbacks` (`count_child_news` for each slot and
+  instrument: the losses, the failure line) and
   `app_tracks.rs` `poll_plugin_params` (edits back through `SandboxedGui`).
 - Render: `audio/render.rs` `RenderSink::block` / `progress.fail`; `audio::note_stalled_plugin`.
 - Stop / reactivate: `EffectChain::apply_panic` / `reactivate_all` (`effects.rs`).
-- Notes: `HeldNotes`, `push_tap_events` (`clap_host/note_events.rs`), `note_input.rs`.
+- Notes: `HeldNotes`, `push_tap_events` (`clap_host/note_events.rs`), `note_input.rs`,
+  `TapEvent::replay` (an instrument's calls in the child). Notes out: `PluginReadouts::note_out`,
+  filled by `clap_host/events.rs` `out_events_try_push` (`tap_of_output_event`).
 - Saves: `EffectSlot::save_state`, `plugin_host.rs` `save_state`, `app_project_io.rs` `plugin_to_data`.
 - The failure look reuses the missing-plugin UI (`ui/missing_plugin_ui.rs` `failed_notice`,
-  `MissingAction::Restart`).
+  `MissingAction::Restart`): the slot, the wrapper bars, an instrument's name pill
+  (`ui/tracks/header.rs` `instrument_trouble`); `PluginHost::failure`; Freeze and Bake refuse in
+  `app_freeze.rs` `refuse_for_missing_plugin`.
 
 ## Testing
 
 - Force a bundled plugin out with `hosting_for(.., Policy::IncludeBundled)`; production never
   sandboxes a bundled plugin.
 - Rigs: `proxy_tests.rs` (`pub(super)` helpers: load sandboxed and in-process side by side, run
-  ragged calls, compare shifted by `D`), `param_tests.rs`, `engine_tests.rs` (`AudioEngine` on
-  `FakeBackend`, `FakeDriver::set_freewheeling`), `failure_tests.rs` (`Rig::new(name)`: the real app
-  with a temp copy of the probe; `StoppedChild` guard for SIGSTOP/SIGCONT), `child_tests.rs`
-  (`run_job`: one job in the child without its loop).
+  ragged calls, compare shifted by `D`), `instrument_tests.rs` (the same for instruments: `play`,
+  `pipeline`), `param_tests.rs`, `engine_tests.rs` (`AudioEngine` on `FakeBackend`,
+  `FakeDriver::set_freewheeling`; `synth_track`), `failure_tests.rs` (`Rig::new(name)`: the real
+  app with a temp copy of the probe; `Rig::with_synth(name)` with a temp copy of the Triadic Synth
+  as the instrument; `StoppedChild` guard for SIGSTOP/SIGCONT), `child_tests.rs` (`run_job`: one
+  job in the child without its loop; a `Pipeline` built on a bare `Wire` beside it).
 - Plugins that exercise a path: Wummsgeber (transport, tempo ramp, loop wraps), Compressor
-  (sidechain: its hidden "Sidechain" switch is set through a state), Triadic Synth loaded as an
-  effect (notes), Saturation (plain audio, Drive/Tone for automation), `slimphonic_test_probe`
+  (sidechain: its hidden "Sidechain" switch is set through a state), Triadic Synth (an
+  instrument; loaded as an effect, notes), the fake CLAP plugin (`FakeState::echo_notes`: notes
+  out), Saturation (plain audio, Drive/Tone for automation), `slimphonic_test_probe`
   (Self Edit, Crash, Hang, Stall: the fault triggers act only inside a host child).
 - Test children turn their core dumps off (`tests::host_child_entry`). Use
   `waitpid(WUNTRACED)` after a SIGSTOP before relying on the stop.
