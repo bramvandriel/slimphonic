@@ -15,16 +15,16 @@ use crate::note_log::{TapEvent, TapKind};
 use crate::plugin_source::{Instantiated, PluginSource, SavedPluginState};
 use std::time::{Duration, Instant};
 
-const RATE: u32 = 48_000;
+pub(super) const RATE: u32 = 48_000;
 
 /// Ragged call sizes, as a stream with a changing quantum gives them.
-const RAGGED: [usize; 5] = [64, 256, 37, 256, 200];
+pub(super) const RAGGED: [usize; 5] = [64, 256, 37, 256, 200];
 
-fn bundled(dir: &str, file: &str, id: &str) -> PluginSource {
+pub(super) fn bundled(dir: &str, file: &str, id: &str) -> PluginSource {
     PluginSource::clap(&crate::plugin_library::bundled_clap(dir, file), id)
 }
 
-fn saturation() -> PluginSource {
+pub(super) fn saturation() -> PluginSource {
     bundled(
         "slimphonic_saturation",
         "saturation.clap",
@@ -32,7 +32,7 @@ fn saturation() -> PluginSource {
     )
 }
 
-fn in_process_of(
+pub(super) fn in_process_of(
     source: &PluginSource,
     state: Option<&SavedPluginState>,
 ) -> Instantiated<Box<dyn Effect>> {
@@ -41,7 +41,7 @@ fn in_process_of(
 }
 
 /// `source` through the app's load path, sent out of process by the test policy.
-fn sandboxed_of(
+pub(super) fn sandboxed_of(
     source: &PluginSource,
     delay: u32,
     state: Option<&SavedPluginState>,
@@ -64,7 +64,7 @@ fn sandboxed(delay: u32) -> Instantiated<Box<dyn Effect>> {
     sandboxed_of(&saturation(), delay, None)
 }
 
-fn proxy(effect: &mut Box<dyn Effect>) -> &mut SandboxedEffect {
+pub(super) fn proxy(effect: &mut Box<dyn Effect>) -> &mut SandboxedEffect {
     effect
         .as_any_mut()
         .downcast_mut::<SandboxedEffect>()
@@ -72,7 +72,7 @@ fn proxy(effect: &mut Box<dyn Effect>) -> &mut SandboxedEffect {
 }
 
 /// Loud enough to drive the saturation, and a different signal on each channel.
-fn signal(frames: usize) -> Vec<f32> {
+pub(super) fn signal(frames: usize) -> Vec<f32> {
     (0..frames)
         .flat_map(|i| {
             [
@@ -86,7 +86,7 @@ fn signal(frames: usize) -> Vec<f32> {
 /// `input` (`channels` a frame) through `effect` in calls of `calls`' sizes, round and round,
 /// with `sidechain`'s frames beside it when there is one; `before` runs before each call with
 /// the frame it starts at and its length.
-fn render_with(
+pub(super) fn render_with(
     effect: &mut Box<dyn Effect>,
     input: &[f32],
     channels: usize,
@@ -149,7 +149,7 @@ fn assert_shifted_with(
     }
 }
 
-fn assert_shifted(
+pub(super) fn assert_shifted(
     input: &[f32],
     in_process: &[f32],
     sandboxed: &[f32],
@@ -265,7 +265,9 @@ fn a_sandboxed_effect_allocates_frees_and_waits_on_nothing_even_with_its_child_g
         call(&mut loaded.plugin, &mut buffer);
     }
     assert_eq!(counts(), before, "with the child running");
-    proxy(&mut loaded.plugin).host().kill();
+    // Dropping the main-thread half kills and reaps the child (and frees, off the count).
+    loaded.native_gui = None;
+    let before = counts();
     let started = Instant::now();
     for _ in 0..1_000 {
         call(&mut loaded.plugin, &mut buffer);
@@ -316,7 +318,7 @@ fn a_vst3_fakes_controls_survive_the_trip_unchanged() {
 /// 150 between frames 20,000 and 40,000 (a tempo segment: `tempo_inc`), is seeked 7.3 beats
 /// ahead at 60,000 and loops half a beat from 80,000 on, the loop's end falling inside calls.
 /// Not one consistent song: the plugin only has to get the same values both ways.
-fn transport_at(at: usize) -> TransportInfo {
+pub(super) fn transport_at(at: usize) -> TransportInfo {
     const RAMP: (usize, usize) = (20_000, 40_000);
     let tempo_inc = 30.0 / (RAMP.1 - RAMP.0) as f64;
     let (tempo, inc) = match at {
@@ -349,7 +351,7 @@ fn transport_at(at: usize) -> TransportInfo {
     }
 }
 
-fn set_transport_at(effect: &mut Box<dyn Effect>, at: usize) {
+pub(super) fn set_transport_at(effect: &mut Box<dyn Effect>, at: usize) {
     let transport = transport_at(at);
     effect.set_transport(&transport, transport.playhead_samples);
 }
@@ -564,8 +566,9 @@ fn transport_sidechain_and_notes_cross_without_allocating_freeing_or_waiting() {
 fn a_full_event_ring_skips_the_call_counts_it_and_allocates_nothing() {
     const FRAMES: usize = 16;
     let mut loaded = sandboxed(FRAMES as u32);
-    // A child that finishes nothing: the ring of notes fills.
-    proxy(&mut loaded.plugin).host().kill();
+    // A child that finishes nothing (dropping the main-thread half kills it): the ring of
+    // notes fills.
+    loaded.native_gui = None;
     let notes = vec![
         TapEvent {
             kind: TapKind::ControlChange,

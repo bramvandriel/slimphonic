@@ -1,7 +1,7 @@
 //! The block the app and a plugin host child share (`docs/plugin-hosting.md`, sandbox): the
-//! input, sidechain and output rings of audio, the ring of notes going in, the job descriptors
-//! that say which frames to process and what the child replays before them, and the words each
-//! side publishes. Every field has one writer; a word the other side reads is an atomic published
+//! input, sidechain and output rings of audio, the rings of notes and parameter values going in,
+//! the job descriptors that say which frames to process and what the child replays before them,
+//! the ring of the plugin's own parameter edits coming back, and the words each side publishes. Every field has one writer; a word the other side reads is an atomic published
 //! with Release and read with Acquire, and so is everything written before it.
 //!
 //! Zero bytes are a valid, idle block, which is what a fresh memfd holds.
@@ -13,6 +13,7 @@ use crate::platform::doorbell::Doorbell;
 use crate::platform::shm::SharedMemory;
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// Frames in each audio ring: the most the app may run ahead of the child.
 pub(crate) const RING_FRAMES: usize = 32768;
@@ -23,6 +24,12 @@ pub(crate) const JOBS: usize = 2048;
 
 /// Events in the ring of notes going in: a block's worth (`NOTE_EVENT_ROOM`) always fits.
 pub(crate) const IN_EVENTS: usize = 4 * crate::note_input::NOTE_BLOCK_CAPACITY;
+/// Entries in the ring of parameter values going in: a walk sends at most three per parameter
+/// (`ParamMirror::queue_pending`), so a plugin moving more than a third of this many at once
+/// waits for the child to catch up, as a full ring of notes does.
+pub(crate) const IN_PARAMS: usize = 16384;
+/// Entries in the ring of the plugin's own edits coming back, drained every GUI frame.
+pub(crate) const OUT_EDITS: usize = 1024;
 
 const RING_SAMPLES: usize = RING_FRAMES * CHANNELS;
 
@@ -34,6 +41,9 @@ pub(crate) const JOB_TRANSPORT: u32 = 2;
 pub(crate) const JOB_NOTES: u32 = 4;
 /// `Job::flags`: the sidechain ring holds the job's frames (`process_with_sidechain`'s `Some`).
 pub(crate) const JOB_SIDECHAIN: u32 = 8;
+/// `Job::flags`: no frames; the parameters are delivered without processing
+/// (`Effect::deliver_pending_params`): a skipped slot, a save with no stream.
+pub(crate) const JOB_FLUSH_ONLY: u32 = 16;
 
 /// One call's worth of work: `frames` frames at ring position `start`, and what the effect was
 /// handed before them, replayed in the in-process order: `set_transport`, `set_notes`, then
@@ -46,11 +56,15 @@ pub(crate) struct Job {
     pub start: u64,
     pub frames: u32,
     pub spin_ns: u32,
-    /// `JOB_RESET`, `JOB_TRANSPORT`, `JOB_NOTES`, `JOB_SIDECHAIN`.
+    /// `JOB_RESET`, `JOB_TRANSPORT`, `JOB_NOTES`, `JOB_SIDECHAIN`, `JOB_FLUSH_ONLY`.
     pub flags: u32,
     /// The job's events: `events` of them from event-ring position `events_start`.
     pub events: u32,
     pub events_start: u64,
+    /// The job's parameter values, written into the child's controls before anything else:
+    /// `params` of them from parameter-ring position `params_start`.
+    pub params: u32,
+    pub params_start: u64,
     /// `set_transport`'s arguments.
     pub playhead_samples: u64,
     pub transport: TransportInfo,
@@ -66,6 +80,102 @@ pub(crate) struct Replay<'a> {
     /// As long as the input; only its first `input.len()` samples are sent.
     pub sidechain: Option<&'a [f32]>,
     pub notes: &'a [TapEvent],
+    pub params: &'a [WireParam],
+}
+
+/// `WireParam::kind`: the control's value.
+pub(crate) const PARAM_VALUE: u32 = 0;
+/// `WireParam::kind`: what an adjustment lane makes of the control in the job's block
+/// (`HeardSlot::stamp` with the job's `block_serial`); the value stays the base.
+pub(crate) const PARAM_HEARD: u32 = 1;
+/// `WireParam::kind`: the user took (`GESTURE_BEGIN`) or let go of the control.
+pub(crate) const PARAM_GESTURE_BEGIN: u32 = 2;
+pub(crate) const PARAM_GESTURE_END: u32 = 3;
+
+/// One thing the app's parameter walk sends a control in the child (`ParamEvent`, with a heard
+/// value told apart from the value).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WireParam {
+    pub kind: u32,
+    /// The control's index; the child checks it against its controls.
+    pub index: u32,
+    pub value: f32,
+}
+
+/// `WireEdit::kind`: the plugin moved the control to `value` itself.
+pub(crate) const EDIT_VALUE: u32 = 0;
+/// `WireEdit::kind`: the plugin's GUI took (`EDIT_GESTURE_BEGIN`) or let go of the control.
+pub(crate) const EDIT_GESTURE_BEGIN: u32 = 1;
+pub(crate) const EDIT_GESTURE_END: u32 = 2;
+/// `WireEdit::kind`: the plugin re-declared its controls (`clap.params` rescan); the app asks
+/// for them again.
+pub(crate) const EDIT_CONTROLS: u32 = 3;
+
+/// One edit the plugin made itself, tagged with the seq of the newest job whose values the
+/// child had written into its controls when it saw the edit: the app adopts it only if it sent
+/// nothing for that control since.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WireEdit {
+    pub seq: u64,
+    pub kind: u32,
+    pub index: u32,
+    pub value: f32,
+}
+
+/// A ring of `N` plain records between the two processes, one writer and one reader: the
+/// writer publishes how far it has written (`end`), the reader how far it has read (`done`).
+/// Positions only grow; a side reading the other's word clamps it, so a wild word costs
+/// records, never a write past what the other side still reads.
+#[repr(C)]
+struct Ring<T, const N: usize> {
+    end: AtomicU64,
+    done: AtomicU64,
+    slots: [UnsafeCell<T>; N],
+}
+
+impl<T: Copy, const N: usize> Ring<T, N> {
+    /// Writer: where `count` more records would start, if they fit beside the unread ones.
+    fn room_for(&self, count: usize) -> Option<u64> {
+        let end = self.end.load(Ordering::Relaxed);
+        let done = self.done.load(Ordering::Acquire).min(end);
+        (end + count as u64 <= done + N as u64).then_some(end)
+    }
+
+    /// Writer: stores `items` from position `at` (from `room_for`) and publishes them.
+    ///
+    /// # Safety
+    /// The reader does not read these slots before the Release store of `end` (or of a word
+    /// published after it), and has read what they held (`room_for`).
+    unsafe fn write(&self, at: u64, items: impl ExactSizeIterator<Item = T>) {
+        let count = items.len() as u64;
+        for (i, item) in items.enumerate() {
+            *self.slots[((at + i as u64) % N as u64) as usize].get() = item;
+        }
+        self.end.store(at + count, Ordering::Release);
+    }
+
+    /// Reader: the record at position `at`.
+    ///
+    /// # Safety
+    /// The writer published `at` (an `end` or a job read with Acquire covers it) and does not
+    /// overwrite it before `done` passes it.
+    unsafe fn read(&self, at: u64) -> T {
+        *self.slots[(at % N as u64) as usize].get()
+    }
+
+    /// Reader: the positions published and not read yet, clamped to one ring.
+    fn unread(&self) -> std::ops::Range<u64> {
+        let done = self.done.load(Ordering::Relaxed);
+        let end = self.end.load(Ordering::Acquire);
+        done..end.clamp(done, done + N as u64)
+    }
+
+    /// Reader: everything before `done` has been read.
+    fn finish_to(&self, done: u64) {
+        self.done.store(done, Ordering::Release);
+    }
 }
 
 /// A `TapEvent` as it crosses the block: plain numbers, so the side reading it checks them
@@ -143,15 +253,16 @@ pub(crate) struct Block {
     done_seq: AtomicU64,
     /// Frames before this position are in the output ring (child writes).
     done_end: AtomicU64,
-    /// The event-ring position the next post's events start at (app writes).
-    in_events_end: AtomicU64,
-    /// Events before this position have been replayed (child writes, before `done_seq`).
-    in_events_done: AtomicU64,
     jobs: [UnsafeCell<Job>; JOBS],
     input: UnsafeCell<[f32; RING_SAMPLES]>,
     sidechain: UnsafeCell<[f32; RING_SAMPLES]>,
     output: UnsafeCell<[f32; RING_SAMPLES]>,
-    in_events: [UnsafeCell<WireEvent>; IN_EVENTS],
+    /// The notes going in (app writes; the child finishes a job's range with the job).
+    in_events: Ring<WireEvent, IN_EVENTS>,
+    /// The parameter values going in, the same way.
+    in_params: Ring<WireParam, IN_PARAMS>,
+    /// The plugin's own edits coming back (the child's main thread writes, the GUI reads).
+    out_edits: Ring<WireEdit, OUT_EDITS>,
 }
 
 /// Where `frames` frames starting at ring position `start` lie: the first piece's ring frame
@@ -202,14 +313,33 @@ impl Block {
     }
 
     /// The newest posted job's seq.
-    #[cfg(test)]
     pub(crate) fn posted(&self) -> u64 {
         self.posted.load(Ordering::Acquire)
     }
 
-    /// App: copies `input` (`CHANNELS` samples a frame), the sidechain and the notes to their
-    /// rings at `start` and posts the job. Returns its seq, or `None` (posting nothing) when a
-    /// ring or the job table would overrun what the child has not finished.
+    /// Waits, at most `timeout`, until the child has finished job `seq`; whether it has. The
+    /// bell wakes one sleeper, so each sleep is short: another waiter costs a slice, not the
+    /// whole timeout.
+    pub(crate) fn wait_done(&self, seq: u64, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        loop {
+            let seen = self.result_bell.value();
+            if self.done_seq() >= seq {
+                return true;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            self.result_bell
+                .wait(seen, left.min(Duration::from_millis(10)));
+        }
+    }
+
+    /// App: copies `input` (`CHANNELS` samples a frame), the sidechain, the notes and the
+    /// parameter values to their rings at `start` and posts the job. Returns its seq, or `None`
+    /// (posting nothing) when a ring or the job table would overrun what the child has not
+    /// finished.
     pub(crate) fn post(
         &self,
         start: u64,
@@ -219,22 +349,22 @@ impl Block {
     ) -> Option<u64> {
         let frames = input.len() / CHANNELS;
         let seq = self.posted.load(Ordering::Relaxed) + 1;
-        let events_start = self.in_events_end.load(Ordering::Relaxed);
-        // Clamped: no child finishes frames or events not yet posted, and a wild word must not
-        // let a post overwrite what the child still reads.
+        // Clamped: no child finishes frames not yet posted, and a wild word must not let a post
+        // overwrite what the child still reads.
         let done_end = self.done_end().min(start);
-        let events_done = self
-            .in_events_done
-            .load(Ordering::Acquire)
-            .min(events_start);
+        let (Some(events_start), Some(params_start)) = (
+            self.in_events.room_for(replay.notes.len()),
+            self.in_params.room_for(replay.params.len()),
+        ) else {
+            return None;
+        };
         if start + frames as u64 > done_end + RING_FRAMES as u64
-            || seq - self.done_seq() > JOBS as u64
-            || events_start + replay.notes.len() as u64 > events_done + IN_EVENTS as u64
+            || seq - self.done_seq().min(seq - 1) > JOBS as u64
         {
             return None;
         }
         let mut flags = replay.flags;
-        // SAFETY: the child reads these frames, events and the descriptor only after the
+        // SAFETY: the child reads these frames, records and the descriptor only after the
         // Release store of `posted` below, and has finished with the ring slots they overwrite
         // (the checks above).
         unsafe {
@@ -255,10 +385,10 @@ impl Block {
                     Direction::IntoRing,
                 );
             }
-            for (i, event) in replay.notes.iter().enumerate() {
-                let at = (events_start + i as u64) % IN_EVENTS as u64;
-                *self.in_events[at as usize].get() = WireEvent::of(event);
-            }
+            self.in_events
+                .write(events_start, replay.notes.iter().map(WireEvent::of));
+            self.in_params
+                .write(params_start, replay.params.iter().copied());
             *self.jobs[(seq - 1) as usize % JOBS].get() = Job {
                 seq,
                 start,
@@ -267,12 +397,12 @@ impl Block {
                 flags,
                 events: replay.notes.len() as u32,
                 events_start,
+                params: replay.params.len() as u32,
+                params_start,
                 playhead_samples: replay.playhead_samples,
                 transport: replay.transport,
             };
         }
-        self.in_events_end
-            .store(events_start + replay.notes.len() as u64, Ordering::Relaxed);
         self.posted.store(seq, Ordering::Release);
         self.bell.ring();
         Some(seq)
@@ -341,13 +471,49 @@ impl Block {
         into.clear();
         let count = (job.events as usize).min(IN_EVENTS).min(into.capacity());
         for i in 0..count as u64 {
-            let at = (job.events_start + i) % IN_EVENTS as u64;
             // SAFETY: the app wrote the job's events before posting it, and does not overwrite
-            // them before `in_events_done` passes them.
-            if let Some(event) = unsafe { (*self.in_events[at as usize].get()).tap() } {
+            // them before `finish` passes them.
+            if let Some(event) = unsafe { self.in_events.read(job.events_start + i) }.tap() {
                 into.push(event);
             }
         }
+    }
+
+    /// Child: each of a posted job's parameter values, in the order the app's walk sent them.
+    pub(crate) fn read_params(&self, job: &Job, mut f: impl FnMut(WireParam)) {
+        for i in 0..u64::from(job.params).min(IN_PARAMS as u64) {
+            // SAFETY: as `read_events`.
+            f(unsafe { self.in_params.read(job.params_start + i) });
+        }
+    }
+
+    /// Child's main thread: queues `edits` for the app, all or none; `false` when they do not
+    /// fit.
+    pub(crate) fn push_edits(&self, edits: &[WireEdit]) -> bool {
+        let Some(at) = self.out_edits.room_for(edits.len()) else {
+            return false;
+        };
+        // SAFETY: the app reads the slots only after this publishes them, and has read what
+        // they held (`room_for`).
+        unsafe { self.out_edits.write(at, edits.iter().copied()) };
+        true
+    }
+
+    /// How many edits the child has queued that the app has not taken.
+    #[cfg(test)]
+    pub(crate) fn edits_waiting(&self) -> u64 {
+        let unread = self.out_edits.unread();
+        unread.end - unread.start
+    }
+
+    /// App's GUI thread: the oldest edit the child queued, if any.
+    pub(crate) fn take_edit(&self) -> Option<WireEdit> {
+        let at = self.out_edits.unread().next()?;
+        // SAFETY: published by `push_edit` (the Acquire in `unread`); not overwritten before
+        // `finish_to` below passes it.
+        let edit = unsafe { self.out_edits.read(at) };
+        self.out_edits.finish_to(at + 1);
+        Some(edit)
     }
 
     /// Child: writes `samples` as the output frames at `start`, before `finish` publishes them.
@@ -369,8 +535,10 @@ impl Block {
     pub(crate) fn finish(&self, job: &Job) {
         self.done_end
             .store(job.start + job.frames as u64, Ordering::Release);
-        self.in_events_done
-            .store(job.events_start + u64::from(job.events), Ordering::Release);
+        self.in_events
+            .finish_to(job.events_start + u64::from(job.events));
+        self.in_params
+            .finish_to(job.params_start + u64::from(job.params));
         self.done_seq.store(job.seq, Ordering::Release);
         self.result_bell.ring();
     }

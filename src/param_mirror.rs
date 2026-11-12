@@ -227,11 +227,7 @@ impl ParamMirror {
         for (i, value) in self.values.iter().enumerate() {
             let seq = self.gestures[i].load(Ordering::Acquire);
             let told = in_flight.told[i];
-            let was_open = told % 2 == 1;
-            let now_open = seq % 2 == 1;
-            let moved_twice = seq.wrapping_sub(told) >= 2;
-            let begin = !was_open && (now_open || moved_twice);
-            let end = !now_open && (was_open || moved_twice);
+            let (begin, end) = gesture_edges(told, seq);
             if begin {
                 send(ParamEvent::GestureBegin(i));
             }
@@ -321,6 +317,20 @@ impl ParamMirror {
             .get(index)
             .is_some_and(|h| h.adjusted_near(self.last_serial()))
     }
+}
+
+/// The gesture edges `(begin, end)` that take a listener told counter `told` to counter `seq`
+/// (`EffectControl::gesture_seq`: odd while open, +1 at every edge). A gesture opened since
+/// gives its begin, one closed since its end, one opened and closed in between both, and one
+/// closed and reopened in between neither.
+pub(crate) fn gesture_edges(told: u32, seq: u32) -> (bool, bool) {
+    let was_open = told % 2 == 1;
+    let now_open = seq % 2 == 1;
+    let moved_twice = seq.wrapping_sub(told) >= 2;
+    (
+        !was_open && (now_open || moved_twice),
+        !now_open && (was_open || moved_twice),
+    )
 }
 
 /// The adoption rule for a value the plugin itself holds (CLAP's

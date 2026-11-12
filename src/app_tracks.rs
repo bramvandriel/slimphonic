@@ -2318,10 +2318,6 @@ impl SlimphonicApp {
     /// `native_gui`); no audio lock is taken. Outer `None` means there was
     /// no main-thread half to ask, inner `Some` the value adopted.
     fn poll_plugin_param(&self, target: &ParamPollTarget, index: usize) -> Option<Option<f32>> {
-        let epsilon = |controls: &[effects::EffectControl]| {
-            let ctl = &controls[index];
-            ((ctl.max() - ctl.min()).abs() * 1e-4).max(1e-6)
-        };
         let controls: &[effects::EffectControl] = match &target.owner {
             ParamPollOwner::Instrument { track_index } => {
                 match self.tracks[*track_index].slot.handle() {
@@ -2333,8 +2329,8 @@ impl SlimphonicApp {
                 &slot.controls
             }
         };
-        let eps = epsilon(controls);
         let control = &controls[index];
+        let eps = control.change_epsilon();
         self.with_poll_target_native_gui(target, |gui| gui.adopt_param_value(index, eps, control))
     }
 

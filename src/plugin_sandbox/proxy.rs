@@ -1,17 +1,25 @@
 //! The app's side of a sandboxed effect: `SandboxedEffect` stands in the effect chain where the
-//! plugin would, posts each call's input, sidechain, transport and notes to the host child and
-//! plays what came back one pipeline delay `D` earlier (`docs/plugin-hosting.md`, sandbox). Its
-//! audio half touches only the shared block's atomics, the rings and the doorbell: no
-//! allocation, no lock, no wait.
+//! plugin would, posts each call's input, sidechain, transport, notes and parameter values to
+//! the host child and plays what came back one pipeline delay `D` earlier
+//! (`docs/plugin-hosting.md`, sandbox). Its audio half touches only the shared block's atomics,
+//! the rings and the doorbell: no allocation, no lock, no wait.
 
+use super::gui::SandboxedGui;
 use super::link::{ControlSpec, Load, Reply, Request};
-use super::wire::{Replay, CHANNELS, JOB_NOTES, JOB_RESET, JOB_TRANSPORT};
-use super::Host;
-use crate::effects::{Effect, MAX_BLOCK_FRAMES};
+use super::wire::{
+    Replay, Wire, WireParam, CHANNELS, JOB_FLUSH_ONLY, JOB_NOTES, JOB_RESET, JOB_TRANSPORT,
+    PARAM_GESTURE_BEGIN, PARAM_GESTURE_END, PARAM_HEARD, PARAM_VALUE,
+};
+use super::{Host, SYNC_TIMEOUT};
+use crate::atomic_value::HeardSlot;
+use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
 use crate::instrument::TransportInfo;
 use crate::note_input::NOTE_EVENT_ROOM;
 use crate::note_log::TapEvent;
+use crate::param_mirror::{InFlight, ParamEvent, ParamMirror};
 use crate::plugin_source::{Instantiated, PluginFacts, PluginSource, SavedPluginState};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// `D` when the stream's block size is not known yet.
@@ -22,7 +30,8 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Loads `source` as an effect in a host child of its own, with the output `stream_block`
 /// frames (the stream's block size, else `DEFAULT_DELAY_FRAMES`) behind the input. The
-/// effect's controls are the plugin's own, as declared; its latency is the plugin's alone.
+/// effect's controls are the plugin's own, as declared, and its main-thread half is a
+/// `SandboxedGui`; its latency is the plugin's alone.
 pub(super) fn instantiate_effect(
     source: &PluginSource,
     display_name: &str,
@@ -39,18 +48,29 @@ pub(super) fn instantiate_effect(
         channels: CHANNELS as u32,
         state: state.map(SavedPluginState::encode),
     });
-    let Reply::Instantiated(reply) = host
+    let reply = host
         .request(&request, LOAD_TIMEOUT)
         .map_err(|e| format!("the plugin host did not answer: {e}"))?;
-    let loaded = reply?;
+    let Reply::Instantiated(loaded) = reply else {
+        return Err("the plugin host answered out of turn".to_string());
+    };
+    let loaded = loaded?;
     let delay = stream_block
         .unwrap_or(DEFAULT_DELAY_FRAMES)
         .clamp(1, MAX_BLOCK_FRAMES as u32);
+    let controls: Vec<EffectControl> = loaded.controls.iter().map(ControlSpec::control).collect();
+    let params = ParamLink::new(&controls);
+    let last_state = match state {
+        Some(state) => Some(state.clone()),
+        None => loaded.state.and_then(|bytes| source.decode_state(bytes)),
+    };
+    let effect = SandboxedEffect::new(host.wire.clone(), delay, params.clone(), &controls);
+    let gui = SandboxedGui::new(host, source.clone(), params, loaded.latency, last_state);
     Ok(Instantiated {
-        plugin: Box::new(SandboxedEffect::new(host, delay)),
-        controls: loaded.controls.iter().map(ControlSpec::control).collect(),
+        plugin: Box::new(effect),
+        controls,
         state_refused: loaded.state_refused,
-        native_gui: None,
+        native_gui: Some(Box::new(gui)),
         facts: PluginFacts {
             latency: loaded.latency,
             ..Default::default()
@@ -58,12 +78,37 @@ pub(super) fn instantiate_effect(
     })
 }
 
+/// What both halves of a sandboxed effect know of its parameters.
+#[derive(Clone)]
+pub(super) struct ParamLink {
+    /// The controls' values, and what was last posted for each as `delivered`: the walk sends
+    /// a control whose value moved off it, and an adoption compares against it.
+    pub mirror: ParamMirror,
+    /// Per control, the seq of the newest job that carried its value: a plugin edit tagged
+    /// with an older seq is one the app has overwritten since.
+    pub sent_seq: Arc<[AtomicU64]>,
+}
+
+impl ParamLink {
+    fn new(controls: &[EffectControl]) -> Self {
+        let mirror = ParamMirror::with_gestures(
+            controls.iter().map(|c| c.value.clone()).collect(),
+            controls.iter().map(|c| c.gesture_seq.clone()).collect(),
+        )
+        .with_heard(controls.iter().map(|c| c.heard.clone()).collect());
+        Self {
+            mirror,
+            sent_seq: controls.iter().map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
+}
+
 /// An effect hosted in a child process. Ring positions count frames from `D`: a call's input
 /// goes to the ring at `w` and its output is read from `w - D`, so the plugin's output reaches
 /// the chain `D` frames late.
 pub(crate) struct SandboxedEffect {
-    /// Dropped (on the GUI thread, as every audio half is) it kills and reaps the child.
-    host: Host,
+    /// The block shared with the child, which the main-thread half (`SandboxedGui`) owns.
+    wire: Arc<Wire>,
     /// The ring position of the next call's first frame.
     w: u64,
     /// The pipeline delay `D`, fixed for the proxy's life.
@@ -84,6 +129,13 @@ pub(crate) struct SandboxedEffect {
     stereo_sidechain: Vec<f32>,
     /// `deliver_pending_params` ran: the slot was skipped, so what is in flight is stale.
     void_next_call: bool,
+    params: ParamLink,
+    /// What the walk queued and the gesture edges sent (`ParamMirror::queue_pending`).
+    in_flight: InFlight,
+    /// The controls' heard slots, to tell a heard value from a value (`PARAM_HEARD`).
+    heard: Vec<HeardSlot>,
+    /// The walk's output for the next post. Allocated once, three a control at most.
+    param_entries: Vec<WireParam>,
     /// Frames that were not back from the child in time and played as input.
     late_frames: u64,
     /// Calls not posted because the child was a whole ring behind.
@@ -91,10 +143,10 @@ pub(crate) struct SandboxedEffect {
 }
 
 impl SandboxedEffect {
-    fn new(host: Host, delay: u32) -> Self {
+    fn new(wire: Arc<Wire>, delay: u32, params: ParamLink, controls: &[EffectControl]) -> Self {
         let delay = u64::from(delay);
         Self {
-            host,
+            wire,
             w: delay,
             delay,
             void_until: delay,
@@ -105,6 +157,10 @@ impl SandboxedEffect {
             stereo: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
             stereo_sidechain: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
             void_next_call: false,
+            in_flight: params.mirror.in_flight(),
+            heard: controls.iter().map(|c| c.heard.clone()).collect(),
+            param_entries: Vec::with_capacity(3 * controls.len()),
+            params,
             late_frames: 0,
             skipped_calls: 0,
         }
@@ -113,21 +169,11 @@ impl SandboxedEffect {
     /// Waits (test only) until the child has finished every posted job.
     #[cfg(test)]
     pub(crate) fn settle(&self) {
-        let block = &self.host.wire;
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let seen = block.result_bell.value();
-            if block.done_seq() >= block.posted() {
-                return;
-            }
-            assert!(std::time::Instant::now() < until, "the child stopped");
-            block.result_bell.wait(seen, Duration::from_millis(100));
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn host(&self) -> &Host {
-        &self.host
+        let block = &self.wire;
+        assert!(
+            block.wait_done(block.posted(), Duration::from_secs(5)),
+            "the child stopped"
+        );
     }
 
     #[cfg(test)]
@@ -142,22 +188,90 @@ impl SandboxedEffect {
 }
 
 impl SandboxedEffect {
+    /// Walks the controls as an in-process audio half does (`ParamMirror::queue_pending`, in
+    /// this block's serial) into `param_entries`: what the next post carries. Whether anything
+    /// is to be sent.
+    fn walk_params(&mut self) -> bool {
+        let serial = self.transport.block_serial;
+        let Self {
+            params,
+            in_flight,
+            heard,
+            param_entries,
+            ..
+        } = self;
+        param_entries.clear();
+        params.mirror.queue_pending(in_flight, serial, |event| {
+            let (kind, index, value) = match event {
+                ParamEvent::Value(i, value) if heard[i].at(serial).is_some() => {
+                    (PARAM_HEARD, i, value)
+                }
+                ParamEvent::Value(i, value) => (PARAM_VALUE, i, value),
+                ParamEvent::GestureBegin(i) => (PARAM_GESTURE_BEGIN, i, 0.0),
+                ParamEvent::GestureEnd(i) => (PARAM_GESTURE_END, i, 0.0),
+            };
+            param_entries.push(WireParam {
+                kind,
+                index: index as u32,
+                value,
+            });
+        })
+    }
+
+    /// After a post of the walk's entries: posted (`Some(seq)`) they count as sent, the values
+    /// with the job's seq; refused they stay pending for the next post.
+    fn settle_walk(&mut self, posted: Option<u64>) {
+        let Some(seq) = posted else {
+            self.params.mirror.discard(&mut self.in_flight);
+            return;
+        };
+        for entry in &self.param_entries {
+            if entry.kind == PARAM_VALUE {
+                self.params.sent_seq[entry.index as usize].store(seq, Ordering::Release);
+            }
+        }
+        self.params.mirror.commit(&mut self.in_flight);
+    }
+
+    /// Posts the pending parameter values in a job of no frames, which the child delivers
+    /// without processing (`deliver_pending_params`). The job's seq; `None` when nothing was
+    /// pending or the rings had no room (no audio is lost: the values stay pending).
+    fn post_params_only(&mut self) -> Option<u64> {
+        if !self.walk_params() {
+            self.params.mirror.commit(&mut self.in_flight);
+            return None;
+        }
+        // The transport rides along for its block serial, which a heard value is stamped with.
+        let replay = Replay {
+            flags: JOB_FLUSH_ONLY,
+            transport: self.transport,
+            params: &self.param_entries,
+            ..Default::default()
+        };
+        let posted = self.wire.post(self.w, &[], 0, &replay);
+        self.settle_walk(posted);
+        posted
+    }
+
     /// One stereo call: posts it and plays what is back of the frames `D` earlier. Returns the
     /// frames of `buffer` the plugin's output replaced; the rest keep the input (void or late).
     fn process_stereo(&mut self, buffer: &mut [f32], sidechain: Option<&[f32]>) -> (usize, usize) {
         let frames = (buffer.len() / CHANNELS) as u64;
-        let block = &*self.host.wire;
         if std::mem::take(&mut self.void_next_call) {
             self.void_until = self.w;
         }
+        self.walk_params();
         let replay = Replay {
             flags: self.pending_flags,
             transport: self.transport,
             playhead_samples: self.playhead_samples,
             sidechain,
             notes: &self.notes,
+            params: &self.param_entries,
         };
-        match block.post(self.w, buffer, 0, &replay) {
+        let posted = self.wire.post(self.w, buffer, 0, &replay);
+        self.settle_walk(posted);
+        match posted {
             Some(_) => self.pending_flags = 0,
             None => {
                 // These frames and their notes never reach the child; reading their ring slots
@@ -168,6 +282,7 @@ impl SandboxedEffect {
             }
         }
         self.notes.clear();
+        let block = &*self.wire;
         let from = self.w - self.delay;
         let end = from + frames;
         let first = self.void_until.clamp(from, end);
@@ -268,9 +383,19 @@ impl Effect for SandboxedEffect {
     }
 
     /// The bypass, mute and freeze paths call this in blocks that skip `process`: the frames
-    /// in flight then belong to audio before the gap.
+    /// in flight then belong to audio before the gap. The plugin follows edits and automation
+    /// meanwhile, as in-process: pending values go out in a job of no frames.
     fn deliver_pending_params(&mut self) {
         self.void_next_call = true;
+        self.post_params_only();
+    }
+
+    /// A save with no stream: the pending values reach the plugin before its state is read
+    /// (`SandboxedGui::save_state` asks for it after every posted job).
+    fn flush_params_offline(&mut self) {
+        if let Some(seq) = self.post_params_only() {
+            self.wire.wait_done(seq, SYNC_TIMEOUT);
+        }
     }
 
     /// What is in flight plays as input; the plugin itself resets before the next frames.

@@ -246,6 +246,12 @@ pub(crate) trait NativeGui: Send {
     fn as_vst3_gui_mut(&mut self) -> Option<&mut crate::vst3_host::Vst3Gui> {
         None
     }
+
+    /// Tests only: the same for a sandboxed plugin's half.
+    #[cfg(test)]
+    fn as_sandboxed_mut(&mut self) -> Option<&mut crate::plugin_sandbox::SandboxedGui> {
+        None
+    }
 }
 
 /// What `NativeGui::service_restart` needs from whoever holds the plugin's

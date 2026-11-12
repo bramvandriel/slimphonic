@@ -66,6 +66,12 @@
 //! The "Restart Trigger" parameter going from below 0.5 to at or above it
 //! in `process` or `params.flush` calls `host.request_restart` (thread-
 //! safe), once per rising edge; a state load moves the edge without asking.
+//!
+//! The "Self Edit" parameter moving to a value above 0 in `process` or
+//! `params.flush` makes the probe edit "Plain" itself, as a user dragging
+//! its GUI would: Plain takes the value, reported through the output events
+//! as a gesture begin, the value and a gesture end. A state load moves it
+//! without editing.
 
 use clap_abi::*;
 use clap_plugin_support::{
@@ -104,7 +110,9 @@ pub const MAX_RENDER_LATENCY: f64 = 48_000.0;
 /// no `request_restart` and no `latency.changed`: the host only finds out
 /// by polling.
 pub const PARAM_SILENT_LATENCY: u32 = 11;
-const PARAM_COUNT: u32 = 12;
+/// Moved above 0, edits Plain to its value from the plugin's side (see the top of the file).
+pub const PARAM_SELF_EDIT: u32 = 12;
+const PARAM_COUNT: u32 = 13;
 
 const SHAPE_NAME: &str = "Shape";
 const SHAPE_NAME_RENAMED: &str = "Shape (renamed)";
@@ -143,6 +151,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
         0.0,
     )
     .stepped(),
+    ParamSpec::in_module("Probe/Control", "Self Edit", 0.0, 1.0, 0.0),
 ];
 
 /// What `clap.tail` reports.
@@ -271,6 +280,8 @@ struct Shared {
     dropped: AtomicU32,
     /// The Restart Trigger is on (its last seen side).
     restart_latched: AtomicBool,
+    /// The Self Edit value last acted on, as `f64` bits.
+    self_edit_seen: AtomicU64,
     /// The lifecycle log: `calls[..call_count]`, capped at the capacity.
     calls: [AtomicU8; CALL_CAPACITY],
     call_count: AtomicU32,
@@ -293,6 +304,7 @@ impl Shared {
             log: Mutex::new(Vec::with_capacity(LOG_CAPACITY)),
             dropped: AtomicU32::new(0),
             restart_latched: AtomicBool::new(false),
+            self_edit_seen: AtomicU64::new(0.0f64.to_bits()),
             calls: std::array::from_fn(|_| AtomicU8::new(0)),
             call_count: AtomicU32::new(0),
             process_logged: AtomicBool::new(true),
@@ -336,6 +348,48 @@ impl Shared {
         if !self.restart_latched.swap(on, Ordering::Relaxed) && on && ask && !host.is_null() {
             // SAFETY: a host pointer the host gave us stays valid.
             unsafe { ((*host).request_restart)(host) };
+        }
+    }
+
+    /// When Self Edit moved to a value above 0 since it was last seen and `out_events` is
+    /// given (audio thread: the value events of `process` or `params.flush`), edits Plain to
+    /// it and reports the edit, inside a gesture, as a user dragging the GUI would.
+    fn follow_self_edit(&self, out_events: *const ClapOutputEvents) {
+        let value = self.value(PARAM_SELF_EDIT).unwrap_or(0.0);
+        if self.self_edit_seen.swap(value.to_bits(), Ordering::Relaxed) == value.to_bits()
+            || value <= 0.0
+            || out_events.is_null()
+        {
+            return;
+        }
+        self.set_value(PARAM_PLAIN, value);
+        let header = |size: usize, event_type: u16| ClapEventHeader {
+            size: size as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            event_type,
+            flags: 0,
+        };
+        let gesture = |event_type| ClapEventParamGesture {
+            header: header(size_of::<ClapEventParamGesture>(), event_type),
+            param_id: PARAM_PLAIN,
+        };
+        let edit = ClapEventParamValue {
+            header: header(size_of::<ClapEventParamValue>(), CLAP_EVENT_PARAM_VALUE),
+            param_id: PARAM_PLAIN,
+            cookie: std::ptr::null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value,
+        };
+        // SAFETY: a non-null output list the host handed this call.
+        unsafe {
+            let push = (*out_events).try_push;
+            push(out_events, &gesture(CLAP_EVENT_PARAM_GESTURE_BEGIN).header);
+            push(out_events, &edit.header);
+            push(out_events, &gesture(CLAP_EVENT_PARAM_GESTURE_END).header);
         }
     }
 
@@ -661,6 +715,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         handle_events(shared, proc.in_events);
         shared.request_rename_callback(Plugin::host_of(plugin));
         shared.follow_restart_trigger(Plugin::host_of(plugin), true);
+        shared.follow_self_edit(proc.out_events);
         CLAP_PROCESS_CONTINUE
     })
 }
@@ -694,7 +749,7 @@ unsafe extern "C" fn params_get_info(
 unsafe extern "C" fn params_flush(
     plugin: *const ClapPlugin,
     in_events: *const ClapInputEvents,
-    _out_events: *const ClapOutputEvents,
+    out_events: *const ClapOutputEvents,
 ) {
     clap_abi::ffi_guard((), || {
         let shared = Plugin::shared_of(plugin);
@@ -705,6 +760,7 @@ unsafe extern "C" fn params_flush(
         handle_events(shared, in_events);
         shared.request_rename_callback(Plugin::host_of(plugin));
         shared.follow_restart_trigger(Plugin::host_of(plugin), true);
+        shared.follow_self_edit(out_events);
     })
 }
 
@@ -765,6 +821,7 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         apply_f64_values(shared, &values);
         shared.request_rename_callback(Plugin::host_of(plugin));
         shared.follow_restart_trigger(Plugin::host_of(plugin), false);
+        shared.follow_self_edit(std::ptr::null());
         true
     })
 }

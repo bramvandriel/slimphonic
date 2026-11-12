@@ -42,11 +42,13 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_source.rs` | `PluginSource`, `SavedPluginState`, `Instantiated` (the plugin, its controls, its `native_gui` and its `PluginFacts`), `detach_effect`/`detach_instrument` (the only downcasts of a freshly loaded plugin): a loaded plugin's identity, saved state and facts, any format. |
 | `plugin_source/facts_tests.rs` | Test-only: `detach_effect`/`detach_instrument` against the fake CLAP plugins and the bundled Gate. |
 | `plugin_sandbox/mod.rs` | Crash-isolated hosting ("Sandbox" below): `hosting_for` (where a plugin runs: the user's `PluginPrefs::sandboxed`, never for a bundled plugin, `Policy::IncludeBundled` for tests), `instantiate_effect` (the app's one effect load: in-process or through the proxy), the host child's entry (`SLIMPHONIC_PLUGIN_HOST`, dispatched in `main` beside the other child modes) and `Host`, which creates the shared block, starts the child and sends it requests. |
-| `plugin_sandbox/wire.rs` | The `#[repr(C)]` block the app and the child share: input, sidechain and output rings, the ring of notes going in (`WireEvent`), job descriptors (flags, the transport copy, the notes' range), the done words, two doorbells; `post` (with a `Replay`), `read_output` (app), `next_job`, `read_input`, `read_sidechain`, `read_events`, `write_output`, `finish` (child). |
-| `plugin_sandbox/link.rs` | The socket's messages, length-prefixed JSON: `Request::Instantiate(Load)`, `Reply::Instantiated(Loaded)`, `ControlSpec` (a control's name, value, range, default, module, flags and steps); `send`, `recv`. |
-| `plugin_sandbox/proxy.rs` | `SandboxedEffect`: the effect the chain holds for a sandboxed plugin; posts each call with its transport, notes and sidechain, plays the output `D` frames late, voids what is in flight at a reset or after a skipped stretch, maps a stream that is not stereo onto the wire's stereo. `proxy::instantiate_effect` starts a child and loads the plugin in it. |
-| `plugin_sandbox/child.rs` | The child's life: map the block received on fd 0, run the job loop on an audio thread (each job replayed on the hosted effect as the chain called it: `set_transport`, `set_notes`, `process_with_sidechain`; an echo with a set spin while nothing is hosted), serve requests on the main thread, leave when the socket closes. |
+| `plugin_sandbox/wire.rs` | The `#[repr(C)]` block the app and the child share: input, sidechain and output rings, the rings of notes (`WireEvent`) and parameter values (`WireParam`) going in and of the plugin's own edits coming back (`WireEdit`), all one `Ring` type; job descriptors (flags, the transport copy, the notes' and values' ranges), the done words, two doorbells; `post` (with a `Replay`), `read_output`, `take_edit`, `wait_done` (app), `next_job`, `read_input`, `read_sidechain`, `read_events`, `read_params`, `write_output`, `finish`, `push_edits` (child). |
+| `plugin_sandbox/link.rs` | The socket's messages, length-prefixed JSON, each request numbered and its reply repeating the number: `Request::Instantiate(Load)` / `Reply::Instantiated(Loaded)`, `SaveState { after }` / `State`, `Controls` / `Controls`; `ControlSpec` (a control's name, value, range, default, module, flags and steps; `apply_to` re-declares a control); `send`, `recv`. |
+| `plugin_sandbox/proxy.rs` | `SandboxedEffect`: the effect the chain holds for a sandboxed plugin; walks the controls (`ParamMirror::queue_pending`) and posts each call with its values, transport, notes and sidechain, plays the output `D` frames late, voids what is in flight at a reset or after a skipped stretch, posts values alone in a job of no frames for a skipped slot or a save with no stream, maps a stream that is not stereo onto the wire's stereo. `ParamLink`: what both halves know of the parameters. `proxy::instantiate_effect` starts a child and loads the plugin in it. |
+| `plugin_sandbox/gui.rs` | `SandboxedGui`: the slot's `NativeGui` for a sandboxed plugin, owning the child; adopts the plugin's own edits by the in-process rules unless the app sent the control a value since, re-declares the controls after a rescan, waits for parameter delivery and saves through the child with the last good state as the fallback. |
+| `plugin_sandbox/child.rs` | The child's life: map the block received on fd 0, run the job loop on an audio thread (each job writes the app's values into the controls, then is replayed on the hosted effect as the chain called it: `set_transport`, `set_notes`, `process_with_sidechain`; an echo with a set spin while nothing is hosted), serve requests on the main thread and between them run the plugin's main-thread chores and report what it moved itself (`SharedControls::report`), leave when the socket closes. |
 | `plugin_sandbox/tests.rs` | Test-only: doorbell, block, note-event round trip, echo, `PDEATHSIG` and `kill` tests; the child half is `host_child_entry`; the ignored `bench_sandbox`. |
+| `plugin_sandbox/param_tests.rs` | Test-only: a sandboxed plugin's parameters against in-process: Absolute and Add lane automation and a knob moved between calls, exact shifted by `D`; the probe's own edit adopted, an edit older than a value sent since declined, a gestured edit of an adjusted control becoming the base, a rescan re-declaring the controls; a save right after an edit, with no stream, and with the child stopped (the last good state in about 2 s); no allocation or wait with values moving both ways; a full parameter ring skipping. |
 | `plugin_sandbox/proxy_tests.rs` | Test-only: sandboxed plugins against the in-process ones, shifted by `D` (Saturation at 64, 256 and ragged calls, a reset mid-stream, a three-channel stream; Wummsgeber across tempo changes, a seek and loop wraps; a Compressor keyed by a sidechain; the Triadic Synth playing `set_notes`), no allocation or wait over 1,000 blocks with all of it flowing, a full ring of notes skipping, the controls and latency of the reply. |
 | `plugin_sandbox/bench.rs` | Test-only: the `[sandbox-bench]` rows (parent call, child overhead, doorbell, spawn, misses, loaded); run alone with `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`. |
 | `presets.rs` | `PresetFile`, preset extensions and categories: one JSON file per preset, name-keyed parameters. |
@@ -574,12 +576,42 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
   without room for a call's events (`IN_EVENTS`, four blocks' worth) takes the full-ring path:
   nothing posted, counted as a skipped call, its frames and notes void. The notes a plugin
   sends back are meant for a second ring of the same `WireEvent`s (instruments' unit).
-- **Not forwarded yet:** parameter values both ways (the wrapper's knobs move the app's copies
-  only), the notes the plugin sends, the plugin's window and every `NativeGui` call
-  (the slot has no main-thread half, so `facts` are defaults but for the latency), readouts
-  and `cpu_load`, `reactivate` (a sample-rate change keeps the child at its load rate), a
-  dead child's flag and the counters' display (late frames and skipped calls are counted on
-  the proxy only). The latency reported is the plugin's own: `D` is not added yet.
+- **Parameters in.** Each call the proxy walks the controls as an in-process audio half does
+  (`ParamMirror::queue_pending` over the slot's controls, `delivered` meaning "last posted") and
+  posts what moved in the job, a range of the ring of parameter values: a value, a heard value
+  (an Add or Multiply lane's, stamped in the child with the job's block serial, so the child's
+  `is_adjusted` rules hold) or a gesture edge. The child writes them into its own controls
+  before replaying the job, and the hosted effect's own `ParamMirror`, the only one facing the
+  plugin, delivers them sample-accurately: the plugin hears a value on the same call as
+  in-process. A slot that skips `process` posts the values alone in a job of no frames
+  (`JOB_FLUSH_ONLY`, `deliver_pending_params` in the child), and so does `flush_params_offline`,
+  which then waits for it. A ring without room takes the full-ring path; the walk's values stay
+  pending (`ParamMirror::discard`).
+- **Edits out.** Between requests (every 20 ms) the child's main thread does for the plugin
+  what the app's per-frame pass does in-process (`service_attention`, `tick`, a CLAP params
+  rescan, `adopt_plugin_edits`, the dirty params' `adopt_param_value` and a slow sweep), against
+  its own controls; then every control whose value or gesture moved without the app sending it
+  is reported in the edit ring, tagged with the newest job applied. `SandboxedGui`, the slot's
+  `NativeGui`, drains it in `adopt_plugin_edits`: an edit tagged older than a value the app sent
+  that control since is dropped (the app's write wins); a gesture edge moves the control's
+  (`set_user_controlled`); a value on a control an automation adjusts becomes its base
+  (`adopt_plugin_edit`); any other value waits for the poll's `adopt_param_value`, which adopts
+  it by `adopt_plugin_param_value` against what was last posted. So the wrapper, automation
+  touches and the poll treat a sandboxed plugin's edit as an in-process one; a CLAP plugin's own
+  gestures, as in-process, only mark its value events, and no plugin-GUI edit is an app undo
+  step (`param_undo.rs`). After a rescan the child reports `EDIT_CONTROLS` and the app asks for
+  the controls again (`Request::Controls`) and re-declares each in place (`ControlSpec::apply_to`).
+- **Saving.** `await_param_delivery` waits, while the callback runs, until a job walked after it
+  was posted. `save_state` sends `SaveState { after: posted }`; the child saves once that job is
+  done, so the state holds every value the app sent. A reply not back within 2 s gives the last
+  good state (the given one, or the child's right after the load, then every successful save);
+  a late reply is read past by its number.
+- **Not forwarded yet:** the notes the plugin sends, the plugin's window and the other
+  `NativeGui` rows (they keep the trait's defaults: no editor, no text), restarts and a rescan
+  that changes the parameter count (the request stays owed in the child), a cleared parameter's
+  automation, readouts and `cpu_load`, `reactivate` (a sample-rate change keeps the child at its
+  load rate), a dead child's flag and the counters' display (late frames and skipped calls are
+  counted on the proxy only). The latency reported is the plugin's own: `D` is not added yet.
   Instruments always load in-process.
 
 ## 13. Diagnosing a live-reported plugin-hosting segfault

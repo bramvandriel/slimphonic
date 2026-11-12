@@ -12,7 +12,7 @@ const RECORD_BLOCK: u16 = 0xF001;
 const RECORD_BYTES: usize = 60;
 const RECORD_TRANSPORT: u16 = 0xF003;
 /// The f64-per-parameter state header: magic, version, 12 parameters.
-const STATE_HEADER_BYTES: usize = 8 + 12 * 8;
+const STATE_HEADER_BYTES: usize = 8 + 13 * 8;
 
 pub(crate) fn probe_info() -> ClapPluginInfo {
     let path = crate::plugin_library::bundled_clap("slimphonic_test_probe", "test_probe.clap");
@@ -97,11 +97,11 @@ fn the_host_loads_the_probe_by_path_as_an_effect_and_as_an_instrument() {
     assert_eq!(info.plugin_id, PROBE_ID);
     assert!(!info.is_instrument(), "declared as an effect");
     let (effect, controls) = instantiate(&info, 48_000, 512).expect("loads as an effect");
-    assert_eq!(controls.len(), 12);
+    assert_eq!(controls.len(), 13);
     drop(effect);
     let (_instrument, controls) =
         instantiate_instrument(&info, 48_000, 512).expect("loads as an instrument too");
-    assert_eq!(controls.len(), 12);
+    assert_eq!(controls.len(), 13);
 }
 
 #[test]

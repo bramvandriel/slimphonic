@@ -604,6 +604,12 @@ impl EffectControl {
         self.heard.delivered(&self.value, serial)
     }
 
+    /// The smallest difference a read-back of the plugin's own value counts as a change
+    /// (`NativeGui::adopt_param_value`'s `epsilon`).
+    pub fn change_epsilon(&self) -> f32 {
+        ((self.max() - self.min()).abs() * 1e-4).max(1e-6)
+    }
+
     /// The value a two-state control holds when `on` (`is_on`).
     pub fn on_value(&self, on: bool) -> f32 {
         if on {

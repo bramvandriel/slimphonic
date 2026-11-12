@@ -1,0 +1,222 @@
+//! The app's main-thread half of a sandboxed plugin: `SandboxedGui` is the slot's `NativeGui`,
+//! so the parameter poll, saving and undo find it like any other (`docs/plugin-hosting.md`,
+//! sandbox). It owns the host child. The plugin's own edits arrive through the shared block's
+//! edit ring and are adopted by the in-process rules; a save asks the child over the socket and
+//! falls back to the last good state when the child does not answer.
+//!
+//! Only the parameter rows and the save are here; the plugin's window, restarts, text and the
+//! rest keep the trait's defaults until the units that bring them.
+
+use super::link::{Reply, Request};
+use super::proxy::ParamLink;
+use super::wire::{EDIT_CONTROLS, EDIT_GESTURE_BEGIN, EDIT_GESTURE_END, EDIT_VALUE, OUT_EDITS};
+use super::{Host, SYNC_TIMEOUT};
+use crate::effects::EffectControl;
+use crate::param_mirror::{adopt_plugin_edit, adopt_plugin_param_value};
+use crate::plugin_gui::NativeGui;
+use crate::plugin_source::{PluginSource, SavedPluginState};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+pub(crate) struct SandboxedGui {
+    /// Dropped (with the slot, before its audio half) it kills and reaps the child.
+    host: Host,
+    /// To read a saved state back (`PluginSource::decode_state`).
+    source: PluginSource,
+    params: ParamLink,
+    /// The plugin's own latency, as the load reported it.
+    latency: u32,
+    /// Per control, the value the plugin moved it to and the seq it was tagged with, waiting
+    /// for the poll's `adopt_param_value`.
+    waiting: Vec<Option<(f32, u64)>>,
+    /// The controls with a value waiting, oldest first (`next_dirty_param`).
+    queue: VecDeque<usize>,
+    /// The last state the plugin gave or was loaded with: what a save answers when the child
+    /// does not.
+    last_state: Option<SavedPluginState>,
+}
+
+impl SandboxedGui {
+    pub(super) fn new(
+        host: Host,
+        source: PluginSource,
+        params: ParamLink,
+        latency: u32,
+        last_state: Option<SavedPluginState>,
+    ) -> Self {
+        Self {
+            host,
+            source,
+            waiting: vec![None; params.sent_seq.len()],
+            params,
+            latency,
+            queue: VecDeque::new(),
+            last_state,
+        }
+    }
+
+    /// Whether the app sent control `index` a value in a job after `seq`: a plugin edit
+    /// tagged `seq` is then older than what the app holds, and is not adopted.
+    fn sent_since(&self, index: usize, seq: u64) -> bool {
+        self.params
+            .sent_seq
+            .get(index)
+            .is_some_and(|sent| sent.load(Ordering::Acquire) > seq)
+    }
+
+    /// The plugin re-declared its controls: each takes its new name, range and metadata, as
+    /// an in-process rescan does. A changed count needs a restart (not forwarded yet).
+    fn redeclare(&mut self, controls: &[EffectControl]) {
+        if let Ok(Reply::Controls(specs)) = self.host.request(&Request::Controls, SYNC_TIMEOUT) {
+            for (spec, control) in specs.iter().zip(controls) {
+                spec.apply_to(control);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn host(&self) -> &Host {
+        &self.host
+    }
+}
+
+impl NativeGui for SandboxedGui {
+    fn supported(&mut self) -> bool {
+        false
+    }
+    fn create(&mut self, _pixels_per_point: f32) -> Option<(u32, u32)> {
+        None
+    }
+    fn gui_created(&mut self) -> bool {
+        false
+    }
+    fn embed(&mut self, _x11_window: u64) -> bool {
+        false
+    }
+    fn show(&mut self) {}
+    fn hide(&mut self) {}
+    fn set_size(&mut self, _width: u32, _height: u32) -> Option<(u32, u32)> {
+        None
+    }
+    fn pump(&mut self) -> Option<Duration> {
+        None
+    }
+    fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
+        None
+    }
+    fn was_closed(&mut self) -> bool {
+        false
+    }
+    fn destroy(&mut self) {}
+    fn query_latency(&mut self) -> u32 {
+        self.latency
+    }
+    fn latency_if_due(&mut self) -> Option<u32> {
+        None
+    }
+
+    fn next_dirty_param(&mut self) -> Option<usize> {
+        self.queue.pop_front()
+    }
+
+    /// A value the plugin moved control `index` to, by the in-process rule
+    /// (`adopt_plugin_param_value`, against what was last posted), unless the app sent the
+    /// control a value since the plugin's edit.
+    fn adopt_param_value(
+        &mut self,
+        index: usize,
+        epsilon: f32,
+        control: &EffectControl,
+    ) -> Option<f32> {
+        let (value, seq) = self.waiting.get_mut(index)?.take()?;
+        if self.sent_since(index, seq) {
+            return None;
+        }
+        adopt_plugin_param_value(|| Some(value), control, &self.params.mirror, index, epsilon)
+    }
+
+    /// Drains the edits the child reported: a gesture edge moves the control's, a value on a
+    /// control an automation adjusts becomes its base (`adopt_plugin_edit`, as in-process),
+    /// any other value waits for the poll's `adopt_param_value`, and re-declared controls are
+    /// asked for. Returns the controls adopted here.
+    fn adopt_plugin_edits(&mut self, controls: &[EffectControl]) -> Vec<usize> {
+        let mut adopted = Vec::new();
+        let mut redeclared = false;
+        // Bounded: a child pushing as fast as this drains cannot hold the GUI thread here.
+        for _ in 0..OUT_EDITS {
+            let Some(edit) = self.host.wire.take_edit() else {
+                break;
+            };
+            if edit.kind == EDIT_CONTROLS {
+                redeclared = true;
+                continue;
+            }
+            let index = edit.index as usize;
+            let Some(control) = controls.get(index) else {
+                continue;
+            };
+            match edit.kind {
+                EDIT_GESTURE_BEGIN | EDIT_GESTURE_END => {
+                    control.set_user_controlled(edit.kind == EDIT_GESTURE_BEGIN);
+                }
+                // A value the app's control could not hold, or one the app has overwritten.
+                EDIT_VALUE if !edit.value.is_finite() || self.sent_since(index, edit.seq) => {}
+                EDIT_VALUE if self.params.mirror.is_adjusted(index) => {
+                    if adopt_plugin_edit(control, edit.value) {
+                        self.params.mirror.set_delivered(index, edit.value);
+                        adopted.push(index);
+                    }
+                }
+                EDIT_VALUE => {
+                    if let Some(waiting) = self.waiting.get_mut(index) {
+                        if waiting.replace((edit.value, edit.seq)).is_none() {
+                            self.queue.push_back(index);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if redeclared {
+            self.redeclare(controls);
+        }
+        adopted
+    }
+
+    /// Waits, while the callback runs, until a job walked after this call has been posted: it
+    /// carries every value written before (a refused post leaves them pending for the next).
+    fn await_param_delivery(&mut self, heartbeat: &AtomicU64) -> bool {
+        if !self.params.mirror.any_pending() {
+            return true;
+        }
+        // The job after the next one: the next may have walked before this call.
+        let carried = self.host.wire.posted() + 2;
+        crate::audio::wait_while_callback_runs(
+            heartbeat,
+            SYNC_TIMEOUT,
+            Duration::from_millis(1),
+            || self.host.wire.posted() >= carried,
+        )
+    }
+
+    /// The plugin's state once every job posted so far is done, so it holds every value sent;
+    /// the last good state when the child does not answer in time or declines.
+    fn save_state(&mut self) -> Option<SavedPluginState> {
+        let after = self.host.wire.posted();
+        if let Ok(Reply::State(Some(bytes))) = self
+            .host
+            .request(&Request::SaveState { after }, SYNC_TIMEOUT)
+        {
+            if let Some(state) = self.source.decode_state(bytes) {
+                self.last_state = Some(state);
+            }
+        }
+        self.last_state.clone()
+    }
+
+    #[cfg(test)]
+    fn as_sandboxed_mut(&mut self) -> Option<&mut SandboxedGui> {
+        Some(self)
+    }
+}

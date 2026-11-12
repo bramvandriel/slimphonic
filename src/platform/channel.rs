@@ -40,6 +40,28 @@ impl Channel {
         self.0.set_read_timeout(timeout)
     }
 
+    /// Waits at most `timeout` for something to read (or the other end closing): whether there
+    /// is, so a loop with other work between messages never blocks inside one.
+    pub(crate) fn wait_readable(&self, timeout: std::time::Duration) -> std::io::Result<bool> {
+        let mut poll = libc::pollfd {
+            fd: std::os::fd::AsRawFd::as_raw_fd(&self.0),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = timeout.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
+        // SAFETY: one valid pollfd for the call's duration.
+        match unsafe { libc::poll(&mut poll, 1, ms) } {
+            n if n < 0 => {
+                let error = std::io::Error::last_os_error();
+                match error.kind() {
+                    std::io::ErrorKind::Interrupted => Ok(false),
+                    _ => Err(error),
+                }
+            }
+            n => Ok(n > 0),
+        }
+    }
+
     /// Sends one byte with `fd` attached (`SCM_RIGHTS`); the receiver gets its own descriptor.
     pub(crate) fn send_fd(&self, byte: u8, fd: RawFd) -> std::io::Result<()> {
         let mut data = [byte];
@@ -178,6 +200,10 @@ impl Channel {
         _timeout: Option<std::time::Duration>,
     ) -> std::io::Result<()> {
         Ok(())
+    }
+
+    pub(crate) fn wait_readable(&self, _timeout: std::time::Duration) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 
     pub(crate) fn send_fd(&self, _byte: u8, _fd: RawFd) -> std::io::Result<()> {

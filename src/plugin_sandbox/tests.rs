@@ -15,17 +15,12 @@ fn host_child_entry() {
     }
 }
 
-/// Waits (the child loop's own pattern) until the child has finished job `seq`.
+/// Waits until the child has finished job `seq`.
 fn wait_done(block: &Block, seq: u64) {
-    let until = Instant::now() + Duration::from_secs(5);
-    loop {
-        let seen = block.result_bell.value();
-        if block.done_seq() >= seq {
-            return;
-        }
-        assert!(Instant::now() < until, "the child never finished job {seq}");
-        block.result_bell.wait(seen, Duration::from_millis(100));
-    }
+    assert!(
+        block.wait_done(seq, Duration::from_secs(5)),
+        "the child never finished job {seq}"
+    );
 }
 
 fn ramp(frames: usize, from: f32) -> Vec<f32> {
@@ -259,4 +254,44 @@ fn a_third_party_plugin_is_sandboxed_only_when_its_pref_is_set() {
     );
     let on = prefs_with_sandbox_on(&other);
     assert_eq!(hosting_for(&other, &on, Policy::Normal), Hosting::Sandboxed);
+}
+
+#[test]
+fn a_drag_in_the_plugin_s_own_editor_is_reported_once_as_begin_value_end() {
+    use super::wire::{WireEdit, EDIT_GESTURE_BEGIN, EDIT_GESTURE_END, EDIT_VALUE};
+    let wire = Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap();
+    let controls: Vec<_> = (0..2)
+        .map(|i| {
+            crate::effects::EffectControl::new(
+                format!("P{i}"),
+                std::sync::Arc::new(crate::atomic_value::AtomicF32::new(0.5)),
+                0.0,
+                1.0,
+                0.5,
+            )
+        })
+        .collect();
+    let shared = super::child::SharedControls::new(controls.clone());
+    // What a VST3 editor's beginEdit, performEdit and endEdit do to the child's control.
+    controls[1].set_user_controlled(true);
+    controls[1].value.set(0.7);
+    controls[1].set_user_controlled(false);
+    shared.report(&wire);
+    let edit = |kind, value| WireEdit {
+        seq: 0,
+        kind,
+        index: 1,
+        value,
+    };
+    let edits: Vec<_> = std::iter::from_fn(|| wire.take_edit()).collect();
+    assert_eq!(
+        edits,
+        [
+            edit(EDIT_GESTURE_BEGIN, 0.0),
+            edit(EDIT_VALUE, 0.7),
+            edit(EDIT_GESTURE_END, 0.0)
+        ]
+    );
+    shared.report(&wire);
+    assert_eq!(wire.take_edit(), None, "told once");
 }

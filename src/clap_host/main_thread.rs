@@ -515,7 +515,7 @@ impl ClapMainThread {
         }
         if flags & CLAP_PARAM_RESCAN_VALUES != 0 {
             for (index, control) in controls.iter().enumerate() {
-                let epsilon = ((control.max() - control.min()).abs() * 1e-4).max(1e-6);
+                let epsilon = control.change_epsilon();
                 adopt_rescanned_param_value(
                     || self.live_param_value(index),
                     control,

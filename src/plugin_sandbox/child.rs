@@ -1,19 +1,30 @@
 //! The plugin host child's side: map the block the app sent, answer "ready", run the job loop
 //! on an audio thread, and serve the app's requests (`link.rs`) on the main thread until the
-//! app's end of the socket closes. A job replays what the effect was handed in the app
-//! (`set_transport`, `set_notes`, `process_with_sidechain`) on its frames; with nothing hosted
-//! yet it is an echo with a set spin (the benchmark's stand-in).
+//! app's end of the socket closes. A job writes the app's parameter values into the hosted
+//! effect's controls and replays what the effect was handed in the app (`set_transport`,
+//! `set_notes`, `process_with_sidechain`) on its frames; with nothing hosted yet it is an echo
+//! with a set spin (the benchmark's stand-in). Between requests the main thread runs the
+//! plugin's main-thread chores, as the app's per-frame pass does in-process, and reports what
+//! the plugin moved on its own back through the block.
 
 use super::link::{self, ControlSpec, Load, Loaded, Reply, Request};
-use super::wire::{Block, Job, Wire, CHANNELS, JOB_NOTES, JOB_RESET, JOB_SIDECHAIN, JOB_TRANSPORT};
+use super::wire::{
+    Block, Job, Wire, WireEdit, CHANNELS, EDIT_CONTROLS, EDIT_GESTURE_BEGIN, EDIT_GESTURE_END,
+    EDIT_VALUE, JOB_FLUSH_ONLY, JOB_NOTES, JOB_RESET, JOB_SIDECHAIN, JOB_TRANSPORT,
+    PARAM_GESTURE_BEGIN, PARAM_GESTURE_END, PARAM_HEARD, PARAM_VALUE,
+};
+use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
 use crate::lock::AudioMutex;
 use crate::note_input::NOTE_EVENT_ROOM;
 use crate::note_log::TapEvent;
+use crate::param_mirror::gesture_edges;
 use crate::platform::channel::Channel;
 use crate::platform::shm::SharedMemory;
 use crate::plugin_gui::NativeGui;
+use crate::plugin_readouts::{PluginReadouts, ATTENTION_RESTART};
 use std::io::Write;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,19 +32,49 @@ use std::time::Duration;
 /// most this.
 const IDLE_WAIT: Duration = Duration::from_millis(100);
 
+/// How often the main thread runs the plugin's chores and reports its edits when no request
+/// comes: about the app's frame rate.
+const TICK: Duration = Duration::from_millis(20);
+
+/// Reads of params the plugin reported changing, per tick (the app's
+/// `PARAM_POLL_DIRTY_BUDGET`).
+const DIRTY_READS_PER_TICK: usize = 256;
+
+/// How long a save waits for the jobs posted before it.
+const SAVE_WAIT: Duration = Duration::from_secs(1);
+
 /// The audio half the job loop runs.
 struct Hosted {
     effect: Box<dyn Effect>,
     sample_rate: u32,
     /// The most frames one `process` call gets.
     max_frames: usize,
+    controls: Arc<SharedControls>,
+}
+
+/// The hosted effect's controls and what the app holds for each as far as the child knows: the
+/// job loop writes the app's values in, the main thread reports whatever else moved them (the
+/// plugin's own edits).
+pub(super) struct SharedControls {
+    controls: Vec<EffectControl>,
+    /// Per control, the value the app sent last, or the plugin edit reported to it since.
+    app_value: Vec<AtomicF32>,
+    /// Per control, the `gesture_seq` whose edges the app knows of.
+    app_gesture: Vec<AtomicU32>,
+    /// The newest job whose values are in the controls: an edit seen after it is tagged with it.
+    applied_seq: AtomicU64,
 }
 
 /// What the main thread keeps of the hosted plugin: its main-thread half and controls live as
 /// long as the child.
 struct Kept {
-    _native_gui: Option<Box<dyn NativeGui>>,
-    _controls: Vec<EffectControl>,
+    native_gui: Option<Box<dyn NativeGui>>,
+    readouts: Arc<PluginReadouts>,
+    controls: Arc<SharedControls>,
+    /// The next control the slow sweep reads back.
+    sweep: usize,
+    /// The plugin re-declared its controls and the app has not been told yet.
+    redeclare_owed: bool,
 }
 
 /// The child's whole life; the exit code for `main`.
@@ -48,7 +89,7 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
         return 2;
     };
     let wire = match SharedMemory::from_fd(fd, memory_len).and_then(Wire::new) {
-        Ok(wire) => wire,
+        Ok(wire) => Arc::new(wire),
         Err(error) => {
             eprintln!("sandbox child: cannot map the shared block: {error}");
             return 3;
@@ -56,28 +97,59 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
     };
     let audio_half = Arc::new(AudioMutex::new(None));
     let for_audio = audio_half.clone();
+    let audio_wire = wire.clone();
     let spawned = std::thread::Builder::new()
         .name("sandbox-audio".to_string())
         .spawn(move || {
             crate::rt_priority::enable_flush_denormals();
-            crate::lock::as_audio_thread(|| job_loop(&wire, &for_audio))
+            crate::lock::as_audio_thread(|| job_loop(&audio_wire, &for_audio))
         });
     if spawned.is_err() || channel.write_all(b"R").is_err() {
         return 4;
     }
     let mut kept = None;
     // The app closing its end (or dying) is the only way to be asked to leave.
-    while let Ok(request) = link::recv::<Request>(&mut channel) {
-        let reply = match request {
-            Request::Instantiate(load) => {
-                Reply::Instantiated(instantiate(load, &audio_half, &mut kept))
+    while let Ok(readable) = channel.wait_readable(TICK) {
+        if readable {
+            let Ok((id, request)) = link::recv::<(u64, Request)>(&mut channel) else {
+                break;
+            };
+            let reply = serve(request, &wire, &audio_half, &mut kept);
+            if link::send(&mut channel, &(id, reply)).is_err() {
+                break;
             }
-        };
-        if link::send(&mut channel, &reply).is_err() {
-            break;
+        }
+        if let Some(kept) = kept.as_mut() {
+            kept.tick(&wire);
         }
     }
     0
+}
+
+/// Answers one request on the main thread.
+fn serve(
+    request: Request,
+    block: &Block,
+    audio_half: &AudioMutex<Option<Hosted>>,
+    kept: &mut Option<Kept>,
+) -> Reply {
+    match request {
+        Request::Instantiate(load) => Reply::Instantiated(instantiate(load, audio_half, kept)),
+        Request::SaveState { after } => {
+            // The jobs posted before the request carry every value the app sent.
+            block.wait_done(after, SAVE_WAIT);
+            let gui = kept.as_mut().and_then(|kept| kept.native_gui.as_mut());
+            Reply::State(
+                gui.and_then(|gui| gui.save_state())
+                    .map(|state| state.encode()),
+            )
+        }
+        Request::Controls => Reply::Controls(
+            kept.iter()
+                .flat_map(|kept| kept.controls.controls.iter().map(ControlSpec::of))
+                .collect(),
+        ),
+    }
 }
 
 /// Loads the effect on this (main) thread, as the app does in-process, and hands its audio half
@@ -94,28 +166,191 @@ fn instantiate(
         return Err(format!("the sandbox carries {CHANNELS} channels"));
     }
     let state = load.state.and_then(|bytes| load.source.decode_state(bytes));
-    let mut loaded =
+    let loaded =
         load.source
             .instantiate_effect(&load.display_name, load.sample_rate, state.as_ref())?;
-    let latency = loaded
-        .native_gui
-        .as_mut()
-        .map_or(0, |gui| gui.query_latency());
-    let controls = loaded.controls.iter().map(ControlSpec::of).collect();
+    let mut native_gui = loaded.native_gui;
+    let latency = native_gui.as_mut().map_or(0, |gui| gui.query_latency());
+    // Without a state to fall back on, the app keeps the one the plugin starts with.
+    let start_state = match state {
+        Some(_) => None,
+        None => native_gui
+            .as_mut()
+            .and_then(|gui| gui.save_state())
+            .map(|state| state.encode()),
+    };
+    let specs = loaded.controls.iter().map(ControlSpec::of).collect();
+    let controls = Arc::new(SharedControls::new(loaded.controls));
     *audio_half.lock_structural() = Some(Hosted {
         effect: loaded.plugin,
         sample_rate: load.sample_rate,
         max_frames: (load.max_frames as usize).clamp(1, MAX_BLOCK_FRAMES),
+        controls: controls.clone(),
     });
     *kept = Some(Kept {
-        _native_gui: loaded.native_gui,
-        _controls: loaded.controls,
+        native_gui,
+        readouts: loaded.facts.readouts,
+        controls,
+        sweep: 0,
+        redeclare_owed: false,
     });
     Ok(Loaded {
-        controls,
+        controls: specs,
         latency,
         state_refused: loaded.state_refused,
+        state: start_state,
     })
+}
+
+impl Kept {
+    /// The main-thread chores the app's per-frame pass gives an in-process plugin
+    /// (`service_plugin_callbacks`, `poll_plugin_params`), run against the child's own
+    /// controls, then the report of what moved them that the app did not send.
+    fn tick(&mut self, block: &Block) {
+        let Some(gui) = self.native_gui.as_mut() else {
+            return;
+        };
+        let controls = &self.controls.controls;
+        let bits = self.readouts.take_attention();
+        if bits & !ATTENTION_RESTART != 0 {
+            gui.service_attention(bits & !ATTENTION_RESTART);
+        }
+        if bits & ATTENTION_RESTART != 0 {
+            // Restarts in the child are not built yet; the request stays owed.
+            self.readouts.request_attention(ATTENTION_RESTART);
+        }
+        gui.tick();
+        if self.readouts.param_rescan_pending() {
+            // Names, ranges and metadata change in place; the values the plugin re-reports are
+            // adopted into the controls and reported below.
+            self.redeclare_owed |= gui
+                .as_clap_main_mut()
+                .map(|main| main.apply_param_rescan(controls))
+                .is_some();
+        }
+        gui.adopt_plugin_edits(controls);
+        for _ in 0..DIRTY_READS_PER_TICK {
+            let Some(index) = gui.next_dirty_param() else {
+                break;
+            };
+            if let Some(control) = controls.get(index) {
+                gui.adopt_param_value(index, control.change_epsilon(), control);
+            }
+        }
+        // A plugin that changes a value without saying so is caught by a slow sweep, one
+        // control a tick, as the app's round-robin poll catches it in-process.
+        if !controls.is_empty() {
+            let index = self.sweep % controls.len();
+            self.sweep = index + 1;
+            let control = &controls[index];
+            if !control.flags().hidden() {
+                gui.adopt_param_value(index, control.change_epsilon(), control);
+            }
+        }
+        let redeclared = WireEdit {
+            seq: 0,
+            kind: EDIT_CONTROLS,
+            index: 0,
+            value: 0.0,
+        };
+        if self.redeclare_owed {
+            self.redeclare_owed = !block.push_edits(&[redeclared]);
+        }
+        self.controls.report(block);
+    }
+}
+
+impl SharedControls {
+    /// `controls` as the app has them: their values and gestures right after the load.
+    pub(super) fn new(controls: Vec<EffectControl>) -> Self {
+        Self {
+            app_value: controls
+                .iter()
+                .map(|c| AtomicF32::new(c.value.get()))
+                .collect(),
+            app_gesture: controls
+                .iter()
+                .map(|c| AtomicU32::new(c.gesture_seq.load(Ordering::Acquire)))
+                .collect(),
+            applied_seq: AtomicU64::new(0),
+            controls,
+        }
+    }
+
+    /// Main thread: queues for the app every control the plugin moved itself (a value or a
+    /// gesture edge the app did not send), tagged with the newest job applied, and counts it
+    /// as told. Stops when the ring is full; the rest go next time.
+    pub(super) fn report(&self, block: &Block) {
+        let seq = self.applied_seq.load(Ordering::Acquire);
+        let edit = |kind, index: usize, value| WireEdit {
+            seq,
+            kind,
+            index: index as u32,
+            value,
+        };
+        for (i, control) in self.controls.iter().enumerate() {
+            // What the app holds first: a value of the app's landing in between then reads as
+            // an edit tagged older than it, which the app declines.
+            let told = self.app_gesture[i].load(Ordering::Acquire);
+            let known = self.app_value[i].get();
+            let gesture = control.gesture_seq.load(Ordering::Acquire);
+            let value = control.value.get();
+            let (begin, end) = gesture_edges(told, gesture);
+            let moved = value.to_bits() != known.to_bits();
+            let mut edits = [edit(EDIT_GESTURE_BEGIN, i, 0.0); 3];
+            let mut count = usize::from(begin);
+            if moved {
+                edits[count] = edit(EDIT_VALUE, i, value);
+                count += 1;
+            }
+            if end {
+                edits[count] = edit(EDIT_GESTURE_END, i, 0.0);
+                count += 1;
+            }
+            if count == 0 {
+                continue;
+            }
+            if !block.push_edits(&edits[..count]) {
+                return;
+            }
+            // Lost to a value or gesture of the app's landing meanwhile, which wins.
+            let _ = self.app_gesture[i].compare_exchange(
+                told,
+                gesture,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+            let _ = self.app_value[i].compare_exchange(known, value);
+        }
+    }
+
+    /// Job loop: writes a job's parameter values into the controls, where the hosted effect's
+    /// own walk (`ParamMirror`) delivers them as in-process, and records them as the app's.
+    fn apply(&self, block: &Block, job: &Job) {
+        block.read_params(job, |param| {
+            let index = param.index as usize;
+            let Some(control) = self.controls.get(index) else {
+                return;
+            };
+            match param.kind {
+                PARAM_VALUE if param.value.is_finite() => {
+                    control.value.set(param.value);
+                    self.app_value[index].set(param.value);
+                }
+                PARAM_HEARD if param.value.is_finite() => {
+                    let serial = job.transport.block_serial;
+                    control.heard.stamp(&control.value, serial, param.value);
+                }
+                PARAM_GESTURE_BEGIN | PARAM_GESTURE_END => {
+                    control.set_user_controlled(param.kind == PARAM_GESTURE_BEGIN);
+                    let seq = control.gesture_seq.load(Ordering::Acquire);
+                    self.app_gesture[index].store(seq, Ordering::Release);
+                }
+                _ => {}
+            }
+        });
+        self.applied_seq.store(job.seq, Ordering::Release);
+    }
 }
 
 /// The job loop's buffers, allocated once before the first job.
@@ -157,6 +392,11 @@ impl Hosted {
     /// exceed `MAX_BLOCK_FRAMES`, which is `max_frames`, so the pieces are there only to keep a
     /// longer one's output defined.
     fn run(&mut self, block: &Block, job: &Job, scratch: &mut Scratch) {
+        self.controls.apply(block, job);
+        if job.flags & JOB_FLUSH_ONLY != 0 {
+            self.effect.deliver_pending_params();
+            return;
+        }
         if job.flags & JOB_RESET != 0 {
             self.effect.reset();
         }

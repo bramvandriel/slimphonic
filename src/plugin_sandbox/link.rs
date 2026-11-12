@@ -1,6 +1,7 @@
 //! The requests the app sends a host child over their socket and the child's replies: small
-//! serde messages, each a little-endian `u32` length and that many bytes of JSON. One request
-//! is answered by one reply before the next is sent. The audio never travels here (`wire.rs`).
+//! serde messages, each a little-endian `u32` length and that many bytes of JSON. Each request
+//! goes with a number its reply repeats, so a reply that came after its request gave up is
+//! told apart and dropped. The audio and the parameter values never travel here (`wire.rs`).
 
 use crate::effects::{ControlFlags, ControlMeta, EffectControl};
 use crate::plugin_source::PluginSource;
@@ -16,12 +17,21 @@ const MAX_MESSAGE_BYTES: usize = 1 << 30;
 pub(crate) enum Request {
     /// Host `source` as an effect; answered by `Reply::Instantiated`.
     Instantiate(Load),
+    /// The plugin's state once job `after` is done, so it holds every value posted before the
+    /// request; answered by `Reply::State`.
+    SaveState { after: u64 },
+    /// Every control as the plugin declares it now (after a rescan); answered by
+    /// `Reply::Controls`.
+    Controls,
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Reply {
     /// The plugin's controls and latency, or why it did not load.
     Instantiated(Result<Loaded, String>),
+    /// `SavedPluginState::encode`'s bytes; `None` for a plugin that keeps none or declined.
+    State(Option<Vec<u8>>),
+    Controls(Vec<ControlSpec>),
 }
 
 /// What `PluginSource::instantiate_effect` takes, plus the shape of the audio the jobs bring.
@@ -44,6 +54,9 @@ pub(crate) struct Loaded {
     pub latency: u32,
     /// A state was given and refused (`Instantiated::state_refused`).
     pub state_refused: bool,
+    /// When no state was given: the plugin's state right after the load, the fallback a save
+    /// answers with until one succeeds.
+    pub state: Option<Vec<u8>>,
 }
 
 /// Everything a control declares, so the wrapper's Generic tab lists exactly what an
@@ -84,11 +97,21 @@ impl ControlSpec {
             self.max,
             self.default,
         )
-        .with_meta(ControlMeta {
+        .with_meta(self.meta())
+    }
+
+    /// Re-declares `control` as this spec says, its value aside (`EffectControl::set_info`, as
+    /// an in-process rescan does).
+    pub(crate) fn apply_to(&self, control: &EffectControl) {
+        control.set_info(&self.name, self.meta(), self.min, self.max, self.default);
+    }
+
+    fn meta(&self) -> ControlMeta {
+        ControlMeta {
             module: Arc::from(self.module.as_str()),
             flags: self.flags,
             step_count: self.step_count,
-        })
+        }
     }
 }
 
