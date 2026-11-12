@@ -266,8 +266,10 @@ conversation, not ad hoc descriptions like "the left panel":
   that starts on an IN showing the focus track's gain needle, which edits that
   gain and never pulls) for cable-based routing to Master or
   a bus. A connector shows its ">" or "<" only while nothing is connected to it; IN is never
-  filled; OUT is filled in its cable's colour on every track with one
-  (`out_cable_colour`, grey for a hardware rope); the IN gain needle is painted last, after the
+  filled; OUT is filled in its cable's colour exactly while that cable is drawn (`OutLook`:
+  the focus track's own, the ones into it, a just-pulled one, the focus Bus's hardware rope,
+  all from `rope_sources` / `shown_out_cables`, which the rope pass also draws from; grey for
+  a hardware rope), and a connected OUT whose cable is not shown is a plain circle; the IN gain needle is painted last, after the
   ropes (`MixerFrame::needles`); no connector has an arc. A selected track also draws its
   incoming ropes thinner (`INCOMING_ROPE_WIDTH_SCALE`, tip a quarter thinner again) landing on
   its IN, and its outgoing ropes with a 30 % thicker base (`RopeTaper`).

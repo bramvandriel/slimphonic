@@ -467,7 +467,7 @@ pub(crate) fn knob_control_ui(
 }
 
 /// `knob_control_ui` with its formatted value written in the knob's centre, as
-/// `knob_ui_value_in_centre` (a choke group's letter). Same size and hit area.
+/// `KnobFace::value_in_centre` (a choke group's letter). Same size and hit area.
 pub(crate) fn knob_control_ui_value_in_centre(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -1344,10 +1344,10 @@ pub(crate) fn knob_ui(
     )
 }
 
-/// `knob_ui` with its formatted value written in the knob's centre, in the small font: for a
-/// knob whose number is what you read it by (a step row's note length). Same size and hit area.
+/// A knob with the given `face` (`KnobFace`: centred arc, value in the centre, ...) at `size`:
+/// what a widget that sets its own face (`IntKnob`) draws through.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn knob_ui_value_in_centre(
+pub(crate) fn knob_ui_face(
     ui: &mut egui::Ui,
     id: egui::Id,
     value: &mut f32,
@@ -1356,22 +1356,21 @@ pub(crate) fn knob_ui_value_in_centre(
     size: KnobSize,
     default: f32,
     format: KnobFormat,
-    fill: Option<egui::Color32>,
-    ring_accent: Option<egui::Color32>,
+    face: KnobFace,
 ) -> egui::Response {
-    knob_ui_with_popups(
+    let size = size.px();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    knob_at_rect(
         ui,
+        rect,
         id,
         value,
         min,
         max,
-        size,
         default,
         format,
-        fill,
-        ring_accent,
+        face,
         KnobPopups::Below,
-        true,
     )
 }
 
@@ -1434,26 +1433,13 @@ pub(crate) fn pan_knob_ui(
     fill: Option<egui::Color32>,
     ring_accent: egui::Color32,
 ) -> egui::Response {
-    let size = size.px();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    knob_at_rect(
-        ui,
-        rect,
-        id,
-        value,
-        min,
-        max,
-        default,
-        format,
-        KnobFace {
-            fill,
-            ring_accent: Some(ring_accent),
-            centered: true,
-            no_hardware_link: false,
-            value_in_centre: false,
-        },
-        KnobPopups::Below,
-    )
+    let face = KnobFace {
+        fill,
+        ring_accent: Some(ring_accent),
+        centered: true,
+        ..KnobFace::default()
+    };
+    knob_ui_face(ui, id, value, min, max, size, default, format, face)
 }
 
 /// A bipolar knob that is no parameter (`pan_knob_ui` without the menu's hardware link):
@@ -1470,26 +1456,13 @@ pub(crate) fn plain_bipolar_knob_ui(
     format: KnobFormat,
     ring_accent: egui::Color32,
 ) -> egui::Response {
-    let size = size.px();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    knob_at_rect(
-        ui,
-        rect,
-        id,
-        value,
-        min,
-        max,
-        default,
-        format,
-        KnobFace {
-            fill: None,
-            ring_accent: Some(ring_accent),
-            centered: true,
-            no_hardware_link: true,
-            value_in_centre: false,
-        },
-        KnobPopups::Below,
-    )
+    let face = KnobFace {
+        ring_accent: Some(ring_accent),
+        centered: true,
+        no_hardware_link: true,
+        ..KnobFace::default()
+    };
+    knob_ui_face(ui, id, value, min, max, size, default, format, face)
 }
 
 /// The clip-warning overlay's primary toggle rate; the on-screen rate
@@ -3278,12 +3251,13 @@ mod centre_value_tests {
                         WidgetState::Active
                     };
                     widget_state_scope(ui, state, |ui| {
-                        let knob = if setup.centre {
-                            knob_ui_value_in_centre
-                        } else {
-                            knob_ui
+                        let face = KnobFace {
+                            fill: Some(egui::Color32::BLACK),
+                            ring_accent: Some(ACCENT),
+                            value_in_centre: setup.centre,
+                            ..KnobFace::default()
                         };
-                        *rect = knob(
+                        *rect = knob_ui_face(
                             ui,
                             egui::Id::new("centre_value"),
                             &mut value,
@@ -3295,8 +3269,7 @@ mod centre_value_tests {
                                 decimals: 0,
                                 suffix: "",
                             },
-                            Some(egui::Color32::BLACK),
-                            Some(ACCENT),
+                            face,
                         )
                         .rect;
                     });

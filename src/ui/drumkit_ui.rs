@@ -1404,6 +1404,17 @@ pub(crate) const TRANSIENTS_HELP: &str =
 
 /// Transients is stored 0..100 with 50 neutral, so it reads like a pan
 /// knob: -100 % .. +100 %, 0 % at the centre, the arc drawn from there.
+/// The kit bus's Transients knob, the Drum Kit panel's and the Groovebox header's: centred on its
+/// neutral 50 % like a pan knob, its arc growing toward softer or harder hits.
+pub(crate) fn transients_knob(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    control: &crate::effects::EffectControl,
+) -> egui::Response {
+    pan_knob_control_ui(ui, id, control, KnobSize::M, TRANSIENTS_FORMAT)
+        .on_hover_text(TRANSIENTS_HELP)
+}
+
 pub(crate) const TRANSIENTS_FORMAT: KnobFormat = KnobFormat::Pan {
     centre: 50.0,
     half_range: 50.0,
@@ -1431,14 +1442,11 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>) {
                 },
             );
             label_and_right_knobs(ui, "transients", Some(TRANSIENTS_HELP), |ui| {
-                pan_knob_control_ui(
+                transients_knob(
                     ui,
                     egui::Id::new("drumkit_transients"),
                     &handle.controls[TRANSIENTS_PARAM_ID],
-                    KnobSize::M,
-                    TRANSIENTS_FORMAT,
-                )
-                .on_hover_text(TRANSIENTS_HELP);
+                );
             });
             warmth_knob(
                 ui,

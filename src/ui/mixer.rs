@@ -149,8 +149,19 @@ struct ConnectorLook {
     visual: EndpointVisual,
     /// Some track (or Master's feed) routes into this strip.
     in_connected: bool,
-    /// The colour of the cable leaving this strip's OUT, when it has one: OUT is filled with it.
-    out_cable: Option<egui::Color32>,
+    /// What OUT shows: a ">" while free, filled in its cable's colour while that cable is drawn,
+    /// a plain circle while connected but its cable is not shown.
+    out: OutLook,
+}
+
+/// How OUT paints: a ">" while nothing leaves it, filled with its cable's colour while that
+/// cable is drawn, a plain circle while it is connected but its cable is not shown (the focus
+/// track takes no part in it), as IN is plain once connected.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OutLook {
+    Chevron,
+    Plain,
+    Filled(egui::Color32),
 }
 
 /// How IN paints: a "<" while nothing is connected, a plain circle once something is,
@@ -173,7 +184,8 @@ fn in_look(in_connected: bool, visual: EndpointVisual) -> InLook {
 }
 
 /// The colour of the cable leaving `track`'s OUT, `None` when nothing leaves it: the colour
-/// `draw_ropes` paints that cable in, drawn or not (only the selected track's ropes show).
+/// `draw_ropes` paints that cable in; the strip fills OUT with it only while that cable is drawn
+/// (`shown_out_cables`).
 /// An Output Bus carries only its hardware rope.
 fn out_cable_colour(track: &crate::Track, hardware_ropes: &[(u64, u64)]) -> Option<egui::Color32> {
     if track.sends_to_hardware() {
@@ -332,11 +344,12 @@ fn connector_pair_ui(
     }
     if let Some(out_center) = out_center {
         let out_color = color_of(out_center, pulling_cable);
-        match look.out_cable {
-            Some(cable) => {
+        match look.out {
+            OutLook::Filled(cable) => {
                 painter.circle_filled(out_center, r, cable);
             }
-            None => chevron(out_center, false, out_color),
+            OutLook::Plain => {}
+            OutLook::Chevron => chevron(out_center, false, out_color),
         }
         painter.circle_stroke(out_center, r, rim(out_color));
     }
@@ -585,6 +598,8 @@ struct MixerFrame {
     needles: Vec<Needle>,
     /// Every hardware rope as (Output Bus, Input Bus).
     hardware_ropes: Vec<(u64, u64)>,
+    /// The tracks whose OUT cable is drawn this frame (`shown_out_cables`): only they are filled.
+    shown_out_cables: std::collections::HashSet<u64>,
     /// The cable being pulled starts at an Output Bus's OUT: it can only land on an Input Bus.
     dragging_output_bus: bool,
     /// The selected track is an Output Bus.
@@ -663,6 +678,7 @@ impl SlimphonicApp {
             .and_then(|id| self.tracks.iter().find(|t| t.id == id))
             .is_some_and(|t| t.sends_to_hardware());
         let hardware_ropes = self.hardware_rope_edges();
+        let shown_out_cables = self.shown_out_cables(&hardware_ropes);
         let selected_is_output_bus = self
             .focus_track_idx()
             .and_then(|idx| self.tracks.get(idx))
@@ -691,6 +707,7 @@ impl SlimphonicApp {
             removed_connections,
             needles: Vec::new(),
             hardware_ropes,
+            shown_out_cables,
             dragging_output_bus,
             selected_is_output_bus,
             new_hardware_rope: None,
@@ -1102,7 +1119,7 @@ impl SlimphonicApp {
                     ConnectorLook {
                         visual: master_visual,
                         in_connected: frame.routed_targets.contains(&RouteTarget::Master),
-                        out_cable: None,
+                        out: OutLook::Chevron,
                     },
                 );
                 let endpoint_rect = pair.rect;
@@ -1174,6 +1191,73 @@ impl SlimphonicApp {
         }
     }
 
+    /// The focus track's id: whose ropes the Mixer draws.
+    fn focus_track_id(&self) -> Option<u64> {
+        self.focus_track_idx()
+            .and_then(|idx| self.tracks.get(idx))
+            .map(|t| t.id)
+    }
+
+    /// The ropes `draw_ropes` paints this frame, as (source, only this target, fade, taper):
+    /// the focus track's own, the ones into it (thinner, landing on its IN), and a just-added
+    /// one from any other source while it fades.
+    fn rope_sources(
+        &self,
+        focus_id: Option<u64>,
+        now: f64,
+    ) -> Vec<(u64, Option<RouteTarget>, f32, RopeTaper)> {
+        let mut sources: Vec<(u64, Option<RouteTarget>, f32, RopeTaper)> = focus_id
+            .map(|id| (id, None, 1.0, RopeTaper::OUTGOING))
+            .into_iter()
+            .collect();
+        if let Some(focus) = focus_id {
+            let into_focus = RouteTarget::Track(focus);
+            for t in self.tracks.iter().filter(|t| t.id != focus) {
+                if t.route_targets.iter().any(|e| e.target == into_focus)
+                    || t.take_feed_edge().is_some_and(|e| e.target == into_focus)
+                {
+                    sources.push((t.id, Some(into_focus), 1.0, RopeTaper::INCOMING));
+                }
+            }
+        }
+        let incoming_new = |n: &crate::NewRope| Some(n.target) == focus_id.map(RouteTarget::Track);
+        if let Some(new) = self
+            .new_rope
+            .filter(|n| Some(n.source_id) != focus_id && !incoming_new(n))
+            .filter(|n| now - n.since < NEW_ROPE_SHOW_SECS + NEW_ROPE_FADE_SECS)
+        {
+            let over = ((now - new.since - NEW_ROPE_SHOW_SECS) / NEW_ROPE_FADE_SECS) as f32;
+            sources.push((
+                new.source_id,
+                Some(new.target),
+                1.0 - over.clamp(0.0, 1.0),
+                RopeTaper::STANDARD,
+            ));
+        }
+        sources
+    }
+
+    /// The tracks whose OUT has a cable drawn this frame: `rope_sources` and the focus Bus's
+    /// hardware ropes. An OUT is filled with its cable's colour exactly when its cable shows,
+    /// so a connection the focus track does not take part in leaves the connector plain.
+    fn shown_out_cables(&self, hardware_ropes: &[(u64, u64)]) -> std::collections::HashSet<u64> {
+        let focus_id = self.focus_track_id();
+        let mut shown: std::collections::HashSet<u64> = self
+            .rope_sources(focus_id, self.ui_time)
+            .into_iter()
+            .map(|(source, ..)| source)
+            .collect();
+        if let Some(focus) = focus_id {
+            shown.extend(
+                hardware_ropes
+                    .iter()
+                    .filter(|&&(output, input)| focus == output || focus == input)
+                    .map(|&(output, _)| output),
+            );
+        }
+        shown
+    }
+
     /// The routing ropes from the selected track (each pluckable by a
     /// handle at its belly, a right-click removing it) and the live cable
     /// being pulled, on an unclipped layer.
@@ -1193,40 +1277,8 @@ impl SlimphonicApp {
                 ctx.request_repaint();
             }
         }
-        // The focus track's ropes, and a just-added one from any other source.
-        let focus_id = self
-            .focus_track_idx()
-            .and_then(|idx| self.tracks.get(idx))
-            .map(|t| t.id);
-        // (source, only this target, fade, taper)
-        let mut sources: Vec<(u64, Option<RouteTarget>, f32, RopeTaper)> = focus_id
-            .map(|id| (id, None, 1.0, RopeTaper::OUTGOING))
-            .into_iter()
-            .collect();
-        // The focus track's incoming ropes, thinner, landing on its IN.
-        if let Some(focus) = focus_id {
-            let into_focus = RouteTarget::Track(focus);
-            for t in self.tracks.iter().filter(|t| t.id != focus) {
-                if t.route_targets.iter().any(|e| e.target == into_focus)
-                    || t.take_feed_edge().is_some_and(|e| e.target == into_focus)
-                {
-                    sources.push((t.id, Some(into_focus), 1.0, RopeTaper::INCOMING));
-                }
-            }
-        }
-        let incoming_new = |n: &crate::NewRope| Some(n.target) == focus_id.map(RouteTarget::Track);
-        if let Some(new) = self
-            .new_rope
-            .filter(|n| Some(n.source_id) != focus_id && !incoming_new(n))
-        {
-            let over = ((now - new.since - NEW_ROPE_SHOW_SECS) / NEW_ROPE_FADE_SECS) as f32;
-            sources.push((
-                new.source_id,
-                Some(new.target),
-                1.0 - over.clamp(0.0, 1.0),
-                RopeTaper::STANDARD,
-            ));
-        }
+        let focus_id = self.focus_track_id();
+        let sources = self.rope_sources(focus_id, now);
         let mut any_rope_drawn = false;
         for (source_id, only, fade, taper) in sources {
             let Some(track) = self.tracks.iter().find(|t| t.id == source_id) else {
@@ -1466,7 +1518,11 @@ fn draw_mixer_row(
         return rect;
     }
     let strip_height = standard_height.min(rect.height());
-    let out_cable = out_cable_colour(track, &frame.hardware_ropes);
+    let out = match out_cable_colour(track, &frame.hardware_ropes) {
+        None => OutLook::Chevron,
+        Some(cable) if frame.shown_out_cables.contains(&track.id) => OutLook::Filled(cable),
+        Some(_) => OutLook::Plain,
+    };
     // A receiving endpoint reflects only the selected
     // track's edge into it; other connections have no
     // rope drawn and read as empty.
@@ -1554,7 +1610,7 @@ fn draw_mixer_row(
             ConnectorLook {
                 visual,
                 in_connected: frame.routed_targets.contains(&RouteTarget::Track(track.id)),
-                out_cable,
+                out,
             },
         );
         frame.needles.extend(pair.needle);
@@ -3019,15 +3075,33 @@ mod knob_gesture_tests {
     }
 
     #[test]
-    fn a_connected_out_is_filled_in_its_cables_colour_and_shows_no_chevron() {
-        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (2, 1, 100.0)]);
+    fn an_out_is_filled_only_while_its_cable_is_drawn() {
+        // Track 0 is the focus and ropes into 1; 2 ropes into the focus (an incoming cable,
+        // drawn); 1 ropes into 2, a connection the focus takes no part in (not drawn).
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (2, 0, 100.0), (1, 2, 100.0)]);
         let shapes = shapes_of(&mut app, &ctx);
-        // Track 0 is the focus; track 2 is not, yet its OUT carries a cable too.
         for i in [0, 2] {
             let out = endpoint_of(&ctx, app.tracks[i].id).output.expect("OUT");
-            assert_eq!(fill_at(&shapes, out), Some(track_color(&app.tracks[i])));
+            assert_eq!(
+                fill_at(&shapes, out),
+                Some(track_color(&app.tracks[i])),
+                "track {i}"
+            );
             assert_eq!(lines_in_circle(&shapes, out), 0, "no chevron on track {i}");
         }
+        let unshown = endpoint_of(&ctx, app.tracks[1].id).output.expect("OUT");
+        assert_eq!(fill_at(&shapes, unshown), None, "its cable is not drawn");
+        assert_eq!(
+            lines_in_circle(&shapes, unshown),
+            0,
+            "connected: plain, no chevron"
+        );
+    }
+
+    #[test]
+    fn a_free_out_shows_its_chevron_and_no_fill() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
+        let shapes = shapes_of(&mut app, &ctx);
         let free = endpoint_of(&ctx, app.tracks[1].id).output.expect("OUT");
         assert_eq!(fill_at(&shapes, free), None);
         assert_eq!(

@@ -475,9 +475,7 @@ fn header_row(
     ctx: &GrooveboxCtx<'_>,
     salt: usize,
 ) {
-    use super::drumkit_ui::{
-        GLUE_PARAM_ID, TRANSIENTS_FORMAT, TRANSIENTS_PARAM_ID, WARMTH_PARAM_ID,
-    };
+    use super::drumkit_ui::{GLUE_PARAM_ID, TRANSIENTS_PARAM_ID, WARMTH_PARAM_ID};
     let width = cols.width();
     let height = KnobSize::M.px().max(ui.spacing().interact_size.y);
     let centred = egui::Layout::left_to_right(egui::Align::Center);
@@ -513,41 +511,36 @@ fn header_row(
             ui.add_space(at);
         }
         let controls = &handle.controls;
-        let bus_knob = |ui: &mut egui::Ui, what: &str, index: usize, format, help: &str| {
-            let _knob = knob_control_ui(
+        type Draw<'a> =
+            &'a dyn Fn(&mut egui::Ui, egui::Id, &crate::effects::EffectControl) -> egui::Response;
+        let bus_knob = |ui: &mut egui::Ui, what: &str, index: usize, draw: Draw| {
+            let _knob = draw(
                 ui,
                 egui::Id::new(("groovebox_bus_knob", what, salt)),
                 &controls[index],
-                KnobSize::M,
-                format,
-            )
-            .on_hover_text(help);
+            );
             #[cfg(test)]
             test_geometry::note(ui.ctx(), format!("header:{what}"), _knob.rect);
         };
-        bus_knob(
-            ui,
-            "glue",
-            GLUE_PARAM_ID,
-            KnobFormat::Percent {
-                hundred_percent_at: controls[GLUE_PARAM_ID].max(),
-            },
-            "Glue: the kit bus's compressor, which holds the pads together",
-        );
+        bus_knob(ui, "glue", GLUE_PARAM_ID, &|ui, id, control| {
+            let format = KnobFormat::Percent {
+                hundred_percent_at: control.max(),
+            };
+            knob_control_ui(ui, id, control, KnobSize::M, format)
+                .on_hover_text("Glue: the kit bus's compressor, which holds the pads together")
+        });
+        // The Drum Kit panel's own knob: neutral at 50 %, drawn from the centre.
         bus_knob(
             ui,
             "transients",
             TRANSIENTS_PARAM_ID,
-            TRANSIENTS_FORMAT,
-            super::drumkit_ui::TRANSIENTS_HELP,
+            &super::drumkit_ui::transients_knob,
         );
-        bus_knob(
-            ui,
-            "warmth",
-            WARMTH_PARAM_ID,
-            super::widgets::percent_of_control(&controls[WARMTH_PARAM_ID]),
-            super::widgets::WARMTH_HELP,
-        );
+        bus_knob(ui, "warmth", WARMTH_PARAM_ID, &|ui, id, control| {
+            let format = super::widgets::percent_of_control(control);
+            knob_control_ui(ui, id, control, KnobSize::M, format)
+                .on_hover_text(super::widgets::WARMTH_HELP)
+        });
     });
     // Held to the panel's width: a separator spans whatever the row offers.
     ui.scope(|ui| {

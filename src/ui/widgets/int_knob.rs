@@ -13,7 +13,8 @@ pub(crate) struct IntKnob {
     pub(crate) max: i32,
     pub(crate) default: i32,
     pub(crate) suffix: &'static str,
-    /// Shown with a plus sign when positive (a timing offset).
+    /// Symmetric around 0 (a timing offset): shown with a plus sign when positive, and its arc
+    /// drawn from the centre, as a pan knob's.
     pub(crate) signed: bool,
     pub(crate) hover: &'static str,
     pub(crate) accent: egui::Color32,
@@ -44,12 +45,14 @@ impl IntKnob {
             .memory(|m| m.data.get_temp::<f32>(raw_id))
             .filter(|r| r.round() as i32 == value)
             .unwrap_or(value as f32);
-        let knob = if self.value_in_centre {
-            knob_ui_value_in_centre
-        } else {
-            knob_ui
+        let face = KnobFace {
+            fill: Some(egui::Color32::BLACK),
+            ring_accent: Some(self.accent),
+            centered: self.signed,
+            value_in_centre: self.value_in_centre,
+            ..KnobFace::default()
         };
-        let response = knob(
+        let response = knob_ui_face(
             ui,
             self.id,
             &mut raw,
@@ -61,8 +64,7 @@ impl IntKnob {
                 decimals: 0,
                 suffix: self.suffix,
             },
-            Some(egui::Color32::BLACK),
-            Some(self.accent),
+            face,
         )
         .on_hover_text(self.hover);
         let new = (raw.round() as i32).clamp(self.min, self.max);
