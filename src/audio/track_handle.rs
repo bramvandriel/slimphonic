@@ -927,38 +927,32 @@ impl TrackHandle {
             .with_published(|schedule| schedule.clone())
     }
 
-    /// The only place `instrument`/`native_gui` are replaced. The new
-    /// instrument's main-thread half moves into `native_gui` before the
-    /// instrument itself becomes visible to the audio thread; the old
-    /// halves are dropped last, outside both locks, and whichever goes
-    /// last destroys the plugin (`clap_host::ClapPluginCore`).
-    pub fn set_instrument(&self, mut instrument: Option<Box<dyn Instrument>>) {
-        let mut native_gui: Option<Box<dyn crate::plugin_gui::NativeGui>> = None;
-        let mut latency = 0;
-        let mut readouts: Arc<crate::plugin_readouts::PluginReadouts> =
-            Arc::new(Default::default());
-        let mut preset_load_supported = false;
-        if let Some(instrument) = instrument.as_mut() {
-            let any = instrument.as_any_mut();
-            if let Some(clap_instrument) = any.downcast_mut::<crate::clap_host::ClapInstrument>() {
-                native_gui = clap_instrument
-                    .take_main_thread()
-                    .map(|main| main as Box<dyn crate::plugin_gui::NativeGui>);
-                readouts = clap_instrument.readouts();
-                preset_load_supported = clap_instrument.preset_load_supported();
-            } else if let Some(vst3_instrument) =
-                any.downcast_mut::<crate::vst3_host::Vst3Instrument>()
-            {
-                let gui = vst3_instrument.take_gui_state();
-                if let Some(gui) = gui.as_ref() {
-                    readouts = gui.readouts();
-                }
-                native_gui = gui.map(|gui| gui as Box<dyn crate::plugin_gui::NativeGui>);
+    /// Loads a plugin of any host format that is not yet split: its main-thread half and facts
+    /// are taken here, then `install_instrument`; `None` empties the slot.
+    pub fn set_instrument(&self, instrument: Option<Box<dyn Instrument>>) {
+        match instrument {
+            Some(mut instrument) => {
+                let (native_gui, facts) = crate::plugin_source::detach_instrument(&mut instrument);
+                self.install_instrument(Some(instrument), native_gui, facts);
             }
-            if let Some(gui) = native_gui.as_mut() {
-                latency = gui.query_latency();
+            None => {
+                self.install_instrument(None, None, crate::plugin_source::PluginFacts::default())
             }
         }
+    }
+
+    /// The only place `instrument`/`native_gui` are replaced, for a plugin whose main-thread
+    /// half and facts are already taken (`PluginSource::instantiate_instrument`). The new
+    /// instrument's main-thread half moves into `native_gui` before the instrument itself
+    /// becomes visible to the audio thread; the old halves are dropped last, outside both
+    /// locks, and whichever goes last destroys the plugin (`clap_host::ClapPluginCore`).
+    pub fn install_instrument(
+        &self,
+        instrument: Option<Box<dyn Instrument>>,
+        mut native_gui: Option<Box<dyn crate::plugin_gui::NativeGui>>,
+        facts: crate::plugin_source::PluginFacts,
+    ) {
+        let latency = native_gui.as_mut().map_or(0, |gui| gui.query_latency());
         // Before the instrument is published, so compensation never sees it
         // with the old instrument's latency for longer than one block.
         self.instrument_latency.store(
@@ -976,9 +970,9 @@ impl TrackHandle {
             self.forget_sent_controllers();
             std::mem::replace(&mut *guard, instrument)
         };
-        *self.readouts.lock_ignore_poison() = readouts;
+        *self.readouts.lock_ignore_poison() = facts.readouts;
         self.instrument_preset_load_supported
-            .store(preset_load_supported, Ordering::Relaxed);
+            .store(facts.preset_load_supported, Ordering::Relaxed);
         drop(old_gui);
         drop(old_instrument);
     }

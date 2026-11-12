@@ -39,8 +39,9 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_restart.rs` | Format-neutral plugin restart: suspend handshake, main-thread driver, restart-loop limiter. |
 | `plugin_run_loop.rs` | The run loop plugins hook timers and fds into, shared by CLAP timer/fd support and VST3 `IRunLoop`. |
 | `plugin_sleep.rs` | `SleepTracker`, `SleepHint`: when the audio half may stop calling a quiet plugin's `process`. |
-| `plugin_source.rs` | `PluginSource`, `SavedPluginState`, `Instantiated`: a loaded plugin's identity and saved state, any format. |
-| `plugin_sandbox/mod.rs` | Crash-isolated hosting, unit U0 (`plans/20261112.PluginSandbox.md`): the host child's entry (`SLIMPHONIC_PLUGIN_HOST`, dispatched in `main` beside the other child modes) and `Host`, which creates the shared block and starts the child. |
+| `plugin_source.rs` | `PluginSource`, `SavedPluginState`, `Instantiated` (the plugin, its controls, its `native_gui` and its `PluginFacts`), `detach_effect`/`detach_instrument` (the only downcasts of a freshly loaded plugin): a loaded plugin's identity, saved state and facts, any format. |
+| `plugin_source/facts_tests.rs` | Test-only: `detach_effect`/`detach_instrument` against the fake CLAP plugins and the bundled Gate. |
+| `plugin_sandbox/mod.rs` | Crash-isolated hosting (`plans/20261112.PluginSandbox.md`): `hosting_for` (where a plugin runs: the user's `PluginPrefs::sandboxed`, never for a bundled plugin, `Policy::IncludeBundled` for tests; not yet read by the load paths), the host child's entry (`SLIMPHONIC_PLUGIN_HOST`, dispatched in `main` beside the other child modes) and `Host`, which creates the shared block and starts the child. |
 | `plugin_sandbox/wire.rs` | The `#[repr(C)]` block the app and the child share: input and output rings, job descriptors, the done words, two doorbells; `post`, `next_job`, `finish`. |
 | `plugin_sandbox/child.rs` | The child's life: map the block received on fd 0, run the job loop (an echo with a set spin) on an audio thread, leave when the socket closes. |
 | `plugin_sandbox/tests.rs` | Test-only: doorbell, block, echo, `PDEATHSIG` and `kill` tests; the child half is `host_child_entry`; the ignored `bench_sandbox`. |
@@ -75,7 +76,14 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   over. A state the plugin took wins over the saved parameter values; a
   refused one falls back to them and is reported (`Instantiated::
   state_refused`: a project open's `LoadWarnings`, an undo's status
-  line). Adoption of a plugin's own param change is `NativeGui::
+  line). The load also hands over what the app would otherwise ask the
+  concrete plugin type: `Instantiated::native_gui` (its main-thread
+  half) and `Instantiated::facts` (`PluginFacts`: readouts, sidechain and
+  note port, preset load, context menu), taken by `detach_effect`/
+  `detach_instrument` where the format is known; `EffectSlot::from_parts`
+  and `TrackHandle::install_instrument` take them, and nothing above
+  `plugin_source.rs` downcasts a plugin (`EffectSlot::new`/
+  `set_instrument` are the same for a test double). Adoption of a plugin's own param change is `NativeGui::
   adopt_param_value` too. So the app's load, save and undo paths
   (`app_tracks::load_instrument_onto_track`/`load_effect`,
   `app_project_io::plugin_to_data`/`read_saved_state`, `app_undo`'s
@@ -524,6 +532,9 @@ summing in travel), never the raw value.
   note on what breaks) or the user's checkbox on the wrapper's Generic tab, saved
   per plugin (`PluginPrefs::keeps_on_one_core`, settings key
   `plugin_keep_on_one_core`).
+- **Sandbox** (hidden until the proxy lands): `PluginPrefs::sandboxed`, settings key
+  `plugin_sandboxed`, off by default, per plugin like Keep on one core;
+  `plugin_sandbox::hosting_for` reads it.
 
 ## 13. Diagnosing a live-reported plugin-hosting segfault
 

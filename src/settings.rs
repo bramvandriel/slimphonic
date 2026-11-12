@@ -111,6 +111,10 @@ struct SettingsFile {
     /// every instance renders on the audio callback's own thread.
     #[serde(default)]
     plugin_keep_on_one_core: Vec<String>,
+    /// Plugins the user runs in a child process of their own (`PluginKey` strings), so a crash
+    /// in one takes down only that child (`plugin_sandbox::hosting_for`).
+    #[serde(default)]
+    plugin_sandboxed: Vec<String>,
     /// The Audio popup's Threads choice (`Threads::id`); missing means Off.
     #[serde(default)]
     threads: Option<String>,
@@ -362,6 +366,7 @@ pub(crate) struct PluginPrefsState {
     pub keys_to_plugin: Vec<String>,
     pub never_sleep: Vec<String>,
     pub keep_on_one_core: Vec<String>,
+    pub sandboxed: Vec<String>,
 }
 
 /// One plugin the web catalogue installed: the files it placed (a `.clap`/`.vst3` file or bundle
@@ -1169,6 +1174,7 @@ pub(crate) fn load_plugin_prefs() -> PluginPrefsState {
         keys_to_plugin: file.plugin_keys_to_plugin,
         never_sleep: file.plugin_never_sleep,
         keep_on_one_core: file.plugin_keep_on_one_core,
+        sandboxed: file.plugin_sandboxed,
     }
 }
 
@@ -1184,6 +1190,7 @@ pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> 
         file.plugin_keys_to_plugin = state.keys_to_plugin.clone();
         file.plugin_never_sleep = state.never_sleep.clone();
         file.plugin_keep_on_one_core = state.keep_on_one_core.clone();
+        file.plugin_sandboxed = state.sandboxed.clone();
     })
 }
 
@@ -1606,6 +1613,7 @@ mod tests {
                 keys_to_plugin: vec!["clap:com.example.c".into()],
                 never_sleep: vec!["clap:com.example.d".into()],
                 keep_on_one_core: vec!["clap:com.example.e".into()],
+                sandboxed: vec!["clap:com.example.f".into()],
             };
             save_plugin_prefs(&state).unwrap();
             assert_eq!(load_plugin_prefs(), state);

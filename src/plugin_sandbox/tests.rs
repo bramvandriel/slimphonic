@@ -1,5 +1,6 @@
 use super::wire::{Block, Wire, CHANNELS, JOBS, RING_FRAMES};
 use super::{bench, Host};
+use super::{hosting_for, Hosting, Policy};
 use crate::platform::doorbell::{Doorbell, Wait};
 use crate::platform::shm::SharedMemory;
 use std::time::{Duration, Instant};
@@ -154,4 +155,54 @@ fn kill_ends_a_child_with_sigkill() {
 #[ignore = "benchmark: run alone, in release"]
 fn bench_sandbox() {
     bench::run();
+}
+
+fn prefs_with_sandbox_on(
+    source: &crate::plugin_source::PluginSource,
+) -> crate::plugin_prefs::PluginPrefs {
+    let mut warnings = crate::load_safety::LoadWarnings::default();
+    let mut prefs = crate::plugin_prefs::PluginPrefs::from_catalog(
+        &crate::web_catalog::manifest::Catalog::embedded(&mut warnings),
+    );
+    crate::settings::with_temp_config_home(|| {
+        prefs
+            .set_sandboxed(&source.key().expect("a keyed plugin"), true)
+            .unwrap();
+    });
+    prefs
+}
+
+#[test]
+fn a_bundled_plugin_stays_in_process_even_with_the_pref_set_and_the_test_policy_forces_it_out() {
+    let bundled = crate::plugin_source::PluginSource::clap(
+        &crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap"),
+        "com.slimphonic.gate",
+    );
+    let prefs = prefs_with_sandbox_on(&bundled);
+    assert_eq!(
+        hosting_for(&bundled, &prefs, Policy::Normal),
+        Hosting::InProcess
+    );
+    assert_eq!(
+        hosting_for(&bundled, &prefs, Policy::IncludeBundled),
+        Hosting::Sandboxed
+    );
+}
+
+#[test]
+fn a_third_party_plugin_is_sandboxed_only_when_its_pref_is_set() {
+    let other = crate::plugin_source::PluginSource::clap(
+        std::path::Path::new("/usr/lib/clap/other.clap"),
+        "org.example.other",
+    );
+    let off = prefs_with_sandbox_on(&crate::plugin_source::PluginSource::clap(
+        std::path::Path::new("/usr/lib/clap/else.clap"),
+        "org.example.else",
+    ));
+    assert_eq!(
+        hosting_for(&other, &off, Policy::Normal),
+        Hosting::InProcess
+    );
+    let on = prefs_with_sandbox_on(&other);
+    assert_eq!(hosting_for(&other, &on, Policy::Normal), Hosting::Sandboxed);
 }

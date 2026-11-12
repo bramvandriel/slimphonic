@@ -80,7 +80,7 @@ impl Default for SlotSource {
 pub const SIDECHAIN_FOLLOWS_SOURCE_PARAM: &str = "Sidechain";
 
 use crate::atomic_value::AtomicF32;
-use crate::plugin_source::PluginSource;
+use crate::plugin_source::{PluginFacts, PluginSource};
 use crate::taper::Taper;
 
 /// A bundled effect with its own dedicated panel. Adding one means a new
@@ -845,6 +845,8 @@ impl Drop for EffectSlot {
 }
 
 impl EffectSlot {
+    /// A slot for a plugin built outside `PluginSource::instantiate_effect` (a test double):
+    /// its facts are read here.
     pub fn new(
         display_name: String,
         source: PluginSource,
@@ -852,53 +854,28 @@ impl EffectSlot {
         mut processor: Box<dyn Effect>,
         spectrum_tap: Option<Arc<SpectrumTap>>,
     ) -> Arc<Self> {
-        let (
-            readouts,
-            has_sidechain_port,
-            has_note_port,
-            preset_load_supported,
-            context_menu_supported,
+        let (native_gui, facts) = crate::plugin_source::detach_effect(&mut processor);
+        Self::from_parts(
+            display_name,
+            source,
+            controls,
+            processor,
             native_gui,
-        ) = if let Some(clap) = processor
-            .as_any_mut()
-            .downcast_mut::<crate::clap_host::ClapEffect>()
-        {
-            let main = clap
-                .take_main_thread()
-                .map(|m| m as Box<dyn crate::plugin_gui::NativeGui>);
-            (
-                clap.readouts(),
-                clap.has_sidechain_port(),
-                clap.has_note_port(),
-                clap.preset_load_supported(),
-                clap.context_menu_supported(),
-                main,
-            )
-        } else if let Some(vst3) = processor
-            .as_any_mut()
-            .downcast_mut::<crate::vst3_host::Vst3Effect>()
-        {
-            let gui = vst3.take_gui_state();
-            let readouts = gui.as_ref().map(|g| g.readouts()).unwrap_or_default();
-            let gui = gui.map(|g| g as Box<dyn crate::plugin_gui::NativeGui>);
-            (
-                readouts,
-                vst3.has_sidechain_port(),
-                vst3.has_event_in(),
-                false,
-                false,
-                gui,
-            )
-        } else {
-            (
-                Arc::new(Default::default()),
-                false,
-                false,
-                false,
-                false,
-                None,
-            )
-        };
+            facts,
+            spectrum_tap,
+        )
+    }
+
+    /// A slot for a freshly instantiated plugin, whatever hosts it.
+    pub fn from_parts(
+        display_name: String,
+        source: PluginSource,
+        controls: Vec<EffectControl>,
+        processor: Box<dyn Effect>,
+        native_gui: Option<Box<dyn crate::plugin_gui::NativeGui>>,
+        facts: PluginFacts,
+        spectrum_tap: Option<Arc<SpectrumTap>>,
+    ) -> Arc<Self> {
         let host = crate::plugin_host::PluginHost::new(native_gui);
         let latency = host.query_latency().unwrap_or(0);
         let latency = crate::audio::clamp_plugin_latency(latency, &display_name);
@@ -922,11 +899,11 @@ impl EffectSlot {
             midi_epoch: AtomicU32::new(0),
             note_input: Mutex::new(None),
             note_input_busy: AtomicBool::new(false),
-            readouts,
-            has_sidechain_port: AtomicBool::new(has_sidechain_port),
-            has_note_port: AtomicBool::new(has_note_port),
-            preset_load_supported,
-            context_menu_supported,
+            readouts: facts.readouts,
+            has_sidechain_port: AtomicBool::new(facts.has_sidechain_port),
+            has_note_port: AtomicBool::new(facts.has_note_port),
+            preset_load_supported: facts.preset_load_supported,
+            context_menu_supported: facts.context_menu_supported,
             host,
             latency: AtomicU32::new(latency),
             sidechain_delay: Mutex::new(None),

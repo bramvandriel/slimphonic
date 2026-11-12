@@ -772,7 +772,9 @@ impl SlimphonicApp {
                 self.any_gui_destroyed_at = Some(self.ui_time);
             }
             Self::keep_for_incoming(&track.track, source, &self.web_catalog.prefs);
-            track.track.set_instrument(Some(loaded.plugin));
+            track
+                .track
+                .install_instrument(Some(loaded.plugin), loaded.native_gui, loaded.facts);
             track.track.instrument_readouts().set_may_sleep(may_sleep);
             track.slot = InstrumentSlot::Plugin(handle);
             crate::app_groovebox::sync_groovebox(track, meter);
@@ -1244,11 +1246,13 @@ impl SlimphonicApp {
             None
         };
         // Instantiated here, outside any lock; a chain's `edit` only swaps.
-        let slot = effects::EffectSlot::new(
+        let slot = effects::EffectSlot::from_parts(
             Self::strip_slim_prefix(display_name).to_string(),
             source.clone(),
             loaded.controls,
             loaded.plugin,
+            loaded.native_gui,
+            loaded.facts,
             spectrum_tap,
         );
         // Before the slot can be published, so the audio half never sleeps a plugin the

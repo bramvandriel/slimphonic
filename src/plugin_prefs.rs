@@ -66,6 +66,9 @@ pub(crate) struct PluginPrefs {
     /// Plugins the user keeps on one core (the wrapper's checkbox); the default, the
     /// built-in list's verdict (`app_tracks::KEEP_ON_ONE_CORE`), needs no row.
     keep_on_one_core: HashSet<PluginKey>,
+    /// Plugins the user runs in a child process (`plugin_sandbox::hosting_for`); the default,
+    /// in-process, needs no row.
+    sandboxed: HashSet<PluginKey>,
     /// Saved rows this build can't read (a key or a category from a newer build), written back
     /// unchanged so that build still has them.
     unread: settings::PluginPrefsState,
@@ -119,6 +122,7 @@ impl PluginPrefs {
         self.keys_to_plugin = parse_keys(&saved.keys_to_plugin);
         self.never_sleep = parse_keys(&saved.never_sleep);
         self.keep_on_one_core = parse_keys(&saved.keep_on_one_core);
+        self.sandboxed = parse_keys(&saved.sandboxed);
         let unread = |keys: &[String]| -> Vec<String> {
             keys.iter()
                 .filter(|k| PluginKey::parse(k).is_none())
@@ -147,6 +151,7 @@ impl PluginPrefs {
             keys_to_plugin: unread(&saved.keys_to_plugin),
             never_sleep: unread(&saved.never_sleep),
             keep_on_one_core: unread(&saved.keep_on_one_core),
+            sandboxed: unread(&saved.sandboxed),
         };
     }
 
@@ -179,6 +184,7 @@ impl PluginPrefs {
             keys_to_plugin: sorted(&self.keys_to_plugin, &self.unread.keys_to_plugin),
             never_sleep: sorted(&self.never_sleep, &self.unread.never_sleep),
             keep_on_one_core: sorted(&self.keep_on_one_core, &self.unread.keep_on_one_core),
+            sandboxed: sorted(&self.sandboxed, &self.unread.sandboxed),
         }
     }
 
@@ -379,6 +385,28 @@ impl PluginPrefs {
         self.save()
     }
 
+    /// Whether the user runs the plugin in a child process of its own.
+    pub(crate) fn sandboxed(&self, key: &PluginKey) -> bool {
+        self.contains(&self.sandboxed, key)
+    }
+
+    /// Sets the plugin's sandbox for both of its keys, saved at once; off removes the row.
+    #[cfg_attr(not(test), allow(dead_code))] // the wrapper's checkbox sets it (a later sandbox unit)
+    pub(crate) fn set_sandboxed(&mut self, key: &PluginKey, on: bool) -> Result<(), String> {
+        let keys: Vec<PluginKey> = std::iter::once(key.clone())
+            .chain(self.aliases.alias(key))
+            .collect();
+        for k in &keys {
+            self.sandboxed.remove(k);
+            let text = k.to_string();
+            self.unread.sandboxed.retain(|t| *t != text);
+        }
+        if on {
+            self.sandboxed.insert(key.clone());
+        }
+        self.save()
+    }
+
     /// The category without the user's choice: the curated row, then the metadata.
     pub(crate) fn default_category_of(&self, plugin: &AnyPluginInfo) -> PluginCategory {
         resolve(
@@ -551,6 +579,7 @@ mod tests {
                 keys_to_plugin: vec!["lv2:urn:k".to_string()],
                 never_sleep: Vec::new(),
                 keep_on_one_core: Vec::new(),
+                sandboxed: Vec::new(),
             };
             prefs.apply_saved(&saved);
             let plain = clap("org.q.r", &["instrument"]);
@@ -690,6 +719,32 @@ mod tests {
             assert!(crate::settings::load_plugin_prefs()
                 .keep_on_one_core
                 .is_empty());
+        });
+    }
+
+    /// The sandbox pref is per plugin, saved under its key, off by default; unchecking removes
+    /// the row and it holds for the plugin's other format.
+    #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
+    fn sandboxed_is_saved_per_plugin_and_unchecking_removes_the_row() {
+        crate::settings::with_temp_config_home(|| {
+            let mut first = prefs();
+            let vst3 = surge_vst3("");
+            let clap = clap(SURGE_CLAP, &["instrument"]);
+            assert!(!first.sandboxed(&clap.key()), "off by default");
+            first.set_sandboxed(&vst3.key(), true).unwrap();
+            assert!(first.sandboxed(&clap.key()));
+            assert!(!first.sandboxed(&clap_key("org.x.y")), "only that plugin");
+            let file = crate::settings::load_plugin_prefs();
+            assert_eq!(file.sandboxed, [vst3.key().to_string()]);
+
+            let mut restarted = prefs();
+            restarted.apply_saved(&file);
+            assert!(restarted.sandboxed(&vst3.key()));
+            restarted.set_sandboxed(&clap.key(), false).unwrap();
+            assert!(!restarted.sandboxed(&vst3.key()));
+            assert!(crate::settings::load_plugin_prefs().sandboxed.is_empty());
         });
     }
 

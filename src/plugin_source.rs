@@ -9,12 +9,15 @@
 //! the format.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::audio::AudioBuffer;
 use crate::effects::{BundledEffectKind, Effect, EffectControl, MAX_BLOCK_FRAMES};
 use crate::instrument::Instrument;
 use crate::plugin_format::PluginFormat;
+use crate::plugin_gui::NativeGui;
 use crate::plugin_key::PluginKey;
+use crate::plugin_readouts::PluginReadouts;
 use crate::{clap_host, ladspa, vst3_host};
 
 /// The most state a plugin may hand the host through a stream (CLAP `clap.state` save, VST3
@@ -87,6 +90,91 @@ pub(crate) struct Instantiated<P> {
     /// A state it took wins over the saved parameter values; these are the
     /// fallback.
     pub state_refused: bool,
+    /// The main-thread half, `None` for a plugin that has none (LADSPA).
+    pub native_gui: Option<Box<dyn NativeGui>>,
+    pub facts: PluginFacts,
+}
+
+/// What the app asks a loaded plugin before it is published, answered where the format is
+/// known so nothing above `PluginSource::instantiate_*` names a concrete plugin type. A fact
+/// a format or a plugin kind does not give stays at its default (`false`, silent readouts).
+#[derive(Default)]
+pub(crate) struct PluginFacts {
+    /// The meters and curves its audio half writes for the GUI to draw.
+    pub readouts: Arc<PluginReadouts>,
+    pub has_sidechain_port: bool,
+    pub has_note_port: bool,
+    pub preset_load_supported: bool,
+    pub context_menu_supported: bool,
+}
+
+/// Takes an effect's main-thread half and reads its facts. A plugin of no host format (a
+/// test double) has neither.
+pub(crate) fn detach_effect(
+    plugin: &mut Box<dyn Effect>,
+) -> (Option<Box<dyn NativeGui>>, PluginFacts) {
+    if let Some(clap) = plugin.as_any_mut().downcast_mut::<clap_host::ClapEffect>() {
+        let native_gui = clap.take_main_thread().map(|m| m as Box<dyn NativeGui>);
+        let facts = PluginFacts {
+            readouts: clap.readouts(),
+            has_sidechain_port: clap.has_sidechain_port(),
+            has_note_port: clap.has_note_port(),
+            preset_load_supported: clap.preset_load_supported(),
+            context_menu_supported: clap.context_menu_supported(),
+        };
+        (native_gui, facts)
+    } else if let Some(vst3) = plugin.as_any_mut().downcast_mut::<vst3_host::Vst3Effect>() {
+        let gui = vst3.take_gui_state();
+        let facts = PluginFacts {
+            readouts: gui.as_ref().map(|g| g.readouts()).unwrap_or_default(),
+            has_sidechain_port: vst3.has_sidechain_port(),
+            has_note_port: vst3.has_event_in(),
+            ..Default::default()
+        };
+        (gui.map(|g| g as Box<dyn NativeGui>), facts)
+    } else {
+        (None, PluginFacts::default())
+    }
+}
+
+/// `detach_effect` for an instrument; the track reads only its readouts and preset support.
+pub(crate) fn detach_instrument(
+    plugin: &mut Box<dyn Instrument>,
+) -> (Option<Box<dyn NativeGui>>, PluginFacts) {
+    let any = plugin.as_any_mut();
+    if let Some(clap) = any.downcast_mut::<clap_host::ClapInstrument>() {
+        let native_gui = clap.take_main_thread().map(|m| m as Box<dyn NativeGui>);
+        let facts = PluginFacts {
+            readouts: clap.readouts(),
+            preset_load_supported: clap.preset_load_supported(),
+            ..Default::default()
+        };
+        (native_gui, facts)
+    } else if let Some(vst3) = any.downcast_mut::<vst3_host::Vst3Instrument>() {
+        let gui = vst3.take_gui_state();
+        let facts = PluginFacts {
+            readouts: gui.as_ref().map(|g| g.readouts()).unwrap_or_default(),
+            ..Default::default()
+        };
+        (gui.map(|g| g as Box<dyn NativeGui>), facts)
+    } else {
+        (None, PluginFacts::default())
+    }
+}
+
+fn loaded<P>(
+    plugin: P,
+    controls: Vec<EffectControl>,
+    state_refused: bool,
+    (native_gui, facts): (Option<Box<dyn NativeGui>>, PluginFacts),
+) -> Instantiated<P> {
+    Instantiated {
+        plugin,
+        controls,
+        state_refused,
+        native_gui,
+        facts,
+    }
 }
 
 impl PluginSource {
@@ -180,11 +268,12 @@ impl PluginSource {
                     control_count: 0,
                 };
                 let (plugin, controls) = ladspa::instantiate(&info, sample_rate, MAX_BLOCK_FRAMES)?;
-                Ok(Instantiated {
+                Ok(loaded(
                     plugin,
                     controls,
-                    state_refused: state.is_some(),
-                })
+                    state.is_some(),
+                    (None, PluginFacts::default()),
+                ))
             }
             PluginSource::Clap { path, plugin_id } => {
                 let info = clap_info(path, plugin_id, display_name);
@@ -195,11 +284,8 @@ impl PluginSource {
                     .downcast_mut::<clap_host::ClapEffect>()
                     .and_then(|effect| effect.main_thread_mut());
                 let state_refused = restore_clap_state(main, state);
-                Ok(Instantiated {
-                    plugin,
-                    controls,
-                    state_refused,
-                })
+                let parts = detach_effect(&mut plugin);
+                Ok(loaded(plugin, controls, state_refused, parts))
             }
             PluginSource::Vst3 { so_path, class_id } => {
                 let info = vst3_info(so_path, *class_id, display_name, false);
@@ -210,11 +296,9 @@ impl PluginSource {
                     .as_any_mut()
                     .downcast_mut::<vst3_host::Vst3Effect>()
                     .is_some_and(|effect| effect.take_saved_state_refused());
-                Ok(Instantiated {
-                    plugin,
-                    controls,
-                    state_refused: state.is_some() && (vst3_state.is_none() || refused),
-                })
+                let parts = detach_effect(&mut plugin);
+                let state_refused = state.is_some() && (vst3_state.is_none() || refused);
+                Ok(loaded(plugin, controls, state_refused, parts))
             }
         }
     }
@@ -249,11 +333,8 @@ impl PluginSource {
                 if let (Some(buffer), Some(main)) = (sample, main) {
                     main.load_sample(buffer);
                 }
-                Ok(Instantiated {
-                    plugin,
-                    controls,
-                    state_refused,
-                })
+                let parts = detach_instrument(&mut plugin);
+                Ok(loaded(plugin, controls, state_refused, parts))
             }
             PluginSource::Vst3 { so_path, class_id } => {
                 let info = vst3_info(so_path, *class_id, display_name, true);
@@ -268,11 +349,9 @@ impl PluginSource {
                     .as_any_mut()
                     .downcast_mut::<vst3_host::Vst3Instrument>()
                     .is_some_and(|instrument| instrument.take_saved_state_refused());
-                Ok(Instantiated {
-                    plugin,
-                    controls,
-                    state_refused: state.is_some() && (vst3_state.is_none() || refused),
-                })
+                let parts = detach_instrument(&mut plugin);
+                let state_refused = state.is_some() && (vst3_state.is_none() || refused);
+                Ok(loaded(plugin, controls, state_refused, parts))
             }
         }
     }
@@ -324,3 +403,6 @@ fn restore_clap_state(
         Some(_) => true,
     }
 }
+
+#[cfg(test)]
+mod facts_tests;

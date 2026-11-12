@@ -31,6 +31,43 @@ pub(super) fn fake_instrument(state: &Arc<FakeState>) -> (Vst3Instrument, Box<Vs
     (instrument, parts.gui)
 }
 
+/// The facts the app reads from a loaded VST3 plugin, from the fake: the GUI half moves out
+/// of the plugin, and the fake's buses give no sidechain and no event input to an effect.
+#[test]
+fn a_vst3_effect_hands_over_its_gui_and_reports_its_buses() {
+    let state = FakeState::new(config(true));
+    let loaded = load(&state, None, BusKind::Audio).expect("the fake loads");
+    let parts = unsafe { loaded.finish(48_000, 256) };
+    let effect = Vst3Effect::assemble(
+        parts.core,
+        Some(parts.gui),
+        48_000,
+        256,
+        parts.param_ids,
+        parts.params,
+    );
+    let mut plugin: Box<dyn Effect> = Box::new(effect);
+    let (gui, facts) = crate::plugin_source::detach_effect(&mut plugin);
+    assert!(gui.is_some());
+    assert!(!facts.has_sidechain_port && !facts.has_note_port);
+    assert!(!facts.preset_load_supported && !facts.context_menu_supported);
+    let effect = plugin.as_any_mut().downcast_mut::<Vst3Effect>().unwrap();
+    assert!(effect.take_gui_state().is_none(), "nothing left behind");
+}
+
+#[test]
+fn a_vst3_instrument_hands_over_its_gui() {
+    let state = FakeState::new(config(false));
+    let (instrument, gui) = fake_instrument(&state);
+    // `fake_instrument` keeps the GUI half beside the plugin, as a track holds both;
+    // the plugin itself then has none to give.
+    let mut plugin: Box<dyn crate::instrument::Instrument> = Box::new(instrument);
+    let (taken, facts) = crate::plugin_source::detach_instrument(&mut plugin);
+    assert!(taken.is_none());
+    assert!(!facts.preset_load_supported);
+    drop(gui);
+}
+
 pub(super) fn config(audio_in: bool) -> FakeConfig {
     FakeConfig {
         split: false,

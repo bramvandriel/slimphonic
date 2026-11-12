@@ -16,6 +16,8 @@ mod bench;
 mod tests;
 
 use crate::platform::shm::SharedMemory;
+use crate::plugin_prefs::PluginPrefs;
+use crate::plugin_source::PluginSource;
 use crate::web_catalog::tools::{self, PluginHostChild};
 use std::io::Read;
 use std::sync::Arc;
@@ -34,6 +36,41 @@ pub(crate) fn child_mode_entry() -> Option<i32> {
     let text = std::env::var_os(HOST_ENV).filter(|v| !v.is_empty())?;
     let config = serde_json::from_str(&text.to_string_lossy()).unwrap_or_default();
     Some(child::run(&config))
+}
+
+/// Where a plugin runs.
+#[cfg_attr(not(test), allow(dead_code))] // see `hosting_for`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hosting {
+    InProcess,
+    /// In a child process of its own (the proxy, unit U2a).
+    Sandboxed,
+}
+
+/// How `hosting_for` reads the world: tests force what the user's pref and the bundled rule
+/// would never allow.
+#[cfg_attr(not(test), allow(dead_code))] // see `hosting_for`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Policy {
+    Normal,
+    /// Tests: a bundled plugin is sandboxed too, so the child path can be tried on the
+    /// plugins that are always at hand.
+    #[cfg_attr(not(test), allow(dead_code))]
+    IncludeBundled,
+}
+
+/// Where `source` runs: the user's pref decides, except for a bundled plugin, which is ours
+/// and always in-process. LADSPA has no `PluginKey` to hold a pref under and stays in-process.
+#[cfg_attr(not(test), allow(dead_code))] // read by the load paths once the proxy exists (unit U2a)
+pub(crate) fn hosting_for(source: &PluginSource, prefs: &PluginPrefs, policy: Policy) -> Hosting {
+    let bundled =
+        policy == Policy::Normal && crate::clap_host::is_bundled_plugin_path(source.path());
+    let wanted = source.key().is_some_and(|key| prefs.sandboxed(&key));
+    if wanted && !bundled {
+        Hosting::Sandboxed
+    } else {
+        Hosting::InProcess
+    }
 }
 
 /// A running host child and the block shared with it.
