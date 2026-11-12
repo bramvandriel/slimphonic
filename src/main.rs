@@ -70,6 +70,7 @@ mod clip_time;
 mod clock_drift;
 mod computer_keyboard;
 mod controls;
+mod crash_record;
 mod decoded_audio;
 #[cfg(test)]
 mod docs_map_tests;
@@ -1722,6 +1723,15 @@ impl SlimphonicApp {
             Some(dir) => app.open_in_safe_mode(dir),
             None => app.recover_crashed_session(),
         }
+        // After the recovery notice, which would otherwise replace it.
+        let crashed = crash_record::report_previous(&app.available_plugins).join("  ");
+        if !crashed.is_empty() {
+            if app.status.text().is_some() {
+                app.status.amend(|shown| format!("{crashed}  {shown}"));
+            } else {
+                app.status.warn(crashed);
+            }
+        }
         app
     }
 
@@ -2706,6 +2716,7 @@ fn main() -> eframe::Result<()> {
         std::process::exit(code);
     }
     app_log::redirect_for_gui_run();
+    crash_record::install_for_gui_run();
     platform::signals::on_terminate(|| {
         app_session_marker::request_terminate(
             app_session_marker::TERMINATE_GRACE,

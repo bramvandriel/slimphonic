@@ -1,0 +1,360 @@
+//! Where the last run died. `platform::signals::install_crash_recorder` leaves one file per
+//! crashed run, `~/.cache/slimphonic/crashes/<pid>.crash` (layout: `signals.rs`); the next
+//! start reads each, says where in the Status line and on stderr (so in the app log), and
+//! deletes it. It only reports: nothing is switched off because of a crash.
+//!
+//! Attribution reads the record's copy of `/proc/self/maps`. The library holding the
+//! instruction pointer is where it died, unless that is a system library (libc, libstdc++,
+//! libGL ...): then the first stack word inside code of a non-system file names it, as
+//! "probably". The offset is file-relative, for `addr2line -e <file> -f 0x<offset>`.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use crate::platform::signals::{RecordHeader, HEADER_BYTES, MAX_STACK_WORDS};
+use crate::plugin_format::AnyPluginInfo;
+
+/// A record is a few hundred KB (the maps of a process with plugins loaded); anything past
+/// this is not one.
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_REPORTED_FRAMES: usize = 5;
+/// Files under these, as text prefixes (so `/usr/lib64` and `/lib64` too), are the system's.
+const SYSTEM_DIRS: [&str; 2] = ["/usr/lib", "/lib"];
+
+/// `~/.cache/slimphonic/crashes`.
+pub(crate) fn directory() -> Option<PathBuf> {
+    Some(crate::app_log::cache_dir()?.join("crashes"))
+}
+
+/// In the normal GUI run (the same condition as the log), starts recording this run's crash.
+pub(crate) fn install_for_gui_run() {
+    if crate::app_smoke::requested() {
+        return;
+    }
+    if let Some(dir) = directory() {
+        crate::platform::signals::install_crash_recorder(
+            &dir.join(format!("{}.crash", std::process::id())),
+        );
+    }
+}
+
+/// One scanned plugin file, as the attribution knows it.
+pub(crate) struct KnownPlugin {
+    pub(crate) name: String,
+    /// The `.clap` / `.so` file, or the VST3 bundle folder holding it.
+    pub(crate) path: PathBuf,
+    pub(crate) bundled: bool,
+}
+
+pub(crate) fn known_plugins(scanned: &[AnyPluginInfo]) -> Vec<KnownPlugin> {
+    scanned
+        .iter()
+        .map(|p| KnownPlugin {
+            name: p.name().to_string(),
+            path: p.path().to_path_buf(),
+            bundled: p.is_bundled(),
+        })
+        .collect()
+}
+
+/// At start-up: reads and deletes every record left by an earlier run, prints each one's block
+/// on stderr and returns the Status lines. Does nothing in tests and in the smoke run.
+pub(crate) fn report_previous(scanned: &[AnyPluginInfo]) -> Vec<String> {
+    if cfg!(test) || crate::app_smoke::requested() {
+        return Vec::new();
+    }
+    let Some(dir) = directory() else {
+        return Vec::new();
+    };
+    let own = crate::platform::process::own_executable().unwrap_or_default();
+    report_directory(&dir, &known_plugins(scanned), &own)
+}
+
+fn report_directory(dir: &Path, known: &[KnownPlugin], own_executable: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "crash"))
+        .collect();
+    files.sort();
+    let mut lines = Vec::new();
+    for file in files {
+        let record = read_capped(&file).and_then(|bytes| Record::parse(&bytes));
+        let _ = std::fs::remove_file(&file);
+        match record {
+            Some(record) => {
+                let verdict = record.attribute(known, own_executable);
+                eprintln!("{}", verdict.block());
+                lines.push(verdict.status_line());
+            }
+            None => {
+                eprintln!(
+                    "[slimphonic] a crash record could not be read: {}",
+                    file.display()
+                );
+                lines.push("A crash record could not be read".to_string());
+            }
+        }
+    }
+    lines
+}
+
+fn read_capped(file: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .ok()?
+        .take(MAX_FILE_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
+/// One line of the maps text.
+#[derive(Debug, PartialEq, Eq)]
+struct Mapping {
+    start: u64,
+    end: u64,
+    executable: bool,
+    offset: u64,
+    path: Option<String>,
+}
+
+impl Mapping {
+    fn parse(line: &str) -> Option<Self> {
+        let (range, rest) = line.split_once(' ')?;
+        let (start, end) = range.split_once('-')?;
+        let mut fields = rest.splitn(5, ' ');
+        let permissions = fields.next()?;
+        let offset = fields.next()?;
+        let _device_and_inode = (fields.next()?, fields.next()?);
+        let path = fields.next().map(str::trim).filter(|p| !p.is_empty());
+        Some(Mapping {
+            start: u64::from_str_radix(start, 16).ok()?,
+            end: u64::from_str_radix(end, 16).ok()?,
+            executable: permissions.as_bytes().get(2) == Some(&b'x'),
+            offset: u64::from_str_radix(offset, 16).ok()?,
+            path: path.map(|p| p.strip_suffix(" (deleted)").unwrap_or(p).to_string()),
+        })
+    }
+
+    fn file_offset(&self, address: u64) -> u64 {
+        address - self.start + self.offset
+    }
+}
+
+/// A parsed crash record. Every size in the file is clamped to what the file holds.
+struct Record {
+    header: RecordHeader,
+    stack: Vec<u64>,
+    maps: Vec<Mapping>,
+}
+
+impl Record {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let header = RecordHeader::parse(bytes)?;
+        let words = (header.stack_words as usize).min(MAX_STACK_WORDS);
+        let stack_end = HEADER_BYTES.checked_add(words * 8)?;
+        let stack = bytes
+            .get(HEADER_BYTES..stack_end)?
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|word| u64::from_ne_bytes(*word))
+            .collect();
+        let maps = String::from_utf8_lossy(&bytes[stack_end..])
+            .lines()
+            .filter_map(Mapping::parse)
+            .collect();
+        Some(Record {
+            header,
+            stack,
+            maps,
+        })
+    }
+
+    fn mapping_at(&self, address: u64, code_only: bool) -> Option<&Mapping> {
+        self.maps
+            .iter()
+            .find(|m| (m.start..m.end).contains(&address) && (m.executable || !code_only))
+    }
+
+    /// The file that holds `address` and who owns it; `None` for the system's files, anonymous
+    /// memory and the special regions (`[vdso]`).
+    fn suspect(
+        &self,
+        address: u64,
+        code_only: bool,
+        known: &[KnownPlugin],
+        own_executable: &Path,
+    ) -> Option<Suspect> {
+        let mapping = self.mapping_at(address, code_only)?;
+        let path = Path::new(mapping.path.as_deref().filter(|p| p.starts_with('/'))?);
+        let file = path.file_name()?.to_string_lossy().into_owned();
+        // Known files first: a system-wide plugin install lives under /usr/lib/clap.
+        let label = if path == own_executable {
+            "Slimphonic's own code".to_string()
+        } else if let Some(plugin) = known.iter().find(|k| path.starts_with(&k.path)) {
+            if plugin.bundled {
+                format!("{} (built in)", plugin.name)
+            } else {
+                plugin.name.clone()
+            }
+        } else if SYSTEM_DIRS
+            .iter()
+            .any(|d| path.to_string_lossy().starts_with(d))
+        {
+            return None;
+        } else {
+            file.clone()
+        };
+        Some(Suspect {
+            label,
+            file,
+            offset: mapping.file_offset(address),
+        })
+    }
+
+    fn attribute(&self, known: &[KnownPlugin], own_executable: &Path) -> Verdict {
+        let header = &self.header;
+        let instruction_file = self
+            .mapping_at(header.instruction, false)
+            .and_then(|m| Path::new(m.path.as_deref()?).file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        let instruction_offset = self
+            .mapping_at(header.instruction, false)
+            .map(|m| m.file_offset(header.instruction));
+        let mut frames: Vec<Suspect> = Vec::new();
+        for word in &self.stack {
+            if frames.len() == MAX_REPORTED_FRAMES {
+                break;
+            }
+            if let Some(frame) = self.suspect(*word, true, known, own_executable) {
+                frames.push(frame);
+            }
+        }
+        let at_instruction = self.suspect(header.instruction, false, known, own_executable);
+        let (culprit, probably) = match at_instruction {
+            Some(s) => (Some(s), false),
+            None => (frames.first().cloned(), true),
+        };
+        Verdict {
+            signal: header.signal,
+            code: header.code,
+            fault_address: header.fault_address,
+            thread: thread_name(&header.thread),
+            instruction: header.instruction,
+            instruction_file,
+            instruction_offset,
+            culprit,
+            probably,
+            frames,
+        }
+    }
+}
+
+fn thread_name(raw: &[u8]) -> String {
+    let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
+    String::from_utf8_lossy(&raw[..end]).trim().to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Suspect {
+    /// "Vital", "Slim Gate (built in)", "Slimphonic's own code" or a file name.
+    label: String,
+    file: String,
+    offset: u64,
+}
+
+impl Suspect {
+    fn at(&self) -> String {
+        format!("{} +{:#x}", self.file, self.offset)
+    }
+}
+
+#[derive(Debug)]
+struct Verdict {
+    signal: i32,
+    code: i32,
+    fault_address: u64,
+    thread: String,
+    instruction: u64,
+    instruction_file: Option<String>,
+    instruction_offset: Option<u64>,
+    culprit: Option<Suspect>,
+    /// The culprit came from the stack, not the instruction pointer.
+    probably: bool,
+    frames: Vec<Suspect>,
+}
+
+/// The Linux numbers of the five signals the recorder catches.
+fn signal_name(signal: i32) -> String {
+    match signal {
+        4 => "SIGILL".into(),
+        6 => "SIGABRT".into(),
+        7 => "SIGBUS".into(),
+        8 => "SIGFPE".into(),
+        11 => "SIGSEGV".into(),
+        other => format!("signal {other}"),
+    }
+}
+
+impl Verdict {
+    /// "Slimphonic crashed last time (SIGSEGV) in Vital (Vital.clap +0x3a1f20), thread x".
+    fn status_line(&self) -> String {
+        let head = format!(
+            "Slimphonic crashed last time ({})",
+            signal_name(self.signal)
+        );
+        let thread = if self.thread.is_empty() {
+            String::new()
+        } else {
+            format!(", thread {}", self.thread)
+        };
+        match &self.culprit {
+            None => format!("{head}, in code it could not place{thread}"),
+            Some(c) if self.probably => {
+                let via = self
+                    .instruction_file
+                    .as_ref()
+                    .map_or(String::new(), |f| format!(", via {f}"));
+                format!("{head} probably in {} ({}{via}){thread}", c.label, c.at())
+            }
+            Some(c) => format!("{head} in {} ({}){thread}", c.label, c.at()),
+        }
+    }
+
+    /// The fuller block for the log.
+    fn block(&self) -> String {
+        let mut text = format!(
+            "[slimphonic] crash record from an earlier run: {} (code {}) at address {:#x}\n  thread: {}\n",
+            signal_name(self.signal),
+            self.code,
+            self.fault_address,
+            if self.thread.is_empty() { "?" } else { &self.thread },
+        );
+        let place = match (&self.instruction_file, self.instruction_offset) {
+            (Some(file), Some(offset)) => format!("{file} +{offset:#x}"),
+            _ => "in no mapped file".to_string(),
+        };
+        text += &format!("  instruction {:#x}: {place}\n", self.instruction);
+        if self.frames.is_empty() {
+            text += "  stack: no frames outside the system libraries\n";
+        } else {
+            let frames: Vec<String> = self.frames.iter().map(Suspect::at).collect();
+            text += &format!(
+                "  stack, outside the system libraries: {}\n",
+                frames.join(", ")
+            );
+        }
+        text += &format!("  verdict: {}", self.status_line());
+        text
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod child_tests;
+#[cfg(test)]
+mod tests;

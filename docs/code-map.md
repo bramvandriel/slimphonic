@@ -118,6 +118,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `plugin_library.rs` | Opening a plugin's shared library for every format, with the module-entry lock. | `docs/plugin-hosting.md` |
 | `plugin_lifecycle.rs` | The format-neutral lifecycle gate: inactive, active, processing, and whether the audio thread may call in. | `docs/plugin-hosting.md` |
 | `plugin_log.rs` | `clap.log`: a lock-free, preallocated queue for messages a hosted plugin logs through the host. | `docs/plugin-hosting.md` |
+| `crash_record.rs` | The crash record's reader and attribution: names the plugin library, bundled plugin or own code the last run died in (Status line and log); report only. | `docs/plugin-hosting.md` |
 | `app_log.rs` | The app log: stderr (still on the terminal) and plugins' stdout chatter also go to `~/.cache/slimphonic/slimphonic.log` in the GUI run, 2 MB per file with one rotated `.1`, so a crash leaves a trace. | `docs/plugin-hosting.md` |
 | `plugin_prefs.rs` | Every per-plugin Browser preference (hidden, category override) keyed by `PluginKey` with format aliasing. | `docs/plugin-hosting.md` |
 | `plugin_readouts.rs` | Lock-free readouts a hosted plugin publishes for the GUI (gain reduction, sampler playhead, Luthier readouts). | `src/audio/CLAUDE.md` |

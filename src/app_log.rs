@@ -24,9 +24,14 @@ const PREVIOUS_SUFFIX: &str = ".1";
 /// two files together under 4 MB.
 pub(crate) const CAP_BYTES: u64 = 2 * 1024 * 1024;
 
+/// `~/.cache/slimphonic`: the log's folder, and the crash records' parent.
+pub(crate) fn cache_dir() -> Option<PathBuf> {
+    Some(dirs::cache_dir()?.join("slimphonic"))
+}
+
 /// `~/.cache/slimphonic/slimphonic.log`.
 pub(crate) fn log_path() -> Option<PathBuf> {
-    Some(dirs::cache_dir()?.join("slimphonic").join(FILE_NAME))
+    Some(cache_dir()?.join(FILE_NAME))
 }
 
 /// "=== Slimphonic started 2026-10-31 21:14 ===".

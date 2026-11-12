@@ -115,6 +115,7 @@ first day:
 | `platform/os.rs` | `boot_id` (`/proc/sys/kernel/random/boot_id`) | boot time from `GetTickCount64`, or leave the fixed string |
 | the sessions folder | `settings::sessions_dir()` = `state_dir()/sessions`, one `<pid>.json` per window | nothing to fill: `state_dir()` maps to local app data |
 | `platform/signals.rs` | `on_terminate` (sigaction on SIGTERM/SIGHUP/SIGINT writing a pipe byte; a thread runs the callback) | `SetConsoleCtrlHandler` and `WM_ENDSESSION` (the stub hears nothing) |
+| `platform/signals.rs` | `install_crash_recorder` (the crash record) | `AddVectoredExceptionHandler`: exception code and address for the header, `RtlCaptureStackBackTrace` for the stack words, `EnumProcessModules` for the maps text (`crash_record.rs` parses Linux maps lines) |
 | `platform/process.rs` | `is_alive_since(pid, start)`, `start_time`, `own_start_time` (session marker liveness) | `GetProcessTimes` creation time (the stub says "not alive", so a marker is never trusted) |
 | `platform/process.rs` | `is_alive` | `OpenProcess` + `GetExitCodeProcess` (`STILL_ACTIVE`) |
 | `platform/process.rs` | `in_own_process_group`, `terminate`, `is_deliberate_signal` (the relaunch supervisor) | `spawn_inheriting` is `std::process` and stays; the process group and the signal forwarding are the Linux arm (`CREATE_NEW_PROCESS_GROUP`); the stub never respawns (`supervise` runs there only once Windows fills `on_terminate`) |

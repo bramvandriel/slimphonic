@@ -31,6 +31,9 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_log.rs` | `LogQueue`, `LogReporter`: lock-free queue for messages a plugin logs through the host from `process()`; INFO and worse go to stderr, DEBUG (e.g. an interface a plugin asked for and did not get, also our own "asked for host extension ..., not offered" line) only with `SLIMPHONIC_PLUGIN_DEBUG=1` (`plugin_debug`). |
 | `app_log.rs` | In the normal GUI run, stderr (kept on the terminal too: status lines, plugin failures, a panic's message with file and line) and stdout (plugins' chatter from their C code, inherited by child processes) go to `~/.cache/slimphonic/slimphonic.log` through pipes and two drain threads. `RotatingLog` caps a file at 2 MB and moves it to `slimphonic.log.1` before a write would pass it (4 MB at most); a start appends under a session header. The smoke run keeps both streams on the terminal, `SLIMPHONIC_PLUGIN_DEBUG=1` keeps stdout there. |
 | `app_log/tests.rs` | Test-only: the cap and rotation, the terminal copy, and the redirect and a caught panic reaching the file, in a child process. |
+| `crash_record.rs` | The crash record's reader: at start-up each `~/.cache/slimphonic/crashes/<pid>.crash` left by `platform::signals::install_crash_recorder` is parsed (untrusted: sizes clamped), attributed from its copy of `/proc/self/maps` (own code, a bundled or scanned plugin, or another file; the instruction pointer first, else the first non-system code word on the stack as "probably"), reported in the Status line and on stderr (the log), and deleted. Report only. |
+| `crash_record/tests.rs` | Test-only: attribution on synthetic records, the Status wording, and truncated or garbage files. |
+| `crash_record/child_tests.rs` | Test-only: the recorder in real crashing child processes (null write, abort, a fault inside the bundled Gate, SIGKILL) and the handler's zero-allocation proof. |
 | `plugin_prefs.rs` | `PluginPrefs`, `HiddenBy`: per-plugin hide and category preferences, looked up across format aliases. |
 | `plugin_readouts.rs` | `PluginReadouts`: lock-free readouts a plugin publishes for the GUI (also listed in `src/audio/CLAUDE.md`). |
 | `plugin_restart.rs` | Format-neutral plugin restart: suspend handshake, main-thread driver, restart-loop limiter. |
@@ -569,6 +572,19 @@ captured and inspected.
   long after the plugin itself looks inert. Leak the library handle
   (`ManuallyDrop<Library>`) instead — the memory cost of never
   unloading a `.so`/`.clap` file is trivial next to a hard crash.
+
+- **The crash record names the library for you.** When Slimphonic dies of SIGSEGV, SIGBUS,
+  SIGILL, SIGFPE or SIGABRT, the next start says where (`crash_record.rs`; the handler is
+  `platform/signals.rs`'s `install_crash_recorder`, installed in the normal GUI run only). The
+  handler writes `~/.cache/slimphonic/crashes/<pid>.crash`: a header (signal, `si_code`, fault
+  address, instruction and stack pointer, thread name), up to 2048 stack words and the text of
+  `/proc/self/maps`, and hands the signal on, so the process dies and cores as before. The next
+  start prints a Status line ("Slimphonic crashed last time (SIGSEGV) in Vital (Vital.clap
+  +0x3a1f20), thread x") and a block in the log, then deletes the record. A fault inside libc is
+  named "probably", after the first plugin or own-code word on the stack. It only reports. The
+  offset is file-relative: `addr2line -f -e <the .clap or .so> 0x3a1f20`. The supervisor, the
+  smoke run, child modes and tests leave no record, and neither does a SIGKILL.
+
 
 ## Testing
 

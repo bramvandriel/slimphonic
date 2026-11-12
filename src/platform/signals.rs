@@ -76,6 +76,328 @@ pub(crate) fn on_terminate(callback: impl Fn() + Send + 'static) {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn on_terminate(_callback: impl Fn() + Send + 'static) {}
 
+/// The crash record's file layout, shared by the handler below and `crash_record.rs`'s reader:
+/// a `RecordHeader`, then `stack_words` 8-byte words copied from the stack pointer up, then the
+/// text of `/proc/self/maps` to the end of the file. Native byte order: the file is read back
+/// by the same build on the same machine.
+pub(crate) const RECORD_MAGIC: u64 = u64::from_ne_bytes(*b"SLIMCRSH");
+pub(crate) const RECORD_VERSION: u32 = 1;
+/// The most stack words a record holds.
+pub(crate) const MAX_STACK_WORDS: usize = 2048;
+pub(crate) const THREAD_NAME_BYTES: usize = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RecordHeader {
+    pub magic: u64,
+    pub version: u32,
+    pub signal: i32,
+    /// `si_code`: above 0 when the kernel raised it (a fault), 0 or below for `kill`/`raise`.
+    pub code: i32,
+    pub stack_words: u32,
+    pub fault_address: u64,
+    pub instruction: u64,
+    pub stack_pointer: u64,
+    /// `/proc/thread-self/comm`: NUL padded, with its trailing newline when it fits.
+    pub thread: [u8; THREAD_NAME_BYTES],
+}
+
+pub(crate) const HEADER_BYTES: usize = std::mem::size_of::<RecordHeader>();
+
+impl RecordHeader {
+    /// The header at the start of `bytes`, when it has the right magic and version.
+    pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
+        let at = |from: usize, len: usize| bytes.get(from..from + len);
+        let u32_at = |from| Some(u32::from_ne_bytes(at(from, 4)?.try_into().ok()?));
+        let u64_at = |from| Some(u64::from_ne_bytes(at(from, 8)?.try_into().ok()?));
+        let header = RecordHeader {
+            magic: u64_at(0)?,
+            version: u32_at(8)?,
+            signal: u32_at(12)? as i32,
+            code: u32_at(16)? as i32,
+            stack_words: u32_at(20)?,
+            fault_address: u64_at(24)?,
+            instruction: u64_at(32)?,
+            stack_pointer: u64_at(40)?,
+            thread: at(48, THREAD_NAME_BYTES)?.try_into().ok()?,
+        };
+        (header.magic == RECORD_MAGIC && header.version == RECORD_VERSION).then_some(header)
+    }
+}
+
+/// Records where the process died: installs handlers for SIGSEGV, SIGBUS, SIGILL, SIGFPE and
+/// SIGABRT that write one record to `file` (the layout above) and then hand the signal on to
+/// the action that was there before (std's stack-overflow handler, or the default), so the
+/// process dies exactly as it would have, core dump included. Call it after `main` starts, so
+/// std's own handlers are the "before". Installed once; a second call does nothing. The
+/// folder of `file` is made here; the handler only opens the file.
+#[cfg(target_os = "linux")]
+pub(crate) fn install_crash_recorder(file: &std::path::Path) {
+    use std::sync::Once;
+    static INSTALLED: Once = Once::new();
+
+    INSTALLED.call_once(|| {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if !recorder::store_path(file) {
+            return;
+        }
+        for (index, signal) in recorder::SIGNALS.into_iter().enumerate() {
+            // SAFETY: a zeroed `sigaction` with the handler, SA_SIGINFO | SA_ONSTACK and an
+            // empty mask; the old action goes into the static slot the handler restores from,
+            // written here before any fault can read it.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = recorder::handler
+                    as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void)
+                    as usize;
+                action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+                libc::sigemptyset(&mut action.sa_mask);
+                libc::sigaction(signal, &action, recorder::old_action(index));
+            }
+        }
+    });
+}
+
+/// Crashes go unrecorded on this system yet.
+// WINDOWS: `AddVectoredExceptionHandler`; the exception code and `ExceptionAddress` fill the
+// header, `RtlCaptureStackBackTrace` the stack words, `EnumProcessModules` the maps text.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn install_crash_recorder(_file: &std::path::Path) {}
+
+/// The handler and the statics it works in. Everything it touches is allocated before the
+/// first signal: a fault may have struck inside `malloc`, so the handler allocates nothing,
+/// takes no lock and formats nothing, and calls only `open`, `read`, `write`, `close`,
+/// `process_vm_readv`, `getpid`, `sigaction`, `raise` and `nanosleep` (all async-signal-safe).
+#[cfg(target_os = "linux")]
+pub(crate) mod recorder {
+    use super::*;
+    use std::cell::UnsafeCell;
+    use std::ffi::{c_int, c_void};
+    use std::mem::MaybeUninit;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub(super) const SIGNALS: [c_int; 5] = [
+        libc::SIGSEGV,
+        libc::SIGBUS,
+        libc::SIGILL,
+        libc::SIGFPE,
+        libc::SIGABRT,
+    ];
+    const PATH_BYTES: usize = 512;
+    const COPY_BYTES: usize = 16 * 1024;
+
+    /// Static storage the handler writes without a lock: `CLAIMED` lets one crashing thread
+    /// in, and `store_path` / `old_action` are written before any handler is installed.
+    struct Slot<T>(UnsafeCell<T>);
+    // SAFETY: see above; no two threads touch one slot at once.
+    unsafe impl<T> Sync for Slot<T> {}
+
+    static PATH: Slot<[u8; PATH_BYTES]> = Slot(UnsafeCell::new([0; PATH_BYTES]));
+    static OLD_ACTIONS: Slot<[MaybeUninit<libc::sigaction>; 5]> =
+        Slot(UnsafeCell::new([MaybeUninit::zeroed(); 5]));
+    static STACK: Slot<[u64; MAX_STACK_WORDS]> = Slot(UnsafeCell::new([0; MAX_STACK_WORDS]));
+    static COPY: Slot<[u8; COPY_BYTES]> = Slot(UnsafeCell::new([0; COPY_BYTES]));
+    /// The first thread to crash writes the record; any other waits for it (`WRITTEN`, at most
+    /// `WAIT_FOR_RECORD_MS`) before it chains, so its own death does not cut the record short.
+    static CLAIMED: AtomicBool = AtomicBool::new(false);
+    static WRITTEN: AtomicBool = AtomicBool::new(false);
+    /// Bounded: a second fault on the writing thread itself waits for a record nobody finishes.
+    const WAIT_FOR_RECORD_MS: u32 = 2000;
+
+    /// Copies `file` NUL-terminated into the handler's buffer; false when it does not fit.
+    pub(super) fn store_path(file: &std::path::Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = file.as_os_str().as_bytes();
+        if bytes.len() >= PATH_BYTES || bytes.contains(&0) {
+            return false;
+        }
+        // SAFETY: only `install_crash_recorder` (once, before the handlers) and a test write it.
+        let path = unsafe { &mut *PATH.0.get() };
+        path[..bytes.len()].copy_from_slice(bytes);
+        path[bytes.len()] = 0;
+        true
+    }
+
+    pub(super) fn old_action(index: usize) -> *mut libc::sigaction {
+        // SAFETY: `index` is below 5; `MaybeUninit<T>` has `T`'s layout.
+        unsafe { (*OLD_ACTIONS.0.get())[index].as_mut_ptr() }
+    }
+
+    pub(super) extern "C" fn handler(
+        signal: c_int,
+        info: *mut libc::siginfo_t,
+        context: *mut c_void,
+    ) {
+        // SAFETY: the kernel passes a valid `siginfo_t`; errno is restored for the code the
+        // signal interrupted.
+        unsafe {
+            let errno = *libc::__errno_location();
+            if !CLAIMED.swap(true, Ordering::AcqRel) {
+                write_record(signal, info, context);
+                WRITTEN.store(true, Ordering::Release);
+            } else {
+                let millisecond = libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: 1_000_000,
+                };
+                for _ in 0..WAIT_FOR_RECORD_MS {
+                    if WRITTEN.load(Ordering::Acquire) {
+                        break;
+                    }
+                    libc::nanosleep(&millisecond, std::ptr::null_mut());
+                }
+            }
+            if let Some(index) = SIGNALS.iter().position(|s| *s == signal) {
+                libc::sigaction(signal, old_action(index), std::ptr::null_mut());
+                // A fault (code above 0) returns, so the instruction runs again under the old
+                // action; a `kill`, `raise` or `abort` would not fault again, so it is re-sent.
+                if (*info).si_code <= 0 {
+                    libc::raise(signal);
+                }
+            }
+            *libc::__errno_location() = errno;
+        }
+    }
+
+    /// Writes the record to the stored path; any failure just ends it early.
+    ///
+    /// # Safety
+    /// Called in a signal handler with the kernel's `info` and `context` (or, in a test,
+    /// valid stand-ins) by at most one thread.
+    pub(super) unsafe fn write_record(
+        signal: c_int,
+        info: *const libc::siginfo_t,
+        context: *const c_void,
+    ) {
+        let fd = libc::open(
+            (*PATH.0.get()).as_ptr().cast(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        );
+        if fd < 0 {
+            return;
+        }
+        let (instruction, stack_pointer) = registers(context);
+        let stack = &mut *STACK.0.get();
+        let words = copy_stack(stack_pointer, stack);
+        let mut header = RecordHeader {
+            magic: RECORD_MAGIC,
+            version: RECORD_VERSION,
+            signal,
+            code: (*info).si_code,
+            stack_words: words as u32,
+            fault_address: (*info).si_addr() as u64,
+            instruction,
+            stack_pointer,
+            thread: [0; THREAD_NAME_BYTES],
+        };
+        let comm = libc::open(
+            c"/proc/thread-self/comm".as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC,
+        );
+        if comm >= 0 {
+            libc::read(comm, header.thread.as_mut_ptr().cast(), THREAD_NAME_BYTES);
+            libc::close(comm);
+        }
+        let ok = write_all(fd, std::ptr::from_ref(&header).cast(), HEADER_BYTES)
+            && write_all(fd, stack.as_ptr().cast(), words * 8);
+        if ok {
+            copy_file(c"/proc/self/maps", fd);
+        }
+        libc::close(fd);
+    }
+
+    /// The instruction and stack pointers the fault interrupted.
+    #[cfg(target_arch = "x86_64")]
+    unsafe fn registers(context: *const c_void) -> (u64, u64) {
+        if context.is_null() {
+            return (0, 0);
+        }
+        let registers = &(*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs;
+        (
+            registers[libc::REG_RIP as usize] as u64,
+            registers[libc::REG_RSP as usize] as u64,
+        )
+    }
+
+    /// Other CPUs record no registers yet.
+    #[cfg(not(target_arch = "x86_64"))]
+    unsafe fn registers(_context: *const c_void) -> (u64, u64) {
+        (0, 0)
+    }
+
+    /// Copies the words from `stack_pointer` up into `into`; an unmapped page ends the copy
+    /// (`process_vm_readv` reports the bytes read so far) instead of faulting again.
+    unsafe fn copy_stack(stack_pointer: u64, into: &mut [u64; MAX_STACK_WORDS]) -> usize {
+        if stack_pointer == 0 {
+            return 0;
+        }
+        let bytes = MAX_STACK_WORDS * 8;
+        let local = libc::iovec {
+            iov_base: into.as_mut_ptr().cast(),
+            iov_len: bytes,
+        };
+        let remote = libc::iovec {
+            iov_base: stack_pointer as *mut c_void,
+            iov_len: bytes,
+        };
+        let read = libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0);
+        usize::try_from(read).map_or(0, |n| n / 8)
+    }
+
+    unsafe fn write_all(fd: c_int, mut from: *const c_void, mut len: usize) -> bool {
+        while len > 0 {
+            let wrote = libc::write(fd, from, len);
+            if wrote < 0 && *libc::__errno_location() == libc::EINTR {
+                continue;
+            }
+            if wrote <= 0 {
+                return false;
+            }
+            from = from.cast::<u8>().add(wrote as usize).cast();
+            len -= wrote as usize;
+        }
+        true
+    }
+
+    /// Appends the file at `path` to `fd`, through the static buffer.
+    unsafe fn copy_file(path: &std::ffi::CStr, fd: c_int) {
+        let source = libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
+        if source < 0 {
+            return;
+        }
+        let buffer = &mut *COPY.0.get();
+        loop {
+            let read = libc::read(source, buffer.as_mut_ptr().cast(), COPY_BYTES);
+            if read < 0 && *libc::__errno_location() == libc::EINTR {
+                continue;
+            }
+            if read <= 0 || !write_all(fd, buffer.as_ptr().cast(), read as usize) {
+                break;
+            }
+        }
+        libc::close(source);
+    }
+
+    /// For a test: the record of a stand-in fault on the calling thread, no signal sent.
+    #[cfg(test)]
+    pub(crate) fn write_test_record() {
+        // SAFETY: an all-zero `siginfo_t` is valid; no context means no registers.
+        unsafe {
+            let info: libc::siginfo_t = std::mem::zeroed();
+            write_record(libc::SIGSEGV, &info, std::ptr::null());
+        }
+    }
+}
+
+/// For a test: points the handler's file at `file` without installing any handler.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn store_test_record_path(file: &std::path::Path) {
+    assert!(recorder::store_path(file));
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

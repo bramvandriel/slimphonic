@@ -1,0 +1,189 @@
+//! The reader on synthetic records: attribution, the Status wording and untrusted files.
+
+use super::*;
+use crate::platform::signals::{RECORD_MAGIC, RECORD_VERSION};
+
+pub(super) const OWN: &str = "/home/u/slimphonic/target/release/slimphonic";
+const SEGV: i32 = 11;
+
+/// A scratch folder removed on drop, also when an assert fails.
+pub(super) struct Scratch(pub(super) PathBuf);
+
+impl Scratch {
+    pub(super) fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("slim_crash_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Scratch(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const MAPS: &str = "\
+55a000000000-55a000100000 r-xp 00000000 08:01 1   /home/u/slimphonic/target/release/slimphonic
+7f0000100000-7f0000200000 r-xp 00001000 08:01 2   /usr/lib/clap/Vital.clap
+7f0000300000-7f0000400000 r-xp 00020000 08:01 3   /usr/lib/x86_64-linux-gnu/libc.so.6
+7f0000500000-7f0000600000 r-xp 00000000 08:01 4   /home/u/.vst3/Foo.vst3/Contents/x86_64-linux/Foo.so
+7f0000700000-7f0000800000 r-xp 00000000 08:01 5   /home/u/bundled/gate/gate.clap
+7f0000900000-7f0000a00000 r-xp 00000000 08:01 6   /opt/other/libodd.so
+7f0000b00000-7f0000c00000 rw-p 00000000 08:01 7   /home/u/bundled/gate/gate.clap
+7ffc00000000-7ffc00100000 rw-p 00000000 00:00 0   [stack]
+";
+
+fn known() -> Vec<KnownPlugin> {
+    let plugin = |name: &str, path: &str, bundled| KnownPlugin {
+        name: name.into(),
+        path: path.into(),
+        bundled,
+    };
+    vec![
+        plugin("Vital", "/usr/lib/clap/Vital.clap", false),
+        plugin("Foo", "/home/u/.vst3/Foo.vst3", false),
+        plugin("Slim Gate", "/home/u/bundled/gate/gate.clap", true),
+    ]
+}
+
+/// A record file's bytes: the header, the stack words and the maps text.
+pub(super) fn record_bytes(instruction: u64, stack: &[u64], maps: &str) -> Vec<u8> {
+    let mut thread = [0u8; 16];
+    thread[..15].copy_from_slice(b"sandbox-audio\n\0");
+    let header = RecordHeader {
+        magic: RECORD_MAGIC,
+        version: RECORD_VERSION,
+        signal: SEGV,
+        code: 1,
+        stack_words: stack.len() as u32,
+        fault_address: 0x10,
+        instruction,
+        stack_pointer: 0x7ffc00000100,
+        thread,
+    };
+    let mut bytes = Vec::new();
+    // SAFETY: a `repr(C)` header of integers and bytes with no padding.
+    bytes.extend_from_slice(unsafe {
+        std::slice::from_raw_parts(std::ptr::from_ref(&header).cast::<u8>(), HEADER_BYTES)
+    });
+    for word in stack {
+        bytes.extend_from_slice(&word.to_ne_bytes());
+    }
+    bytes.extend_from_slice(maps.as_bytes());
+    bytes
+}
+
+fn verdict(instruction: u64, stack: &[u64]) -> Verdict {
+    Record::parse(&record_bytes(instruction, stack, MAPS))
+        .expect("a valid record")
+        .attribute(&known(), Path::new(OWN))
+}
+
+#[test]
+fn a_plugin_at_the_instruction_pointer_is_named_with_its_file_offset() {
+    let v = verdict(0x7f0000100000 + 0x20, &[0x55a000000040]);
+    assert_eq!(
+        v.status_line(),
+        "Slimphonic crashed last time (SIGSEGV) in Vital (Vital.clap +0x1020), thread sandbox-audio"
+    );
+}
+
+#[test]
+fn libc_at_the_instruction_pointer_with_a_plugin_on_the_stack_is_probably_the_plugin() {
+    // 0x1234 is no address; the libc word is system; the first plugin word is the suspect.
+    let v = verdict(
+        0x7f0000300000 + 0x99,
+        &[0x1234, 0x7f0000300010, 0x7f0000500040, 0x55a000000040],
+    );
+    assert_eq!(
+        v.status_line(),
+        "Slimphonic crashed last time (SIGSEGV) probably in Foo (Foo.so +0x40, via libc.so.6), thread sandbox-audio"
+    );
+    assert_eq!(v.frames.len(), 2);
+    let block = v.block();
+    assert!(
+        block.contains("instruction 0x7f0000300099: libc.so.6 +0x20099"),
+        "{block}"
+    );
+    assert!(block.contains("Foo.so +0x40, slimphonic +0x40"), "{block}");
+}
+
+#[test]
+fn the_own_executable_and_a_bundled_plugin_are_named_as_such() {
+    let own = verdict(0x55a000000040, &[]);
+    assert!(own
+        .status_line()
+        .contains("in Slimphonic's own code (slimphonic +0x40)"));
+    let gate = verdict(0x7f0000700010, &[]);
+    assert!(gate
+        .status_line()
+        .contains("in Slim Gate (built in) (gate.clap +0x10)"));
+}
+
+#[test]
+fn an_unknown_file_outside_the_system_is_named_by_its_file_name() {
+    let v = verdict(0x7f0000900000 + 8, &[]);
+    assert!(
+        v.status_line().contains("in libodd.so (libodd.so +0x8)"),
+        "{}",
+        v.status_line()
+    );
+}
+
+#[test]
+fn data_pages_on_the_stack_are_not_suspects() {
+    // 0x7f0000b00010 is a writable page of the gate: not code, so no frame.
+    let v = verdict(0x7f0000300000, &[0x7f0000b00010, 0x7ffc00000010]);
+    assert!(v.frames.is_empty());
+}
+
+#[test]
+fn a_crash_nothing_can_place_says_so_and_names_the_signal() {
+    let v = verdict(0x10, &[0x1, 0x2, 0x7f0000300010]);
+    assert_eq!(
+        v.status_line(),
+        "Slimphonic crashed last time (SIGSEGV), in code it could not place, thread sandbox-audio"
+    );
+    assert!(v.block().contains("instruction 0x10: in no mapped file"));
+}
+
+#[test]
+fn a_record_claiming_more_than_it_holds_is_refused() {
+    let mut bytes = record_bytes(0, &[1, 2, 3], "");
+    bytes.truncate(HEADER_BYTES + 8);
+    assert!(Record::parse(&bytes).is_none());
+    assert!(Record::parse(&bytes[..10]).is_none());
+    assert!(
+        Record::parse(b"not a record at all, just text, long enough to hold a header ......")
+            .is_none()
+    );
+}
+
+#[test]
+fn bad_files_give_a_warning_and_are_deleted_and_good_ones_are_reported_once() {
+    let dir = Scratch::new("reader");
+    let good = record_bytes(0x55a000000040, &[], MAPS);
+    std::fs::write(dir.0.join("1.crash"), &good).unwrap();
+    std::fs::write(dir.0.join("2.crash"), &good[..HEADER_BYTES - 5]).unwrap();
+    std::fs::write(dir.0.join("3.crash"), b"").unwrap();
+    std::fs::write(dir.0.join("4.crash"), vec![0xff; 4096]).unwrap();
+    std::fs::write(dir.0.join("notes.txt"), "keep").unwrap();
+    let lines = report_directory(&dir.0, &known(), Path::new(OWN));
+    assert_eq!(lines.len(), 4);
+    assert!(lines[0].contains("in Slimphonic's own code"), "{lines:?}");
+    assert!(
+        lines[1..]
+            .iter()
+            .all(|l| l == "A crash record could not be read"),
+        "{lines:?}"
+    );
+    let left: Vec<_> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(left, ["notes.txt"]);
+    assert!(report_directory(&dir.0, &known(), Path::new(OWN)).is_empty());
+}
