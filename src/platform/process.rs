@@ -111,6 +111,41 @@ pub(crate) fn terminate(pid: u32) {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn terminate(_pid: u32) {}
 
+/// Ends the process `pid` at once (SIGKILL): a plugin host child that stopped answering. A
+/// process that is gone, or not ours, is ignored.
+// WINDOWS: `TerminateProcess` on the child's handle.
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(test), allow(dead_code))] // the watchdog kills a hung host (sandbox unit U3a)
+pub(crate) fn kill(pid: u32) {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return;
+    };
+    // SAFETY: `kill` with a valid signal number; a stale pid just fails with ESRCH.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn kill(_pid: u32) {}
+
+/// Asks the kernel to SIGKILL this process when the thread that spawned it ends, and reports
+/// whether `parent` (the spawner's pid, which the spawner passes along) is still its parent:
+/// a parent that died before the request has already been replaced, so the signal would never
+/// come. A host child that gets `false` exits at once.
+// WINDOWS: the parent puts the child in a Job object with `KILL_ON_JOB_CLOSE`; this returns true.
+#[cfg(target_os = "linux")]
+pub(crate) fn die_with_parent(parent: u32) -> bool {
+    // SAFETY: `prctl` with a valid option and signal number; `getppid` has no preconditions.
+    unsafe {
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+        libc::getppid() as u32 == parent
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn die_with_parent(_parent: u32) -> bool {
+    true
+}
+
 /// Whether a signal that ended a child was someone asking for it (terminate, hang-up,
 /// interrupt, kill) rather than a crash.
 #[cfg(target_os = "linux")]

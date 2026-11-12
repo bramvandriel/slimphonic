@@ -119,6 +119,10 @@ first day:
 | `platform/process.rs` | `is_alive_since(pid, start)`, `start_time`, `own_start_time` (session marker liveness) | `GetProcessTimes` creation time (the stub says "not alive", so a marker is never trusted) |
 | `platform/process.rs` | `is_alive` | `OpenProcess` + `GetExitCodeProcess` (`STILL_ACTIVE`) |
 | `platform/process.rs` | `in_own_process_group`, `terminate`, `is_deliberate_signal` (the relaunch supervisor) | `spawn_inheriting` is `std::process` and stays; the process group and the signal forwarding are the Linux arm (`CREATE_NEW_PROCESS_GROUP`); the stub never respawns (`supervise` runs there only once Windows fills `on_terminate`) |
+| `platform/process.rs` | `kill`, `die_with_parent` (the sandbox's host child) | `TerminateProcess`; a Job object with `KILL_ON_JOB_CLOSE` instead of `PR_SET_PDEATHSIG` |
+| `platform/doorbell.rs` | `Doorbell` (futex wake and wait on a shared word) | an inherited auto-reset Event behind the same API (`WaitOnAddress` is in-process only); the stub polls |
+| `platform/shm.rs` | `SharedMemory` (memfd, populate, touch, `mlock`) | `CreateFileMappingW` + `MapViewOfFile` with `VirtualLock`; the fd becomes a duplicated handle |
+| `platform/channel.rs` | `Channel` (socketpair as the child's fd 0, `SCM_RIGHTS`) | inherited anonymous pipes with the handle numbers in the child's config; the memory handle is duplicated into the child |
 | `platform/dylib.rs` | `open` (non-Linux arm) | `LoadLibraryExW` flags; lazy binding does not exist on Windows |
 | `platform/dylib.rs` | `this` (the `cfg(all(test, windows))` arm) | verified on Windows (the LADSPA and fake-plugin tests use it) |
 | `vst3_host/module.rs` | `open_and_enter` | done: `InitDll` when exported, `ExitDll` never (no unload) |

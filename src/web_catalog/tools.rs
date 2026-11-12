@@ -18,6 +18,9 @@
 //! killed and reaped when its `LongLivedChild` is dropped, and an environment cleared then
 //! given only what a desktop program needs (`long_lived_env`: the display, the session bus,
 //! the user's language and input method, WebKit's own switches; not `LC_ALL`).
+//!
+//! A third, `spawn_plugin_host`, starts the sandbox's plugin host child (our own binary, a
+//! socket as its fd 0, the shared memory sent over it, the environment inherited).
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -1162,4 +1165,60 @@ pub(crate) fn spawn_inheriting(program: &Path, args: &[OsString]) -> std::io::Re
     cmd.args(args);
     crate::platform::process::in_own_process_group(&mut cmd);
     cmd.spawn()
+}
+
+/// A plugin host child (`plugin_sandbox/`): our own binary running one hosted plugin. Dropping
+/// it kills and reaps the process.
+#[cfg_attr(not(test), allow(dead_code))] // the proxy owns one per sandboxed plugin (unit U2a)
+pub(crate) struct PluginHostChild {
+    child: Child,
+    /// The parent's end of the socket that is the child's fd 0.
+    pub channel: crate::platform::channel::Channel,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl PluginHostChild {
+    pub(crate) fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// The exit status once the child has exited (reaped), else `None`.
+    pub(crate) fn exited(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+}
+
+impl Drop for PluginHostChild {
+    fn drop(&mut self) {
+        if self.exited().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Starts `program` with `args` as a plugin host: environment and stdout/stderr inherited
+/// (a plugin needs the user's environment), `config` in the variable `config.0`, a socket as
+/// fd 0, and `memory_fd` sent over it. On std's `posix_spawn` path: no `pre_exec`, so the
+/// spawn does not stall on the app's address space.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn spawn_plugin_host(
+    program: &Path,
+    args: &[&str],
+    config: (&str, &str),
+    memory_fd: crate::platform::fd::RawFd,
+) -> std::io::Result<PluginHostChild> {
+    let (ours, theirs) = crate::platform::channel::Channel::pair()?;
+    let child = Command::new(program)
+        .args(args)
+        .env(config.0, config.1)
+        .stdin(theirs.into_stdio())
+        .spawn()?;
+    // Built before the send, so a failed send still kills and reaps the child.
+    let host = PluginHostChild {
+        child,
+        channel: ours,
+    };
+    host.channel.send_fd(b'M', memory_fd)?;
+    Ok(host)
 }

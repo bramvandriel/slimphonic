@@ -111,7 +111,10 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `platform/dylib.rs` | `Library` (the OS's own type), `open` (every symbol bound now, `RTLD_NOW\|RTLD_LOCAL` on Linux), `this` (the running executable, tests), `file_names` (the per-OS shared-library file-name table). |
 | `platform/fd.rs` | `poll_ready`, `Ready`, `RawFd`, the `FD_*` bits: the plugin run loop's zero-timeout poll; `poll` on Linux, a silent stub elsewhere. |
 | `platform/fs.rs` | `set_executable`, `is_executable`, `free_bytes`, `exchange` (atomic swap of two paths), `passwd_home`, `libc_version`: the web catalogue's file-system calls; `chmod`/`statvfs`/`renameat2`/`getpwuid_r` on Linux, stubs elsewhere. |
-| `platform/process.rs` | `is_alive`, `exit_signal`, `own_executable`: process questions for the catalogue's install locks and the probe child; `/proc` on Linux. |
+| `platform/process.rs` | `is_alive`, `exit_signal`, `own_executable`, `kill`, `die_with_parent`: process questions for the catalogue's install locks, the probe child and the sandbox's host child; `/proc` and `prctl` on Linux. |
+| `platform/doorbell.rs` | `Doorbell`: an eventcount over a non-private futex (`ring`, `value`, `wait(seen, timeout)`), for a word in shared memory; the plugin sandbox's wake-up. |
+| `platform/shm.rs` | `SharedMemory`: a memfd mapped populated, touched and `mlock`ed (`create`, `from_fd`), shared with a child. |
+| `platform/channel.rs` | `Channel`: a socketpair whose far end becomes a child's fd 0, bytes and file descriptors (`SCM_RIGHTS`) over it. |
 | `platform/os.rs` | `Os` (Linux, Windows, MacOs) with `Os::CURRENT` by cfg, its `Display` and `target_folder`: the value the per-OS tables key on, and the two seam shapes. |
 | `platform/cpu.rs` | The count of performance cores (not SMT siblings) worth running audio workers on; sysfs on Linux. |
 | `platform/memory.rs` | The app's resident memory for the Top menu's readout; `/proc/self/statm` on Linux. |

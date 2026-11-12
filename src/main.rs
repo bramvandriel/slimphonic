@@ -131,6 +131,7 @@ mod plugin_prefs;
 mod plugin_readouts;
 mod plugin_restart;
 mod plugin_run_loop;
+mod plugin_sandbox;
 mod plugin_sleep;
 mod plugin_source;
 mod polled_cache;
@@ -2709,6 +2710,11 @@ fn main() -> eframe::Result<()> {
     // The Online libraries' web child: GTK and WebKit, never loaded in the app itself
     // (`online_libraries/child/`).
     if let Some(code) = online_libraries::child::child_mode_entry() {
+        std::process::exit(code);
+    }
+    // The plugin host child of the sandbox: one hosted plugin per process, no window of its own
+    // (`plugin_sandbox/`).
+    if let Some(code) = plugin_sandbox::child_mode_entry() {
         std::process::exit(code);
     }
     // The relaunch supervisor: the parent of the real run, owning no window or audio.

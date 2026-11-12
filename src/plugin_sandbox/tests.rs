@@ -1,0 +1,157 @@
+use super::wire::{Block, Wire, CHANNELS, JOBS, RING_FRAMES};
+use super::{bench, Host};
+use crate::platform::doorbell::{Doorbell, Wait};
+use crate::platform::shm::SharedMemory;
+use std::time::{Duration, Instant};
+
+/// The child half of the end-to-end tests: `Host::start` re-executes this test binary with
+/// `SLIMPHONIC_PLUGIN_HOST` set and this test as the only filter. With the variable unset
+/// (every normal run) it does nothing.
+#[test]
+fn host_child_entry() {
+    if let Some(code) = super::child_mode_entry() {
+        std::process::exit(code);
+    }
+}
+
+/// Waits (the child loop's own pattern) until the child has finished job `seq`.
+fn wait_done(block: &Block, seq: u64) {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let seen = block.result_bell.value();
+        if block.done_seq() >= seq {
+            return;
+        }
+        assert!(Instant::now() < until, "the child never finished job {seq}");
+        block.result_bell.wait(seen, Duration::from_millis(100));
+    }
+}
+
+fn ramp(frames: usize, from: f32) -> Vec<f32> {
+    (0..frames * CHANNELS).map(|i| from + i as f32).collect()
+}
+
+#[test]
+fn the_same_memory_mapped_twice_shows_each_sides_writes_to_the_other() {
+    let first = SharedMemory::create(3 * 4096).unwrap();
+    // SAFETY: duplicating the fd for a second owner.
+    let duplicate = unsafe { libc::dup(first.fd()) };
+    assert!(duplicate >= 0);
+    let second = SharedMemory::from_fd(duplicate, first.len()).unwrap();
+    assert_ne!(first.as_ptr(), second.as_ptr());
+    // SAFETY: both mappings are `len` bytes and nothing else uses them.
+    unsafe {
+        first.as_ptr().add(5000).write(7);
+        assert_eq!(second.as_ptr().add(5000).read(), 7);
+        second.as_ptr().add(11).write(9);
+        assert_eq!(first.as_ptr().add(11).read(), 9);
+    }
+}
+
+#[test]
+fn a_ring_rung_after_the_value_was_read_ends_the_wait_at_once() {
+    let bell = Doorbell::new();
+    let seen = bell.value();
+    bell.ring();
+    let started = Instant::now();
+    assert_eq!(bell.wait(seen, Duration::from_secs(5)), Wait::Woken);
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_wait_nobody_rings_ends_within_twice_its_bound() {
+    let bell = Doorbell::new();
+    let bound = Duration::from_millis(100);
+    let started = Instant::now();
+    assert_eq!(bell.wait(bell.value(), bound), Wait::TimedOut);
+    let took = started.elapsed();
+    assert!(took >= bound && took < bound * 2, "{took:?}");
+}
+
+#[test]
+fn a_million_doorbell_rounds_with_yields_between_the_steps_lose_nothing() {
+    assert_eq!(bench::doorbell_rounds(1_000_000, true), 0);
+}
+
+#[test]
+fn the_block_refuses_a_post_that_would_overrun_the_child() {
+    let wire = Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap();
+    // The child has finished nothing, so the ring holds at most one ring of frames.
+    assert!(wire.post(0, &ramp(RING_FRAMES, 0.0), 0).is_some());
+    assert!(wire.post(RING_FRAMES as u64, &ramp(1, 0.0), 0).is_none());
+    // The job table fills before the ring does when calls are tiny.
+    let wire = Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap();
+    for i in 0..JOBS as u64 {
+        assert!(wire.post(i, &ramp(1, 0.0), 0).is_some());
+    }
+    assert!(wire.post(JOBS as u64, &ramp(1, 0.0), 0).is_none());
+}
+
+#[test]
+fn the_child_echoes_what_is_posted_including_across_the_rings_end() {
+    let host = Host::start().unwrap();
+    let block = &host.wire;
+    for start in [0u64, 4_000, (RING_FRAMES - 100) as u64] {
+        let input = ramp(256, start as f32);
+        let seq = block.post(start, &input, 0).unwrap();
+        wait_done(block, seq);
+        assert_eq!(block.done_end(), start + 256);
+        let mut out = vec![0.0; input.len()];
+        block.read_output(start, &mut out);
+        assert_eq!(out, input);
+    }
+}
+
+#[test]
+fn a_job_takes_at_least_its_spin() {
+    let host = Host::start().unwrap();
+    let started = Instant::now();
+    let seq = host.wire.post(0, &ramp(64, 0.0), 20_000_000).unwrap();
+    wait_done(&host.wire, seq);
+    assert!(started.elapsed() >= Duration::from_millis(20));
+}
+
+#[test]
+fn a_child_dies_when_the_thread_that_started_it_ends() {
+    let mut host = std::thread::spawn(|| Host::start().unwrap())
+        .join()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = host.exited() {
+            break status;
+        }
+        assert!(Instant::now() < until, "the child outlived its spawner");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        crate::platform::process::exit_signal(&status),
+        Some(libc::SIGKILL)
+    );
+}
+
+#[test]
+fn kill_ends_a_child_with_sigkill() {
+    let mut host = Host::start().unwrap();
+    assert!(host.exited().is_none());
+    host.kill();
+    let until = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = host.exited() {
+            break status;
+        }
+        assert!(Instant::now() < until, "the child survived SIGKILL");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        crate::platform::process::exit_signal(&status),
+        Some(libc::SIGKILL)
+    );
+}
+
+/// Run alone: `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "benchmark: run alone, in release"]
+fn bench_sandbox() {
+    bench::run();
+}

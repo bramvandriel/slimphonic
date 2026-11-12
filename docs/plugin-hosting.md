@@ -40,6 +40,11 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_run_loop.rs` | The run loop plugins hook timers and fds into, shared by CLAP timer/fd support and VST3 `IRunLoop`. |
 | `plugin_sleep.rs` | `SleepTracker`, `SleepHint`: when the audio half may stop calling a quiet plugin's `process`. |
 | `plugin_source.rs` | `PluginSource`, `SavedPluginState`, `Instantiated`: a loaded plugin's identity and saved state, any format. |
+| `plugin_sandbox/mod.rs` | Crash-isolated hosting, unit U0 (`plans/20261112.PluginSandbox.md`): the host child's entry (`SLIMPHONIC_PLUGIN_HOST`, dispatched in `main` beside the other child modes) and `Host`, which creates the shared block and starts the child. |
+| `plugin_sandbox/wire.rs` | The `#[repr(C)]` block the app and the child share: input and output rings, job descriptors, the done words, two doorbells; `post`, `next_job`, `finish`. |
+| `plugin_sandbox/child.rs` | The child's life: map the block received on fd 0, run the job loop (an echo with a set spin) on an audio thread, leave when the socket closes. |
+| `plugin_sandbox/tests.rs` | Test-only: doorbell, block, echo, `PDEATHSIG` and `kill` tests; the child half is `host_child_entry`; the ignored `bench_sandbox`. |
+| `plugin_sandbox/bench.rs` | Test-only: the `[sandbox-bench]` rows (parent call, child overhead, doorbell, spawn, misses, loaded); run alone with `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`. |
 | `presets.rs` | `PresetFile`, preset extensions and categories: one JSON file per preset, name-keyed parameters. |
 | `taper.rs` | `Taper`: maps a knob's 0..1 travel onto a parameter's native value. |
 | `thread_pool.rs` | `ThreadPool`: fixed worker pool behind CLAP `thread-pool`. |

@@ -2,8 +2,10 @@
 //! behind `rt`: Linux today, a stub elsewhere, so the audio and pool code
 //! name no OS API.
 
+pub(crate) mod channel;
 pub(crate) mod clock;
 pub(crate) mod cpu;
+pub(crate) mod doorbell;
 pub(crate) mod dylib;
 pub(crate) mod fd;
 pub(crate) mod fs;
@@ -12,6 +14,7 @@ pub(crate) mod os;
 pub(crate) mod pressure;
 pub(crate) mod process;
 pub(crate) mod rt;
+pub(crate) mod shm;
 pub(crate) mod signals;
 pub(crate) mod sleep;
 pub(crate) mod stdout;
