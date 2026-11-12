@@ -167,7 +167,7 @@ pub(crate) fn rms_db(x: &[f32]) -> f32 {
 /// The K-weighted level (dB) of `x[range]`, the filter run over all of
 /// `x` up to it.
 pub(crate) fn k_weighted_db(x: &[f32], range: std::ops::Range<usize>) -> f32 {
-    let mut k = biquad::KWeighting::new(SR as f32);
+    let mut k = biquad::KWeighting::new(SR as f64);
     let weighted: Vec<f32> = x[..range.end].iter().map(|&s| k.process(s)).collect();
     rms_db(&weighted[range])
 }

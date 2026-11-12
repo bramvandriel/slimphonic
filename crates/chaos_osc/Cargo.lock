@@ -10,10 +10,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "biquad"
+version = "0.1.0"
+dependencies = [
+ "decibel",
+]
+
+[[package]]
 name = "chaos_osc"
 version = "0.1.0"
 dependencies = [
  "analog_character",
+ "biquad",
  "decibel",
  "fft",
  "xorshift",

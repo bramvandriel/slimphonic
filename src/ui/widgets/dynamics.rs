@@ -676,7 +676,7 @@ impl AmplitudeColumns {
     pub(crate) fn add_lufs(&mut self, slice: &effects::SpectrumSlice, rate: u32) {
         let (window, settle) = lufs_frames(rate);
         let oldest = self.end.saturating_sub(slice.post.len() as u64);
-        let mut weighting = crate::metering::KWeighting::new(rate as f32);
+        let mut weighting = crate::metering::KWeighting::new(rate as f64);
         let mut running = 0.0f64;
         let mut prefix = Vec::with_capacity(slice.post.len() + 1);
         prefix.push(0.0f64);

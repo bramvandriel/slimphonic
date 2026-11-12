@@ -398,6 +398,7 @@ name = "chaos_osc"
 version = "0.1.0"
 dependencies = [
  "analog_character",
+ "biquad",
  "decibel",
  "xorshift",
 ]

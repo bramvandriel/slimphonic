@@ -31,16 +31,15 @@ fn magnitude_db<'a>(
     db
 }
 
-fn k_weighting_db(w: &KWeighting, fs: f64, freq: f64) -> f64 {
-    magnitude_db([w.stage1.coefficients(), w.stage2.coefficients()], fs, freq)
+fn k_weighting_db(fs: f64, freq: f64) -> f64 {
+    let stages = k_weighting_coeffs(fs);
+    magnitude_db(stages.iter().map(|(b, a)| (&b[..], &a[..])), fs, freq)
 }
 
 /// At 48kHz the design reproduces BS.1770's published coefficients.
 #[test]
 fn k_weighting_at_48k_matches_the_published_coefficients() {
-    let w = KWeighting::new(48_000.0);
-    for (stage, (b, a)) in [&w.stage1, &w.stage2].into_iter().zip(BS1770_48K) {
-        let (sb, sa) = stage.coefficients();
+    for ((sb, sa), (b, a)) in k_weighting_coeffs(48_000.0).into_iter().zip(BS1770_48K) {
         for (got, want) in sb.iter().zip(b).chain(sa.iter().zip(a)) {
             assert!((got - want).abs() < 1e-9, "{got} vs published {want}");
         }
@@ -69,11 +68,10 @@ fn k_weighting_response_follows_the_sample_rate() {
     assert!((reference(1_000.0) - 0.698).abs() < 0.01);
     assert!((reference(10_000.0) - 4.04).abs() < 0.01);
     for fs in [44_100.0, 96_000.0] {
-        let w = KWeighting::new(fs as f32);
         for freq in [
             20.0, 30.0, 50.0, 100.0, 500.0, 1_000.0, 2_000.0, 3_000.0, 5_000.0, 10_000.0,
         ] {
-            let (got, want) = (k_weighting_db(&w, fs, freq), reference(freq));
+            let (got, want) = (k_weighting_db(fs, freq), reference(freq));
             assert!(
                 (got - want).abs() < 0.05,
                 "{fs}Hz, {freq}Hz: {got:.3}dB, reference {want:.3}dB"

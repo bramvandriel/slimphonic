@@ -94,7 +94,7 @@ impl LoudnessMeter {
             channels,
             sample_rate: rate,
             weighting: (0..channels)
-                .map(|_| KWeighting::new(sample_rate as f32))
+                .map(|_| KWeighting::new(sample_rate as f64))
                 .collect(),
             sub_sums: vec![0.0; channels],
             sub_frames: 0,

@@ -1,4 +1,4 @@
-//! BS.1770 K-weighting: the filter every loudness number is measured through.
+//! A general-order IIR filter (the A-weighting is its caller).
 
 /// A general IIR filter, Direct Form II Transposed; `a[0]` is normalized
 /// in `new`.
@@ -51,38 +51,5 @@ impl IirFilter {
 
     pub fn reset(&mut self) {
         self.state.iter_mut().for_each(|s| *s = 0.0);
-    }
-}
-
-/// BS.1770 K-weighting at `sample_rate`: `biquad::k_weighting_coeffs`, the
-/// one design the Compressor's makeup also runs on, here as `Vec`s for the
-/// f64-state [`IirFilter`].
-pub fn k_weighting_coeffs(sample_rate: f32) -> [(Vec<f64>, Vec<f64>); 2] {
-    biquad::k_weighting_coeffs(sample_rate as f64).map(|(b, a)| (b.to_vec(), a.to_vec()))
-}
-
-/// A running K-weighting filter pair.
-pub struct KWeighting {
-    pub(crate) stage1: IirFilter,
-    pub(crate) stage2: IirFilter,
-}
-
-impl KWeighting {
-    pub fn new(sample_rate: f32) -> Self {
-        let [(b1, a1), (b2, a2)] = k_weighting_coeffs(sample_rate);
-        Self {
-            stage1: IirFilter::new(b1, a1),
-            stage2: IirFilter::new(b2, a2),
-        }
-    }
-
-    pub fn process(&mut self, sample: f32) -> f32 {
-        self.stage2
-            .process_sample(self.stage1.process_sample(sample as f64)) as f32
-    }
-
-    pub fn reset(&mut self) {
-        self.stage1.reset();
-        self.stage2.reset();
     }
 }

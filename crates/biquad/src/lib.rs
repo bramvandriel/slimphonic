@@ -11,6 +11,8 @@ use std::f32::consts::PI;
 
 mod k_weighting;
 pub use k_weighting::{k_weighting_coeffs, KWeighting};
+#[cfg(test)]
+mod k_weighting_tests;
 
 /// Which cookbook shape a [`Biquad`] implements. `Off` is an EQ-plugin
 /// concern (skip the band), not a filter kind.

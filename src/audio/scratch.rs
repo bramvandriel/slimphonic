@@ -93,7 +93,7 @@ impl CallbackScratch {
                 .map(|_| crate::metering::AWeighting::new(sample_rate as f32))
                 .collect(),
             k_weighting: (0..out_channels)
-                .map(|_| crate::metering::KWeighting::new(sample_rate as f32))
+                .map(|_| crate::metering::KWeighting::new(sample_rate as f64))
                 .collect(),
             oversamplers: (0..out_channels)
                 .map(|_| {

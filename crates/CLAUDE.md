@@ -38,7 +38,7 @@ look, not one large file.
 | `crates/physmod_core/` | Physical-modelling DSP core for Slim Luthier: FDTD and waveguide strings, exciters, bridge, body. |
 | `crates/onsets/` | Onset detection of a mono buffer (`detect`: spectral flux, adaptive threshold, attack search; `mono_of`); the Sampler's marker snap. |
 | `crates/pitch_detect/` | Offline YIN pitch estimate of a mono buffer (`detect_root` gives a note, cents and confidence); the Sampler's Detect pill. |
-| `crates/loudness/` | BS.1770-4 loudness: `KWeighting`, and `LoudnessMeter` (gated integrated LUFS, true peak, sample peak). |
+| `crates/loudness/` | BS.1770-4 loudness: `biquad::KWeighting` re-exported, the general `IirFilter`, and `LoudnessMeter` (gated integrated LUFS, true peak, sample peak). |
 | `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation (`SincBank`, one table per Sampler instance), voices over `PlaybackSource` (`retime` moves sounding voices when a stretch lands); `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
 | `crates/rt_handoff/` | Wait-free GUI-to-audio-thread handoff: `Mailbox`, `SpscRing`, `BoundedMpsc`; no audio-side allocation. |
 | `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping. |
@@ -66,8 +66,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   tail keeps what decoded, a bad packet is skipped, no audio is an error.
 - `biquad` — RBJ-cookbook filters (and `BiquadCoeffs::first_order`, a 6 dB/oct section; the Parametric EQ's own core, plus
   every other plugin's Tone/DC-block stage), and BS.1770's K-weighting
-  (`k_weighting_coeffs`, the one design the app's LUFS meter and the
-  Compressor's makeup share; `KWeighting` runs it per sample in f32). `eq_curve_db` is the one
+  (`KWeighting`, the one implementation for the app's LUFS meter, the
+  Compressor's makeup and the Triadic Synth's loudness balance: any rate, f64
+  state, no allocation, plus `power_at`; `loudness` and `chaos_osc` re-export it). `eq_curve_db` is the one
   summed EQ response (each band's sections built once, then evaluated
   per point; equal bit for bit to summing `eq_band_response_db`): the
   EQ panel's curve and the EQ plugin's mini curve both call it.

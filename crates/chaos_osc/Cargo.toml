@@ -11,6 +11,7 @@ publish = false
 # analog character (Chaos) of the basic six waveforms.
 
 [dependencies]
+biquad = { path = "../biquad" }
 decibel = { path = "../decibel" }
 analog_character = { path = "../analog_character" }
 xorshift = { path = "../xorshift" }

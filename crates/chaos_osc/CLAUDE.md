@@ -63,7 +63,7 @@
   shelves two octaves apart from 20 Hz up to the sample rate (six at
   48 kHz), each zero at its pole times 4^m, behind a 5 Hz DC block,
   levelled to the white noise's loudness (Bram: white, pink and brown
-  equally loud) by its K-weighted level (`loudness::KWeighting`, ITU-R
+  equally loud) by its K-weighted level (`biquad::KWeighting`, ITU-R
   BS.1770's weighting, chosen over A, which discounts bass far more than
   the ear does at playing level, and 468, made for hiss), integrated when
   m or the rate changes; measured within 0.06 dB/octave of the target and
