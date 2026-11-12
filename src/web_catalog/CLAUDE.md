@@ -62,13 +62,19 @@ checks it; no egui anywhere in it, each file one concern:
   `main`, like `SLIMPHONIC_SMOKE`: no window, no audio, no settings;
   loads the file with the format's own `plugins_in_file`, prints one
   JSON line) and `Quarantine`, a marker file around an in-process load
-  so a crash there is found at the next start-up. The scans arm a
-  web-installed file's marker only around that file's own load
-  (`QuarantineWatch` as `plugin_library::ScanSafety::arm`, CLAP and VST3
-  alike), so a crash marks only the culprit; a smoke run arms none, and a
-  test only in a redirected settings folder.
-  A marker is not final: on the first frame a `OneShot` probes each
-  quarantined file in a child (`WebCatalog::start_recheck`, never in a smoke
+  so a crash there is found at the next start-up. The scans (CLAP, VST3
+  and LADSPA) arm the marker of every library but a bundled plugin, only around
+  that library's own load (`QuarantineWatch` as `plugin_library::ScanSafety::arm`;
+  a web-installed file is marked by its installed file, any other by the path
+  opened), so a crash marks only the culprit; a smoke run arms none, and a test
+  only on the thread that redirected the settings folder. Two kinds of
+  quarantined file, told apart by `record_for_path` (an install record names it):
+  a web install waits for "Try again"; a library the user brought is skipped by
+  every automated scan until `rescan_plugins` (the Manage plugins footer's Rescan pill), which clears those markers first
+  (`release_user_quarantine`) and arms them again, with the hover
+  `QUARANTINED_USER_REASON` and a start-up notice that points at Rescan.
+  A web-installed marker is not final: on the first frame a `OneShot` probes each
+  quarantined web file in a child (`WebCatalog::start_recheck`, never in a smoke
   run or without a settings folder), and a clean one loses its marker, leaves
   `quarantined` and is rescanned (`poll_recheck`); a bad one keeps the probe's
   words for its row's hover. The start-up notice names only files not yet

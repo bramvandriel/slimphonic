@@ -22,6 +22,8 @@ use crate::{AnyPluginInfo, SlimphonicApp};
 /// The tabs' button that opens the dialog.
 pub(crate) const MANAGE_PLUGINS_BUTTON: &str = "Manage plugins";
 const TITLE: &str = "Plugins";
+/// The footer Rescan pill's hover: the way to load a library again that crashed a scan.
+const RESCAN_HOVER: &str = "Look through every plugin folder again, including plugins skipped after they crashed Slimphonic";
 const SIZE: egui::Vec2 = egui::vec2(780.0, 540.0);
 const TREE_WIDTH: f32 = 270.0;
 
@@ -451,6 +453,7 @@ impl SlimphonicApp {
         let mut clicks = Clicks::default();
         let mut answer = None;
         let mut close = false;
+        let mut rescan = false;
         ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
             let ctx = &ui.ctx().clone();
             if waiting {
@@ -468,6 +471,9 @@ impl SlimphonicApp {
                         close = true;
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        rescan = super::widgets::pill_button(ui, "Rescan")
+                            .on_hover_text(RESCAN_HOVER)
+                            .clicked();
                         if let Detail::Entry {
                             entry,
                             buttons,
@@ -559,6 +565,9 @@ impl SlimphonicApp {
         }
         if let (Some(question), Some(button)) = (question, answer) {
             answer_download(self, &question, button);
+        }
+        if rescan {
+            self.rescan_plugins();
         }
         if close {
             self.web_tab.manager = None;

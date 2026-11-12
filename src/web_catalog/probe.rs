@@ -269,7 +269,7 @@ impl Quarantine {
         ))
     }
 
-    /// Writes the marker (and syncs it: a crash must find it). Fails if it cannot, in which
+    /// Writes the marker. Fails if it cannot, in which
     /// case the caller should not load in-process.
     pub(crate) fn arm(&self, path: &Path) -> Result<Guard, String> {
         self.arm_kind(path, MarkerKind::Load)
@@ -294,8 +294,9 @@ impl Quarantine {
         });
         let write = || -> std::io::Result<()> {
             let mut file = std::fs::File::create(&marker)?;
-            file.write_all(body.to_string().as_bytes())?;
-            file.sync_all()
+            // No fsync: the marker only has to outlive a crash of this process, which the page
+            // cache does, and every library is armed now (50 syncs cost ~140 ms a start-up).
+            file.write_all(body.to_string().as_bytes())
         };
         write().map_err(|e| format!("{}: {e}", marker.display()))?;
         Ok(Guard { marker })
@@ -383,41 +384,55 @@ impl MarkerKind {
     }
 }
 
-/// The files a scan watches (the web-installed ones) and the quarantine their markers go
-/// into: `arm` is a `plugin_library::ScanSafety::arm`, so a file's marker exists only while a
-/// library at or inside it loads, and a crash leaves the marker of that file alone.
+/// What a scan arms markers for and the quarantine they go into: `arm` is a
+/// `plugin_library::ScanSafety::arm`, so a library's marker exists only while that library
+/// loads, and a crash leaves the marker of the one library alone. Every library is watched but
+/// the bundled plugins; a web-installed one is marked by its installed file (a bundle, not
+/// the binary inside), any other by the path the scan opens.
 pub(crate) struct QuarantineWatch<'a> {
     quarantine: &'a Quarantine,
-    /// (canonical path, the path as recorded): the marker names the recorded one, which is
-    /// what `pending` hands back and the scans skip.
-    watched: Vec<(PathBuf, PathBuf)>,
+    /// (canonical path, the path as recorded) of the web-installed files: the marker names
+    /// the recorded one, which is what `pending` hands back and the scans skip.
+    web_installed: Vec<(PathBuf, PathBuf)>,
 }
 
 impl<'a> QuarantineWatch<'a> {
     pub(crate) fn new(
         quarantine: &'a Quarantine,
-        files: impl IntoIterator<Item = PathBuf>,
+        web_installed: impl IntoIterator<Item = PathBuf>,
     ) -> Self {
-        let watched = files.into_iter().map(|f| (canonical(&f), f)).collect();
+        let web_installed = web_installed
+            .into_iter()
+            .map(|f| (canonical(&f), f))
+            .collect();
         QuarantineWatch {
             quarantine,
-            watched,
+            web_installed,
         }
     }
 
-    /// Arms the marker of the watched file `library` is or lies in (a bundle's binary), or
-    /// `None` when it is not watched. A marker that cannot be written is logged and the load
-    /// goes ahead without the safety net: never block the app on a marker.
+    /// Arms the marker of the library `library` is or lies in, or `None` for a bundled
+    /// plugin. A marker that cannot be written is logged and the load goes ahead without the
+    /// safety net: never block the app on a marker.
     pub(crate) fn arm(&self, library: &Path) -> Option<Guard> {
-        if self.watched.is_empty() {
-            return None;
-        }
-        let library = canonical(library);
-        let (_, file) = self.watched.iter().find(|(c, _)| library.starts_with(c))?;
+        let canonical_library = canonical(library);
+        let file = match self
+            .web_installed
+            .iter()
+            .find(|(c, _)| canonical_library.starts_with(c))
+        {
+            Some((_, file)) => file,
+            None if crate::clap_host::is_bundled_plugin_path(library) => return None,
+            // A VST3 is marked and named by its bundle folder, not the binary inside it.
+            None => library
+                .ancestors()
+                .find(|a| a.extension().is_some_and(|e| e == "vst3"))
+                .unwrap_or(library),
+        };
         match self.quarantine.arm(file) {
             Ok(guard) => Some(guard),
             Err(why) => {
-                eprintln!("Web catalogue: no quarantine marker: {why}");
+                eprintln!("Plugin scan: no quarantine marker: {why}");
                 None
             }
         }

@@ -190,12 +190,12 @@ fn is_skipped(path: &std::path::Path, skip: &[std::path::PathBuf]) -> bool {
 }
 
 /// What a plugin scan leaves out, and what it holds around each library it opens. The one
-/// rule for the CLAP and VST3 scans alike (LADSPA has no web-installed files).
+/// rule for the CLAP, VST3 and LADSPA scans alike.
 pub(crate) struct ScanSafety<'a> {
     /// Libraries not opened at all: `skip` itself or anything inside it (`is_skipped`).
     pub(crate) skip: &'a [std::path::PathBuf],
     /// Runs right before a library is opened; what it returns is held until that one load
-    /// has returned. The web catalogue arms a quarantine marker here
+    /// has returned. The app arms a quarantine marker here
     /// (`web_catalog::probe::QuarantineWatch`), so a crash marks only the library it was in.
     pub(crate) arm: &'a dyn Fn(&std::path::Path) -> Option<crate::web_catalog::probe::Guard>,
 }
@@ -218,6 +218,10 @@ impl ScanSafety<'static> {
 pub(crate) const QUARANTINED_REASON: &str =
     "it crashed the app while loading last time, so it was not loaded; choose Try again on its \
      entry in Manage plugins to load it again";
+
+/// The same for a library the user brought themselves: Rescan loads it again.
+pub(crate) const QUARANTINED_USER_REASON: &str =
+    "it crashed the app while loading last time, so it was not loaded; press Rescan in Manage plugins to try it again";
 
 impl ScanSafety<'_> {
     /// `load(path)` with `arm`'s guard held around it; a skipped `path` is not loaded and

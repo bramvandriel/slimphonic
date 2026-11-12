@@ -326,7 +326,9 @@ static LADSPA: FormatSpec = FormatSpec {
     scan: |safety| scanned_libraries(PluginFormat::Ladspa, ladspa::scan_libraries_cached(safety)),
     invalidate_scan: ladspa::invalidate_scan_cache,
     #[cfg(test)]
-    scan_dirs: |roots, _| scanned_libraries(PluginFormat::Ladspa, ladspa::scan_libraries(roots)),
+    scan_dirs: |roots, safety| {
+        scanned_libraries(PluginFormat::Ladspa, ladspa::scan_libraries(roots, safety))
+    },
     plugins_in_file: |path| ladspa::plugins_in_file(path).map(scanned),
     bundle_binary_extension: None,
     facts_note: None,

@@ -17,6 +17,7 @@ use crate::load_safety::LoadWarnings;
 use crate::one_shot::{JobPoll, OneShot};
 use crate::plugin_format::{PluginFormat, PluginScan};
 use crate::plugin_key::PluginKey;
+use crate::plugin_library::{QUARANTINED_REASON, QUARANTINED_USER_REASON};
 use crate::plugin_prefs::PluginPrefs;
 use crate::settings::WriteKind;
 use crate::web_catalog::data_folder::data_root;
@@ -384,31 +385,48 @@ impl WebCatalog {
     }
 
     /// One status line naming the files quarantined since the last start, or `None` when
-    /// there are none; a file that stays quarantined is not announced again.
+    /// there are none; a file that stays quarantined is not announced again. A web-installed
+    /// file points at Manage plugins, any other library at Rescan.
     pub(crate) fn quarantine_notice(&self) -> Option<String> {
         const NAMED: usize = 3;
-        let names: Vec<String> = self
+        let (web, own): (Vec<&PathBuf>, Vec<&PathBuf>) = self
             .unreported
             .iter()
-            .map(|p| {
-                p.file_name()
-                    .unwrap_or(p.as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        let named = names[..names.len().min(NAMED)].join(", ");
-        let list = match names.len() {
-            0 => return None,
-            1 => return Some(format!("A web-installed plugin crashed while loading and was skipped: {named}; retry in Manage plugins")),
-            n if n <= NAMED => named,
-            n => format!("{named} and {} more", n - NAMED),
+            .partition(|p| self.record_for_path(p).is_some());
+        let list = |files: &[&PathBuf]| {
+            let names: Vec<String> = files
+                .iter()
+                .map(|p| {
+                    p.file_name()
+                        .unwrap_or(p.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            let named = names[..names.len().min(NAMED)].join(", ");
+            match names.len() {
+                n if n <= NAMED => named,
+                n => format!("{named} and {} more", n - NAMED),
+            }
         };
-        Some(format!(
-            "{} web-installed plugins crashed while loading and were skipped: {list}; retry in \
-             Manage plugins",
-            names.len()
-        ))
+        let mut sentences = Vec::new();
+        match web.len() {
+            0 => {}
+            1 => sentences.push(format!("A web-installed plugin crashed while loading and was skipped: {}; retry in Manage plugins", list(&web))),
+            n => sentences.push(format!("{n} web-installed plugins crashed while loading and were skipped: {}; retry in Manage plugins", list(&web))),
+        }
+        match own.len() {
+            0 => {}
+            1 => sentences.push(format!(
+                "{} crashed Slimphonic while it was being scanned; it is skipped; press Rescan in Manage plugins to try it again",
+                list(&own)
+            )),
+            n => sentences.push(format!(
+                "{n} plugin libraries crashed Slimphonic while they were being scanned: {}; they are skipped; press Rescan in Manage plugins to try them again",
+                list(&own)
+            )),
+        }
+        (!sentences.is_empty()).then(|| sentences.join(". "))
     }
 
     /// Once per run, from the first frame: probes each quarantined file in a child process
@@ -418,10 +436,16 @@ impl WebCatalog {
         if std::mem::replace(&mut self.recheck_started, true) {
             return;
         }
-        if self.quarantined.is_empty() || scan_quarantine(smoke).is_none() {
+        // A library of the user's own waits for Rescan; only web-installed files are re-checked.
+        let files: Vec<PathBuf> = self
+            .quarantined
+            .iter()
+            .filter(|f| self.record_for_path(f).is_some())
+            .cloned()
+            .collect();
+        if files.is_empty() || scan_quarantine(smoke).is_none() {
             return;
         }
-        let files = self.quarantined.clone();
         let job = OneShot::spawn("quarantine-recheck", Some(ctx.clone()), move || {
             files
                 .into_iter()
@@ -469,10 +493,9 @@ impl WebCatalog {
 
     /// Every plugin of every format and the files that could not be loaded, the one scan
     /// chain (start-up and every rescan).
-    /// A web-installed file has its quarantine marker armed only while that file itself
-    /// loads, so a crash marks the one file it happened in and the next start leaves only
-    /// that one out; a file already quarantined is not loaded at all. Only these files: a
-    /// crash in a plugin the user brought themselves is not ours to quarantine.
+    /// A library has its quarantine marker armed only while that library itself loads (a
+    /// bundled plugin never), so a crash marks the one file it happened in and the next start
+    /// leaves only that one out; a file already quarantined is not loaded at all.
     pub(crate) fn scan_plugins(&self) -> PluginScan {
         self.scan_plugins_into(scan_quarantine(crate::app_smoke::requested()).as_ref())
     }
@@ -485,7 +508,6 @@ impl WebCatalog {
                 self.records
                     .iter()
                     .flat_map(|r| &r.files)
-                    .filter(|(_, file)| !self.quarantined.contains(file))
                     .map(|(_, file)| file.clone()),
             )
         });
@@ -495,6 +517,9 @@ impl WebCatalog {
             arm: &arm,
         });
         for plugin in &mut scan.unloadable {
+            if plugin.reason == QUARANTINED_REASON && self.record_for_path(&plugin.path).is_none() {
+                plugin.reason = QUARANTINED_USER_REASON.to_string();
+            }
             if let Some((_, why)) = self
                 .quarantine_why
                 .iter()
@@ -504,6 +529,25 @@ impl WebCatalog {
             }
         }
         scan
+    }
+
+    /// Rescan: forgets the quarantine of every library the user brought themselves, so the
+    /// scan that follows loads them again (and quarantines one that crashes again). A
+    /// web-installed file keeps its quarantine until "Try again".
+    pub(crate) fn release_user_quarantine(&mut self) {
+        let (web, own): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut self.quarantined)
+            .into_iter()
+            .partition(|f| self.record_for_path(f).is_some());
+        self.quarantined = web;
+        if own.is_empty() {
+            return;
+        }
+        self.revision += 1;
+        if let Some(q) = Quarantine::in_settings() {
+            for file in &own {
+                q.clear(file);
+            }
+        }
     }
 
     /// "Try again": forgets the quarantine of the files an entry installed. The caller

@@ -1412,14 +1412,11 @@ pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
     })
 }
 
-/// Whether a test has redirected `settings_dir()` (`with_temp_config_home`).
+/// Whether this thread's test has redirected `settings_dir()` (`with_temp_config_home`). Per
+/// thread: another test's scan must not arm markers in a redirect that is not its own.
 #[cfg(test)]
 pub(crate) fn test_settings_dir_redirected() -> bool {
-    TEST_SETTINGS_DIR_OVERRIDE
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_some()
+    IN_TEMP_CONFIG_HOME.get()
 }
 
 /// Tests reuse one temp path and write the file behind the cache's back.

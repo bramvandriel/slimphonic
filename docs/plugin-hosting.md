@@ -99,7 +99,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   (`UnloadablePlugin`: format, path, reason; each host's
   `scan_libraries` gathers them as `plugin_library::LibraryScan`'s
   `FailedLibrary`: the loader's error, no entry symbol, a refused init, a
-  `.vst3` bundle without a Linux binary, or a quarantined web install,
+  `.vst3` bundle without a Linux binary, or a quarantined library (web install: Try again; the user's own: Rescan),
   `ScanSafety::load`'s `QUARANTINED_REASON`). A new format adds a
   `PluginFormat` variant, its `FormatSpec`, a `ScannedPlugin` impl, its
   `plugin_source.rs` arms (above) and, for the catalogue, a manifest

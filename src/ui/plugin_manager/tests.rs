@@ -509,3 +509,31 @@ fn an_install_updates_the_tree() {
         assert!(has(&drawn, "Fresh Synth"));
     });
 }
+
+#[test]
+fn the_rescan_pill_loads_a_skipped_library_again() {
+    with_temp_config_home(|| {
+        let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+        // The marker of a load that never returned: the guard's drop never ran.
+        std::mem::forget(
+            crate::web_catalog::probe::Quarantine::in_settings()
+                .unwrap()
+                .arm(&delay)
+                .unwrap(),
+        );
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let listed = |app: &SlimphonicApp| {
+            app.available_plugins
+                .iter()
+                .any(|p| p.path() == delay.as_path())
+        };
+        assert!(!listed(&app), "the quarantined library was loaded");
+        let ctx = crate::fonts::context();
+        app.open_plugin_manager();
+        for _ in 0..2 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        click(&mut app, &ctx, "Rescan");
+        assert!(listed(&app), "Rescan did not load it again");
+    });
+}

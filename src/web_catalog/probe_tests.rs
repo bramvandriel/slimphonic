@@ -203,11 +203,11 @@ fn scan_rig(tag: &str) -> (PathBuf, Vec<PathBuf>, PathBuf) {
     (root, watched, own)
 }
 
-/// Each watched file's marker exists only while that file loads: when one is armed no other
-/// marker is on disk, a bundle's binary arms its bundle, and the user's own plugin arms
-/// nothing. A finished scan leaves no marker.
+/// Each file's marker exists only while that file loads: when one is armed no other marker is
+/// on disk, a web-installed bundle's binary arms its bundle, and the user's own plugin arms its
+/// own path. A finished scan leaves no marker.
 #[test]
-fn a_scan_arms_each_web_installed_file_only_around_its_own_load() {
+fn a_scan_arms_each_library_only_around_its_own_load() {
     let (root, watched, own) = scan_rig("scan_arms");
     let q = Quarantine::new(root.with_file_name("quarantine"));
     let watch = QuarantineWatch::new(&q, watched.clone());
@@ -240,7 +240,7 @@ fn a_scan_arms_each_web_installed_file_only_around_its_own_load() {
                 vec![watched[1].clone()]
             ),
             (root.join("Gate.clap"), vec![watched[0].clone()]),
-            (own, Vec::new()),
+            (own.clone(), vec![own]),
         ]
     );
 }
@@ -268,4 +268,56 @@ fn a_crash_while_scanning_marks_only_the_file_it_happened_in() {
     };
     crate::clap_host::scan_dirs(std::slice::from_ref(&root), &safety);
     assert_eq!(q.pending(), vec![watched[1].clone()]);
+}
+
+/// A bundled plugin is never watched: a crash in our own binary is not the user's library to
+/// skip.
+#[test]
+fn a_bundled_plugin_is_never_watched() {
+    let q = Quarantine::new(std::env::temp_dir().join("slimphonic_never_created_quarantine"));
+    let watch = QuarantineWatch::new(&q, Vec::new());
+    let gate = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
+    assert!(watch.arm(&gate).is_none());
+    assert!(q.pending().is_empty());
+}
+
+/// A crash while a library the user brought is scanned leaves that library's marker, so the
+/// next automated scan skips it; a scan that returns leaves nothing.
+#[test]
+fn a_crash_in_the_users_own_library_leaves_its_marker() {
+    let (root, _, own) = scan_rig("own_crash");
+    let q = Quarantine::new(root.with_file_name("quarantine"));
+    let watch = QuarantineWatch::new(&q, Vec::new());
+    let arm = |library: &Path| {
+        let guard = watch.arm(library);
+        if library == own {
+            std::mem::forget(guard);
+            return None;
+        }
+        guard
+    };
+    let safety = crate::plugin_library::ScanSafety {
+        skip: &[],
+        arm: &arm,
+    };
+    crate::clap_host::scan_dirs(std::slice::from_ref(&root), &safety);
+    assert_eq!(q.pending(), vec![own.clone()]);
+    // The next scan skips it, and the crash cannot repeat.
+    let skip = [own];
+    let safety = crate::plugin_library::ScanSafety {
+        skip: &skip,
+        arm: &|_: &Path| None,
+    };
+    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&root), &safety);
+    assert_eq!(found.len(), 2);
+}
+
+/// A user VST3 is marked by its bundle folder, so the Status line and the skip name the bundle.
+#[test]
+fn a_users_vst3_is_marked_by_its_bundle() {
+    let q = Quarantine::new(temp_dir("vst3_bundle").join("quarantine"));
+    let watch = QuarantineWatch::new(&q, Vec::new());
+    let bundle = Path::new("/x/Own.vst3");
+    std::mem::forget(watch.arm(&bundle.join("Contents/x86_64-linux/Own.so")));
+    assert_eq!(q.pending(), vec![bundle.to_path_buf()]);
 }

@@ -339,6 +339,7 @@ impl SlimphonicApp {
         for format in crate::plugin_format::current_formats() {
             (format.invalidate_scan)();
         }
+        self.web_catalog.release_user_quarantine();
         let scan = self.web_catalog.scan_plugins();
         self.available_plugins = scan.plugins;
         self.unloadable_plugins = scan.unloadable;

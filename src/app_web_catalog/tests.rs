@@ -506,6 +506,11 @@ fn the_notice_names_only_newly_quarantined_files_and_points_at_manage_plugins() 
         for name in ["/x/One.clap", "/x/Two.clap"] {
             std::mem::forget(quarantine.arm(Path::new(name)).unwrap());
         }
+        let records: Vec<Record> = ["One", "Two", "Three"]
+            .iter()
+            .map(|n| record(&n.to_lowercase(), "1", &format!("/x/{n}.clap")))
+            .collect();
+        settings::save_web_installed(&records, settings::WriteKind::User).unwrap();
         let start = || WebCatalog::new(&mut LoadWarnings::default()).quarantine_notice();
         let first = start().unwrap();
         assert!(
@@ -1359,5 +1364,63 @@ fn an_adopted_plugin_reads_as_installed_or_outdated_and_can_be_uninstalled() {
             web.status_of("fake"),
             EntryStatus::UpdateAvailable { .. }
         ));
+    });
+}
+
+#[test]
+fn a_users_own_library_is_skipped_named_for_rescan_and_loaded_again_by_rescan() {
+    settings::with_temp_config_home(|| {
+        // A bundled plugin the scan finds in its fixed roots stands in for the user's library:
+        // no install record names it.
+        let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+        // The marker of a load that never returned: the guard's drop never ran.
+        std::mem::forget(Quarantine::in_settings().unwrap().arm(&delay).unwrap());
+
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        assert!(
+            !lists_plugin_from(&app, &delay),
+            "the quarantined library was loaded"
+        );
+        let message = app.status.text().unwrap();
+        assert!(
+            message.contains("delay.clap crashed Slimphonic while it was being scanned")
+                && message.ends_with("press Rescan in Manage plugins to try it again"),
+            "{message}"
+        );
+        let listed = app
+            .unloadable_plugins
+            .iter()
+            .find(|u| u.path == delay)
+            .expect("the skipped library is listed as unloadable");
+        assert_eq!(
+            listed.reason,
+            crate::plugin_library::QUARANTINED_USER_REASON
+        );
+        // The start-up re-check leaves it for Rescan.
+        app.web_catalog
+            .start_recheck(&egui::Context::default(), false);
+        assert!(
+            app.web_catalog.recheck.is_none(),
+            "a user library was re-checked"
+        );
+
+        app.rescan_plugins();
+        assert!(lists_plugin_from(&app, &delay), "Rescan did not load it");
+        assert!(Quarantine::in_settings().unwrap().pending().is_empty());
+    });
+}
+
+#[test]
+fn rescan_keeps_a_web_installed_file_quarantined_until_try_again() {
+    settings::with_temp_config_home(|| {
+        let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+        let mut app = app_with_a_quarantined(&delay);
+        app.rescan_plugins();
+        assert!(!lists_plugin_from(&app, &delay));
+        assert_eq!(
+            app.web_catalog.status_of("dexed"),
+            EntryStatus::Quarantined(None)
+        );
+        assert_eq!(Quarantine::in_settings().unwrap().pending(), vec![delay]);
     });
 }

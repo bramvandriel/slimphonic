@@ -167,10 +167,10 @@ pub fn scan_plugins() -> Vec<LadspaPluginInfo> {
 }
 
 /// Every plugin in every search-path `.so`, and the `.so` files that are no LADSPA library,
-/// cloned from `SCAN_CACHE` until `invalidate_scan_cache`. LADSPA opens nothing a skip list
-/// could name, so `safety` only decides whether the result may be cached.
+/// cloned from `SCAN_CACHE` until `invalidate_scan_cache`. `safety` skips a quarantined
+/// library and arms the marker around each one it opens.
 pub(crate) fn scan_libraries_cached(safety: &ScanSafety) -> LibraryScan<LadspaPluginInfo> {
-    SCAN_CACHE.get_or_scan(safety, || scan_libraries(&search_paths()))
+    SCAN_CACHE.get_or_scan(safety, || scan_libraries(&search_paths(), safety))
 }
 
 /// Forgets the cached scan; the next one walks the disk again.
@@ -180,7 +180,10 @@ pub fn invalidate_scan_cache() {
 
 /// Every `.so` directly in `roots` (no cache, no environment); one that is no LADSPA
 /// library is listed as failed with why.
-pub(crate) fn scan_libraries(roots: &[PathBuf]) -> LibraryScan<LadspaPluginInfo> {
+pub(crate) fn scan_libraries(
+    roots: &[PathBuf],
+    safety: &ScanSafety,
+) -> LibraryScan<LadspaPluginInfo> {
     let mut scan = LibraryScan::default();
     for dir in roots {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -189,7 +192,7 @@ pub(crate) fn scan_libraries(roots: &[PathBuf]) -> LibraryScan<LadspaPluginInfo>
         for entry in entries.flatten() {
             let path = entry.path();
             if is_so_name(&path) {
-                scan.record(&path, plugins_in_file(&path));
+                scan.record(&path, safety.load(&path, plugins_in_file));
             }
         }
     }
