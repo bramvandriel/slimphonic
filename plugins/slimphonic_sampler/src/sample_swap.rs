@@ -1,0 +1,113 @@
+//! Handing a new sample to `process`: the `SamplerSwap` that carries asset, voice pool and
+//! generation over the `Shared::swap` mailbox and back for the main thread to free, and the
+//! voice pool built for it. Owns decoding (`sample_source`) and the derive worker (`derive`).
+
+use crate::derive::lock;
+use crate::derive::Derived;
+use crate::params::{Params, MAX_POLYPHONY};
+use crate::{AudioState, Shared};
+use resampling::{SincBank, VoicePool};
+use sample_asset::SampleAsset;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+/// A new sample on its way from `state_load` (main thread) to `process`
+/// through `Shared::swap`, with a voice pool built for it off the audio
+/// thread; after the swap the same box carries the replaced asset and
+/// pool back, to be freed on the main thread.
+pub(crate) struct SamplerSwap {
+    /// See `DeriveShared` for this `Arc`'s ownership chain.
+    pub(crate) asset: Arc<SampleAsset>,
+    pub(crate) voice_pool: VoicePool,
+    /// The new `AudioState::asset_generation`.
+    pub(crate) generation: u64,
+    /// `None` on the way in; on the way back, the derived data built for
+    /// the replaced asset, freed with it on the main thread.
+    pub(crate) derived: Option<Box<Derived>>,
+}
+
+/// Live `SamplerSwap`s, so a test can prove none leak.
+#[cfg(test)]
+pub(crate) static LIVE_SWAPS: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(test)]
+impl Drop for SamplerSwap {
+    fn drop(&mut self) {
+        LIVE_SWAPS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// A voice pool that never reallocates: storage for `MAX_POLYPHONY`
+/// voices, limited to `polyphony`. Built off the audio thread.
+pub(crate) fn new_voice_pool(
+    sample_rate: f64,
+    polyphony: usize,
+    bank: &Arc<SincBank>,
+    keep_tempo: bool,
+) -> VoicePool {
+    let mut pool = VoicePool::new(MAX_POLYPHONY as usize, sample_rate as f32);
+    pool.set_sinc_bank(Some(bank.clone()));
+    pool.set_active_limit(polyphony);
+    // One stretcher per voice that may sound while Keys keep tempo is on (the pool caps them at
+    // `KEEP_TEMPO_VOICES`); the scratch and the
+    // common latency are there either way, so a voice started before a restart still lines up.
+    pool.enable_keep_tempo(
+        sample_rate.round() as u32,
+        if keep_tempo { polyphony } else { 0 },
+    );
+    pool
+}
+
+impl AudioState {
+    /// Installs `swap`'s asset and pool, leaving the replaced ones in
+    /// `swap` for the caller to retire. Swaps and field writes only: no
+    /// allocation, no free.
+    pub(crate) fn install(&mut self, swap: &mut SamplerSwap, params: &Params) {
+        std::mem::swap(&mut self.asset, &mut swap.asset);
+        std::mem::swap(&mut self.voice_pool, &mut swap.voice_pool);
+        std::mem::swap(&mut self.asset_generation, &mut swap.generation);
+        // Built for the old asset: goes back with it.
+        std::mem::swap(&mut self.derived, &mut swap.derived);
+        self.requested = None;
+        self.voice_pool.set_sample_rate(self.sample_rate as f32);
+        self.voice_pool_capacity = params.polyphony_limit();
+        self.voice_pool.set_active_limit(self.voice_pool_capacity);
+    }
+}
+
+impl Shared {
+    /// Installs a pending new sample, if `process`/`activate` may take one.
+    /// Audio-thread state; the caller holds `audio`.
+    pub(crate) fn install_pending_swap(&self, audio: &mut AudioState) -> bool {
+        let Some(mut swap) = self.swap.take() else {
+            return false;
+        };
+        audio.install(&mut swap, &self.params);
+        self.swap.retire(swap);
+        true
+    }
+
+    /// Hands a newly decoded sample to `process`. Main thread.
+    pub(crate) fn offer_asset(&self, mut asset: SampleAsset) {
+        self.params.edit_toggles().apply(&mut asset);
+        let asset = Arc::new(asset);
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        // The worker's clone first, so a request for this generation always
+        // finds its asset.
+        *lock(&self.derive.source) = Some((generation, asset.clone()));
+        #[cfg(test)]
+        LIVE_SWAPS.fetch_add(1, Ordering::Relaxed);
+        self.swap.offer(Box::new(SamplerSwap {
+            asset,
+            voice_pool: new_voice_pool(
+                self.sample_rate(),
+                self.params.polyphony_limit(),
+                &self.sinc_bank,
+                self.params.keep_tempo_active(),
+            ),
+            generation,
+            derived: None,
+        }));
+    }
+}

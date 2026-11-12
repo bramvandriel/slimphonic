@@ -1,0 +1,138 @@
+//! The audio-thread side of the derive worker: which build `process` renders with now, asking
+//! the worker for the next one at block end, and installing a finished one at block start
+//! (voices keep their musical place). Owns no build work (`derive`).
+
+use crate::derive::{
+    quantize_cutoff_down, DeriveRequest, EditToggles, RATIO_MAX, RATIO_MIN, RATIO_ONE,
+};
+use crate::params::Params;
+use crate::{AudioState, Shared};
+use resampling::{anti_alias_cutoff_hz, InterpolationQuality};
+use sample_asset::LoopedSampleSource;
+use std::sync::TryLockError;
+#[cfg(test)]
+use {crate::derive::INSTALLED_BUILDS, std::sync::atomic::Ordering};
+
+impl AudioState {
+    /// What `process` renders with now: the edit toggles, the band-limit
+    /// cutoff, the stretch ratio and whether it keeps onsets.
+    pub(crate) fn current_key(&self) -> (EditToggles, Option<f32>, u32, bool) {
+        match &self.derived {
+            Some(d) => (
+                d.request.toggles,
+                d.band.as_ref().map(|b| b.cutoff_hz),
+                d.request.ratio_q,
+                d.request.keep_onsets,
+            ),
+            None => (EditToggles::of(&self.asset.edits), None, RATIO_ONE, false),
+        }
+    }
+
+    /// The stretch ratio the params and the song tempo call for, in
+    /// 1/1024ths: the sample's tempo over the song's, so a sample made at
+    /// a slower tempo than the song plays shorter.
+    pub(crate) fn wanted_ratio_q(&self, params: &Params) -> u32 {
+        match self.song_tempo {
+            Some(song) if params.stretch.get() >= 0.5 => {
+                let ratio = params.sample_tempo.get() as f64 / song;
+                ((ratio * RATIO_ONE as f64).round() as u32).clamp(RATIO_MIN, RATIO_MAX)
+            }
+            _ => RATIO_ONE,
+        }
+    }
+}
+
+impl Shared {
+    /// Audio thread, at block start: installs a finished build if it is
+    /// the one last asked for, for the installed asset; otherwise hands it
+    /// straight back, unused. No allocation, no free.
+    pub(crate) fn install_derived(&self, audio: &mut AudioState) {
+        let results = &self.derive.results;
+        let Some(new) = results.take() else {
+            return;
+        };
+        if new.request.generation == audio.asset_generation && Some(new.request) == audio.requested
+        {
+            audio.requested = None;
+            #[cfg(test)]
+            {
+                INSTALLED_BUILDS.fetch_add(1, Ordering::Relaxed);
+                audio.installed_builds += 1;
+            }
+            // A voice already sounding keeps its musical place in the new
+            // length: old frame to unstretched frame to new frame.
+            let old_map = audio.derived.as_ref().and_then(|d| d.map.as_ref());
+            let old_len = audio.render_asset().frame_count();
+            if old_len != new.asset.frame_count() || old_map != new.map.as_ref() {
+                let new_map = new.map.as_ref();
+                let loop_settings = audio.loop_settings(&self.params);
+                let looped = LoopedSampleSource {
+                    asset: audio.derived.as_ref().map_or(&*audio.asset, |d| &d.asset),
+                    channel: 0,
+                    loop_settings,
+                };
+                audio.voice_pool.retime(
+                    |raw, anchor| looped.wrapped_index(raw.round() as i64, anchor) as f64,
+                    |frame| {
+                        let unstretched = old_map.map_or(frame, |m| m.unmap_frame(frame));
+                        new_map.map_or(unstretched, |m| m.map_frame(unstretched))
+                    },
+                );
+            }
+            if let Some(old) = audio.derived.replace(new) {
+                results.retire(old);
+            }
+        } else {
+            results.retire(new);
+        }
+    }
+
+    /// Audio thread, at block end: asks the worker for the edit toggles
+    /// the params now set and, on the cubic path above the root pitch, the
+    /// band-limit cutoff the fastest voice needs, unless that is already
+    /// installed or asked for. A cutoff no longer needed is kept, so notes
+    /// stopping don't trigger a rebuild. A busy request slot retries next
+    /// block.
+    pub(crate) fn request_derive(&self, audio: &mut AudioState, quality: InterpolationQuality) {
+        let (have_toggles, have_cutoff, have_ratio, have_onsets) = audio.current_key();
+        let needed_cutoff = if quality == InterpolationQuality::Cubic {
+            audio
+                .voice_pool
+                .max_active_playback_ratio()
+                .filter(|&ratio| ratio > 1.0)
+                .map(|ratio| {
+                    quantize_cutoff_down(anti_alias_cutoff_hz(ratio, audio.sample_rate as f32))
+                })
+        } else {
+            None
+        };
+        let ratio_q = audio.wanted_ratio_q(&self.params);
+        let want = DeriveRequest {
+            generation: audio.asset_generation,
+            toggles: self.params.edit_toggles(),
+            cutoff_hz: needed_cutoff.or(have_cutoff),
+            ratio_q,
+            keep_onsets: ratio_q != RATIO_ONE && self.params.keep_onsets.get() >= 0.5,
+        };
+        let have = (have_toggles, have_cutoff, have_ratio, have_onsets);
+        if (want.toggles, want.cutoff_hz, want.ratio_q, want.keep_onsets) == have {
+            // Already rendering it; a build still in flight is now stale.
+            audio.requested = None;
+            return;
+        }
+        if audio.requested == Some(want) {
+            return;
+        }
+        let mut slot = match self.derive.request.try_lock() {
+            Ok(slot) => slot,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        *slot = Some(want);
+        drop(slot);
+        audio.requested = Some(want);
+        if let Some(worker) = self.worker_thread.get() {
+            worker.unpark();
+        }
+    }
+}
