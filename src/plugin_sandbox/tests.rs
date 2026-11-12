@@ -1,4 +1,4 @@
-use super::wire::{Block, Wire, CHANNELS, JOBS, RING_FRAMES};
+use super::wire::{Block, Replay, Wire, CHANNELS, JOBS, RING_FRAMES};
 use super::{bench, Host};
 use super::{hosting_for, Hosting, Policy};
 use crate::platform::doorbell::{Doorbell, Wait};
@@ -78,14 +78,65 @@ fn a_million_doorbell_rounds_with_yields_between_the_steps_lose_nothing() {
 fn the_block_refuses_a_post_that_would_overrun_the_child() {
     let wire = Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap();
     // The child has finished nothing, so the ring holds at most one ring of frames.
-    assert!(wire.post(0, &ramp(RING_FRAMES, 0.0), 0, 0).is_some());
-    assert!(wire.post(RING_FRAMES as u64, &ramp(1, 0.0), 0, 0).is_none());
+    assert!(wire
+        .post(0, &ramp(RING_FRAMES, 0.0), 0, &Replay::default())
+        .is_some());
+    assert!(wire
+        .post(RING_FRAMES as u64, &ramp(1, 0.0), 0, &Replay::default())
+        .is_none());
     // The job table fills before the ring does when calls are tiny.
     let wire = Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap();
     for i in 0..JOBS as u64 {
-        assert!(wire.post(i, &ramp(1, 0.0), 0, 0).is_some());
+        assert!(wire.post(i, &ramp(1, 0.0), 0, &Replay::default()).is_some());
     }
-    assert!(wire.post(JOBS as u64, &ramp(1, 0.0), 0, 0).is_none());
+    assert!(wire
+        .post(JOBS as u64, &ramp(1, 0.0), 0, &Replay::default())
+        .is_none());
+}
+
+#[test]
+fn every_kind_of_note_event_crosses_the_block_unchanged_including_across_the_rings_end() {
+    use crate::midi_clip::NoteExpressionKind;
+    use crate::note_log::{TapEvent, TapKind};
+    let kinds = [
+        TapKind::NoteOn,
+        TapKind::NoteOff,
+        TapKind::ControlChange,
+        TapKind::PitchBend,
+    ]
+    .into_iter()
+    .chain(NoteExpressionKind::ALL.map(TapKind::Expression));
+    let notes: Vec<TapEvent> = kinds
+        .enumerate()
+        .map(|(i, kind)| TapEvent {
+            kind,
+            key: 60 + i as u8,
+            channel: i as u8,
+            note_id: i as i32 - 1,
+            a: 0.25 * i as f32,
+            b: -0.5,
+            offset_frames: i as u32,
+        })
+        .collect();
+    let wire = Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap();
+    let mut back = Vec::with_capacity(crate::note_input::NOTE_EVENT_ROOM);
+    let room = super::wire::IN_EVENTS / notes.len() + 1;
+    // Enough posts, each finished at once, to wrap the ring of notes.
+    for i in 0..room as u64 {
+        let replay = Replay {
+            flags: super::wire::JOB_NOTES,
+            notes: &notes,
+            ..Default::default()
+        };
+        assert!(
+            wire.post(i, &ramp(1, 0.0), 0, &replay).is_some(),
+            "post {i}"
+        );
+        let job = wire.next_job().unwrap();
+        wire.read_events(&job, &mut back);
+        assert_eq!(back, notes, "post {i}");
+        wire.finish(&job);
+    }
 }
 
 #[test]
@@ -94,7 +145,7 @@ fn the_child_echoes_what_is_posted_including_across_the_rings_end() {
     let block = &host.wire;
     for start in [0u64, 4_000, (RING_FRAMES - 100) as u64] {
         let input = ramp(256, start as f32);
-        let seq = block.post(start, &input, 0, 0).unwrap();
+        let seq = block.post(start, &input, 0, &Replay::default()).unwrap();
         wait_done(block, seq);
         assert_eq!(block.done_end(), start + 256);
         let mut out = vec![0.0; input.len()];
@@ -107,7 +158,10 @@ fn the_child_echoes_what_is_posted_including_across_the_rings_end() {
 fn a_job_takes_at_least_its_spin() {
     let host = Host::start().unwrap();
     let started = Instant::now();
-    let seq = host.wire.post(0, &ramp(64, 0.0), 20_000_000, 0).unwrap();
+    let seq = host
+        .wire
+        .post(0, &ramp(64, 0.0), 20_000_000, &Replay::default())
+        .unwrap();
     wait_done(&host.wire, seq);
     assert!(started.elapsed() >= Duration::from_millis(20));
 }

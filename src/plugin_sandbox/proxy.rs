@@ -1,12 +1,16 @@
 //! The app's side of a sandboxed effect: `SandboxedEffect` stands in the effect chain where the
-//! plugin would, posts each call's input to the host child and plays what came back one
-//! pipeline delay `D` earlier (`docs/plugin-hosting.md`, sandbox). Its audio half touches only
-//! the shared block's atomics, the rings and the doorbell: no allocation, no lock, no wait.
+//! plugin would, posts each call's input, sidechain, transport and notes to the host child and
+//! plays what came back one pipeline delay `D` earlier (`docs/plugin-hosting.md`, sandbox). Its
+//! audio half touches only the shared block's atomics, the rings and the doorbell: no
+//! allocation, no lock, no wait.
 
 use super::link::{ControlSpec, Load, Reply, Request};
-use super::wire::{CHANNELS, JOB_RESET};
+use super::wire::{Replay, CHANNELS, JOB_NOTES, JOB_RESET, JOB_TRANSPORT};
 use super::Host;
 use crate::effects::{Effect, MAX_BLOCK_FRAMES};
+use crate::instrument::TransportInfo;
+use crate::note_input::NOTE_EVENT_ROOM;
+use crate::note_log::TapEvent;
 use crate::plugin_source::{Instantiated, PluginFacts, PluginSource, SavedPluginState};
 use std::time::Duration;
 
@@ -69,6 +73,15 @@ pub(crate) struct SandboxedEffect {
     void_until: u64,
     /// Job flags waiting for the next post.
     pending_flags: u32,
+    /// The latest `set_transport`, sent with the next post (`JOB_TRANSPORT`).
+    transport: TransportInfo,
+    playhead_samples: u64,
+    /// What `set_notes` handed over since the last post (`JOB_NOTES`). Allocated once.
+    notes: Vec<TapEvent>,
+    /// A call on a stream that is not stereo, mapped to the stereo the wire carries
+    /// (`process_other_channels`). Allocated once.
+    stereo: Vec<f32>,
+    stereo_sidechain: Vec<f32>,
     /// `deliver_pending_params` ran: the slot was skipped, so what is in flight is stale.
     void_next_call: bool,
     /// Frames that were not back from the child in time and played as input.
@@ -86,6 +99,11 @@ impl SandboxedEffect {
             delay,
             void_until: delay,
             pending_flags: 0,
+            transport: TransportInfo::default(),
+            playhead_samples: 0,
+            notes: Vec::with_capacity(NOTE_EVENT_ROOM),
+            stereo: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
+            stereo_sidechain: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
             void_next_call: false,
             late_frames: 0,
             skipped_calls: 0,
@@ -123,25 +141,33 @@ impl SandboxedEffect {
     }
 }
 
-impl Effect for SandboxedEffect {
-    fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
-        if channels != CHANNELS {
-            return;
-        }
+impl SandboxedEffect {
+    /// One stereo call: posts it and plays what is back of the frames `D` earlier. Returns the
+    /// frames of `buffer` the plugin's output replaced; the rest keep the input (void or late).
+    fn process_stereo(&mut self, buffer: &mut [f32], sidechain: Option<&[f32]>) -> (usize, usize) {
         let frames = (buffer.len() / CHANNELS) as u64;
         let block = &*self.host.wire;
         if std::mem::take(&mut self.void_next_call) {
             self.void_until = self.w;
         }
-        match block.post(self.w, buffer, 0, self.pending_flags) {
+        let replay = Replay {
+            flags: self.pending_flags,
+            transport: self.transport,
+            playhead_samples: self.playhead_samples,
+            sidechain,
+            notes: &self.notes,
+        };
+        match block.post(self.w, buffer, 0, &replay) {
             Some(_) => self.pending_flags = 0,
             None => {
-                // These frames never reach the child; reading their ring slots would play
-                // stale audio.
+                // These frames and their notes never reach the child; reading their ring slots
+                // would play stale audio.
                 self.skipped_calls += 1;
                 self.void_until = self.w + frames;
+                self.pending_flags &= !JOB_NOTES;
             }
         }
+        self.notes.clear();
         let from = self.w - self.delay;
         let end = from + frames;
         let first = self.void_until.clamp(from, end);
@@ -150,6 +176,91 @@ impl Effect for SandboxedEffect {
         block.read_output(first, &mut buffer[a * CHANNELS..b * CHANNELS]);
         self.late_frames += end - back;
         self.w += frames;
+        (a, b)
+    }
+
+    /// A stream whose device has no stereo format (cpal falls back to another count): the
+    /// wire carries stereo, mapped as `ClapEffect` maps such a stream onto a stereo plugin.
+    /// In: channel 0 left, channel 1 (or 0 again when mono) right. Out: left and right to
+    /// channels 0 and 1, their mean to the rest; frames the output did not replace keep their
+    /// input on every channel.
+    fn process_other_channels(
+        &mut self,
+        buffer: &mut [f32],
+        sidechain: Option<&[f32]>,
+        channels: usize,
+    ) {
+        let frames = (buffer.len() / channels).min(MAX_BLOCK_FRAMES);
+        let mut stereo = std::mem::take(&mut self.stereo);
+        let mut stereo_sidechain = std::mem::take(&mut self.stereo_sidechain);
+        to_stereo(buffer, channels, &mut stereo[..frames * CHANNELS]);
+        let sidechain = sidechain
+            .map(|s| (s, s.len() / frames.max(1)))
+            .filter(|&(_, channels)| channels > 0)
+            .map(|(s, channels)| {
+                let packed = &mut stereo_sidechain[..frames * CHANNELS];
+                to_stereo(s, channels, packed);
+                &*packed
+            });
+        let (a, b) = self.process_stereo(&mut stereo[..frames * CHANNELS], sidechain);
+        for frame in a..b {
+            let (left, right) = (stereo[frame * CHANNELS], stereo[frame * CHANNELS + 1]);
+            let out = &mut buffer[frame * channels..(frame + 1) * channels];
+            out[0] = left;
+            if let Some((second, rest)) = out[1..].split_first_mut() {
+                *second = right;
+                rest.fill((left + right) * 0.5);
+            }
+        }
+        self.stereo = stereo;
+        self.stereo_sidechain = stereo_sidechain;
+    }
+}
+
+/// `src`'s frames of `channels` channels as stereo in `dst`: channels 0 and 1, channel 0 twice
+/// when mono.
+fn to_stereo(src: &[f32], channels: usize, dst: &mut [f32]) {
+    for (frame, pair) in src
+        .chunks_exact(channels)
+        .zip(dst.as_chunks_mut::<CHANNELS>().0)
+    {
+        *pair = [frame[0], frame[1.min(channels - 1)]];
+    }
+}
+
+impl Effect for SandboxedEffect {
+    fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
+        self.process_with_sidechain(buffer, None, channels, sample_rate);
+    }
+
+    fn process_with_sidechain(
+        &mut self,
+        buffer: &mut [f32],
+        sidechain: Option<&[f32]>,
+        channels: usize,
+        _sample_rate: u32,
+    ) {
+        match channels {
+            0 => {}
+            CHANNELS => {
+                self.process_stereo(buffer, sidechain);
+            }
+            _ => self.process_other_channels(buffer, sidechain, channels),
+        }
+    }
+
+    fn set_transport(&mut self, transport: &TransportInfo, playhead_samples: u64) {
+        self.transport = *transport;
+        self.playhead_samples = playhead_samples;
+        self.pending_flags |= JOB_TRANSPORT;
+    }
+
+    fn set_notes(&mut self, notes: &[TapEvent]) {
+        // Never grows: the slot hands over at most `NOTE_EVENT_ROOM`.
+        let room = NOTE_EVENT_ROOM - self.notes.len();
+        self.notes
+            .extend_from_slice(&notes[..notes.len().min(room)]);
+        self.pending_flags |= JOB_NOTES;
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {

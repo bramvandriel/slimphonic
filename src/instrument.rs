@@ -1,6 +1,9 @@
 use crate::tempo_map::{SongClock, TempoMap};
 
 /// The transport state for one block, rebuilt fresh on every `render()`.
+/// `repr(C)` and pointer-free: a sandboxed plugin's job carries a copy across
+/// the shared block (`plugin_sandbox/wire.rs`).
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct TransportInfo {
     /// The map's tempo at the block's first frame.

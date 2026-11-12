@@ -5,7 +5,7 @@
 //! plugin.
 
 use super::child::spin_for;
-use super::wire::CHANNELS;
+use super::wire::{Replay, CHANNELS};
 use super::Host;
 use crate::platform::clock::now_ns;
 use crate::platform::doorbell::{Doorbell, Wait};
@@ -106,7 +106,7 @@ impl Lane {
     fn call(&mut self, delay: u64, input: &[f32], out: &mut [f32], spin_ns: u32) -> u64 {
         let wire = &*self.host.wire;
         let frames = (input.len() / CHANNELS) as u64;
-        if let Some(seq) = wire.post(self.w, input, spin_ns, 0) {
+        if let Some(seq) = wire.post(self.w, input, spin_ns, &Replay::default()) {
             self.last_seq = seq;
         }
         let mut late = 0;
@@ -193,7 +193,11 @@ fn child_overhead() {
         deadline += 1_000_000;
         until_monotonic_ns(deadline);
         let started = now_ns();
-        let seq = lane.host.wire.post(lane.w, &input, 0, 0).unwrap();
+        let seq = lane
+            .host
+            .wire
+            .post(lane.w, &input, 0, &Replay::default())
+            .unwrap();
         lane.w += 64;
         let until = Instant::now() + Duration::from_secs(5);
         while lane.host.wire.done_seq() < seq {

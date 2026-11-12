@@ -42,12 +42,12 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_source.rs` | `PluginSource`, `SavedPluginState`, `Instantiated` (the plugin, its controls, its `native_gui` and its `PluginFacts`), `detach_effect`/`detach_instrument` (the only downcasts of a freshly loaded plugin): a loaded plugin's identity, saved state and facts, any format. |
 | `plugin_source/facts_tests.rs` | Test-only: `detach_effect`/`detach_instrument` against the fake CLAP plugins and the bundled Gate. |
 | `plugin_sandbox/mod.rs` | Crash-isolated hosting ("Sandbox" below): `hosting_for` (where a plugin runs: the user's `PluginPrefs::sandboxed`, never for a bundled plugin, `Policy::IncludeBundled` for tests), `instantiate_effect` (the app's one effect load: in-process or through the proxy), the host child's entry (`SLIMPHONIC_PLUGIN_HOST`, dispatched in `main` beside the other child modes) and `Host`, which creates the shared block, starts the child and sends it requests. |
-| `plugin_sandbox/wire.rs` | The `#[repr(C)]` block the app and the child share: input and output rings, job descriptors (with the reset flag), the done words, two doorbells; `post`, `read_output` (app), `next_job`, `read_input`, `write_output`, `finish` (child). |
+| `plugin_sandbox/wire.rs` | The `#[repr(C)]` block the app and the child share: input, sidechain and output rings, the ring of notes going in (`WireEvent`), job descriptors (flags, the transport copy, the notes' range), the done words, two doorbells; `post` (with a `Replay`), `read_output` (app), `next_job`, `read_input`, `read_sidechain`, `read_events`, `write_output`, `finish` (child). |
 | `plugin_sandbox/link.rs` | The socket's messages, length-prefixed JSON: `Request::Instantiate(Load)`, `Reply::Instantiated(Loaded)`, `ControlSpec` (a control's name, value, range, default, module, flags and steps); `send`, `recv`. |
-| `plugin_sandbox/proxy.rs` | `SandboxedEffect`: the effect the chain holds for a sandboxed plugin; posts each call, plays the output `D` frames late, voids what is in flight at a reset or after a skipped stretch. `proxy::instantiate_effect` starts a child and loads the plugin in it. |
-| `plugin_sandbox/child.rs` | The child's life: map the block received on fd 0, run the job loop on an audio thread (the hosted effect's `process`, an echo with a set spin while nothing is hosted), serve requests on the main thread, leave when the socket closes. |
-| `plugin_sandbox/tests.rs` | Test-only: doorbell, block, echo, `PDEATHSIG` and `kill` tests; the child half is `host_child_entry`; the ignored `bench_sandbox`. |
-| `plugin_sandbox/proxy_tests.rs` | Test-only: a sandboxed Saturation against the in-process one (shifted by `D` at 64, 256 and ragged calls; a reset mid-stream), no allocation or wait over 1,000 blocks, the controls and latency of the reply. |
+| `plugin_sandbox/proxy.rs` | `SandboxedEffect`: the effect the chain holds for a sandboxed plugin; posts each call with its transport, notes and sidechain, plays the output `D` frames late, voids what is in flight at a reset or after a skipped stretch, maps a stream that is not stereo onto the wire's stereo. `proxy::instantiate_effect` starts a child and loads the plugin in it. |
+| `plugin_sandbox/child.rs` | The child's life: map the block received on fd 0, run the job loop on an audio thread (each job replayed on the hosted effect as the chain called it: `set_transport`, `set_notes`, `process_with_sidechain`; an echo with a set spin while nothing is hosted), serve requests on the main thread, leave when the socket closes. |
+| `plugin_sandbox/tests.rs` | Test-only: doorbell, block, note-event round trip, echo, `PDEATHSIG` and `kill` tests; the child half is `host_child_entry`; the ignored `bench_sandbox`. |
+| `plugin_sandbox/proxy_tests.rs` | Test-only: sandboxed plugins against the in-process ones, shifted by `D` (Saturation at 64, 256 and ragged calls, a reset mid-stream, a three-channel stream; Wummsgeber across tempo changes, a seek and loop wraps; a Compressor keyed by a sidechain; the Triadic Synth playing `set_notes`), no allocation or wait over 1,000 blocks with all of it flowing, a full ring of notes skipping, the controls and latency of the reply. |
 | `plugin_sandbox/bench.rs` | Test-only: the `[sandbox-bench]` rows (parent call, child overhead, doorbell, spawn, misses, loaded); run alone with `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`. |
 | `presets.rs` | `PresetFile`, preset extensions and categories: one JSON file per preset, name-keyed parameters. |
 | `taper.rs` | `Taper`: maps a knob's 0..1 travel onto a parameter's native value. |
@@ -552,17 +552,30 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
   frames per call, channels, the encoded state); the child runs the same
   `PluginSource::instantiate_effect` on its main thread and answers with every control's
   declaration (`ControlSpec`), the plugin's latency and whether the state was refused.
-- **Audio.** `SandboxedEffect::process` copies the call's input into the shared input ring at
-  ring position `w`, rings the doorbell, and plays the output ring's `[w - D, w - D + n)`
+- **Audio.** `SandboxedEffect::process_with_sidechain` copies the call's input into the shared
+  input ring at ring position `w` (the sidechain, when there is one, into the sidechain ring
+  beside it), rings the doorbell, and plays the output ring's `[w - D, w - D + n)`
   as far as the child has finished it. `D` is the stream's block size (requested, else
   observed, else 1024), fixed per proxy. Frames below `void_until` and frames not back in
   time keep the input in place; the first `D`, the frames in flight at a `reset()` (also
   sent as the next job's reset flag) and after a `deliver_pending_params()` (a skipped slot),
   and a call the full rings refused are void. The audio half allocates, locks and waits on
-  nothing. The child's audio thread runs each job through `process` in pieces of at most
-  `MAX_BLOCK_FRAMES`.
+  nothing. A stream that is not stereo (cpal opens another channel count when the device offers
+  no stereo format) is mapped onto the wire's stereo as `ClapEffect` maps it onto a stereo
+  plugin: channels 0 and 1 in (0 twice when mono), left and right back to them and their mean to
+  the rest.
+- **Exactness.** Each job carries what the chain handed the effect before the call, and the
+  child replays it in the in-process order: `set_transport` (the slot's delayed copy, a
+  `#[repr(C)]` `TransportInfo` in the descriptor), `set_notes` (the events, as plain
+  `WireEvent`s, in the ring of notes, a range per job), then `process_with_sidechain`, one call
+  of the same frames. A mid-call loop wrap or tempo segment needs nothing more: it reaches a
+  plugin inside the transport (loop range, `tempo_inc`) and the events' offsets. So the output
+  is the in-process output `D` frames late, bit for bit, at any call size. A ring of notes
+  without room for a call's events (`IN_EVENTS`, four blocks' worth) takes the full-ring path:
+  nothing posted, counted as a skipped call, its frames and notes void. The notes a plugin
+  sends back are meant for a second ring of the same `WireEvent`s (instruments' unit).
 - **Not forwarded yet:** parameter values both ways (the wrapper's knobs move the app's copies
-  only), transport, notes and the sidechain, the plugin's window and every `NativeGui` call
+  only), the notes the plugin sends, the plugin's window and every `NativeGui` call
   (the slot has no main-thread half, so `facts` are defaults but for the latency), readouts
   and `cpu_load`, `reactivate` (a sample-rate change keeps the child at its load rate), a
   dead child's flag and the counters' display (late frames and skipped calls are counted on
