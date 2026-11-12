@@ -454,6 +454,16 @@ impl ClipLibraries<'_> {
     }
 }
 
+/// Whether a library already reads in natural name order (the one rule every Sort uses).
+fn is_name_sorted<T>(library: &[T], name: impl Fn(&T) -> &str) -> bool {
+    library.is_sorted_by(|a, b| crate::natural_order::natural_cmp(name(a), name(b)).is_le())
+}
+
+/// Reorders a library by name in natural order; equal names keep their creation order.
+fn sort_by_name<T>(library: &mut [T], name: impl Fn(&T) -> &str) {
+    library.sort_by(|a, b| crate::natural_order::natural_cmp(name(a), name(b)));
+}
+
 impl SlimphonicApp {
     pub(crate) fn clip_libraries(&self) -> ClipLibraries<'_> {
         ClipLibraries {
@@ -539,6 +549,28 @@ impl SlimphonicApp {
             ClipRef::Sample(id) => set_color_of(&mut self.sample_library, id, color),
             ClipRef::Automation(_) => {}
         }
+    }
+
+    /// The Samples tab's "Sort": the sample library by name in natural order, so the order
+    /// persists and saves. One undo step, none if it is already sorted.
+    pub(crate) fn sort_sample_library(&mut self) {
+        if !is_name_sorted(&self.sample_library, |c| &c.name) {
+            self.push_app_undo();
+            sort_by_name(&mut self.sample_library, |c| &c.name);
+        }
+    }
+
+    /// The Clips tab's "Sort": the MIDI and Automation libraries by name in natural order, as
+    /// [`Self::sort_sample_library`], both in one undo step.
+    pub(crate) fn sort_clip_libraries(&mut self) {
+        if is_name_sorted(&self.midi_library, |c| &c.name)
+            && is_name_sorted(&self.automation_library, |c| &c.name)
+        {
+            return;
+        }
+        self.push_app_undo();
+        sort_by_name(&mut self.midi_library, |c| &c.name);
+        sort_by_name(&mut self.automation_library, |c| &c.name);
     }
 
     /// "Change color" on a track; `None` goes back to the name colour.

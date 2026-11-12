@@ -196,3 +196,28 @@ fn the_broom_sits_right_of_the_project_heading_on_its_row_and_only_with_a_projec
         assert!(rect.width() < 60.0, "icon only: {rect:?}");
     });
 }
+
+#[test]
+fn the_samples_sort_pill_reorders_the_sample_library_in_one_undo_step() {
+    let ctx = crate::fonts::context();
+    let (mut app, paths) = app_with_two_samples("sort_pill");
+    app.sample_library.swap(0, 1);
+    let y_of = |texts: &[(String, egui::Rect)], name: &str| find(texts, name).top();
+    let drawn = drawn_texts(&mut app, &ctx);
+    assert!(
+        y_of(&drawn, "Snare") < y_of(&drawn, "Kick"),
+        "library order"
+    );
+    app.sort_sample_library();
+    let names = |app: &SlimphonicApp| -> Vec<String> {
+        app.sample_library.iter().map(|c| c.name.clone()).collect()
+    };
+    assert_eq!(names(&app), ["Kick", "Snare"]);
+    app.undo();
+    assert_eq!(names(&app), ["Snare", "Kick"]);
+    let drawn = drawn_texts(&mut app, &ctx);
+    assert!(find(&drawn, "Sort").right() <= BROWSER_MIN_WIDTH);
+    for path in paths {
+        let _ = std::fs::remove_file(path);
+    }
+}

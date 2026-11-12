@@ -86,6 +86,28 @@ fn row_drag_started(response: &egui::Response) -> bool {
     response.drag_started_by(egui::PointerButton::Primary)
 }
 
+/// A pane's section heading with its "Sort" pill at the top right; `before_sort` draws what
+/// sits left of the pill. True on the frame the pill is pressed: the caller reorders its
+/// libraries then, and nothing sorts otherwise.
+fn heading_with_sort(
+    ui: &mut egui::Ui,
+    title: &str,
+    before_sort: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.strong(title);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let sort = super::widgets::pill_button(ui, "Sort")
+                .on_hover_text("Sort these by name, once (undo with Ctrl+Z)")
+                .clicked();
+            before_sort(ui);
+            sort
+        })
+        .inner
+    })
+    .inner
+}
+
 /// Whether `path`'s extension is one `symphonia` can decode; this list
 /// and the features in `Cargo.toml` must stay in sync. Also the Drum
 /// Kit's "Browse for sample" filter.

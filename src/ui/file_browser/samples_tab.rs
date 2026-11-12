@@ -218,15 +218,15 @@ impl SlimphonicApp {
     /// library file. Scrolls past a fixed height so a big project can't
     /// push the libraries off the pane.
     pub(super) fn draw_project_samples(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.strong("Project");
-            // It cleans the project's WAVs only, so it sits on this heading.
+        // The broom cleans the project's WAVs only, so it sits on this heading.
+        let sort = heading_with_sort(ui, "Project", |ui| {
             if !self.save.home.is_unsaved() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.draw_clean_up_pill(ui);
-                });
+                self.draw_clean_up_pill(ui);
             }
         });
+        if sort {
+            self.sort_sample_library();
+        }
         let mut color_pick: Option<(ClipRef, ColorPick)> = None;
         let mut delete: Option<u64> = None;
         if self.sample_library.is_empty() {
@@ -289,12 +289,11 @@ impl SlimphonicApp {
         color_pick: &mut Option<(ClipRef, ColorPick)>,
         delete: &mut Option<u64>,
     ) {
-        let mut entries: Vec<(u64, String)> = self
+        let entries: Vec<(u64, String)> = self
             .sample_library
             .iter()
             .map(|c| (c.id, c.name.clone()))
             .collect();
-        entries.sort_by(|(_, a), (_, b)| crate::natural_order::natural_cmp(a, b));
         for (sample_id, _) in entries {
             let Some(clip) = self.sample_library.iter().find(|c| c.id == sample_id) else {
                 continue;

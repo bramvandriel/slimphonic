@@ -84,9 +84,13 @@ conversation, not ad hoc descriptions like "the left panel":
   Rename and Delete: Delete is one undo step that removes the clip and its placements and parks
   its WAV in `samples/.cleaned/` as the broom does, a file outside the project's `samples/`
   being left alone; an icon-only broom pill
-  right-aligned on its heading cleans up unused WAVs when the project has a folder),
+  right-aligned on its heading cleans up unused WAVs when the project has a folder; a `Sort` pill sits at its far right, and the Clips tab's
+  `Project MIDI` heading carries one too),
   then a `Libraries` heading over the filter box and the libraries. `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
+  Nothing in the Browser sorts per frame: project clips list in library (creation) order, and a
+  `Sort` press reorders the libraries themselves by name in natural order (`sort_sample_library`,
+  `sort_clip_libraries`; one undo step, saved with the project). A typed filter still ranks.
   A From web row whose plugin is installed (an update waiting) drags onto a track like
   Instruments/Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,
   plugins, grouped }` per section, `Grouping { labels, group_of }` per tab (Effects: CLAP

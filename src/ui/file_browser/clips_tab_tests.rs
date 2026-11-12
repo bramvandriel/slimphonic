@@ -410,7 +410,7 @@ fn tempo_and_adjustment_clips_list_under_tempo_clips() {
         .clone();
     assert!(y(&knob_name) < y("Tempo clips"));
     assert!(y("Tempo clips") < y("Ritardando"));
-    assert!(y("Fermata (adj)") < y("Ritardando"), "sorted by name");
+    assert!(y("Ritardando") < y("Fermata (adj)"), "creation order");
 }
 
 /// The colour the Clips tab gives automation clip `id`'s dot.
@@ -491,4 +491,150 @@ fn sample_clips_keep_their_own_colour() {
     let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
     assert_eq!((menu.current, menu.overridden), (pick, true));
     let _ = std::fs::remove_file(path);
+}
+
+/// A temp project folder, removed on drop.
+struct SortRig(PathBuf);
+
+impl SortRig {
+    fn new(name: &str) -> SortRig {
+        let dir = std::env::temp_dir().join(format!("slim_sort_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        SortRig(dir)
+    }
+}
+
+impl Drop for SortRig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An app on the Clips tab whose MIDI and Automation libraries were created out of name order.
+fn app_with_unsorted_clips() -> SlimphonicApp {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.left_tab = LeftTab::Clips;
+    let synth = app.add_track(InstrumentKind::TriadicSynth);
+    for name in ["Beta", "Alpha", "Clip 10", "Clip 9"] {
+        app.create_kept_midi_clip(Some(synth));
+        app.midi_library.last_mut().unwrap().name = name.into();
+    }
+    for name in ["Zed", "Aye"] {
+        app.create_automation_clip(4.0);
+        app.automation_library.last_mut().unwrap().name = name.into();
+    }
+    app
+}
+
+fn midi_names(app: &SlimphonicApp) -> Vec<&str> {
+    app.midi_library.iter().map(|c| c.name.as_str()).collect()
+}
+
+fn automation_names(app: &SlimphonicApp) -> Vec<&str> {
+    app.automation_library
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect()
+}
+
+/// The names in the order the rows are drawn, top to bottom.
+fn drawn_order(app: &mut SlimphonicApp, names: &[&str]) -> Vec<String> {
+    let ctx = crate::fonts::context();
+    let mut found: Vec<(String, f32)> = frame(app, &ctx, Vec::new())
+        .into_iter()
+        .filter(|(t, _)| names.contains(&t.as_str()))
+        .map(|(t, rect)| (t, rect.min.y))
+        .collect();
+    found.sort_by(|a, b| a.1.total_cmp(&b.1));
+    found.into_iter().map(|(t, _)| t).collect()
+}
+
+fn press_sort(app: &mut SlimphonicApp) {
+    let ctx = crate::fonts::context();
+    let pos = frame(app, &ctx, Vec::new())
+        .iter()
+        .find(|(t, _)| t == "Sort")
+        .expect("the Sort pill is drawn")
+        .1
+        .center();
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, &ctx, vec![egui::Event::PointerMoved(pos), press(true)]);
+    frame(app, &ctx, vec![press(false)]);
+}
+
+#[test]
+fn clips_show_in_creation_order_without_sorting() {
+    let mut app = app_with_unsorted_clips();
+    assert_eq!(
+        drawn_order(&mut app, &["Beta", "Alpha", "Clip 10", "Clip 9"]),
+        ["Beta", "Alpha", "Clip 10", "Clip 9"]
+    );
+    assert_eq!(midi_names(&app), ["Beta", "Alpha", "Clip 10", "Clip 9"]);
+}
+
+#[test]
+fn nothing_is_sorted_per_frame() {
+    let mut app = app_with_unsorted_clips();
+    let synth = 0;
+    drawn_order(&mut app, &["Beta"]);
+    app.create_kept_midi_clip(Some(synth));
+    app.midi_library.last_mut().unwrap().name = "Aaa".into();
+    for _ in 0..3 {
+        drawn_order(&mut app, &["Aaa"]);
+    }
+    assert_eq!(
+        midi_names(&app),
+        ["Beta", "Alpha", "Clip 10", "Clip 9", "Aaa"]
+    );
+    assert_eq!(
+        drawn_order(&mut app, &["Beta", "Aaa"]),
+        ["Beta", "Aaa"],
+        "the new clip stays last on screen"
+    );
+}
+
+#[test]
+fn the_sort_button_sorts_once_and_the_order_saves() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = SortRig::new("saves");
+        let mut app = app_with_unsorted_clips();
+        press_sort(&mut app);
+        assert_eq!(midi_names(&app), ["Alpha", "Beta", "Clip 9", "Clip 10"]);
+        assert_eq!(automation_names(&app), ["Aye", "Zed"]);
+        assert_eq!(
+            drawn_order(&mut app, &["Alpha", "Beta", "Clip 9", "Clip 10"]),
+            ["Alpha", "Beta", "Clip 9", "Clip 10"]
+        );
+        // Sorted once: a clip made afterwards goes last, unsorted.
+        app.create_kept_midi_clip(Some(0));
+        app.midi_library.last_mut().unwrap().name = "Aaa".into();
+        drawn_order(&mut app, &["Aaa"]);
+        assert_eq!(midi_names(&app).last(), Some(&"Aaa"));
+
+        app.midi_library.pop();
+        app.save_project_as(rig.0.clone()).expect("saves");
+        let mut reopened = SlimphonicApp::new(crate::fonts::context(), None, None);
+        reopened.open_project(rig.0.clone()).expect("reopens");
+        assert_eq!(
+            midi_names(&reopened),
+            ["Alpha", "Beta", "Clip 9", "Clip 10"]
+        );
+        assert_eq!(automation_names(&reopened), ["Aye", "Zed"]);
+    });
+}
+
+#[test]
+fn sort_is_one_undo_step() {
+    let mut app = app_with_unsorted_clips();
+    press_sort(&mut app);
+    assert_eq!(automation_names(&app), ["Aye", "Zed"]);
+    app.undo();
+    assert_eq!(midi_names(&app), ["Beta", "Alpha", "Clip 10", "Clip 9"]);
+    assert_eq!(automation_names(&app), ["Zed", "Aye"]);
 }

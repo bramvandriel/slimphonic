@@ -202,17 +202,18 @@ impl SlimphonicApp {
         // Grouped: Project MIDI (configured Schrittmacher clips too, marked with
         // the ▦ glyph), Project automation, Generators (the templates), then
         // "Browse for more" (MIDI only).
-        ui.strong("Project MIDI");
+        if heading_with_sort(ui, "Project MIDI", |_| {}) {
+            self.sort_clip_libraries();
+        }
 
         // No "+ New MIDI" here: MIDI is created in the context of
         // a track.
         let filter = self.browser_filters.get(self.left_tab).to_string();
-        let mut library_entries: Vec<(u64, String)> = self
+        let library_entries: Vec<(u64, String)> = self
             .midi_library
             .iter()
             .map(|c| (c.id, c.name.clone()))
             .collect();
-        library_entries.sort_by(|(_, a), (_, b)| crate::natural_order::natural_cmp(a, b));
         let library_empty = library_entries.is_empty();
         let sorted_ids: Vec<u64> =
             filter_and_rank(&library_entries, &filter, |(_, name)| name.as_str())
@@ -257,12 +258,11 @@ impl SlimphonicApp {
         ui.strong("Project automation");
 
         // No "+ New" here either; created from a track's lane.
-        let mut automation_entries: Vec<(u64, String)> = self
+        let automation_entries: Vec<(u64, String)> = self
             .automation_library
             .iter()
             .map(|c| (c.id, c.name.clone()))
             .collect();
-        automation_entries.sort_by(|(_, a), (_, b)| crate::natural_order::natural_cmp(a, b));
         let automation_empty = automation_entries.is_empty();
         let sorted_automation_ids: Vec<u64> = filter_and_rank(
             &automation_entries,
