@@ -28,6 +28,29 @@
 #                                          each plugin with cargo-about (needs the network); the
 #                                          default ritual only checks them (skipped without
 #                                          cargo-about)
+#   scripts/ritual.sh --auto               pick the cheapest safe tier from the changed files
+#                                          (commits since `git merge-base HEAD master`, plus
+#                                          tracked uncommitted changes; untracked files never
+#                                          count) and say which tier, which file decided it and
+#                                          which steps run:
+#                                            docs    only *.md, docs/, .claude/, top-level LICENSE*:
+#                                                    the audits that read source and doc text
+#                                            normal  only src/ui/, src/fonts.rs, src/theme.rs,
+#                                                    assets/ (not assets/presets/), config/palette.json:
+#                                                    build, the whole test suite, clippy on stable,
+#                                                    fmt, licences; no pinned-toolchain clippy, no
+#                                                    smoke run (CI runs the pinned clippy)
+#                                            full    anything else, and any doubt (no master, a git
+#                                                    error, a merge or rebase under way): the default
+#                                                    ritual, plus --crate/--plugin for each changed
+#                                                    crates/<x> or plugins/<x>. The two lower tiers
+#                                                    are allow-lists: an unknown path is full.
+#                                          --base <ref> replaces the merge base; --dry-run only
+#                                          prints the decision; --no-smoke applies as always
+#   scripts/ritual.sh --merge-check        the managing session's step on master after a
+#                                          cherry-pick: the tier over origin/master..HEAD; the
+#                                          release build and both smoke runs only when it is
+#                                          full, else a note and success (--dry-run applies)
 #
 # A plugin is named by its directory (slimphonic_reverb) or without the
 # prefix (reverb). Every step runs even after one fails; the last line is a
@@ -53,7 +76,7 @@ export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
 
 usage() {
-    sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,64p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -279,10 +302,99 @@ windows_check() {
     exit 0
 }
 
+# The tier of one changed path, relative to the repo root. Two narrow allow-lists; everything
+# else, including every path nobody thought of, is full. Extend a list only on evidence.
+tier_of_path() {
+    case "$1" in
+        assets/presets/*) echo full ;; # plugins load presets
+        *.md | docs/* | .claude/* | LICENSE*) echo docs ;;
+        src/ui/* | src/fonts.rs | src/theme.rs | assets/* | config/palette.json) echo normal ;;
+        *) echo full ;;
+    esac
+}
+
+# The audits that read source and doc text (docs/guards.md, "Source-text audits"), as cargo test
+# filters.
+DOCS_AUDITS=(
+    docs_map_tests source_audit time_audit button_audit popups::every_
+    no_glyph_literal_outside_icons_rs only_tools_rs_spawns_processes
+    only_platform_names_os_scheduling_calls process_memory_mb_lives_in_platform
+    the_automation_points_and_the_clip_handles_use_one_painter
+)
+
+# Fills CHANGED from `git diff --name-only` of <base> against <head> (the working tree when
+# head is empty). Renames count as a delete plus an add, so both paths are judged. Fails on
+# anything unusual: the caller then takes the full tier.
+changed_files() {
+    local base="$1" head="${2:-}" list git_dir
+    CHANGED=()
+    [[ -n "$base" ]] || return 1
+    git -C "$REPO" rev-parse --verify -q "$base^{commit}" >/dev/null || return 1
+    for git_dir in MERGE_HEAD CHERRY_PICK_HEAD REBASE_HEAD rebase-merge rebase-apply; do
+        [[ ! -e "$(git -C "$REPO" rev-parse --git-path "$git_dir")" ]] || return 1
+    done
+    list="$(mktemp "${TMPDIR:-/tmp}/slimphonic-changed.XXXXXX")" || return 1
+    if ! git -C "$REPO" diff --name-only --no-renames -z "$base" ${head:+"$head"} -- >"$list"; then
+        rm -f "$list"
+        return 1
+    fi
+    mapfile -d '' -t CHANGED <"$list"
+    rm -f "$list"
+}
+
+# Sets TIER (docs, normal or full), DECIDER (the file that set it) and FULL_FILES (every
+# changed file that needs full). The highest tier any file needs wins.
+decide_tier() {
+    local rank=0 f r
+    TIER=docs
+    DECIDER="(no tracked file changed)"
+    FULL_FILES=()
+    if ! changed_files "$@"; then
+        TIER=full
+        DECIDER="(git could not name the changed files: failing safe)"
+        return
+    fi
+    for f in "${CHANGED[@]}"; do
+        case "$(tier_of_path "$f")" in
+            docs) r=1 ;;
+            normal) r=2 ;;
+            *) r=3; FULL_FILES+=("$f") ;;
+        esac
+        if ((r > rank)); then
+            rank=$r
+            DECIDER="$f"
+            case $r in 1) TIER=docs ;; 2) TIER=normal ;; *) TIER=full ;; esac
+        fi
+    done
+}
+
+# Each changed crates/<x> or plugins/<x> with a Cargo.toml (full-tier files only) is also
+# checked as its own project, as the convention requires.
+add_changed_projects() {
+    local f seen=" " dir
+    for f in "${FULL_FILES[@]}"; do
+        case "$f" in
+            crates/*/* | plugins/*/*) dir="$(cut -d/ -f1,2 <<<"$f")" ;;
+            *) continue ;;
+        esac
+        [[ "$seen" == *" $dir "* || ! -f "$REPO/$dir/Cargo.toml" ]] && continue
+        seen+="$dir "
+        case "$dir" in
+            crates/*) projects+=("$(crate_dir "$dir")") ;;
+            *) projects+=("$(plugin_dir "$dir")") ;;
+        esac
+    done
+}
+
 projects=()
 run_app=0
 smoke=1
 smoke_only=0
+auto=0
+merge_check=0
+dry_run=0
+base_ref=""
+pinned=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --crate)
@@ -301,11 +413,65 @@ while [[ $# -gt 0 ]]; do
         --windows-check) windows_check ;;
         --no-smoke) smoke=0; shift ;;
         --smoke-only) smoke_only=1; shift ;;
+        --auto) auto=1; shift ;;
+        --merge-check) merge_check=1; shift ;;
+        --dry-run) dry_run=1; shift ;;
+        --base)
+            [[ $# -ge 2 ]] || die "--base needs a ref"
+            base_ref="$2"
+            shift 2
+            ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown argument '$1' (see --help)" ;;
     esac
 done
-[[ ${#projects[@]} -eq 0 ]] && run_app=1
+[[ $auto == 0 || $merge_check == 0 ]] || die "--auto and --merge-check exclude each other"
+[[ $dry_run == 0 || $auto == 1 || $merge_check == 1 ]] || die "--dry-run needs --auto or --merge-check"
+[[ -z "$base_ref" || $auto == 1 ]] || die "--base needs --auto"
+
+# The decision, printed before anything runs so a wrong choice shows at once.
+announce() {
+    echo "ritual: tier $TIER, decided by ${DECIDER}"
+    echo "ritual: steps: $1"
+}
+
+if [[ $merge_check == 1 ]]; then
+    decide_tier origin/master HEAD
+    if [[ $TIER == full ]]; then
+        announce "app release build, smoke (cpal), smoke (jack)"
+        [[ $dry_run == 1 ]] && exit 0
+        smoke_only=1
+    else
+        announce "none"
+        echo "ritual: tier $TIER: no smoke needed (worktree ritual covered it)"
+        exit 0
+    fi
+elif [[ $auto == 1 ]]; then
+    decide_tier "${base_ref:-$(git -C "$REPO" merge-base HEAD master 2>/dev/null)}"
+    case "$TIER" in
+        docs) announce "docs audits (cargo test ${DOCS_AUDITS[*]})" ;;
+        normal)
+            announce "app build, test, clippy (stable), fmt, licences"
+            pinned=0
+            smoke=0
+            ;;
+        full)
+            add_changed_projects
+            steps="app build, test, clippy (stable and +$PINNED_TOOLCHAIN), fmt"
+            [[ $smoke == 1 ]] && steps+=", release build, smoke (cpal), smoke (jack)"
+            steps+=", licences"
+            for dir in "${projects[@]}"; do steps+="; ${dir#"$REPO"/}: test, clippy x2, fmt"; done
+            announce "$steps"
+            ;;
+    esac
+    [[ $dry_run == 1 ]] && exit 0
+fi
+if [[ $auto == 1 ]]; then
+    # Below full nothing else is named; at full, a changed crate adds its own run to the app's.
+    [[ $TIER == docs ]] || run_app=1
+else
+    [[ ${#projects[@]} -eq 0 ]] && run_app=1
+fi
 
 passed=()
 skipped=()
@@ -336,7 +502,7 @@ check_project() {
     [[ "$with_build" == 1 ]] && step "$name build" "$dir" cargo build --quiet
     step "$name test" "$dir" cargo test --quiet
     step "$name clippy" "$dir" cargo clippy --quiet --all-targets -- -D warnings
-    step "$name clippy+$PINNED_TOOLCHAIN" "$dir" \
+    [[ $pinned == 1 ]] && step "$name clippy+$PINNED_TOOLCHAIN" "$dir" \
         cargo "+$PINNED_TOOLCHAIN" clippy --quiet --all-targets -- -D warnings
     step "$name fmt" "$dir" cargo fmt --check
 }
@@ -390,7 +556,9 @@ smoke_run() {
     smoke_backend jack
 }
 
-if [[ $smoke_only == 1 ]]; then
+if [[ $auto == 1 && $TIER == docs ]]; then
+    step "docs audits" "$REPO" cargo test --quiet -- "${DOCS_AUDITS[@]}"
+elif [[ $smoke_only == 1 ]]; then
     smoke_run
 elif [[ $run_app == 1 ]]; then
     check_project "$REPO" app 1

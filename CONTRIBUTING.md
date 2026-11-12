@@ -25,6 +25,9 @@ them). The two rules that matter most:
 
 `scripts/ritual.sh` runs all of it and must end in `ritual: OK`
 (`--help` for checking one crate or plugin, or skipping the smoke run).
+`scripts/ritual.sh --auto` picks a cheaper tier when only documentation (audits only) or only
+the UI look (no pinned-toolchain clippy, no smoke run) changed; any other path, and any doubt,
+runs everything below. It prints the tier and the file that decided it.
 By hand, all of these must be clean:
 
 ```sh
@@ -46,7 +49,8 @@ when they are stale and is skipped without `cargo-about`.
 Redirect the smoke run to a file rather than piping it: piping through
 `timeout` has silently dropped output before.
 
-CI (`.github/workflows/ci.yml`) runs all but the smoke run once a day (03:17 UTC,
+CI (`.github/workflows/ci.yml`) runs all but the smoke run once a day (including clippy on the
+pinned toolchain `scripts/ritual.sh` names, which its normal tier skips) (03:17 UTC,
 or by hand from the Actions tab; warnings denied through
 `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`, which adds to the
 `x86-64-v2` target-cpu flag in `.cargo/config.toml` where `RUSTFLAGS`

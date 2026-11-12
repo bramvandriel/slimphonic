@@ -39,6 +39,26 @@ jobs:
       - run: cargo test --quiet
       - run: cargo clippy --quiet --all-targets
 
+  # The pinned-toolchain clippy the ritual's normal tier leaves out. Keep the version equal to
+  # PINNED_TOOLCHAIN in scripts/ritual.sh.
+  app-pinned-clippy:
+    name: App (clippy on the pinned toolchain)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries (ALSA for cpal/midir, X11/Wayland for eframe, libpulse for audio_input.rs)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libxkbcommon-dev libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libgl1-mesa-dev libpulse-dev
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --quiet --all-targets
+
   windows-check:
     name: Windows cross-check (cargo check, ratchet)
     runs-on: ubuntu-latest

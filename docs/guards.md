@@ -55,6 +55,18 @@ a test file must be a `#[cfg(test)] mod x;` file or named `*tests*` / `tests.rs`
 
 - `scripts/ritual.sh --no-smoke` (the app): build, test, clippy with warnings denied on stable
   and `+1.99.1`, `cargo fmt --check`, then the size warning (never a failure).
+- `scripts/ritual.sh --auto [--no-smoke]`: the same ritual, tiered by the changed files (commits
+  since the merge base with `master`, plus tracked uncommitted changes), announcing the tier, the
+  deciding file and the steps. **docs** (only `*.md`, `docs/`, `.claude/`, `LICENSE*`): the
+  source-reading audits of this file. **normal** (only `src/ui/`, `src/fonts.rs`, `src/theme.rs`,
+  `assets/` except `assets/presets/`, `config/palette.json`): build, the whole test suite, stable
+  clippy, fmt, licences; no `+1.99.1` clippy (CI runs it) and no smoke run. **full**: everything
+  else, and any doubt (no `master`, a git error, a merge or rebase under way), plus
+  `--crate`/`--plugin` for each changed `crates/<x>` / `plugins/<x>`. The lower tiers are
+  allow-lists in `tier_of_path`; extend them only on evidence. `--base <ref>` replaces the merge
+  base, `--dry-run` prints the decision only. `--merge-check` (the managing session, on master
+  after a cherry-pick) takes the tier over `origin/master..HEAD` and runs the release build and
+  both smoke runs only when it is full.
 - `--plugin <name>` / `--crate <path>`: that project's own test, both clippys (warnings
   denied) and fmt, each from its own directory. A change in `plugins/` or `crates/` needs this
   as well as the app run: a lint the app build never sees (a dead field in the plugin) fails
