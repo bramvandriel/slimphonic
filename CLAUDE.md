@@ -63,6 +63,7 @@ one area file your files belong to; do not read the rest of `docs/`.
 | Audio engine and its real-time rules: `audio.rs`, `audio/`, `audio_backend/` (cpal, `jack/`, `auto.rs`), `lock.rs`, `published.rs`, `live_events.rs`, `plugin_readouts.rs`, `metering.rs`, `rt_priority.rs`, `atomic_value.rs` | `src/audio/CLAUDE.md` |
 | Recording and external input: `audio_input*`, `take_writer*`, `take_timing.rs`, `clock_drift*`, `take_drift*` | `src/audio_input/CLAUDE.md` |
 | Plugin hosting, format-neutral: `effects.rs`, `instrument.rs`, `ladspa.rs`, `plugin_*.rs`, `param_mirror.rs`, restarts, parameter sync, `thread_pool.rs`, `audio_role.rs` | `docs/plugin-hosting.md` |
+| Plugin sandbox (crash-isolated hosting): `plugin_sandbox/` | `src/plugin_sandbox/CLAUDE.md` |
 | CLAP host: `clap_host.rs`, `clap_host/`, `embedded_gui.rs`, `crates/clap_abi` | `src/clap_host/CLAUDE.md` |
 | VST3 host: `vst3_host.rs`, `vst3_host/`, `crates/vst3_abi` | `src/vst3_host/CLAUDE.md` |
 | Session model: `main.rs` types, every `app_*.rs`, automation, project file, undo, track hierarchy, time signature, loop range, MIDI I/O and clock sync, settings, the control scheme (`controls.rs`), untrusted-input loading | `docs/session-model.md` |

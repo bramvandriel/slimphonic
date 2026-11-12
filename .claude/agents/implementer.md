@@ -17,7 +17,7 @@ turn it into one clean commit, cheaply.
   create or delete branches. Prefix every git and cargo command with `cd <worktree> &&`
   or `git -C <worktree>`.
 - Every cargo command, the ritual included, carries the `CARGO_TARGET_DIR` and
-  `CARGO_INCREMENTAL=1` the brief gives, from the first command on. That target is the
+  `CARGO_INCREMENTAL` value the brief gives, from the first command on. That target is the
   implementers' shared warm build folder: never `cargo clean` it. Only a target the brief
   calls your own is cleaned when you are done. A cargo command without that
   `CARGO_TARGET_DIR` builds a fresh 3 GB `target/` in the worktree: never. Check `df -h /`
