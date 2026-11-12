@@ -78,14 +78,14 @@ fn a_million_doorbell_rounds_with_yields_between_the_steps_lose_nothing() {
 fn the_block_refuses_a_post_that_would_overrun_the_child() {
     let wire = Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap();
     // The child has finished nothing, so the ring holds at most one ring of frames.
-    assert!(wire.post(0, &ramp(RING_FRAMES, 0.0), 0).is_some());
-    assert!(wire.post(RING_FRAMES as u64, &ramp(1, 0.0), 0).is_none());
+    assert!(wire.post(0, &ramp(RING_FRAMES, 0.0), 0, 0).is_some());
+    assert!(wire.post(RING_FRAMES as u64, &ramp(1, 0.0), 0, 0).is_none());
     // The job table fills before the ring does when calls are tiny.
     let wire = Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap();
     for i in 0..JOBS as u64 {
-        assert!(wire.post(i, &ramp(1, 0.0), 0).is_some());
+        assert!(wire.post(i, &ramp(1, 0.0), 0, 0).is_some());
     }
-    assert!(wire.post(JOBS as u64, &ramp(1, 0.0), 0).is_none());
+    assert!(wire.post(JOBS as u64, &ramp(1, 0.0), 0, 0).is_none());
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn the_child_echoes_what_is_posted_including_across_the_rings_end() {
     let block = &host.wire;
     for start in [0u64, 4_000, (RING_FRAMES - 100) as u64] {
         let input = ramp(256, start as f32);
-        let seq = block.post(start, &input, 0).unwrap();
+        let seq = block.post(start, &input, 0, 0).unwrap();
         wait_done(block, seq);
         assert_eq!(block.done_end(), start + 256);
         let mut out = vec![0.0; input.len()];
@@ -107,7 +107,7 @@ fn the_child_echoes_what_is_posted_including_across_the_rings_end() {
 fn a_job_takes_at_least_its_spin() {
     let host = Host::start().unwrap();
     let started = Instant::now();
-    let seq = host.wire.post(0, &ramp(64, 0.0), 20_000_000).unwrap();
+    let seq = host.wire.post(0, &ramp(64, 0.0), 20_000_000, 0).unwrap();
     wait_done(&host.wire, seq);
     assert!(started.elapsed() >= Duration::from_millis(20));
 }
@@ -157,7 +157,7 @@ fn bench_sandbox() {
     bench::run();
 }
 
-fn prefs_with_sandbox_on(
+pub(super) fn prefs_with_sandbox_on(
     source: &crate::plugin_source::PluginSource,
 ) -> crate::plugin_prefs::PluginPrefs {
     let mut warnings = crate::load_safety::LoadWarnings::default();

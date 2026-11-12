@@ -1,23 +1,29 @@
-//! Crash-isolated plugin hosting, first piece: the child process, the shared block and the
-//! job loop with an echo in place of a plugin. The benchmark (`bench.rs`) measures what the
-//! pipeline costs before anything is built on it; the proxy, the plugin hosting and the
-//! failure handling come in later units.
+//! Crash-isolated plugin hosting (`docs/plugin-hosting.md`, sandbox): an effect the user's
+//! pref sends out of process runs in a host child of its own, which processes each call's
+//! frames from a shared block (`wire.rs`) one pipeline delay later (`proxy.rs`). Loading goes
+//! over a socket as small messages (`link.rs`). Instruments, parameters, the plugin's own
+//! window and failure handling come in later units.
 //!
 //! The child is our own binary started with `SLIMPHONIC_PLUGIN_HOST=<json>` and dispatched
 //! from `main` beside the other child modes. Its fd 0 is a socket that delivers the shared
-//! memory and, closing, tells it to leave.
+//! memory, carries the requests and, closing, tells it to leave.
 
 mod child;
+mod link;
+mod proxy;
 pub(crate) mod wire;
 
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
+mod proxy_tests;
+#[cfg(test)]
 mod tests;
 
+use crate::effects::Effect;
 use crate::platform::shm::SharedMemory;
 use crate::plugin_prefs::PluginPrefs;
-use crate::plugin_source::PluginSource;
+use crate::plugin_source::{Instantiated, PluginSource, SavedPluginState};
 use crate::web_catalog::tools::{self, PluginHostChild};
 use std::io::Read;
 use std::sync::Arc;
@@ -39,17 +45,15 @@ pub(crate) fn child_mode_entry() -> Option<i32> {
 }
 
 /// Where a plugin runs.
-#[cfg_attr(not(test), allow(dead_code))] // see `hosting_for`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Hosting {
     InProcess,
-    /// In a child process of its own (the proxy, unit U2a).
+    /// In a child process of its own, behind `proxy::SandboxedEffect`.
     Sandboxed,
 }
 
 /// How `hosting_for` reads the world: tests force what the user's pref and the bundled rule
 /// would never allow.
-#[cfg_attr(not(test), allow(dead_code))] // see `hosting_for`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Policy {
     Normal,
@@ -61,7 +65,6 @@ pub(crate) enum Policy {
 
 /// Where `source` runs: the user's pref decides, except for a bundled plugin, which is ours
 /// and always in-process. LADSPA has no `PluginKey` to hold a pref under and stays in-process.
-#[cfg_attr(not(test), allow(dead_code))] // read by the load paths once the proxy exists (unit U2a)
 pub(crate) fn hosting_for(source: &PluginSource, prefs: &PluginPrefs, policy: Policy) -> Hosting {
     let bundled =
         policy == Policy::Normal && crate::clap_host::is_bundled_plugin_path(source.path());
@@ -73,15 +76,32 @@ pub(crate) fn hosting_for(source: &PluginSource, prefs: &PluginPrefs, policy: Po
     }
 }
 
+/// Loads `source` as an effect where `hosting` says: `PluginSource::instantiate_effect`
+/// in-process, else in a host child, its output `stream_block` frames late (the stream's block
+/// size; `None` before a stream has one).
+pub(crate) fn instantiate_effect(
+    source: &PluginSource,
+    display_name: &str,
+    sample_rate: u32,
+    state: Option<&SavedPluginState>,
+    hosting: Hosting,
+    stream_block: Option<u32>,
+) -> Result<Instantiated<Box<dyn Effect>>, String> {
+    match hosting {
+        Hosting::InProcess => source.instantiate_effect(display_name, sample_rate, state),
+        Hosting::Sandboxed => {
+            proxy::instantiate_effect(source, display_name, sample_rate, state, stream_block)
+        }
+    }
+}
+
 /// A running host child and the block shared with it.
-#[cfg_attr(not(test), allow(dead_code))] // the proxy holds one per sandboxed plugin (unit U2a)
 pub(crate) struct Host {
     // The child first: dropping it kills and reaps before the mapping goes.
     child: PluginHostChild,
     pub wire: Arc<Wire>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Host {
     /// Creates the block, starts a child and returns once it has mapped the block.
     pub(crate) fn start() -> std::io::Result<Self> {
@@ -102,16 +122,30 @@ impl Host {
         })
     }
 
+    /// Sends `request` and waits up to `timeout` for the child's reply.
+    fn request(
+        &mut self,
+        request: &link::Request,
+        timeout: Duration,
+    ) -> std::io::Result<link::Reply> {
+        self.child.channel.set_read_timeout(Some(timeout))?;
+        link::send(&mut self.child.channel, request)?;
+        link::recv(&mut self.child.channel)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // the failure handling reads it (unit U3a)
     pub(crate) fn id(&self) -> u32 {
         self.child.id()
     }
 
     /// The exit status once the child is gone (reaped).
+    #[cfg_attr(not(test), allow(dead_code))] // the failure handling polls it (unit U3a)
     pub(crate) fn exited(&mut self) -> Option<std::process::ExitStatus> {
         self.child.exited()
     }
 
     /// Ends the child at once.
+    #[cfg_attr(not(test), allow(dead_code))] // the hang kill (unit U3a)
     pub(crate) fn kill(&self) {
         crate::platform::process::kill(self.child.id());
     }

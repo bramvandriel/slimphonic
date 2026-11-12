@@ -1,0 +1,125 @@
+//! The requests the app sends a host child over their socket and the child's replies: small
+//! serde messages, each a little-endian `u32` length and that many bytes of JSON. One request
+//! is answered by one reply before the next is sent. The audio never travels here (`wire.rs`).
+
+use crate::effects::{ControlFlags, ControlMeta, EffectControl};
+use crate::plugin_source::PluginSource;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::sync::Arc;
+
+/// The longest message either side accepts: a saved state as JSON numbers is the big one.
+const MAX_MESSAGE_BYTES: usize = 1 << 30;
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Request {
+    /// Host `source` as an effect; answered by `Reply::Instantiated`.
+    Instantiate(Load),
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Reply {
+    /// The plugin's controls and latency, or why it did not load.
+    Instantiated(Result<Loaded, String>),
+}
+
+/// What `PluginSource::instantiate_effect` takes, plus the shape of the audio the jobs bring.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Load {
+    pub source: PluginSource,
+    pub display_name: String,
+    pub sample_rate: u32,
+    /// The most frames one `process` call gets (`effects::MAX_BLOCK_FRAMES`).
+    pub max_frames: u32,
+    pub channels: u32,
+    /// `SavedPluginState::encode`'s bytes, decoded by the child with `PluginSource::decode_state`.
+    pub state: Option<Vec<u8>>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Loaded {
+    pub controls: Vec<ControlSpec>,
+    /// The plugin's own latency in frames, before the pipeline's.
+    pub latency: u32,
+    /// A state was given and refused (`Instantiated::state_refused`).
+    pub state_refused: bool,
+}
+
+/// Everything a control declares, so the wrapper's Generic tab lists exactly what an
+/// in-process load shows. Values move separately once the parameter path exists.
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub(crate) struct ControlSpec {
+    pub name: String,
+    pub value: f32,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+    pub module: String,
+    pub flags: ControlFlags,
+    pub step_count: u32,
+}
+
+impl ControlSpec {
+    pub(crate) fn of(control: &EffectControl) -> Self {
+        let meta = control.meta();
+        Self {
+            name: control.name().to_string(),
+            value: control.value.get(),
+            min: control.min(),
+            max: control.max(),
+            default: control.default(),
+            module: meta.module.to_string(),
+            flags: meta.flags,
+            step_count: meta.step_count,
+        }
+    }
+
+    /// A fresh control of the app's own, as the plugin declared it.
+    pub(crate) fn control(&self) -> EffectControl {
+        EffectControl::new(
+            self.name.clone(),
+            Arc::new(crate::atomic_value::AtomicF32::new(self.value)),
+            self.min,
+            self.max,
+            self.default,
+        )
+        .with_meta(ControlMeta {
+            module: Arc::from(self.module.as_str()),
+            flags: self.flags,
+            step_count: self.step_count,
+        })
+    }
+}
+
+/// Writes one message.
+pub(crate) fn send(channel: &mut impl Write, message: &impl Serialize) -> std::io::Result<()> {
+    let body = serde_json::to_vec(message).map_err(std::io::Error::other)?;
+    let len = u32::try_from(body.len())
+        .ok()
+        .filter(|&len| len as usize <= MAX_MESSAGE_BYTES)
+        .ok_or_else(|| invalid("a message too long to send"))?;
+    channel.write_all(&len.to_le_bytes())?;
+    channel.write_all(&body)
+}
+
+/// Reads one message. The body is read as it arrives, so a wild length allocates no more than
+/// what was actually sent.
+pub(crate) fn recv<T: DeserializeOwned>(channel: &mut impl Read) -> std::io::Result<T> {
+    let mut len = [0u8; 4];
+    channel.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > MAX_MESSAGE_BYTES {
+        return Err(invalid("a message longer than any the other side sends"));
+    }
+    let mut body = Vec::new();
+    channel.by_ref().take(len as u64).read_to_end(&mut body)?;
+    if body.len() != len {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    serde_json::from_slice(&body).map_err(|e| invalid(&e.to_string()))
+}
+
+fn invalid(why: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string())
+}

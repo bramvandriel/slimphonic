@@ -208,6 +208,10 @@ graph" below):
   and per-frame GUI readouts (gain reduction, sampler playhead, Luthier
   readouts) come from `plugin_readouts.rs` (atomics the plugin wrapper
   publishes after each `process`).
+- A sandboxed effect's audio half (`plugin_sandbox::proxy::SandboxedEffect`) sits in the
+  same `AudioMutex` and touches only the shared block: its atomics, `copy_nonoverlapping`
+  into and out of the rings, and the doorbell's `FUTEX_WAKE`. It never waits for the child:
+  frames not back in time play the input (`docs/plugin-hosting.md`, "Sandbox").
 - A placed note's expressions and release velocity are fixed-size `Copy` data on the audio
   path (`ExpressionValues` in `PlacedMidiNote` and `Onset`, `scheduled_release`'s
   `[AtomicU8; 128]` per pitch): no allocation, nothing new to free.

@@ -25,8 +25,9 @@ use crate::{clap_host, ladspa, vst3_host};
 pub(crate) const MAX_PLUGIN_STATE_BYTES: usize = 1 << 30;
 
 /// Where a plugin came from: dispatches a bundled plugin to its own panel
-/// and reconstructs the plugin on project reload or undo.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// and reconstructs the plugin on project reload or undo. The serde shape is the plugin
+/// sandbox's wire to its host child only; the project file has its own (`project.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PluginSource {
     Ladspa {
         path: PathBuf,
@@ -106,6 +107,9 @@ pub(crate) struct PluginFacts {
     pub has_note_port: bool,
     pub preset_load_supported: bool,
     pub context_menu_supported: bool,
+    /// The latency known at load, for a plugin whose main-thread half is not here to ask (a
+    /// sandboxed one); a main-thread half's own answer wins.
+    pub latency: u32,
 }
 
 /// Takes an effect's main-thread half and reads its facts. A plugin of no host format (a
@@ -121,6 +125,7 @@ pub(crate) fn detach_effect(
             has_note_port: clap.has_note_port(),
             preset_load_supported: clap.preset_load_supported(),
             context_menu_supported: clap.context_menu_supported(),
+            ..Default::default()
         };
         (native_gui, facts)
     } else if let Some(vst3) = plugin.as_any_mut().downcast_mut::<vst3_host::Vst3Effect>() {

@@ -1235,7 +1235,23 @@ impl SlimphonicApp {
         saved_state: Option<&SavedPluginState>,
     ) -> Result<(Arc<effects::EffectSlot>, bool), String> {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let loaded = source.instantiate_effect(display_name, sample_rate, saved_state)?;
+        let hosting = crate::plugin_sandbox::hosting_for(
+            source,
+            &self.web_catalog.prefs,
+            crate::plugin_sandbox::Policy::Normal,
+        );
+        let stream_block = self
+            .audio
+            .as_ref()
+            .and_then(|a| a.buffer_size_frames.or(a.observed_buffer_frames()));
+        let loaded = crate::plugin_sandbox::instantiate_effect(
+            source,
+            display_name,
+            sample_rate,
+            saved_state,
+            hosting,
+            stream_block,
+        )?;
         crate::ui::seed_control_tapers(source.plugin_id(), false, &loaded.controls);
         let kind = source.bundled_kind();
         let spectrum_tap = if kind.is_some_and(effects::BundledEffectKind::wants_sidechain_tap) {

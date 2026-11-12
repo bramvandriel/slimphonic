@@ -16,7 +16,6 @@ pub(crate) struct Channel;
 impl Channel {
     /// Two connected ends, close-on-exec (the child's end is duplicated onto its fd 0 by the
     /// spawn, which clears the flag on the copy only).
-    #[cfg_attr(not(test), allow(dead_code))] // the parent opens one per child (sandbox unit U2a)
     pub(crate) fn pair() -> std::io::Result<(Channel, Channel)> {
         let (a, b) = std::os::unix::net::UnixStream::pair()?;
         Ok((Channel(a), Channel(b)))
@@ -30,7 +29,6 @@ impl Channel {
     }
 
     /// This end as a child's stdin, for the spawn.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn into_stdio(self) -> Stdio {
         Stdio::from(std::os::fd::OwnedFd::from(self.0))
     }
@@ -43,7 +41,6 @@ impl Channel {
     }
 
     /// Sends one byte with `fd` attached (`SCM_RIGHTS`); the receiver gets its own descriptor.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn send_fd(&self, byte: u8, fd: RawFd) -> std::io::Result<()> {
         let mut data = [byte];
         let mut iov = libc::iovec {

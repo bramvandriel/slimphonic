@@ -32,7 +32,6 @@ impl Doorbell {
 
     /// Counts a ring (Release: the work posted before it is visible to whoever sees the new
     /// count) and wakes the sleeper, if any.
-    #[cfg_attr(not(test), allow(dead_code))] // the parent's proxy rings it (sandbox unit U2a)
     pub(crate) fn ring(&self) {
         self.0.fetch_add(1, Ordering::Release);
         self.futex(libc::FUTEX_WAKE, 1, std::ptr::null());

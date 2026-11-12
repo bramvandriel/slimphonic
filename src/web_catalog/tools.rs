@@ -1169,14 +1169,12 @@ pub(crate) fn spawn_inheriting(program: &Path, args: &[OsString]) -> std::io::Re
 
 /// A plugin host child (`plugin_sandbox/`): our own binary running one hosted plugin. Dropping
 /// it kills and reaps the process.
-#[cfg_attr(not(test), allow(dead_code))] // the proxy owns one per sandboxed plugin (unit U2a)
 pub(crate) struct PluginHostChild {
     child: Child,
     /// The parent's end of the socket that is the child's fd 0.
     pub channel: crate::platform::channel::Channel,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl PluginHostChild {
     pub(crate) fn id(&self) -> u32 {
         self.child.id()
@@ -1201,7 +1199,6 @@ impl Drop for PluginHostChild {
 /// (a plugin needs the user's environment), `config` in the variable `config.0`, a socket as
 /// fd 0, and `memory_fd` sent over it. On std's `posix_spawn` path: no `pre_exec`, so the
 /// spawn does not stall on the app's address space.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn spawn_plugin_host(
     program: &Path,
     args: &[&str],

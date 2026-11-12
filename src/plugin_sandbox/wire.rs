@@ -19,8 +19,12 @@ pub(crate) const JOBS: usize = 2048;
 
 const RING_SAMPLES: usize = RING_FRAMES * CHANNELS;
 
-/// One call's worth of work: `frames` frames at ring position `start`, then `spin_ns` of
-/// busy-waiting that stands in for the plugin's own time.
+/// `Job::flags`: reset the plugin before this job's frames (`Effect::reset`).
+pub(crate) const JOB_RESET: u32 = 1;
+
+/// One call's worth of work: `frames` frames at ring position `start`. With no plugin hosted
+/// the child echoes them, then busy-waits `spin_ns`, standing in for a plugin's own time (the
+/// benchmark).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Job {
@@ -28,6 +32,8 @@ pub(crate) struct Job {
     pub start: u64,
     pub frames: u32,
     pub spin_ns: u32,
+    /// `JOB_RESET`.
+    pub flags: u32,
 }
 
 #[repr(C)]
@@ -48,11 +54,41 @@ pub(crate) struct Block {
 }
 
 /// Where `frames` frames starting at ring position `start` lie: the first piece's ring frame
-/// and length, and the length of the piece that wraps to the ring's start.
-pub(crate) fn ring_pieces(start: u64, frames: usize) -> (usize, usize, usize) {
+/// and length, and the length of the piece that wraps to the ring's start. Never more than one
+/// ring, whatever a caller asks.
+fn ring_pieces(start: u64, frames: usize) -> (usize, usize, usize) {
+    let frames = frames.min(RING_FRAMES);
     let at = (start % RING_FRAMES as u64) as usize;
     let first = frames.min(RING_FRAMES - at);
     (at, first, frames - first)
+}
+
+/// Which way `copy_ring` copies.
+#[derive(Clone, Copy)]
+enum Direction {
+    IntoRing,
+    OutOfRing,
+}
+
+/// Copies `len / CHANNELS` frames between the `len` samples at `samples` and `ring` at ring
+/// position `start`, in the two pieces the ring's end cuts them into.
+///
+/// # Safety
+/// `ring` points at a whole ring, `samples` at `len` samples (only read when copying into the
+/// ring), and the frames copied are the caller's under the post/finish protocol (the module
+/// doc).
+unsafe fn copy_ring(ring: *mut f32, start: u64, samples: *mut f32, len: usize, way: Direction) {
+    let (at, first, rest) = ring_pieces(start, len / CHANNELS);
+    let pieces = [
+        (ring.add(at * CHANNELS), samples, first * CHANNELS),
+        (ring, samples.add(first * CHANNELS), rest * CHANNELS),
+    ];
+    for (in_ring, outside, count) in pieces {
+        match way {
+            Direction::IntoRing => std::ptr::copy_nonoverlapping(outside, in_ring, count),
+            Direction::OutOfRing => std::ptr::copy_nonoverlapping(in_ring, outside, count),
+        }
+    }
 }
 
 impl Block {
@@ -64,38 +100,43 @@ impl Block {
         self.done_seq.load(Ordering::Acquire)
     }
 
+    /// The newest posted job's seq.
+    #[cfg(test)]
+    pub(crate) fn posted(&self) -> u64 {
+        self.posted.load(Ordering::Acquire)
+    }
+
     /// App: copies `input` (`CHANNELS` samples a frame) to the input ring at `start` and posts
     /// the job. Returns its seq, or `None` (posting nothing) when the ring or the job table
     /// would overrun what the child has not finished.
-    #[cfg_attr(not(test), allow(dead_code))] // the proxy's audio call (sandbox unit U2a)
-    pub(crate) fn post(&self, start: u64, input: &[f32], spin_ns: u32) -> Option<u64> {
+    pub(crate) fn post(&self, start: u64, input: &[f32], spin_ns: u32, flags: u32) -> Option<u64> {
         let frames = input.len() / CHANNELS;
         let seq = self.posted.load(Ordering::Relaxed) + 1;
-        if start + frames as u64 > self.done_end() + RING_FRAMES as u64
+        // Clamped: no child finishes frames not yet posted, and a wild word must not let a
+        // post overwrite input the child still reads.
+        let done_end = self.done_end().min(start);
+        if start + frames as u64 > done_end + RING_FRAMES as u64
             || seq - self.done_seq() > JOBS as u64
         {
             return None;
         }
-        let (at, first, _) = ring_pieces(start, frames);
-        let ring = self.input.get().cast::<f32>();
-        // SAFETY: both pieces lie inside the ring; the child reads these frames only after
-        // the Release store of `posted` below.
+        // SAFETY: the child reads these frames and the descriptor only after the Release
+        // store of `posted` below, and has finished with the ring frames they overwrite (the
+        // check above).
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                input.as_ptr(),
-                ring.add(at * CHANNELS),
-                first * CHANNELS,
-            );
-            std::ptr::copy_nonoverlapping(
-                input.as_ptr().add(first * CHANNELS),
-                ring,
-                (frames - first) * CHANNELS,
+            copy_ring(
+                self.input.get().cast(),
+                start,
+                input.as_ptr().cast_mut(),
+                frames * CHANNELS,
+                Direction::IntoRing,
             );
             *self.jobs[(seq - 1) as usize % JOBS].get() = Job {
                 seq,
                 start,
                 frames: frames as u32,
                 spin_ns,
+                flags,
             };
         }
         self.posted.store(seq, Ordering::Release);
@@ -105,22 +146,15 @@ impl Block {
 
     /// App: copies output frames `[start, start + out.len() / CHANNELS)` into `out`. The caller
     /// has seen `done_end` pass them.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn read_output(&self, start: u64, out: &mut [f32]) {
-        let frames = out.len() / CHANNELS;
-        let (at, first, _) = ring_pieces(start, frames);
-        let ring = self.output.get().cast::<f32>();
-        // SAFETY: both pieces lie inside the ring.
+        // SAFETY: the child wrote these frames before its Release store of `done_end`.
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                ring.add(at * CHANNELS),
+            copy_ring(
+                self.output.get().cast(),
+                start,
                 out.as_mut_ptr(),
-                first * CHANNELS,
-            );
-            std::ptr::copy_nonoverlapping(
-                ring,
-                out.as_mut_ptr().add(first * CHANNELS),
-                (frames - first) * CHANNELS,
+                out.len(),
+                Direction::OutOfRing,
             );
         }
     }
@@ -136,24 +170,34 @@ impl Block {
         Some(unsafe { *self.jobs[done as usize % JOBS].get() })
     }
 
-    /// Child: copies the job's input frames to the same output frames (the skeleton's stand-in
-    /// for processing), then publishes the job as finished.
-    pub(crate) fn echo(&self, job: &Job) {
-        let frames = (job.frames as usize).min(RING_FRAMES);
-        let (at, first, _) = ring_pieces(job.start, frames);
-        let (input, output) = (
-            self.input.get().cast::<f32>(),
-            self.output.get().cast::<f32>(),
-        );
-        // SAFETY: both pieces lie inside both rings; the app wrote the input before posting and
-        // reads the output only after the Release store of `done_end` below.
+    /// Child: copies the input frames `[start, start + into.len() / CHANNELS)` of a posted job
+    /// into `into`.
+    pub(crate) fn read_input(&self, start: u64, into: &mut [f32]) {
+        // SAFETY: the app wrote these frames before posting the job, and does not overwrite
+        // them before `done_end` passes them.
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                input.add(at * CHANNELS),
-                output.add(at * CHANNELS),
-                first * CHANNELS,
+            copy_ring(
+                self.input.get().cast(),
+                start,
+                into.as_mut_ptr(),
+                into.len(),
+                Direction::OutOfRing,
             );
-            std::ptr::copy_nonoverlapping(input, output, (frames - first) * CHANNELS);
+        }
+    }
+
+    /// Child: writes `samples` as the output frames at `start`, before `finish` publishes them.
+    pub(crate) fn write_output(&self, start: u64, samples: &[f32]) {
+        // SAFETY: the app reads these frames only after the Release store of `done_end` in
+        // `finish`, and has stopped reading the ring frames they overwrite (a ring behind).
+        unsafe {
+            copy_ring(
+                self.output.get().cast(),
+                start,
+                samples.as_ptr().cast_mut(),
+                samples.len(),
+                Direction::IntoRing,
+            );
         }
     }
 

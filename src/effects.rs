@@ -312,7 +312,7 @@ pub(crate) fn find_control<'a>(
 /// What a plugin declares about a parameter beyond its range, as a small
 /// bitfield: the generic panel picks its widget from it and the
 /// automation target list leaves out what automation can't drive.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ControlFlags(u8);
 
 impl ControlFlags {
@@ -877,7 +877,7 @@ impl EffectSlot {
         spectrum_tap: Option<Arc<SpectrumTap>>,
     ) -> Arc<Self> {
         let host = crate::plugin_host::PluginHost::new(native_gui);
-        let latency = host.query_latency().unwrap_or(0);
+        let latency = host.query_latency().unwrap_or(facts.latency);
         let latency = crate::audio::clamp_plugin_latency(latency, &display_name);
         Arc::new(Self {
             id: fresh_effect_id(),

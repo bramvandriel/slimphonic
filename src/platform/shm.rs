@@ -29,7 +29,6 @@ impl SharedMemory {
     }
 
     /// The fd to pass to the other process.
-    #[cfg_attr(not(test), allow(dead_code))] // the parent sends it (sandbox unit U2a)
     pub(crate) fn fd(&self) -> RawFd {
         self.fd
     }
@@ -38,7 +37,6 @@ impl SharedMemory {
 #[cfg(target_os = "linux")]
 impl SharedMemory {
     /// A new zero-filled block of `len` bytes, close-on-exec.
-    #[cfg_attr(not(test), allow(dead_code))] // the parent creates it (sandbox unit U2a)
     pub(crate) fn create(len: usize) -> std::io::Result<Self> {
         // SAFETY: a NUL-terminated name and valid flags.
         let fd = unsafe { libc::memfd_create(c"slimphonic-sandbox".as_ptr(), libc::MFD_CLOEXEC) };
@@ -117,7 +115,6 @@ impl Drop for SharedMemory {
 // (`DuplicateHandle` into the child), `from_fd` takes that handle.
 #[cfg(not(target_os = "linux"))]
 impl SharedMemory {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn create(_len: usize) -> std::io::Result<Self> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
