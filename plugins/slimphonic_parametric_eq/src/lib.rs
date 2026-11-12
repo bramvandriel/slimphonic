@@ -550,12 +550,30 @@ impl AudioState {
         self.crossfade_remaining = self.crossfade_len;
     }
 
-    /// Applies `params` (indices into this block's events): the atomics,
+    /// A re-apply's events into the cleared event list: every band's
+    /// Freq/Gain/Q from its atomics, at frame 0. Returns how many.
+    fn push_reapply(&mut self, shared: &Shared) -> usize {
+        for (band, p) in shared.band_params.iter().enumerate() {
+            let base = band as u32 * 10;
+            self.events
+                .push((0, base + SLOT_FREQ, p.freq_hz.get() as f64));
+            self.events
+                .push((0, base + SLOT_GAIN, p.gain_db.get() as f64));
+            self.events.push((0, base + SLOT_Q, p.q.get() as f64));
+        }
+        self.events.len()
+    }
+
+    /// Applies `params` (indices into this block's events), whose first
+    /// `reapplied` are a re-apply's: the host's events into the atomics,
     /// then the Type/Slope changes (no glide) of the bands they name, or of
     /// every band on a re-apply, and a switch into or out of 2x.
-    fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>, reapply_all: bool) {
-        let mut changed = [reapply_all; BAND_COUNT];
-        for &(_, id, value) in &self.events[params] {
+    fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>, reapplied: usize) {
+        let mut changed = [reapplied > 0; BAND_COUNT];
+        // A re-apply's values were read from the atomics, so they are never
+        // written back: a state load or flush landing since would be undone
+        // (and saved), where left alone it re-applies next block.
+        for &(_, id, value) in &self.events[params.start + reapplied..params.end] {
             shared.set_value(id, value);
             let band = id as usize / 10;
             if band < BAND_COUNT && matches!(id % 10, SLOT_TYPE | SLOT_SLOPE) {
@@ -827,19 +845,14 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
         // Params changed without events (a preset or project load, a main-thread
         // flush): glide every band to its atomics and re-apply Type/Slope. The
-        // re-apply is the first event of the block, at frame 0.
+        // re-apply is the block's first `reapplied` events, at frame 0 (the
+        // sort is stable, so they stay first).
         inst.events.clear();
-        let mut reapply_all = shared.derived_dirty.swap(false, Ordering::AcqRel);
-        if reapply_all {
-            for (band, p) in shared.band_params.iter().enumerate() {
-                let base = band as u32 * 10;
-                inst.events
-                    .push((0, base + SLOT_FREQ, p.freq_hz.get() as f64));
-                inst.events
-                    .push((0, base + SLOT_GAIN, p.gain_db.get() as f64));
-                inst.events.push((0, base + SLOT_Q, p.q.get() as f64));
-            }
-        }
+        let mut reapplied = if shared.derived_dirty.swap(false, Ordering::AcqRel) {
+            inst.push_reapply(shared)
+        } else {
+            0
+        };
         for event in param_values(proc.in_events) {
             inst.events.push(event);
         }
@@ -859,7 +872,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             || (*proc.audio_outputs).data32.is_null();
         if silent {
             // No audio to render: every event still lands in the atomics and bands.
-            inst.apply_params(shared, 0..inst.events.len(), reapply_all);
+            inst.apply_params(shared, 0..inst.events.len(), reapplied);
             shared.latency.publish(host, inst.current_latency_samples());
             return CLAP_PROCESS_CONTINUE;
         }
@@ -875,7 +888,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             inst.apply_params(
                 shared,
                 segment.params.clone(),
-                std::mem::take(&mut reapply_all),
+                std::mem::take(&mut reapplied),
             );
             let f = segment.frames;
             inst.render_segment(
@@ -1093,6 +1106,44 @@ mod thread_safety_tests {
             super::PLUGIN_ID,
             false,
             std::time::Duration::from_secs(1),
+        );
+    }
+
+    /// The interleaving the loop above hits only now and then, made certain:
+    /// `process` reads the bands for a re-apply, a state load lands, then
+    /// `process` applies what it read. A save right after returns the loaded
+    /// state, not the one the re-apply read.
+    #[test]
+    fn a_state_loaded_while_process_reapplies_an_older_one_is_what_a_save_returns() {
+        use super::*;
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let older = plugin.save().expect("save");
+        plugin.flush_values(&[
+            (10 + SLOT_FREQ, 440.0),
+            (10 + SLOT_GAIN, 6.0),
+            (10 + SLOT_Q, 2.0),
+        ]);
+        let loaded = plugin.save().expect("save");
+        assert!(older != loaded, "the two states differ in band 2");
+        assert!(plugin.load(&older), "state_load");
+
+        // SAFETY: this thread is the only one calling the plugin, and the
+        // loads in between touch only `Shared`.
+        let (shared, inst) = unsafe {
+            (
+                Plugin::shared_of(plugin.ptr()),
+                Plugin::audio_of(plugin.ptr()),
+            )
+        };
+        assert!(shared.derived_dirty.swap(false, Ordering::AcqRel));
+        inst.events.clear();
+        let reapplied = inst.push_reapply(shared);
+        assert!(plugin.load(&loaded), "state_load");
+        inst.apply_params(shared, 0..reapplied, reapplied);
+
+        assert!(
+            plugin.save().expect("save") == loaded,
+            "the save holds the bands loaded last"
         );
     }
 }
