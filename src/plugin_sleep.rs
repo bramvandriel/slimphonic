@@ -131,6 +131,21 @@ impl HeldNotes {
         }
     }
 
+    /// Follows one event of the notes an effect is handed: note-on, note-off and
+    /// all-notes-off (CC 120, 123).
+    pub(crate) fn follow_tap(&mut self, event: &crate::note_log::TapEvent) {
+        use crate::note_log::TapKind;
+        let channel = event.channel & 0x0F;
+        match event.kind {
+            TapKind::NoteOn => self.note_on(channel, event.key),
+            TapKind::NoteOff => self.note_off(channel, event.key),
+            TapKind::ControlChange => {
+                self.follow_midi([0xB0 | channel, event.key & 0x7F, (event.a as u8) & 0x7F]);
+            }
+            TapKind::Expression(_) | TapKind::PitchBend => {}
+        }
+    }
+
     /// Follows one raw MIDI message: note-on (velocity 0 is an off),
     /// note-off, and all-notes-off (CC 120, 123).
     pub(crate) fn follow_midi(&mut self, data: [u8; 3]) {

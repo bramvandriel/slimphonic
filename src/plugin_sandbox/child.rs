@@ -10,8 +10,8 @@
 use super::link::{self, ControlSpec, Load, Loaded, Reply, Request};
 use super::wire::{
     Block, Job, Wire, WireEdit, CHANNELS, EDIT_CONTROLS, EDIT_GESTURE_BEGIN, EDIT_GESTURE_END,
-    EDIT_VALUE, JOB_FLUSH_ONLY, JOB_NOTES, JOB_RESET, JOB_SIDECHAIN, JOB_TRANSPORT,
-    PARAM_GESTURE_BEGIN, PARAM_GESTURE_END, PARAM_HEARD, PARAM_VALUE,
+    EDIT_VALUE, JOB_DISCONTINUITY, JOB_FLUSH_ONLY, JOB_NOTES, JOB_RESET, JOB_SIDECHAIN,
+    JOB_TRANSPORT, PARAM_GESTURE_BEGIN, PARAM_GESTURE_END, PARAM_HEARD, PARAM_VALUE,
 };
 use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
@@ -23,6 +23,7 @@ use crate::platform::channel::Channel;
 use crate::platform::shm::SharedMemory;
 use crate::plugin_gui::NativeGui;
 use crate::plugin_readouts::{PluginReadouts, ATTENTION_RESTART};
+use crate::plugin_sleep::HeldNotes;
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -50,6 +51,9 @@ struct Hosted {
     /// The most frames one `process` call gets.
     max_frames: usize,
     controls: Arc<SharedControls>,
+    /// The notes the effect was handed and not yet released, kept as the in-process effect
+    /// keeps them, for a gap to end (`JOB_DISCONTINUITY`).
+    held: HeldNotes,
 }
 
 /// The hosted effect's controls and what the app holds for each as far as the child knows: the
@@ -201,6 +205,7 @@ fn instantiate(
         sample_rate: load.sample_rate,
         max_frames: (load.max_frames as usize).clamp(1, MAX_BLOCK_FRAMES),
         controls: controls.clone(),
+        held: HeldNotes::default(),
     });
     *kept = Some(Kept {
         native_gui,
@@ -414,16 +419,30 @@ impl Hosted {
             self.effect.deliver_pending_params();
             return;
         }
-        if job.flags & JOB_RESET != 0 {
+        let notes = &mut scratch.notes;
+        notes.clear();
+        if job.flags & (JOB_RESET | JOB_DISCONTINUITY) != 0 {
             self.effect.reset();
+            // A reset forgets the held notes, as in-process. After a gap their note-offs may
+            // have been in the calls never posted: each gets its own, after the reset, as an
+            // instrument's reset ends its notes (a plugin may ignore the reset).
+            if job.flags & JOB_DISCONTINUITY != 0 {
+                self.held
+                    .drain(|channel, key| notes.push(TapEvent::release(channel, key)));
+            } else {
+                self.held.clear();
+            }
         }
         if job.flags & JOB_TRANSPORT != 0 {
             self.effect
                 .set_transport(&job.transport, job.playhead_samples);
         }
         if job.flags & JOB_NOTES != 0 {
-            block.read_events(job, &mut scratch.notes);
-            self.effect.set_notes(&scratch.notes);
+            block.read_events(job, notes);
+        }
+        if job.flags & JOB_NOTES != 0 || !notes.is_empty() {
+            notes.iter().for_each(|event| self.held.follow_tap(event));
+            self.effect.set_notes(notes);
         }
         let piece = &mut scratch.audio[..self.max_frames * CHANNELS];
         in_pieces(block, job, piece, |start, samples| {

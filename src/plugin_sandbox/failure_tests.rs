@@ -214,8 +214,9 @@ struct Rig {
 const SCREEN: egui::Vec2 = egui::vec2(1200.0, 700.0);
 
 impl Rig {
-    fn new() -> Self {
-        let probe = ThirdPartyProbe::new("app");
+    /// `name` keeps each test's probe folder its own.
+    fn new(name: &str) -> Self {
+        let probe = ThirdPartyProbe::new(name);
         let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let ctx = crate::fonts::context();
@@ -285,7 +286,7 @@ fn is_sandboxed(slot: &EffectSlot) -> bool {
 #[test]
 fn a_crashed_slot_shows_counts_refuses_freezing_and_restarts_from_its_last_good_state() {
     crate::settings::with_temp_config_home(|| {
-        let mut rig = Rig::new();
+        let mut rig = Rig::new("restart");
         crate::headless_frame::draw_viewports_in_the_frame(&rig.ctx);
         let slot = rig.slot();
         assert!(is_sandboxed(&slot), "the pref sends it out of process");
@@ -378,6 +379,74 @@ fn a_crashed_slot_shows_counts_refuses_freezing_and_restarts_from_its_last_good_
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(new.failure(), None);
+    });
+}
+
+/// A project saved once, the probe's Plain then moved, and the child killed while the next
+/// save waits for its state: that save still writes the bytes of the first, and removing the
+/// effect (an undo step that captures its state, the child gone) and undoing brings the
+/// plugin back with them, not with the values the controls showed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_child_killed_in_the_middle_of_a_save_leaves_the_previous_state_in_the_project_and_undo() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("save");
+        let dir = rig._probe.dir.join("project");
+        let slot = rig.slot();
+        let plain = control(&slot.controls, "Plain");
+        plain.value.set(0.2);
+        for _ in 0..4 {
+            rig.block();
+        }
+        rig.app
+            .save_project_as(dir.clone())
+            .expect("the first save");
+        let files: Vec<PathBuf> = std::fs::read_dir(dir.join("plugins"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        let [state_file] = &files[..] else {
+            panic!("one state file: {files:?}");
+        };
+        let good = std::fs::read(state_file).unwrap();
+
+        plain.value.set(0.8);
+        for _ in 0..4 {
+            rig.block();
+        }
+        let pid = slot
+            .with_native_gui_mut(|gui| gui.as_sandboxed_mut().unwrap().host().id())
+            .unwrap() as i32;
+        let stopped = super::proxy_tests::StoppedChild::stop(pid);
+        let killer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            // SAFETY: a signal to our own child.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        });
+        let started = Instant::now();
+        let saved = rig.app.save_project(crate::app_state::SaveTier::Manual);
+        let took = started.elapsed();
+        killer.join().unwrap();
+        drop(stopped);
+        saved.expect("the save succeeds");
+        assert!(took < Duration::from_secs(2), "ended by the kill: {took:?}");
+        assert_eq!(
+            std::fs::read(state_file).unwrap(),
+            good,
+            "the previous bytes"
+        );
+
+        rig.app
+            .remove_effect(crate::EffectChainId::Track(rig.track), slot.id);
+        rig.app.undo();
+        let back = rig.slot();
+        assert_eq!(back.id, slot.id);
+        assert!(is_sandboxed(&back));
+        assert_eq!(
+            control(&back.controls, "Plain").value.get(),
+            0.2,
+            "the undo entry's state, the previous bytes"
+        );
     });
 }
 

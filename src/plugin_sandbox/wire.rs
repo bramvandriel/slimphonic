@@ -44,6 +44,9 @@ pub(crate) const JOB_SIDECHAIN: u32 = 8;
 /// `Job::flags`: no frames; the parameters are delivered without processing
 /// (`Effect::deliver_pending_params`): a skipped slot, a save with no stream.
 pub(crate) const JOB_FLUSH_ONLY: u32 = 16;
+/// `Job::flags`: calls before this one were never posted (the rings were full), so the notes
+/// they carried are lost: the child ends every note the plugin holds and resets it first.
+pub(crate) const JOB_DISCONTINUITY: u32 = 32;
 
 /// One call's worth of work: `frames` frames at ring position `start`, and what the effect was
 /// handed before them, replayed in the in-process order: `set_transport`, `set_notes`, then
@@ -56,7 +59,8 @@ pub(crate) struct Job {
     pub start: u64,
     pub frames: u32,
     pub spin_ns: u32,
-    /// `JOB_RESET`, `JOB_TRANSPORT`, `JOB_NOTES`, `JOB_SIDECHAIN`, `JOB_FLUSH_ONLY`.
+    /// `JOB_RESET`, `JOB_TRANSPORT`, `JOB_NOTES`, `JOB_SIDECHAIN`, `JOB_FLUSH_ONLY`,
+    /// `JOB_DISCONTINUITY`.
     pub flags: u32,
     /// The job's events: `events` of them from event-ring position `events_start`.
     pub events: u32,
@@ -73,7 +77,8 @@ pub(crate) struct Job {
 /// What a post carries besides its frames (`Block::post`).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Replay<'a> {
-    /// `JOB_RESET`, `JOB_TRANSPORT`, `JOB_NOTES`; `post` adds `JOB_SIDECHAIN`.
+    /// `JOB_RESET`, `JOB_TRANSPORT`, `JOB_NOTES`, `JOB_DISCONTINUITY`; `post` adds
+    /// `JOB_SIDECHAIN`.
     pub flags: u32,
     pub transport: TransportInfo,
     pub playhead_samples: u64,
@@ -491,11 +496,11 @@ impl Block {
         }
     }
 
-    /// Child: replaces `into` with a posted job's events, as many as it has room for (it never
+    /// Child: appends a posted job's events to `into`, as many as it has room for (it never
     /// grows); an event of a kind no app writes is left out.
     pub(crate) fn read_events(&self, job: &Job, into: &mut Vec<TapEvent>) {
-        into.clear();
-        let count = (job.events as usize).min(IN_EVENTS).min(into.capacity());
+        let room = into.capacity() - into.len();
+        let count = (job.events as usize).min(IN_EVENTS).min(room);
         for i in 0..count as u64 {
             // SAFETY: the app wrote the job's events before posting it, and does not overwrite
             // them before `finish` passes them.

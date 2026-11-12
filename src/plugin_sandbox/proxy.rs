@@ -8,8 +8,8 @@
 use super::gui::SandboxedGui;
 use super::link::{ControlSpec, Load, Reply, Request};
 use super::wire::{
-    Replay, Wire, WireParam, CHANNELS, JOB_FLUSH_ONLY, JOB_NOTES, JOB_RESET, JOB_TRANSPORT,
-    PARAM_GESTURE_BEGIN, PARAM_GESTURE_END, PARAM_HEARD, PARAM_VALUE,
+    Replay, Wire, WireParam, CHANNELS, JOB_DISCONTINUITY, JOB_FLUSH_ONLY, JOB_NOTES, JOB_RESET,
+    JOB_TRANSPORT, PARAM_GESTURE_BEGIN, PARAM_GESTURE_END, PARAM_HEARD, PARAM_VALUE,
 };
 use super::{Host, SYNC_TIMEOUT};
 use crate::atomic_value::HeardSlot;
@@ -339,10 +339,13 @@ impl SandboxedEffect {
             Some(_) => self.pending_flags = 0,
             None => {
                 // These frames and their notes never reach the child; reading their ring slots
-                // would play stale audio.
+                // would play stale audio, and a note-off among the notes would leave its note
+                // hanging: the next job that goes through ends every held note
+                // (`JOB_DISCONTINUITY`). A job posted but finished late is no gap: its notes
+                // reach the plugin, only its audio is played as input.
                 Self::count(&self.shared.skipped_calls, 1);
                 self.void_until = self.w + frames;
-                self.pending_flags &= !JOB_NOTES;
+                self.pending_flags = (self.pending_flags & !JOB_NOTES) | JOB_DISCONTINUITY;
             }
         }
         self.notes.clear();
@@ -471,9 +474,18 @@ impl Effect for SandboxedEffect {
         }
     }
 
-    /// What is in flight plays as input; the plugin itself resets before the next frames.
+    /// What is in flight plays as input; the plugin itself resets before the next frames. A
+    /// Stop (the chain's panic pass) and the start of a render come here: what is in flight is
+    /// cut, not played out, as the in-process reset cuts a tail.
     fn reset(&mut self) {
         self.void_until = self.w;
         self.pending_flags |= JOB_RESET;
+    }
+
+    /// A sample-rate change: what is in flight was made at the old rate, so it is voided and
+    /// the plugin reset as by `reset`. The child keeps the plugin at its load rate.
+    fn reactivate(&mut self, _sample_rate: u32) -> bool {
+        self.reset();
+        true
     }
 }

@@ -135,14 +135,10 @@ pub(super) fn push_tap_events(
     for event in notes {
         let time = event.offset_frames.min(last_frame);
         let channel = event.channel & 0x0F;
+        held.follow_tap(event);
         match event.kind {
             TapKind::NoteOn | TapKind::NoteOff => {
                 let on = event.kind == TapKind::NoteOn;
-                if on {
-                    held.note_on(channel, event.key);
-                } else {
-                    held.note_off(channel, event.key);
-                }
                 let velocity = event.a.clamp(0.0, 127.0) as u8;
                 push_note(list, dialect, event.key, velocity, channel, on, time, 0);
             }
@@ -162,7 +158,6 @@ pub(super) fn push_tap_events(
             }
             TapKind::ControlChange => {
                 let data = [0xB0 | channel, event.key & 0x7F, (event.a as u8) & 0x7F];
-                held.follow_midi(data);
                 push_midi(list, data, time, 0);
             }
             TapKind::PitchBend => {

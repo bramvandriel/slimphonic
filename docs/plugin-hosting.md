@@ -49,9 +49,9 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_sandbox/child.rs` | The child's life: map the block received on fd 0, run the job loop on an audio thread (each job writes the app's values into the controls, then is replayed on the hosted effect as the chain called it: `set_transport`, `set_notes`, `process_with_sidechain`; an echo with a set spin while nothing is hosted), serve requests on the main thread and between them run the plugin's main-thread chores and report what it moved itself (`SharedControls::report`), leave when the socket closes. |
 | `plugin_sandbox/tests.rs` | Test-only: doorbell, block, note-event round trip, echo, `PDEATHSIG` and `kill` tests; the child half is `host_child_entry`; the ignored `bench_sandbox` and `bench_smoke_song_sandboxed`. |
 | `plugin_sandbox/engine_tests.rs` | Test-only: a sandboxed Saturation in the engine on the fake backend against in-process: delay compensation keeps it sample-aligned with an in-process track (freewheeling, so exact), an Export and a Freeze come out bit for bit the same, a child killed before a render fails it by name in about 2 s, one that crashes in an Export fails it at the next check, graph workers 0 to 3 render it as the serial mix. |
-| `plugin_sandbox/failure_tests.rs` | Test-only: the probe's Crash, Hang and Stall in its child: a crash plays the input at the same latency and is named at the next check; a hang is killed 2 to 3 s after its last finished job; a stall counts its late frames, then plays exactly again; in the app a crash shows in the slot and the wrapper bar, stops adding to the dropout counters once flagged, refuses Freeze and Bake, and Restart brings the plugin back, sandboxed, from its last good state. |
+| `plugin_sandbox/failure_tests.rs` | Test-only: the probe's Crash, Hang and Stall in its child: a crash plays the input at the same latency and is named at the next check; a hang is killed 2 to 3 s after its last finished job; a stall counts its late frames, then plays exactly again; in the app a crash shows in the slot and the wrapper bar, stops adding to the dropout counters once flagged, refuses Freeze and Bake, and Restart brings the plugin back, sandboxed, from its last good state; a child killed in the middle of a project save leaves the previous state bytes in the project and in the undo entry of the effect's removal. |
 | `plugin_sandbox/param_tests.rs` | Test-only: a sandboxed plugin's parameters against in-process: Absolute and Add lane automation and a knob moved between calls, exact shifted by `D`; the probe's own edit adopted, an edit older than a value sent since declined, a gestured edit of an adjusted control becoming the base, a rescan re-declaring the controls; a save right after an edit, with no stream, and with the child stopped (the last good state in about 2 s); no allocation or wait with values moving both ways; a full parameter ring skipping. |
-| `plugin_sandbox/proxy_tests.rs` | Test-only: sandboxed plugins against the in-process ones, shifted by `D` (Saturation at 64, 256 and ragged calls, a reset mid-stream, a three-channel stream; Wummsgeber across tempo changes, a seek and loop wraps; a Compressor keyed by a sidechain; the Triadic Synth playing `set_notes`), no allocation or wait over 1,000 blocks with all of it flowing, a full ring of notes skipping, the controls and latency of the reply, `D` growing once with one gap, not counted. |
+| `plugin_sandbox/proxy_tests.rs` | Test-only: sandboxed plugins against the in-process ones, shifted by `D` (Saturation at 64, 256 and ragged calls, a three-channel stream, un-bypass or unmute, unfreeze and Stop playing nothing from before the gap; Wummsgeber across tempo changes, a seek and loop wraps; a Compressor keyed by a sidechain; the Triadic Synth playing `set_notes`), no allocation or wait over 1,000 blocks with all of it flowing, a full ring of notes skipping, a note-on whose note-off fell in refused calls silent one block after the stopped child runs again, no allocation or wait across that gap (`StoppedChild`: a SIGSTOPped child), the controls and latency of the reply, `D` growing once with one gap, not counted. |
 | `plugin_sandbox/bench.rs` | Test-only: the `[sandbox-bench]` rows (parent call, child overhead, doorbell, spawn, misses, loaded); run alone with `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`. `smoke_song`: the smoke song with 16 bundled effects sandboxed, pumped at real-time pace in 256-frame blocks, prints `sandbox_late_frames` (`bench_smoke_song_sandboxed`). |
 | `presets.rs` | `PresetFile`, preset extensions and categories: one JSON file per preset, name-keyed parameters. |
 | `taper.rs` | `Taper`: maps a knob's 0..1 travel onto a parameter's native value. |
@@ -564,8 +564,11 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
   observed, else 1024). It only grows: a call longer than `D` (a JACK quantum changed live) sets
   `D` to its length for the proxy's life and plays its input (not counted: the stream changed, not the child). Frames below `void_until` and frames not back in
   time keep the input in place; the first `D`, the frames in flight at a `reset()` (also
-  sent as the next job's reset flag) and after a `deliver_pending_params()` (a skipped slot),
-  and a call the full rings refused are void. The audio half allocates, locks and waits on
+  sent as the next job's reset flag: a Stop's panic pass and the start of every render, so a
+  Stop cuts what is in flight rather than playing it out, as the in-process reset cuts a tail;
+  `reactivate`, a sample-rate change, does the same) and after a `deliver_pending_params()` (a
+  slot skipped for a bypass, a disabled chain, a mute or a freeze, so un-doing any of them
+  never plays audio from before the gap), and a call the full rings refused are void. The audio half allocates, locks and waits on
   nothing, except in a block with no deadline (below). A stream that is not stereo (cpal opens another channel count when the device offers
   no stereo format) is mapped onto the wire's stereo as `ClapEffect` maps it onto a stereo
   plugin: channels 0 and 1 in (0 twice when mono), left and right back to them and their mean to
@@ -578,7 +581,14 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
   plugin inside the transport (loop range, `tempo_inc`) and the events' offsets. So the output
   is the in-process output `D` frames late, bit for bit, at any call size. A ring of notes
   without room for a call's events (`IN_EVENTS`, four blocks' worth) takes the full-ring path:
-  nothing posted, counted as a skipped call, its frames and notes void. The notes a plugin
+  nothing posted, counted as a skipped call, its frames and notes void. A refused call (either
+  ring) flags the next job that goes through `JOB_DISCONTINUITY`: the child resets the plugin and
+  sends a note-off, at the job's first frame, for every note it holds (a `HeldNotes` the child
+  keeps from the notes it replays, as `ClapEffect` keeps its own), so a note-off lost in the gap
+  leaves no note hanging. Values need no snapshot: a refused walk's values stay pending, so that
+  job carries every one that moved, and a reset keeps a plugin's values; nothing in-process keeps
+  an effect's controller or pitch-bend state, so none is re-sent. A job posted but finished late
+  is no gap: its notes reach the plugin, only its audio plays as input. The notes a plugin
   sends back are meant for a second ring of the same `WireEvent`s (instruments' unit).
 - **Latency and offline.** The slot's latency is the plugin's own plus `D`
   (`SandboxedGui::query_latency`; a grown `D` republishes through `latency_if_due`), so delay
@@ -620,9 +630,12 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
   the controls again (`Request::Controls`) and re-declares each in place (`ControlSpec::apply_to`).
 - **Saving.** `await_param_delivery` waits, while the callback runs, until a job walked after it
   was posted. `save_state` sends `SaveState { after: posted }`; the child saves once that job is
-  done, so the state holds every value the app sent. A reply not back within 2 s gives the last
-  good state (the given one, or the child's right after the load, then every successful save);
-  a late reply is read past by its number.
+  done, so the state holds every value the app sent. A reply not back within 2 s, a child that
+  dies meanwhile, or a refused or unreadable one gives the last good state, so `save_state`
+  never answers `None` for a plugin with state. That cache is the given state at a load (a
+  project open, an undo, Restart), else the child's own right after it, then every successful
+  save; a project save, an autosave and an undo capture (`EffectSlot::save_state`, all through
+  `SandboxedGui::save_state`) each refresh it. A late reply is read past by its number.
 - **Failure.** Each frame's `tick` on `SandboxedGui` runs `Host::check`, which looks once a
   second (`CHECK_INTERVAL`, on the monotonic clock): a child that has exited (`try_wait`) is
   `Crashed`; one with jobs pending whose `done_seq` has not moved for two checks in a row is
@@ -647,8 +660,8 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
 - **Not forwarded yet:** the notes the plugin sends, the plugin's window and the other
   `NativeGui` rows (they keep the trait's defaults: no editor, no text), restarts and a rescan
   that changes the parameter count (the request stays owed in the child), a cleared parameter's
-  automation, readouts and `cpu_load`, `reactivate` (a sample-rate change keeps the child at its
-  load rate). Instruments always load in-process.
+  automation, readouts and `cpu_load`, `reactivate` (a sample-rate change voids and resets, but
+  keeps the child at its load rate). Instruments always load in-process.
 
 ## 13. Diagnosing a live-reported plugin-hosting segfault
 

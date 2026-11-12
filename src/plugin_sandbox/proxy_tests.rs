@@ -219,32 +219,70 @@ fn a_sandboxed_saturation_plays_the_in_process_output_one_pipeline_delay_late() 
     }
 }
 
+/// A gap in the chain's calls as the four ways back from it make one: a skipped slot (bypass,
+/// mute, a disabled chain) gets `deliver_pending_params` instead of `process`; a frozen one too,
+/// and a reset before its next call; a Stop resets the slot between two calls.
+#[derive(Clone, Copy, Debug)]
+enum Gap {
+    UnbypassOrUnmute,
+    Unfreeze,
+    Stop,
+}
+
 #[test]
-fn a_reset_mid_stream_plays_the_frames_in_flight_as_input_then_the_reset_plugin_exactly() {
+fn unfreeze_unmute_unbypass_and_stop_play_no_frames_from_before_the_gap() {
     const DELAY: usize = 256;
-    const RESET_AT: usize = 100 * DELAY;
+    // In calls of `DELAY` frames.
+    const GAP: std::ops::Range<usize> = 100..108;
     let input = signal(300 * DELAY);
-    let reset_at = |effect: &mut Box<dyn Effect>, at: usize, _| {
-        if at == RESET_AT {
-            effect.reset();
-        }
-    };
-    let mut reference = in_process();
-    let expected = render(&mut reference.plugin, &input, &[DELAY], reset_at);
-    let mut loaded = sandboxed(DELAY as u32);
-    let got = render(&mut loaded.plugin, &input, &[DELAY], |e, at, frames| {
-        proxy(e).settle();
-        reset_at(e, at, frames);
-    });
-    assert_shifted(&input, &expected, &got, DELAY, |t| {
-        t < DELAY || (RESET_AT..RESET_AT + DELAY).contains(&t)
-    });
-    let proxy = proxy(&mut loaded.plugin);
-    assert_eq!(
-        (proxy.late_frames(), proxy.skipped_calls()),
-        (0, 0),
-        "priming and a reset play input but lose nothing"
-    );
+    for gap in [Gap::UnbypassOrUnmute, Gap::Unfreeze, Gap::Stop] {
+        let skips = !matches!(gap, Gap::Stop);
+        let resets = !matches!(gap, Gap::UnbypassOrUnmute);
+        // Whether the chain calls `process` in call `call`, after what it does before.
+        let chain = |effect: &mut Box<dyn Effect>, call: usize| {
+            if skips && GAP.contains(&call) {
+                effect.deliver_pending_params();
+                return false;
+            }
+            if resets && call == GAP.end {
+                effect.reset();
+            }
+            true
+        };
+        let run = |effect: &mut Box<dyn Effect>, settle: bool| {
+            let mut out = Vec::with_capacity(input.len());
+            for (call, chunk) in input.chunks(DELAY * CHANNELS).enumerate() {
+                let mut buffer = chunk.to_vec();
+                if settle {
+                    proxy(effect).settle();
+                }
+                crate::lock::as_audio_thread(|| {
+                    if chain(effect, call) {
+                        effect.process(&mut buffer, CHANNELS, RATE);
+                    }
+                });
+                out.extend_from_slice(&buffer);
+            }
+            out
+        };
+        let expected = run(&mut in_process().plugin, false);
+        let mut loaded = sandboxed(DELAY as u32);
+        let got = run(&mut loaded.plugin, true);
+        // What was in flight when the gap began is void, never played after it; then the
+        // plugin's fresh output, exactly.
+        let (gap_start, gap_end) = (GAP.start * DELAY, GAP.end * DELAY);
+        assert_shifted(&input, &expected, &got, DELAY, |t| {
+            t < DELAY
+                || (skips && (gap_start..gap_end).contains(&t))
+                || (gap_end..gap_end + DELAY).contains(&t)
+        });
+        let proxy = proxy(&mut loaded.plugin);
+        assert_eq!(
+            (proxy.late_frames(), proxy.skipped_calls()),
+            (0, 0),
+            "{gap:?}: a gap plays input but loses nothing"
+        );
+    }
 }
 
 #[test]
@@ -540,6 +578,164 @@ fn a_sandboxed_note_port_plugin_plays_the_notes_set_notes_handed_it_exactly() {
         },
     );
     assert!(expected.iter().any(|x| *x != 0.0), "the notes sound");
+}
+
+/// The host child behind a main-thread half, stopped (SIGSTOP) until this drops: it finishes
+/// nothing meanwhile, as a child the scheduler starves.
+#[cfg(target_os = "linux")]
+pub(super) struct StoppedChild(pub i32);
+
+#[cfg(target_os = "linux")]
+impl StoppedChild {
+    /// Returns once the child has stopped: `kill` returns before it does, and under load it
+    /// could still finish a job.
+    pub(super) fn stop(pid: i32) -> Self {
+        // SAFETY: a signal to our own child.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+        let mut status = 0;
+        // SAFETY: our own child; `WUNTRACED` returns its stop without reaping it.
+        assert_eq!(
+            unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) },
+            pid
+        );
+        assert!(libc::WIFSTOPPED(status));
+        Self(pid)
+    }
+
+    pub(super) fn of(loaded: &mut Instantiated<Box<dyn Effect>>) -> Self {
+        let gui = loaded
+            .native_gui
+            .as_deref_mut()
+            .expect("a main-thread half");
+        Self::stop(gui.as_sandboxed_mut().unwrap().host().id() as i32)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for StoppedChild {
+    fn drop(&mut self) {
+        // SAFETY: as in `stop`; a child killed meanwhile ignores it.
+        unsafe { libc::kill(self.0, libc::SIGCONT) };
+    }
+}
+
+fn note(kind: TapKind, key: u8) -> TapEvent {
+    TapEvent {
+        kind,
+        key,
+        channel: 0,
+        note_id: -1,
+        a: 100.0,
+        b: 0.0,
+        offset_frames: 0,
+    }
+}
+
+/// The Triadic Synth (loaded as an effect, as above) holds a note whose note-off falls in calls
+/// the full rings refused while its child was stopped. Once the child runs again, the next job
+/// ends the note and resets the plugin, so the first frames it makes after the gap are silent.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_note_on_stalled_across_its_note_off_is_silent_one_block_after_the_child_recovers() {
+    const DELAY: usize = 256;
+    let source = bundled(
+        "slimphonic_triadic_synth",
+        "triadic_synth.clap",
+        crate::BUNDLED_TRIADIC_SYNTH_ID,
+    );
+    let mut loaded = sandboxed_of(&source, DELAY as u32, None);
+    let call = |effect: &mut Box<dyn Effect>, notes: &[TapEvent]| {
+        let mut buffer = vec![0.0; DELAY * CHANNELS];
+        crate::lock::as_audio_thread(|| {
+            effect.set_notes(notes);
+            effect.process(&mut buffer, CHANNELS, RATE);
+        });
+        buffer
+    };
+    let quiet = crate::plugin_sleep::is_quiet;
+    call(&mut loaded.plugin, &[note(TapKind::NoteOn, 60)]);
+    proxy(&mut loaded.plugin).settle();
+    assert!(!quiet(&call(&mut loaded.plugin, &[])), "the note sounds");
+
+    let stopped = StoppedChild::of(&mut loaded);
+    let mut calls = 0;
+    while proxy(&mut loaded.plugin).skipped_calls() == 0 {
+        assert!(
+            calls <= super::wire::RING_FRAMES / DELAY,
+            "the rings never filled"
+        );
+        call(&mut loaded.plugin, &[]);
+        calls += 1;
+    }
+    call(&mut loaded.plugin, &[note(TapKind::NoteOff, 60)]);
+    call(&mut loaded.plugin, &[]);
+    assert_eq!(
+        proxy(&mut loaded.plugin).skipped_calls(),
+        3,
+        "the note-off was lost"
+    );
+    drop(stopped);
+    proxy(&mut loaded.plugin).settle();
+
+    // This call's job goes through; what it plays is the last refused call's frames (void).
+    assert!(quiet(&call(&mut loaded.plugin, &[])));
+    for i in 0..8 {
+        proxy(&mut loaded.plugin).settle();
+        assert!(
+            quiet(&call(&mut loaded.plugin, &[])),
+            "block {i} after the gap"
+        );
+    }
+}
+
+/// Calls refused while the child is stopped, then the job carrying the gap once it runs again:
+/// the audio half allocates, frees and waits on nothing through either.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_discontinuity_allocates_frees_and_waits_on_nothing_on_the_audio_thread() {
+    const FRAMES: usize = 256;
+    let mut loaded = sandboxed(FRAMES as u32);
+    let input = signal(FRAMES);
+    let mut buffer = input.clone();
+    let notes = [note(TapKind::NoteOn, 60), note(TapKind::NoteOff, 61)];
+    let mut call = |effect: &mut Box<dyn Effect>| {
+        buffer.copy_from_slice(&input);
+        crate::lock::as_audio_thread(|| {
+            effect.set_notes(&notes);
+            effect.process(&mut buffer, CHANNELS, RATE);
+        });
+    };
+    for _ in 0..8 {
+        call(&mut loaded.plugin);
+    }
+    let counts = || {
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        )
+    };
+    let stopped = StoppedChild::of(&mut loaded);
+    let before = counts();
+    let started = Instant::now();
+    while proxy(&mut loaded.plugin).skipped_calls() < 3 {
+        call(&mut loaded.plugin);
+    }
+    let refusing = started.elapsed();
+    assert_eq!(counts(), before, "refused calls");
+    drop(stopped);
+    proxy(&mut loaded.plugin).settle();
+    let before = counts();
+    let started = Instant::now();
+    for _ in 0..100 {
+        call(&mut loaded.plugin);
+    }
+    assert_eq!(
+        counts(),
+        before,
+        "the job carrying the gap and the calls after it"
+    );
+    let took = refusing + started.elapsed();
+    assert!(took < Duration::from_secs(1), "a call waited: {took:?}");
 }
 
 #[test]

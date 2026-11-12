@@ -46,6 +46,20 @@ pub struct TapEvent {
 }
 
 impl TapEvent {
+    /// The note-off that ends a held note at a block's first frame, for a note whose own
+    /// note-off will not come (a muted or rerouted source, a gap in a sandboxed plugin's jobs).
+    pub fn release(channel: u8, key: u8) -> Self {
+        Self {
+            kind: TapKind::NoteOff,
+            key,
+            channel,
+            note_id: -1,
+            a: 0.0,
+            b: 0.0,
+            offset_frames: 0,
+        }
+    }
+
     /// Hands the event to `instrument` as the scheduler would have.
     #[cfg(test)]
     pub fn replay(&self, instrument: &mut dyn Instrument) {

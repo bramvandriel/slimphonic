@@ -229,15 +229,7 @@ impl NoteInput {
                 if !admit(self.due.len(), NOTE_BLOCK_CAPACITY, EventClass::Release) {
                     return;
                 }
-                self.due.push(TapEvent {
-                    kind: TapKind::NoteOff,
-                    key,
-                    channel,
-                    note_id: -1,
-                    a: 0.0,
-                    b: 0.0,
-                    offset_frames: 0,
-                });
+                self.due.push(TapEvent::release(channel, key));
             });
         }
         let block_end = b.frame_clock + b.frames as u64;

@@ -134,6 +134,7 @@ fn every_kind_of_note_event_crosses_the_block_unchanged_including_across_the_rin
             "post {i}"
         );
         let job = wire.next_job().unwrap();
+        back.clear();
         wire.read_events(&job, &mut back);
         assert_eq!(back, notes, "post {i}");
         wire.finish(&job);
