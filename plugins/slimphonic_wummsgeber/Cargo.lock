@@ -9,6 +9,9 @@ version = "0.1.0"
 [[package]]
 name = "biquad"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "clap_abi"
@@ -19,6 +22,7 @@ name = "clap_plugin_support"
 version = "0.1.0"
 dependencies = [
  "clap_abi",
+ "decibel",
 ]
 
 [[package]]
@@ -41,6 +45,10 @@ name = "curve"
 version = "0.1.0"
 
 [[package]]
+name = "decibel"
+version = "0.1.0"
+
+[[package]]
 name = "slimphonic_wummsgeber"
 version = "0.1.0"
 dependencies = [
@@ -58,4 +66,5 @@ name = "wummsgeber_core"
 version = "0.1.0"
 dependencies = [
  "curve",
+ "decibel",
 ]

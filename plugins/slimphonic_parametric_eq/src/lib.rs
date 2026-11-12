@@ -656,7 +656,7 @@ impl AudioState {
             }
             self.crossfade_remaining = self.crossfade_remaining.saturating_sub(n);
         }
-        let out_gain = db_to_linear(shared.output_gain_db.get());
+        let out_gain = decibel::db_to_gain(shared.output_gain_db.get());
         if out_gain != 1.0 {
             for i in 0..n {
                 out_l[i] *= out_gain;
@@ -892,10 +892,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // calling until input returns.
         CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
     })
-}
-
-fn db_to_linear(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
 }
 
 // clap.latency

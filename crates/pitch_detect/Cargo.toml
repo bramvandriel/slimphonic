@@ -6,6 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+decibel = { path = "../decibel" }
 fft = { path = "../fft" }
 
 # Standalone workspace root, like the other crates.

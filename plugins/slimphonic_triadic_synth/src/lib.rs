@@ -344,8 +344,8 @@ impl AudioState {
             note_stack: NoteStack::default(),
             mono_voice: None,
             poly_glide_from: None,
-            output_gain: balance::db_to_gain(balance::DEFAULT_OUTPUT_GAIN_DB),
-            output_gain_follow: balance::db_to_gain(balance::DEFAULT_OUTPUT_GAIN_DB),
+            output_gain: decibel::db_to_gain_f64(balance::DEFAULT_OUTPUT_GAIN_DB),
+            output_gain_follow: decibel::db_to_gain_f64(balance::DEFAULT_OUTPUT_GAIN_DB),
         }
     }
 
@@ -434,7 +434,7 @@ impl AudioState {
         self.note_stack.clear();
         self.mono_voice = None;
         self.poly_glide_from = None;
-        let output_gain = balance::db_to_gain(self.p[PARAM_OUTPUT_GAIN]);
+        let output_gain = decibel::db_to_gain_f64(self.p[PARAM_OUTPUT_GAIN]);
         self.output_gain = output_gain;
         self.output_gain_follow = output_gain;
     }

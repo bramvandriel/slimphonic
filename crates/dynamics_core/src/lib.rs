@@ -547,7 +547,7 @@ pub struct DynamicsProcessor {
 
 /// One channel's result from [`DynamicsProcessor::process_stereo`]: the
 /// smoothed reduction in dB (`<= 0`) and as a linear
-/// multiplier, so no call site inlines `10f32.powf(db/20.0)`.
+/// multiplier, so no call site converts it again.
 #[derive(Clone, Copy, Debug)]
 pub struct ChannelGain {
     pub gain_db: f32,
@@ -568,7 +568,7 @@ impl DynamicsProcessor {
             fast_start_samples: 0,
             fast_start_divisor: 1.0,
             attack_secs: 0.01,
-            linked_level_db: linear_to_db(0.0),
+            linked_level_db: level_db(0.0),
         }
     }
 
@@ -640,7 +640,7 @@ impl DynamicsProcessor {
         self.envelope_r.reset();
         self.sidechain_filter_l.reset();
         self.sidechain_filter_r.reset();
-        self.linked_level_db = linear_to_db(0.0);
+        self.linked_level_db = level_db(0.0);
     }
 
     /// The louder channel's detected, linked level in dB (what the gain
@@ -663,7 +663,7 @@ impl DynamicsProcessor {
         let level_l = self.detector_l.process(filtered_l);
         let level_r = self.detector_r.process(filtered_r);
         let (linked_l, linked_r) = link_levels(level_l, level_r, self.stereo_link);
-        let (level_l_db, level_r_db) = (linear_to_db(linked_l), linear_to_db(linked_r));
+        let (level_l_db, level_r_db) = (level_db(linked_l), level_db(linked_r));
         self.linked_level_db = level_l_db.max(level_r_db);
         let target_l = self.computer.gain_db(level_l_db);
         let target_r = self.computer.gain_db(level_r_db);
@@ -682,11 +682,11 @@ impl DynamicsProcessor {
         (
             ChannelGain {
                 gain_db: smoothed_l,
-                gain_linear: db_to_linear(smoothed_l),
+                gain_linear: decibel::db_to_gain(smoothed_l),
             },
             ChannelGain {
                 gain_db: smoothed_r,
-                gain_linear: db_to_linear(smoothed_r),
+                gain_linear: decibel::db_to_gain(smoothed_r),
             },
         )
     }
@@ -701,7 +701,7 @@ impl DynamicsProcessor {
         let level_l = self.detector_l.process(filtered_l);
         let level_r = self.detector_r.process(filtered_r);
         let (linked_l, linked_r) = link_levels(level_l, level_r, self.stereo_link);
-        (linear_to_db(linked_l), linear_to_db(linked_r))
+        (level_db(linked_l), level_db(linked_r))
     }
 
     /// Smooths caller-supplied target gains through the envelope
@@ -716,11 +716,11 @@ impl DynamicsProcessor {
         (
             ChannelGain {
                 gain_db: smoothed_l,
-                gain_linear: db_to_linear(smoothed_l),
+                gain_linear: decibel::db_to_gain(smoothed_l),
             },
             ChannelGain {
                 gain_db: smoothed_r,
-                gain_linear: db_to_linear(smoothed_r),
+                gain_linear: decibel::db_to_gain(smoothed_r),
             },
         )
     }
@@ -817,18 +817,10 @@ impl Default for TruePeakDetector {
     }
 }
 
-/// `linear <= 0` maps to a large finite negative, never
-/// `NEG_INFINITY`, so a knee computation can't produce `NaN`.
-pub fn linear_to_db(linear: f32) -> f32 {
-    if linear <= 0.0 {
-        -300.0
-    } else {
-        20.0 * linear.log10()
-    }
-}
-
-pub fn db_to_linear(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
+/// A detector level in dB, silence at -300 rather than `-inf`, so a knee
+/// computation can't produce `NaN`.
+pub fn level_db(linear: f32) -> f32 {
+    decibel::gain_to_db_floored(linear, -300.0)
 }
 
 #[cfg(test)]
@@ -1147,20 +1139,6 @@ mod tests {
         assert!(peak_out < peak_in * 0.2, "expected a 50Hz tone through a 1kHz high-pass to be substantially attenuated, in={peak_in} out={peak_out}");
     }
 
-    // --- linear_to_db / db_to_linear round-trip -----------------------------
-
-    #[test]
-    fn db_linear_round_trips() {
-        for db in [-40.0_f32, -12.0, -6.0, 0.0, 6.0] {
-            let round_tripped = linear_to_db(db_to_linear(db));
-            assert!(
-                (round_tripped - db).abs() < 1e-3,
-                "got {round_tripped} for {db}dB"
-            );
-        }
-        assert_eq!(db_to_linear(0.0), 1.0);
-    }
-
     // --- LookaheadBuffer --------------------------------------------------
 
     #[test]
@@ -1242,7 +1220,7 @@ mod tests {
             (gl.gain_db - gr.gain_db).abs() < 1e-3,
             "identical input on both channels should reduce identically"
         );
-        assert!((gl.gain_linear - db_to_linear(gl.gain_db)).abs() < 1e-5);
+        assert!((gl.gain_linear - decibel::db_to_gain(gl.gain_db)).abs() < 1e-5);
     }
 
     #[test]
@@ -1262,9 +1240,9 @@ mod tests {
         let mut p = DynamicsProcessor::new(GainMode::Compress, sample_rate);
         p.stereo_link = 0.0;
         p.process_stereo(0.1, 0.5);
-        assert!((p.linked_level_db() - linear_to_db(0.5)).abs() < 1e-3);
+        assert!((p.linked_level_db() - level_db(0.5)).abs() < 1e-3);
         p.reset();
-        assert_eq!(p.linked_level_db(), linear_to_db(0.0));
+        assert_eq!(p.linked_level_db(), level_db(0.0));
     }
 
     // --- The RMS detector's bias-corrected start ------------------------
@@ -1299,7 +1277,7 @@ mod tests {
                 let level = d.process(s);
                 let allowed = if i >= 96 { from_2_ms } else { from_1_ms };
                 if i >= 48 {
-                    let error = linear_to_db(level) - linear_to_db(true_rms);
+                    let error = level_db(level) - level_db(true_rms);
                     assert!(error.abs() < allowed, "{error} dB at sample {i}");
                 }
             }
@@ -1318,7 +1296,7 @@ mod tests {
         for i in 0..480 {
             let level = d.process(0.3);
             if i >= 48 {
-                assert!((linear_to_db(level) - linear_to_db(0.3)).abs() < 0.1);
+                assert!((level_db(level) - level_db(0.3)).abs() < 0.1);
             }
         }
     }

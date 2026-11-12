@@ -9,6 +9,9 @@ version = "0.1.0"
 [[package]]
 name = "biquad"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "clap_abi"
@@ -19,6 +22,7 @@ name = "clap_plugin_support"
 version = "0.1.0"
 dependencies = [
  "clap_abi",
+ "decibel",
 ]
 
 [[package]]
@@ -31,6 +35,10 @@ dependencies = [
 
 [[package]]
 name = "curve"
+version = "0.1.0"
+
+[[package]]
+name = "decibel"
 version = "0.1.0"
 
 [[package]]
@@ -47,6 +55,7 @@ dependencies = [
  "clap_plugin_support",
  "clap_test_host",
  "curve",
+ "decibel",
  "mix_law",
  "waveshaping",
 ]

@@ -160,7 +160,7 @@ pub(crate) fn gain_linear(db: f32) -> f32 {
     if db <= MIN_GAIN_DB {
         0.0
     } else {
-        10f32.powf(db.min(MAX_GAIN_DB) / 20.0)
+        decibel::db_to_gain(db.min(MAX_GAIN_DB))
     }
 }
 

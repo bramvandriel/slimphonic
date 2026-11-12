@@ -26,6 +26,7 @@ look, not one large file.
 | `crates/compressor/` | A small stereo-linked VCA-style bus compressor with a mix knob; the Drum Kit's "glue". |
 | `crates/crossover/` | Linkwitz-Riley 4th-order crossover splitting into in-phase low and high bands (`Lr4Crossover`, `StereoLr4`). |
 | `crates/curve/` | A reusable free-draw curve: sorted points with per-segment tension, monotonic in time (`CurvePoint`, `interpolate`). |
+| `crates/decibel/` | The one dB/gain conversion: `db_to_gain` / `gain_to_db` (and `_f64`), `gain_to_db_floored`; `-inf` dB is gain 0, gain 0 is `-inf` dB. |
 | `crates/delay_line/` | Delay primitives: `DelayLine`, `FirstOrderAllpass` and `Lfo`, shared by the Delay and Reverb. |
 | `crates/dither/` | Triangular-PDF dither noise (`TpdfDither`) for the Limiter's Dither toggle, and `NoiseShapedQuantiser` (TPDF plus Wannamaker's 9-tap F-weighted error feedback) for 16-bit export. |
 | `crates/ducker/` | The wet-signal ducker the Reverb and the Delay share (`Ducker`, `DuckSettings`, the Duck Amount/Attack/Release ranges): a peak detector on the dry input sets the depth, Attack and Release move the gain linearly in dB. |
@@ -148,6 +149,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `sine_fade` is the clip fades' one-value curve (a window on one sine wave:
   sin at +1, the steepest S at +-0.5, the line at 0, the end of a cosine at -1)
   and `sine_fade_mirror` the gain the clip below keeps under it.
+- `decibel` — the one amplitude dB/gain pair, never inline `10f32.powf(db / 20.0)` or
+  `20.0 * g.log10()`; a caller that must not see `-inf` uses `gain_to_db_floored` with its own
+  named floor (`dynamics_core::level_db`, `sfz::amplitude_to_db`).
 - `delay_line` — the circular-buffer/fractional-delay primitive behind
   the Delay plugin's own taps *and* the Reverb's FDN tank.
 - `ducker` — the Reverb's and the Delay's Duck Amount/Attack/Release: `Ducker::next_gain` takes

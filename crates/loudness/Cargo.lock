@@ -5,10 +5,18 @@ version = 4
 [[package]]
 name = "biquad"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
+
+[[package]]
+name = "decibel"
+version = "0.1.0"
 
 [[package]]
 name = "loudness"
 version = "0.1.0"
 dependencies = [
  "biquad",
+ "decibel",
 ]

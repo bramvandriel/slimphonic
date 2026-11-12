@@ -126,7 +126,7 @@ impl Ducker {
         self.gain = self.gain_end;
         let amount = s.amount_db.max(0.0);
         let target = if amount > 0.0 {
-            let level_db = 20.0 * self.level.max(1e-9).log10();
+            let level_db = decibel::gain_to_db(self.level);
             -amount * duck_depth_fraction(level_db)
         } else {
             0.0
@@ -149,7 +149,7 @@ impl Ducker {
         self.gain_end = if self.gain_db == 0.0 {
             1.0
         } else {
-            10f32.powf(self.gain_db / 20.0)
+            decibel::db_to_gain(self.gain_db)
         };
         self.step = (self.gain_end - self.gain) / DUCK_CONTROL_INTERVAL as f32;
     }

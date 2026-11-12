@@ -64,11 +64,7 @@ impl Compressor {
         let dry_r = *r;
 
         let peak = dry_l.abs().max(dry_r.abs());
-        let input_db = if peak > 0.0 {
-            (20.0 * peak.log10()).max(SILENCE_FLOOR_DB)
-        } else {
-            SILENCE_FLOOR_DB
-        };
+        let input_db = decibel::gain_to_db_floored(peak, SILENCE_FLOOR_DB);
 
         // Attack while rising toward a louder input, release while falling.
         let coeff = if input_db > self.envelope_db {
@@ -81,7 +77,7 @@ impl Compressor {
         let ratio = ratio.max(1.0);
         let over_db = (self.envelope_db - threshold_db).max(0.0);
         let gain_reduction_db = over_db - over_db / ratio;
-        let gain = 10f32.powf((makeup_db - gain_reduction_db) / 20.0);
+        let gain = decibel::db_to_gain(makeup_db - gain_reduction_db);
 
         let wet_l = dry_l * gain;
         let wet_r = dry_r * gain;

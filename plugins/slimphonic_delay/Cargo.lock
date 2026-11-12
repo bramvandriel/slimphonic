@@ -9,6 +9,9 @@ version = "0.1.0"
 [[package]]
 name = "biquad"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "clap_abi"
@@ -19,6 +22,7 @@ name = "clap_plugin_support"
 version = "0.1.0"
 dependencies = [
  "clap_abi",
+ "decibel",
 ]
 
 [[package]]
@@ -34,12 +38,19 @@ name = "curve"
 version = "0.1.0"
 
 [[package]]
+name = "decibel"
+version = "0.1.0"
+
+[[package]]
 name = "delay_line"
 version = "0.1.0"
 
 [[package]]
 name = "ducker"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "mix_law"
@@ -54,6 +65,7 @@ dependencies = [
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",
+ "decibel",
  "delay_line",
  "ducker",
  "mix_law",

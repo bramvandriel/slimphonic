@@ -22,6 +22,9 @@ dependencies = [
 [[package]]
 name = "biquad"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "bitflags"
@@ -50,6 +53,7 @@ name = "clap_plugin_support"
 version = "0.1.0"
 dependencies = [
  "clap_abi",
+ "decibel",
 ]
 
 [[package]]
@@ -63,6 +67,9 @@ dependencies = [
 [[package]]
 name = "compressor"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "core_detect"
@@ -82,6 +89,10 @@ name = "curve"
 version = "0.1.0"
 
 [[package]]
+name = "decibel"
+version = "0.1.0"
+
+[[package]]
 name = "delay_line"
 version = "0.1.0"
 
@@ -90,6 +101,7 @@ name = "dynamics_core"
 version = "0.1.0"
 dependencies = [
  "biquad",
+ "decibel",
  "delay_line",
  "resampling",
 ]
@@ -167,6 +179,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 name = "sample_asset"
 version = "0.1.0"
 dependencies = [
+ "decibel",
  "resampling",
 ]
 
@@ -194,6 +207,7 @@ dependencies = [
  "clap_test_host",
  "compressor",
  "crossover",
+ "decibel",
  "resampling",
  "rt_handoff",
  "sample_asset",
@@ -392,6 +406,7 @@ name = "transient_core"
 version = "0.1.0"
 dependencies = [
  "crossover",
+ "decibel",
  "dynamics_core",
  "mix_law",
  "warmth",

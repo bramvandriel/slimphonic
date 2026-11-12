@@ -49,8 +49,8 @@ use clap_plugin_support::{
     SegmentWalker,
 };
 use dynamics_core::{
-    amount_to_ratio, db_to_linear, linear_to_db, ChannelGain, DetectorMode, DynamicsProcessor,
-    GainComputer, GainMode, LookaheadBuffer,
+    amount_to_ratio, level_db, ChannelGain, DetectorMode, DynamicsProcessor, GainComputer,
+    GainMode, LookaheadBuffer,
 };
 use std::ffi::{c_char, c_void, CStr};
 
@@ -424,8 +424,9 @@ impl AudioState {
                 param(PARAM_KNEE),
             )
         };
-        self.makeup.set_target(db_to_linear(makeup));
-        self.output.set_target(db_to_linear(param(PARAM_OUTPUT)));
+        self.makeup.set_target(decibel::db_to_gain(makeup));
+        self.output
+            .set_target(decibel::db_to_gain(param(PARAM_OUTPUT)));
         let mix = param(PARAM_MIX) / 100.0;
         self.mix.follow(mix);
 
@@ -666,7 +667,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
         shared.last_gain_reduction_db.set(gain_reduction_db);
         shared.last_input_level_db.set(input_level_db);
-        shared.last_makeup_db.set(linear_to_db(makeup));
+        shared.last_makeup_db.set(level_db(makeup));
 
         // Once the gain is back at rest (no reduction), quiet in and out is
         // all the host needs to stop calling; asleep mid-release, it would

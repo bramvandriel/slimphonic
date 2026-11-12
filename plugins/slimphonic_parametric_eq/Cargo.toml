@@ -11,6 +11,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+decibel = { path = "../../crates/decibel" }
 biquad = { path = "../../crates/biquad" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }

@@ -498,7 +498,7 @@ impl AudioState {
         if loop_gain >= 1.0 {
             return INFINITE_TAIL;
         }
-        let build_up_db = -20.0 * (1.0 - loop_gain).log10();
+        let build_up_db = -decibel::gain_to_db_f64(1.0 - loop_gain);
         match passes_to_fall(loop_gain, TAIL_FALL_DB + build_up_db) {
             Some(passes) => tail_frames(
                 (passes + 1) as f64 * delay_s + TAIL_MARGIN_S + diffuser_ring_s(diffusion),

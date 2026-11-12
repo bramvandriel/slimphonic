@@ -385,11 +385,6 @@ pub(crate) fn tone_shelf_coeffs(tone: f32, sample_rate: f32) -> (BiquadCoeffs, B
     (lo, hi)
 }
 
-/// dB/linear conversions for Drive/Output/Punish.
-pub(crate) fn db_to_linear(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
-}
-
 /// Fixed extra drive when Punish is engaged (Decapitator's button); a
 /// by-ear starting point.
 pub(crate) const PUNISH_EXTRA_DRIVE_DB: f32 = 8.0;
@@ -469,12 +464,6 @@ mod tests {
             (last - 0.3536).abs() < 0.01,
             "expected RMS follower to converge near 0.3536 for a 0.5-amplitude sine, got {last}"
         );
-    }
-
-    #[test]
-    fn db_to_linear_is_unity_at_zero_db() {
-        assert!((db_to_linear(0.0) - 1.0).abs() < 1e-6);
-        assert!(db_to_linear(20.0) > 9.9 && db_to_linear(20.0) < 10.1);
     }
 
     #[test]

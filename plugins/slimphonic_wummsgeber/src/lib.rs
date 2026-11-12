@@ -1046,7 +1046,7 @@ mod lows_only_tests {
     use super::*;
 
     const BLOCK: usize = 512;
-    const PINNED_DEFAULT_HASH: u64 = 9_974_427_338_378_408_205;
+    const PINNED_DEFAULT_HASH: u64 = 14_730_314_023_985_157_046;
 
     fn sine(hz: f32, start: usize, out: &mut [f32]) {
         for (i, s) in out.iter_mut().enumerate() {

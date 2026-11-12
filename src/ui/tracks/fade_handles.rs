@@ -256,11 +256,7 @@ pub(crate) fn shifted_gain_db(db: f32, delta: f32) -> f32 {
 
 /// A linear clip gain in dB, the bottom of the range for silence.
 fn linear_to_db(gain: f32) -> f32 {
-    if gain <= 0.0 {
-        crate::clip_mix::MIN_GAIN_DB
-    } else {
-        (20.0 * gain.log10()).clamp(crate::clip_mix::MIN_GAIN_DB, crate::clip_mix::MAX_GAIN_DB)
-    }
+    decibel::gain_to_db(gain).clamp(crate::clip_mix::MIN_GAIN_DB, crate::clip_mix::MAX_GAIN_DB)
 }
 
 /// The gain as shown beside the semicircle and in the Status bar: "Gain −3.5 dB",

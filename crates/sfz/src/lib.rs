@@ -304,13 +304,9 @@ impl SfzRegion {
     }
 }
 
-/// A linear amplitude in dB, -144 for silence.
+/// A linear amplitude in dB, -144 for silence (the dB sums in `gain_db` stay finite).
 pub fn amplitude_to_db(amplitude: f32) -> f32 {
-    if amplitude > 0.0 {
-        20.0 * amplitude.log10()
-    } else {
-        -144.0
-    }
+    decibel::gain_to_db_floored(amplitude, -144.0)
 }
 
 /// `points` (sorted) linearly interpolated at `v`, with 0 at 0 and 1 at

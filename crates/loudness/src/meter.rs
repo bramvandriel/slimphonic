@@ -225,9 +225,5 @@ impl LoudnessMeter {
 }
 
 fn to_db(linear: f32) -> f64 {
-    if linear <= 0.0 {
-        f64::NEG_INFINITY
-    } else {
-        20.0 * (linear as f64).log10()
-    }
+    decibel::gain_to_db_f64(f64::from(linear))
 }

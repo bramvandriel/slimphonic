@@ -70,7 +70,7 @@ pub fn detect_root(mono: &[f32], sample_rate: u32) -> Option<Detected> {
     if peak < 1e-6 {
         return None;
     }
-    let floor = peak * 10f32.powf(START_DB / 20.0);
+    let floor = peak * decibel::db_to_gain(START_DB);
     let first = rms.iter().position(|&r| r >= floor)?;
     let count = (((ANALYSED_SECONDS * sr) as usize).saturating_sub(WINDOW) / hop + 1)
         .min(rms.len() - first);

@@ -72,7 +72,7 @@ pub(crate) fn run_direct(
         .map(|(i, &x)| {
             let d = detector.map_or(x, |d| d[i]);
             let f = state.frame((x, x), (d, d));
-            (f.out.0, dynamics_core::linear_to_db(f.makeup))
+            (f.out.0, dynamics_core::level_db(f.makeup))
         })
         .unzip()
 }

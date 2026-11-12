@@ -517,7 +517,7 @@ fn run_with(
     }
     let gain_db = plan_gain(request.normalise, result.measured, &mut result);
     result.gain_db = gain_db;
-    let master_gain = 10f64.powf(gain_db / 20.0) as f32;
+    let master_gain = decibel::db_to_gain_f64(gain_db) as f32;
 
     let outputs = inputs
         .master

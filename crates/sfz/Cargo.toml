@@ -5,6 +5,9 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[dependencies]
+decibel = { path = "../decibel" }
+
 # Standalone workspace root: referenced by path from the main binary and
 # from the bundled plugins, which are separate Cargo projects.
 [workspace]

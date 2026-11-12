@@ -9,6 +9,9 @@ version = "0.1.0"
 [[package]]
 name = "biquad"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "crossover"
@@ -22,6 +25,10 @@ name = "curve"
 version = "0.1.0"
 
 [[package]]
+name = "decibel"
+version = "0.1.0"
+
+[[package]]
 name = "delay_line"
 version = "0.1.0"
 
@@ -30,6 +37,7 @@ name = "dynamics_core"
 version = "0.1.0"
 dependencies = [
  "biquad",
+ "decibel",
  "delay_line",
  "resampling",
 ]
@@ -69,6 +77,7 @@ version = "0.1.0"
 dependencies = [
  "alloc_counter",
  "crossover",
+ "decibel",
  "dynamics_core",
  "mix_law",
  "warmth",

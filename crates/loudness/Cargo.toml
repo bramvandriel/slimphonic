@@ -10,4 +10,5 @@ publish = false
 [workspace]
 
 [dependencies]
+decibel = { path = "../decibel" }
 biquad = { path = "../biquad" }

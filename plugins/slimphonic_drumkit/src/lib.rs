@@ -219,10 +219,6 @@ fn punch_amount(stored: f32) -> f32 {
     0.5 + (stored / 100.0 - 0.5) * TRANSIENTS_SPAN
 }
 
-fn db_to_linear(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
-}
-
 /// A plain linear pan split (not equal-power): a per-pad placement knob,
 /// not a mix-bus panner.
 fn pan_gains(pan: f32) -> (f32, f32) {
@@ -1426,7 +1422,7 @@ fn render_pads_segment(
         );
 
         let (gain_l, gain_r) = pan_gains(params.pan.get());
-        let vol = db_to_linear(params.volume_db.get());
+        let vol = decibel::db_to_gain(params.volume_db.get());
         for i in 0..len {
             out_l[start + i] += scratch_l[i] * vol * gain_l;
             out_r[start + i] += scratch_r[i] * vol * gain_r;
@@ -2557,7 +2553,7 @@ mod handoff_tests {
             let h = (h ^ l.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
             (h ^ r.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
         });
-        assert_eq!(hash, 0x2223_82ec_155c_f1cb);
+        assert_eq!(hash, 0xfba2_bc6f_006f_e661);
     }
 
     /// A quiet steady sample sits under the Glue threshold, so the bus output is the

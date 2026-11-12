@@ -20,7 +20,7 @@ pub fn k_weighting_coeffs(sample_rate: f64) -> [([f64; 3], [f64; 3]); 2] {
     const SHELF_GAIN_DB: f64 = 3.999843853973347;
     const SHELF_Q: f64 = 0.7071752369554196;
     let k = (PI * SHELF_HZ / fs).tan();
-    let vh = 10f64.powf(SHELF_GAIN_DB / 20.0);
+    let vh = decibel::db_to_gain_f64(SHELF_GAIN_DB);
     let vb = vh.powf(0.4996667741545416);
     let a0 = 1.0 + k / SHELF_Q + k * k;
     let shelf = (

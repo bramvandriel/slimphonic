@@ -11,4 +11,9 @@ name = "clap_plugin_support"
 version = "0.1.0"
 dependencies = [
  "clap_abi",
+ "decibel",
 ]
+
+[[package]]
+name = "decibel"
+version = "0.1.0"

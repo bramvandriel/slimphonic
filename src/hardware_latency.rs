@@ -271,7 +271,7 @@ pub(crate) fn midi_replies(
 /// The loudest sample of `mono` in dBFS; none for an empty or all-zero take.
 pub(crate) fn peak_db_of(mono: &[f32]) -> Option<f32> {
     let peak = mono.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-    (peak > 0.0).then(|| 20.0 * peak.log10())
+    (peak > 0.0).then(|| decibel::gain_to_db(peak))
 }
 
 /// The Status line for a result on the pair's Input port `port`, where the reply is counted

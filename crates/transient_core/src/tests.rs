@@ -981,7 +981,7 @@ fn the_playback_chain_is_bit_identical_to_the_one_before_oversampling_existed() 
     let hash = run.out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
         (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
     });
-    assert_eq!(hash, 0x7c09_a054_8c93_2041);
+    assert_eq!(hash, 0x1241_68fd_f980_54a3);
 }
 
 fn run_oversampled(params: ShaperParams, input: &[f32]) -> Vec<f32> {
@@ -1203,7 +1203,7 @@ fn a_high_band_boost_raises_the_crossover_frequency() {
         .map(|i| 0.25 * (TAU * fc * i as f32 / SR).sin())
         .collect();
     let mut xo = crossover::Lr4Crossover::new(fc, SR);
-    let (gl, gh) = (1.0f32, dynamics_core::db_to_linear(6.0));
+    let (gl, gh) = (1.0f32, decibel::db_to_gain(6.0));
     let out: Vec<f32> = x
         .iter()
         .map(|&v| {

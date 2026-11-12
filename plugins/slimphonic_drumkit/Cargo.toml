@@ -11,6 +11,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+decibel = { path = "../../crates/decibel" }
 resampling = { path = "../../crates/resampling" }
 sample_asset = { path = "../../crates/sample_asset" }
 compressor = { path = "../../crates/compressor" }

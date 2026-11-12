@@ -4,7 +4,7 @@
 //! `PadVoice::build` decodes on the main thread; everything else runs on
 //! the audio thread and neither allocates nor frees.
 
-use crate::{db_to_linear, pan_gains, PadMode, PadParams, PAD_VOICE_CAPACITY, PAD_VOICE_NOTE};
+use crate::{pan_gains, PadMode, PadParams, PAD_VOICE_CAPACITY, PAD_VOICE_NOTE};
 use biquad::{FilterKind, FilterParams};
 use clap_abi::*;
 use resampling::{
@@ -247,7 +247,7 @@ impl LayerRules {
                 .clamp(10.0, nyquist_ish);
             // SFZ's resonance is the peak's dB at the cutoff, which is the
             // cookbook Q of a two-pole low- or high-pass.
-            let q = 10f32.powf(f.resonance_db / 20.0).max(0.1);
+            let q = decibel::db_to_gain(f.resonance_db).max(0.1);
             let section = |kind, q| {
                 FilterSection::from_params(
                     &FilterParams {
@@ -769,7 +769,7 @@ impl PadVoice {
                 (PadMode::Run, Some(own)) => own,
                 _ => params.envelope_params(),
             };
-            let gain = layer.rules.velocity_gain(velocity) * db_to_linear(rules.gain_db);
+            let gain = layer.rules.velocity_gain(velocity) * decibel::db_to_gain(rules.gain_db);
             let start = if rules.offset_random > 0 {
                 rules.offset as f64 + (rng.next_f32() * rules.offset_random as f32) as f64
             } else {

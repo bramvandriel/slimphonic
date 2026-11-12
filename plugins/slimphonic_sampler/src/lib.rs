@@ -47,10 +47,6 @@ use clap_plugin_support::{
 #[global_allocator]
 static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
-fn db_to_linear(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
-}
-
 // Parameter identity: a flat list.
 
 const PARAM_ROOT_KEY: u32 = 0;
@@ -1619,7 +1615,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             );
         }
 
-        let gain = db_to_linear(params.output_gain_db.get());
+        let gain = decibel::db_to_gain(params.output_gain_db.get());
         if gain != 1.0 {
             for i in 0..frame_count {
                 out_l[i] *= gain;

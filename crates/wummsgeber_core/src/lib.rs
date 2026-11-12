@@ -272,7 +272,7 @@ impl TransientTrigger {
         Self {
             envelope: 0.0,
             smoothing_coeff: 1.0,
-            threshold_linear: 10f32.powf(-20.0 / 20.0),
+            threshold_linear: decibel::db_to_gain(-20.0),
             armed: true,
             retrigger_guard_samples: 0,
             samples_since_trigger: u32::MAX,
@@ -289,7 +289,7 @@ impl TransientTrigger {
         retrigger_guard_ms: f32,
         sample_rate: f32,
     ) {
-        self.threshold_linear = 10f32.powf(sensitivity_db / 20.0);
+        self.threshold_linear = decibel::db_to_gain(sensitivity_db);
         let smooth_secs = (smooth_ms / 1000.0).max(0.0001);
         // Standard one-pole time-constant coefficient: reaches ~63% of
         // a step change after `smooth_secs`.
@@ -430,7 +430,7 @@ impl WummsgeberEngine {
     /// Audio mode's linear gain: `audio_triggered_reduction_db` as a
     /// factor.
     pub fn audio_triggered_gain_linear(&self) -> f32 {
-        10f32.powf(self.audio_triggered_reduction_db() / 20.0)
+        decibel::db_to_gain(self.audio_triggered_reduction_db())
     }
 
     /// Replaces the shape with `raw` `(time, level, tension)` points,
@@ -470,7 +470,7 @@ impl WummsgeberEngine {
 
     /// The linear gain at `phase`: the reduction as a factor.
     pub fn gain_linear_at_phase(&self, phase: f32) -> f32 {
-        10f32.powf(self.reduction_db_at_phase(phase) / 20.0)
+        decibel::db_to_gain(self.reduction_db_at_phase(phase))
     }
 
     /// The current reduction in dB (`<= 0.0`): the real computed value a

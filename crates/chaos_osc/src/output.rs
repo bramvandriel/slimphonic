@@ -159,7 +159,7 @@ impl StereoBalance {
         let levels = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
         let mean = 0.5 * (levels[0] + levels[1]);
         StereoMix {
-            gain: levels.map(|db| 10f64.powf((mean - db) / 20.0)),
+            gain: levels.map(|db| decibel::db_to_gain_f64(mean - db)),
             rotate: self.rotate,
         }
     }

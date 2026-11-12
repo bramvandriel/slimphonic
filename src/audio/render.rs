@@ -976,7 +976,7 @@ impl AudioEngine {
             tail: job.tail,
             cap_frames: (TAIL_CAP_SECONDS * rate as f64) as u64,
             quiet_frames: (TAIL_QUIET_SECONDS * rate as f64) as u64,
-            threshold: 10f32.powf(TAIL_QUIET_DBFS / 20.0),
+            threshold: decibel::db_to_gain(TAIL_QUIET_DBFS),
         };
         let mut stream = OfflineStream::open(
             StreamRequest {

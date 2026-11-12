@@ -8,7 +8,6 @@ use crate::blocks::{
 };
 use crate::{ATTACK_CAP_DB, HOP, LOOKAHEAD_MS, SUSTAIN_CAP_DB};
 use crossover::StereoLr4;
-use dynamics_core::db_to_linear;
 use warmth::{Warmth, OVERSAMPLED_LATENCY};
 use waveshaping::{Adaa, LatencyDelay, OfflineAdaaOversampler2x, SoftClipCubic};
 
@@ -159,7 +158,7 @@ impl Derived {
                 mix_law::dry_wet_gains(sane(p.mix_pct, 0.0, 100.0, d.mix_pct) / 100.0);
         }
         if changed(old.output_db, p.output_db) {
-            self.out_gain = db_to_linear(sane(p.output_db, -12.0, 12.0, 0.0));
+            self.out_gain = decibel::db_to_gain(sane(p.output_db, -12.0, 12.0, 0.0));
         }
     }
 
@@ -409,9 +408,10 @@ impl TransientShaper {
         let g_low = self.derived.low * g_low_raw;
         self.link_db += (1.0 - self.link_coeff) * (0.5 * (g_low + g_high) - self.link_db);
         let compensation = if self.params.link { self.link_db } else { 0.0 };
-        self.gain_low.set_target(db_to_linear(g_low - compensation));
+        self.gain_low
+            .set_target(decibel::db_to_gain(g_low - compensation));
         self.gain_high
-            .set_target(db_to_linear(g_high - compensation));
+            .set_target(decibel::db_to_gain(g_high - compensation));
         self.last_gain_db = g_high - compensation;
         self.shaping_db = g_high;
         if self.shaping_peak_db.is_none_or(|p| g_high.abs() > p.abs()) {

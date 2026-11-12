@@ -202,6 +202,9 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "biquad"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "bit-set"
@@ -395,6 +398,7 @@ name = "chaos_osc"
 version = "0.1.0"
 dependencies = [
  "analog_character",
+ "decibel",
  "xorshift",
 ]
 
@@ -646,6 +650,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
+name = "decibel"
+version = "0.1.0"
+
+[[package]]
 name = "delay_line"
 version = "0.1.0"
 
@@ -757,6 +765,7 @@ name = "dynamics_core"
 version = "0.1.0"
 dependencies = [
  "biquad",
+ "decibel",
  "delay_line",
  "resampling",
 ]
@@ -1741,6 +1750,7 @@ name = "loudness"
 version = "0.1.0"
 dependencies = [
  "biquad",
+ "decibel",
 ]
 
 [[package]]
@@ -2471,6 +2481,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 name = "pitch_detect"
 version = "0.1.0"
 dependencies = [
+ "decibel",
  "fft",
 ]
 
@@ -2777,6 +2788,7 @@ dependencies = [
 name = "sample_asset"
 version = "0.1.0"
 dependencies = [
+ "decibel",
  "resampling",
 ]
 
@@ -2874,6 +2886,9 @@ dependencies = [
 [[package]]
 name = "sfz"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "sha2"
@@ -2958,6 +2973,7 @@ dependencies = [
  "cpal",
  "crossover",
  "curve",
+ "decibel",
  "delay_line",
  "dirs",
  "dither",
@@ -4476,6 +4492,7 @@ name = "wummsgeber_core"
 version = "0.1.0"
 dependencies = [
  "curve",
+ "decibel",
 ]
 
 [[package]]

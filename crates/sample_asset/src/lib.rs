@@ -39,10 +39,6 @@ pub struct SampleEdits {
     pub normalize_gain: Option<f32>,
 }
 
-fn db_to_linear(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
-}
-
 /// A loaded or recorded audio asset: raw interleaved `data` at its
 /// native rate, never touched, plus a [`SampleEdits`] stack applied at
 /// read time.
@@ -213,7 +209,7 @@ impl SampleAsset {
                 if peak < 1e-9 {
                     1.0
                 } else {
-                    db_to_linear(target_dbfs) / peak
+                    decibel::db_to_gain(target_dbfs) / peak
                 }
             }
             NormalizeMode::Rms { target_dbfs } => {
@@ -234,7 +230,7 @@ impl SampleAsset {
                 if rms < 1e-9 {
                     1.0
                 } else {
-                    db_to_linear(target_dbfs) / rms
+                    decibel::db_to_gain(target_dbfs) / rms
                 }
             }
         }
@@ -617,7 +613,7 @@ pub fn apply_gain_range(data: &mut [f32], channels: u16, start: usize, end: usiz
     let Some((start, end)) = clamp_range(start, end, frame_count) else {
         return;
     };
-    let gain = db_to_linear(gain_db);
+    let gain = decibel::db_to_gain(gain_db);
     for frame in &mut data[start * channels..end * channels] {
         *frame *= gain;
     }

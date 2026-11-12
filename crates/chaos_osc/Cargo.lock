@@ -14,9 +14,14 @@ name = "chaos_osc"
 version = "0.1.0"
 dependencies = [
  "analog_character",
+ "decibel",
  "fft",
  "xorshift",
 ]
+
+[[package]]
+name = "decibel"
+version = "0.1.0"
 
 [[package]]
 name = "fft"

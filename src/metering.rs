@@ -106,21 +106,13 @@ pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
         .iter()
         .map(|&s| (weighting.process(s) as f64).powi(2))
         .sum();
-    to_db((sum_sq / samples.len() as f64).sqrt() as f32)
-}
-
-fn to_db(linear_amplitude: f32) -> f32 {
-    if linear_amplitude <= 0.0 {
-        f32::NEG_INFINITY
-    } else {
-        20.0 * linear_amplitude.log10()
-    }
+    decibel::gain_to_db((sum_sq / samples.len() as f64).sqrt() as f32)
 }
 
 /// Peak dBFS of the block (amplitude 1.0 = 0dB).
 pub fn dbfs_peak(samples: &[f32]) -> f32 {
     let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
-    to_db(peak)
+    decibel::gain_to_db(peak)
 }
 
 /// Peak dBFS of one interleaved channel within `samples` (stride
@@ -135,7 +127,7 @@ pub fn dbfs_peak_channel(samples: &[f32], channel: usize, num_channels: usize) -
         .skip(channel)
         .step_by(num_channels)
         .fold(0.0f32, |m, &s| m.max(s.abs()));
-    to_db(peak)
+    decibel::gain_to_db(peak)
 }
 
 /// RMS dBFS of the block.
@@ -145,7 +137,7 @@ pub fn dbfs_rms(samples: &[f32]) -> f32 {
         return f32::NEG_INFINITY;
     }
     let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
-    to_db((sum_sq / samples.len() as f32).sqrt())
+    decibel::gain_to_db((sum_sq / samples.len() as f32).sqrt())
 }
 
 /// Mixer VU defaults: no hold, a smooth decay.

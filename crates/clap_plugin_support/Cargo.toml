@@ -9,6 +9,7 @@ publish = false
 # params, f64 state, the instance split and the entry point. `clap_abi`
 # stays the raw ABI; this is the layer a plugin writes against.
 [dependencies]
+decibel = { path = "../decibel" }
 clap_abi = { path = "../clap_abi" }
 
 # Standalone workspace root: referenced by path from the bundled plugins,

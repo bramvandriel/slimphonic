@@ -20,8 +20,8 @@ use clap_plugin_support::{
 };
 use dither::TpdfDither;
 use dynamics_core::{
-    db_to_linear, linear_to_db, link_levels, EnvelopeFollower, GainComputer, GainMode,
-    LookaheadBuffer, TruePeakDetector,
+    level_db, link_levels, EnvelopeFollower, GainComputer, GainMode, LookaheadBuffer,
+    TruePeakDetector,
 };
 use std::ffi::{c_char, c_void, CStr};
 
@@ -192,7 +192,7 @@ impl AudioState {
         };
         let stereo_link = shared.params[PARAM_STEREO_LINK as usize].get() / 100.0;
         let (linked_l, linked_r) = link_levels(level_l, level_r, stereo_link);
-        (linear_to_db(linked_l), linear_to_db(linked_r))
+        (level_db(linked_l), level_db(linked_r))
     }
 }
 
@@ -328,8 +328,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 shared
                     .last_gain_reduction_db
                     .set((smoothed_l + smoothed_r) * 0.5);
-                let limited_l = dl * db_to_linear(smoothed_l);
-                let limited_r = dr * db_to_linear(smoothed_r);
+                let limited_l = dl * decibel::db_to_gain(smoothed_l);
+                let limited_r = dr * decibel::db_to_gain(smoothed_r);
                 let mut result_l = if delta_monitor {
                     dl - limited_l
                 } else {

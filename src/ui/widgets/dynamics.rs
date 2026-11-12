@@ -735,7 +735,7 @@ pub(crate) fn amplitude_columns(
         let peak = (from..to)
             .map(|at| lane[(at - oldest) as usize].abs())
             .fold(0.0f32, f32::max);
-        20.0 * peak.log10()
+        decibel::gain_to_db(peak)
     };
     let columns = if end == 0 { 0 } else { last - first + 1 };
     let mut pre_db = Vec::with_capacity(columns as usize);

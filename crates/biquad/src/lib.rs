@@ -206,7 +206,7 @@ impl BiquadCoeffs {
 /// The cookbook's shelving/peaking gain term `A = 10^(dBgain/40)`: a
 /// quarter divisor because `A` enters the formulas squared.
 fn db_to_cookbook_a(gain_db: f32) -> f32 {
-    10f32.powf(gain_db / 40.0)
+    decibel::db_to_gain(gain_db * 0.5)
 }
 
 /// Below this magnitude, filter state is flushed to exact `0.0` (see

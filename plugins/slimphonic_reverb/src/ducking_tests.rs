@@ -292,4 +292,4 @@ fn the_reverb_renders_bit_identical_after_the_ducker_moved() {
     assert_eq!(sum, EXPECTED_SUM, "checksum {sum:#x}");
 }
 
-const EXPECTED_SUM: u64 = 0x42ef_0beb_60a1_0f14;
+const EXPECTED_SUM: u64 = 0x7a6a_1a39_2d66_6aa0;

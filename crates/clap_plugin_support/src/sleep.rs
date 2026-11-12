@@ -50,7 +50,7 @@ pub fn passes_to_fall(loop_gain: f64, fall_db: f64) -> Option<u32> {
     if g == 0.0 {
         return Some(1);
     }
-    let per_pass_db = -20.0 * g.log10();
+    let per_pass_db = -decibel::gain_to_db_f64(g);
     Some((fall_db.max(0.0) / per_pass_db).ceil().max(1.0) as u32)
 }
 

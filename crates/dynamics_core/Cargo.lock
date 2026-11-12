@@ -5,6 +5,13 @@ version = 4
 [[package]]
 name = "biquad"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
+
+[[package]]
+name = "decibel"
+version = "0.1.0"
 
 [[package]]
 name = "delay_line"
@@ -15,6 +22,7 @@ name = "dynamics_core"
 version = "0.1.0"
 dependencies = [
  "biquad",
+ "decibel",
  "delay_line",
  "resampling",
 ]

@@ -47,6 +47,7 @@ resampling = { path = "crates/resampling" }
 loudness = { path = "crates/loudness" }
 dither = { path = "crates/dither" }
 sample_asset = { path = "crates/sample_asset" }
+decibel = { path = "crates/decibel" }
 clap_abi = { path = "crates/clap_abi" }
 vst3_abi = { path = "crates/vst3_abi" }
 delay_line = { path = "crates/delay_line" }

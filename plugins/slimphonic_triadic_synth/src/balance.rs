@@ -37,11 +37,6 @@ use chaos_osc::basic::BasicWave;
 use crate::comb::{decay_periods, CombKind};
 use crate::dsp::FILTER_BP;
 
-/// A level in dB as a gain.
-pub(crate) fn db_to_gain(db: f64) -> f64 {
-    10f64.powf(db / 20.0)
-}
-
 /// Each basic waveform's gain in dB, from its measured loudness against
 /// the chaos generators' (Freedom 0; the 2026-10-17 table: sine +0.2 dB
 /// over the generators, triangle -1.5, block +3.6, saw -1.1, saw-block
@@ -59,7 +54,7 @@ pub(crate) const fn basic_gain_db(wave: BasicWave) -> f64 {
 
 /// [`basic_gain_db`] as a gain.
 pub(crate) fn basic_gain(wave: BasicWave) -> f64 {
-    db_to_gain(basic_gain_db(wave))
+    decibel::db_to_gain_f64(basic_gain_db(wave))
 }
 
 /// The SVF's makeup for `filter_type` (LP, HP, BP) at quality `q`.
@@ -97,7 +92,7 @@ pub(crate) fn comb_makeup(kind: CombKind, twice: bool, resonance: f64) -> f64 {
     } else {
         COMB_MAKEUP_SHARE
     };
-    db_to_gain(share * comb_broadband_loss_db(kind, resonance))
+    decibel::db_to_gain_f64(share * comb_broadband_loss_db(kind, resonance))
 }
 
 /// The Output Gain param's range and default, in dB.

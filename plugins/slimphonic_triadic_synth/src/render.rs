@@ -271,7 +271,7 @@ impl AudioState {
     /// one-poles toward it and snapped on once within a millionth, so a
     /// steady gain is one multiply a sample.
     fn apply_output_gain(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
-        let target = balance::db_to_gain(self.p[PARAM_OUTPUT_GAIN]);
+        let target = decibel::db_to_gain_f64(self.p[PARAM_OUTPUT_GAIN]);
         if !target.is_finite() {
             return;
         }

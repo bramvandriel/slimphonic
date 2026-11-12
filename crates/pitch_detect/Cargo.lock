@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "decibel"
+version = "0.1.0"
+
+[[package]]
 name = "fft"
 version = "0.1.0"
 
@@ -10,5 +14,6 @@ version = "0.1.0"
 name = "pitch_detect"
 version = "0.1.0"
 dependencies = [
+ "decibel",
  "fft",
 ]

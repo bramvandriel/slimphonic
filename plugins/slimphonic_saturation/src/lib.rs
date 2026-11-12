@@ -445,7 +445,7 @@ impl AudioState {
 
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         for i in 0..n {
-            let drive_linear = dsp::db_to_linear(self.drive_smoother.tick());
+            let drive_linear = decibel::db_to_gain(self.drive_smoother.tick());
             let x_l = in_l[i];
             let x_r = in_r[i];
             let driven_l = x_l * drive_linear;
@@ -504,7 +504,7 @@ impl AudioState {
             // `mix_law::dry_wet_gains`, the spillover blend.
             let mix = self.mix_smoother.tick();
             let (dry_gain, wet_gain) = mix_law::dry_wet_gains(mix);
-            let output_linear = dsp::db_to_linear(self.output_smoother.tick());
+            let output_linear = decibel::db_to_gain(self.output_smoother.tick());
 
             // The dry waits as long as the wet path, or Mix would comb.
             let dry_l = self.left.dry_delay.push(x_l);

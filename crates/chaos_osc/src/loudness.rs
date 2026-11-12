@@ -54,7 +54,7 @@ impl KWeighting {
             0.707_175_236_955_419_6,
         );
         let k = (PI * f0 / fs).tan();
-        let vh = 10f64.powf(gain_db / 20.0);
+        let vh = decibel::db_to_gain_f64(gain_db);
         let vb = vh.powf(0.499_666_774_154_541_6);
         let a0 = 1.0 + k / q + k * k;
         let shelf = Biquad {

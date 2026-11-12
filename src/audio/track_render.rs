@@ -135,7 +135,7 @@ impl StemFile {
 /// The first frame and one past the last frame with a sample above the
 /// quiet threshold.
 fn audible_span(stem: &mut StemFile) -> std::io::Result<Option<(u64, u64)>> {
-    let threshold = 10f32.powf(TAIL_QUIET_DBFS / 20.0);
+    let threshold = decibel::db_to_gain(TAIL_QUIET_DBFS);
     let mut span: Option<(u64, u64)> = None;
     let mut at = 0u64;
     loop {
