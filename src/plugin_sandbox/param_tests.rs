@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 const DELAY: usize = 256;
 
-fn probe() -> PluginSource {
+pub(super) fn probe() -> PluginSource {
     let info = crate::clap_host::test_probe_tests::probe_info();
     bundled("slimphonic_test_probe", "test_probe.clap", &info.plugin_id)
 }
@@ -440,8 +440,10 @@ fn parameters_moving_both_ways_allocate_free_and_wait_on_nothing_on_the_audio_th
     let steps = control(&controls, "Steps");
     let mut buffer = vec![0.25; DELAY * CHANNELS];
     let mut call_at = |plugin: &mut Box<dyn Effect>, i: usize| {
-        // In: two knobs move every block. Out: the probe edits Plain each time Self Edit moves.
-        self_edit.value.set(0.1 + (i % 50) as f32 / 100.0);
+        // In: two knobs move every block. Out: the probe edits Plain each time Self Edit moves,
+        // always below Plain's 0.5: the child runs only the calls its rings hold, and a last
+        // one setting 0.5 would leave Plain where it began, which no poll tells from no edit.
+        self_edit.value.set(0.1 + (i % 40) as f32 / 100.0);
         steps.value.set((i % 8) as f32);
         let transport = TransportInfo {
             block_serial: i as u64 + 1,

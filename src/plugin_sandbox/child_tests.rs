@@ -11,7 +11,7 @@ use crate::note_log::{TapEvent, TapKind};
 use crate::platform::shm::SharedMemory;
 use crate::plugin_sandbox::proxy::{ParamLink, Pipeline, SandboxedInstrument, Shared};
 use crate::plugin_sandbox::wire::{
-    Replay, Wire, WireEvent, WireParam, CHANNELS, JOB_NOTES, PARAM_VALUE,
+    Replay, Wire, WireEvent, WireParam, CHANNELS, EDIT_VALUE, JOB_NOTES, PARAM_VALUE,
 };
 use crate::plugin_sleep::HeldNotes;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -248,4 +248,63 @@ fn a_plugin_s_note_names_go_with_its_load_and_again_once_after_it_says_they_chan
     let changed = kept.changed_note_names().expect("the new list");
     assert_eq!(names(&changed), ["Kick", "Snare"]);
     assert!(kept.changed_note_names().is_none(), "once");
+}
+
+/// The probe's Self Edit makes it move Plain from its own side, here twice between two ticks of
+/// the child's main thread. The tick reports the value Plain ends on; edits that end where Plain
+/// began (0.5, what the app holds) report nothing, as the app's own poll of an in-process plugin
+/// adopts nothing then.
+#[test]
+fn a_tick_reports_the_value_the_plugin_s_edits_end_on_and_nothing_when_they_end_where_they_began() {
+    use crate::plugin_sandbox::link::{Load, PluginKind, Request};
+    let wire = Arc::new(Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap());
+    let audio_half = AudioMutex::new(None);
+    let mut kept = None;
+    let load = Load {
+        kind: PluginKind::Effect,
+        source: crate::plugin_sandbox::param_tests::probe(),
+        display_name: "Probe".to_string(),
+        sample_rate: 48_000,
+        max_frames: MAX_BLOCK_FRAMES as u32,
+        channels: CHANNELS as u32,
+        state: None,
+    };
+    assert!(serve(Request::Instantiate(load), &wire, &audio_half, &mut kept).is_some());
+    let kept = kept.as_mut().expect("the probe loaded");
+    let index = |name| {
+        let controls = &kept.controls.controls;
+        controls.iter().position(|c| c.has_name(name)).unwrap() as u32
+    };
+    let (self_edit, plain) = (index("Self Edit"), index("Plain"));
+    let mut scratch = Scratch::new();
+    let mut start = 0;
+    let mut edits_after = |values: &[f32], kept: &mut super::Kept| {
+        for &value in values {
+            let params = [WireParam {
+                kind: PARAM_VALUE,
+                index: self_edit,
+                value,
+            }];
+            let replay = Replay {
+                params: &params,
+                ..Default::default()
+            };
+            wire.post(start, &[0.25; 64 * CHANNELS], 0, &replay)
+                .expect("room for the job");
+            start += 64;
+            let job = wire.next_job().expect("the posted job");
+            crate::lock::as_audio_thread(|| run_job(&wire, &audio_half, &job, &mut scratch));
+            wire.finish(&job);
+        }
+        kept.tick(&wire, &audio_half);
+        std::iter::from_fn(|| wire.take_edit())
+            .map(|edit| (edit.kind, edit.index, edit.value))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(edits_after(&[0.3, 0.5], kept), [], "back where it began");
+    assert_eq!(
+        edits_after(&[0.3, 0.4], kept),
+        [(EDIT_VALUE, plain, 0.4)],
+        "the value it ended on"
+    );
 }
