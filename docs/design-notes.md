@@ -2385,3 +2385,25 @@ Added the same evening: a `manual-link` entry
   from a panic handler. Left: U7, `slimphonic --safe-mode <folder>` (opens a project with every plugin
   slot bypassed and not loaded, saved state kept; command line only). Non-goals kept: undo history across a crash, collaboration
   locks, merge. Account: `docs/session-model.md`, "Save, autosave and crash recovery".
+- **20261112. Plugin sandbox: crash-isolated hosting** (`plans/20261112.PluginSandbox.md` v3,
+  reviewed twice; built 2026-11-12/13). Bram's ask: "so that plugin-crashes do not take down our
+  entire DAW anymore", the lighter variant, least code, one extra block of latency accepted, off by
+  default and turned on per plugin and per user (a Generic-tab checkbox, "Crash protection
+  (sandbox)") or by Slimphonic after a crash it attributes to a plugin. Decided: one host child per
+  sandboxed plugin (our own binary under `SLIMPHONIC_PLUGIN_HOST`), a pipelined shared block
+  (memfd, eventcount doorbell, rings for audio, sidechain, notes, parameters, edits, readouts and
+  the plugin's note-out) one block `D` late, `D` only growing; a dead or hung child plays dry or
+  silent and shows "crashed — Restart" through the missing-plugin look; renders wait for the child
+  (bit-exact Export, Freeze, Bake); the plugin's own window runs in the child and docks through the
+  existing companion window; keyboard transparency dropped; CLAP indications, context menu, voice
+  info, mini curve and `clap.undo` deltas dropped; note names, value text and state kept. The
+  crash record (a small signal handler writing registers, stack words and `/proc/self/maps`, read
+  at the next start) replaced the plan's per-call decorators: no hot-path cost, plugin threads
+  covered. Shipped: crash record a67c4700, scan quarantine 33c811d7, U0 (bench), U1 66c9cef7, U2a
+  6b825ab6, U2b 0ffc8176, U2c 9540f6e1, U2d 2aa32885, U3a 2b4c16b5, U3b+c bc2008dc, FX1 556043be,
+  U4 ee56a121, U5a e315df4c, ring resync 13640679, U5b baa8dbcf, U6 bc7f15a4, U5c 7bc43e2f, U7b
+  76edb0c1. U0's numbers: ~8 µs per sandboxed plugin per block on the audio thread, no late frames
+  with one block of delay up to 16 children; the loaded rows wait for a real-time run. Left: VST3
+  output events, the child's own `mark_dirty`, a render-switch restart longer than 2 s, show/hide
+  lost on a full socket, Bram's live check of real plugin windows. Account: `docs/plugin-hosting.md`
+  "Sandbox", `src/plugin_sandbox/CLAUDE.md`.
