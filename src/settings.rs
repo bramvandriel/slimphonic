@@ -965,8 +965,11 @@ pub(crate) enum Saved {
 
 /// The one read-modify-write of `settings.json`. A damaged file is replaced by defaults plus
 /// the change when the user asked for it (the copy beside it keeps the original), and left
-/// alone by an automatic write.
+/// alone by an automatic write. One at a time: the input gain worker saves beside the GUI
+/// thread, and of two overlapping updates the later write would drop the earlier's change.
 fn update(kind: WriteKind, change: impl FnOnce(&mut SettingsFile)) -> Result<Saved, String> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _updating = ONE_AT_A_TIME.lock_ignore_poison();
     let mut file = match read_settings_file() {
         Ok(file) => file,
         Err(_) if kind == WriteKind::Automatic => return Ok(Saved::SkippedDamaged),
@@ -1521,6 +1524,33 @@ mod tests {
             assert_eq!(load_input_gain("Internal Microphone"), Some(3.5));
             assert_eq!(load_input_gain("MOTU M4"), Some(-6.0));
             assert_eq!(load_input_gain("Other"), None);
+        });
+    }
+
+    /// The input gain worker saves while the GUI thread may be in the middle of a save of its
+    /// own: neither write may be built on a copy read before the other landed.
+    #[test]
+    fn a_save_from_another_thread_during_a_save_keeps_both_changes() {
+        with_temp_config_home(|| {
+            let (read_tx, read_rx) = std::sync::mpsc::channel();
+            let (saved_tx, saved_rx) = std::sync::mpsc::channel::<()>();
+            std::thread::scope(|scope| {
+                // Between its read and its write until the other save is done, or 200 ms (a
+                // save that waits for this one is never done meanwhile).
+                scope.spawn(move || {
+                    save(WriteKind::Automatic, |file| {
+                        read_tx.send(()).unwrap();
+                        let _ = saved_rx.recv_timeout(std::time::Duration::from_millis(200));
+                        file.default_preset_author = Some("Ann".to_string());
+                    })
+                    .unwrap();
+                });
+                read_rx.recv().unwrap();
+                save_input_gain("mic", 3.0).unwrap();
+                let _ = saved_tx.send(());
+            });
+            assert_eq!(load_input_gain("mic"), Some(3.0));
+            assert_eq!(load_default_preset_author().as_deref(), Some("Ann"));
         });
     }
 
