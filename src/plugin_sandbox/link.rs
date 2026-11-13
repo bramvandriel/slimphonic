@@ -44,9 +44,42 @@ pub(crate) enum Request {
     MaySleep(bool),
     /// Whether the child's main thread answers again (`Host::poll`); answered by `Reply::Pong`.
     Ping,
+    /// A call on the plugin's window (`NativeGui`'s GUI rows).
+    Gui(GuiCall),
     /// Tests: the child's main thread sleeps this many milliseconds; no reply.
     #[cfg(test)]
     SleepMainThread(u64),
+    /// Tests: what the fake plugin with a window does or saw in the child; answered by
+    /// `Reply::FakeGui`.
+    #[cfg(test)]
+    FakeGui(super::gui_tests::FakeGuiAct),
+}
+
+/// The `NativeGui` calls on the plugin's window, which lives in the child.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub(crate) enum GuiCall {
+    /// Answered by `Reply::GuiSupported`.
+    Supported,
+    /// `create` at this scale; answered by `Reply::GuiCreated`.
+    Create(f32),
+    /// Parent the window into this X11 window and show it; answered by `Reply::GuiEmbedded`.
+    Embed(u64),
+    /// Answered by `Reply::GuiSize`.
+    SetSize(u32, u32),
+    /// `show` (true) or `hide`; no reply.
+    Show(bool),
+    /// `set_focus`; no reply.
+    Focus(bool),
+    /// No reply.
+    Destroy,
+}
+
+/// What `create` answers, and what the app keeps of it for the rows it asks every frame.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GuiCreated {
+    pub size: (u32, u32),
+    pub can_resize: bool,
+    pub scale_fallback_applied: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,9 +101,22 @@ pub(crate) enum Reply {
     Pong,
     /// Sent unasked, numbered 0: the plugin's note names changed (`NativeGui::note_names`).
     NoteNames(Vec<ClapNoteNameEntry>),
+    GuiSupported(bool),
+    /// `None` when the plugin made no window.
+    GuiCreated(Option<GuiCreated>),
+    GuiEmbedded(bool),
+    GuiSize(Option<(u32, u32)>),
+    /// Sent unasked: the plugin asked for this size of its window
+    /// (`NativeGui::take_pending_resize`).
+    GuiResize(u32, u32),
+    /// Sent unasked: the plugin closed its window (`NativeGui::was_closed`).
+    GuiClosed,
+    #[cfg(test)]
+    FakeGui(super::gui_tests::FakeGuiSeen),
 }
 
-/// The number of a message the child sends unasked (`Reply::NoteNames`); requests count from 1.
+/// The number of a message the child sends unasked (`Reply::NoteNames`, `GuiResize`,
+/// `GuiClosed`); requests count from 1.
 pub(crate) const UNASKED: u64 = 0;
 
 /// What the child hosts the plugin as: the trait its jobs are replayed on.

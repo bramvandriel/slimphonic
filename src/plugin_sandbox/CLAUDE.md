@@ -35,7 +35,8 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
   `app_tracks.rs` `poll_plugin_params` (edits back through `SandboxedGui`, a re-declaration's
   sync `Request::Controls`) and `app_plugin_host.rs` `sync_plugin_track_info` (`TrackInfo`, no
   reply). None of them may wait on the child's main thread but a re-declaration; `tick` also
-  runs `Host::poll` (note names sent unasked, the ping of a child not responding) and sends the
+  runs `Host::poll` (note names and the window's resize and close sent unasked, the ping of a
+  child not responding) and sends the
   "May be put to sleep" choice.
 - Requests that wait (2 s, then "not responding" until a ping answers): a state load (the
   preset bar's `InstrumentPresetHost`, `TrackHandle::load_instrument_state`), value texts (the
@@ -52,6 +53,10 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
 - Notes: `HeldNotes`, `push_tap_events` (`clap_host/note_events.rs`), `note_input.rs`,
   `TapEvent::replay` (an instrument's calls in the child). Notes out: `PluginReadouts::note_out`,
   filled by `clap_host/events.rs` `out_events_try_push` (`tap_of_output_event`).
+- The plugin's window: the wrapper's `ui/effects_ui/native_gui_service.rs`
+  (`draw_native_gui_or_fallback`, unchanged) calls `SandboxedGui`'s GUI rows every frame; they
+  answer from `ChildWindow` and wait on the child only for a new window, scale or size. The 60 s
+  rule is `app_tracks.rs` `destroy_long_hidden_editors` → `close_editor` → `destroy`.
 - Saves: `EffectSlot::save_state`, `plugin_host.rs` `save_state`, `app_project_io.rs` `plugin_to_data`.
 - The failure look reuses the missing-plugin UI (`ui/missing_plugin_ui.rs` `failed_notice`,
   `MissingAction::Restart`): the slot, the wrapper bars, an instrument's name pill
@@ -74,6 +79,11 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
   `frame_tests.rs` (the per-frame rows; `no_stream`, a `RestartContext` for a plugin nothing else
   visits), `child_tests.rs` (`run_job`: one job in the child without its loop; `serve`: one
   request in this process; a `Pipeline` built on a bare `Wire` beside it).
+- A window: `gui_tests.rs` hosts the fake CLAP plugin with a window in the child for a source at
+  `FAKE_GUI_PATH` (`fake_with_gui`, test-only); `Request::FakeGui` (test-only) has it ask for a
+  size or close its window and reports its calls, scales, size calls and parent window. Never let
+  a test's wrapper draw a window the child made: `EmbeddedPluginGui::new` opens a real X11
+  window on the display.
 - A child main thread kept busy: `Request::SleepMainThread(ms)` (test-only, no reply) through
   `Host::tell`; SIGSTOP stops the whole child, the audio thread too.
 - Plugins that exercise a path: Wummsgeber (transport, tempo ramp, loop wraps), Compressor

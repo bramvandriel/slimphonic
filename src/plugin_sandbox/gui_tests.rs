@@ -1,0 +1,319 @@
+//! A sandboxed plugin's own window, against the fake CLAP plugin with a window hosted in the
+//! child (`fake_with_gui`): each row crosses with its arguments and its answer is kept for the
+//! wrapper's every-frame calls, `embed` hands the plugin the X11 window the app passed, a size
+//! the plugin asks for and its closing reach the app once; a `create` the child does not answer
+//! falls back within 2 s, makes no companion window and leaves the Generic tab waiting on
+//! nothing; the 60 s hidden-window rule destroys the window in the child. No window is ever opened: the fake draws nothing and no test lets the wrapper
+//! make its companion window.
+
+use super::failure_tests::find;
+use super::link::{Reply, Request};
+use super::{instantiate_effect, Hosting, SandboxedGui};
+use crate::clap_host::fake_plugin::{fake_effect_sized, FakeState};
+use crate::effects::{Effect, EffectSlot, MAX_BLOCK_FRAMES};
+use crate::lock::LockIgnorePoison;
+use crate::plugin_gui::NativeGui;
+use crate::plugin_source::{Instantiated, PluginSource};
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+/// The library path a child hosts the fake with a window for, instead of loading it.
+const FAKE_GUI_PATH: &str = "/nowhere/sandboxed-fake-gui.clap";
+
+/// The fake hosted in this child process.
+static FAKE: OnceLock<Arc<FakeState>> = OnceLock::new();
+
+/// What a test has the fake in the child do before it reports what it saw.
+#[derive(Serialize, Deserialize)]
+pub(crate) enum FakeGuiAct {
+    Nothing,
+    /// The plugin asks for this size of its window.
+    AskResize(u32, u32),
+    /// The plugin closes its window.
+    Close,
+}
+
+/// The fake's window calls since the last report.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct FakeGuiSeen {
+    calls: Vec<String>,
+    sizes: Vec<String>,
+    scales: Vec<f64>,
+    /// The X11 window `set_parent` was last given.
+    parent: u64,
+}
+
+/// In the child: the fake with an embeddable, resizable window, for `source` at
+/// `FAKE_GUI_PATH`.
+pub(super) fn fake_with_gui(source: &PluginSource) -> Option<Instantiated<Box<dyn Effect>>> {
+    if source.path() != Path::new(FAKE_GUI_PATH) {
+        return None;
+    }
+    let state = FAKE.get_or_init(|| {
+        let state = FakeState::default();
+        state.answers.lock_ignore_poison().push(c"clap.gui");
+        state.gui_embeddable.store(true, Ordering::Relaxed);
+        state.gui_resizable.store(true, Ordering::Relaxed);
+        Arc::new(state)
+    });
+    let (mut plugin, controls) = fake_effect_sized(state.clone(), "Fake", MAX_BLOCK_FRAMES);
+    let (native_gui, facts) = crate::plugin_source::detach_effect(&mut plugin);
+    Some(Instantiated {
+        plugin,
+        controls,
+        state_refused: false,
+        native_gui,
+        facts,
+    })
+}
+
+/// In the child: `act`, then what the fake saw since the last report.
+pub(super) fn fake_gui(act: FakeGuiAct) -> FakeGuiSeen {
+    let state = FAKE.get().expect("the fake is hosted");
+    match act {
+        FakeGuiAct::Nothing => {}
+        FakeGuiAct::AskResize(width, height) => state.request_gui_resize(width, height),
+        FakeGuiAct::Close => state.close_gui(false),
+    }
+    FakeGuiSeen {
+        calls: state.take_gui_calls(),
+        sizes: std::mem::take(&mut *state.gui_size_calls.lock_ignore_poison()),
+        scales: std::mem::take(&mut *state.gui_scales.lock_ignore_poison()),
+        parent: state.gui_parent.load(Ordering::Relaxed),
+    }
+}
+
+fn fake_source() -> PluginSource {
+    PluginSource::clap(Path::new(FAKE_GUI_PATH), "com.slimphonic.fake")
+}
+
+/// The fake with a window through the app's load path, in a host child.
+fn sandboxed_fake() -> Instantiated<Box<dyn Effect>> {
+    instantiate_effect(
+        &fake_source(),
+        "Fake",
+        48_000,
+        None,
+        Hosting::Sandboxed,
+        Some(256),
+    )
+    .expect("the fake loads in a host child")
+}
+
+fn sandboxed(gui: &mut dyn NativeGui) -> &mut SandboxedGui {
+    gui.as_sandboxed_mut().expect("a sandboxed plugin")
+}
+
+/// Has the fake in `gui`'s child do `act` and report.
+fn ask_fake(gui: &mut SandboxedGui, act: FakeGuiAct) -> FakeGuiSeen {
+    match gui
+        .host_mut()
+        .request(&Request::FakeGui(act), Duration::from_secs(5))
+    {
+        Ok(Reply::FakeGui(seen)) => seen,
+        _ => panic!("the child reports"),
+    }
+}
+
+/// The app's per-frame `tick` until `got` gives something (at most 5 s).
+fn tick_until<T>(gui: &mut SandboxedGui, mut got: impl FnMut(&mut SandboxedGui) -> Option<T>) -> T {
+    let started = Instant::now();
+    loop {
+        gui.tick();
+        if let Some(value) = got(gui) {
+            return value;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "nothing came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The sandboxed fake on a new Bus track's chain.
+fn fake_slot_on_bus(app: &mut crate::SlimphonicApp) -> Arc<EffectSlot> {
+    let loaded = sandboxed_fake();
+    let slot = EffectSlot::from_parts(
+        "Fake".to_string(),
+        fake_source(),
+        loaded.controls,
+        loaded.plugin,
+        loaded.native_gui,
+        loaded.facts,
+        None,
+    );
+    let idx = app.add_track(crate::InstrumentKind::Bus);
+    app.tracks[idx]
+        .track
+        .effects
+        .edit(|chain| chain.push(slot.clone()));
+    slot
+}
+
+#[test]
+fn each_window_row_reaches_the_plugin_in_the_child_and_its_answer_is_kept_for_every_frame() {
+    let mut loaded = sandboxed_fake();
+    let gui = sandboxed(loaded.native_gui.as_deref_mut().unwrap());
+    let sent = |gui: &SandboxedGui| gui.host().messages_sent();
+
+    assert!(gui.supported());
+    let before = sent(gui);
+    assert!(gui.supported());
+    assert_eq!(sent(gui), before, "asked once");
+    assert!(!gui.gui_created());
+
+    assert_eq!(gui.create(1.5), Some((400, 300)));
+    assert!(gui.gui_created());
+    assert!(gui.can_resize());
+    assert!(!gui.scale_fallback_applied());
+    let before = sent(gui);
+    assert_eq!(gui.create(1.5), Some((400, 300)));
+    assert_eq!(
+        sent(gui),
+        before,
+        "the wrapper's every-frame call reads the kept answer"
+    );
+    let seen = ask_fake(gui, FakeGuiAct::Nothing);
+    assert_eq!(seen.calls, ["create embedded", "scale"]);
+    assert_eq!(seen.scales, [1.5]);
+
+    assert!(gui.embed(0x2a0_0007));
+    let seen = ask_fake(gui, FakeGuiAct::Nothing);
+    assert_eq!(seen.calls, ["set_parent", "show"]);
+    assert_eq!(seen.parent, 0x2a0_0007, "the X11 window the app passed");
+
+    assert_eq!(gui.set_size(640, 480), Some((640, 480)));
+    let before = sent(gui);
+    assert_eq!(gui.set_size(640, 480), Some((640, 480)));
+    // Shown by `embed`; the focus once per change.
+    gui.show();
+    gui.set_focus(true);
+    gui.set_focus(true);
+    assert_eq!(sent(gui), before + 1, "only the focus went");
+    let seen = ask_fake(gui, FakeGuiAct::Nothing);
+    assert!(seen.sizes.contains(&"set_size 640x480".to_string()));
+
+    gui.hide();
+    gui.hide();
+    gui.show();
+    gui.show();
+    let seen = ask_fake(gui, FakeGuiAct::Nothing);
+    assert_eq!(seen.calls, ["hide", "show"], "each on a change only");
+
+    ask_fake(gui, FakeGuiAct::AskResize(800, 600));
+    let resize = tick_until(gui, |gui| gui.take_pending_resize());
+    assert_eq!(resize, (800, 600));
+    gui.tick();
+    assert_eq!(gui.take_pending_resize(), None, "once");
+    assert_eq!(
+        gui.create(1.5),
+        Some((800, 600)),
+        "the size the window took"
+    );
+
+    ask_fake(gui, FakeGuiAct::Close);
+    tick_until(gui, |gui| gui.was_closed().then_some(()));
+    assert!(!gui.was_closed(), "once");
+    gui.destroy();
+    assert!(!gui.gui_created());
+    let seen = ask_fake(gui, FakeGuiAct::Nothing);
+    assert_eq!(seen.calls, ["destroy"]);
+}
+
+/// The child's main thread asleep when the wrapper first draws the Native tab: the window it
+/// asks for is not made within 2 s, no companion window is made, the wrapper bar says the plugin
+/// is not responding and the Generic tab lists its controls without waiting.
+#[test]
+fn a_window_the_child_does_not_make_in_2_s_falls_back_with_no_companion_and_the_generic_tab_waits_on_nothing(
+) {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        crate::headless_frame::draw_viewports_in_the_frame(&ctx);
+        let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+        let slot = fake_slot_on_bus(&mut app);
+        assert_eq!(slot.with_native_gui_mut(|gui| gui.supported()), Some(true));
+        slot.with_native_gui_mut(|gui| {
+            let asleep = Request::SleepMainThread(4_000);
+            assert!(sandboxed(gui).host_mut().tell(&asleep).unwrap());
+        });
+        slot.show_editor.store(true, Ordering::Relaxed);
+        let mut frame = || {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            crate::headless_frame::run_frame(&ctx, input, |ui| {
+                let _ = app.draw_effect_windows(&ui.ctx().clone());
+            })
+        };
+        let started = Instant::now();
+        frame();
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(1_900) && took < Duration::from_millis(2_900),
+            "{took:?}"
+        );
+        assert!(
+            slot.embedded_gui.lock_ignore_poison().is_none(),
+            "no window"
+        );
+        // A child still not responding is asked nothing: each frame comes at once, and the
+        // Generic tab lists the plugin's controls.
+        *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
+        let started = Instant::now();
+        frame();
+        let window = frame();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(find(&window, "P").is_some(), "the Generic tab's control");
+        let notice = format!("{} Fake not responding", crate::ui::icons::WARNING);
+        assert!(find(&window, &notice).is_some(), "in the wrapper bar");
+    });
+}
+
+/// A window hidden for `GUI_DESTROY_AFTER_HIDDEN_SECS` is destroyed in the child by the app's
+/// own schedule (`destroy_long_hidden_editors`), and the next open makes a new one.
+#[test]
+fn the_hidden_window_rule_destroys_the_window_in_the_child() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+        let slot = fake_slot_on_bus(&mut app);
+        slot.with_native_gui_mut(|gui| {
+            assert!(gui.supported());
+            assert!(gui.create(1.0).is_some());
+            assert!(gui.embed(7));
+            gui.hide();
+        });
+        *slot.gui_hidden_since.lock_ignore_poison() = Some(100.0);
+        let now = 100.0 + crate::app_tracks::GUI_DESTROY_AFTER_HIDDEN_SECS;
+        app.destroy_long_hidden_editors(now - 1.0);
+        assert_eq!(
+            slot.with_native_gui_mut(|gui| gui.gui_created()),
+            Some(true)
+        );
+        app.destroy_long_hidden_editors(now);
+        assert_eq!(app.any_gui_destroyed_at, Some(now));
+        slot.with_native_gui_mut(|gui| {
+            assert!(!gui.gui_created());
+            let seen = ask_fake(sandboxed(gui), FakeGuiAct::Nothing);
+            assert_eq!(
+                seen.calls,
+                [
+                    "create embedded",
+                    "scale",
+                    "set_parent",
+                    "show",
+                    "hide",
+                    "destroy"
+                ]
+            );
+            assert!(gui.create(1.0).is_some(), "made anew");
+            let seen = ask_fake(sandboxed(gui), FakeGuiAct::Nothing);
+            assert_eq!(seen.calls, ["create embedded", "scale"]);
+        });
+    });
+}

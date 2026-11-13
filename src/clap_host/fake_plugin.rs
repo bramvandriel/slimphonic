@@ -149,6 +149,8 @@ pub(crate) struct FakeState {
     /// `set_parent` logged as "set_parent"), like a plugin docked in the
     /// wrapper.
     pub gui_embeddable: AtomicBool,
+    /// The X11 window `set_parent` was last given.
+    pub gui_parent: std::sync::atomic::AtomicU64,
     /// What `process` returns; 0 (the default) is `CLAP_PROCESS_CONTINUE`.
     pub status: AtomicI32,
     /// What `clap.tail.get` answers (with `clap.tail` in `answers`).
@@ -255,6 +257,17 @@ impl FakeState {
             let ext = ((*host).get_extension)(host, c"clap.gui".as_ptr());
             assert!(!ext.is_null(), "the host offers clap.gui");
             ((*(ext as *const ClapHostGui)).closed)(host, was_destroyed);
+        }
+    }
+
+    /// Calls the host's `clap_host_gui.request_resize`, as the plugin does when its window
+    /// wants another size.
+    pub(crate) fn request_gui_resize(&self, width: u32, height: u32) {
+        let host = self.host();
+        unsafe {
+            let ext = ((*host).get_extension)(host, c"clap.gui".as_ptr());
+            assert!(!ext.is_null(), "the host offers clap.gui");
+            ((*(ext as *const ClapHostGui)).request_resize)(host, width, height);
         }
     }
 
@@ -879,11 +892,14 @@ unsafe extern "C" fn gui_set_size(plugin: *const ClapPlugin, width: u32, height:
 unsafe extern "C" fn gui_window(_: *const ClapPlugin, _: *const ClapWindow) -> bool {
     false
 }
-unsafe extern "C" fn gui_set_parent(plugin: *const ClapPlugin, _: *const ClapWindow) -> bool {
+unsafe extern "C" fn gui_set_parent(plugin: *const ClapPlugin, window: *const ClapWindow) -> bool {
     if !embeddable(plugin) {
         return false;
     }
     log_gui(plugin, "set_parent");
+    state(plugin)
+        .gui_parent
+        .store((*window).handle, Ordering::Relaxed);
     true
 }
 unsafe extern "C" fn gui_title(plugin: *const ClapPlugin, title: *const c_char) {

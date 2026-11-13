@@ -6,7 +6,8 @@
 //! and saving go over a socket as small messages (`link.rs`). Once a second the main-thread half
 //! looks at the child: a dead one, or one that stopped finishing work and is killed, marks the
 //! block dead and the slot plays its input (an instrument is silent) until the user restarts it
-//! (`Host::check`). The plugin's own window comes in a later unit.
+//! (`Host::check`). The plugin's own window lives in the child too, parented into the
+//! companion window the app's wrapper keeps (`gui.rs`).
 //!
 //! The child is our own binary started with `SLIMPHONIC_PLUGIN_HOST=<json>` and dispatched
 //! from `main` beside the other child modes. Its fd 0 is a socket that delivers the shared
@@ -26,6 +27,8 @@ mod engine_tests;
 mod failure_tests;
 #[cfg(test)]
 mod frame_tests;
+#[cfg(test)]
+mod gui_tests;
 #[cfg(test)]
 mod instrument_tests;
 #[cfg(test)]
@@ -171,8 +174,19 @@ pub(crate) struct Host {
     /// The ping out and not answered yet, and when the last one went.
     ping: Option<u64>,
     pinged_at: Instant,
-    /// Note names the child sent unasked, until `take_note_names`.
-    note_names: Option<Vec<ClapNoteNameEntry>>,
+    /// What the child sent unasked, until the app takes it.
+    pub unasked: Unasked,
+}
+
+/// What a child sends without being asked, kept until the app takes it.
+#[derive(Default)]
+pub(crate) struct Unasked {
+    /// The plugin's note names changed.
+    pub note_names: Option<Vec<ClapNoteNameEntry>>,
+    /// The plugin asked for this size of its window.
+    pub gui_resize: Option<(u32, u32)>,
+    /// The plugin closed its window.
+    pub gui_closed: bool,
 }
 
 /// What `Host::check` saw last.
@@ -217,7 +231,7 @@ impl Host {
             unresponsive: false,
             ping: None,
             pinged_at: Instant::now(),
-            note_names: None,
+            unasked: Unasked::default(),
         })
     }
 
@@ -318,15 +332,16 @@ impl Host {
         self.unresponsive
     }
 
-    /// The note names the child sent since the last call, if it sent any.
-    pub(crate) fn take_note_names(&mut self) -> Option<Vec<ClapNoteNameEntry>> {
-        self.note_names.take()
-    }
-
     /// A message that is not the reply a request waits for.
     fn received(&mut self, id: u64, reply: link::Reply) {
         match reply {
-            link::Reply::NoteNames(names) if id == link::UNASKED => self.note_names = Some(names),
+            link::Reply::NoteNames(names) if id == link::UNASKED => {
+                self.unasked.note_names = Some(names);
+            }
+            link::Reply::GuiResize(width, height) if id == link::UNASKED => {
+                self.unasked.gui_resize = Some((width, height));
+            }
+            link::Reply::GuiClosed if id == link::UNASKED => self.unasked.gui_closed = true,
             link::Reply::Pong if self.ping == Some(id) => {
                 self.ping = None;
                 self.unresponsive = false;

@@ -9,9 +9,14 @@
 //! app's per-frame pass does in-process (restarts included), reports what the plugin moved on
 //! its own back through the block, and publishes there what the app reads every frame: the
 //! latency, the ports and each restart's report (`ChildFacts`). After each job the plugin's
-//! readouts go back stamped with the job's last frame.
+//! readouts go back stamped with the job's last frame. The plugin's window is made, parented
+//! into the app's companion window and sized here on the app's requests, and pumped (its timers,
+//! its fds) as the app's wrapper pumps it in-process; a size it asks for and its closing go to
+//! the app unasked.
 
-use super::link::{self, ControlSpec, Load, Loaded, PluginKind, Reply, Request};
+use super::link::{
+    self, ControlSpec, GuiCall, GuiCreated, Load, Loaded, PluginKind, Reply, Request,
+};
 use super::wire::{
     Block, ChildFacts, Job, Wire, WireEdit, WireReadouts, CHANNELS, EDIT_CONTROLS,
     EDIT_GESTURE_BEGIN, EDIT_GESTURE_END, EDIT_VALUE, JOB_DISCONTINUITY, JOB_FLUSH_ONLY, JOB_NOTES,
@@ -31,11 +36,11 @@ use crate::platform::shm::SharedMemory;
 use crate::plugin_gui::NativeGui;
 use crate::plugin_readouts::{PluginReadouts, ATTENTION_RESTART};
 use crate::plugin_sleep::HeldNotes;
-use crate::plugin_source::PluginSource;
+use crate::plugin_source::{Instantiated, PluginSource, SavedPluginState};
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long the loop sleeps when nothing rings; a wake-up lost to anything unforeseen costs at
 /// most this.
@@ -44,6 +49,14 @@ const IDLE_WAIT: Duration = Duration::from_millis(100);
 /// How often the main thread runs the plugin's chores and reports its edits when no request
 /// comes: about the app's frame rate.
 const TICK: Duration = Duration::from_millis(20);
+
+/// The loop's tick while the plugin's window shows: its timers' shortest period, so they fire
+/// on time and its fds are serviced as often as the app's fd waker wakes an in-process one.
+const GUI_TICK: Duration = crate::plugin_run_loop::MIN_TIMER_PERIOD;
+
+/// How often a hidden window is pumped, as the wrapper's Generic tab services an in-process
+/// one (`HIDDEN_GUI_SERVICE_INTERVAL`).
+const HIDDEN_GUI_PUMP: Duration = Duration::from_millis(250);
 
 /// Reads of params the plugin reported changing, per tick (the app's
 /// `PARAM_POLL_DIRTY_BUDGET`).
@@ -120,6 +133,10 @@ struct Kept {
     redeclare_owed: bool,
     /// What the app reads of the plugin every frame, as last published.
     facts: ChildFacts,
+    /// The plugin's window is shown (`embed`, `show`), so the loop ticks at `GUI_TICK`.
+    gui_shown: bool,
+    /// When a hidden window was last pumped.
+    gui_pumped_at: Instant,
 }
 
 /// The child's whole life; the exit code for `main`.
@@ -152,9 +169,16 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
     if spawned.is_err() || channel.write_all(b"R").is_err() {
         return 4;
     }
-    let mut kept = None;
+    let mut kept: Option<Kept> = None;
     // The app closing its end (or dying) is the only way to be asked to leave.
-    while let Ok(readable) = channel.wait_readable(TICK) {
+    loop {
+        let tick = match &kept {
+            Some(kept) if kept.gui_shown => GUI_TICK,
+            _ => TICK,
+        };
+        let Ok(readable) = channel.wait_readable(tick) else {
+            break;
+        };
         if readable {
             let Ok((id, request)) = link::recv::<(u64, Request)>(&mut channel) else {
                 break;
@@ -166,10 +190,11 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
         }
         if let Some(kept) = kept.as_mut() {
             kept.tick(&wire, &audio_half);
-            if let Some(names) = kept.changed_note_names() {
-                let unasked = (link::UNASKED, Reply::NoteNames(names));
-                if link::send(&mut channel, &unasked).is_err() {
-                    break;
+            let names = kept.changed_note_names().map(Reply::NoteNames);
+            let [resize, closed] = kept.pump_gui();
+            for unasked in [names, resize, closed].into_iter().flatten() {
+                if link::send(&mut channel, &(link::UNASKED, unasked)).is_err() {
+                    return 0;
                 }
             }
         }
@@ -252,11 +277,15 @@ fn serve(
             return None;
         }
         Request::Ping => Reply::Pong,
+        // Only a loaded plugin's main-thread half asks these.
+        Request::Gui(call) => return kept.as_mut()?.serve_gui(call),
         #[cfg(test)]
         Request::SleepMainThread(millis) => {
             std::thread::sleep(Duration::from_millis(millis));
             return None;
         }
+        #[cfg(test)]
+        Request::FakeGui(act) => Reply::FakeGui(super::gui_tests::fake_gui(act)),
     })
 }
 
@@ -277,9 +306,9 @@ fn instantiate(
     let state = load.state.and_then(|bytes| load.source.decode_state(bytes));
     let (source, name, rate) = (&load.source, &load.display_name, load.sample_rate);
     let loaded = match load.kind {
-        PluginKind::Effect => source
-            .instantiate_effect(name, rate, state.as_ref())?
-            .map(Plugin::Effect),
+        PluginKind::Effect => {
+            instantiate_effect(source, name, rate, state.as_ref())?.map(Plugin::Effect)
+        }
         PluginKind::Instrument => source
             .instantiate_instrument(name, rate, state.as_ref(), None)?
             .map(Plugin::Instrument),
@@ -324,6 +353,8 @@ fn instantiate(
         sweep: 0,
         redeclare_owed: false,
         facts,
+        gui_shown: false,
+        gui_pumped_at: Instant::now(),
     });
     Ok(Loaded {
         controls: specs,
@@ -333,6 +364,20 @@ fn instantiate(
         init_state,
         note_names,
     })
+}
+
+/// `PluginSource::instantiate_effect`; tests host the fake CLAP plugin with a window in its place.
+fn instantiate_effect(
+    source: &PluginSource,
+    name: &str,
+    rate: u32,
+    state: Option<&SavedPluginState>,
+) -> Result<Instantiated<Box<dyn Effect>>, String> {
+    #[cfg(test)]
+    if let Some(fake) = super::gui_tests::fake_with_gui(source) {
+        return Ok(fake);
+    }
+    source.instantiate_effect(name, rate, state)
 }
 
 /// Sends the notes the plugin behind `readouts` sends to the app through `wire`, each stamped
@@ -365,6 +410,76 @@ impl Kept {
     fn changed_note_names(&mut self) -> Option<Vec<ClapNoteNameEntry>> {
         let gui = self.native_gui.as_mut()?;
         gui.note_names_changed().then(|| gui.note_names())
+    }
+
+    /// A call on the plugin's window, as the app's wrapper makes it in-process; the reply for one
+    /// the app waits for.
+    fn serve_gui(&mut self, call: GuiCall) -> Option<Reply> {
+        let gui = self.native_gui.as_deref_mut();
+        Some(match call {
+            GuiCall::Supported => Reply::GuiSupported(gui.is_some_and(|gui| gui.supported())),
+            GuiCall::Create(scale) => Reply::GuiCreated(gui.and_then(|gui| {
+                Some(GuiCreated {
+                    size: gui.create(scale)?,
+                    can_resize: gui.can_resize(),
+                    scale_fallback_applied: gui.scale_fallback_applied(),
+                })
+            })),
+            GuiCall::Embed(x11_window) => {
+                let embedded = gui.is_some_and(|gui| gui.embed(x11_window));
+                self.gui_shown |= embedded;
+                Reply::GuiEmbedded(embedded)
+            }
+            GuiCall::SetSize(width, height) => {
+                Reply::GuiSize(gui.and_then(|gui| gui.set_size(width, height)))
+            }
+            GuiCall::Show(show) => {
+                if let Some(gui) = gui {
+                    if show {
+                        gui.show();
+                    } else {
+                        gui.hide();
+                    }
+                    self.gui_shown = show && gui.gui_created();
+                }
+                return None;
+            }
+            GuiCall::Focus(focused) => {
+                if let Some(gui) = gui {
+                    gui.set_focus(focused);
+                }
+                return None;
+            }
+            GuiCall::Destroy => {
+                if let Some(gui) = gui {
+                    gui.destroy();
+                }
+                self.gui_shown = false;
+                return None;
+            }
+        })
+    }
+
+    /// Pumps the plugin's window (its timers, its fds, a fixed window's own new size) every
+    /// tick while it shows and every `HIDDEN_GUI_PUMP` while hidden, as the app's wrapper pumps
+    /// an in-process one; returns what goes to the app unasked: a size the plugin asked for,
+    /// and that it closed its window.
+    fn pump_gui(&mut self) -> [Option<Reply>; 2] {
+        let Some(gui) = self.native_gui.as_mut() else {
+            return [None, None];
+        };
+        if !gui.gui_created() {
+            return [None, None];
+        }
+        if self.gui_shown || self.gui_pumped_at.elapsed() >= HIDDEN_GUI_PUMP {
+            gui.pump();
+            self.gui_pumped_at = Instant::now();
+        }
+        [
+            gui.take_pending_resize()
+                .map(|(width, height)| Reply::GuiResize(width, height)),
+            gui.was_closed().then_some(Reply::GuiClosed),
+        ]
     }
 
     /// The restart the plugin asked for, the in-process cycle with the finished jobs as the

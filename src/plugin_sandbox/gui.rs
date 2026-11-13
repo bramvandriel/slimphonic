@@ -12,11 +12,18 @@
 //! name and colour and the "May be put to sleep" choice go to it without a reply; its note
 //! names come unasked. A state load and the value texts are asked for: a request unanswered
 //! for 2 s gives its fallback and leaves the child not responding, and every request after
-//! answers at once until a ping comes back (`Host::poll`). The plugin's window keeps the
-//! trait's defaults until the unit that brings it.
+//! answers at once until a ping comes back (`Host::poll`).
+//!
+//! The plugin's window is the child's too: the wrapper keeps its companion window as for any
+//! plugin and `embed` hands its X11 id to the child, whose own half parents the plugin's window
+//! into it and runs its timers and fds. What the wrapper asks every frame is answered here
+//! (`ChildWindow`): `create` and `set_size` wait for the child only for a new scale or size,
+//! `show`, `hide`, the focus and `destroy` are sent on a change without a reply, and a size the
+//! plugin asks for and its closing come unasked. Keys reach the plugin's window only while it
+//! has the X focus (`key_event` stays the trait's `false`), and a floating-only window is not
+//! offered (the Generic tab).
 
-use super::link::TrackInfo;
-use super::link::{Reply, Request};
+use super::link::{GuiCall, GuiCreated, Reply, Request, TrackInfo};
 use super::proxy::{ParamLink, Shared};
 use super::wire::{EDIT_CONTROLS, EDIT_GESTURE_BEGIN, EDIT_GESTURE_END, EDIT_VALUE, OUT_EDITS};
 use super::{Host, SYNC_TIMEOUT};
@@ -79,6 +86,28 @@ pub(crate) struct SandboxedGui {
     stale_edits: u64,
     /// The "keep awake" the child was last told (it starts out letting the plugin sleep).
     told_keep_awake: bool,
+    window: ChildWindow,
+}
+
+/// A window's width and height in physical pixels.
+type Size = (u32, u32);
+
+/// What the app knows of the plugin's window in the child: the answers the wrapper's every-frame
+/// rows reuse, and what the child was last told.
+#[derive(Default)]
+struct ChildWindow {
+    /// The child's answer; asked once, as in-process (a VST3 view is made by the question).
+    supported: Option<bool>,
+    /// `create`'s answer and the scale it was asked at, while the window exists.
+    created: Option<(f32, GuiCreated)>,
+    /// The last `set_size` asked and its answer: the wrapper asks every frame.
+    sized: Option<(Size, Option<Size>)>,
+    /// Told `show` (and not `hide` since); `embed` shows.
+    shown: bool,
+    /// The focus last told.
+    focused: Option<bool>,
+    /// A `destroy` the full socket refused: sent before anything else.
+    destroy_owed: bool,
 }
 
 impl SandboxedGui {
@@ -113,6 +142,7 @@ impl SandboxedGui {
             redeclare_owed: false,
             stale_edits: 0,
             told_keep_awake: false,
+            window: ChildWindow::default(),
         };
         gui.reported = gui.latency();
         gui
@@ -163,6 +193,29 @@ impl SandboxedGui {
         }
     }
 
+    /// Sends `call`, which the child does not answer: whether it went, or needs not (a dead
+    /// child). A full socket (the child's main thread busy) says no; the caller tells it on a
+    /// later frame.
+    fn tell_gui(&mut self, call: GuiCall) -> bool {
+        self.host.tell(&Request::Gui(call)).unwrap_or(true)
+    }
+
+    /// Asks `call` of the child; `None` when it does not answer in time (or is dead).
+    fn ask_gui(&mut self, call: GuiCall) -> Option<Reply> {
+        if self.failure.is_some() {
+            return None;
+        }
+        self.host.request(&Request::Gui(call), SYNC_TIMEOUT).ok()
+    }
+
+    /// A `destroy` the socket refused, sent now if it has room; whether none is owed.
+    fn destroy_if_owed(&mut self) -> bool {
+        if self.window.destroy_owed {
+            self.window.destroy_owed = !self.tell_gui(GuiCall::Destroy);
+        }
+        !self.window.destroy_owed
+    }
+
     #[cfg(test)]
     pub(crate) fn host(&self) -> &Host {
         &self.host
@@ -175,33 +228,134 @@ impl SandboxedGui {
 }
 
 impl NativeGui for SandboxedGui {
+    /// Asked of the child once it answers; a child that does not answer gives `false`.
     fn supported(&mut self) -> bool {
-        false
+        if self.window.supported.is_none() {
+            if let Some(Reply::GuiSupported(supported)) = self.ask_gui(GuiCall::Supported) {
+                self.window.supported = Some(supported);
+            }
+        }
+        self.window.supported.unwrap_or(false)
     }
-    fn create(&mut self, _pixels_per_point: f32) -> Option<(u32, u32)> {
-        None
+
+    /// Asked of the child for a new window or a new scale; the wrapper's every-frame call
+    /// reads the answer kept.
+    fn create(&mut self, pixels_per_point: f32) -> Option<(u32, u32)> {
+        if let Some((scale, created)) = self.window.created {
+            if scale == pixels_per_point {
+                return Some(created.size);
+            }
+        }
+        if !self.destroy_if_owed() {
+            return None;
+        }
+        let Some(Reply::GuiCreated(Some(created))) =
+            self.ask_gui(GuiCall::Create(pixels_per_point))
+        else {
+            return self.window.created.map(|(_, created)| created.size);
+        };
+        self.window.created = Some((pixels_per_point, created));
+        Some(created.size)
     }
+
     fn gui_created(&mut self) -> bool {
-        false
+        self.window.created.is_some()
     }
-    fn embed(&mut self, _x11_window: u64) -> bool {
-        false
+
+    fn embed(&mut self, x11_window: u64) -> bool {
+        let embedded = matches!(
+            self.ask_gui(GuiCall::Embed(x11_window)),
+            Some(Reply::GuiEmbedded(true))
+        );
+        self.window.shown |= embedded;
+        embedded
     }
-    fn show(&mut self) {}
-    fn hide(&mut self) {}
-    fn set_size(&mut self, _width: u32, _height: u32) -> Option<(u32, u32)> {
-        None
+
+    fn show(&mut self) {
+        if self.window.created.is_some() && !self.window.shown {
+            self.window.shown = self.tell_gui(GuiCall::Show(true));
+        }
     }
+
+    /// A hidden window has no focus, in the child too.
+    fn hide(&mut self) {
+        if self.window.created.is_some() && self.window.shown && self.tell_gui(GuiCall::Show(false))
+        {
+            self.window.shown = false;
+            self.window.focused = Some(false);
+        }
+    }
+
+    /// Asked of the child for a size not asked last; the wrapper asks every frame.
+    fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.window.created?;
+        if let Some((asked, answer)) = self.window.sized {
+            if asked == (width, height) {
+                return answer;
+            }
+        }
+        let Some(Reply::GuiSize(answer)) = self.ask_gui(GuiCall::SetSize(width, height)) else {
+            return None;
+        };
+        self.window.sized = Some(((width, height), answer));
+        answer
+    }
+
+    fn can_resize(&mut self) -> bool {
+        self.window
+            .created
+            .is_some_and(|(_, created)| created.can_resize)
+    }
+
+    fn scale_fallback_applied(&mut self) -> bool {
+        self.window
+            .created
+            .is_some_and(|(_, created)| created.scale_fallback_applied)
+    }
+
+    fn set_focus(&mut self, focused: bool) {
+        if self.window.created.is_some()
+            && self.window.focused != Some(focused)
+            && self.tell_gui(GuiCall::Focus(focused))
+        {
+            self.window.focused = Some(focused);
+        }
+    }
+
+    /// The window's timers and fds run in the child.
     fn pump(&mut self) -> Option<Duration> {
         None
     }
+
+    /// The size the plugin asked for, once; it is also the size `create` answers from now on,
+    /// as an in-process window that resized itself reports.
     fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
-        None
+        let size = self.host.unasked.gui_resize.take()?;
+        let (_, created) = self.window.created.as_mut()?;
+        created.size = size;
+        self.window.sized = None;
+        Some(size)
     }
+
     fn was_closed(&mut self) -> bool {
-        false
+        std::mem::take(&mut self.host.unasked.gui_closed) && self.window.created.is_some()
     }
-    fn destroy(&mut self) {}
+
+    /// Sent without a reply (a full socket: on a later frame); the window is gone for the app
+    /// at once.
+    fn destroy(&mut self) {
+        if self.window.created.is_none() {
+            return;
+        }
+        self.window = ChildWindow {
+            supported: self.window.supported,
+            destroy_owed: true,
+            ..ChildWindow::default()
+        };
+        self.host.unasked.gui_resize = None;
+        self.host.unasked.gui_closed = false;
+        self.destroy_if_owed();
+    }
     fn query_latency(&mut self) -> u32 {
         self.reported = self.latency();
         self.reported
@@ -222,10 +376,11 @@ impl NativeGui for SandboxedGui {
         }
         if self.failure.is_none() {
             self.host.poll();
-            if let Some(names) = self.host.take_note_names() {
+            if let Some(names) = self.host.unasked.note_names.take() {
                 self.note_names = names;
             }
             self.tell_may_sleep();
+            self.destroy_if_owed();
         }
         if self.host.wire.facts().restarts != self.restarts_seen {
             self.shared.readouts.request_attention(ATTENTION_RESTART);
