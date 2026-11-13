@@ -25,6 +25,8 @@ mod engine_tests;
 #[cfg(test)]
 mod failure_tests;
 #[cfg(test)]
+mod frame_tests;
+#[cfg(test)]
 mod instrument_tests;
 #[cfg(test)]
 mod param_tests;
@@ -238,6 +240,24 @@ impl Host {
         // check starts over after it.
         self.watch = Watch::new();
         reply
+    }
+
+    /// Sends `request`, one the child does not answer (`TrackInfo`), unless the socket is full
+    /// of messages the child's main thread has not read yet (it is busy): then `Ok(false)`,
+    /// nothing sent and nothing waited for.
+    fn tell(&mut self, request: &link::Request) -> std::io::Result<bool> {
+        if !self.child.channel.writable()? {
+            return Ok(false);
+        }
+        self.last_request += 1;
+        link::send(&mut self.child.channel, &(self.last_request, request))?;
+        Ok(true)
+    }
+
+    /// The messages sent to the child so far.
+    #[cfg(test)]
+    pub(crate) fn messages_sent(&self) -> u64 {
+        self.last_request
     }
 
     fn exchange(

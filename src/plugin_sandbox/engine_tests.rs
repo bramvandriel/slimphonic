@@ -311,7 +311,8 @@ fn export_job(dir: &TempDir, end_beats: f64) -> RenderJob {
 }
 
 /// Runs `start` on an engine with one signal track through a Saturation hosted as `hosting`,
-/// the slot in its offline mode as Export puts it (`prepare_render`); what the render made.
+/// the slot in its offline mode as Export puts it (`prepare_render`, with the restart the mode
+/// asks for: `finish_pending_restarts`); what the render made.
 fn render_through(
     hosting: Hosting,
     start: impl FnOnce(&mut AudioEngine, &TrackHandle),
@@ -320,6 +321,12 @@ fn render_through(
     let slot = saturation_slot(&engine, hosting);
     let track = signal_track(&engine, 1, 80.0, Some(slot.clone()));
     assert!(!slot.set_render_offline(true, None), "not real-time only");
+    if slot
+        .readouts
+        .take_attention_bit(crate::plugin_readouts::ATTENTION_RESTART)
+    {
+        slot.service_restart(None);
+    }
     start(&mut engine, &track);
     let end = engine.wait_render().expect("a render ran");
     slot.set_render_offline(false, None);

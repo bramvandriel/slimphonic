@@ -2,10 +2,11 @@
 //! `SandboxedInstrument` in the instrument slot where the plugin would. Both run one
 //! `Pipeline`, which posts each call's input (an instrument's is silence), sidechain, transport,
 //! notes and parameter values to the host child and plays what came back one pipeline delay `D`
-//! earlier, with the notes the plugin sent (`docs/plugin-hosting.md`, sandbox). Its audio half
-//! touches only the shared block's atomics, the rings and the doorbell: no allocation, no lock,
-//! and no wait but in a block with no deadline (`TransportInfo::offline`). Once the block is
-//! marked dead an effect plays its input and an instrument is silent.
+//! earlier, with the notes the plugin sent and its readouts (`docs/plugin-hosting.md`,
+//! sandbox). Its audio half touches only the shared block's atomics, the rings and the
+//! doorbell: no allocation, no lock, and no wait but in a block with no deadline
+//! (`TransportInfo::offline`). Once the block is marked dead an effect plays its input and an
+//! instrument is silent.
 
 use super::gui::SandboxedGui;
 use super::link::{ControlSpec, Load, PluginKind, Reply, Request};
@@ -21,6 +22,7 @@ use crate::midi_clip::NoteExpressionKind;
 use crate::note_input::{NOTE_BLOCK_CAPACITY, NOTE_EVENT_ROOM};
 use crate::note_log::{TapEvent, TapKind};
 use crate::param_mirror::{InFlight, ParamEvent, ParamMirror};
+use crate::plugin_readouts::PluginReadouts;
 use crate::plugin_source::{Instantiated, PluginFacts, PluginSource, SavedPluginState};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -91,6 +93,8 @@ fn instantiate(
         return Err("the plugin host answered out of turn".to_string());
     };
     let loaded = loaded?;
+    // Published by the child before it answered.
+    let facts = host.wire.facts();
     let delay = stream_block
         .unwrap_or(DEFAULT_DELAY_FRAMES)
         .clamp(1, MAX_BLOCK_FRAMES as u32);
@@ -100,7 +104,6 @@ fn instantiate(
         Some(state) => Some(state.clone()),
         None => loaded.state.and_then(|bytes| source.decode_state(bytes)),
     };
-    let latency = loaded.latency + delay;
     let shared = Arc::new(Shared {
         delay: AtomicU32::new(delay),
         ..Default::default()
@@ -112,22 +115,22 @@ fn instantiate(
         params.clone(),
         &controls,
     );
-    let gui = SandboxedGui::new(
-        host,
-        source.clone(),
-        params,
-        loaded.latency,
-        shared,
-        last_state,
-    );
+    let readouts = shared.readouts.clone();
+    let gui = SandboxedGui::new(host, source.clone(), params, shared, last_state);
     Ok(Instantiated {
         plugin: pipeline,
         controls,
         state_refused: loaded.state_refused,
         native_gui: Some(Box::new(gui)),
         facts: PluginFacts {
-            latency,
-            ..Default::default()
+            readouts,
+            has_sidechain_port: facts.has_sidechain,
+            has_note_port: facts.has_note_input,
+            preset_load_supported: loaded.preset_load_supported,
+            // The plugin's own context menu is not forwarded (Bram, 2026-11-12: dropped under
+            // the sandbox), so the wrapper bar offers none.
+            context_menu_supported: false,
+            latency: facts.latency.saturating_add(delay),
         },
     })
 }
@@ -166,7 +169,8 @@ impl ParamLink {
 }
 
 /// What the audio half publishes for the main-thread half: the pipeline delay, which the slot's
-/// latency includes, and what the child cost in audio, which the dropout counters add.
+/// latency includes, what the child cost in audio, which the dropout counters add, and the
+/// plugin's readouts.
 #[derive(Default)]
 pub(super) struct Shared {
     /// `D`. It only grows, to a call longer than it (`Pipeline::run`).
@@ -175,6 +179,9 @@ pub(super) struct Shared {
     pub late_frames: AtomicU64,
     /// Calls not posted because the child was a whole ring behind.
     pub skipped_calls: AtomicU64,
+    /// The slot's (or track's) readouts: what the plugin showed after the frames played last,
+    /// `D` late as its audio (`WireReadouts`), and the attention the main-thread half raises.
+    pub readouts: Arc<PluginReadouts>,
 }
 
 /// What either proxy does with the child, call by call. Ring positions count frames from `D`: a
@@ -359,8 +366,9 @@ impl Pipeline {
     }
 
     /// One stereo call: posts `buffer` as its input and plays what is back of the frames `D`
-    /// earlier, keeping the notes the plugin sent with them (`take_output_events`). Returns the
-    /// frames of `buffer` the plugin's output replaced; the rest keep the input (void or late).
+    /// earlier, keeping the notes the plugin sent with them (`take_output_events`) and showing
+    /// its readouts as of them. Returns the frames of `buffer` the plugin's output replaced; the
+    /// rest keep the input (void or late).
     fn run(&mut self, buffer: &mut [f32], sidechain: Option<&[f32]>) -> (usize, usize) {
         let frames = (buffer.len() / CHANNELS) as u64;
         self.sent.clear();
@@ -441,6 +449,9 @@ impl Pipeline {
             event.offset_frames = (frame - from) as u32;
             sent.push(event);
         });
+        if let Some(readouts) = block.take_readouts(back) {
+            readouts.apply_to(&self.shared.readouts);
+        }
         Self::count(&self.shared.late_frames, end - back);
         self.w += frames;
         (a, b)

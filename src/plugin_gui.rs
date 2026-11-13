@@ -416,7 +416,7 @@ impl ParamTextCache {
 }
 
 /// What kind of channel a plugin is on, for `NativeGui::set_track_info`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum TrackRole {
     /// An Instrument, Sample, Recording or Automation track.
     Track,

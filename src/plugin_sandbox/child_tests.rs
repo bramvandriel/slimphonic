@@ -2,7 +2,7 @@
 //! records what it is handed, and a hosted instrument whose notes come back to a proxy on the
 //! same block.
 
-use super::{notes_to_app, run_job, Hosted, Plugin, Scratch, SharedControls};
+use super::{notes_to_app, run_job, serve, Hosted, Plugin, Scratch, SharedControls};
 use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
 use crate::instrument::Instrument;
@@ -51,6 +51,7 @@ fn a_job_that_finds_the_plugin_locked_waits_for_it_and_delivers_its_values_and_n
         controls: Arc::new(SharedControls::new(vec![control.clone()])),
         held: HeldNotes::default(),
         note_frame: Arc::new(AtomicU64::new(0)),
+        readouts: Default::default(),
     }));
     let note = TapEvent {
         kind: TapKind::NoteOn,
@@ -118,6 +119,7 @@ fn a_note_the_plugin_sends_reaches_the_proxy_on_its_own_frame_one_pipeline_delay
         controls: Arc::new(SharedControls::new(controls.clone())),
         held: HeldNotes::default(),
         note_frame: notes_to_app(&wire, &facts.readouts),
+        readouts: facts.readouts.clone(),
     }));
     let shared = Arc::new(Shared {
         delay: AtomicU32::new(DELAY),
@@ -156,4 +158,40 @@ fn a_note_the_plugin_sends_reaches_the_proxy_on_its_own_frame_one_pipeline_delay
             (TapKind::NoteOff, delay + CALL + 30)
         ]
     );
+}
+
+/// The track's name and colour, as the app tells them, reach the hosted plugin's own half
+/// (`clap.track-info`), and the request is not answered.
+#[test]
+fn a_track_info_request_tells_the_hosted_plugin_and_has_no_reply() {
+    use crate::plugin_gui::{PluginTrackInfo, TrackRole};
+    use crate::plugin_sandbox::link::{Load, PluginKind, Request, TrackInfo};
+    let wire = Arc::new(Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap());
+    let audio_half = AudioMutex::new(None);
+    let mut kept = None;
+    let load = Load {
+        kind: PluginKind::Effect,
+        source: crate::plugin_sandbox::proxy_tests::saturation(),
+        display_name: "Saturation".to_string(),
+        sample_rate: 48_000,
+        max_frames: MAX_BLOCK_FRAMES as u32,
+        channels: CHANNELS as u32,
+        state: None,
+    };
+    let loaded = serve(Request::Instantiate(load), &wire, &audio_half, &mut kept);
+    assert!(loaded.is_some(), "a load is answered");
+    let info = PluginTrackInfo {
+        name: "Lead",
+        color: Some(eframe::egui::Color32::from_rgb(200, 100, 50)),
+        role: TrackRole::Bus,
+    };
+    let request = Request::TrackInfo(TrackInfo::of(&info));
+    assert!(serve(request, &wire, &audio_half, &mut kept).is_none());
+    let told = kept
+        .as_mut()
+        .and_then(|kept| kept.native_gui.as_mut())
+        .and_then(|gui| gui.as_clap_main_mut())
+        .and_then(|main| main.track_info_for_test())
+        .expect("the plugin was told");
+    assert!(told.matches(&info));
 }

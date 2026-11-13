@@ -4,6 +4,7 @@
 //! told apart and dropped. The audio and the parameter values never travel here (`wire.rs`).
 
 use crate::effects::{ControlFlags, ControlMeta, EffectControl};
+use crate::plugin_gui::{PluginTrackInfo, TrackRole};
 use crate::plugin_source::PluginSource;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,11 @@ pub(crate) enum Request {
     /// Switch the plugin to its offline render mode or back (`NativeGui::set_render_offline`);
     /// answered by `Reply::RenderSwitched`.
     RenderOffline(bool),
+    /// The track the plugin sits on changed (`NativeGui::set_track_info`); no reply.
+    TrackInfo(TrackInfo),
+    /// Tests: the child's main thread sleeps this many milliseconds; no reply.
+    #[cfg(test)]
+    SleepMainThread(u64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -35,10 +41,9 @@ pub(crate) enum Reply {
     /// `SavedPluginState::encode`'s bytes; `None` for a plugin that keeps none or declined.
     State(Option<Vec<u8>>),
     Controls(Vec<ControlSpec>),
-    /// `RenderSwitch::hard_realtime`, and the plugin's own latency after the switch.
+    /// `RenderSwitch::hard_realtime`; a latency the switch changed is in the block's facts.
     RenderSwitched {
         hard_realtime: bool,
-        latency: u32,
     },
 }
 
@@ -64,11 +69,13 @@ pub(crate) struct Load {
     pub state: Option<Vec<u8>>,
 }
 
+/// The latency and the ports, which a restart may change, are in the block's facts
+/// (`Block::facts`), published before the reply.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Loaded {
     pub controls: Vec<ControlSpec>,
-    /// The plugin's own latency in frames, before the pipeline's.
-    pub latency: u32,
+    /// `PluginFacts::preset_load_supported`.
+    pub preset_load_supported: bool,
     /// A state was given and refused (`Instantiated::state_refused`).
     pub state_refused: bool,
     /// When no state was given: the plugin's state right after the load, the fallback a save
@@ -128,6 +135,35 @@ impl ControlSpec {
             module: Arc::from(self.module.as_str()),
             flags: self.flags,
             step_count: self.step_count,
+        }
+    }
+}
+
+/// `PluginTrackInfo` as it crosses the socket.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct TrackInfo {
+    pub name: String,
+    /// Premultiplied RGBA (`Color32::to_array`).
+    pub color: Option<[u8; 4]>,
+    pub role: TrackRole,
+}
+
+impl TrackInfo {
+    pub(crate) fn of(info: &PluginTrackInfo) -> Self {
+        Self {
+            name: info.name.to_string(),
+            color: info.color.map(|c| c.to_array()),
+            role: info.role,
+        }
+    }
+
+    pub(crate) fn info(&self) -> PluginTrackInfo<'_> {
+        PluginTrackInfo {
+            name: &self.name,
+            color: self
+                .color
+                .map(|[r, g, b, a]| egui::Color32::from_rgba_premultiplied(r, g, b, a)),
+            role: self.role,
         }
     }
 }

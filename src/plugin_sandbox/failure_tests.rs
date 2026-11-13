@@ -27,7 +27,7 @@ fn probe() -> PluginSource {
     bundled("slimphonic_test_probe", "test_probe.clap", &info.plugin_id)
 }
 
-fn control<'a>(controls: &'a [EffectControl], name: &str) -> &'a EffectControl {
+pub(super) fn control<'a>(controls: &'a [EffectControl], name: &str) -> &'a EffectControl {
     controls
         .iter()
         .find(|c| c.has_name(name))
@@ -203,10 +203,10 @@ impl Drop for ThirdPartyCopy {
 /// The app on the fake backend with one track whose only effect is the sandboxed probe (or
 /// whose instrument is a sandboxed synth). Dropped in field order: the app (and the child)
 /// before the plugin's folder.
-struct Rig {
-    app: SlimphonicApp,
+pub(super) struct Rig {
+    pub app: SlimphonicApp,
     driver: crate::audio_backend::fake::FakeDriver,
-    ctx: egui::Context,
+    pub ctx: egui::Context,
     track: u64,
     _probe: ThirdPartyCopy,
 }
@@ -215,7 +215,7 @@ const SCREEN: egui::Vec2 = egui::vec2(1200.0, 700.0);
 
 impl Rig {
     /// `name` keeps each test's probe folder its own.
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let probe = ThirdPartyCopy::new(name, "slimphonic_test_probe", "test_probe.clap");
         Self::with(probe, |app, idx, plugin| {
             let chain = app.tracks[idx].track.clone();
@@ -256,20 +256,20 @@ impl Rig {
         }
     }
 
-    fn slot(&self) -> Arc<EffectSlot> {
+    pub(super) fn slot(&self) -> Arc<EffectSlot> {
         let track = self.app.tracks.iter().find(|t| t.id == self.track).unwrap();
         track.track.effects.snapshot()[0].clone()
     }
 
     /// One block of audio and the app's per-frame plugin services.
-    fn block(&mut self) {
+    pub(super) fn block(&mut self) {
         assert!(self.driver.pump(DELAY), "the engine runs");
         self.app.refresh_latency_caches();
         self.app.service_plugin_callbacks();
     }
 
     /// One frame drawing the Filters & Effects pane, or the effect windows.
-    fn frame(&mut self, windows: bool, events: Vec<egui::Event>) -> egui::FullOutput {
+    pub(super) fn frame(&mut self, windows: bool, events: Vec<egui::Event>) -> egui::FullOutput {
         let time = self.ctx.input(|i| i.time) + 0.01;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
@@ -287,7 +287,7 @@ impl Rig {
         })
     }
 
-    fn counter(&self, name: &str) -> u64 {
+    pub(super) fn counter(&self, name: &str) -> u64 {
         let snapshot = self.app.audio.as_ref().unwrap().dropouts().snapshot();
         snapshot.iter().find(|(c, _)| c.name == name).unwrap().1
     }
@@ -469,7 +469,7 @@ fn a_child_killed_in_the_middle_of_a_save_leaves_the_previous_state_in_the_proje
     });
 }
 
-fn find(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
+pub(super) fn find(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
     crate::ui::panel_probe::find_text(&out.shapes, text)
 }
 

@@ -43,9 +43,20 @@ impl Channel {
     /// Waits at most `timeout` for something to read (or the other end closing): whether there
     /// is, so a loop with other work between messages never blocks inside one.
     pub(crate) fn wait_readable(&self, timeout: std::time::Duration) -> std::io::Result<bool> {
+        self.poll(libc::POLLIN, timeout)
+    }
+
+    /// Whether a short message would be taken now without waiting: the other end has read
+    /// enough of what was sent (a stream socket counts each write's whole buffer, so a few
+    /// hundred unread small messages fill it).
+    pub(crate) fn writable(&self) -> std::io::Result<bool> {
+        self.poll(libc::POLLOUT, std::time::Duration::ZERO)
+    }
+
+    fn poll(&self, events: libc::c_short, timeout: std::time::Duration) -> std::io::Result<bool> {
         let mut poll = libc::pollfd {
             fd: std::os::fd::AsRawFd::as_raw_fd(&self.0),
-            events: libc::POLLIN,
+            events,
             revents: 0,
         };
         let ms = timeout.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
@@ -203,6 +214,10 @@ impl Channel {
     }
 
     pub(crate) fn wait_readable(&self, _timeout: std::time::Duration) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) fn writable(&self) -> std::io::Result<bool> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 

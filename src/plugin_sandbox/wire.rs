@@ -1,9 +1,9 @@
 //! The block the app and a plugin host child share (`docs/plugin-hosting.md`, sandbox): the
 //! input, sidechain and output rings of audio, the rings of notes and parameter values going in,
 //! the job descriptors that say which frames to process and what the child replays before them,
-//! the rings of the plugin's own parameter edits and notes coming back, and the words each side
-//! publishes. Every field has one writer; a word the other side reads is an atomic published
-//! with Release and read with Acquire, and so is everything written before it.
+//! the rings of the plugin's own parameter edits, notes and readouts coming back, and the words
+//! each side publishes. Every field has one writer; a word the other side reads is an atomic
+//! published with Release and read with Acquire, and so is everything written before it.
 //!
 //! Zero bytes are a valid, idle block, which is what a fresh memfd holds.
 
@@ -12,6 +12,8 @@ use crate::midi_clip::NoteExpressionKind;
 use crate::note_log::{TapEvent, TapKind};
 use crate::platform::doorbell::Doorbell;
 use crate::platform::shm::SharedMemory;
+use crate::plugin_gui::RestartReport;
+use crate::plugin_readouts::PluginReadouts;
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -33,6 +35,9 @@ pub(crate) const IN_PARAMS: usize = 16384;
 pub(crate) const OUT_EDITS: usize = 1024;
 /// Entries in the ring of the notes the plugin sends back, drained by the proxy every call.
 pub(crate) const OUT_NOTES: usize = IN_EVENTS;
+/// Entries in the ring of readouts coming back: one per job with frames, and no more jobs are
+/// in flight than the job table holds, so a record always finds room.
+const OUT_READOUTS: usize = JOBS;
 
 const RING_SAMPLES: usize = RING_FRAMES * CHANNELS;
 
@@ -267,6 +272,148 @@ pub(crate) struct WireNote {
     pub event: WireEvent,
 }
 
+/// `WireReadouts::flags`: the plugin's last `process` reported an error.
+const READOUT_PROCESS_FAILED: u32 = 1;
+/// `WireReadouts::flags`: the plugin sleeps (`plugin_sleep.rs`).
+const READOUT_ASLEEP: u32 = 2;
+
+/// The `PluginReadouts` a panel reads of any plugin, as the plugin left them after the job that
+/// ends at ring position `frame`: the dynamics meter and the process-failed and asleep flags.
+/// The bundled plugins' own readouts (the Sampler's playhead, Luthier, the envelope phase) are
+/// not here: a bundled plugin is never sandboxed.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct WireReadouts {
+    frame: u64,
+    /// NaN for none.
+    gain_reduction_db: f32,
+    input_level_db: f32,
+    makeup_db: f32,
+    flags: u32,
+}
+
+impl WireReadouts {
+    pub(crate) fn of(frame: u64, readouts: &PluginReadouts) -> Self {
+        let flag = |on: bool, flag| if on { flag } else { 0 };
+        Self {
+            frame,
+            gain_reduction_db: readouts.gain_reduction_db().unwrap_or(f32::NAN),
+            input_level_db: readouts.input_level_db().unwrap_or(f32::NAN),
+            makeup_db: readouts.makeup_db().unwrap_or(f32::NAN),
+            flags: flag(readouts.process_failed(), READOUT_PROCESS_FAILED)
+                | flag(readouts.is_asleep(), READOUT_ASLEEP),
+        }
+    }
+
+    /// Writes these into the app's `readouts`, where the panels read them.
+    pub(crate) fn apply_to(&self, readouts: &PluginReadouts) {
+        let value = |x: f32| (!x.is_nan()).then_some(x);
+        readouts.set_gain_reduction_db(value(self.gain_reduction_db));
+        readouts.set_input_level_db(value(self.input_level_db));
+        readouts.set_makeup_db(value(self.makeup_db));
+        readouts.set_process_failed(self.flags & READOUT_PROCESS_FAILED != 0);
+        readouts.set_asleep(self.flags & READOUT_ASLEEP != 0);
+    }
+}
+
+/// `ChildFacts::last_restart`: how the last restart in the child went (`RestartReport`).
+const RESTARTED: u64 = 1;
+const RELOADED: u64 = 2;
+const REFUSED: u64 = 3;
+const GAVE_UP: u64 = 4;
+
+/// What the plugin's main-thread half in the child says about it now, which the app reads every
+/// frame without asking (`Block::facts`): published by the child's main thread at the load and
+/// whenever it changes, packed in one word, so a restart is never read with another one's ports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChildFacts {
+    /// The plugin's own latency in frames, before the pipeline's.
+    pub latency: u32,
+    pub has_sidechain: bool,
+    /// A note input now (`NativeGui::has_note_input`).
+    pub has_note_input: bool,
+    /// The restarts the child ran, wrapping at 2^27: the app reports each change once.
+    pub restarts: u32,
+    /// How the last went: `RESTARTED`, `RELOADED`, `REFUSED`, `GAVE_UP`; 0 before any.
+    last_restart: u8,
+}
+
+impl ChildFacts {
+    const RESTARTS_MASK: u32 = (1 << 27) - 1;
+
+    /// What a plugin says right after its load, before any restart.
+    pub(crate) fn at_load(latency: u32, has_sidechain: bool, has_note_input: bool) -> Self {
+        Self {
+            latency,
+            has_sidechain,
+            has_note_input,
+            ..Default::default()
+        }
+    }
+
+    fn pack(&self) -> u64 {
+        u64::from(self.latency)
+            | (u64::from(self.has_sidechain) << 32)
+            | (u64::from(self.has_note_input) << 33)
+            | ((u64::from(self.last_restart) & 7) << 34)
+            | (u64::from(self.restarts & Self::RESTARTS_MASK) << 37)
+    }
+
+    fn unpack(word: u64) -> Self {
+        Self {
+            latency: word as u32,
+            has_sidechain: (word >> 32) & 1 != 0,
+            has_note_input: (word >> 33) & 1 != 0,
+            last_restart: ((word >> 34) & 7) as u8,
+            restarts: (word >> 37) as u32,
+        }
+    }
+
+    /// Child: a restart went as `report`, leaving a note input or not; as in-process, a refusal
+    /// leaves the plugin inactive with no latency, and giving up changes nothing else.
+    pub(crate) fn record_restart(&mut self, report: RestartReport, has_note_input: bool) {
+        let (kind, settled) = match report {
+            RestartReport::Restarted {
+                latency,
+                has_sidechain,
+            } => (RESTARTED, Some((latency, has_sidechain))),
+            RestartReport::Reloaded {
+                latency,
+                has_sidechain,
+            } => (RELOADED, Some((latency, has_sidechain))),
+            RestartReport::Refused { has_sidechain } => (REFUSED, Some((0, has_sidechain))),
+            RestartReport::GaveUp => (GAVE_UP, None),
+        };
+        if let Some((latency, has_sidechain)) = settled {
+            self.latency = latency;
+            self.has_sidechain = has_sidechain;
+            self.has_note_input = has_note_input;
+        }
+        self.last_restart = kind as u8;
+        self.restarts = self.restarts.wrapping_add(1) & Self::RESTARTS_MASK;
+    }
+
+    /// App: the last restart as the slot's report, its latency the plugin's plus `delay`;
+    /// `None` before any (or for a kind no child writes).
+    pub(crate) fn restart_report(&self, delay: u32) -> Option<RestartReport> {
+        let latency = self.latency.saturating_add(delay);
+        let has_sidechain = self.has_sidechain;
+        Some(match u64::from(self.last_restart) {
+            RESTARTED => RestartReport::Restarted {
+                latency,
+                has_sidechain,
+            },
+            RELOADED => RestartReport::Reloaded {
+                latency,
+                has_sidechain,
+            },
+            REFUSED => RestartReport::Refused { has_sidechain },
+            GAVE_UP => RestartReport::GaveUp,
+            _ => return None,
+        })
+    }
+}
+
 #[repr(C)]
 pub(crate) struct Block {
     /// Rung by the app after every post; the child sleeps on it.
@@ -296,6 +443,10 @@ pub(crate) struct Block {
     /// The events the hosted instrument refused for want of room, and the notes it sent that
     /// found the ring full, since the load (child writes).
     dropped_events: AtomicU64,
+    /// `ChildFacts`, packed (the child's main thread writes).
+    facts: AtomicU64,
+    /// The plugin's readouts after each job (the child's audio thread writes, the proxy reads).
+    out_readouts: Ring<WireReadouts, OUT_READOUTS>,
 }
 
 /// Where `frames` frames starting at ring position `start` lie: the first piece's ring frame
@@ -616,6 +767,48 @@ impl Block {
     /// word only grows what the app reports.
     pub(crate) fn dropped_events(&self) -> u64 {
         self.dropped_events.load(Ordering::Acquire)
+    }
+
+    /// Child's main thread: what the plugin's main-thread half says about it now.
+    pub(crate) fn publish_facts(&self, facts: &ChildFacts) {
+        self.facts.store(facts.pack(), Ordering::Release);
+    }
+
+    /// App: what the child last published (`publish_facts`).
+    pub(crate) fn facts(&self) -> ChildFacts {
+        ChildFacts::unpack(self.facts.load(Ordering::Acquire))
+    }
+
+    /// Child: the newest finished job's seq, which moves while jobs come in: the job loop's
+    /// heartbeat, as the callback's is the app's (`RestartContext::heartbeat`).
+    pub(crate) fn heartbeat(&self) -> &AtomicU64 {
+        &self.done_seq
+    }
+
+    /// Child's audio thread: the plugin's readouts after the job ending at `readouts.frame`;
+    /// dropped when the ring is full (the next job's replace them).
+    pub(crate) fn push_readouts(&self, readouts: WireReadouts) {
+        if let Some(at) = self.out_readouts.room_for(1) {
+            // SAFETY: as `push_edits`.
+            unsafe { self.out_readouts.write(at, std::iter::once(readouts)) };
+        }
+    }
+
+    /// App's audio thread: the newest readouts of a job ending at or before `end`, taking every
+    /// one up to it; those of later jobs stay.
+    pub(crate) fn take_readouts(&self, end: u64) -> Option<WireReadouts> {
+        let mut newest = None;
+        for at in self.out_readouts.unread() {
+            // SAFETY: published by `push_readouts` (the Acquire in `unread`); not overwritten
+            // before `finish_to` passes it.
+            let readouts = unsafe { self.out_readouts.read(at) };
+            if readouts.frame > end {
+                break;
+            }
+            newest = Some(readouts);
+            self.out_readouts.finish_to(at + 1);
+        }
+        newest
     }
 
     /// Child: writes `samples` as the output frames at `start`, before `finish` publishes them.

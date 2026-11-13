@@ -6,14 +6,17 @@
 //! controller calls and `render`. The notes the plugin sends go back through the block, stamped
 //! with their frame. With nothing hosted yet a job is an echo with a set spin (the benchmark's
 //! stand-in). Between requests the main thread runs the plugin's main-thread chores, as the
-//! app's per-frame pass does in-process, and reports what the plugin moved on its own back
-//! through the block.
+//! app's per-frame pass does in-process (restarts included), reports what the plugin moved on
+//! its own back through the block, and publishes there what the app reads every frame: the
+//! latency, the ports and each restart's report (`ChildFacts`). After each job the plugin's
+//! readouts go back stamped with the job's last frame.
 
 use super::link::{self, ControlSpec, Load, Loaded, PluginKind, Reply, Request};
 use super::wire::{
-    Block, Job, Wire, WireEdit, CHANNELS, EDIT_CONTROLS, EDIT_GESTURE_BEGIN, EDIT_GESTURE_END,
-    EDIT_VALUE, JOB_DISCONTINUITY, JOB_FLUSH_ONLY, JOB_NOTES, JOB_RESET, JOB_SIDECHAIN,
-    JOB_TRANSPORT, PARAM_GESTURE_BEGIN, PARAM_GESTURE_END, PARAM_HEARD, PARAM_VALUE,
+    Block, ChildFacts, Job, Wire, WireEdit, WireReadouts, CHANNELS, EDIT_CONTROLS,
+    EDIT_GESTURE_BEGIN, EDIT_GESTURE_END, EDIT_VALUE, JOB_DISCONTINUITY, JOB_FLUSH_ONLY, JOB_NOTES,
+    JOB_RESET, JOB_SIDECHAIN, JOB_TRANSPORT, PARAM_GESTURE_BEGIN, PARAM_GESTURE_END, PARAM_HEARD,
+    PARAM_VALUE,
 };
 use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
@@ -84,6 +87,8 @@ struct Hosted {
     /// The ring position of the call's first frame, which the notes the plugin sends during it
     /// are stamped from (`PluginReadouts::note_out`, set at the load).
     note_frame: Arc<AtomicU64>,
+    /// What the plugin shows the GUI, sent back after each job (`WireReadouts`).
+    readouts: Arc<PluginReadouts>,
 }
 
 /// The hosted plugin's controls and what the app holds for each as far as the child knows: the
@@ -109,6 +114,8 @@ struct Kept {
     sweep: usize,
     /// The plugin re-declared its controls and the app has not been told yet.
     redeclare_owed: bool,
+    /// What the app reads of the plugin every frame, as last published.
+    facts: ChildFacts,
 }
 
 /// The child's whole life; the exit code for `main`.
@@ -149,26 +156,27 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
                 break;
             };
             let reply = serve(request, &wire, &audio_half, &mut kept);
-            if link::send(&mut channel, &(id, reply)).is_err() {
+            if reply.is_some_and(|reply| link::send(&mut channel, &(id, reply)).is_err()) {
                 break;
             }
         }
         if let Some(kept) = kept.as_mut() {
-            kept.tick(&wire);
+            kept.tick(&wire, &audio_half);
         }
     }
     0
 }
 
-/// Answers one request on the main thread.
+/// Serves one request on the main thread; its reply, `None` for a request the app does not
+/// wait for.
 fn serve(
     request: Request,
     wire: &Arc<Wire>,
     audio_half: &AudioMutex<Option<Hosted>>,
     kept: &mut Option<Kept>,
-) -> Reply {
+) -> Option<Reply> {
     let block: &Block = wire;
-    match request {
+    Some(match request {
         Request::Instantiate(load) => {
             Reply::Instantiated(instantiate(load, wire, audio_half, kept))
         }
@@ -182,26 +190,44 @@ fn serve(
             )
         }
         Request::RenderOffline(offline) => {
-            let gui = kept.as_mut().and_then(|kept| kept.native_gui.as_mut());
-            let (hard_realtime, latency) = gui.map_or((false, 0), |gui| {
-                // No heartbeat: the job loop runs no handshake, so a restart cycle the switch
-                // needs runs here holding the audio half's lock.
-                let switch = crate::plugin_host::with_restart_context(audio_half, None, |ctx| {
-                    gui.set_render_offline(offline, ctx)
-                });
-                (switch.hard_realtime, gui.query_latency())
-            });
-            Reply::RenderSwitched {
-                hard_realtime,
-                latency,
+            let mut hard_realtime = false;
+            if let Some(kept) = kept.as_mut() {
+                if let Some(gui) = kept.native_gui.as_mut() {
+                    // No heartbeat: a restart cycle the switch needs runs here, this thread
+                    // standing in for the job loop under the audio half's lock.
+                    let switch =
+                        crate::plugin_host::with_restart_context(audio_half, None, |ctx| {
+                            gui.set_render_offline(offline, ctx)
+                        });
+                    hard_realtime = switch.hard_realtime;
+                    kept.facts.latency = gui.query_latency();
+                    block.publish_facts(&kept.facts);
+                }
+                // A plugin that restarts for the new mode does so before the render begins, as
+                // Export runs it in-process (`finish_pending_restarts`).
+                if kept.readouts.take_attention_bit(ATTENTION_RESTART) {
+                    kept.restart(block, audio_half);
+                }
             }
+            Reply::RenderSwitched { hard_realtime }
         }
         Request::Controls => Reply::Controls(
             kept.iter()
                 .flat_map(|kept| kept.controls.controls.iter().map(ControlSpec::of))
                 .collect(),
         ),
-    }
+        Request::TrackInfo(info) => {
+            if let Some(gui) = kept.as_mut().and_then(|kept| kept.native_gui.as_mut()) {
+                gui.set_track_info(&info.info());
+            }
+            return None;
+        }
+        #[cfg(test)]
+        Request::SleepMainThread(millis) => {
+            std::thread::sleep(Duration::from_millis(millis));
+            return None;
+        }
+    })
 }
 
 /// Loads the plugin on this (main) thread, as the app does in-process, and hands its audio half
@@ -230,7 +256,12 @@ fn instantiate(
     };
     let note_frame = notes_to_app(wire, &loaded.facts.readouts);
     let mut native_gui = loaded.native_gui;
-    let latency = native_gui.as_mut().map_or(0, |gui| gui.query_latency());
+    let facts = ChildFacts::at_load(
+        native_gui.as_mut().map_or(0, |gui| gui.query_latency()),
+        loaded.facts.has_sidechain_port,
+        loaded.facts.has_note_port,
+    );
+    wire.publish_facts(&facts);
     // Without a state to fall back on, the app keeps the one the plugin starts with.
     let start_state = match state {
         Some(_) => None,
@@ -248,6 +279,7 @@ fn instantiate(
         controls: controls.clone(),
         held: HeldNotes::default(),
         note_frame,
+        readouts: loaded.facts.readouts.clone(),
     });
     *kept = Some(Kept {
         native_gui,
@@ -255,10 +287,11 @@ fn instantiate(
         controls,
         sweep: 0,
         redeclare_owed: false,
+        facts,
     });
     Ok(Loaded {
         controls: specs,
-        latency,
+        preset_load_supported: loaded.facts.preset_load_supported,
         state_refused: loaded.state_refused,
         state: start_state,
     })
@@ -278,23 +311,52 @@ fn notes_to_app(wire: &Arc<Wire>, readouts: &PluginReadouts) -> Arc<AtomicU64> {
 }
 
 impl Kept {
+    /// The restart the plugin asked for, the in-process cycle with the finished jobs as the
+    /// callback's heartbeat (while jobs come the job loop stops the plugin itself, else this
+    /// thread stands in); its report goes to the app in the block's facts.
+    fn restart(&mut self, block: &Block, audio_half: &AudioMutex<Option<Hosted>>) {
+        let Some(gui) = self.native_gui.as_mut() else {
+            return;
+        };
+        let heartbeat = Some(block.heartbeat());
+        let report = crate::plugin_host::with_restart_context(audio_half, heartbeat, |ctx| {
+            gui.service_restart(ctx)
+        });
+        if let Some(report) = report {
+            self.facts.record_restart(report, gui.has_note_input());
+            block.publish_facts(&self.facts);
+        }
+        // A restart (or a VST3 flag served without one) may have re-read the controls.
+        self.redeclare_owed = true;
+    }
+
     /// The main-thread chores the app's per-frame pass gives an in-process plugin
-    /// (`service_plugin_callbacks`, `poll_plugin_params`), run against the child's own
-    /// controls, then the report of what moved them that the app did not send.
-    fn tick(&mut self, block: &Block) {
+    /// (`service_plugin_callbacks`, `refresh_latency_caches`, `poll_plugin_params`), run against
+    /// the child's own controls, then the report of what moved them that the app did not send.
+    fn tick(&mut self, block: &Block, audio_half: &AudioMutex<Option<Hosted>>) {
+        if self.native_gui.is_none() {
+            return;
+        }
+        let bits = self.readouts.take_attention();
+        if bits & !ATTENTION_RESTART != 0 {
+            if let Some(gui) = self.native_gui.as_mut() {
+                gui.service_attention(bits & !ATTENTION_RESTART);
+            }
+        }
+        if bits & ATTENTION_RESTART != 0 {
+            self.restart(block, audio_half);
+        }
         let Some(gui) = self.native_gui.as_mut() else {
             return;
         };
         let controls = &self.controls.controls;
-        let bits = self.readouts.take_attention();
-        if bits & !ATTENTION_RESTART != 0 {
-            gui.service_attention(bits & !ATTENTION_RESTART);
-        }
-        if bits & ATTENTION_RESTART != 0 {
-            // Restarts in the child are not built yet; the request stays owed.
-            self.readouts.request_attention(ATTENTION_RESTART);
-        }
         gui.tick();
+        if let Some(latency) = gui.latency_if_due() {
+            if latency != self.facts.latency {
+                self.facts.latency = latency;
+                block.publish_facts(&self.facts);
+            }
+        }
         if self.readouts.param_rescan_pending() {
             // Names, ranges and metadata change in place; the values the plugin re-reports are
             // adopted into the controls and reported below.
@@ -567,6 +629,8 @@ impl Hosted {
         if let Plugin::Instrument(instrument) = &mut self.plugin {
             block.add_dropped_events(instrument.take_dropped_events());
         }
+        let end = job.start + u64::from(job.frames);
+        block.push_readouts(WireReadouts::of(end, &self.readouts));
     }
 }
 

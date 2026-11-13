@@ -6,10 +6,13 @@
 //! looks at the child (`Host::check`, once a second); a dead one is reported once, with what
 //! the slot lost, through `take_child_news`.
 //!
-//! Only the parameter rows, the latency, the render-mode switch, the save and the failure are
-//! here; the plugin's window, restarts, text and the rest keep the trait's defaults until the
-//! units that bring them.
+//! The child runs the plugin's main-thread chores and restarts itself; what the app reads every
+//! frame (the latency, the ports, a restart's report) it publishes in the block
+//! (`Block::facts`), so no per-frame row here waits on the child's main thread. The track's
+//! name and colour go to it without a reply. The plugin's window, text and the rest keep the
+//! trait's defaults until the units that bring them.
 
+use super::link::TrackInfo;
 use super::link::{Reply, Request};
 use super::proxy::{ParamLink, Shared};
 use super::wire::{EDIT_CONTROLS, EDIT_GESTURE_BEGIN, EDIT_GESTURE_END, EDIT_VALUE, OUT_EDITS};
@@ -17,7 +20,11 @@ use super::{Host, SYNC_TIMEOUT};
 use crate::audio::DropsSeen;
 use crate::effects::EffectControl;
 use crate::param_mirror::{adopt_plugin_edit, adopt_plugin_param_value};
-use crate::plugin_gui::{ChildNews, NativeGui, PluginFailure, RenderSwitch, RestartContext};
+use crate::plugin_gui::{
+    ChildNews, NativeGui, OwnedTrackInfo, PluginFailure, PluginTrackInfo, RenderSwitch,
+    RestartContext, RestartReport,
+};
+use crate::plugin_readouts::ATTENTION_RESTART;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,11 +37,9 @@ pub(crate) struct SandboxedGui {
     /// To read a saved state back (`PluginSource::decode_state`).
     source: PluginSource,
     params: ParamLink,
-    /// The plugin's own latency, as the load or the last render-mode switch reported it.
-    latency: u32,
-    /// The pipeline delay `D`, which the audio half grows: the slot's latency is
-    /// `latency` plus it, so delay compensation lines the plugin up as any latent one. Also
-    /// the audio half's losses.
+    /// The pipeline delay `D`, which the audio half grows: the slot's latency is the plugin's
+    /// own (`ChildFacts::latency`) plus it, so delay compensation lines the plugin up as any
+    /// latent one. Also the audio half's losses and the slot's readouts.
     shared: Arc<Shared>,
     /// What of those losses `take_child_news` has handed over.
     late_seen: DropsSeen,
@@ -44,6 +49,10 @@ pub(crate) struct SandboxedGui {
     failure_reported: bool,
     /// The latency last reported (`latency_if_due` reports a change).
     reported: u32,
+    /// The child's restart count whose report `service_restart` has handed over.
+    restarts_seen: u32,
+    /// What the child was last told of the track (`set_track_info` sends a change).
+    track_info: Option<OwnedTrackInfo>,
     /// Per control, the value the plugin moved it to and the seq it was tagged with, waiting
     /// for the poll's `adopt_param_value`.
     waiting: Vec<Option<(f32, u64)>>,
@@ -59,17 +68,18 @@ impl SandboxedGui {
         host: Host,
         source: PluginSource,
         params: ParamLink,
-        latency: u32,
         shared: Arc<Shared>,
         last_state: Option<SavedPluginState>,
     ) -> Self {
-        Self {
+        let restarts_seen = host.wire.facts().restarts;
+        let mut gui = Self {
             host,
             source,
             waiting: vec![None; params.sent_seq.len()],
             params,
-            latency,
-            reported: latency + shared.delay.load(Ordering::Relaxed),
+            reported: 0,
+            restarts_seen,
+            track_info: None,
             shared,
             late_seen: DropsSeen::default(),
             skipped_seen: DropsSeen::default(),
@@ -77,7 +87,15 @@ impl SandboxedGui {
             failure_reported: false,
             queue: VecDeque::new(),
             last_state,
-        }
+        };
+        gui.reported = gui.latency();
+        gui
+    }
+
+    /// The slot's latency: the plugin's own as the child last published it, plus `D`.
+    fn latency(&self) -> u32 {
+        let delay = self.shared.delay.load(Ordering::Relaxed);
+        self.host.wire.facts().latency.saturating_add(delay)
     }
 
     /// Whether the app sent control `index` a value in a job after `seq`: a plugin edit
@@ -89,8 +107,9 @@ impl SandboxedGui {
             .is_some_and(|sent| sent.load(Ordering::Acquire) > seq)
     }
 
-    /// The plugin re-declared its controls: each takes its new name, range and metadata, as
-    /// an in-process rescan does. A changed count needs a restart (not forwarded yet).
+    /// The plugin re-declared its controls (a rescan, a restart): each takes its new name,
+    /// range and metadata, as in-process. The list itself never changes, in-process either: a
+    /// plugin whose count moved keeps the controls it was loaded with.
     fn redeclare(&mut self, controls: &[EffectControl]) {
         if let Ok(Reply::Controls(specs)) = self.host.request(&Request::Controls, SYNC_TIMEOUT) {
             for (spec, control) in specs.iter().zip(controls) {
@@ -102,6 +121,11 @@ impl SandboxedGui {
     #[cfg(test)]
     pub(crate) fn host(&self) -> &Host {
         &self.host
+    }
+
+    #[cfg(test)]
+    pub(crate) fn host_mut(&mut self) -> &mut Host {
+        &mut self.host
     }
 }
 
@@ -134,17 +158,59 @@ impl NativeGui for SandboxedGui {
     }
     fn destroy(&mut self) {}
     fn query_latency(&mut self) -> u32 {
-        self.reported = self.latency + self.shared.delay.load(Ordering::Relaxed);
+        self.reported = self.latency();
         self.reported
     }
     fn latency_if_due(&mut self) -> Option<u32> {
-        let now = self.latency + self.shared.delay.load(Ordering::Relaxed);
-        (now != self.reported).then(|| self.query_latency())
+        (self.latency() != self.reported).then(|| self.query_latency())
+    }
+    fn has_note_input(&mut self) -> bool {
+        self.host.wire.facts().has_note_input
     }
 
+    /// The plugin's own chores run in the child; here the child is watched, and a restart it
+    /// ran is owed to the per-frame pass, which then asks `service_restart`.
     fn tick(&mut self) {
         if self.failure.is_none() {
             self.failure = self.host.check();
+        }
+        if self.host.wire.facts().restarts != self.restarts_seen {
+            self.shared.readouts.request_attention(ATTENTION_RESTART);
+        }
+    }
+
+    /// The restart the child ran (it holds the plugin's audio half), reported once, with the
+    /// latency the slot keeps: the plugin's plus `D`.
+    fn service_restart(&mut self, _ctx: &RestartContext) -> Option<RestartReport> {
+        let facts = self.host.wire.facts();
+        if facts.restarts == self.restarts_seen {
+            return None;
+        }
+        self.restarts_seen = facts.restarts;
+        let delay = self.shared.delay.load(Ordering::Relaxed);
+        let report = facts.restart_report(delay)?;
+        // What the slot stores (`settled`): a refusal reads as no latency, but the pipeline
+        // still delays by `D`, which the next `latency_if_due` puts back.
+        if let Some((latency, _)) = crate::plugin_host::settled(report) {
+            self.reported = latency;
+        }
+        Some(report)
+    }
+
+    /// Sent to the child, without a reply, when it changed; the child's own half tells the
+    /// plugin. A child too busy to read it yet is told on a later frame, the newest info only.
+    fn set_track_info(&mut self, info: &PluginTrackInfo) {
+        if self
+            .track_info
+            .as_ref()
+            .is_some_and(|told| told.matches(info))
+        {
+            return;
+        }
+        match self.host.tell(&Request::TrackInfo(TrackInfo::of(info))) {
+            Ok(false) => {}
+            // Told, or a dead child, which needs nothing.
+            Ok(true) | Err(_) => self.track_info = Some(info.into()),
         }
     }
 
@@ -163,24 +229,19 @@ impl NativeGui for SandboxedGui {
         }
     }
 
-    /// Forwarded to the child, which switches the plugin; its latency there may change with
-    /// the mode, and is reported from the next `latency_if_due`. A child that does not answer
-    /// leaves the switch undone.
-    fn set_render_offline(&mut self, offline: bool, _ctx: &RestartContext) -> RenderSwitch {
+    /// Forwarded to the child, which switches the plugin and runs the restart a new mode asks
+    /// for before it answers, so the render has the plugin's offline latency (L + D) from its
+    /// start. A child that does not answer leaves the switch undone.
+    fn set_render_offline(&mut self, offline: bool, ctx: &RestartContext) -> RenderSwitch {
         match self
             .host
             .request(&Request::RenderOffline(offline), SYNC_TIMEOUT)
         {
-            Ok(Reply::RenderSwitched {
+            // A restart the switch needed ran in the child before it answered.
+            Ok(Reply::RenderSwitched { hard_realtime }) => RenderSwitch {
                 hard_realtime,
-                latency,
-            }) => {
-                self.latency = latency;
-                RenderSwitch {
-                    hard_realtime,
-                    restart: None,
-                }
-            }
+                restart: self.service_restart(ctx),
+            },
             _ => RenderSwitch::default(),
         }
     }

@@ -27,9 +27,20 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
 
 - Load: `app_tracks::instantiate_effect_slot` / `try_load_instrument_onto_track` → `hosting_of`
   (`hosting_for`) → `plugin_sandbox::instantiate_effect` / `instantiate_instrument`.
-- Per frame: `app_plugin_host.rs` `service_plugin_callbacks` (`count_child_news` for each slot and
-  instrument: the losses, the failure line) and
-  `app_tracks.rs` `poll_plugin_params` (edits back through `SandboxedGui`).
+- Per frame, in `main.rs` `update`'s order: `app_tracks.rs` `refresh_latency_caches` (`tick`:
+  the check, and `ATTENTION_RESTART` raised on the slot's readouts when the child's restart count
+  moved; `latency_if_due` from `ChildFacts`), `app_plugin_host.rs` `service_plugin_callbacks`
+  (`count_child_news` for each slot and instrument: the losses, the failure line; then
+  `service_restart` and the slot's `follow_restart` / the track's `follow_instrument_restart`),
+  `app_tracks.rs` `poll_plugin_params` (edits back through `SandboxedGui`, a re-declaration's
+  sync `Request::Controls`) and `app_plugin_host.rs` `sync_plugin_track_info` (`TrackInfo`, no
+  reply). None of them may wait on the child's main thread but a re-declaration.
+- Export: `app_export.rs` `switch_plugins_render_mode` / `finish_pending_restarts` (the child
+  restarts inside `RenderOffline`; `RenderSwitch::restart` carries it).
+- Readouts: the slot's `PluginReadouts` (`Shared::readouts`) are written by the proxy on the audio
+  thread; `effects.rs` pushes the gain trace from them after `process`; panels read them as for
+  any plugin (`ui/widgets/dynamics.rs`, `effects_ui.rs` `draw_plugin_error`, the CPU popup's
+  asleep).
 - Render: `audio/render.rs` `RenderSink::block` / `progress.fail`; `audio::note_stalled_plugin`.
 - Stop / reactivate: `EffectChain::apply_panic` / `reactivate_all` (`effects.rs`).
 - Notes: `HeldNotes`, `push_tap_events` (`clap_host/note_events.rs`), `note_input.rs`,
@@ -50,13 +61,20 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
   `pipeline`), `param_tests.rs`, `engine_tests.rs` (`AudioEngine` on `FakeBackend`,
   `FakeDriver::set_freewheeling`; `synth_track`), `failure_tests.rs` (`Rig::new(name)`: the real
   app with a temp copy of the probe; `Rig::with_synth(name)` with a temp copy of the Triadic Synth
-  as the instrument; `StoppedChild` guard for SIGSTOP/SIGCONT), `child_tests.rs` (`run_job`: one
-  job in the child without its loop; a `Pipeline` built on a bare `Wire` beside it).
+  as the instrument; `StoppedChild` guard for SIGSTOP/SIGCONT; `Rig`, `control` and `find` are
+  `pub(super)`), `frame_tests.rs` (the per-frame rows; `no_stream`, a `RestartContext` for a
+  plugin nothing else visits), `child_tests.rs` (`run_job`: one job in the child without its
+  loop; `serve`: one request in this process; a `Pipeline` built on a bare `Wire` beside it).
+- A child main thread kept busy: `Request::SleepMainThread(ms)` (test-only, no reply) through
+  `Host::tell`; SIGSTOP stops the whole child, the audio thread too.
 - Plugins that exercise a path: Wummsgeber (transport, tempo ramp, loop wraps), Compressor
-  (sidechain: its hidden "Sidechain" switch is set through a state), Triadic Synth (an
+  (sidechain: its hidden "Sidechain" switch is set through a state; its dynamics meter: readouts), Triadic Synth (an
   instrument; loaded as an effect, notes), the fake CLAP plugin (`FakeState::echo_notes`: notes
-  out), Saturation (plain audio, Drive/Tone for automation), `slimphonic_test_probe`
-  (Self Edit, Crash, Hang, Stall: the fault triggers act only inside a host child).
+  out), Saturation (plain audio, Drive/Tone for automation; its render-mode switch asks for a
+  restart), Parametric EQ (a band above about 12 kHz goes 2x: latency and a restart from
+  `process`), `slimphonic_test_probe` (Self Edit,
+  Crash, Hang, Stall: the fault triggers act only inside a host child; a Sidechain input and a
+  note input; Restart Trigger, Silent Latency).
 - Test children turn their core dumps off (`tests::host_child_entry`). Use
   `waitpid(WUNTRACED)` after a SIGSTOP before relying on the stop.
 - Allocation proofs use `crates/alloc_counter` as the existing `*_allocate_*` tests do.
