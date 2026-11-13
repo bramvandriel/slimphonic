@@ -48,6 +48,16 @@ pub(super) fn failed_notice(
     picked
 }
 
+/// A plugin in a process of its own whose main thread left a request unanswered, in its
+/// wrapper bar: "⚠ <plugin> not responding" until it answers again. It plays on meanwhile;
+/// Reload plugin restarts it.
+pub(super) fn not_responding_notice(ui: &mut egui::Ui, name: &str) {
+    warning_line(ui, &format!("{name} not responding")).on_hover_text(
+        "It plays on, but its texts and state changes wait until it answers again. \
+         Reload plugin restarts it.",
+    );
+}
+
 /// Whether Locate can look for `missing` in another file: it needs the plugin's id,
 /// which a LADSPA source (an index) does not have.
 fn can_locate(missing: &MissingPlugin) -> bool {

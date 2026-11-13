@@ -3,6 +3,7 @@
 //! goes with a number its reply repeats, so a reply that came after its request gave up is
 //! told apart and dropped. The audio and the parameter values never travel here (`wire.rs`).
 
+use crate::clap_host::ClapNoteNameEntry;
 use crate::effects::{ControlFlags, ControlMeta, EffectControl};
 use crate::plugin_gui::{PluginTrackInfo, TrackRole};
 use crate::plugin_source::PluginSource;
@@ -29,6 +30,20 @@ pub(crate) enum Request {
     RenderOffline(bool),
     /// The track the plugin sits on changed (`NativeGui::set_track_info`); no reply.
     TrackInfo(TrackInfo),
+    /// Put `SavedPluginState::encode`'s bytes into the plugin once job `after` is done, so no
+    /// value posted before overwrites them; answered by `Reply::StateLoaded`.
+    LoadState { after: u64, state: Vec<u8> },
+    /// The plugin's text for `value` of control `index` (`NativeGui::param_text`); answered by
+    /// `Reply::Text`.
+    ParamText { index: usize, value: f32 },
+    /// The value the plugin reads `text` as for control `index`
+    /// (`NativeGui::param_value_from_text`); answered by `Reply::Value`.
+    ValueFromText { index: usize, text: String },
+    /// The user's "May be put to sleep" for this plugin (`PluginReadouts::set_may_sleep`); no
+    /// reply.
+    MaySleep(bool),
+    /// Whether the child's main thread answers again (`Host::poll`); answered by `Reply::Pong`.
+    Ping,
     /// Tests: the child's main thread sleeps this many milliseconds; no reply.
     #[cfg(test)]
     SleepMainThread(u64),
@@ -45,7 +60,18 @@ pub(crate) enum Reply {
     RenderSwitched {
         hard_realtime: bool,
     },
+    /// Every control's value after the load, so the app's controls take them as an in-process
+    /// load resyncs its mirror; `None` when the plugin refused the state.
+    StateLoaded(Option<Vec<f32>>),
+    Text(Option<String>),
+    Value(Option<f32>),
+    Pong,
+    /// Sent unasked, numbered 0: the plugin's note names changed (`NativeGui::note_names`).
+    NoteNames(Vec<ClapNoteNameEntry>),
 }
+
+/// The number of a message the child sends unasked (`Reply::NoteNames`); requests count from 1.
+pub(crate) const UNASKED: u64 = 0;
 
 /// What the child hosts the plugin as: the trait its jobs are replayed on.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +107,10 @@ pub(crate) struct Loaded {
     /// When no state was given: the plugin's state right after the load, the fallback a save
     /// answers with until one succeeds.
     pub state: Option<Vec<u8>>,
+    /// `NativeGui::init_state`: the preset bar's Init.
+    pub init_state: Option<Vec<u8>>,
+    /// `NativeGui::note_names` as loaded; a change comes as `Reply::NoteNames`.
+    pub note_names: Vec<ClapNoteNameEntry>,
 }
 
 /// Everything a control declares, so the wrapper's Generic tab lists exactly what an

@@ -30,8 +30,9 @@ pub(crate) enum ClapMenuItem {
 }
 
 /// A `clap.note-name` entry; a `key` of `-1` means "any". The entry's port
-/// and channel are dropped: the piano roll is single-port.
-#[derive(Clone, Debug)]
+/// and channel are dropped: the piano roll is single-port. Serialized for a sandboxed
+/// plugin's host child, which sends its plugin's list to the app.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClapNoteNameEntry {
     pub name: String,
     pub key: i16,

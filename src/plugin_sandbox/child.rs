@@ -19,6 +19,7 @@ use super::wire::{
     PARAM_VALUE,
 };
 use crate::atomic_value::AtomicF32;
+use crate::clap_host::ClapNoteNameEntry;
 use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
 use crate::instrument::Instrument;
 use crate::lock::AudioMutex;
@@ -30,6 +31,7 @@ use crate::platform::shm::SharedMemory;
 use crate::plugin_gui::NativeGui;
 use crate::plugin_readouts::{PluginReadouts, ATTENTION_RESTART};
 use crate::plugin_sleep::HeldNotes;
+use crate::plugin_source::PluginSource;
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -107,6 +109,8 @@ pub(super) struct SharedControls {
 /// What the main thread keeps of the hosted plugin: its main-thread half and controls live as
 /// long as the child.
 struct Kept {
+    /// To read a state the app sends back (`PluginSource::decode_state`).
+    source: PluginSource,
     native_gui: Option<Box<dyn NativeGui>>,
     readouts: Arc<PluginReadouts>,
     controls: Arc<SharedControls>,
@@ -162,6 +166,12 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
         }
         if let Some(kept) = kept.as_mut() {
             kept.tick(&wire, &audio_half);
+            if let Some(names) = kept.changed_note_names() {
+                let unasked = (link::UNASKED, Reply::NoteNames(names));
+                if link::send(&mut channel, &unasked).is_err() {
+                    break;
+                }
+            }
         }
     }
     0
@@ -222,6 +232,26 @@ fn serve(
             }
             return None;
         }
+        Request::LoadState { after, state } => {
+            // The jobs posted before the request carry values the load is to replace.
+            block.wait_done(after, SAVE_WAIT);
+            Reply::StateLoaded(kept.as_mut().and_then(|kept| kept.load_state(state)))
+        }
+        Request::ParamText { index, value } => {
+            let gui = kept.as_mut().and_then(|kept| kept.native_gui.as_mut());
+            Reply::Text(gui.and_then(|gui| gui.param_text(index, value)))
+        }
+        Request::ValueFromText { index, text } => {
+            let gui = kept.as_mut().and_then(|kept| kept.native_gui.as_mut());
+            Reply::Value(gui.and_then(|gui| gui.param_value_from_text(index, &text)))
+        }
+        Request::MaySleep(may_sleep) => {
+            if let Some(kept) = kept.as_ref() {
+                kept.readouts.set_may_sleep(may_sleep);
+            }
+            return None;
+        }
+        Request::Ping => Reply::Pong,
         #[cfg(test)]
         Request::SleepMainThread(millis) => {
             std::thread::sleep(Duration::from_millis(millis));
@@ -270,6 +300,11 @@ fn instantiate(
             .and_then(|gui| gui.save_state())
             .map(|state| state.encode()),
     };
+    let init_state = native_gui.as_mut().and_then(|gui| gui.init_state());
+    let note_names = native_gui
+        .as_mut()
+        .map(|gui| gui.note_names())
+        .unwrap_or_default();
     let specs = loaded.controls.iter().map(ControlSpec::of).collect();
     let controls = Arc::new(SharedControls::new(loaded.controls));
     *audio_half.lock_structural() = Some(Hosted {
@@ -282,6 +317,7 @@ fn instantiate(
         readouts: loaded.facts.readouts.clone(),
     });
     *kept = Some(Kept {
+        source: load.source,
         native_gui,
         readouts: loaded.facts.readouts,
         controls,
@@ -294,6 +330,8 @@ fn instantiate(
         preset_load_supported: loaded.facts.preset_load_supported,
         state_refused: loaded.state_refused,
         state: start_state,
+        init_state,
+        note_names,
     })
 }
 
@@ -311,6 +349,24 @@ fn notes_to_app(wire: &Arc<Wire>, readouts: &PluginReadouts) -> Arc<AtomicU64> {
 }
 
 impl Kept {
+    /// Puts `bytes` (`SavedPluginState::encode`'s) into the plugin: every control's value after
+    /// the load, which the app's controls take from the reply and which are therefore not
+    /// reported back as the plugin's edits; `None` when the plugin refused it.
+    fn load_state(&mut self, bytes: Vec<u8>) -> Option<Vec<f32>> {
+        let state = self.source.decode_state(bytes)?;
+        if !self.native_gui.as_mut()?.load_state(&state) {
+            return None;
+        }
+        Some(self.controls.take_as_the_apps())
+    }
+
+    /// The plugin's note names when they changed since they were last read (a state load, the
+    /// plugin's own `changed`): the app is sent them unasked.
+    fn changed_note_names(&mut self) -> Option<Vec<ClapNoteNameEntry>> {
+        let gui = self.native_gui.as_mut()?;
+        gui.note_names_changed().then(|| gui.note_names())
+    }
+
     /// The restart the plugin asked for, the in-process cycle with the finished jobs as the
     /// callback's heartbeat (while jobs come the job loop stops the plugin itself, else this
     /// thread stands in); its report goes to the app in the block's facts.
@@ -459,6 +515,20 @@ impl SharedControls {
             );
             let _ = self.app_value[i].compare_exchange(known, value);
         }
+    }
+
+    /// Main thread: every control's value, counted as what the app holds (it takes them from a
+    /// state load's reply).
+    fn take_as_the_apps(&self) -> Vec<f32> {
+        self.controls
+            .iter()
+            .zip(&self.app_value)
+            .map(|(control, app)| {
+                let value = control.value.get();
+                app.set(value);
+                value
+            })
+            .collect()
     }
 
     /// Job loop: writes a job's parameter values into the controls, where the hosted plugin's

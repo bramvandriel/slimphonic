@@ -195,3 +195,57 @@ fn a_track_info_request_tells_the_hosted_plugin_and_has_no_reply() {
         .expect("the plugin was told");
     assert!(told.matches(&info));
 }
+
+/// A Drum Kit loaded with a state that names a pad answers its load with those names; renaming
+/// another pad makes the plugin say its names changed (`clap.note-name`'s `changed`), and the
+/// child has the new list for the app once.
+#[test]
+fn a_plugin_s_note_names_go_with_its_load_and_again_once_after_it_says_they_changed() {
+    use crate::plugin_sandbox::link::{Load, PluginKind, Reply, Request};
+    let kit = crate::plugin_sandbox::proxy_tests::bundled(
+        "slimphonic_drumkit",
+        "drumkit.clap",
+        crate::BUNDLED_DRUMKIT_ID,
+    );
+    let named = {
+        let mut loaded = kit
+            .instantiate_instrument("Drum Kit", 48_000, None, None)
+            .unwrap();
+        let gui = loaded.native_gui.as_deref_mut().unwrap();
+        assert!(gui.as_clap_main_mut().unwrap().set_drum_pad_name(0, "Kick"));
+        gui.save_state().unwrap()
+    };
+    let wire = Arc::new(Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap());
+    let audio_half = AudioMutex::new(None);
+    let mut kept = None;
+    let load = Load {
+        kind: PluginKind::Instrument,
+        source: kit,
+        display_name: "Drum Kit".to_string(),
+        sample_rate: 48_000,
+        max_frames: MAX_BLOCK_FRAMES as u32,
+        channels: CHANNELS as u32,
+        state: Some(named.encode()),
+    };
+    let Some(Reply::Instantiated(Ok(loaded))) =
+        serve(Request::Instantiate(load), &wire, &audio_half, &mut kept)
+    else {
+        panic!("a load is answered");
+    };
+    let names = |list: &[crate::clap_host::ClapNoteNameEntry]| -> Vec<String> {
+        list.iter().map(|n| n.name.clone()).collect()
+    };
+    assert_eq!(names(&loaded.note_names), ["Kick"]);
+    let kept = kept.as_mut().unwrap();
+    assert!(kept.changed_note_names().is_none(), "sent with the load");
+    let main = kept
+        .native_gui
+        .as_mut()
+        .unwrap()
+        .as_clap_main_mut()
+        .unwrap();
+    assert!(main.set_drum_pad_name(1, "Snare"));
+    let changed = kept.changed_note_names().expect("the new list");
+    assert_eq!(names(&changed), ["Kick", "Snare"]);
+    assert!(kept.changed_note_names().is_none(), "once");
+}

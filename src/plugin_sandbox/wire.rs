@@ -714,7 +714,6 @@ impl Block {
     }
 
     /// How many edits the child has queued that the app has not taken.
-    #[cfg(test)]
     pub(crate) fn edits_waiting(&self) -> u64 {
         let unread = self.out_edits.unread();
         unread.end - unread.start

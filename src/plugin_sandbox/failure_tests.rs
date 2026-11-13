@@ -201,9 +201,9 @@ impl Drop for ThirdPartyCopy {
 }
 
 /// The app on the fake backend with one track whose only effect is the sandboxed probe (or
-/// whose instrument is a sandboxed synth). Dropped in field order: the app (and the child)
-/// before the plugin's folder.
-pub(super) struct Rig {
+/// whose instrument is a sandboxed synth or Drum Kit). Dropped in field order: the app (and the
+/// child) before the plugin's folder.
+pub(crate) struct Rig {
     pub app: SlimphonicApp,
     driver: crate::audio_backend::fake::FakeDriver,
     pub ctx: egui::Context,
@@ -229,6 +229,24 @@ impl Rig {
         Self::with(synth, |app, idx, plugin| {
             app.change_instrument_to_plugin(idx, &plugin.source(), "Synth");
         })
+    }
+
+    /// A copy of the Drum Kit as the track's instrument: note names and a preset bar whose
+    /// presets carry the plugin's state.
+    pub(crate) fn with_drum_kit(name: &str) -> Self {
+        let kit = ThirdPartyCopy::new(name, "slimphonic_drumkit", "drumkit.clap");
+        Self::with(kit, |app, idx, plugin| {
+            app.change_instrument_to_plugin(idx, &plugin.source(), "Drum Kit");
+        })
+    }
+
+    /// The track's index in the app.
+    pub(crate) fn track_index(&self) -> usize {
+        self.app
+            .tracks
+            .iter()
+            .position(|t| t.id == self.track)
+            .unwrap()
     }
 
     /// The app with `plugin` sent out of process by the user's pref, and one empty instrument
@@ -262,7 +280,7 @@ impl Rig {
     }
 
     /// One block of audio and the app's per-frame plugin services.
-    pub(super) fn block(&mut self) {
+    pub(crate) fn block(&mut self) {
         assert!(self.driver.pump(DELAY), "the engine runs");
         self.app.refresh_latency_caches();
         self.app.service_plugin_callbacks();

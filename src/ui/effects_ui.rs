@@ -28,7 +28,7 @@ use eframe::egui;
 
 use super::list_click::list_click;
 use super::missing_plugin_ui::{
-    failed_notice, missing_menu_items, missing_panel, missing_slot_body,
+    failed_notice, missing_menu_items, missing_panel, missing_slot_body, not_responding_notice,
 };
 use super::plugin_facts::{draw_facts_line, plugin_facts_memo, PluginFacts};
 use super::tracks::{select_or_open, track_color, SelectOpen};
@@ -155,14 +155,13 @@ impl crate::param_undo::StateAccess for InstrumentPresetHost<'_> {
     }
 
     fn load_state(&self, bytes: &[u8]) -> bool {
-        self.track
-            .with_clap_main_thread(|main| main.load_state(bytes))
-            .unwrap_or(false)
+        let state = crate::plugin_source::SavedPluginState::Clap(bytes.to_vec());
+        self.track.load_instrument_state(&state)
     }
 
     fn note_user_state_load(&self) {
         self.track
-            .with_clap_main_thread(|main| main.note_user_state_load());
+            .with_native_gui_mut(|gui| gui.note_user_state_load());
     }
 
     fn bar_snapshot(&self) -> super::preset_ui::BarSnapshot {
@@ -177,7 +176,7 @@ impl crate::param_undo::StateAccess for InstrumentPresetHost<'_> {
 impl super::preset_ui::PresetHost for InstrumentPresetHost<'_> {
     fn init_state(&self) -> Option<Vec<u8>> {
         self.track
-            .with_clap_main_thread(|main| main.init_state().map(<[u8]>::to_vec))
+            .with_native_gui_mut(|gui| gui.init_state())
             .flatten()
     }
 

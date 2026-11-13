@@ -469,6 +469,9 @@ fn draw_instrument_window(
                     if let Some(action) = failed_notice(ui, &slot_label, failure) {
                         missing_action = Some(action);
                     }
+                } else if track_handle.instrument_not_responding() {
+                    ui.add_space(WRAPPER_BAR_GAP);
+                    not_responding_notice(ui, &slot_label);
                 }
                 {
                     ui.add_space(WRAPPER_BAR_GAP);

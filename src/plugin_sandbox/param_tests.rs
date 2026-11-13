@@ -413,7 +413,14 @@ fn a_save_the_child_does_not_answer_gives_the_last_good_state_in_about_two_secon
         "{took:?}"
     );
     assert_eq!(fallback.into_clap(), good.clone().into_clap());
-    // Answering again, the child's late reply is read past and the new save is current.
+    // Not responding until a ping comes back; the late reply is read past meanwhile.
+    let started = Instant::now();
+    while gui(&mut loaded).not_responding() {
+        assert!(started.elapsed() < Duration::from_secs(3), "never answered");
+        gui(&mut loaded).tick();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Answering again, the new save is current.
     let fresh = gui(&mut loaded).save_state().expect("Saturation saves");
     assert_eq!(saved_value(&source, &fresh, "Drive"), second);
 }

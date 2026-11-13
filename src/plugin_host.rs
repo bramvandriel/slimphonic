@@ -67,6 +67,13 @@ impl PluginHost {
         self.with_native_gui_mut(|gui| gui.failure()).flatten()
     }
 
+    /// Whether the plugin's own process left a request unanswered and has not answered since
+    /// (`NativeGui::not_responding`).
+    pub fn not_responding(&self) -> bool {
+        self.with_native_gui_mut(|gui| gui.not_responding())
+            .unwrap_or(false)
+    }
+
     /// The plugin's current latency in samples, raw; `None` without a main-thread half.
     pub fn query_latency(&self) -> Option<u32> {
         self.with_native_gui_mut(|gui| gui.query_latency())

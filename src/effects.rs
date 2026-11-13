@@ -1087,6 +1087,12 @@ impl EffectSlot {
         self.host.failure()
     }
 
+    /// Whether the plugin's own process left a request unanswered (`NativeGui::
+    /// not_responding`): the slot plays on, the wrapper bar says so.
+    pub fn not_responding(&self) -> bool {
+        self.host.not_responding()
+    }
+
     /// Main thread, once per frame: see `PluginHost::tick`.
     pub fn refresh_latency(&self) {
         if let Some(latency) = self.host.tick() {

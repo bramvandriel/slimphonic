@@ -1061,6 +1061,111 @@ mod tests {
         dir
     }
 
+    /// The preset bar of a Drum Kit in a host child (the user's pref sends a third-party copy
+    /// out of process): Init, Load, Save and the editor's undo reach the plugin's state
+    /// through `NativeGui`, and a load the user picked leaves the project unsaved.
+    #[test]
+    fn a_sandboxed_drum_kit_s_preset_bar_inits_loads_saves_and_undoes_its_state() {
+        /// The preset folder, removed however the test ends.
+        struct Folder(PathBuf);
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        crate::settings::with_temp_config_home(|| {
+            let mut rig = crate::plugin_sandbox::Rig::with_drum_kit("preset-bar");
+            let idx = rig.track_index();
+            let crate::InstrumentSlot::Plugin(handle) = &rig.app.tracks[idx].slot else {
+                panic!("expected a plugin slot");
+            };
+            let handle = handle.clone();
+            let controls = &handle.controls;
+            let track = rig.app.tracks[idx].track.clone();
+            assert!(
+                track
+                    .with_native_gui_mut(|gui| gui.as_sandboxed_mut().is_some())
+                    .unwrap(),
+                "the pref sends it out of process"
+            );
+            let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
+            let target = PresetTarget {
+                plugin_id: handle.plugin_id(),
+                controls,
+                host: Some(&host),
+            };
+            let start = host.save_state().expect("a state");
+            assert_eq!(
+                host.init_state(),
+                Some(start.clone()),
+                "Init is the start-up"
+            );
+
+            // A pad named in an in-process kit, its state loaded into the child's.
+            let kick = {
+                let mut kit = crate::plugin_source::PluginSource::clap(
+                    &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
+                    crate::BUNDLED_DRUMKIT_ID,
+                )
+                .instantiate_instrument("Drum Kit", 48_000, None, None)
+                .unwrap();
+                let gui = kit.native_gui.as_deref_mut().unwrap();
+                assert!(gui.as_clap_main_mut().unwrap().set_drum_pad_name(0, "Kick"));
+                gui.as_clap_main_mut().unwrap().save_state().unwrap()
+            };
+            assert!(crate::param_undo::StateAccess::load_state(&host, &kick));
+            let named = host.save_state().unwrap();
+            assert_ne!(named, start);
+
+            let dir = Folder(temp_dir("sandboxed"));
+            let draft = SaveDraft {
+                target_dir: dir.0.clone(),
+                name: "Kick".to_string(),
+                ..Default::default()
+            };
+            perform_save(&draft, &target).expect("saves");
+            let ext = presets::preset_extension(handle.plugin_id());
+            let path = dir.0.join(format!("Kick.{ext}"));
+
+            init(&target);
+            assert_eq!(
+                host.save_state().unwrap(),
+                start,
+                "Init restores the start-up"
+            );
+            host.replaced.take();
+
+            rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
+            rig.app.mark_saved();
+            assert!(!rig.app.has_unsaved_work());
+            let epoch = track.instrument_state_dirty_epoch();
+            let mut undo = ParamUndo::default();
+            undo.bind(controls);
+            let scope = EditScope::enter();
+            assert!(load(&path, &target));
+            undo.record_state_before(host.replaced.take().expect("undo state"), 0.0);
+            undo.absorb(scope.finish(), controls, GestureInput::default());
+            assert_eq!(
+                host.save_state().unwrap(),
+                named,
+                "Save then Load round-trips"
+            );
+            assert!(host.status.take().is_none(), "nothing to report");
+            assert!(
+                track.instrument_state_dirty_epoch() > epoch,
+                "the user's load"
+            );
+            assert!(rig.app.has_unsaved_work());
+
+            assert!(undo.undo(controls, Some(&host)));
+            assert_eq!(
+                host.save_state().unwrap(),
+                start,
+                "undo restores the earlier state"
+            );
+        });
+    }
+
     fn load(path: &Path, target: &PresetTarget<'_>) -> bool {
         probe_frame(|ui| load_preset_file(ui, path, target, egui::Id::new("last")))
     }

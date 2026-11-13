@@ -1945,18 +1945,18 @@ mod unsaved_plugin_state_tests {
         state.mark_dirty_in_load.store(true, Ordering::Relaxed);
         let slot = fake_slot(state.clone());
         let app = saved_project_with(vec![slot.clone()]);
-        let bytes = slot
-            .with_clap_main_thread(|main| main.save_state())
+        let saved = slot
+            .with_native_gui_mut(|gui| gui.save_state())
             .flatten()
             .expect("the fake saves");
         assert_eq!(
-            slot.with_clap_main_thread(|main| main.load_state(&bytes)),
+            slot.with_native_gui_mut(|gui| gui.load_state(&saved)),
             Some(true)
         );
         assert_eq!(state.state_loads.load(Ordering::Relaxed), 1);
         assert!(!app.has_unsaved_work(), "the host's own load");
 
-        slot.with_clap_main_thread(|main| main.note_user_state_load());
+        slot.with_native_gui_mut(|gui| gui.note_user_state_load());
         assert!(app.has_unsaved_work(), "a load the user asked for");
     }
 

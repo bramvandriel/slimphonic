@@ -998,11 +998,10 @@ impl TrackHandle {
             .load(Ordering::Relaxed)
     }
 
-    /// The instrument's `clap.note-name` entries, cached on its
-    /// main-thread half (`ClapMainThread::note_names`); never touches
-    /// `instrument`.
+    /// The instrument's note names (`NativeGui::note_names`), cached on its main-thread half;
+    /// never touches `instrument`.
     pub fn note_names_cached(&self) -> Vec<crate::clap_host::ClapNoteNameEntry> {
-        self.with_clap_main_thread(|main| main.note_names())
+        self.with_native_gui_mut(|gui| gui.note_names())
             .unwrap_or_default()
     }
 
@@ -1010,6 +1009,12 @@ impl TrackHandle {
     /// is restarted. `None` while it runs, and for an instrument in the app's process.
     pub fn instrument_failure(&self) -> Option<crate::plugin_gui::PluginFailure> {
         self.host.failure()
+    }
+
+    /// Whether the instrument's own process left a request unanswered
+    /// (`NativeGui::not_responding`); it plays on.
+    pub fn instrument_not_responding(&self) -> bool {
+        self.host.not_responding()
     }
 
     /// The instrument's latency as the audio thread reads it.

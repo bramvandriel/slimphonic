@@ -9,8 +9,11 @@
 //! The child runs the plugin's main-thread chores and restarts itself; what the app reads every
 //! frame (the latency, the ports, a restart's report) it publishes in the block
 //! (`Block::facts`), so no per-frame row here waits on the child's main thread. The track's
-//! name and colour go to it without a reply. The plugin's window, text and the rest keep the
-//! trait's defaults until the units that bring them.
+//! name and colour and the "May be put to sleep" choice go to it without a reply; its note
+//! names come unasked. A state load and the value texts are asked for: a request unanswered
+//! for 2 s gives its fallback and leaves the child not responding, and every request after
+//! answers at once until a ping comes back (`Host::poll`). The plugin's window keeps the
+//! trait's defaults until the unit that brings it.
 
 use super::link::TrackInfo;
 use super::link::{Reply, Request};
@@ -18,11 +21,12 @@ use super::proxy::{ParamLink, Shared};
 use super::wire::{EDIT_CONTROLS, EDIT_GESTURE_BEGIN, EDIT_GESTURE_END, EDIT_VALUE, OUT_EDITS};
 use super::{Host, SYNC_TIMEOUT};
 use crate::audio::DropsSeen;
+use crate::clap_host::ClapNoteNameEntry;
 use crate::effects::EffectControl;
 use crate::param_mirror::{adopt_plugin_edit, adopt_plugin_param_value};
 use crate::plugin_gui::{
-    ChildNews, NativeGui, OwnedTrackInfo, PluginFailure, PluginTrackInfo, RenderSwitch,
-    RestartContext, RestartReport,
+    ChildNews, NativeGui, OwnedTrackInfo, ParamTextCache, PluginFailure, PluginTrackInfo,
+    RenderSwitch, RestartContext, RestartReport,
 };
 use crate::plugin_readouts::ATTENTION_RESTART;
 use crate::plugin_source::{PluginSource, SavedPluginState};
@@ -61,6 +65,20 @@ pub(crate) struct SandboxedGui {
     /// The last state the plugin gave or was loaded with: what a save answers when the child
     /// does not.
     last_state: Option<SavedPluginState>,
+    /// The plugin's state right after instantiation (`NativeGui::init_state`).
+    init_state: Option<Vec<u8>>,
+    /// The plugin's note names, as loaded and as the child last sent them.
+    note_names: Vec<ClapNoteNameEntry>,
+    /// The value texts the child gave, asked once per value.
+    text: ParamTextCache,
+    /// The plugin re-declared its controls and the app has not had them yet (the child did not
+    /// answer).
+    redeclare_owed: bool,
+    /// The edits queued before the last state load, still to be taken: their values are no
+    /// longer the plugin's.
+    stale_edits: u64,
+    /// The "keep awake" the child was last told (it starts out letting the plugin sleep).
+    told_keep_awake: bool,
 }
 
 impl SandboxedGui {
@@ -70,6 +88,8 @@ impl SandboxedGui {
         params: ParamLink,
         shared: Arc<Shared>,
         last_state: Option<SavedPluginState>,
+        init_state: Option<Vec<u8>>,
+        note_names: Vec<ClapNoteNameEntry>,
     ) -> Self {
         let restarts_seen = host.wire.facts().restarts;
         let mut gui = Self {
@@ -87,6 +107,12 @@ impl SandboxedGui {
             failure_reported: false,
             queue: VecDeque::new(),
             last_state,
+            init_state,
+            note_names,
+            text: ParamTextCache::default(),
+            redeclare_owed: false,
+            stale_edits: 0,
+            told_keep_awake: false,
         };
         gui.reported = gui.latency();
         gui
@@ -109,12 +135,31 @@ impl SandboxedGui {
 
     /// The plugin re-declared its controls (a rescan, a restart): each takes its new name,
     /// range and metadata, as in-process. The list itself never changes, in-process either: a
-    /// plugin whose count moved keeps the controls it was loaded with.
-    fn redeclare(&mut self, controls: &[EffectControl]) {
-        if let Ok(Reply::Controls(specs)) = self.host.request(&Request::Controls, SYNC_TIMEOUT) {
-            for (spec, control) in specs.iter().zip(controls) {
-                spec.apply_to(control);
-            }
+    /// plugin whose count moved keeps the controls it was loaded with. Whether the child
+    /// answered.
+    fn redeclare(&mut self, controls: &[EffectControl]) -> bool {
+        let Ok(Reply::Controls(specs)) = self.host.request(&Request::Controls, SYNC_TIMEOUT) else {
+            return false;
+        };
+        for (spec, control) in specs.iter().zip(controls) {
+            spec.apply_to(control);
+        }
+        self.text.clear();
+        true
+    }
+
+    /// The user's "May be put to sleep" (the slot's readouts, which the app sets) for the
+    /// child's own readouts, which the plugin's sleep reads: sent on a change, without a reply.
+    fn tell_may_sleep(&mut self) {
+        let keep_awake = self.shared.readouts.keep_awake();
+        // A full socket tries again next frame; a dead child needs nothing.
+        if keep_awake != self.told_keep_awake
+            && self
+                .host
+                .tell(&Request::MaySleep(!keep_awake))
+                .unwrap_or(true)
+        {
+            self.told_keep_awake = keep_awake;
         }
     }
 
@@ -168,11 +213,19 @@ impl NativeGui for SandboxedGui {
         self.host.wire.facts().has_note_input
     }
 
-    /// The plugin's own chores run in the child; here the child is watched, and a restart it
-    /// ran is owed to the per-frame pass, which then asks `service_restart`.
+    /// The plugin's own chores run in the child; here the child is watched, what it sent
+    /// unasked is taken, and a restart it ran is owed to the per-frame pass, which then asks
+    /// `service_restart`.
     fn tick(&mut self) {
         if self.failure.is_none() {
             self.failure = self.host.check();
+        }
+        if self.failure.is_none() {
+            self.host.poll();
+            if let Some(names) = self.host.take_note_names() {
+                self.note_names = names;
+            }
+            self.tell_may_sleep();
         }
         if self.host.wire.facts().restarts != self.restarts_seen {
             self.shared.readouts.request_attention(ATTENTION_RESTART);
@@ -278,6 +331,8 @@ impl NativeGui for SandboxedGui {
             let Some(edit) = self.host.wire.take_edit() else {
                 break;
             };
+            let before_load = self.stale_edits > 0;
+            self.stale_edits = self.stale_edits.saturating_sub(1);
             if edit.kind == EDIT_CONTROLS {
                 redeclared = true;
                 continue;
@@ -290,8 +345,12 @@ impl NativeGui for SandboxedGui {
                 EDIT_GESTURE_BEGIN | EDIT_GESTURE_END => {
                     control.set_user_controlled(edit.kind == EDIT_GESTURE_BEGIN);
                 }
-                // A value the app's control could not hold, or one the app has overwritten.
-                EDIT_VALUE if !edit.value.is_finite() || self.sent_since(index, edit.seq) => {}
+                // A value the app's control could not hold, one the app has overwritten, or
+                // one a state load has.
+                EDIT_VALUE
+                    if before_load
+                        || !edit.value.is_finite()
+                        || self.sent_since(index, edit.seq) => {}
                 EDIT_VALUE => {
                     // Adopted or not, the child's control holds it.
                     if let Some(held) = self.params.child_values.get(index) {
@@ -311,8 +370,9 @@ impl NativeGui for SandboxedGui {
                 _ => {}
             }
         }
-        if redeclared {
-            self.redeclare(controls);
+        self.redeclare_owed |= redeclared;
+        if self.redeclare_owed {
+            self.redeclare_owed = !self.redeclare(controls);
         }
         adopted
     }
@@ -353,6 +413,88 @@ impl NativeGui for SandboxedGui {
             }
         }
         self.last_state.clone()
+    }
+
+    /// Loaded in the child once every job posted so far is done, so a save right after holds
+    /// it. The app's controls take the values the plugin has after it, as an in-process load
+    /// resyncs its mirror, and the plugin's own edits from before it are dropped.
+    fn load_state(&mut self, state: &SavedPluginState) -> bool {
+        if self.failure.is_some() {
+            return false;
+        }
+        let request = Request::LoadState {
+            after: self.host.wire.posted(),
+            state: state.encode(),
+        };
+        let Ok(Reply::StateLoaded(Some(values))) = self.host.request(&request, SYNC_TIMEOUT) else {
+            return false;
+        };
+        for (index, value) in values.into_iter().enumerate().take(self.waiting.len()) {
+            if value.is_finite() {
+                self.params.mirror.resync(index, value);
+                self.params.child_values[index].set(value);
+            }
+        }
+        self.waiting.fill(None);
+        self.queue.clear();
+        self.stale_edits = self.host.wire.edits_waiting();
+        self.last_state = Some(state.clone());
+        true
+    }
+
+    fn init_state(&mut self) -> Option<Vec<u8>> {
+        self.init_state.clone()
+    }
+
+    /// The unsaved-change count the app reads is the slot's, not the child's.
+    fn note_user_state_load(&mut self) {
+        self.shared.readouts.mark_state_dirty();
+    }
+
+    fn note_names(&mut self) -> Vec<ClapNoteNameEntry> {
+        self.note_names.clone()
+    }
+
+    fn not_responding(&mut self) -> bool {
+        self.host.not_responding()
+    }
+
+    /// Asked of the child once per value (`ParamTextCache`). A child that does not answer gives
+    /// no text and leaves nothing cached, so the text comes back once it answers again.
+    fn param_text(&mut self, index: usize, value: f32) -> Option<String> {
+        let count = self.waiting.len();
+        let mut unanswered = false;
+        let text = self.text.get_or_query(index, count, value, || {
+            if self.failure.is_some() {
+                return None;
+            }
+            let request = Request::ParamText { index, value };
+            match self.host.request(&request, SYNC_TIMEOUT) {
+                Ok(Reply::Text(text)) => text,
+                _ => {
+                    unanswered = true;
+                    None
+                }
+            }
+        });
+        if unanswered {
+            self.text.clear();
+        }
+        text
+    }
+
+    fn param_value_from_text(&mut self, index: usize, text: &str) -> Option<f32> {
+        if self.failure.is_some() {
+            return None;
+        }
+        let text = text.to_string();
+        match self
+            .host
+            .request(&Request::ValueFromText { index, text }, SYNC_TIMEOUT)
+        {
+            Ok(Reply::Value(value)) => value,
+            _ => None,
+        }
     }
 
     #[cfg(test)]

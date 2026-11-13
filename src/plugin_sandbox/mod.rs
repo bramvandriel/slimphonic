@@ -33,9 +33,12 @@ mod param_tests;
 #[cfg(test)]
 mod proxy_tests;
 #[cfg(test)]
+mod sync_tests;
+#[cfg(test)]
 mod tests;
 
 use crate::audio::AudioBuffer;
+use crate::clap_host::ClapNoteNameEntry;
 use crate::effects::Effect;
 use crate::instrument::Instrument;
 use crate::platform::shm::SharedMemory;
@@ -48,6 +51,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wire::Wire;
 
+#[cfg(test)]
+pub(crate) use failure_tests::Rig;
 #[cfg(test)]
 pub(crate) use gui::SandboxedGui;
 
@@ -65,6 +70,9 @@ const SYNC_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often the main-thread half looks at the child (`Host::check`). A child that finishes no
 /// job for two checks in a row with work pending is killed: within two to three of these.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The least time between two pings to a child that is not responding (`Host::poll`).
+const PING_INTERVAL: Duration = Duration::from_secs(1);
 
 /// `Some(exit code)` when this process is a plugin host child: it has run its whole life and
 /// `main` exits with the code. `None` for a normal start.
@@ -155,6 +163,16 @@ pub(crate) struct Host {
     /// The last request's number (`request`).
     last_request: u64,
     watch: Watch,
+    /// A request went unanswered for its whole timeout: the child's main thread is busy (a
+    /// plugin stuck in its own code). Until the child answers a ping (`poll`) each request
+    /// gives its fallback at once, without asking. Never a reason to kill the child: its audio
+    /// thread may be fine, and the user's Reload plugin is the kill.
+    unresponsive: bool,
+    /// The ping out and not answered yet, and when the last one went.
+    ping: Option<u64>,
+    pinged_at: Instant,
+    /// Note names the child sent unasked, until `take_note_names`.
+    note_names: Option<Vec<ClapNoteNameEntry>>,
 }
 
 /// What `Host::check` saw last.
@@ -196,6 +214,10 @@ impl Host {
             wire: Arc::new(Wire::new(memory)?),
             last_request: 0,
             watch: Watch::new(),
+            unresponsive: false,
+            ping: None,
+            pinged_at: Instant::now(),
+            note_names: None,
         })
     }
 
@@ -229,17 +251,89 @@ impl Host {
     }
 
     /// Sends `request` and waits up to `timeout` for the child's reply. A reply to an earlier
-    /// request that gave up is read past.
+    /// request that gave up is read past. One not back in time makes the child unresponsive:
+    /// from then on this answers at once, with an error, until `poll` hears from it.
     fn request(
         &mut self,
         request: &link::Request,
         timeout: Duration,
     ) -> std::io::Result<link::Reply> {
+        if self.unresponsive {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
         let reply = self.exchange(request, timeout);
+        // A socket read past its timeout reports `WouldBlock` on Linux.
+        if reply.as_ref().is_err_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            )
+        }) {
+            self.unresponsive = true;
+            self.pinged_at = Instant::now();
+        }
         // The child may have held its jobs for the request (a render switch, a save): the hang
         // check starts over after it.
         self.watch = Watch::new();
         reply
+    }
+
+    /// Main thread, once per frame: takes, without waiting, what the child sent that no
+    /// request waited for (note names it sends unasked, a reply that came after its request
+    /// gave up, a ping's answer), and pings a child that is not responding: one ping out at a
+    /// time, at most one a `PING_INTERVAL`.
+    pub(crate) fn poll(&mut self) {
+        while self
+            .child
+            .channel
+            .wait_readable(Duration::ZERO)
+            .unwrap_or(false)
+        {
+            // A message is written whole: once it starts arriving the rest follows.
+            if self
+                .child
+                .channel
+                .set_read_timeout(Some(SYNC_TIMEOUT))
+                .is_err()
+            {
+                break;
+            }
+            let Ok((id, reply)) = link::recv(&mut self.child.channel) else {
+                break;
+            };
+            self.received(id, reply);
+        }
+        if self.unresponsive
+            && self.ping.is_none()
+            && self.pinged_at.elapsed() >= PING_INTERVAL
+            && self.tell(&link::Request::Ping).unwrap_or(false)
+        {
+            self.ping = Some(self.last_request);
+            self.pinged_at = Instant::now();
+        }
+    }
+
+    /// Whether a request went unanswered and the child has not answered a ping since.
+    pub(crate) fn not_responding(&self) -> bool {
+        self.unresponsive
+    }
+
+    /// The note names the child sent since the last call, if it sent any.
+    pub(crate) fn take_note_names(&mut self) -> Option<Vec<ClapNoteNameEntry>> {
+        self.note_names.take()
+    }
+
+    /// A message that is not the reply a request waits for.
+    fn received(&mut self, id: u64, reply: link::Reply) {
+        match reply {
+            link::Reply::NoteNames(names) if id == link::UNASKED => self.note_names = Some(names),
+            link::Reply::Pong if self.ping == Some(id) => {
+                self.ping = None;
+                self.unresponsive = false;
+            }
+            // A reply that came after its request gave up.
+            _ => {}
+        }
     }
 
     /// Sends `request`, one the child does not answer (`TrackInfo`), unless the socket is full
@@ -279,6 +373,7 @@ impl Host {
             if answered == id {
                 return Ok(reply);
             }
+            self.received(answered, reply);
         }
     }
 

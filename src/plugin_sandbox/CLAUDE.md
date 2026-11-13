@@ -34,7 +34,13 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
   `service_restart` and the slot's `follow_restart` / the track's `follow_instrument_restart`),
   `app_tracks.rs` `poll_plugin_params` (edits back through `SandboxedGui`, a re-declaration's
   sync `Request::Controls`) and `app_plugin_host.rs` `sync_plugin_track_info` (`TrackInfo`, no
-  reply). None of them may wait on the child's main thread but a re-declaration.
+  reply). None of them may wait on the child's main thread but a re-declaration; `tick` also
+  runs `Host::poll` (note names sent unasked, the ping of a child not responding) and sends the
+  "May be put to sleep" choice.
+- Requests that wait (2 s, then "not responding" until a ping answers): a state load (the
+  preset bar's `InstrumentPresetHost`, `TrackHandle::load_instrument_state`), value texts (the
+  Generic tab), a save, the controls, the render switch. The look is
+  `missing_plugin_ui::not_responding_notice` in both wrapper bars.
 - Export: `app_export.rs` `switch_plugins_render_mode` / `finish_pending_restarts` (the child
   restarts inside `RenderOffline`; `RenderSwitch::restart` carries it).
 - Readouts: the slot's `PluginReadouts` (`Shared::readouts`) are written by the proxy on the audio
@@ -61,10 +67,13 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
   `pipeline`), `param_tests.rs`, `engine_tests.rs` (`AudioEngine` on `FakeBackend`,
   `FakeDriver::set_freewheeling`; `synth_track`), `failure_tests.rs` (`Rig::new(name)`: the real
   app with a temp copy of the probe; `Rig::with_synth(name)` with a temp copy of the Triadic Synth
-  as the instrument; `StoppedChild` guard for SIGSTOP/SIGCONT; `Rig`, `control` and `find` are
-  `pub(super)`), `frame_tests.rs` (the per-frame rows; `no_stream`, a `RestartContext` for a
-  plugin nothing else visits), `child_tests.rs` (`run_job`: one job in the child without its
-  loop; `serve`: one request in this process; a `Pipeline` built on a bare `Wire` beside it).
+  as the instrument; `Rig::with_drum_kit(name)` with a temp copy of the Drum Kit (note names, a
+  preset bar whose presets carry the state); `StoppedChild` guard for SIGSTOP/SIGCONT; `control`
+  and `find` are `pub(super)`, `Rig` is `pub(crate)` as `plugin_sandbox::Rig` for the preset bar's
+  test in `ui/preset_ui.rs`), `sync_tests.rs` (requests that wait, note names, not responding),
+  `frame_tests.rs` (the per-frame rows; `no_stream`, a `RestartContext` for a plugin nothing else
+  visits), `child_tests.rs` (`run_job`: one job in the child without its loop; `serve`: one
+  request in this process; a `Pipeline` built on a bare `Wire` beside it).
 - A child main thread kept busy: `Request::SleepMainThread(ms)` (test-only, no reply) through
   `Host::tell`; SIGSTOP stops the whole child, the audio thread too.
 - Plugins that exercise a path: Wummsgeber (transport, tempo ramp, loop wraps), Compressor

@@ -927,6 +927,23 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
         }
     }
 
+    fn init_state(&mut self) -> Option<Vec<u8>> {
+        ClapMainThread::init_state(self).map(<[u8]>::to_vec)
+    }
+
+    fn note_user_state_load(&mut self) {
+        ClapMainThread::note_user_state_load(self);
+    }
+
+    fn note_names(&mut self) -> Vec<ClapNoteNameEntry> {
+        ClapMainThread::note_names(self)
+    }
+
+    fn note_names_changed(&mut self) -> bool {
+        // SAFETY: main thread, and no call into the plugin while the reference lives.
+        self.note_names.is_none() || unsafe { self.core.gui_host() }.note_names_changed
+    }
+
     fn supported(&mut self) -> bool {
         self.gui_supported()
     }

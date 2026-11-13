@@ -666,6 +666,10 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         })
     }
 
+    fn note_user_state_load(&mut self) {
+        self.readouts.mark_state_dirty();
+    }
+
     fn supported(&mut self) -> bool {
         unsafe { self.ensure_view() }
     }

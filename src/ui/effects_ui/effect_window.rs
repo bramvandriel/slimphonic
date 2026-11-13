@@ -194,6 +194,9 @@ pub(super) fn draw_effect_editor_window(
                     if let Some(action) = failed_notice(ui, &slot.display_name, failure) {
                         missing_action = Some(action);
                     }
+                } else if slot.not_responding() {
+                    ui.add_space(WRAPPER_BAR_GAP);
+                    not_responding_notice(ui, &slot.display_name);
                 }
                 for kind in [SlotInput::Sidechain, SlotInput::Midi] {
                     if slot.has_input(kind) {

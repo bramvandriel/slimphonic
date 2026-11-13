@@ -434,3 +434,161 @@ fn every_windows_marker_is_in_the_handbook() {
     }
     assert!(found >= 8, "the markers were found ({found})");
 }
+
+/// The files that may reach past `NativeGui` to a CLAP plugin's own main-thread half
+/// (`as_clap_main_mut`, `with_clap_main_thread`), and why. A sandboxed plugin's half is no
+/// `ClapMainThread`, so whatever goes this way never reaches it: what every plugin needs is a
+/// `NativeGui` method (note names, the preset bar's state, value texts).
+const CLAP_DOWNCAST_FILES: &[(&str, &str)] = &[
+    ("plugin_gui.rs", "the downcast itself"),
+    ("clap_host/main_thread.rs", "ClapMainThread's own answer"),
+    (
+        "plugin_host.rs",
+        "the accessor the slot and the track share",
+    ),
+    ("effects.rs", "EffectSlot's accessor"),
+    (
+        "audio/track_handle.rs",
+        "TrackHandle's accessor; the bundled Sampler's sample",
+    ),
+    (
+        "plugin_sandbox/child.rs",
+        "the child hosts the plugin in its process: a params rescan",
+    ),
+    (
+        "app_tracks.rs",
+        "an in-process params rescan; a child rescans its own",
+    ),
+    ("app_groovebox.rs", "bundled: the Drum Kit's pads"),
+    ("app_project_io.rs", "bundled: the Drum Kit's unloaded pads"),
+    ("ui/drumkit_ui.rs", "bundled: the Drum Kit's panel"),
+    ("ui/groovebox_ui.rs", "bundled: the Groovebox's pads"),
+    (
+        "ui/effects_ui.rs",
+        "bundled: the Drum Kit's missing pad files",
+    ),
+    (
+        "app_plugin_host.rs",
+        "dropped under the sandbox: indications, the mini curve",
+    ),
+    (
+        "ui/widgets/mini_curve.rs",
+        "dropped under the sandbox: the mini curve",
+    ),
+    (
+        "ui/tracks/track_menus.rs",
+        "dropped under the sandbox: voice info",
+    ),
+    (
+        "ui/effects_ui/effect_window.rs",
+        "dropped under the sandbox: clap.undo",
+    ),
+    (
+        "ui/effects_ui/instrument_window.rs",
+        "dropped under the sandbox: clap.undo, the context menu",
+    ),
+    (
+        "ui/effects_ui/instrument_panels.rs",
+        "dropped under the sandbox: the context menu",
+    ),
+    (
+        "ui/effects_ui/generic_panel.rs",
+        "dropped under the sandbox: the context menu",
+    ),
+];
+
+/// Every production line of `files` (`(path relative to src/, text)`) that reaches past
+/// `NativeGui` to `ClapMainThread` outside `CLAP_DOWNCAST_FILES`, as `path:line`.
+fn clap_downcasts_outside_the_allowed(files: &[(String, String)]) -> Vec<String> {
+    let needles = [
+        ["as_clap", "_main_mut"].concat(),
+        ["with_clap", "_main_thread"].concat(),
+    ];
+    let mut hits = Vec::new();
+    for (path, source) in files {
+        if CLAP_DOWNCAST_FILES
+            .iter()
+            .any(|(allowed, _)| allowed == path)
+        {
+            continue;
+        }
+        for (n, line) in production_lines(source) {
+            let code = line.trim_start();
+            if !code.starts_with("//") && needles.iter().any(|needle| code.contains(needle)) {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn clap_downcasts_stay_where_they_are_allowed() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![src.clone()];
+    let mut files = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") && !is_test_module_file(&path) {
+                let rel = rel_slash(&path, &src);
+                if !rel.contains("tests") {
+                    files.push((rel, std::fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+    }
+    let hits = clap_downcasts_outside_the_allowed(&files);
+    assert!(
+        hits.is_empty(),
+        "a sandboxed plugin's half is no ClapMainThread: add a NativeGui method instead (or, for \
+         a bundled plugin's panel, a CLAP_DOWNCAST_FILES row): {hits:?}"
+    );
+    // A row whose file no longer reaches past the trait goes.
+    let unlisted: Vec<(String, String)> = files
+        .into_iter()
+        .map(|(path, source)| (format!("{path} (listed)"), source))
+        .collect();
+    let reaching = clap_downcasts_outside_the_allowed(&unlisted);
+    for (allowed, _) in CLAP_DOWNCAST_FILES {
+        let listed = format!("{allowed} (listed):");
+        assert!(
+            reaching.iter().any(|hit| hit.starts_with(&listed)),
+            "{allowed} no longer needs its CLAP_DOWNCAST_FILES row"
+        );
+    }
+}
+
+#[test]
+fn the_clap_downcast_audit_flags_a_planted_call() {
+    let planted = [
+        "fn f(slot: &EffectSlot) {",
+        "    // with_clap_main_thread in a comment is fine",
+        &["    slot.with_clap", "_main_thread(|m| m.note_names());"].concat(),
+        "}",
+        "#[cfg(test)]",
+        "mod tests {",
+        &[
+            "    fn g(gui: &mut dyn NativeGui) { gui.as_clap",
+            "_main_mut(); }",
+        ]
+        .concat(),
+        "}",
+        &[
+            "fn h(gui: &mut dyn NativeGui) { gui.as_clap",
+            "_main_mut(); }",
+        ]
+        .concat(),
+    ]
+    .join("\n");
+    let files = [
+        ("ui/new_panel.rs".to_string(), planted.clone()),
+        ("ui/drumkit_ui.rs".to_string(), planted),
+    ];
+    assert_eq!(
+        clap_downcasts_outside_the_allowed(&files),
+        ["ui/new_panel.rs:3", "ui/new_panel.rs:9"]
+    );
+}

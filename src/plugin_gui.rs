@@ -232,6 +232,35 @@ pub(crate) trait NativeGui: Send {
         false
     }
 
+    /// The plugin's state as it was right after instantiation (a preset bar's Init), kept
+    /// only for a plugin whose presets carry a state (`presets::preset_carries_state`).
+    fn init_state(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Counts a `load_state` the user asked for (a preset, the editor's undo) as an unsaved
+    /// change: the load itself is silent, being also how a project opens.
+    fn note_user_state_load(&mut self) {}
+
+    /// The plugin's names for its keys (CLAP `clap.note-name`: a drum kit's "Kick"), empty
+    /// without any; cached until the plugin says they changed or a state loads.
+    fn note_names(&mut self) -> Vec<crate::clap_host::ClapNoteNameEntry> {
+        Vec::new()
+    }
+
+    /// Whether `note_names` would read the plugin again: its list changed since the last read
+    /// (a sandboxed plugin's host child sends the new one to the app then).
+    fn note_names_changed(&mut self) -> bool {
+        false
+    }
+
+    /// Whether the plugin's main thread left a request unanswered and has not answered since
+    /// (a sandboxed plugin's host child, `plugin_sandbox::Host`): its audio plays on, what it
+    /// is asked gets its fallback at once, and the wrapper bar says so.
+    fn not_responding(&mut self) -> bool {
+        false
+    }
+
     /// Why the plugin's process stopped, once its main-thread half has seen it (a sandboxed
     /// plugin's host child, checked in `tick`); `None` while it runs and for a plugin in the
     /// app's own process. The slot then plays its input until the user restarts it.
@@ -245,10 +274,11 @@ pub(crate) trait NativeGui: Send {
         ChildNews::default()
     }
 
-    /// Downcast to the CLAP main-thread half, for what this trait
-    /// deliberately doesn't generalize: CLAP's `clap.undo`/
-    /// `clap.preset-load` queues and state saves. VST3 has no equivalent
-    /// of the first two, so only `ClapMainThread` overrides this.
+    /// Downcast to the CLAP main-thread half, for what this trait deliberately doesn't
+    /// generalize: the bundled plugins' own extensions (pads, samples) and the CLAP features a
+    /// sandboxed plugin goes without (indications, the context menu, voice info, the mini
+    /// curve, `clap.undo`). `source_audit::clap_downcasts_stay_where_they_are_allowed`
+    /// keeps new callers out; a feature every plugin needs is a method above.
     fn as_clap_main_mut(&mut self) -> Option<&mut crate::clap_host::ClapMainThread> {
         None
     }
