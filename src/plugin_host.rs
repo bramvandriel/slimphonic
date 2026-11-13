@@ -74,6 +74,12 @@ impl PluginHost {
             .unwrap_or(false)
     }
 
+    /// Whether the plugin runs in a host child (`plugin_sandbox`).
+    pub fn sandboxed(&self) -> bool {
+        self.with_native_gui_mut(|gui| gui.sandboxed())
+            .unwrap_or(false)
+    }
+
     /// The plugin's current latency in samples, raw; `None` without a main-thread half.
     pub fn query_latency(&self) -> Option<u32> {
         self.with_native_gui_mut(|gui| gui.query_latency())

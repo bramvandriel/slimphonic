@@ -570,4 +570,52 @@ impl SlimphonicApp {
                 .error(format!("Could not save the Keep on one core setting: {e}"));
         }
     }
+
+    /// A "Crash protection (sandbox)" toggle for the plugin with `key`: saved for every
+    /// instance, but only the instance at `target` is reloaded, so it moves in or out of
+    /// its host child at once. Not an undo step.
+    pub(crate) fn apply_crash_protection_pick(
+        &mut self,
+        key: Option<crate::plugin_key::PluginKey>,
+        on: bool,
+        target: MissingTarget,
+        name: &str,
+    ) {
+        let Some(key) = key else {
+            return;
+        };
+        if let Err(e) = self.web_catalog.prefs.set_sandboxed(&key, on) {
+            self.status
+                .error(format!("Could not save the crash protection setting: {e}"));
+            return;
+        }
+        match target {
+            MissingTarget::Effect(chain, slot) => self.reload_effect(chain, slot),
+            MissingTarget::Instrument(track) => self.reload_instrument(track),
+        }
+        // A reload that failed left the old instance and its error in the Status bar.
+        if self.runs_sandboxed(target) == Some(on) {
+            self.status.info(format!(
+                "{name} now runs {} crash protection",
+                if on { "with" } else { "without" }
+            ));
+        }
+    }
+
+    /// Whether the plugin at `target` runs in a host child; `None` if it is gone.
+    fn runs_sandboxed(&self, target: MissingTarget) -> Option<bool> {
+        match target {
+            MissingTarget::Effect(chain, slot_id) => self
+                .effect_chain(chain)?
+                .snapshot()
+                .into_iter()
+                .find(|s| s.id == slot_id)
+                .map(|s| s.sandboxed()),
+            MissingTarget::Instrument(track_id) => self
+                .tracks
+                .iter()
+                .find(|t| t.id == track_id)
+                .map(|t| t.track.instrument_sandboxed()),
+        }
+    }
 }

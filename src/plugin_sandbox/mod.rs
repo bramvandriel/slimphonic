@@ -22,6 +22,8 @@ pub(crate) mod wire;
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
+mod crash_protection_tests;
+#[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
 mod failure_tests;

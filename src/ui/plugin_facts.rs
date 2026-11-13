@@ -33,6 +33,9 @@ pub(crate) struct PluginFacts {
     pub host_calls: Option<[u32; 5]>,
     /// The Generic tab's "Keep on one core", which the wrapper fills; `None` hides it.
     pub one_core: Option<crate::app_tracks::OneCore>,
+    /// The Generic tab's "Crash protection (sandbox)": whether this instance runs in a host
+    /// child; `None` hides the row (bundled and LADSPA plugins).
+    pub sandboxed: Option<bool>,
     /// The Web catalogue entry that lists this plugin, for a missing plugin's Install.
     pub catalogue_id: Option<String>,
 }
@@ -96,6 +99,7 @@ pub(crate) fn plugin_facts(
         latency_ms: None,
         host_calls: None,
         one_core: None,
+        sandboxed: None,
         catalogue_id: entry.map(|e| e.catalog_id.clone()),
     }
 }
@@ -147,6 +151,12 @@ impl PluginFacts {
         self
     }
 
+    /// These facts with whether the plugin runs in a host child.
+    pub(crate) fn with_sandboxed(mut self, sandboxed: Option<bool>) -> Self {
+        self.sandboxed = sandboxed;
+        self
+    }
+
     /// "Surge XT · CLAP · 1.3.4 · GPL-3.0"; a missing piece is left out, never replaced by
     /// a dash.
     pub(crate) fn line(&self) -> String {
@@ -156,6 +166,9 @@ impl PluginFacts {
         parts.extend(self.version.as_deref());
         parts.extend(self.licence.as_deref());
         let mut line = parts.join(" · ");
+        if self.sandboxed == Some(true) {
+            line.push_str(", sandboxed");
+        }
         if let Some(ms) = self.latency_ms {
             if ms > 0.0 {
                 line.push_str(&format!(", latency {ms:.1} ms"));
@@ -178,6 +191,10 @@ impl PluginFacts {
             lines.push(format!("Vendor: {vendor}"));
         }
         lines.extend(self.note.map(str::to_string));
+        if self.sandboxed == Some(true) {
+            lines
+                .push("Sandboxed: runs in its own process; a crash costs only this plugin.".into());
+        }
         if self.host_calls.is_some() {
             lines.push(
                 "Host calls/s: how often the plugin asked the host, in the last second, for a \

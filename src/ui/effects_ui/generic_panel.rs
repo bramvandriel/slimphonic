@@ -435,6 +435,8 @@ pub(crate) struct GenericHeadActions {
     pub may_sleep: Option<bool>,
     /// The "Keep on one core" checkbox's new state, if it was toggled.
     pub keep_on_one_core: Option<bool>,
+    /// The "Crash protection (sandbox)" checkbox's new state, if it was toggled.
+    pub crash_protection: Option<bool>,
     /// The key of the keyboard pane the pointer holds, an instrument's Generic tab only.
     pub held_key: Option<u8>,
 }
@@ -706,6 +708,9 @@ pub(super) fn draw_generic_panel(
         if let Some(one_core) = facts.one_core {
             head.keep_on_one_core = keep_on_one_core_row(ui, one_core);
         }
+        if let Some(running) = facts.sandboxed {
+            head.crash_protection = crash_protection_row(ui, running);
+        }
         ui.separator();
         // An instrument's keyboard pane sits fixed at the foot: the list takes the height
         // left above it.
@@ -773,6 +778,18 @@ pub(super) fn keep_on_one_core_row(
         "Auto: may share cores"
     });
     changed.then_some(checked)
+}
+
+/// The Generic tab's "Crash protection (sandbox)" checkbox; the new state if it was toggled.
+pub(super) fn crash_protection_row(ui: &mut egui::Ui, running: bool) -> Option<bool> {
+    let mut checked = running;
+    super::super::widgets::checkbox_ui(ui, &mut checked, "Crash protection (sandbox)")
+        .on_hover_text(
+            "Runs the plugin in its own process, so a crash costs only this plugin; adds one \
+             buffer of latency. Other instances of this plugin switch when they are next loaded",
+        )
+        .changed()
+        .then_some(checked)
 }
 
 /// A module header's fold triangle in the plain text grey rather than the widget

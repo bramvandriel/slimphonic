@@ -270,6 +270,9 @@ fn draw_instrument_window(
         .with_host_calls(track.track.instrument_readouts().host_calls.rates())
         .with_one_core(slot.handle().and_then(|h| {
             crate::app_tracks::one_core_of(&h.source, crate::app_tracks::KEEP_ON_ONE_CORE, prefs)
+        }))
+        .with_sandboxed(slot.handle().and_then(|h| {
+            crate::app_tracks::sandbox_row_of(&h.source, track.track.instrument_sandboxed())
         }));
     let test_note_held = &mut track.view.test_note_held;
     let sampler_waveform_cache = &mut track.view.sampler_waveform_cache;
@@ -754,6 +757,7 @@ impl SlimphonicApp {
         let mut missing_actions: Vec<(MissingTarget, MissingAction)> = Vec::new();
         let mut sleep_picks = Vec::new();
         let mut one_core_picks = Vec::new();
+        let mut sandbox_picks = Vec::new();
         let mut groovebox_outputs = Vec::new();
         let mut groovebox_steps = Vec::new();
         let mut groovebox_space = None;
@@ -832,12 +836,21 @@ impl SlimphonicApp {
                 let key = track.slot.handle().and_then(|h| h.source.key());
                 one_core_picks.push((key, on));
             }
+            if let Some(on) = outcome.head_actions.crash_protection {
+                if let Some(h) = track.slot.handle() {
+                    let target = MissingTarget::Instrument(track.id);
+                    sandbox_picks.push((h.source.key(), on, target, h.display_name.clone()));
+                }
+            }
         }
         for (key, on, readouts) in sleep_picks {
             self.apply_may_sleep_pick(key, on, &readouts);
         }
         for (key, on) in one_core_picks {
             self.apply_keep_on_one_core_pick(key, on);
+        }
+        for (key, on, target, name) in sandbox_picks {
+            self.apply_crash_protection_pick(key, on, target, &name);
         }
         for id in reload_tracks {
             self.reload_instrument(id);

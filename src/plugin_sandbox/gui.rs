@@ -610,6 +610,10 @@ impl NativeGui for SandboxedGui {
         self.note_names.clone()
     }
 
+    fn sandboxed(&self) -> bool {
+        true
+    }
+
     fn not_responding(&mut self) -> bool {
         self.host.not_responding()
     }

@@ -1093,6 +1093,11 @@ impl EffectSlot {
         self.host.not_responding()
     }
 
+    /// Whether the plugin runs in a host child.
+    pub fn sandboxed(&self) -> bool {
+        self.host.sandboxed()
+    }
+
     /// Main thread, once per frame: see `PluginHost::tick`.
     pub fn refresh_latency(&self) {
         if let Some(latency) = self.host.tick() {

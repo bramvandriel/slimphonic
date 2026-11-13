@@ -404,7 +404,10 @@ conversation, not ad hoc descriptions like "the left panel":
   Note, then the "May be put to sleep when silent" checkbox (per plugin type,
   `docs/plugin-hosting.md`), the "Keep on one core" checkbox (per plugin type,
   `PluginPrefs::keeps_on_one_core`; greyed and checked for a plugin on
-  `app_tracks::KEEP_ON_ONE_CORE`) with its "Auto: ..." line, a separator, then each parameter as
+  `app_tracks::KEEP_ON_ONE_CORE`) with its "Auto: ..." line, for a third-party CLAP or VST3
+  plugin the "Crash protection (sandbox)" checkbox (shows whether this instance runs in a host
+  child; a toggle is `apply_crash_protection_pick`: pref saved, this slot reloaded, one Status
+  line, no undo step; the facts line adds ", sandboxed" for a sandboxed instance), a separator, then each parameter as
   a row (name left, a fixed slider+value column flush right, so the
   rails line up; the value box is one fixed width, sized for the
   Compressor's "82 % ~4.5:1" (`VALUE_BOX_SAMPLE`): numbers keep at most

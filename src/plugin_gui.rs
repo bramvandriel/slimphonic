@@ -254,6 +254,11 @@ pub(crate) trait NativeGui: Send {
         false
     }
 
+    /// Whether the plugin runs in a host child (`plugin_sandbox::SandboxedGui`).
+    fn sandboxed(&self) -> bool {
+        false
+    }
+
     /// Whether the plugin's main thread left a request unanswered and has not answered since
     /// (a sandboxed plugin's host child, `plugin_sandbox::Host`): its audio plays on, what it
     /// is asked gets its fallback at once, and the wrapper bar says so.

@@ -1017,6 +1017,11 @@ impl TrackHandle {
         self.host.not_responding()
     }
 
+    /// Whether the instrument runs in a host child.
+    pub fn instrument_sandboxed(&self) -> bool {
+        self.host.sandboxed()
+    }
+
     /// The instrument's latency as the audio thread reads it.
     pub fn instrument_latency(&self) -> u32 {
         self.instrument_latency.load(Ordering::Relaxed)

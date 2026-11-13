@@ -450,6 +450,7 @@ impl SlimphonicApp {
         let mut missing_actions: Vec<(MissingTarget, MissingAction)> = Vec::new();
         let mut sleep_picks = Vec::new();
         let mut one_core_picks = Vec::new();
+        let mut sandbox_picks = Vec::new();
         // The letters the effect wrappers grabbed for notes, played after.
         let mut playing_keys = false;
         let mut notes = Vec::new();
@@ -499,7 +500,11 @@ impl SlimphonicApp {
                     )
                     .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate)
                     .with_host_calls(slot.readouts.host_calls.rates())
-                    .with_one_core(one_core(&slot.source)),
+                    .with_one_core(one_core(&slot.source))
+                    .with_sandboxed(crate::app_tracks::sandbox_row_of(
+                        &slot.source,
+                        slot.sandboxed(),
+                    )),
                     slot.source
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
@@ -526,6 +531,11 @@ impl SlimphonicApp {
                 }
                 if let Some(on) = outcome.head_actions.keep_on_one_core {
                     one_core_picks.push((slot.source.key(), on));
+                }
+                if let Some(on) = outcome.head_actions.crash_protection {
+                    let target =
+                        MissingTarget::Effect(crate::EffectChainId::Track(track.id), slot.id);
+                    sandbox_picks.push((slot.source.key(), on, target, slot.display_name.clone()));
                 }
                 effect_steps.extend(outcome.effect_steps);
                 if let Some((kind, source)) = outcome.new_slot_source {
@@ -566,7 +576,11 @@ impl SlimphonicApp {
                     )
                     .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate)
                     .with_host_calls(slot.readouts.host_calls.rates())
-                    .with_one_core(one_core(&slot.source)),
+                    .with_one_core(one_core(&slot.source))
+                    .with_sandboxed(crate::app_tracks::sandbox_row_of(
+                        &slot.source,
+                        slot.sandboxed(),
+                    )),
                     slot.source
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
@@ -593,6 +607,10 @@ impl SlimphonicApp {
                 }
                 if let Some(on) = outcome.head_actions.keep_on_one_core {
                     one_core_picks.push((slot.source.key(), on));
+                }
+                if let Some(on) = outcome.head_actions.crash_protection {
+                    let target = MissingTarget::Effect(crate::EffectChainId::Master, slot.id);
+                    sandbox_picks.push((slot.source.key(), on, target, slot.display_name.clone()));
                 }
                 effect_steps.extend(outcome.effect_steps);
                 if let Some((kind, source)) = outcome.new_slot_source {
@@ -624,6 +642,9 @@ impl SlimphonicApp {
         }
         for (key, on) in one_core_picks {
             self.apply_keep_on_one_core_pick(key, on);
+        }
+        for (key, on, target, name) in sandbox_picks {
+            self.apply_crash_protection_pick(key, on, target, &name);
         }
         for (chain, slot_id) in reload_slots {
             self.reload_effect(chain, slot_id);

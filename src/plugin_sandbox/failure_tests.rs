@@ -275,8 +275,20 @@ impl Rig {
     }
 
     pub(super) fn slot(&self) -> Arc<EffectSlot> {
+        self.slots().remove(0)
+    }
+
+    /// The track's effect slots in chain order.
+    pub(super) fn slots(&self) -> Vec<Arc<EffectSlot>> {
         let track = self.app.tracks.iter().find(|t| t.id == self.track).unwrap();
-        track.track.effects.snapshot()[0].clone()
+        track.track.effects.snapshot()
+    }
+
+    /// A second instance of the same plugin on the track, loaded under the current pref.
+    pub(super) fn add_instance(&mut self) {
+        let chain = self.app.tracks[self.track_index()].track.clone();
+        self.app
+            .add_effect_to_chain(&chain.effects, &self._probe.plugin);
     }
 
     /// One block of audio and the app's per-frame plugin services.
