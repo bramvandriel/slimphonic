@@ -18,7 +18,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/bundled_sleep_tests.rs` | Test-only: the bundled plugins' process statuses (sleep, tail, continue) through the real host. |
 | `clap_host/concurrency_tests.rs` | Test-only: every committed `.clap` loaded from disk runs `clap_test_host`'s `process`-versus-main-thread concurrency test. |
 | `clap_host/contract_tests.rs` | Test-only: each bundled plugin's outward contract (descriptor, ports, params, state bytes) compared with `testdata/clap_contract`. |
-| `clap_host/effect.rs` | `ClapEffect`, the audio half of a hosted CLAP effect, and `instantiate`. |
+| `clap_host/effect.rs` | `ClapEffect`, the audio half of a hosted CLAP effect, and `instantiate`; its ports meet the stream through `plugin_channels.rs` (`docs/plugin-hosting.md`, "Audio ports and channels"). |
 | `clap_host/events.rs` | `EventList`: the input event arena a block hands the plugin, and the output event list for `process` and `flush`. |
 | `clap_host/ext_id_tests.rs` | Test-only: draft extension ids answered as aliases of stable ones, and looked up under (`query_ext_any`). |
 | `clap_host/gui_scale_fallback_tests.rs` | Test-only: a native GUI that declines the host's scale but can resize gets its natural size times the scale; one that cannot is never sent a size. |
@@ -42,6 +42,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/effect_notes_tests.rs` | Test-only: notes into a CLAP effect with a note port, against `fake_plugin`: offsets, wake from sleep, no port, MIDI dialect. |
 | `clap_host/params.rs` | CLAP param delivery on `ParamMirror` (`push_param_changes`, `control_meta`) and the rule for adopting the plugin's own changes. |
 | `clap_host/plugin_core.rs` | `ClapPluginCore`, one hosted instance shared by both halves: load, activation, warm-up block, state output, context menu. |
+| `clap_host/port_channel_tests.rs` | Test-only: mono and stereo ports against the track stream through the real host (`plugin_channels`, the shared rule), with `fake_plugin`. |
 | `clap_host/posix_fd_tests.rs` | Test-only: `clap.posix-fd-support`, host side: fds join the run loop, the waker flags the instance, `on_fd` is called. |
 | `clap_host/restart.rs` | A real `request_restart`: CLAP's cycle on the shared suspend handshake (`RestartHandoff`, `RestartResult`). |
 | `clap_host/restart_tests.rs` | Test-only: the restart handshake and audio-ports rescans against the fake plugin, through the engine on the fake backend. |

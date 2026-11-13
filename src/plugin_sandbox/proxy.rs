@@ -545,10 +545,10 @@ impl SandboxedEffect {
     }
 
     /// A stream whose device has no stereo format (cpal falls back to another count): the
-    /// wire carries stereo, mapped as `ClapEffect` maps such a stream onto a stereo plugin.
+    /// wire carries stereo, mapped as `plugin_channels` maps such a stream onto a stereo port.
     /// In: channel 0 left, channel 1 (or 0 again when mono) right. Out: left and right to
-    /// channels 0 and 1, their mean to the rest; frames the output did not replace keep their
-    /// input on every channel.
+    /// channels 0 and 1, their mean to the rest or to a mono stream; frames the output did not
+    /// replace keep their input on every channel.
     fn process_other_channels(
         &mut self,
         buffer: &mut [f32],
@@ -573,10 +573,14 @@ impl SandboxedEffect {
         for frame in a..b {
             let (left, right) = (stereo[frame * CHANNELS], stereo[frame * CHANNELS + 1]);
             let out = &mut buffer[frame * channels..(frame + 1) * channels];
-            out[0] = left;
-            if let Some((second, rest)) = out[1..].split_first_mut() {
-                *second = right;
-                rest.fill((left + right) * 0.5);
+            let mid = (left + right) * 0.5;
+            match out {
+                [first, second, rest @ ..] => {
+                    *first = left;
+                    *second = right;
+                    rest.fill(mid);
+                }
+                _ => out[0] = mid,
             }
         }
         self.stereo = stereo;

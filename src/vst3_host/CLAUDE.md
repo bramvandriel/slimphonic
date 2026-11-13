@@ -12,7 +12,7 @@ shared run loop and fd waker are described with CLAP in
 | File | Owns |
 |---|---|
 | `vst3_host.rs` | The VST3 host's root: `Vst3Effect` and `Vst3Instrument` over the COM ABI in `crates/vst3_abi`, declares the submodules. |
-| `vst3_host/bus_layout.rs` | The VST3 bus model: `BusPlan` (`negotiate`, `activate_buses`) and preallocated `BusBuffers` handed to every `process`. |
+| `vst3_host/bus_layout.rs` | The VST3 bus model: `BusPlan` (`negotiate`, `activate_buses`) and preallocated `BusBuffers` handed to every `process`; the samples cross by `plugin_channels.rs`'s rule. |
 | `vst3_host/bus_tests.rs` | Test-only: the bus model against the fake plugin with configurable buses. |
 | `vst3_host/editor_tests.rs` | Test-only: the editor view's size, display scale, focus and keys against the fake plugin's view. |
 | `vst3_host/effect_notes_tests.rs` | Test-only: notes into a VST3 effect with an event input, against the fake plugin. |
@@ -63,8 +63,9 @@ shared run loop and fd waker are described with CLAP in
   channel, never-null buses) for a bypassed or muted slot and for a save
   with no stream, same-or-split processor/
   controller classes. Buses (`bus_layout.rs`): `setBusArrangements`
-  asks stereo in/out (mono in if declared mono; a mono out is
-  duplicated), main in/out, an aux second input (fed from the slot's
+  asks stereo in/out (mono in if declared mono), the samples crossing by
+  the shared channel rule (`plugin_channels.rs`; `docs/plugin-hosting.md`,
+  "Audio ports and channels"), main in/out, an aux second input (fed from the slot's
   sidechain source like CLAP's port) and event input 0 are activated,
   the rest switched off, and `process` gets a preallocated real buffer
   for every declared bus (inactive inputs silent and flagged, outputs

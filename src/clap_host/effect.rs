@@ -210,49 +210,13 @@ impl Effect for ClapEffect {
             }
         }
 
-        let n_in = self.ports.main_in().len();
-        for (slot, buf) in self.ports.main_in().iter_mut().enumerate() {
-            for (frame, buf_sample) in buf.iter_mut().enumerate().take(frame_count) {
-                let base = frame * channels;
-                *buf_sample = if n_in >= 2 {
-                    if slot == 0 {
-                        buffer[base]
-                    } else {
-                        *buffer.get(base + 1).unwrap_or(&buffer[base])
-                    }
-                } else {
-                    (0..channels).map(|c| buffer[base + c]).sum::<f32>() / channels as f32
-                };
-            }
-        }
-
-        // Sidechain port: same per-channel fill from `sidechain`; silence
-        // when unconnected, mono-downmixed on a channel-count mismatch.
-        if let Some(sc_bufs) = self.ports.sidechain_in() {
-            let sc_channels = sidechain
-                .map(|s| {
-                    if frame_count > 0 {
-                        s.len() / frame_count.max(1)
-                    } else {
-                        0
-                    }
-                })
-                .unwrap_or(0);
-            for (slot, buf) in sc_bufs.iter_mut().enumerate() {
-                for (frame, buf_sample) in buf.iter_mut().enumerate().take(frame_count) {
-                    *buf_sample = match sidechain {
-                        Some(sc) if sc_channels >= 2 => {
-                            let base = frame * sc_channels;
-                            if slot == 0 {
-                                sc[base]
-                            } else {
-                                *sc.get(base + 1).unwrap_or(&sc[base])
-                            }
-                        }
-                        Some(sc) if sc_channels == 1 => sc[frame],
-                        _ => 0.0,
-                    };
-                }
+        crate::plugin_channels::stream_to_port(buffer, channels, self.ports.main_in(), frame_count);
+        // The sidechain is another track's block, `channels` wide like the main one;
+        // unconnected, its port is silent.
+        if let Some(port) = self.ports.sidechain_in() {
+            match sidechain {
+                Some(sc) => crate::plugin_channels::stream_to_port(sc, channels, port, frame_count),
+                None => port.iter_mut().for_each(|ch| ch[..frame_count].fill(0.0)),
             }
         }
 
@@ -323,31 +287,13 @@ impl Effect for ClapEffect {
             },
         );
 
-        let out_bufs = self.ports.main_out();
-        let n_out = out_bufs.len();
-        if n_out == 0 {
-            return; // no audio output port — leaves the buffer untouched
-        }
-        #[allow(clippy::needless_range_loop)] // `frame` also places the interleaved sample
-        for frame in 0..frame_count {
-            let base = frame * channels;
-            if n_out >= 2 {
-                if channels >= 1 {
-                    buffer[base] = out_bufs[0][frame];
-                }
-                if channels >= 2 {
-                    buffer[base + 1] = out_bufs[1][frame];
-                }
-                for c in 2..channels {
-                    buffer[base + c] = (out_bufs[0][frame] + out_bufs[1][frame]) * 0.5;
-                }
-            } else {
-                let v = out_bufs[0][frame];
-                for c in 0..channels {
-                    buffer[base + c] = v;
-                }
-            }
-        }
+        // No audio output port leaves the buffer untouched.
+        crate::plugin_channels::port_to_stream(
+            self.ports.main_out(),
+            buffer,
+            channels,
+            frame_count,
+        );
     }
 }
 

@@ -406,31 +406,16 @@ impl BusBuffers {
     }
 
     /// Writes `source` (interleaved, `channels` wide) into the input bus
-    /// `bus` of `width` channels: a mono bus gets the downmix, stereo from
-    /// a mono source duplicates; a silent source leaves the bus flagged.
+    /// `bus` of `width` channels by the one channel rule (`plugin_channels`);
+    /// a bus left silent stays flagged.
     fn feed(&mut self, bus: usize, width: u32, source: &[f32], channels: usize, frames: usize) {
         if width == 0 || channels == 0 {
             return;
         }
-        let frames = frames.min(source.len() / channels);
         let first = self.in_first[bus];
-        let mut peak = 0.0f32;
-        for frame in 0..frames {
-            let l = source[frame * channels];
-            let r = if channels >= 2 {
-                source[frame * channels + 1]
-            } else {
-                l
-            };
-            peak = peak.max(l.abs()).max(r.abs());
-            if width == 1 {
-                self.in_chans[first][frame] = (l + r) * 0.5;
-            } else {
-                self.in_chans[first][frame] = l;
-                self.in_chans[first + 1][frame] = r;
-            }
-        }
-        if peak > 0.0 {
+        let port = &mut self.in_chans[first..first + width as usize];
+        crate::plugin_channels::stream_to_port(source, channels, port, frames);
+        if port.iter().any(|ch| ch[..frames].iter().any(|&s| s != 0.0)) {
             self.in_buses[bus].silence_flags = 0;
         }
     }
@@ -473,16 +458,9 @@ impl BusBuffers {
         }
     }
 
-    /// The main output's left and right (the same buffer twice for a mono
-    /// output).
-    pub(super) fn main_out(&self) -> (&[f32], &[f32]) {
+    /// The main output's channels (one or two).
+    pub(super) fn main_out(&self) -> &[Vec<f32>] {
         let first = self.out_first[0];
-        let left = &self.out_chans[first];
-        let right = if self.plan.main_out >= 2 {
-            &self.out_chans[first + 1]
-        } else {
-            left
-        };
-        (left, right)
+        &self.out_chans[first..first + self.plan.main_out as usize]
     }
 }

@@ -85,6 +85,8 @@ mod live_host_ext_tests;
 mod note_expression_tests;
 #[cfg(test)]
 mod param_cookie_tests;
+#[cfg(test)]
+mod port_channel_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod posix_fd_tests;
 #[cfg(test)]

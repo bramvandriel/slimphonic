@@ -439,51 +439,14 @@ impl Effect for LadspaEffect {
                 self.control_heard[i].delivered(&self.control_atomics[i], self.block_serial);
         }
 
-        // Deinterleave: a mono input gets the channel average; two or more
-        // inputs are a stereo pair (extras stay silent).
-        let n_in = self.in_bufs.len();
-        for (slot, buf) in self.in_bufs.iter_mut().enumerate() {
-            for (frame, buf_sample) in buf.iter_mut().enumerate().take(frame_count) {
-                let base = frame * channels;
-                *buf_sample = if n_in >= 2 {
-                    if slot == 0 {
-                        buffer[base]
-                    } else {
-                        *buffer.get(base + 1).unwrap_or(&buffer[base])
-                    }
-                } else {
-                    (0..channels).map(|c| buffer[base + c]).sum::<f32>() / channels as f32
-                };
-            }
-        }
+        crate::plugin_channels::stream_to_port(buffer, channels, &mut self.in_bufs, frame_count);
 
         unsafe {
             (self.run_fn)(self.handle, frame_count as c_ulong);
         }
 
-        let n_out = self.out_bufs.len();
-        if n_out == 0 {
-            return; // analysis-only plugin (a meter, say) — leaves audio untouched
-        }
-        for frame in 0..frame_count {
-            let base = frame * channels;
-            if n_out >= 2 {
-                if channels >= 1 {
-                    buffer[base] = self.out_bufs[0][frame];
-                }
-                if channels >= 2 {
-                    buffer[base + 1] = self.out_bufs[1][frame];
-                }
-                for c in 2..channels {
-                    buffer[base + c] = (self.out_bufs[0][frame] + self.out_bufs[1][frame]) * 0.5;
-                }
-            } else {
-                let v = self.out_bufs[0][frame];
-                for c in 0..channels {
-                    buffer[base + c] = v;
-                }
-            }
-        }
+        // An analysis-only plugin (a meter, say) has no output and leaves the audio untouched.
+        crate::plugin_channels::port_to_stream(&self.out_bufs, buffer, channels, frame_count);
     }
 }
 

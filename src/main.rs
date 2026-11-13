@@ -117,6 +117,9 @@ mod piano_roll;
 mod platform;
 mod plugin_callback_guard;
 mod plugin_category;
+mod plugin_channels;
+#[cfg(test)]
+mod plugin_channels_tests;
 mod plugin_files;
 mod plugin_format;
 mod plugin_gui;

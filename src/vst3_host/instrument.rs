@@ -472,13 +472,16 @@ impl Instrument for Vst3Instrument {
             sample_rate,
             || input_quiet,
             || {
-                let (out_l, out_r) = buses.main_out();
-                crate::plugin_sleep::is_quiet(&out_l[..frame_count])
-                    && crate::plugin_sleep::is_quiet(&out_r[..frame_count])
+                buses
+                    .main_out()
+                    .iter()
+                    .all(|ch| crate::plugin_sleep::is_quiet(&ch[..frame_count]))
             },
         );
 
-        let (out_l, out_r) = self.buses.main_out();
+        // A mono output is both left and right.
+        let out = self.buses.main_out();
+        let (out_l, out_r) = (&out[0], &out[out.len() - 1]);
         for frame in 0..frame_count {
             let base = frame * out_channels;
             let l = out_l[frame];

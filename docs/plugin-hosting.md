@@ -20,6 +20,8 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `parameters.rs` | `Parameter`, `ParameterOwner`, `ParameterId`: one way to discover and address every automatable value. |
 | `plugin_callback_guard.rs` | `ThreadGate`, `OnceSet`: main-thread check with a once-only warning, and the panic catch, for host callbacks. |
 | `plugin_category.rs` | `PluginCategory`: instrument kind for the Browser's groups; override, catalogue row, metadata, in that order. |
+| `plugin_channels.rs` | `stream_to_port`, `port_to_stream`: the one channel rule between the track's interleaved stream and a plugin port, for CLAP, LADSPA and VST3, a main input, a sidechain and a main output ("Audio ports and channels" below). |
+| `plugin_channels_tests.rs` | Test-only: the channel rule row by row, and an ignored benchmark against the per-format loops it replaced. |
 | `plugin_files.rs` | `ProjectFiles`: maps files a plugin's state names between their place and the project folder. |
 | `plugin_format.rs` | `PluginFormat`, `FormatSpec`: the format registry the format-neutral code reads instead of naming a format. |
 | `plugin_gui.rs` | `NativeGui` trait: the format-agnostic native-GUI surface, `RestartContext`, `RestartReport`. |
@@ -57,7 +59,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_sandbox/engine_tests.rs` | Test-only: a sandboxed Saturation, and a sandboxed Triadic Synth playing notes, in the engine on the fake backend against in-process: delay compensation keeps each sample-aligned with an in-process track (freewheeling, so exact), an Export (and the effect's Freeze, the slot switched offline with the restart that asks for, as Export runs it) comes out bit for bit the same, a child killed before a render fails it by name in about 2 s, one that crashes in an Export fails it at the next check, graph workers 0 to 3 render it as the serial mix. |
 | `plugin_sandbox/failure_tests.rs` | Test-only: the probe's Crash, Hang and Stall in its child: a crash plays the input at the same latency and is named at the next check; a sandboxed synth whose child is killed goes silent, wears ⚠ on its name pill, refuses Freeze and restarts from its wrapper bar; a hang is killed 2 to 3 s after its last finished job; a stall counts its late frames, then plays exactly again; in the app a crash shows in the slot and the wrapper bar, stops adding to the dropout counters once flagged, refuses Freeze and Bake, and Restart brings the plugin back, sandboxed, from its last good state; a child killed in the middle of a project save leaves the previous state bytes in the project and in the undo entry of the effect's removal. |
 | `plugin_sandbox/param_tests.rs` | Test-only: a sandboxed plugin's parameters against in-process: Absolute and Add lane automation (a steady offset, its end on the same block, a knob turned under a lane that ends at no offset) and a knob moved between calls, exact shifted by `D`; the probe's own edit adopted, an edit older than a value sent since declined, a gestured edit of an adjusted control becoming the base, a rescan re-declaring the controls; a save right after an edit, with no stream, and with the child stopped (the last good state in about 2 s, then not responding until a ping comes back); no allocation or wait with values moving both ways; a full parameter ring skipping. |
-| `plugin_sandbox/proxy_tests.rs` | Test-only: sandboxed plugins against the in-process ones, shifted by `D` (Saturation at 64, 256 and ragged calls, a three-channel stream, un-bypass or unmute, unfreeze and Stop playing nothing from before the gap; Wummsgeber across tempo changes, a seek and loop wraps; a Compressor keyed by a sidechain; the Triadic Synth playing `set_notes`), no allocation or wait over 1,000 blocks with all of it flowing, a full ring of notes skipping, a note-on whose note-off fell in refused calls silent one block after the stopped child runs again, no allocation or wait across that gap (`StoppedChild`: a SIGSTOPped child), the controls and latency of the reply, `D` growing once with one gap, not counted. |
+| `plugin_sandbox/proxy_tests.rs` | Test-only: sandboxed plugins against the in-process ones, shifted by `D` (Saturation at 64, 256 and ragged calls, a three-channel and a one-channel stream, un-bypass or unmute, unfreeze and Stop playing nothing from before the gap; Wummsgeber across tempo changes, a seek and loop wraps; a Compressor keyed by a sidechain; the Triadic Synth playing `set_notes`), no allocation or wait over 1,000 blocks with all of it flowing, a full ring of notes skipping, a note-on whose note-off fell in refused calls silent one block after the stopped child runs again, no allocation or wait across that gap (`StoppedChild`: a SIGSTOPped child), the controls and latency of the reply, `D` growing once with one gap, not counted. |
 | `plugin_sandbox/bench.rs` | Test-only: the `[sandbox-bench]` rows (parent call, child overhead, doorbell, spawn, misses, loaded); run alone with `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`. `smoke_song`: the smoke song with 16 bundled effects sandboxed, pumped at real-time pace in 256-frame blocks, prints `sandbox_late_frames` (`bench_smoke_song_sandboxed`). |
 | `presets.rs` | `PresetFile`, preset extensions and categories: one JSON file per preset, name-keyed parameters. |
 | `taper.rs` | `Taper`: maps a knob's 0..1 travel onto a parameter's native value. |
@@ -133,6 +135,27 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   CLAP and VST3 by schema) and the slot constructors that take the
   main-thread half out of a fresh plugin (`EffectSlot::new`,
   `TrackHandle::set_instrument`).
+
+### Audio ports and channels
+
+A plugin's main input, its sidechain (CLAP: the first non-main input; VST3: an aux bus 1) and
+its main output meet the track's interleaved stream through one rule, `plugin_channels.rs`,
+whatever the format:
+
+| Port | Into the plugin | Out of the plugin |
+|---|---|---|
+| 1 channel | the mean of stream channels 0 and 1 | to every stream channel |
+| 2 or more | channel c from stream channel c; a mono stream feeds 0 and 1; channels the stream lacks are silent | channel c to stream channel c; a mono stream gets the mean of 0 and 1, and so does every stream channel the port lacks |
+
+The mean is over channels 0 and 1 only, so a mono port hears what a stereo one does and the
+sandbox's stereo wire carries all of it. Each format keeps its own port model: CLAP hands
+`process` a buffer for every declared port, `channel_count` as declared (`PortBuffers`, the main
+port the one flagged `CLAP_AUDIO_PORT_IS_MAIN`, `port_type` unread: the count is what sizes the
+buffers), `constant_mask` 0 on every input and the plugin's on its outputs ignored (the header
+makes reading it optional: a constant channel is still filled); VST3 negotiates mono or stereo
+buses and keeps its silence flags (`bus_layout.rs`); LADSPA's audio ports are all main. Neither
+host asks a plugin for another layout (`clap.audio-ports-config`,
+`clap.configurable-audio-ports`): a mono-only plugin runs mono by the rule above.
 
 ### Note expressions and release velocity
 
@@ -583,9 +606,9 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
   slot skipped for a bypass, a disabled chain, a mute or a freeze, so un-doing any of them
   never plays audio from before the gap), and a call the full rings refused are void. The audio half allocates, locks and waits on
   nothing, except in a block with no deadline (below). A stream that is not stereo (cpal opens another channel count when the device offers
-  no stereo format) is mapped onto the wire's stereo as `ClapEffect` maps it onto a stereo
-  plugin: channels 0 and 1 in (0 twice when mono), left and right back to them and their mean to
-  the rest.
+  no stereo format) is mapped onto the wire's stereo as `plugin_channels` maps it onto a
+  stereo port: channels 0 and 1 in (0 twice when mono), left and right back to them and their
+  mean to the rest, or to a mono stream.
 - **Exactness.** Each job carries what the chain handed the effect before the call, and the
   child replays it in the in-process order: `set_transport` (the slot's delayed copy, a
   `#[repr(C)]` `TransportInfo` in the descriptor), `set_notes` (the events, as plain

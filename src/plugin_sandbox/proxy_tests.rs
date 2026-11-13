@@ -739,10 +739,32 @@ fn a_discontinuity_allocates_frees_and_waits_on_nothing_on_the_audio_thread() {
     assert!(took < Duration::from_secs(1), "a call waited: {took:?}");
 }
 
+/// `input` (`channels` a frame) through the sandboxed Saturation is the in-process output,
+/// `DELAY` late.
+fn assert_plays_as_in_process(channels: usize, input: &[f32]) {
+    const DELAY: usize = 256;
+    let expected = render_with(
+        &mut in_process().plugin,
+        input,
+        channels,
+        None,
+        &RAGGED,
+        |_, _, _| {},
+    );
+    let mut loaded = sandboxed(DELAY as u32);
+    let got = render_with(
+        &mut loaded.plugin,
+        input,
+        channels,
+        None,
+        &RAGGED,
+        |e, _, _| proxy(e).settle(),
+    );
+    assert_shifted_with(channels, input, &expected, &got, DELAY, |t| t < DELAY);
+}
+
 #[test]
 fn a_stream_of_three_channels_plays_its_first_two_through_the_plugin_as_in_process() {
-    const CH: usize = 3;
-    const DELAY: usize = 256;
     let stereo = signal(40_000);
     let input: Vec<f32> = stereo
         .as_chunks::<CHANNELS>()
@@ -750,19 +772,19 @@ fn a_stream_of_three_channels_plays_its_first_two_through_the_plugin_as_in_proce
         .iter()
         .flat_map(|[left, right]| [*left, *right, 0.5 * left])
         .collect();
-    let expected = render_with(
-        &mut in_process().plugin,
-        &input,
-        CH,
-        None,
-        &RAGGED,
-        |_, _, _| {},
-    );
-    let mut loaded = sandboxed(DELAY as u32);
-    let got = render_with(&mut loaded.plugin, &input, CH, None, &RAGGED, |e, _, _| {
-        proxy(e).settle()
-    });
-    assert_shifted_with(CH, &input, &expected, &got, DELAY, |t| t < DELAY);
+    assert_plays_as_in_process(3, &input);
+}
+
+#[test]
+fn a_one_channel_stream_plays_through_the_stereo_plugin_as_in_process() {
+    let stereo = signal(40_000);
+    let input: Vec<f32> = stereo
+        .as_chunks::<CHANNELS>()
+        .0
+        .iter()
+        .map(|[left, _]| *left)
+        .collect();
+    assert_plays_as_in_process(1, &input);
 }
 
 #[test]

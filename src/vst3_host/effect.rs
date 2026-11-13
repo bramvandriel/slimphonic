@@ -374,23 +374,19 @@ impl Effect for Vst3Effect {
             sample_rate,
             || !had_notes && effect_input_quiet(&buffer[..samples], sidechain),
             || {
-                let (out_l, out_r) = buses.main_out();
-                crate::plugin_sleep::is_quiet(&out_l[..frame_count])
-                    && crate::plugin_sleep::is_quiet(&out_r[..frame_count])
+                buses
+                    .main_out()
+                    .iter()
+                    .all(|ch| crate::plugin_sleep::is_quiet(&ch[..frame_count]))
             },
         );
 
-        let (out_l, out_r) = self.buses.main_out();
-        for frame in 0..frame_count {
-            let base = frame * channels;
-            buffer[base] = out_l[frame];
-            if channels >= 2 {
-                buffer[base + 1] = out_r[frame];
-            }
-            for c in 2..channels {
-                buffer[base + c] = (out_l[frame] + out_r[frame]) * 0.5;
-            }
-        }
+        crate::plugin_channels::port_to_stream(
+            self.buses.main_out(),
+            buffer,
+            channels,
+            frame_count,
+        );
     }
 }
 
