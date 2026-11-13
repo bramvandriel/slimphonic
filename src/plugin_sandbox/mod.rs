@@ -189,6 +189,8 @@ pub(crate) struct Unasked {
     pub gui_resize: Option<(u32, u32)>,
     /// The plugin closed its window.
     pub gui_closed: bool,
+    /// The plugin marked its state changed.
+    pub state_dirty: bool,
 }
 
 /// What `Host::check` saw last.
@@ -344,6 +346,7 @@ impl Host {
                 self.unasked.gui_resize = Some((width, height));
             }
             link::Reply::GuiClosed if id == link::UNASKED => self.unasked.gui_closed = true,
+            link::Reply::StateDirty if id == link::UNASKED => self.unasked.state_dirty = true,
             link::Reply::Pong if self.ping == Some(id) => {
                 self.ping = None;
                 self.unresponsive = false;
@@ -356,6 +359,11 @@ impl Host {
     /// Sends `request`, one the child does not answer (`TrackInfo`), unless the socket is full
     /// of messages the child's main thread has not read yet (it is busy): then `Ok(false)`,
     /// nothing sent and nothing waited for.
+    ///
+    /// Known, accepted (2026-11-13): a Show/Hide dropped here is not sent. `SandboxedGui` keeps
+    /// its state unchanged and the wrapper's every-frame call tries again, so it is lost only if
+    /// the window's state moved on first; a lost hide is invisible (the plugin's window sits
+    /// inside the hidden companion window) and the next change sends a fresh one.
     fn tell(&mut self, request: &link::Request) -> std::io::Result<bool> {
         if !self.child.channel.writable()? {
             return Ok(false);

@@ -379,6 +379,9 @@ impl NativeGui for SandboxedGui {
             if let Some(names) = self.host.unasked.note_names.take() {
                 self.note_names = names;
             }
+            if std::mem::take(&mut self.host.unasked.state_dirty) {
+                self.shared.readouts.mark_state_dirty();
+            }
             self.tell_may_sleep();
             self.destroy_if_owed();
         }

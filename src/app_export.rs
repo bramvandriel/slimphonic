@@ -88,6 +88,11 @@ impl SlimphonicApp {
     /// that later, perhaps after the render began. Runs the pending ones
     /// here instead, through the same path, for at most `RESTART_WAIT`.
     /// The names of those still pending, as a note.
+    ///
+    /// Known, accepted (2026-11-13): a restart still pending after `RESTART_WAIT` can overlap
+    /// the render's first blocks; the user gets the note returned below. A sandboxed plugin that
+    /// stalls through the render fails the export by name (`audio::note_stalled_plugin`), so
+    /// no file from a stalled plugin is written silently.
     fn finish_pending_restarts(&mut self) -> Option<String> {
         let started = std::time::Instant::now();
         loop {

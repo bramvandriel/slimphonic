@@ -212,6 +212,8 @@ impl Record {
             "Slimphonic's own code".to_string()
         } else if let Some(plugin) = known.iter().find(|k| path.starts_with(&k.path)) {
             if plugin.bundled {
+                // Known, accepted (2026-11-13): a crash in a bundled plugin is named here but
+                // the Status line never asks the user to report it.
                 format!("{} (built in)", plugin.name)
             } else {
                 third_party = Some(plugin.path.clone());

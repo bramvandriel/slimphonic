@@ -35,6 +35,10 @@ pub(crate) enum FakeGuiAct {
     AskResize(u32, u32),
     /// The plugin closes its window.
     Close,
+    /// The plugin marks its state changed (`clap_host_state.mark_dirty`).
+    MarkDirty,
+    /// From now on the plugin also marks its state changed inside each state load.
+    MarkDirtyInLoads,
 }
 
 /// The fake's window calls since the last report.
@@ -56,6 +60,7 @@ pub(super) fn fake_with_gui(source: &PluginSource) -> Option<Instantiated<Box<dy
     let state = FAKE.get_or_init(|| {
         let state = FakeState::default();
         state.answers.lock_ignore_poison().push(c"clap.gui");
+        state.answers.lock_ignore_poison().push(c"clap.state");
         state.gui_embeddable.store(true, Ordering::Relaxed);
         state.gui_resizable.store(true, Ordering::Relaxed);
         Arc::new(state)
@@ -78,6 +83,8 @@ pub(super) fn fake_gui(act: FakeGuiAct) -> FakeGuiSeen {
         FakeGuiAct::Nothing => {}
         FakeGuiAct::AskResize(width, height) => state.request_gui_resize(width, height),
         FakeGuiAct::Close => state.close_gui(false),
+        FakeGuiAct::MarkDirty => state.mark_dirty(),
+        FakeGuiAct::MarkDirtyInLoads => state.mark_dirty_in_load.store(true, Ordering::Relaxed),
     }
     FakeGuiSeen {
         calls: state.take_gui_calls(),
@@ -315,5 +322,69 @@ fn the_hidden_window_rule_destroys_the_window_in_the_child() {
             let seen = ask_fake(sandboxed(gui), FakeGuiAct::Nothing);
             assert_eq!(seen.calls, ["create embedded", "scale"]);
         });
+    });
+}
+
+/// The app marked saved, so that only what the plugin does moves the unsaved check.
+fn saved_app_with_fake() -> (crate::SlimphonicApp, Arc<EffectSlot>) {
+    let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+    let slot = fake_slot_on_bus(&mut app);
+    app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
+    app.mark_saved();
+    assert!(!app.has_unsaved_work());
+    (app, slot)
+}
+
+/// The app's per-frame `tick` of the slot's plugin.
+fn tick_slot(slot: &EffectSlot) {
+    slot.with_native_gui_mut(|gui| gui.tick());
+}
+
+#[test]
+fn a_sandboxed_plugin_marking_its_state_dirty_makes_the_project_unsaved_until_saved() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, slot) = saved_app_with_fake();
+        slot.with_native_gui_mut(|gui| ask_fake(sandboxed(gui), FakeGuiAct::MarkDirty));
+        let started = Instant::now();
+        while !app.has_unsaved_work() {
+            tick_slot(&slot);
+            assert!(started.elapsed() < Duration::from_secs(5), "nothing came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.mark_saved();
+        // One mark is one push: saving leaves nothing behind that reads as unsaved again.
+        std::thread::sleep(Duration::from_millis(200));
+        tick_slot(&slot);
+        assert!(!app.has_unsaved_work(), "the save saw it");
+    });
+}
+
+#[test]
+fn a_sandboxed_plugin_marking_dirty_during_a_host_state_load_leaves_the_project_saved() {
+    crate::settings::with_temp_config_home(|| {
+        let (app, slot) = saved_app_with_fake();
+        let saved = slot
+            .with_native_gui_mut(|gui| {
+                ask_fake(sandboxed(gui), FakeGuiAct::MarkDirtyInLoads);
+                gui.save_state()
+            })
+            .flatten()
+            .expect("the fake saves");
+        // A project open and an undo both load through `load_state`.
+        assert_eq!(
+            slot.with_native_gui_mut(|gui| gui.load_state(&saved)),
+            Some(true)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        tick_slot(&slot);
+        assert!(!app.has_unsaved_work(), "the host's own load");
+        // The path itself works: the plugin's own mark after the load is unsaved work.
+        slot.with_native_gui_mut(|gui| ask_fake(sandboxed(gui), FakeGuiAct::MarkDirty));
+        let started = Instant::now();
+        while !app.has_unsaved_work() {
+            tick_slot(&slot);
+            assert!(started.elapsed() < Duration::from_secs(5), "nothing came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     });
 }

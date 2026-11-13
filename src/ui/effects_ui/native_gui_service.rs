@@ -234,6 +234,10 @@ pub(in crate::ui) fn plugin_wrapper_builder(
 /// `any_gui_destroyed_at`: no GUI is created within
 /// `GUI_RECREATE_COOLDOWN_SECS` of any plugin's destroy. `gui_scale` is
 /// what the GUI is created at (`native_gui_scale`).
+///
+/// Known, accepted (2026-11-13): when a native `create` fails (in process too) the fallback is
+/// drawn where it cannot be seen, so the Native tab stays empty. The user is expected to
+/// check the Generic tab; fix when users report being lost.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ui) fn draw_native_gui_or_fallback(
     ctx: &egui::Context,

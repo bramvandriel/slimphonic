@@ -111,12 +111,15 @@ pub(crate) enum Reply {
     GuiResize(u32, u32),
     /// Sent unasked: the plugin closed its window (`NativeGui::was_closed`).
     GuiClosed,
+    /// Sent unasked: the plugin marked its state changed (`PluginReadouts::state_dirty_epoch`
+    /// moved), once per tick at most; the app marks the slot unsaved.
+    StateDirty,
     #[cfg(test)]
     FakeGui(super::gui_tests::FakeGuiSeen),
 }
 
 /// The number of a message the child sends unasked (`Reply::NoteNames`, `GuiResize`,
-/// `GuiClosed`); requests count from 1.
+/// `GuiClosed`, `StateDirty`); requests count from 1.
 pub(crate) const UNASKED: u64 = 0;
 
 /// What the child hosts the plugin as: the trait its jobs are replayed on.

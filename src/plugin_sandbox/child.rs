@@ -137,6 +137,8 @@ struct Kept {
     gui_shown: bool,
     /// When a hidden window was last pumped.
     gui_pumped_at: Instant,
+    /// The `state_dirty_epoch` the app was last told of (`changed_state`).
+    dirty_told: u64,
 }
 
 /// The child's whole life; the exit code for `main`.
@@ -192,7 +194,8 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
             kept.tick(&wire, &audio_half);
             let names = kept.changed_note_names().map(Reply::NoteNames);
             let [resize, closed] = kept.pump_gui();
-            for unasked in [names, resize, closed].into_iter().flatten() {
+            let dirty = kept.changed_state().then_some(Reply::StateDirty);
+            for unasked in [names, resize, closed, dirty].into_iter().flatten() {
                 if link::send(&mut channel, &(link::UNASKED, unasked)).is_err() {
                     return 0;
                 }
@@ -345,16 +348,18 @@ fn instantiate(
         note_frame,
         readouts: loaded.facts.readouts.clone(),
     });
+    let readouts = loaded.facts.readouts;
     *kept = Some(Kept {
         source: load.source,
         native_gui,
-        readouts: loaded.facts.readouts,
+        readouts: readouts.clone(),
         controls,
         sweep: 0,
         redeclare_owed: false,
         facts,
         gui_shown: false,
         gui_pumped_at: Instant::now(),
+        dirty_told: readouts.state_dirty_epoch(),
     });
     Ok(Loaded {
         controls: specs,
@@ -410,6 +415,14 @@ impl Kept {
     fn changed_note_names(&mut self) -> Option<Vec<ClapNoteNameEntry>> {
         let gui = self.native_gui.as_mut()?;
         gui.note_names_changed().then(|| gui.note_names())
+    }
+
+    /// Whether the plugin marked its state changed since the app was last told (a count would
+    /// add nothing): the app marks its own readouts. A mark made while the host loaded a state
+    /// never counted (`while_host_loads_state`), so a load is not reported back.
+    fn changed_state(&mut self) -> bool {
+        let epoch = self.readouts.state_dirty_epoch();
+        std::mem::replace(&mut self.dirty_told, epoch) != epoch
     }
 
     /// A call on the plugin's window, as the app's wrapper makes it in-process; the reply for one

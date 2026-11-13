@@ -38,7 +38,7 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
   `app_tracks.rs` `poll_plugin_params` (edits back through `SandboxedGui`, a re-declaration's
   sync `Request::Controls`) and `app_plugin_host.rs` `sync_plugin_track_info` (`TrackInfo`, no
   reply). None of them may wait on the child's main thread but a re-declaration; `tick` also
-  runs `Host::poll` (note names and the window's resize and close sent unasked, the ping of a
+  runs `Host::poll` (note names, the window's resize and close and the plugin's `StateDirty` sent unasked, the ping of a
   child not responding) and sends the
   "May be put to sleep" choice.
 - Requests that wait (2 s, then "not responding" until a ping answers): a state load (the
@@ -65,6 +65,18 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
   `MissingAction::Restart`): the slot, the wrapper bars, an instrument's name pill
   (`ui/tracks/header.rs` `instrument_trouble`); `PluginHost::failure`; Freeze and Bake refuse in
   `app_freeze.rs` `refuse_for_missing_plugin`.
+
+## Known, accepted edge cases (Bram, 2026-11-13: not fixed until they cause real problems)
+
+Each is also a `Known, accepted (2026-11-13):` comment at its site.
+
+- A Show/Hide dropped on a full socket: `Host::tell` (`mod.rs`); callers retry, a lost hide is invisible.
+- VST3 note-out is captured nowhere, sandboxed or not: `vst3_host/process_objects.rs` `el_add_event`.
+- A restart pending after `RESTART_WAIT` can overlap a render's start: `app_export.rs`
+  `finish_pending_restarts`; a stalled plugin fails the export by name.
+- A failed native `create` leaves the Native tab empty, in-process too:
+  `ui/effects_ui/native_gui_service.rs` `draw_native_gui_or_fallback`.
+- A crash in a bundled plugin has no "please report it" line: `crash_record.rs`, the bundled label.
 
 ## Testing
 

@@ -669,6 +669,9 @@ unsafe fn el_get_event_body(this: *mut c_void, index: i32, out: *mut Event) -> T
 }
 unsafe extern "C" fn el_add_event(_this: *mut c_void, _event: *mut Event) -> TResult {
     // Plugin -> host direction only; `render` passes `output_events: null`.
+    // Known, accepted (2026-11-13): no VST3 plugin's output events (note-out) are captured, in
+    // process or sandboxed; only CLAP note-out reaches the app (`out_events_try_push`). Fix
+    // when a VST3 plugin someone uses sends notes.
     K_NOT_IMPLEMENTED
 }
 
