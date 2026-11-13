@@ -25,6 +25,9 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
 
 ## Where the app touches it
 
+- The pref: the Generic tab's checkbox (`apply_crash_protection_pick`), and a crash the next start
+  attributes to a third-party plugin (`crash_record.rs` `Verdict::protect`, read in `new_with`
+  before the session's plugins load).
 - Load: `app_tracks::instantiate_effect_slot` / `try_load_instrument_onto_track` → `hosting_of`
   (`hosting_for`) → `plugin_sandbox::instantiate_effect` / `instantiate_instrument`.
 - Per frame, in `main.rs` `update`'s order: `app_tracks.rs` `refresh_latency_caches` (`tick`:

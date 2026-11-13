@@ -215,7 +215,7 @@ const SCREEN: egui::Vec2 = egui::vec2(1200.0, 700.0);
 
 impl Rig {
     /// `name` keeps each test's probe folder its own.
-    pub(super) fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let probe = ThirdPartyCopy::new(name, "slimphonic_test_probe", "test_probe.clap");
         Self::with(probe, |app, idx, plugin| {
             let chain = app.tracks[idx].track.clone();
@@ -274,18 +274,18 @@ impl Rig {
         }
     }
 
-    pub(super) fn slot(&self) -> Arc<EffectSlot> {
+    pub(crate) fn slot(&self) -> Arc<EffectSlot> {
         self.slots().remove(0)
     }
 
     /// The track's effect slots in chain order.
-    pub(super) fn slots(&self) -> Vec<Arc<EffectSlot>> {
+    pub(crate) fn slots(&self) -> Vec<Arc<EffectSlot>> {
         let track = self.app.tracks.iter().find(|t| t.id == self.track).unwrap();
         track.track.effects.snapshot()
     }
 
     /// A second instance of the same plugin on the track, loaded under the current pref.
-    pub(super) fn add_instance(&mut self) {
+    pub(crate) fn add_instance(&mut self) {
         let chain = self.app.tracks[self.track_index()].track.clone();
         self.app
             .add_effect_to_chain(&chain.effects, &self._probe.plugin);

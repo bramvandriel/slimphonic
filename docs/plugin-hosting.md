@@ -31,9 +31,9 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_log.rs` | `LogQueue`, `LogReporter`: lock-free queue for messages a plugin logs through the host from `process()`; INFO and worse go to stderr, DEBUG (e.g. an interface a plugin asked for and did not get, also our own "asked for host extension ..., not offered" line) only with `SLIMPHONIC_PLUGIN_DEBUG=1` (`plugin_debug`). |
 | `app_log.rs` | In the normal GUI run, stderr (kept on the terminal too: status lines, plugin failures, a panic's message with file and line) and stdout (plugins' chatter from their C code, inherited by child processes) go to `~/.cache/slimphonic/slimphonic.log` through pipes and two drain threads. `RotatingLog` caps a file at 2 MB and moves it to `slimphonic.log.1` before a write would pass it (4 MB at most); a start appends under a session header. The smoke run keeps both streams on the terminal, `SLIMPHONIC_PLUGIN_DEBUG=1` keeps stdout there. |
 | `app_log/tests.rs` | Test-only: the cap and rotation, the terminal copy, and the redirect and a caught panic reaching the file, in a child process. |
-| `crash_record.rs` | The crash record's reader: at start-up each `~/.cache/slimphonic/crashes/<pid>.crash` left by `platform::signals::install_crash_recorder` is parsed (untrusted: sizes clamped), attributed from its copy of `/proc/self/maps` (own code, a bundled or scanned plugin, or another file; the instruction pointer first, else the first non-system code word on the stack as "probably"), reported in the Status line and on stderr (the log), and deleted. Report only. |
-| `crash_record/tests.rs` | Test-only: attribution on synthetic records, the Status wording, and truncated or garbage files. |
-| `crash_record/child_tests.rs` | Test-only: the recorder in real crashing child processes (null write, abort, a fault inside the bundled Gate, SIGKILL) and the handler's zero-allocation proof. |
+| `crash_record.rs` | The crash record's reader: at start-up each `~/.cache/slimphonic/crashes/<pid>.crash` left by `platform::signals::install_crash_recorder` is parsed (untrusted: sizes clamped), attributed from its copy of `/proc/self/maps` (own code, a bundled or scanned plugin, or another file; the instruction pointer first, else the first non-system code word on the stack as "probably"), reported in the Status line and on stderr (the log), and deleted. A third-party culprit ("probably" included) gets Crash protection (sandbox) for every keyed plugin in its file (`Verdict::protect`, before the session's plugins load); LADSPA has no key and is only reported. |
+| `crash_record/tests.rs` | Test-only: attribution on synthetic records, the Status wording, truncated or garbage files, and which verdicts turn the sandbox pref on (one plugin, a file of several, "probably", none for bundled, own, unknown or LADSPA; in the app rig the next load of the crashed plugin is sandboxed). |
+| `crash_record/child_tests.rs` | Test-only: the recorder in real crashing child processes (null write, abort, a fault inside the bundled Gate and inside a third-party copy of it, whose record turns the copy's sandbox pref on, SIGKILL) and the handler's zero-allocation proof. |
 | `plugin_prefs.rs` | `PluginPrefs`, `HiddenBy`: per-plugin hide and category preferences, looked up across format aliases. |
 | `plugin_readouts.rs` | `PluginReadouts`: lock-free readouts a plugin publishes for the GUI (also listed in `src/audio/CLAUDE.md`). |
 | `plugin_restart.rs` | Format-neutral plugin restart: suspend handshake, main-thread driver, restart-loop limiter. |
@@ -550,7 +550,8 @@ summing in travel), never the raw value.
   plugin like Keep on one core; `plugin_sandbox::hosting_for` reads it. The user turns it on
   with the Generic tab's "Crash protection (sandbox)" checkbox (third-party plugins only),
   which saves the pref and reloads that one slot (`apply_crash_protection_pick`); other
-  instances switch at their next load. What it does: "Sandbox" below.
+  instances switch at their next load. A crash the next start attributes to a third-party
+  plugin turns it on too (§13, the crash record). What it does: "Sandbox" below.
 
 ## Sandbox
 
@@ -846,9 +847,25 @@ captured and inspected.
   `/proc/self/maps`, and hands the signal on, so the process dies and cores as before. The next
   start prints a Status line ("Slimphonic crashed last time (SIGSEGV) in Vital (Vital.clap
   +0x3a1f20), thread x") and a block in the log, then deletes the record. A fault inside libc is
-  named "probably", after the first plugin or own-code word on the stack. It only reports. The
-  offset is file-relative: `addr2line -f -e <the .clap or .so> 0x3a1f20`. The supervisor, the
-  smoke run, child modes and tests leave no record, and neither does a SIGKILL.
+  named "probably", after the first plugin or own-code word on the stack. The offset is
+  file-relative: `addr2line -f -e <the .clap or .so> 0x3a1f20`. The supervisor, the smoke run,
+  child modes and tests leave no record, and neither does a SIGKILL.
+- **A crash turns Crash protection on** (Bram, 2026-11-12: off by default, on only after a
+  plugin took the app down). `new_with` reads the records before `recover_crashed_session` (or
+  safe mode) loads any plugin, and the Status line goes up after the recovery notice as before.
+  When the culprit, "probably" included (a wrong guess costs that plugin one buffer of latency
+  and the user can untick it), is a scanned third-party plugin, every keyed plugin in its file
+  (a `.clap` or a VST3 bundle can hold several) gets `set_sandboxed(key, true)`, saved at once,
+  so the reopened project loads it in a host child. The line goes on: ". It now runs with Crash
+  protection (sandbox); untick it on its Generic tab." ("It and the other plugin(s) in its file
+  now run ..." for several), and the log block ends with "crash protection (sandbox) turned on
+  for: <keys>". A bundled plugin, our own code, an unknown file or nothing changes no pref; a
+  LADSPA file, which has no `PluginKey`, gets ". Crash protection (sandbox) cannot be turned on
+  for a LADSPA plugin." A library that crashed during a scan is quarantined, so the next start
+  does not scan it: the record names it by its file name, unknown, and changes no pref; the
+  quarantine's own sentence follows it in the same Status line ("... crashed Slimphonic while it
+  was being scanned; it is skipped; press Rescan ..."). Sandboxing would not have helped there:
+  the scan loads every library in process.
 
 
 ## Testing

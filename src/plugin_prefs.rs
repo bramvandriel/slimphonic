@@ -391,7 +391,6 @@ impl PluginPrefs {
     }
 
     /// Sets the plugin's sandbox for both of its keys, saved at once; off removes the row.
-    #[cfg_attr(not(test), allow(dead_code))] // the wrapper's checkbox sets it (a later sandbox unit)
     pub(crate) fn set_sandboxed(&mut self, key: &PluginKey, on: bool) -> Result<(), String> {
         let keys: Vec<PluginKey> = std::iter::once(key.clone())
             .chain(self.aliases.alias(key))

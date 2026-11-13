@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::platform::signals::{RECORD_MAGIC, RECORD_VERSION};
+use crate::plugin_format::PluginFormat;
 
 pub(super) const OWN: &str = "/home/u/slimphonic/target/release/slimphonic";
 const SEGV: i32 = 11;
@@ -31,20 +32,48 @@ const MAPS: &str = "\
 7f0000500000-7f0000600000 r-xp 00000000 08:01 4   /home/u/.vst3/Foo.vst3/Contents/x86_64-linux/Foo.so
 7f0000700000-7f0000800000 r-xp 00000000 08:01 5   /home/u/bundled/gate/gate.clap
 7f0000900000-7f0000a00000 r-xp 00000000 08:01 6   /opt/other/libodd.so
+7f0000d00000-7f0000e00000 r-xp 00000000 08:01 8   /home/u/.ladspa/cmt.so
 7f0000b00000-7f0000c00000 rw-p 00000000 08:01 7   /home/u/bundled/gate/gate.clap
 7ffc00000000-7ffc00100000 rw-p 00000000 00:00 0   [stack]
 ";
 
+fn clap_key(id: &str) -> Option<PluginKey> {
+    Some(PluginKey::new(PluginFormat::Clap, id))
+}
+
+fn vst3_key(id: &str) -> Option<PluginKey> {
+    Some(PluginKey::new(PluginFormat::Vst3, id))
+}
+
+/// Foo's bundle holds two plugins; the LADSPA file's plugin has no key.
 fn known() -> Vec<KnownPlugin> {
-    let plugin = |name: &str, path: &str, bundled| KnownPlugin {
+    let plugin = |name: &str, path: &str, bundled, key| KnownPlugin {
         name: name.into(),
         path: path.into(),
         bundled,
+        key,
     };
     vec![
-        plugin("Vital", "/usr/lib/clap/Vital.clap", false),
-        plugin("Foo", "/home/u/.vst3/Foo.vst3", false),
-        plugin("Slim Gate", "/home/u/bundled/gate/gate.clap", true),
+        plugin(
+            "Vital",
+            "/usr/lib/clap/Vital.clap",
+            false,
+            clap_key("audio.vital"),
+        ),
+        plugin("Foo", "/home/u/.vst3/Foo.vst3", false, vst3_key("f00a")),
+        plugin(
+            "Foo Mono",
+            "/home/u/.vst3/Foo.vst3",
+            false,
+            vst3_key("f00b"),
+        ),
+        plugin(
+            "Slim Gate",
+            "/home/u/bundled/gate/gate.clap",
+            true,
+            clap_key("org.slimphonic.gate"),
+        ),
+        plugin("CMT", "/home/u/.ladspa/cmt.so", false, None),
     ]
 }
 
@@ -170,7 +199,8 @@ fn bad_files_give_a_warning_and_are_deleted_and_good_ones_are_reported_once() {
     std::fs::write(dir.0.join("3.crash"), b"").unwrap();
     std::fs::write(dir.0.join("4.crash"), vec![0xff; 4096]).unwrap();
     std::fs::write(dir.0.join("notes.txt"), "keep").unwrap();
-    let lines = report_directory(&dir.0, &known(), Path::new(OWN));
+    let mut prefs = prefs();
+    let lines = report_directory(&dir.0, &known(), Path::new(OWN), &mut prefs);
     assert_eq!(lines.len(), 4);
     assert!(lines[0].contains("in Slimphonic's own code"), "{lines:?}");
     assert!(
@@ -185,5 +215,161 @@ fn bad_files_give_a_warning_and_are_deleted_and_good_ones_are_reported_once() {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(left, ["notes.txt"]);
-    assert!(report_directory(&dir.0, &known(), Path::new(OWN)).is_empty());
+    assert!(report_directory(&dir.0, &known(), Path::new(OWN), &mut prefs).is_empty());
+}
+
+pub(super) fn prefs() -> PluginPrefs {
+    let mut warnings = crate::load_safety::LoadWarnings::default();
+    PluginPrefs::from_catalog(&crate::web_catalog::manifest::Catalog::embedded(
+        &mut warnings,
+    ))
+}
+
+/// One record whose instruction is `instruction` and whose stack is `stack`, reported into
+/// fresh prefs under a temp settings folder: the Status line and the keys that came out
+/// sandboxed (in memory and in the saved file).
+fn report(instruction: u64, stack: &[u64]) -> (String, Vec<String>) {
+    crate::settings::with_temp_config_home(|| {
+        let dir = Scratch::new(&format!("auto_on_{instruction:x}"));
+        std::fs::write(
+            dir.0.join("1.crash"),
+            record_bytes(instruction, stack, MAPS),
+        )
+        .unwrap();
+        let mut prefs = prefs();
+        let known = known();
+        let mut lines = report_directory(&dir.0, &known, Path::new(OWN), &mut prefs);
+        assert_eq!(lines.len(), 1);
+        let on: Vec<String> = known
+            .iter()
+            .filter_map(|k| k.key.clone())
+            .filter(|k| prefs.sandboxed(k))
+            .map(|k| k.to_string())
+            .collect();
+        let mut saved = crate::settings::load_plugin_prefs().sandboxed;
+        saved.sort();
+        assert_eq!(saved, on, "what is on is what was saved");
+        (lines.remove(0), on)
+    })
+}
+
+#[test]
+fn a_crash_in_a_third_party_plugin_turns_its_crash_protection_on_and_says_so() {
+    let (line, on) = report(0x7f0000100000 + 0x20, &[]);
+    assert_eq!(on, ["clap:audio.vital"]);
+    assert_eq!(
+        line,
+        "Slimphonic crashed last time (SIGSEGV) in Vital (Vital.clap +0x1020), thread \
+         sandbox-audio. It now runs with Crash protection (sandbox); untick it on its Generic tab."
+    );
+}
+
+#[test]
+fn a_crash_in_a_file_holding_several_plugins_protects_them_all() {
+    let (line, on) = report(0x7f0000500000 + 0x40, &[]);
+    assert_eq!(on, ["vst3:f00a", "vst3:f00b"]);
+    assert!(
+        line.ends_with(
+            "It and the other plugin in its file now run with Crash protection (sandbox); \
+             untick it on their Generic tabs."
+        ),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_probable_culprit_found_on_the_stack_is_protected_too_and_the_line_keeps_probably() {
+    let (line, on) = report(0x7f0000300000 + 0x99, &[0x7f0000300010, 0x7f0000500040]);
+    assert_eq!(on, ["vst3:f00a", "vst3:f00b"]);
+    assert!(
+        line.starts_with(
+            "Slimphonic crashed last time (SIGSEGV) probably in Foo (Foo.so +0x40, via libc.so.6)"
+        ),
+        "{line}"
+    );
+    assert!(
+        line.contains("now run with Crash protection (sandbox)"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_crash_in_a_bundled_plugin_our_own_code_or_an_unknown_file_changes_no_pref() {
+    for (instruction, says) in [
+        (0x7f0000700010, "in Slim Gate (built in) (gate.clap +0x10)"),
+        (0x55a000000040, "in Slimphonic's own code"),
+        (0x7f0000900008, "in libodd.so"),
+        (0x10, "in code it could not place"),
+    ] {
+        let (line, on) = report(instruction, &[]);
+        assert!(on.is_empty(), "{line}");
+        assert!(line.contains(says), "{line}");
+        assert!(!line.contains("Crash protection"), "{line}");
+    }
+}
+
+#[test]
+fn a_crash_in_a_ladspa_plugin_changes_no_pref_and_says_protection_is_not_available() {
+    let (line, on) = report(0x7f0000d00000 + 0x8, &[]);
+    assert!(on.is_empty());
+    assert_eq!(
+        line,
+        "Slimphonic crashed last time (SIGSEGV) in CMT (cmt.so +0x8), thread sandbox-audio. \
+         Crash protection (sandbox) cannot be turned on for a LADSPA plugin."
+    );
+}
+
+/// The real app on the fake backend: an instance loaded before the crash is reported runs in
+/// process, the next load of that plugin (as a reopened project's would) runs in a host child.
+#[test]
+fn after_a_reported_crash_the_next_load_of_that_plugin_is_sandboxed() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = crate::plugin_sandbox::Rig::new("crash_auto_on");
+        let source = rig.slot().source.clone();
+        let key = source.key().expect("a keyed plugin");
+        rig.app
+            .web_catalog
+            .prefs
+            .set_sandboxed(&key, false)
+            .unwrap();
+        rig.add_instance();
+        assert!(!rig.slots()[1].sandboxed(), "the pref is off");
+
+        let scanned: Vec<AnyPluginInfo> = crate::clap_host::plugins_in_file(source.path())
+            .expect("the copy scans")
+            .into_iter()
+            .map(|info| AnyPluginInfo::from_arc(std::sync::Arc::new(info)))
+            .collect();
+        let known = known_plugins(&scanned);
+        let maps = format!(
+            "7f0000100000-7f0000200000 r-xp 00000000 08:01 2   {}\n",
+            source.path().display()
+        );
+        let dir = Scratch::new("auto_on_rig");
+        std::fs::write(
+            dir.0.join("1.crash"),
+            record_bytes(0x7f0000100040, &[], &maps),
+        )
+        .unwrap();
+        let lines = report_directory(
+            &dir.0,
+            &known,
+            Path::new(OWN),
+            &mut rig.app.web_catalog.prefs,
+        );
+        assert_eq!(
+            lines,
+            [format!(
+                "Slimphonic crashed last time (SIGSEGV) in {} (test_probe.clap +0x40), thread \
+                 sandbox-audio. It now runs with Crash protection (sandbox); untick it on its \
+                 Generic tab.",
+                scanned[0].name()
+            )]
+        );
+        rig.add_instance();
+        assert!(
+            rig.slots()[2].sandboxed(),
+            "the next load runs in a host child"
+        );
+    });
 }

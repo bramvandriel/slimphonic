@@ -9,6 +9,8 @@ use std::time::Duration;
 
 const MODE: &str = "SLIMPHONIC_CRASH_CHILD";
 const FILE: &str = "SLIMPHONIC_CRASH_FILE";
+/// The "plugin" mode's library, when not the bundled Gate.
+const LIBRARY: &str = "SLIMPHONIC_CRASH_LIBRARY";
 
 /// The child half. With the variables unset (every normal run) it does nothing.
 #[test]
@@ -29,7 +31,10 @@ fn crash_child_entry() {
             // The Gate's `get_factory` reads the id string it is given: an address that is
             // mapped nowhere makes the read fault inside the plugin's own library.
             use clap_abi::ClapPluginEntry;
-            let gate = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
+            let gate = std::env::var_os(LIBRARY).map_or_else(
+                || crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap"),
+                PathBuf::from,
+            );
             let lib = crate::plugin_library::open_library_eager(&gate).expect("the Gate opens");
             let entry = unsafe {
                 *lib.get::<*const ClapPluginEntry>(b"clap_entry\0")
@@ -44,7 +49,15 @@ fn crash_child_entry() {
 
 /// Runs the child in `mode`; returns the signal that ended it and the record it left.
 fn crash_in(mode: &str) -> (Option<i32>, Option<Vec<u8>>, Scratch) {
-    let dir = Scratch::new(mode);
+    crash_with(mode, None)
+}
+
+/// `crash_in`, the "plugin" mode faulting in `library` when given.
+fn crash_with(mode: &str, library: Option<&Path>) -> (Option<i32>, Option<Vec<u8>>, Scratch) {
+    let dir = Scratch::new(&format!(
+        "{mode}{}",
+        if library.is_some() { "_lib" } else { "" }
+    ));
     let file = dir.0.join("child.crash");
     let exe = crate::platform::process::own_executable().expect("own executable");
     let args = [
@@ -53,10 +66,13 @@ fn crash_in(mode: &str) -> (Option<i32>, Option<Vec<u8>>, Scratch) {
         "--nocapture",
         "--test-threads=1",
     ];
-    let invocation = Invocation::for_program(exe, args)
+    let mut invocation = Invocation::for_program(exe, args)
         .env(MODE, mode)
         .env(FILE, file.as_os_str())
         .with_timeout(Duration::from_secs(60));
+    if let Some(library) = library {
+        invocation = invocation.env(LIBRARY, library.as_os_str());
+    }
     let out = run_raw(invocation).expect("the child runs");
     let record = std::fs::read(&file).ok();
     (
@@ -114,6 +130,7 @@ fn a_fault_inside_a_loaded_bundled_plugin_is_attributed_to_it() {
         name: "Slim Gate".into(),
         path: gate,
         bundled: true,
+        key: None,
     }];
     let verdict = verdict_of(&record.expect("a record"), &known);
     println!("{}\n{}", verdict.status_line(), verdict.block());
@@ -121,6 +138,40 @@ fn a_fault_inside_a_loaded_bundled_plugin_is_attributed_to_it() {
         verdict.culprit.as_ref().map(|c| c.label.as_str()),
         Some("Slim Gate (built in)")
     );
+}
+
+/// End to end: a real fault inside a third-party copy of the Gate, then the next start's
+/// reading of that record turns the copy's key on.
+#[test]
+fn a_real_crash_in_a_third_party_plugin_turns_its_crash_protection_on_at_the_next_start() {
+    let library_dir = Scratch::new("third_party_gate");
+    let copy = library_dir.0.join("gate_copy.clap");
+    std::fs::copy(
+        crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap"),
+        &copy,
+    )
+    .unwrap();
+    let (signal, record, records) = crash_with("plugin", Some(&copy));
+    assert_eq!(signal, Some(libc::SIGSEGV));
+    assert!(record.is_some(), "a record");
+    let scanned: Vec<AnyPluginInfo> = crate::clap_host::plugins_in_file(&copy)
+        .expect("the copy scans")
+        .into_iter()
+        .map(|info| AnyPluginInfo::from_arc(std::sync::Arc::new(info)))
+        .collect();
+    let known = known_plugins(&scanned);
+    assert!(!known[0].bundled);
+    let key = known[0].key.clone().expect("a CLAP key");
+    crate::settings::with_temp_config_home(|| {
+        let mut prefs = super::tests::prefs();
+        let lines = report_directory(&records.0, &known, &own(), &mut prefs);
+        println!("{lines:?}");
+        assert!(prefs.sandboxed(&key));
+        assert!(
+            lines[0].contains("now runs with Crash protection (sandbox)"),
+            "{lines:?}"
+        );
+    });
 }
 
 #[test]

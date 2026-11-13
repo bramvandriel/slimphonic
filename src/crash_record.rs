@@ -1,7 +1,8 @@
 //! Where the last run died. `platform::signals::install_crash_recorder` leaves one file per
 //! crashed run, `~/.cache/slimphonic/crashes/<pid>.crash` (layout: `signals.rs`); the next
 //! start reads each, says where in the Status line and on stderr (so in the app log), and
-//! deletes it. It only reports: nothing is switched off because of a crash.
+//! deletes it. A crash in a third-party plugin also turns its Crash protection (sandbox) on,
+//! for every plugin in its file, before the session's plugins load (`Verdict::protect`).
 //!
 //! Attribution reads the record's copy of `/proc/self/maps`. The library holding the
 //! instruction pointer is where it died, unless that is a system library (libc, libstdc++,
@@ -13,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use crate::platform::signals::{RecordHeader, HEADER_BYTES, MAX_STACK_WORDS};
 use crate::plugin_format::AnyPluginInfo;
+use crate::plugin_key::PluginKey;
+use crate::plugin_prefs::PluginPrefs;
 
 /// A record is a few hundred KB (the maps of a process with plugins loaded); anything past
 /// this is not one.
@@ -44,6 +47,8 @@ pub(crate) struct KnownPlugin {
     /// The `.clap` / `.so` file, or the VST3 bundle folder holding it.
     pub(crate) path: PathBuf,
     pub(crate) bundled: bool,
+    /// What its sandbox pref is kept under; `None` for LADSPA, which has no `PluginKey`.
+    pub(crate) key: Option<PluginKey>,
 }
 
 pub(crate) fn known_plugins(scanned: &[AnyPluginInfo]) -> Vec<KnownPlugin> {
@@ -53,13 +58,15 @@ pub(crate) fn known_plugins(scanned: &[AnyPluginInfo]) -> Vec<KnownPlugin> {
             name: p.name().to_string(),
             path: p.path().to_path_buf(),
             bundled: p.is_bundled(),
+            key: p.source().key(),
         })
         .collect()
 }
 
-/// At start-up: reads and deletes every record left by an earlier run, prints each one's block
+/// At start-up, before the session's plugins load: reads and deletes every record left by an
+/// earlier run, sandboxes the third-party plugin each names in `prefs`, prints each one's block
 /// on stderr and returns the Status lines. Does nothing in tests and in the smoke run.
-pub(crate) fn report_previous(scanned: &[AnyPluginInfo]) -> Vec<String> {
+pub(crate) fn report_previous(scanned: &[AnyPluginInfo], prefs: &mut PluginPrefs) -> Vec<String> {
     if cfg!(test) || crate::app_smoke::requested() {
         return Vec::new();
     }
@@ -67,10 +74,15 @@ pub(crate) fn report_previous(scanned: &[AnyPluginInfo]) -> Vec<String> {
         return Vec::new();
     };
     let own = crate::platform::process::own_executable().unwrap_or_default();
-    report_directory(&dir, &known_plugins(scanned), &own)
+    report_directory(&dir, &known_plugins(scanned), &own, prefs)
 }
 
-fn report_directory(dir: &Path, known: &[KnownPlugin], own_executable: &Path) -> Vec<String> {
+fn report_directory(
+    dir: &Path,
+    known: &[KnownPlugin],
+    own_executable: &Path,
+    prefs: &mut PluginPrefs,
+) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -87,8 +99,9 @@ fn report_directory(dir: &Path, known: &[KnownPlugin], own_executable: &Path) ->
         match record {
             Some(record) => {
                 let verdict = record.attribute(known, own_executable);
-                eprintln!("{}", verdict.block());
-                lines.push(verdict.status_line());
+                let protection = verdict.protect(known, prefs);
+                eprintln!("{}{}", verdict.block(), protection.log_line());
+                lines.push(protection.status_line(verdict.status_line()));
             }
             None => {
                 eprintln!(
@@ -193,6 +206,7 @@ impl Record {
         let mapping = self.mapping_at(address, code_only)?;
         let path = Path::new(mapping.path.as_deref().filter(|p| p.starts_with('/'))?);
         let file = path.file_name()?.to_string_lossy().into_owned();
+        let mut third_party = None;
         // Known files first: a system-wide plugin install lives under /usr/lib/clap.
         let label = if path == own_executable {
             "Slimphonic's own code".to_string()
@@ -200,6 +214,7 @@ impl Record {
             if plugin.bundled {
                 format!("{} (built in)", plugin.name)
             } else {
+                third_party = Some(plugin.path.clone());
                 plugin.name.clone()
             }
         } else if SYSTEM_DIRS
@@ -214,6 +229,7 @@ impl Record {
             label,
             file,
             offset: mapping.file_offset(address),
+            third_party,
         })
     }
 
@@ -266,6 +282,8 @@ struct Suspect {
     label: String,
     file: String,
     offset: u64,
+    /// The scanned file of the third-party plugin it is in (`KnownPlugin::path`).
+    third_party: Option<PathBuf>,
 }
 
 impl Suspect {
@@ -351,6 +369,95 @@ impl Verdict {
         }
         text += &format!("  verdict: {}", self.status_line());
         text
+    }
+
+    /// Turns Crash protection (sandbox) on for every plugin in the culprit's file when that is
+    /// a third-party plugin, "probably" included: a wrong guess costs that plugin one buffer of
+    /// latency, and the user can untick it. Bundled plugins, our own code and unknown files
+    /// change nothing.
+    fn protect(&self, known: &[KnownPlugin], prefs: &mut PluginPrefs) -> Protection {
+        let Some(file) = self.culprit.as_ref().and_then(|c| c.third_party.as_ref()) else {
+            return Protection::Unchanged;
+        };
+        let keys: Vec<PluginKey> = known
+            .iter()
+            .filter(|k| &k.path == file)
+            .filter_map(|k| k.key.clone())
+            .collect();
+        if keys.is_empty() {
+            return Protection::NoKey;
+        }
+        let saved = keys
+            .iter()
+            .map(|key| prefs.set_sandboxed(key, true))
+            .fold(Ok(()), Result::and);
+        Protection::TurnedOn { keys, saved }
+    }
+}
+
+/// What a crash did to the sandbox prefs.
+enum Protection {
+    Unchanged,
+    /// Every keyed plugin in the crashed file, now sandboxed; the first save error.
+    TurnedOn {
+        keys: Vec<PluginKey>,
+        saved: Result<(), String>,
+    },
+    /// A third-party file whose plugins have no `PluginKey` to hold the pref (LADSPA).
+    NoKey,
+}
+
+impl Protection {
+    /// The verdict's Status line, with what this changed.
+    fn status_line(&self, verdict: String) -> String {
+        match self {
+            Protection::Unchanged => verdict,
+            Protection::NoKey => format!(
+                "{verdict}. Crash protection (sandbox) cannot be turned on for a LADSPA plugin."
+            ),
+            Protection::TurnedOn { keys, saved } => {
+                let (who, tab) = match keys.len() {
+                    1 => ("It now runs".to_string(), "its Generic tab"),
+                    2 => (
+                        "It and the other plugin in its file now run".to_string(),
+                        "their Generic tabs",
+                    ),
+                    n => (
+                        format!("It and the {} other plugins in its file now run", n - 1),
+                        "their Generic tabs",
+                    ),
+                };
+                let unsaved = match saved {
+                    Ok(()) => String::new(),
+                    Err(e) => format!(
+                        " The setting could not be saved ({e}), so this lasts until Slimphonic \
+                         closes."
+                    ),
+                };
+                format!(
+                    "{verdict}. {who} with Crash protection (sandbox); untick it on {tab}.{unsaved}"
+                )
+            }
+        }
+    }
+
+    /// The line the log block ends with, if any.
+    fn log_line(&self) -> String {
+        match self {
+            Protection::Unchanged => String::new(),
+            Protection::NoKey => "\n  crash protection: not available for LADSPA".to_string(),
+            Protection::TurnedOn { keys, saved } => {
+                let keys: Vec<String> = keys.iter().map(PluginKey::to_string).collect();
+                let unsaved = match saved {
+                    Ok(()) => String::new(),
+                    Err(e) => format!(" (not saved: {e})"),
+                };
+                format!(
+                    "\n  crash protection (sandbox) turned on for: {}{unsaved}",
+                    keys.join(", ")
+                )
+            }
+        }
     }
 }
 

@@ -1719,13 +1719,17 @@ impl SlimphonicApp {
                 settings::load_midi_sync()
             }),
         };
+        // Before the session's plugins load, so a plugin that crashed the last run comes back
+        // with Crash protection (sandbox) on.
+        let crashed =
+            crash_record::report_previous(&app.available_plugins, &mut app.web_catalog.prefs)
+                .join("  ");
         // Safe mode is a rescue: the crashed session's marker stays for the next normal start.
         match command_line.safe_mode {
             Some(dir) => app.open_in_safe_mode(dir),
             None => app.recover_crashed_session(),
         }
         // After the recovery notice, which would otherwise replace it.
-        let crashed = crash_record::report_previous(&app.available_plugins).join("  ");
         if !crashed.is_empty() {
             if app.status.text().is_some() {
                 app.status.amend(|shown| format!("{crashed}  {shown}"));
