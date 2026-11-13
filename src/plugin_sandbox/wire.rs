@@ -557,9 +557,16 @@ impl Block {
     ) -> Option<u64> {
         let frames = input.len() / CHANNELS;
         let seq = self.posted.load(Ordering::Relaxed) + 1;
-        // Clamped: no child finishes frames not yet posted, and a wild word must not let a post
-        // overwrite what the child still reads.
-        let done_end = self.done_end().min(start);
+        // The oldest frame the child may still read: its finished end while a job is in flight
+        // (clamped: no child finishes frames not yet posted, and a wild word must not let a post
+        // overwrite what it still reads), or this post's own start when every posted job is
+        // finished, so a child that fell a whole ring behind and caught up gets jobs again.
+        let in_flight = self.done_seq() < seq - 1;
+        let done_end = if in_flight {
+            self.done_end().min(start)
+        } else {
+            start
+        };
         let (Some(events_start), Some(params_start)) = (
             self.in_events.room_for(replay.notes.len()),
             self.in_params.room_for(replay.params.len()),

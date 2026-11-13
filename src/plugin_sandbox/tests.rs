@@ -96,6 +96,29 @@ fn the_block_refuses_a_post_that_would_overrun_the_child() {
 }
 
 #[test]
+fn a_child_that_fell_a_whole_ring_behind_gets_jobs_again_once_it_has_caught_up() {
+    let wire = Wire::new(SharedMemory::create(Wire::BYTES).unwrap()).unwrap();
+    assert!(wire
+        .post(0, &ramp(64, 0.0), 0, &Replay::default())
+        .is_some());
+    // While that job is in flight, a post a whole ring further on would overwrite its frames.
+    let far = 64 + 2 * RING_FRAMES as u64;
+    assert!(wire
+        .post(far, &ramp(64, 0.0), 0, &Replay::default())
+        .is_none());
+    // The child finishes it; the app's position has meanwhile run far past the ring.
+    let job = wire.next_job().expect("the posted job");
+    wire.finish(&job);
+    assert!(
+        wire.post(far, &ramp(64, 0.0), 0, &Replay::default())
+            .is_some(),
+        "nothing is in flight, so the ring is free"
+    );
+    let job = wire.next_job().expect("the new job");
+    assert_eq!(job.start, far);
+}
+
+#[test]
 fn every_kind_of_note_event_crosses_the_block_unchanged_with_its_live_flag_across_the_rings_end() {
     use crate::midi_clip::NoteExpressionKind;
     use crate::note_log::{TapEvent, TapKind};
