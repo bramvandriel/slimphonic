@@ -1284,3 +1284,17 @@ fn the_panel_accent_is_the_clips_first_track_colour() {
         "the panel paints in the track's colour"
     );
 }
+
+#[test]
+fn seed_after_keeps_its_pinned_values_so_a_click_makes_the_same_lattice_as_before() {
+    let pinned: [(u64, u64, u64); 5] = [
+        (0, 0, 0xe220_a839_7b1d_cdaf),
+        (0, 1, 0x6e78_9e6a_a1b9_65f4),
+        (1, 0, 0x910a_2dec_8902_5cc1),
+        (42, 5, 0xde44_31fa_3c80_db06),
+        (u64::MAX, u64::MAX - 1, 0xde0a_564c_bcd0_60c4),
+    ];
+    for (seed, n, want) in pinned {
+        assert_eq!(seed_after(seed, n), want, "seed_after({seed}, {n})");
+    }
+}

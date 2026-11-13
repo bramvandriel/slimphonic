@@ -14,6 +14,7 @@
 //! from the tempo: a tempo change re-renders.
 
 use super::{AutomationPoint, HOLD_BEATS};
+use xorshift::GOLDEN_GAMMA;
 
 /// Most points one render returns, a safety net only: a render over it is
 /// simplified again at twice the tolerance. Ordinary clips stay far below
@@ -346,10 +347,9 @@ impl LfoShape {
 /// The lattice value for step `k`, -1..1: a splitmix64 hash of the seed and
 /// the step, so any step is a pure function (no state to replay).
 fn lattice(seed: u64, k: i64) -> f32 {
-    let mut z = seed ^ (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^= z >> 31;
+    // `mix` adds the gamma first; subtracting it keeps every saved curve's values.
+    let z =
+        xorshift::mix((seed ^ (k as u64).wrapping_mul(GOLDEN_GAMMA)).wrapping_sub(GOLDEN_GAMMA));
     ((z >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
 }
 
@@ -674,6 +674,23 @@ mod tests {
 
     fn assert_near(got: f32, want: f32, what: &str) {
         assert!((got - want).abs() < 0.6, "{what}: got {got}, wanted {want}");
+    }
+
+    #[test]
+    fn the_lattice_keeps_its_pinned_values_so_saved_random_curves_do_not_change() {
+        let pinned: [(u64, i64, u32); 8] = [
+            (0, 0, 0xbf80_0000),
+            (0, 1, 0x3f44_4150),
+            (0, -1, 0xbf19_35fa),
+            (1, 0, 0xbea5_b7a8),
+            (42, 7, 0xbeb1_4b30),
+            (42, -7, 0x3f79_f48c),
+            (0xDEAD_BEEF, 123_456, 0xbc3b_d880),
+            (u64::MAX, i64::MIN, 0xbe96_5f58),
+        ];
+        for (seed, k, bits) in pinned {
+            assert_eq!(lattice(seed, k).to_bits(), bits, "lattice({seed}, {k})");
+        }
     }
 
     #[test]

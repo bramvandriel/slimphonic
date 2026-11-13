@@ -17,7 +17,7 @@
 //!
 //! Nothing here allocates; every part is `Copy`, made per note.
 
-use xorshift::XorShift64Star;
+use xorshift::{mix, XorShift64Star};
 
 /// Samples between a [`Drift`]'s random steps: the walk is far slower than
 /// this (seconds), so a step per 64 samples, smoothed, is as good as one
@@ -49,20 +49,7 @@ impl Feature {
     }
 }
 
-/// splitmix64's finalizer: every input bit moves every output bit.
-fn mix(mut z: u64) -> u64 {
-    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// One seed from a note's parts, in order (different orders differ).
-pub fn seed(parts: &[u64]) -> u64 {
-    parts
-        .iter()
-        .fold(0x5EED_A7A1_06C4_A8A5, |acc, &p| mix(acc ^ p))
-}
+pub use xorshift::seed;
 
 /// Seeded uniform draws.
 #[derive(Clone, Copy, Debug)]

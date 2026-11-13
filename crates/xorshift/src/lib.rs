@@ -1,5 +1,6 @@
 //! xorshift64* — a small deterministic RNG, so a caller can pin a seed in a
 //! test and no `rand` dependency is needed.
+//! It also holds the one seeded mix ([`mix`], [`seed`]) every seeded draw hashes through.
 
 #[derive(Clone, Copy, Debug)]
 pub struct XorShift64Star {
@@ -51,9 +52,43 @@ impl XorShift64Star {
     }
 }
 
+/// splitmix64's increment, 2^64 divided by the golden ratio.
+pub const GOLDEN_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// splitmix64's finalizer: every input bit moves every output bit.
+#[inline]
+pub fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(GOLDEN_GAMMA);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// One seed from a note's parts, in order (different orders differ).
+pub fn seed(parts: &[u64]) -> u64 {
+    parts
+        .iter()
+        .fold(0x5EED_A7A1_06C4_A8A5, |acc, &p| mix(acc ^ p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mix_gives_the_pinned_splitmix64_values() {
+        assert_eq!(mix(0), 0xe220_a839_7b1d_cdaf);
+        assert_eq!(mix(1), 0x910a_2dec_8902_5cc1);
+        assert_eq!(mix(u64::MAX), 0xe4d9_7177_1b65_2c20);
+    }
+
+    #[test]
+    fn seed_gives_the_pinned_values_and_order_matters() {
+        assert_eq!(seed(&[]), 0x5eed_a7a1_06c4_a8a5);
+        assert_eq!(seed(&[1, 2, 3]), 0x0fac_a0ad_3381_04f7);
+        assert_eq!(seed(&[3, 2, 1]), 0x6535_461a_6c66_a098);
+        assert_ne!(seed(&[1, 2, 3]), seed(&[3, 2, 1]));
+    }
 
     #[test]
     fn same_seed_gives_the_same_sequence() {

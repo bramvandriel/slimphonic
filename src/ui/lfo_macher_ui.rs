@@ -1496,11 +1496,12 @@ fn next_seed(ctx: &egui::Context, seed: u64) -> u64 {
     let id = egui::Id::new("lfo_seed_counter");
     let n: u64 = ctx.memory(|m| m.data.get_temp(id)).unwrap_or(0);
     ctx.memory_mut(|m| m.data.insert_temp(id, n + 1));
-    // splitmix64 of the old seed and the counter: any change makes a new lattice.
-    let mut z = seed.wrapping_add((n + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
+    seed_after(seed, n)
+}
+
+/// splitmix64 of the old seed and the counter: any change makes a new lattice.
+fn seed_after(seed: u64, n: u64) -> u64 {
+    xorshift::mix(seed.wrapping_add(n.wrapping_mul(xorshift::GOLDEN_GAMMA)))
 }
 
 // ------------------------------------------------------------------------------ the window
