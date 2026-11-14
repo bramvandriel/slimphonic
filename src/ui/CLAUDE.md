@@ -121,8 +121,9 @@ Paths are relative to `src/`.
 | `piano_roll/pointer_and_key_tests.rs` | Test-only: piano roll pointer and key handling through a real frame, including the editor and loop rulers. |
 | `piano_roll/vertical_middle_drag_scroll_id_tests.rs` | Test-only: the middle-drag vertical scroll area id stays stable. |
 | `piano_roll/note_value_lane_tests.rs` | Test-only: the note-value lane (pressure and other readouts) and the `WINDOW_SIZE` source scan. |
-| `piano_roll/performance_pane.rs` | The performance panel: the fixed pane right of the note grid (master switch, one row per section, the foot with Vary per pass and the dice, the MIDI effects checkbox); a read-only view in, one `PaneEdit` out, applied as one clip-history step by `draw_panel`. |
-| `piano_roll/performance_pane_tests.rs` | Test-only: the performance panel through real frames: one undo step per gesture, inactive controls, its fit in the window. |
+| `piano_roll/performance_pane.rs` | The performance panel: the fixed pane right of the note grid (master switch, one row per section, the foot with Vary per pass and the dice over the Played view toggle, the MIDI effects checkbox); a read-only view in, one `PaneEdit` and the toggle's state out, the edit applied as one clip-history step by `draw_panel`. |
+| `piano_roll/played_view.rs` | The note grid's played view: a note's fill where it plays and its outline where it is written (`note_shapes`, the joining line), the hover naming its played pan and tuning; hit-testing never reads it. |
+| `piano_roll/performance_pane_tests.rs` | Test-only: the performance panel through real frames: one undo step per gesture, inactive controls, its fit in the window, the Played view toggle and the played view's shapes and clicks. |
 | `ui/quiet_frame_tests.rs` | Test-only: a frame with no input leaves every clip's notes generation alone, per view (generator editor, automation editors, clip-bound lane, clip preview, Tracks lanes and Clips tab) and for the whole app. |
 | `ui/effect_drop_tests.rs` | Test-only: where an effect dropped on the MIDI and audio effects pane lands, rule and real pane. |
 | `ui/file_browser/navigation_tests.rs` | Test-only: the Browser's list navigation: filter and rank, Enter and arrows, file stepping, a search through collapsed libraries. |
@@ -173,7 +174,7 @@ Paths are relative to `src/`.
 | `ui/tracks/os_drop.rs` | Audio and MIDI files dragged in from the OS file manager (`widgets::OsFileDrop`): landed on the focus track at the playhead end to end, or on a new track, as one undo step; the hover tint. |
 | `ui/tracks/header.rs` | A track's header, whole: `draw_row_header`, name button and its menus, input knobs, mute/solo, fold triangle, height buttons, row colours, armed pulse, separator, instrument picker. |
 | `ui/tracks/hit_test.rs` | What a press lands on: `lane_click`, `hit_test_body`/`hit_test_edges`, `classify_press`, edge grabs, `select_or_open`, `finish_box_select`. |
-| `ui/tracks/lane_draw.rs` | A track's timeline lane: `draw_lane`, note silhouettes, crossfades, fade curves, clip waveforms. |
+| `ui/tracks/lane_draw.rs` | A track's timeline lane: `draw_lane`, note silhouettes, the performed mark (`performed_mark`), crossfades, fade curves, clip waveforms. |
 | `ui/tracks/piano_roll_windows.rs` | The piano-roll pop-out windows (`draw_piano_roll_windows`) and the ghost clips they show. |
 | `ui/tracks/track_menus.rs` | The track context menu and its colour, freeze, bake and group entries, plus the voices readout. |
 | `ui/tracks/armed_pulse_tests.rs` | Test-only: the armed-track pulse period and its bar timing. |
@@ -192,7 +193,7 @@ Paths are relative to `src/`.
 | `ui/tracks/groovebox_pattern_wins_tests.rs` | Test-only: a Groovebox track's clips draw dimmed while its Play runs. |
 | `ui/tracks/lane_click_tests.rs` | Test-only: what counts as a double click in a lane. |
 | `ui/tracks/midi_instance_drag_tests.rs` | Test-only: MIDI instance edge hit-testing and drag position, grow and shrink. |
-| `ui/tracks/midi_take_visual_tests.rs` | Test-only: a MIDI take's armed pulse and growing box. |
+| `ui/tracks/midi_take_visual_tests.rs` | Test-only: a MIDI take's armed pulse and growing box, the note silhouette, the performed mark. |
 | `ui/tracks/mute_solo_vertical_centering_tests.rs` | Test-only: the mute/solo block centred in its row. |
 | `ui/tracks/name_pill_tests.rs` | Test-only: the name pill and the add pill sharing one height. |
 | `ui/tracks/row_background_tests.rs` | Test-only: an armed audio row's background pulse. |

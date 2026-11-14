@@ -1493,6 +1493,8 @@ struct SlimphonicApp {
     eraser_sweep: Option<app_eraser::EraserSweep>,
     eraser_stroke: Option<(egui::Pos2, egui::Pos2)>,
     perf: app_state::PerfReadouts,
+    /// Performed notes kept between frames: the piano rolls' played views, the song's placements.
+    performed: app_state::PerformedNotes,
     /// Which drained `clap.log` messages reach the status bar
     /// (`drain_plugin_log`).
     plugin_log: plugin_log::LogReporter,
@@ -1716,6 +1718,7 @@ impl SlimphonicApp {
             eraser_sweep: None,
             eraser_stroke: None,
             perf: app_state::PerfReadouts::new(),
+            performed: app_state::PerformedNotes::new(),
             plugin_log: Default::default(),
             smoke: None,
             left_tab: ui::LeftTab::Samples,
@@ -2452,6 +2455,21 @@ fn performed_curved_notes(
     first_pass: u32,
     start_beat: f32,
 ) -> Vec<audio::CurvedNote> {
+    placed_curved_notes(
+        start_beat,
+        performed_expanded(clip, trim, window_len, region, first_pass),
+    )
+}
+
+/// `performed_curved_notes` before placing: offsets from the window's start, each note still
+/// naming its written note (`ExpandedNote::source`).
+fn performed_expanded(
+    clip: &crate::midi_clip::MidiClip,
+    trim: f32,
+    window_len: f32,
+    region: Option<crate::midi_clip::LoopRegion>,
+    first_pass: u32,
+) -> Vec<crate::midi_clip::ExpandedNote> {
     let mut expanded = crate::midi_clip::expand_notes(&clip.notes, trim, window_len, region);
     if !clip.performance.is_neutral() {
         for n in &mut expanded {
@@ -2466,7 +2484,54 @@ fn performed_curved_notes(
             &clip.performance,
         );
     }
-    placed_curved_notes(start_beat, expanded)
+    expanded
+}
+
+/// How `clip`'s written notes play on pass `pass`, for the piano roll's played view: a window
+/// from content beat 0 to the loop end (the whole clip without a loop), performed as that
+/// pass, each written note's first occurrence by its id. A note the window does not play
+/// (one after the loop end) has none.
+fn played_notes(
+    clip: &crate::midi_clip::MidiClip,
+    beats_per_bar: f32,
+    pass: u32,
+) -> crate::midi_performance::PlayedNotes {
+    let region = clip.loop_region();
+    let window = region.map_or_else(|| clip.length_beats(beats_per_bar), |r| r.end);
+    let mut played = crate::midi_performance::PlayedNotes::new();
+    for n in performed_expanded(clip, 0.0, window, region, pass) {
+        let Some(written) = clip.notes.get(n.source) else {
+            continue;
+        };
+        played
+            .entry(written.id)
+            .or_insert(crate::midi_performance::PlayedNote {
+                start: n.offset,
+                length: n.length_beats,
+                velocity: n.velocity,
+                pan: n.expressions.pan,
+                tuning: n.expressions.tuning,
+            });
+    }
+    played
+}
+
+/// The loop pass `instance` plays at `song_beat` (its `ExpandedNote::pass`), `None` outside
+/// its window.
+fn placement_pass_at(
+    instance: &MidiClipInstance,
+    midi_library: &[crate::midi_clip::MidiClip],
+    beats_per_bar: f32,
+    song_beat: f32,
+) -> Option<u32> {
+    let (clip, trim, length) = instance_window(instance, midi_library, beats_per_bar)?;
+    let offset = song_beat - instance.start_beat;
+    if !(0.0..length).contains(&offset) {
+        return None;
+    }
+    let segments = crate::midi_clip::content_segments(trim, length, clip.loop_region());
+    let pass = segments.iter().rposition(|s| s.offset <= offset)?;
+    Some(pass as u32)
 }
 
 /// `instance`'s clip, the content beat its window starts at and the window's length.

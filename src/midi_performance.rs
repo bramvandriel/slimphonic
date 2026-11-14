@@ -172,6 +172,22 @@ pub(crate) fn perform(
     velocity(expanded, written, &performance.velocity)
 }
 
+/// How one written note first plays (`played_notes` in `main.rs`): what the piano roll's
+/// played view draws in place of the written values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlayedNote {
+    /// In content beats.
+    pub(crate) start: f32,
+    pub(crate) length: f32,
+    pub(crate) velocity: u8,
+    /// The values at the note's start, as `ExpressionValues`.
+    pub(crate) pan: Option<f32>,
+    pub(crate) tuning: Option<f32>,
+}
+
+/// Each written note's [`PlayedNote`], by note id; a note that does not play has none.
+pub(crate) type PlayedNotes = std::collections::HashMap<u64, PlayedNote>;
+
 /// One random quantity a section draws: a note's draws of different kinds are independent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Draw {

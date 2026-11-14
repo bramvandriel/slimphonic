@@ -126,3 +126,29 @@ fn a_clip_spanning_three_semitones_draws_in_the_lower_quarter_of_the_silhouette(
     let quarter_line = lane.bottom() - 3.0 - (lane.height() - 6.0) / 4.0;
     assert!(rects.iter().all(|r| r.center().y >= quarter_line - 0.01));
 }
+
+#[test]
+fn a_clip_whose_panel_changes_its_notes_wears_the_performed_mark_and_a_neutral_one_does_not() {
+    let clip_rect = egui::Rect::from_min_size(egui::pos2(100.0, 20.0), egui::vec2(80.0, 30.0));
+    let mut clip = crate::midi_clip::MidiClip::new(1, "C".to_string());
+    assert_eq!(super::lane_draw::performed_mark(clip_rect, &clip), None);
+    clip.performance.enabled = true;
+    assert_eq!(
+        super::lane_draw::performed_mark(clip_rect, &clip),
+        None,
+        "the master switch alone changes nothing"
+    );
+    clip.performance.velocity.enabled = true;
+    let bars = super::lane_draw::performed_mark(clip_rect, &clip).expect("a mark");
+    for bar in bars {
+        assert!(clip_rect.contains_rect(bar), "{bar:?} inside {clip_rect:?}");
+        assert!(bar.left() > clip_rect.center().x, "at the top right");
+        assert!(bar.top() < clip_rect.center().y);
+    }
+    let sliver = egui::Rect::from_min_size(clip_rect.min, egui::vec2(20.0, 30.0));
+    assert_eq!(
+        super::lane_draw::performed_mark(sliver, &clip),
+        None,
+        "skipped on slivers"
+    );
+}

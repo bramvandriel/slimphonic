@@ -14,6 +14,8 @@ pub(super) struct Harness {
     escape_reported: bool,
     /// The window's inner size.
     screen: egui::Vec2,
+    /// What the caller hands `draw_panel` as the played notes.
+    pub(super) played: Option<crate::midi_performance::PlayedNotes>,
 }
 
 impl Harness {
@@ -32,6 +34,7 @@ impl Harness {
             ons: RefCell::new(Vec::new()),
             escape_reported: false,
             screen,
+            played: None,
         }
     }
 
@@ -47,6 +50,7 @@ impl Harness {
         let mut result = PanelResult::default();
         let ons = &self.ons;
         let snap_enabled = &mut self.snap_enabled;
+        let played = self.played.as_ref();
         let _ = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
             egui::CentralPanel::default().show_inside(ui, |ui| {
@@ -57,6 +61,7 @@ impl Harness {
                     &[],
                     None,
                     EditorTime::default(),
+                    played,
                     120.0,
                     &[],
                     &[],
@@ -127,6 +132,7 @@ fn the_key_column_labels_its_c_rows_by_the_key() {
                     &[],
                     None,
                     EditorTime::default(),
+                    None,
                     120.0,
                     &[],
                     &[],
@@ -191,6 +197,7 @@ fn a_note_shows_its_name_inside_its_rect_and_a_pad_its_pad_name() {
                     &[],
                     None,
                     EditorTime::default(),
+                    None,
                     120.0,
                     &[],
                     names,
@@ -825,6 +832,7 @@ fn painted_rects(clip: &mut MidiClip) -> Vec<egui::epaint::RectShape> {
                     &[],
                     None,
                     EditorTime::default(),
+                    None,
                     120.0,
                     &[],
                     &[],
@@ -1235,6 +1243,7 @@ fn panel_bottoms(lane: LowerLane, size: egui::Vec2) -> (f32, f32) {
                     &[],
                     None,
                     EditorTime::default(),
+                    None,
                     120.0,
                     &[],
                     &[],

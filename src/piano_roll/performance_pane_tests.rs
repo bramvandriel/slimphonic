@@ -1,5 +1,5 @@
 use super::edit_ops::tests::note;
-use super::performance_pane::{self, test_geometry, CELL_WIDTH, KNOB_SIZE, TITLE_WIDTH};
+use super::performance_pane::{self, test_geometry, CELL_WIDTH, TITLE_WIDTH};
 use super::pointer_and_key_tests::{button, key, Harness};
 use super::*;
 use crate::edit_history::UndoStep;
@@ -172,10 +172,10 @@ fn six_section_rows_a_foot_and_the_checkbox_fit_the_pane_height() {
     let checkbox = rect(&h, "midi_effects");
     let header = rect(&h, "humanize_timing").top() - pane.top();
     let lines = 7.0 * (row.height() + KNOB_SPACING);
-    let foot = KNOB_SIZE.px() + PANE_MARGIN;
     let checkbox_room = pane.bottom() - checkbox.top();
-    // The rows drawn so far end above the foot, the foot above the checkbox.
+    // The rows drawn so far end above the foot (two lines), the foot above the checkbox.
     let drawn_foot = rect(&h, "foot");
+    let foot = drawn_foot.height() + PANE_MARGIN;
     assert!(
         row.bottom() <= drawn_foot.top(),
         "{row:?} over {drawn_foot:?}"
@@ -265,6 +265,7 @@ fn the_six_humanize_knobs_and_the_foot_fit_inside_the_pane() {
         "humanize_tuning",
         "vary_per_pass",
         "dice",
+        "played_view",
         "foot",
         "velocity_offset",
     ];
@@ -293,4 +294,125 @@ fn the_timing_hover_names_milliseconds_at_the_given_tempo() {
     let at_60 = performance_pane::timing_hover(20, 60.0);
     assert!(at_60.contains("= 50 ms at 60 BPM"), "{at_60}");
     assert!(!at_120.to_lowercase().contains("tick"));
+}
+
+fn expansion_key(clip: &MidiClip) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    clip.expansion_key(&mut hasher);
+    hasher.finish()
+}
+
+#[test]
+fn the_played_view_toggle_is_one_click_with_no_undo_step_and_no_new_expansion_key() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    performing(&mut clip);
+    let key = expansion_key(&clip);
+    let mut h = rig(&mut clip);
+    assert!(clip.show_played_view, "on by default");
+    click(&mut h, &mut clip, "played_view");
+    assert!(!clip.show_played_view);
+    assert!(!clip.history.can_undo(), "view state, not an edit");
+    assert_eq!(expansion_key(&clip), key);
+    click(&mut h, &mut clip, "played_view");
+    assert!(clip.show_played_view);
+}
+
+#[test]
+fn the_played_view_toggle_takes_no_click_while_the_panel_is_neutral() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "played_view");
+    assert!(clip.show_played_view);
+}
+
+/// Where content beat `beat` of `pitch`'s row is on screen, in the frame `h` drew last.
+fn grid_point(h: &Harness, clip: &MidiClip, beat: f32, pitch: u8) -> egui::Pos2 {
+    let grid = rect(h, "note_grid");
+    let visible_beats = clip.visible_bars * TimeSignature::COMMON.bar_beats();
+    let x = grid.left() + (beat - clip.scroll_beats) / visible_beats * grid.width();
+    let y = grid.top() + (HIGH_NOTE as i32 - pitch as i32) as f32 * ROW_H + ROW_H / 2.0;
+    egui::pos2(x, y)
+}
+
+fn click_at(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
+    h.frame(clip, vec![egui::Event::PointerMoved(at), button(true, at)]);
+    h.frame(clip, vec![button(false, at)]);
+}
+
+#[test]
+fn with_the_played_view_on_a_click_selects_a_moved_note_by_its_outline_only() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    *clip.notes = vec![note(1, 60, 1.0, 1.0)];
+    clip.performance.enabled = true;
+    clip.performance.humanize.enabled = true;
+    clip.performance.humanize.timing = 10;
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    // Played two beats later than written.
+    let played = crate::midi_performance::PlayedNote {
+        start: 3.0,
+        length: 1.0,
+        velocity: 100,
+        pan: None,
+        tuning: None,
+    };
+    h.played = Some([(1u64, played)].into_iter().collect());
+    h.frame(&mut clip, Vec::new());
+    let on_fill = grid_point(&h, &clip, 3.5, 60);
+    click_at(&mut h, &mut clip, on_fill);
+    assert!(
+        !clip.selected_notes.contains(&1),
+        "the fill alone is no note"
+    );
+    clip.selected_notes.clear();
+    clip.notes.retain(|n| n.id == 1);
+    let on_outline = grid_point(&h, &clip, 1.5, 60);
+    click_at(&mut h, &mut clip, on_outline);
+    assert!(clip.selected_notes.contains(&1), "the outline selects it");
+}
+
+#[test]
+fn a_moved_notes_fill_is_where_it_plays_its_outline_where_it_is_written_and_a_line_joins_them() {
+    let outline = egui::Rect::from_min_max(egui::pos2(100.0, 50.0), egui::pos2(140.0, 60.0));
+    let as_written = played_view::note_shapes(outline, None);
+    assert_eq!((as_written.fill, as_written.join), (outline, None));
+
+    let moved = played_view::note_shapes(outline, Some((120.0, 150.0)));
+    assert_eq!(
+        moved.fill,
+        egui::Rect::from_min_max(egui::pos2(120.0, 50.0), egui::pos2(150.0, 60.0))
+    );
+    assert_eq!(
+        moved.join,
+        Some([egui::pos2(100.0, 55.0), egui::pos2(120.0, 55.0)])
+    );
+
+    let longer = played_view::note_shapes(outline, Some((100.0, 160.0)));
+    assert_eq!(longer.fill.x_range(), egui::Rangef::new(100.0, 160.0));
+    assert_eq!(
+        longer.join, None,
+        "a fill that starts with its outline needs no line"
+    );
+}
+
+#[test]
+fn a_notes_hover_names_its_played_pan_and_tuning_only_where_they_differ() {
+    let written = note(1, 60, 0.0, 1.0);
+    let played = crate::midi_performance::PlayedNote {
+        start: 0.0,
+        length: 1.0,
+        velocity: 100,
+        pan: None,
+        tuning: None,
+    };
+    assert_eq!(played_view::hover_text(&written, &played), None);
+    let moved = crate::midi_performance::PlayedNote {
+        pan: Some(-0.12),
+        tuning: Some(0.07),
+        ..played
+    };
+    assert_eq!(
+        played_view::hover_text(&written, &moved).as_deref(),
+        Some("Plays with pan L 12%, tuning +7 ct")
+    );
 }

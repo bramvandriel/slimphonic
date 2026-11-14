@@ -378,18 +378,17 @@ impl SlimphonicApp {
         // While a Groovebox Play runs its pattern is the only MIDI its instrument plays:
         // placed clips (its own or a Group's) are silent there; takes still sound.
         let pattern_wins = self.pattern_taken_instruments();
+        // Each placement performs only when it or its clip changed (`PerformedNotes`).
+        let mut placements = self.performed.placement_build();
         for track in self.tracks.iter().filter(|t| !t.midi_instances.is_empty()) {
             let destination = self.clip_destinations_left(track.id, &pattern_wins);
             if destination.is_empty() {
                 continue;
             }
-            let notes: Vec<_> = track
-                .midi_instances
-                .iter()
-                .flat_map(|inst| {
-                    crate::instance_performed_notes(inst, &self.midi_library, beats_per_bar)
-                })
-                .collect();
+            let mut notes = Vec::new();
+            for inst in &track.midi_instances {
+                notes.extend_from_slice(placements.notes(inst, &self.midi_library, beats_per_bar));
+            }
             for id in destination {
                 by_destination
                     .entry(id)
@@ -397,6 +396,7 @@ impl SlimphonicApp {
                     .extend(notes.iter().cloned());
             }
         }
+        placements.finish();
         // A running take sounds like a placed clip, so pass one is heard in
         // pass two. Track order keeps the published list stable.
         for track in &self.tracks {

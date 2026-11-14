@@ -11,6 +11,7 @@ mod hardware_buses;
 mod id_counters;
 mod input_state;
 mod perf_readouts;
+mod performed_notes;
 mod renames;
 mod save_state;
 pub(crate) mod session_marker;
@@ -34,6 +35,9 @@ pub(crate) use hardware_buses::{HardwareBuses, Listening, Measurement, MidiOutRu
 pub(crate) use id_counters::IdCounters;
 pub(crate) use input_state::{InputState, LevelRow};
 pub(crate) use perf_readouts::PerfReadouts;
+pub(crate) use performed_notes::PerformedNotes;
+#[cfg(test)]
+pub(crate) use performed_notes::{PLACEMENT_PERFORMS, PLAYED_VIEW_BUILDS};
 pub(crate) use renames::Renames;
 pub(crate) use save_state::{ProjectHome, SaveState};
 pub(crate) use session_marker::{

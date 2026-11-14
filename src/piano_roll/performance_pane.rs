@@ -11,8 +11,8 @@ use crate::midi_performance::{
 };
 use crate::ui::widgets::{
     checkbox_ui, knob_gesture_edge, knob_ui_face, pill_button, pill_toggle, power_toggle,
-    titled_pane_with_switch, widget_state_scope, IntKnob, KnobFace, KnobFormat, KnobSize,
-    WidgetState, PANE_LEFT_MARGIN,
+    titled_pane_with_switch, widget_state_scope, widget_state_scope_why, IntKnob, KnobFace,
+    KnobFormat, KnobSize, WidgetState, PANE_LEFT_MARGIN,
 };
 use eframe::egui;
 use std::ops::RangeInclusive;
@@ -37,6 +37,15 @@ pub(super) struct PaneView<'a> {
     pub(super) midi_effects: MidiEffects,
     /// The song's tempo: the Timing knob's hover says its amount in milliseconds at it.
     pub(super) tempo_bpm: f32,
+    /// The "Played view" toggle: the clip's view state, not one of its settings.
+    pub(super) played_view: bool,
+}
+
+/// What the pane hands back: an edit of the clip's settings, and the Played view toggle's
+/// state after this frame (view state: no undo step, no edit).
+pub(super) struct PaneOutput {
+    pub(super) edit: Option<PaneEdit>,
+    pub(super) played_view: bool,
 }
 
 /// The settings after this frame's edits, and how they were reached: `Begin` or `Instant`
@@ -77,10 +86,13 @@ impl Editor {
 /// Splits what is left of `ui` below the toolbar: with a `view`, the pane at the right
 /// (full height, behind a 1 px line) and its edit; the rest, returned as the `Ui` the grid
 /// and its lanes draw into. Without one (a generator clip) the grid keeps the whole width.
-pub(super) fn split(ui: &mut egui::Ui, view: Option<PaneView<'_>>) -> (egui::Ui, Option<PaneEdit>) {
+pub(super) fn split(
+    ui: &mut egui::Ui,
+    view: Option<PaneView<'_>>,
+) -> (egui::Ui, Option<PaneOutput>) {
     let area = ui.available_rect_before_wrap();
     let mut body_rect = area;
-    let mut edit = None;
+    let mut output = None;
     if let Some(view) = view {
         let pane_rect =
             egui::Rect::from_min_max(egui::pos2(area.right() - PANE_WIDTH, area.top()), area.max);
@@ -102,7 +114,7 @@ pub(super) fn split(ui: &mut egui::Ui, view: Option<PaneView<'_>>) -> (egui::Ui,
         );
         #[cfg(test)]
         test_geometry::note(ui.ctx(), "pane", pane_rect);
-        edit = draw(&mut pane_ui, view);
+        output = Some(draw(&mut pane_ui, view));
     }
     ui.advance_cursor_after_rect(area);
     // The parent's own id, so every id the grid and its lanes derive stays what it was.
@@ -112,13 +124,13 @@ pub(super) fn split(ui: &mut egui::Ui, view: Option<PaneView<'_>>) -> (egui::Ui,
             .max_rect(body_rect)
             .layout(*ui.layout()),
     );
-    (body, edit)
+    (body, output)
 }
 
 /// The pane's contents, top to bottom: the master switch in the heading, one row per
-/// section, the foot (Vary per pass and the dice) at the pane's bottom, then the MIDI
-/// effects checkbox.
-fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> Option<PaneEdit> {
+/// section, the foot (Vary per pass, the dice and Played view) at the pane's bottom, then the
+/// MIDI effects checkbox.
+fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
     let mut editor = Editor {
         performance: view.performance.clone(),
         midi_effects: view.midi_effects,
@@ -127,6 +139,7 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> Option<PaneEdit> {
     let checkbox_room = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let pane_height = (ui.available_height() - checkbox_room).max(0.0);
     let master_on = view.performance.enabled;
+    let mut played_view = view.played_view;
     let (_, master, ()) = titled_pane_with_switch(
         ui,
         "Performance",
@@ -136,7 +149,7 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> Option<PaneEdit> {
         |ui| {
             humanize_row(ui, &mut editor, view.tempo_bpm);
             velocity_row(ui, &mut editor);
-            foot(ui, &mut editor);
+            foot(ui, &mut editor, &mut played_view);
         },
     );
     #[cfg(test)]
@@ -179,11 +192,14 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> Option<PaneEdit> {
         midi_effects,
         edge,
     } = editor;
-    edge.map(|edge| PaneEdit {
-        performance,
-        midi_effects,
-        edge,
-    })
+    PaneOutput {
+        edit: edge.map(|edge| PaneEdit {
+            performance,
+            midi_effects,
+            edge,
+        }),
+        played_view,
+    }
 }
 
 /// Humanize: six amounts on two lines of three, Timing, Length and Velocity over Release,
@@ -316,12 +332,34 @@ impl Amount<'_> {
     }
 }
 
-/// The pane's foot: Vary per pass and the dice, which rolls a new seed.
-fn foot(ui: &mut egui::Ui, editor: &mut Editor) {
+/// The pane's foot, two lines at its bottom: Vary per pass and the dice, which rolls a new
+/// seed, then the Played view toggle (how the grid draws, not a setting), inactive while the
+/// panel leaves the notes as written.
+fn foot(ui: &mut egui::Ui, editor: &mut Editor, played_view: &mut bool) {
     let vary = editor.performance.vary_per_pass;
-    // At the pane's bottom, whatever the rows above take.
+    let neutral = editor.performance.is_neutral();
+    // At the pane's bottom, whatever the rows above take; laid out from the bottom up.
     let _foot = ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        ui.horizontal(|ui| {
+        let view_line = ui.horizontal(|ui| {
+            let shown = *played_view;
+            let toggle = widget_state_scope_why(
+                ui,
+                WidgetState::active_if(!neutral),
+                "The panel changes no note: they play as written",
+                |ui| {
+                    pill_toggle(ui, "Played view", shown).on_hover_text(
+                        "On: each note's fill shows where and how it plays, its outline where \
+                         it is written",
+                    )
+                },
+            );
+            #[cfg(test)]
+            test_geometry::note(ui.ctx(), "played_view", toggle.rect);
+            if toggle.clicked() {
+                *played_view = !shown;
+            }
+        });
+        let settings_line = ui.horizontal(|ui| {
             let toggle = pill_toggle(ui, "Vary per pass", vary).on_hover_text(
                 "On: each loop pass gets its own random changes. Off: every pass plays \
                  like the first",
@@ -339,11 +377,11 @@ fn foot(ui: &mut egui::Ui, editor: &mut Editor) {
             if dice.clicked() {
                 editor.change(GestureEdge::Instant, |p, _| p.seed = xorshift::mix(p.seed));
             }
-        })
-        .response
+        });
+        view_line.response.rect.union(settings_line.response.rect)
     });
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), "foot", _foot.inner.rect);
+    test_geometry::note(ui.ctx(), "foot", _foot.inner);
 }
 
 /// Velocity: Range around the clip's average velocity, then Offset.

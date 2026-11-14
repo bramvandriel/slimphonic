@@ -146,6 +146,7 @@ impl PianoRollRig {
                         &[],
                         None,
                         EditorTime::default(),
+                        None,
                         120.0,
                         &app.automation_library,
                         &[],

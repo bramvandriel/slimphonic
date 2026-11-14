@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 mod edit_ops;
 mod performance_pane;
+mod played_view;
 
 use crate::midi_clip::{
     note_name_in_key, note_name_override, pitch_class_name_in_key, LowerLane, MidiAutomationLane,
@@ -845,6 +846,8 @@ struct NoteGridCtx<'a> {
     grid_division: &'a mut u32,
     next_note_id: &'a mut u64,
     show_ghost_notes: &'a mut bool,
+    /// Each note as it plays, while the played view is on and the panel changes notes.
+    played: Option<&'a crate::midi_performance::PlayedNotes>,
     loop_start: f32,
     loop_end: f32,
     snap_enabled: &'a mut bool,
@@ -886,6 +889,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         grid_division,
         next_note_id,
         show_ghost_notes,
+        played,
         loop_start,
         loop_end,
         snap_enabled,
@@ -919,6 +923,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         egui::pos2(full_rect.left() + KEY_COL_WIDTH, full_rect.top()),
         full_rect.max,
     );
+    #[cfg(test)]
+    performance_pane::test_geometry::note(ui.ctx(), "note_grid", grid_rect);
 
     let visuals = ui.visuals().clone();
 
@@ -1099,9 +1105,21 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     let visible = grid_rect.intersect(ui.clip_rect());
     for n in notes_selected_last(notes, selected_notes) {
         let r = note_rect(n);
-        if !r.intersects(visible) {
+        // The outline stays where the note is written, the fill goes where it plays.
+        let played_note = played.and_then(|p| p.get(&n.id));
+        let shapes = played_view::note_shapes(
+            r,
+            played_note.map(|p| {
+                (
+                    view.beat_to_x(grid_rect, p.start),
+                    view.beat_to_x(grid_rect, p.start + p.length),
+                )
+            }),
+        );
+        if !r.union(shapes.fill).intersects(visible) {
             continue; // fully outside the visible window
         }
+        let velocity = played_note.map_or(n.velocity, |p| p.velocity);
         let selected = selected_notes.contains(&n.id);
         let fill = if is_note_active(n.note) {
             active_color
@@ -1111,14 +1129,20 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             } else {
                 visuals.faint_bg_color
             };
-            crate::ui::widgets::level_fill(n.velocity, 100, off, accent)
+            crate::ui::widgets::level_fill(velocity, 100, off, accent)
         };
-        grid_painter.rect_filled(r, 2.0, fill);
+        grid_painter.rect_filled(shapes.fill, 2.0, fill);
         let stroke_color = if selected {
             crate::theme::palette().selection_stroke
         } else {
             accent
         };
+        if let Some(join) = shapes.join {
+            grid_painter.line_segment(
+                join,
+                egui::Stroke::new(crate::theme::BORDER_WIDTH, stroke_color), // line, not a border: outline to fill
+            );
+        }
         grid_painter.rect_stroke(
             r,
             2.0,
@@ -1147,6 +1171,16 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         ui.id().with("piano_roll_grid"),
         egui::Sense::click_and_drag(),
     );
+    // A moved note's played pan and tuning, on hover over its written outline.
+    if let (Some(played), Some(pos)) = (played, response.hover_pos()) {
+        let text = hit_test(pos, notes).and_then(|i| {
+            let n = &notes[i];
+            played_view::hover_text(n, played.get(&n.id)?)
+        });
+        if let Some(text) = text {
+            response.clone().on_hover_text_at_pointer(text);
+        }
+    }
     let drag_id = ui.id().with("piano_roll_drag_state");
     let select_box = crate::ui::SelectBox::new(ui.id().with("piano_roll_select_box"));
     // The selection modifier (`controls`): a click toggles a note, a box
@@ -2693,6 +2727,8 @@ pub fn draw_panel(
     ghost_clips: &[GhostClip],
     playhead_beat: Option<f32>,
     editor_time: EditorTime,
+    // How each note plays (`played_notes`), for the played view; `None` draws them as written.
+    played: Option<&crate::midi_performance::PlayedNotes>,
     // The song's tempo, for the performance pane's times in milliseconds.
     tempo_bpm: f32,
     automation_library: &[crate::automation::AutomationLibraryClip],
@@ -2734,8 +2770,13 @@ pub fn draw_panel(
             performance: &clip.performance,
             midi_effects: clip.midi_effects,
             tempo_bpm,
+            played_view: clip.show_played_view,
         });
-    let (mut body, pane_edit) = performance_pane::split(ui, pane_view);
+    let (mut body, pane_output) = performance_pane::split(ui, pane_view);
+    let pane_edit = pane_output.and_then(|output| {
+        clip.show_played_view = output.played_view;
+        output.edit
+    });
     if let Some(edit) = pane_edit {
         // One undo step per gesture, opened at its start.
         if edit.edge != crate::edit_history::GestureEdge::Continue {
@@ -2745,6 +2786,8 @@ pub fn draw_panel(
         clip.performance = edit.performance;
         clip.midi_effects = edit.midi_effects;
     }
+    // The played view only while it is on and the panel changes notes.
+    let played = played.filter(|_| clip.show_played_view && !clip.performance.is_neutral());
     // The grid, its rulers and lanes draw left of the pane.
     let ui = &mut body;
     let beats_per_bar_f = meter.bar_beats();
@@ -3012,6 +3055,7 @@ pub fn draw_panel(
                             grid_division: &mut *grid_division,
                             next_note_id: &mut *next_note_id,
                             show_ghost_notes: &mut *show_ghost_notes,
+                            played,
                             loop_start: *loop_start,
                             loop_end: *loop_end,
                             snap_enabled: &mut *snap_enabled,

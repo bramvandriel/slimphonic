@@ -379,3 +379,113 @@ fn pan_and_tuning_shift_the_start_value_and_every_curve_point_by_the_same_amount
         assert!((a.value - b.value - tuning_shift).abs() < 1e-6);
     }
 }
+
+/// A clip of [`phrase`] (two bars, 4/4) with `performance`.
+fn phrase_clip(performance: Performance) -> crate::midi_clip::MidiClip {
+    let mut clip = crate::midi_clip::MidiClip::new(9, "Phrase".to_string());
+    clip.notes = phrase().into();
+    clip.performance = performance;
+    clip
+}
+
+#[test]
+fn the_played_notes_of_a_neutral_clip_are_the_written_ones() {
+    let mut master_on = Performance::new(9);
+    master_on.enabled = true;
+    for performance in [Performance::new(9), master_on] {
+        let clip = phrase_clip(performance);
+        let played = crate::played_notes(&clip, 4.0, 0);
+        assert_eq!(played.len(), clip.notes.len());
+        for n in clip.notes.iter() {
+            assert_eq!(
+                played[&n.id],
+                PlayedNote {
+                    start: n.start_beat,
+                    length: n.length_beats,
+                    velocity: n.velocity,
+                    pan: None,
+                    tuning: None,
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn with_humanize_timing_on_a_notes_played_start_moves_and_stays_its_written_notes() {
+    let timing = *HUMANIZE_TIMING.end();
+    let clip = phrase_clip(humanize_on(3, [timing, 0, 0, 0, 0, 0]));
+    let played = crate::played_notes(&clip, 4.0, 0);
+    let most = f32::from(timing) / 100.0 * QUARTER_STEP;
+    let mut moved = 0;
+    for n in clip.notes.iter() {
+        // Keyed by the written note's id, within Timing's reach of where it is written.
+        let shift = played[&n.id].start - n.start_beat;
+        assert!(shift.abs() <= most + 1e-5, "{} moved {shift}", n.id);
+        moved += usize::from(shift.abs() > 1e-5);
+    }
+    assert!(moved > clip.notes.len() / 2, "{moved} notes moved");
+}
+
+#[test]
+fn with_vary_per_pass_on_pass_one_plays_differently_from_pass_zero() {
+    let mut performance = every_amount_at_its_maximum(5);
+    let clip = phrase_clip(performance.clone());
+    assert_eq!(
+        crate::played_notes(&clip, 4.0, 0),
+        crate::played_notes(&clip, 4.0, 1),
+        "with Vary per pass off every pass plays as the first"
+    );
+    performance.vary_per_pass = true;
+    let clip = phrase_clip(performance);
+    assert_ne!(
+        crate::played_notes(&clip, 4.0, 0),
+        crate::played_notes(&clip, 4.0, 1)
+    );
+}
+
+#[test]
+fn a_note_after_the_loop_end_has_no_played_note() {
+    let mut clip = phrase_clip(every_amount_at_its_maximum(7));
+    clip.loop_end = 4.0;
+    let played = crate::played_notes(&clip, 4.0, 0);
+    for n in clip.notes.iter() {
+        assert_eq!(
+            played.contains_key(&n.id),
+            n.start_beat < 4.0,
+            "the note at {}",
+            n.start_beat
+        );
+    }
+}
+
+fn played_view_builds() -> usize {
+    crate::app_state::PLAYED_VIEW_BUILDS.with(|b| b.get())
+}
+
+#[test]
+fn a_played_view_is_built_once_until_its_clip_or_its_pass_changes() {
+    let mut cache = crate::app_state::PerformedNotes::new();
+    let mut clip = phrase_clip(every_amount_at_its_maximum(11));
+    let first = played_view_builds();
+    for _ in 0..5 {
+        cache.refresh_played_views([(&clip, 0)].into_iter(), 4.0);
+    }
+    assert_eq!(
+        played_view_builds() - first,
+        1,
+        "quiet frames build nothing"
+    );
+    assert_eq!(
+        cache.played_view(clip.id),
+        Some(&crate::played_notes(&clip, 4.0, 0))
+    );
+    cache.refresh_played_views([(&clip, 1)].into_iter(), 4.0);
+    assert_eq!(played_view_builds() - first, 2, "a new pass builds");
+    clip.performance.seed = 12;
+    cache.refresh_played_views([(&clip, 1)].into_iter(), 4.0);
+    cache.refresh_played_views([(&clip, 1)].into_iter(), 4.0);
+    assert_eq!(played_view_builds() - first, 3, "a new seed builds once");
+    cache.refresh_played_views(std::iter::empty(), 4.0);
+    assert_eq!(cache.played_view(clip.id), None, "a closed view is dropped");
+}

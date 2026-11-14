@@ -413,3 +413,76 @@ fn the_same_clip_placed_twice_humanizes_alike_pass_for_pass() {
         "the passes vary"
     );
 }
+
+fn placement_performs() -> usize {
+    crate::app_state::PLACEMENT_PERFORMS.with(|b| b.get())
+}
+
+/// `one_track` with a running take on its track, so every frame builds the song's notes.
+fn with_a_running_take(starts: &[f32]) -> (SlimphonicApp, usize) {
+    let (mut app, idx) = one_track(starts);
+    let id = app.tracks[idx].id;
+    let mut take = crate::midi_take::MidiTake::start(id, 0.0, 2.0, [(0u8, 64u8, 90u8)].into_iter());
+    take.close_open_notes(0.5);
+    app.takes.midi_takes.insert(id, take);
+    (app, idx)
+}
+
+#[test]
+fn with_a_take_running_a_second_frame_performs_no_placement_again() {
+    let (mut app, idx) = with_a_running_take(&[0.0, 1.0]);
+    app.create_midi_instance(idx, 7, 8.0);
+    app.publish_midi_notes(4.0);
+    let (first, built) = (placement_performs(), builds());
+    app.publish_midi_notes(4.0);
+    app.publish_midi_notes(4.0);
+    assert_eq!(builds() - built, 2, "the take makes each frame build");
+    assert_eq!(
+        placement_performs(),
+        first,
+        "but no placement performs again"
+    );
+    assert_eq!(
+        starts(&app, idx).len(),
+        5,
+        "two placements and the take's note"
+    );
+}
+
+#[test]
+fn changing_one_clips_settings_performs_only_that_clips_placements_again() {
+    let (mut app, idx) = with_a_running_take(&[0.0]);
+    let mut other = midi_clip::MidiClip::new(8, "Other".to_string());
+    other.notes = vec![note(1, 0.0, 1.0)].into();
+    app.midi_library.push(other);
+    app.create_midi_instance(idx, 7, 4.0);
+    app.create_midi_instance(idx, 8, 8.0);
+    app.publish_midi_notes(4.0);
+    let first = placement_performs();
+    app.midi_library[0].performance.enabled = true;
+    app.midi_library[0].performance.velocity.enabled = true;
+    app.publish_midi_notes(4.0);
+    assert_eq!(
+        placement_performs() - first,
+        2,
+        "clip 7's two placements, not clip 8's"
+    );
+}
+
+#[test]
+fn a_removed_placement_leaves_the_memo_and_a_clip_placed_twice_is_two_entries() {
+    let (mut app, idx) = with_a_running_take(&[0.0]);
+    app.create_midi_instance(idx, 7, 4.0);
+    app.publish_midi_notes(4.0);
+    assert_eq!(
+        app.performed.placement_count(),
+        2,
+        "one clip, two placements"
+    );
+    app.tracks[idx].midi_instances.remove(0);
+    app.publish_midi_notes(4.0);
+    assert_eq!(app.performed.placement_count(), 1);
+    app.tracks[idx].midi_instances.clear();
+    app.publish_midi_notes(4.0);
+    assert_eq!(app.performed.placement_count(), 0);
+}

@@ -145,6 +145,38 @@ pub(super) fn draw_midi_instance(
             theme::palette().clip_text,
         );
     }
+    let mark = source_clip.and_then(|clip| performed_mark(clip_rect, clip));
+    for bar in mark.into_iter().flatten() {
+        painter.rect_filled(bar, 0.5, theme::palette().clip_text);
+    }
+}
+
+/// The mark of a clip whose performance panel changes its notes, at its top right: three
+/// short bars, each a little off the one above, like notes nudged off the grid. `None` for a
+/// clip that plays as written, and on a box too small for it.
+pub(super) fn performed_mark(
+    clip_rect: egui::Rect,
+    clip: &crate::midi_clip::MidiClip,
+) -> Option<[egui::Rect; 3]> {
+    const BAR: egui::Vec2 = egui::vec2(6.0, 2.0);
+    const GAP: f32 = 1.0;
+    const INSET: f32 = 2.0;
+    // How far each bar sits right of the mark's left edge.
+    const SHIFTS: [f32; 3] = [2.0, 0.0, 3.0];
+    let width = BAR.x + 3.0;
+    let height = 3.0 * BAR.y + 2.0 * GAP;
+    if clip.performance.is_neutral()
+        || clip_rect.width() <= 24.0
+        || clip_rect.height() < height + 2.0 * INSET
+    {
+        return None;
+    }
+    let left = clip_rect.right() - INSET - width;
+    let top = clip_rect.top() + INSET;
+    Some(std::array::from_fn(|i| {
+        let min = egui::pos2(left + SHIFTS[i], top + i as f32 * (BAR.y + GAP));
+        egui::Rect::from_min_size(min, BAR)
+    }))
 }
 
 /// A track row's timeline lane: beat/bar grid, placed MIDI, sample and

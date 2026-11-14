@@ -157,6 +157,48 @@ impl SlimphonicApp {
                 })
                 .collect();
 
+        // Each open piano roll's played view, while it is on and the panel changes notes: the
+        // pass the song plays under the editor's placement (with Vary per pass on; 0 when
+        // stopped, outside it or unplaced), built only when that or the clip changed.
+        let playing = self.playing;
+        let playhead = self.playhead_beats;
+        let midi_library = &self.midi_library;
+        let pass_of = |c: &crate::midi_clip::MidiClip| -> u32 {
+            if !playing || !c.performance.vary_per_pass {
+                return 0;
+            }
+            let time = crate::clip_time::ClipTime::resolve(
+                tracks,
+                midi_library,
+                c.id,
+                c.editor_instance,
+                meter.bar_beats(),
+            );
+            time.placement
+                .and_then(|p| {
+                    let track = tracks.iter().find(|t| t.id == p.track_id)?;
+                    let inst = track
+                        .midi_instances
+                        .iter()
+                        .find(|i| i.id == p.instance_id)?;
+                    crate::placement_pass_at(inst, midi_library, meter.bar_beats(), playhead)
+                })
+                .unwrap_or(0)
+        };
+        self.performed.refresh_played_views(
+            midi_library
+                .iter()
+                .filter(|c| {
+                    c.show_piano_roll
+                        && c.generator.is_none()
+                        && c.show_played_view
+                        && !c.performance.is_neutral()
+                })
+                .map(|c| (c, pass_of(c))),
+            meter.bar_beats(),
+        );
+        let performed = &self.performed;
+
         let mut closed_ids: Vec<u64> = Vec::new();
         let mut space_pressed_for: Option<u64> = None;
         let mut ctrl_space_pressed_for: Option<u64> = None;
@@ -301,6 +343,7 @@ impl SlimphonicApp {
                         &ghosts,
                         playhead_beat,
                         editor_time_map.get(&midi_id).copied().unwrap_or_default(),
+                        performed.played_view(midi_id),
                         tempo_bpm,
                         automation_library,
                         &note_name_overrides,

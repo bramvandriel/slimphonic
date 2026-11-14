@@ -331,6 +331,9 @@ pub struct MidiClip {
     pub selected_notes: HashSet<u64>,
     /// Whether other tracks' parallel clips show as ghost outlines.
     pub show_ghost_notes: bool,
+    /// Whether the piano roll fills each note where and how it plays (the performance
+    /// panel's "Played view"); view state, never saved or undone.
+    pub show_played_view: bool,
     /// The loop's end marker in beats from the clip's start; `0.0` means
     /// no loop. See [`MidiClip::loop_region`] for what a placed instance
     /// plays with it.
@@ -554,6 +557,7 @@ impl MidiClip {
             next_note_id: self.next_note_id,
             selected_notes: self.selected_notes.clone(),
             show_ghost_notes: self.show_ghost_notes,
+            show_played_view: self.show_played_view,
             loop_end: self.loop_end,
             loop_start: self.loop_start,
             discard_if_closed_empty: self.discard_if_closed_empty,
@@ -597,6 +601,7 @@ impl MidiClip {
             next_note_id: 1,
             selected_notes: HashSet::new(),
             show_ghost_notes: true,
+            show_played_view: true,
             loop_end: 0.0,
             loop_start: 0.0,
             discard_if_closed_empty: false,
