@@ -252,8 +252,10 @@ impl NoteInput {
                 TapKind::NoteOff => self.held.note_off(event.channel, event.key),
                 _ => {}
             }
+            // The source's flags are its own stage's; this slot reads none.
             self.due.push(TapEvent {
                 offset_frames: offset,
+                flags: 0,
                 ..event
             });
         }

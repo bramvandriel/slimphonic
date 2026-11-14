@@ -726,6 +726,7 @@ mod latency_tests;
 mod loop_range_tests;
 mod metering_tests;
 mod midi_capture_tests;
+mod midi_stage_tests;
 mod note_alignment_tests;
 mod note_expression_tests;
 mod note_log_tests;

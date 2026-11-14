@@ -384,12 +384,12 @@ fn a_vst3_plugin_on_the_midi_chain_has_its_event_output_on_and_on_the_audio_chai
         let (mut app, track_id) = app_with_bus();
         let track = handle(&app, track_id);
         let event_output_on = |slot: &EffectSlot| {
-            slot.processor
-                .lock_for_test()
+            let mut processor = slot.processor.lock_for_test();
+            assert!(processor
                 .as_any_mut()
                 .downcast_mut::<crate::vst3_host::Vst3Effect>()
-                .expect("a VST3 effect")
-                .has_note_output()
+                .is_some());
+            processor.has_note_output()
         };
         for (chain, chain_id, on) in [
             (

@@ -71,6 +71,7 @@ fn tap(kind: TapKind, key: u8, a: f32, offset_frames: u32) -> TapEvent {
         a,
         b: 0.0,
         offset_frames,
+        flags: 0,
     }
 }
 
@@ -160,8 +161,8 @@ fn a_midi_dialect_port_gets_no_note_expression() {
 #[test]
 fn a_fake_effect_with_a_note_output_hands_back_the_notes_it_was_given_at_their_offsets() {
     let (_state, mut effect) = echoing_fx(true);
-    let clap = effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap();
-    assert!(clap.has_note_output());
+    assert!(effect.as_any_mut().downcast_mut::<ClapEffect>().is_some());
+    assert!(effect.has_note_output());
     block(
         &mut effect,
         &[

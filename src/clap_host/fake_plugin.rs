@@ -132,6 +132,9 @@ pub(crate) struct FakeState {
     /// Sends every note on/off it is handed back out (`out_events`), on the same frame: a
     /// plugin with a note output.
     pub echo_notes: AtomicBool,
+    /// Semitones added to the key of every note `echo_notes` sends back, so a test can tell
+    /// a MIDI chain's output from its input.
+    pub echo_transpose: AtomicI32,
     /// Every `clap.gui` call, answered with `clap.gui` in `answers`: a GUI
     /// that only floats on X11 (its own window, never embedded). Logged as
     /// "create floating", "scale", "title <t>", "show", "hide", "destroy".
@@ -483,7 +486,10 @@ unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProc
         from = at;
         if s.echo_notes.load(Ordering::Relaxed) {
             let out = &*p.out_events;
-            (out.try_push)(out, header);
+            let mut echoed =
+                std::ptr::read(header as *const ClapEventHeader as *const ClapEventNote);
+            echoed.key += s.echo_transpose.load(Ordering::Relaxed) as i16;
+            (out.try_push)(out, &echoed.header);
         }
         let note = &*(header as *const ClapEventHeader as *const ClapEventNote);
         held = if header.event_type == CLAP_EVENT_NOTE_ON {

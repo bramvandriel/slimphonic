@@ -88,6 +88,11 @@ impl Effect for ClapEffect {
         out.append_from(&mut self.notes_out);
     }
 
+    /// The plugin declares a note output port.
+    fn has_note_output(&self) -> bool {
+        self.has_note_output
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -372,13 +377,6 @@ impl ClapEffect {
     /// can be routed to it.
     pub fn has_note_port(&self) -> bool {
         self.has_note_port
-    }
-
-    /// Whether the plugin declares a note output port, whose notes
-    /// `take_notes` hands back.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
-    pub fn has_note_output(&self) -> bool {
-        self.has_note_output
     }
 
     pub fn context_menu_supported(&self) -> bool {

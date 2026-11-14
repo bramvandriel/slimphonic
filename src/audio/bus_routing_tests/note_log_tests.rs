@@ -203,6 +203,7 @@ fn equal_offsets_keep_the_order_they_were_sent_in() {
         a: 0.0,
         b: 0.0,
         offset_frames,
+        flags: 0,
     };
     let mut log = vec![
         event(TapKind::NoteOn, 9),

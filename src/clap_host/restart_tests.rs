@@ -697,6 +697,7 @@ fn an_effect_given_a_note_port_by_a_restart_takes_dense_notes_without_allocating
             a: 100.0,
             b: 0.0,
             offset_frames: (i % BLOCK) as u32,
+            flags: 0,
         })
         .collect();
     let mut buffer = vec![0.25f32; 2 * BLOCK];

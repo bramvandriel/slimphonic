@@ -97,7 +97,7 @@ fn expression_from_clap(expression_id: i32, value: f64) -> Option<(NoteExpressio
 pub(super) unsafe fn tap_of_output_event(header: &ClapEventHeader) -> Option<TapEvent> {
     let size = header.size as usize;
     let event = header as *const ClapEventHeader;
-    match header.event_type {
+    let tap = match header.event_type {
         CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF if size >= size_of::<ClapEventNote>() => {
             let note = &*(event as *const ClapEventNote);
             let kind = if header.event_type == CLAP_EVENT_NOTE_ON {
@@ -133,7 +133,13 @@ pub(super) unsafe fn tap_of_output_event(header: &ClapEventHeader) -> Option<Tap
             TapEvent::from_midi((*(event as *const ClapEventMidi)).data, header.time)
         }
         _ => None,
-    }
+    }?;
+    // Live only when the plugin says so; never a bypass.
+    Some(if header.flags & CLAP_EVENT_IS_LIVE != 0 {
+        tap.with_flag(TapEvent::LIVE)
+    } else {
+        tap
+    })
 }
 
 /// A note expression for the note on `key`; a MIDI-dialect port has none.
@@ -197,12 +203,18 @@ pub(super) fn push_tap_events(
     for event in notes {
         let time = event.offset_frames.min(last_frame);
         let channel = event.channel & 0x0F;
+        // A key played just now is said to be, as the instrument path does.
+        let flags = if event.is_live() {
+            CLAP_EVENT_IS_LIVE
+        } else {
+            0
+        };
         held.follow_tap(event);
         match event.kind {
             TapKind::NoteOn | TapKind::NoteOff => {
                 let on = event.kind == TapKind::NoteOn;
                 let velocity = event.a.clamp(0.0, 127.0) as u8;
-                push_note(list, dialect, event.key, velocity, channel, on, time, 0);
+                push_note(list, dialect, event.key, velocity, channel, on, time, flags);
             }
             TapKind::Expression(kind) => {
                 let (id, value) = expression_to_clap(kind, event.a);
@@ -215,12 +227,12 @@ pub(super) fn push_tap_events(
                     id,
                     value,
                     time,
-                    0,
+                    flags,
                 );
             }
             TapKind::ControlChange => {
                 let data = [0xB0 | channel, event.key & 0x7F, (event.a as u8) & 0x7F];
-                push_midi(list, data, time, 0);
+                push_midi(list, data, time, flags);
             }
             TapKind::PitchBend => {
                 let v = (event.a as u16).min(0x3FFF);
@@ -228,7 +240,7 @@ pub(super) fn push_tap_events(
                     list,
                     [0xE0 | channel, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8],
                     time,
-                    0,
+                    flags,
                 );
             }
         }

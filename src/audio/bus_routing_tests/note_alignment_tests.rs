@@ -403,6 +403,7 @@ fn a_full_delay_queue_drops_and_counts() {
         a: 100.0,
         b: 0.0,
         offset_frames,
+        flags: 0,
     };
     let block = NoteBlock {
         source: Some(1),
@@ -453,6 +454,7 @@ fn a_delay_queue_full_of_expressions_still_takes_note_ons_and_every_note_off() {
         a: 0.0,
         b: 0.0,
         offset_frames,
+        flags: 0,
     };
     let block = NoteBlock {
         source: Some(1),

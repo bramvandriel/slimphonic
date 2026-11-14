@@ -256,6 +256,8 @@ impl WireEvent {
             a: self.a,
             b: self.b,
             offset_frames: self.offset_frames,
+            // The wire carries only `live`, never the stage's other flags.
+            flags: if self.live() { TapEvent::LIVE } else { 0 },
         })
     }
 

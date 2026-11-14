@@ -36,6 +36,7 @@ fn tap(kind: TapKind, key: u8, a: f32, offset_frames: u32) -> TapEvent {
         a,
         b: 0.0,
         offset_frames,
+        flags: 0,
     }
 }
 

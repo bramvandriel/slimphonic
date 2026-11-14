@@ -222,13 +222,6 @@ impl Vst3Effect {
         self.buses.plan().event_in_on
     }
 
-    /// Whether the plugin's event output is on (a MIDI effect that declares
-    /// one), whose notes `take_notes` hands back.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
-    pub fn has_note_output(&self) -> bool {
-        self.buses.plan().event_out_on
-    }
-
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
         self.gui.take()
     }
@@ -290,6 +283,11 @@ impl Effect for Vst3Effect {
 
     fn take_notes(&mut self, out: &mut crate::note_log::NoteList) {
         out.append_from(&mut self.notes_out.notes);
+    }
+
+    /// The event output is on (a MIDI effect that declares one).
+    fn has_note_output(&self) -> bool {
+        self.buses.plan().event_out_on
     }
 
     fn deliver_pending_params(&mut self) {

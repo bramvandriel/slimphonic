@@ -572,6 +572,7 @@ fn notes_in(at: usize, frames: usize, into: &mut Vec<TapEvent>) {
             a,
             b: 0.0,
             offset_frames: (t - at) as u32,
+            flags: 0,
         });
     }
 }
@@ -653,6 +654,7 @@ fn note(kind: TapKind, key: u8) -> TapEvent {
         a: 100.0,
         b: 0.0,
         offset_frames: 0,
+        flags: 0,
     }
 }
 
@@ -866,6 +868,7 @@ fn a_full_event_ring_skips_the_call_counts_it_and_allocates_nothing() {
             a: 64.0,
             b: 0.0,
             offset_frames: 0,
+            flags: 0,
         };
         crate::note_input::NOTE_EVENT_ROOM
     ];

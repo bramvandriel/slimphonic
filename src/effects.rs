@@ -208,8 +208,13 @@ pub trait Effect: Send {
     /// produced (a plugin with a note output: an arpeggiator), offsets
     /// relative to its block, in time order, and empties the slot's own list.
     /// Default: no notes.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
     fn take_notes(&mut self, _out: &mut crate::note_log::NoteList) {}
+    /// Whether `take_notes` can hand anything back: the plugin declares a
+    /// note output. A track's MIDI effects stage passes the notes of a slot
+    /// without one through unchanged.
+    fn has_note_output(&self) -> bool {
+        false
+    }
     /// Downcast to the concrete type for format-specific calls.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     /// Audio thread, in a block where `process` isn't called (a bypassed
@@ -1738,6 +1743,9 @@ pub struct EffectChain {
     /// The last `AudioEngine::panic` generation `apply_panic` reset the
     /// whole chain for; audio thread.
     panic_applied: AtomicU64,
+    /// How many slots `slots` holds, kept by `edit`: whether a track's MIDI
+    /// effects stage runs is read from it, with no lock.
+    slot_count: AtomicUsize,
     /// The whole chain's power switch: off, every slot is passed dry.
     enabled: AtomicBool,
     /// Set when the chain is turned on; the audio thread resets every slot
@@ -1774,6 +1782,57 @@ pub struct NoteTaps<'a> {
     pub seeked: bool,
 }
 
+/// One block as a chain's slots see it (`EffectChain::walk_slots`).
+#[derive(Clone, Copy)]
+pub struct ChainBlock<'a> {
+    /// Frames in the block; 0 gives no CPU-load reading.
+    pub frames: usize,
+    pub sample_rate: u32,
+    pub map: &'a crate::tempo_map::TempoMap,
+    pub transport: &'a crate::instrument::TransportInfo,
+    pub playhead_samples: u64,
+    pub lateness: InputLateness,
+}
+
+/// A slot `walk_slots` reached and did not skip.
+enum SlotVisit<'a> {
+    /// Its lock taken and its transport set: the runner calls the plugin.
+    Run(SlotRun<'a>),
+    /// Its lock missed (counted): the runner passes its input through.
+    Missed(&'a EffectSlot),
+}
+
+impl<'a> SlotVisit<'a> {
+    fn slot(&self) -> &'a EffectSlot {
+        match self {
+            Self::Run(run) => run.slot,
+            Self::Missed(slot) => slot,
+        }
+    }
+}
+
+/// A slot whose plugin is locked for this block's call.
+struct SlotRun<'a> {
+    slot: &'a EffectSlot,
+    processor: &'a mut dyn Effect,
+    /// How late the audio at this slot's input is.
+    slot_late: u32,
+    budget_secs: f64,
+}
+
+impl SlotRun<'_> {
+    /// `call` on the plugin, timed into the slot's CPU-load reading.
+    fn timed(&mut self, call: impl FnOnce(&mut dyn Effect)) {
+        let call_start = std::time::Instant::now();
+        call(&mut *self.processor);
+        if self.budget_secs > 0.0 {
+            self.slot
+                .cpu_load
+                .fetch_max((call_start.elapsed().as_secs_f64() / self.budget_secs * 100.0) as f32);
+        }
+    }
+}
+
 /// Counts drops nobody reads (a chain processed without notes).
 #[cfg(test)]
 static UNCOUNTED_DROPS: AtomicU64 = AtomicU64::new(0);
@@ -1800,6 +1859,7 @@ impl EffectChain {
             gui_slots: Mutex::new(Vec::new()),
             last_total_latency: AtomicU32::new(0),
             panic_applied: AtomicU64::new(0),
+            slot_count: AtomicUsize::new(0),
             enabled: AtomicBool::new(true),
             reset_pending: AtomicBool::new(false),
             sidechain_misaligned_blocks: AtomicU64::new(0),
@@ -1835,6 +1895,14 @@ impl EffectChain {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::Acquire)
+    }
+
+    /// Audio thread: whether the chain holds a slot, from the count `edit`
+    /// keeps: one relaxed load, no lock. A block that races an edit sees
+    /// the old count, so at worst one block runs an empty chain or skips a
+    /// new one.
+    pub fn has_slots(&self) -> bool {
+        self.slot_count.load(Ordering::Relaxed) != 0
     }
 
     /// Whether the chain as a whole is skipped this block. A later unit
@@ -1950,6 +2018,7 @@ impl EffectChain {
         let mut gui = self.gui_slots.lock_ignore_poison();
         let result = f(&mut gui);
         let previous = std::mem::replace(&mut *self.slots.lock_structural(), gui.clone());
+        self.slot_count.store(gui.len(), Ordering::Relaxed);
         drop(gui);
         drop(previous);
         result
@@ -2020,7 +2089,8 @@ impl EffectChain {
     }
 
     /// Audio thread, once per block, for a chain no stage processes (a
-    /// track's MIDI effects chain, until the note stage runs it): a pending
+    /// track's MIDI effects chain in a block without its note stage: muted,
+    /// empty, off or with nothing to feed): a pending
     /// panic resets its slots and their pending parameter values go out,
     /// which also acknowledges a restart's suspend request, so a slot there
     /// follows edits and restarts. `try_lock` only, allocates nothing.
@@ -2109,54 +2179,22 @@ impl EffectChain {
         sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> Option<u32>,
         taps: &mut NoteTaps,
     ) -> u32 {
-        let mut missed = 0;
-        if let Ok(slots) = self.slots.try_lock_audio() {
-            if self.is_enabled() && self.reset_pending.load(Ordering::Relaxed) {
-                let mut all = true;
-                for slot in slots.iter() {
-                    match slot.processor.try_lock_audio() {
-                        Ok(mut processor) => processor.reset(),
-                        Err(_) => all = false,
-                    }
-                }
-                if all {
-                    self.reset_pending.store(false, Ordering::Relaxed);
-                }
+        let block = ChainBlock {
+            frames: buffer.len().checked_div(channels).unwrap_or(0),
+            sample_rate,
+            map,
+            transport,
+            playhead_samples,
+            lateness,
+        };
+        self.walk_slots(&block, |visit| {
+            let slot = visit.slot();
+            if let Some(tap) = &slot.spectrum_tap {
+                tap.capture_pre(buffer, channels);
             }
-            // The block's real-time budget, for each slot's CPU-load reading.
-            let budget_secs = buffer
-                .len()
-                .checked_div(channels)
-                .map(|frames| frames as f64 / sample_rate.max(1) as f64)
-                .unwrap_or(0.0);
-            let mut late = lateness.frames;
-            for slot in slots.iter() {
-                if self.skips(slot) {
-                    slot.deliver_pending_params();
-                    // The plugin is not called, so its notes end with the
-                    // next call.
-                    slot.suspend_notes();
-                    continue;
-                }
-                let slot_late = late;
-                late = late.saturating_add(slot.latency.load(Ordering::Relaxed));
-                if let Some(tap) = &slot.spectrum_tap {
-                    tap.capture_pre(buffer, channels);
-                }
-                let mut processed = false;
-                if let Ok(mut processor) = slot.processor.try_lock_audio() {
-                    processed = true;
-                    if slot_late == 0 {
-                        processor.set_transport(transport, playhead_samples);
-                    } else {
-                        let delayed = transport.delayed(
-                            map,
-                            slot_late,
-                            sample_rate,
-                            lateness.frames_since_wrap,
-                        );
-                        processor.set_transport(&delayed, delayed.playhead_samples);
-                    }
+            let processed = match visit {
+                SlotVisit::Run(mut run) => {
+                    let slot_late = run.slot_late;
                     if slot.midi.get().is_some() || slot.note_input_busy.load(Ordering::Relaxed) {
                         let block = crate::note_input::NoteBlock {
                             source: slot.midi.get(),
@@ -2169,7 +2207,7 @@ impl EffectChain {
                             seeked: taps.seeked,
                             bypassed: slot.is_bypassed_at(transport.block_serial),
                         };
-                        slot.feed_notes(&mut **processor, &block, taps);
+                        slot.feed_notes(run.processor, &block, taps);
                     }
                     let source_late = slot
                         .sidechain_source()
@@ -2188,37 +2226,135 @@ impl EffectChain {
                     if let Some(tap) = &slot.spectrum_tap {
                         tap.capture_sidechain(sidechain, buffer.len() / channels.max(1), channels);
                     }
-                    let call_start = std::time::Instant::now();
-                    processor.process_with_sidechain(buffer, sidechain, channels, sample_rate);
-                    if budget_secs > 0.0 {
-                        slot.cpu_load.fetch_max(
-                            (call_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32,
-                        );
-                    }
-                } else {
-                    missed += 1;
+                    run.timed(|processor| {
+                        processor.process_with_sidechain(buffer, sidechain, channels, sample_rate)
+                    });
+                    true
+                }
+                SlotVisit::Missed(_) => {
                     if let Some(tap) = &slot.spectrum_tap {
                         tap.capture_sidechain(None, buffer.len() / channels.max(1), channels);
                     }
+                    false
                 }
-                if let Some(tap) = &slot.spectrum_tap {
-                    tap.push_post(buffer, channels);
-                    // The phase the plugin just reported belongs to this
-                    // block's last frame, which is the tap's newest.
-                    if processed {
-                        let frames = tap.frames_pushed();
-                        slot.readouts.publish_envelope_stamp(frames);
-                        // The meter value `publish_readouts` just read is
-                        // this block's gain; the stamp places it on the
-                        // tap's audio for a scrolling scope.
-                        if let Some(gain_db) = slot.readouts.gain_reduction_db() {
-                            slot.readouts.push_gain(frames, gain_db);
-                        }
+            };
+            if let Some(tap) = &slot.spectrum_tap {
+                tap.push_post(buffer, channels);
+                // The phase the plugin just reported belongs to this
+                // block's last frame, which is the tap's newest.
+                if processed {
+                    let frames = tap.frames_pushed();
+                    slot.readouts.publish_envelope_stamp(frames);
+                    // The meter value `publish_readouts` just read is
+                    // this block's gain; the stamp places it on the
+                    // tap's audio for a scrolling scope.
+                    if let Some(gain_db) = slot.readouts.gain_reduction_db() {
+                        slot.readouts.push_gain(frames, gain_db);
                     }
                 }
             }
-        } else {
-            missed += 1;
+        })
+    }
+
+    /// Audio thread: a MIDI effects chain run on one block's notes. `notes`
+    /// goes in (time order, offsets into the block) and holds the chain's
+    /// output afterwards; `spare` is the second list the slots alternate
+    /// with. Each slot gets the notes so far (`set_notes`), processes
+    /// `silence` (cleared first, its audio discarded) and hands back what it
+    /// sent (`take_notes`), which the next slot gets. A slot passes its
+    /// input through unchanged when it is skipped (bypassed, the chain
+    /// off), has no note output (a missing slot, a sandboxed one) or its
+    /// lock is missed. Returns the missed `try_lock`s, for
+    /// `DropoutCounters::lost_effect_lock`; the lists' drop counts are the
+    /// caller's to read.
+    pub fn process_notes(
+        &self,
+        notes: &mut crate::note_log::NoteList,
+        spare: &mut crate::note_log::NoteList,
+        silence: &mut [f32],
+        channels: usize,
+        block: &ChainBlock,
+    ) -> u32 {
+        self.walk_slots(block, |visit| {
+            let SlotVisit::Run(mut run) = visit else {
+                return;
+            };
+            if !run.processor.has_note_output() {
+                // Nothing would come back: not called, as a skipped slot.
+                run.processor.deliver_pending_params();
+                return;
+            }
+            silence.fill(0.0);
+            run.processor.set_notes(notes.events());
+            spare.clear();
+            run.timed(|processor| processor.process(silence, channels, block.sample_rate));
+            run.processor.take_notes(spare);
+            std::mem::swap(notes, spare);
+        })
+    }
+
+    /// The per-slot walk both runners share: the chain's lock (a miss counts
+    /// one), a reset pending since the chain was turned on, the skip rule
+    /// (a skipped slot gets its pending params and its incoming notes
+    /// suspended, nothing else), each slot's lock (a miss counts one) and
+    /// its transport, delayed by the latency before it. `visit` does the
+    /// slot's own work. Returns the missed `try_lock`s.
+    fn walk_slots(&self, block: &ChainBlock, mut visit: impl FnMut(SlotVisit<'_>)) -> u32 {
+        let mut missed = 0;
+        let Ok(slots) = self.slots.try_lock_audio() else {
+            return 1;
+        };
+        if self.is_enabled() && self.reset_pending.load(Ordering::Relaxed) {
+            let mut all = true;
+            for slot in slots.iter() {
+                match slot.processor.try_lock_audio() {
+                    Ok(mut processor) => processor.reset(),
+                    Err(_) => all = false,
+                }
+            }
+            if all {
+                self.reset_pending.store(false, Ordering::Relaxed);
+            }
+        }
+        let ChainBlock {
+            frames,
+            sample_rate,
+            map,
+            transport,
+            playhead_samples,
+            lateness,
+        } = *block;
+        // The block's real-time budget, for each slot's CPU-load reading.
+        let budget_secs = frames as f64 / sample_rate.max(1) as f64;
+        let mut late = lateness.frames;
+        for slot in slots.iter() {
+            if self.skips(slot) {
+                slot.deliver_pending_params();
+                // The plugin is not called, so its notes end with the
+                // next call.
+                slot.suspend_notes();
+                continue;
+            }
+            let slot_late = late;
+            late = late.saturating_add(slot.latency.load(Ordering::Relaxed));
+            let Ok(mut processor) = slot.processor.try_lock_audio() else {
+                missed += 1;
+                visit(SlotVisit::Missed(slot));
+                continue;
+            };
+            if slot_late == 0 {
+                processor.set_transport(transport, playhead_samples);
+            } else {
+                let delayed =
+                    transport.delayed(map, slot_late, sample_rate, lateness.frames_since_wrap);
+                processor.set_transport(&delayed, delayed.playhead_samples);
+            }
+            visit(SlotVisit::Run(SlotRun {
+                slot,
+                processor: &mut **processor,
+                slot_late,
+                budget_secs,
+            }));
         }
         missed
     }

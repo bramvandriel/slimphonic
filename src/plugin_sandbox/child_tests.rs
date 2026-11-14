@@ -61,6 +61,7 @@ fn a_job_that_finds_the_plugin_locked_waits_for_it_and_delivers_its_values_and_n
         a: 0.8,
         b: 0.0,
         offset_frames: 3,
+        flags: 0,
     };
     let replay = Replay {
         flags: JOB_NOTES,

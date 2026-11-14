@@ -140,10 +140,17 @@ fn every_kind_of_note_event_crosses_the_block_unchanged_with_its_live_flag_acros
             a: 0.25 * i as f32,
             b: -0.5,
             offset_frames: i as u32,
+            flags: 0,
         })
         .collect();
-    // Every other one played live.
-    let sent: Vec<(TapEvent, bool)> = notes.iter().map(|n| (*n, n.key % 2 == 1)).collect();
+    // Every other one played live; the far side reads the wire's flag back as `LIVE`.
+    let sent: Vec<(TapEvent, bool)> = notes
+        .iter()
+        .map(|n| match n.key % 2 == 1 {
+            true => (n.with_flag(TapEvent::LIVE), true),
+            false => (*n, false),
+        })
+        .collect();
     let on_wire: Vec<WireEvent> = sent
         .iter()
         .map(|(n, live)| WireEvent::of(n, *live))

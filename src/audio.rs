@@ -28,6 +28,7 @@ mod hardware_bus;
 mod import_resample;
 mod latency_compensation;
 mod metronome;
+mod midi_stage;
 mod parallel;
 pub(crate) use parallel::{graph_cap, graph_need};
 mod preview;

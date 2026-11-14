@@ -145,6 +145,8 @@ pub(super) struct TaskScratch {
     pub(super) note_ons: Vec<Onset>,
     /// A copy of one source's note log, for a MIDI Output Bus forwarding it.
     pub(super) note_scratch: Vec<crate::note_log::TapEvent>,
+    /// A track's MIDI effects stage (`midi_stage.rs`).
+    pub(super) midi_stage: super::midi_stage::MidiStageScratch,
 }
 
 impl TaskScratch {
@@ -158,6 +160,7 @@ impl TaskScratch {
             note_offs: Vec::with_capacity(NOTES_RESERVED),
             note_ons: Vec::with_capacity(NOTES_RESERVED),
             note_scratch: Vec::with_capacity(crate::note_log::NOTE_LOG_ROOM),
+            midi_stage: super::midi_stage::MidiStageScratch::new(),
         }
     }
 }

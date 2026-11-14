@@ -247,6 +247,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         note_offs,
         note_ons,
         note_scratch,
+        midi_stage: stage_scratch,
     } = task;
     let block_len = track_scratch.len();
     let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> Option<u32> {
@@ -286,8 +287,6 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
     }
     track.effects.apply_panic(panic_generation);
-    // Every block, muted or frozen or not: nothing processes this chain yet.
-    track.midi_effects.idle_block(panic_generation);
     // A map installed since this track last ran moves its frozen note-off deadlines onto the
     // new map. Before the muted return, so a track skipped for any reason catches up.
     let applied = track.map_generation_applied.load(Ordering::Relaxed);
@@ -336,6 +335,8 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 }
             }
         }
+        // No MIDI effects stage on a muted track: its chain only keeps up.
+        track.midi_effects.idle_block(panic_generation);
         // Its buffers keep last block's stamp, so no reader takes them.
         return;
     }
@@ -393,6 +394,25 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     };
     // Set when the instrument comes back from a freeze: its sounding notes are chased again.
     let resumed = std::cell::Cell::new(false);
+    // The track's MIDI effects, between the notes and everything that hears them; with the chain
+    // empty or off, the sites below run as if it were not there.
+    let midi_chain = midi_stage::runs(&track.midi_effects);
+    let mut stage_ran = false;
+    let stage_block = || midi_stage::StageBlock {
+        chain: crate::effects::ChainBlock {
+            frames: frame_count,
+            sample_rate,
+            map: song.map(),
+            transport: &transport,
+            playhead_samples: effective_base,
+            lateness: crate::effects::InputLateness {
+                frames: 0,
+                frames_since_wrap: ctx.clock.frames_since_wrap,
+            },
+        },
+        channels: out_channels,
+        panic_generation,
+    };
     let mut feed_notes = |instrument: &mut dyn Instrument, live: bool| {
         // Live input first (a held key, the test-note
         // button, a clip preview), regardless of transport; none
@@ -433,7 +453,20 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 instrument.deliver_pending_params();
             }
             track.instrument_skipped.store(true, Ordering::Relaxed);
-            if let Some(log) = log.as_deref_mut() {
+            if let (Some(log), true) = (log.as_deref_mut(), midi_chain) {
+                // The chain still runs into the log, so a listener hears the same notes frozen
+                // or not.
+                midi_stage::run(
+                    &track.midi_effects,
+                    stage_scratch,
+                    |sink| feed_notes(sink, false),
+                    None,
+                    Some(log),
+                    &stage_block(),
+                    dropouts,
+                );
+                stage_ran = true;
+            } else if let Some(log) = log.as_deref_mut() {
                 let mut sink = RecordingSink::new(None, log);
                 feed_notes(&mut sink, false);
                 DropoutCounters::add(&dropouts.midi_events_dropped, sink.dropped);
@@ -451,6 +484,18 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 resumed.set(true);
             }
             match (slot.as_mut(), log.as_deref_mut()) {
+                (instrument, log) if midi_chain && (instrument.is_some() || log.is_some()) => {
+                    midi_stage::run(
+                        &track.midi_effects,
+                        stage_scratch,
+                        |sink| feed_notes(sink, true),
+                        instrument.map(|i| i.as_mut() as &mut dyn Instrument),
+                        log,
+                        &stage_block(),
+                        dropouts,
+                    );
+                    stage_ran = true;
+                }
                 (Some(instrument), None) => feed_notes(instrument.as_mut(), true),
                 (instrument, Some(log)) => {
                     let mut sink = RecordingSink::new(
@@ -493,8 +538,20 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     if missed {
         DropoutCounters::add(&dropouts.lost_instrument_lock, 1);
         // The live keys stay queued for the instrument; the clips'
-        // notes reach the log through no instrument.
-        if let Some(log) = log.as_deref_mut() {
+        // notes reach the log through no instrument (after the MIDI effects, which play nothing
+        // this block).
+        if let (Some(log), true) = (log.as_deref_mut(), midi_chain) {
+            midi_stage::run(
+                &track.midi_effects,
+                stage_scratch,
+                |sink| feed_notes(sink, false),
+                None,
+                Some(log),
+                &stage_block(),
+                dropouts,
+            );
+            stage_ran = true;
+        } else if let Some(log) = log.as_deref_mut() {
             let mut sink = RecordingSink::new(None, log);
             feed_notes(&mut sink, false);
             DropoutCounters::add(&dropouts.midi_events_dropped, sink.dropped);
@@ -504,6 +561,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     if log.is_some() {
         drop(log);
         track.note_out.mark(ctx.block_serial);
+    }
+    if !stage_ran {
+        track.midi_effects.idle_block(panic_generation);
     }
 
     // The track's clips, played by the engine: song time from the block's wrap

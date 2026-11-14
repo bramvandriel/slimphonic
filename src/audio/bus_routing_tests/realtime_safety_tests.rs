@@ -700,10 +700,11 @@ fn a_panicked_block_leaves_the_extra_outputs_silent() {
     );
 }
 
-/// What runs per block for a MIDI effects chain nothing processes yet
-/// (`EffectChain::idle_block`, muted or not): its slots get their pending
-/// parameter values and a panic's reset is tried, the plugin is never
-/// processed, and none of it allocates or frees.
+/// What runs per block for a MIDI effects chain whose slot has no note
+/// output, on a playing track (the stage passes it by) and a muted one
+/// (`EffectChain::idle_block`): its slots get their pending parameter values
+/// and a panic's reset is tried, the plugin is never processed, and none of
+/// it allocates or frees.
 #[test]
 fn the_per_block_housekeeping_of_an_idle_midi_chain_allocates_nothing() {
     use crate::clap_host::fake_plugin::{fake_effect_sized, FakeState};

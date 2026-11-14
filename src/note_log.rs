@@ -43,10 +43,18 @@ pub struct TapEvent {
     pub a: f32,
     pub b: f32,
     pub offset_frames: u32,
+    /// `LIVE` and `BYPASS`, read by a track's MIDI effects stage; never
+    /// across the sandbox wire.
+    pub flags: u8,
 }
 
 impl TapEvent {
-    /// An event with no note id.
+    /// Played by a person just now (`Instrument::note_on_at`'s `live`).
+    pub const LIVE: u8 = 1;
+    /// Goes around the track's MIDI effects chain, straight to the instrument.
+    pub const BYPASS: u8 = 2;
+
+    /// An event with no note id and no flags.
     pub fn new(kind: TapKind, key: u8, channel: u8, a: f32, offset_frames: u32) -> Self {
         Self {
             kind,
@@ -56,7 +64,24 @@ impl TapEvent {
             a,
             b: 0.0,
             offset_frames,
+            flags: 0,
         }
+    }
+
+    /// The event with `flag` set.
+    pub fn with_flag(self, flag: u8) -> Self {
+        Self {
+            flags: self.flags | flag,
+            ..self
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.flags & Self::LIVE != 0
+    }
+
+    pub fn is_bypass(&self) -> bool {
+        self.flags & Self::BYPASS != 0
     }
 
     /// The note-off that ends a held note at a block's first frame, for a note whose own
@@ -101,6 +126,19 @@ impl TapEvent {
     }
 }
 
+/// Appends `event` to `events` if the log's rule admits it (`note_input::admit` at
+/// `NOTE_OUT_CAPACITY`) and the storage has room, so it never allocates; `false` when refused,
+/// for the caller to count.
+pub fn push_admitted(events: &mut Vec<TapEvent>, event: TapEvent) -> bool {
+    let class = crate::note_input::class_of_tap(&event);
+    let fits = events.len() < events.capacity();
+    let admitted = fits && crate::note_input::admit(events.len(), NOTE_OUT_CAPACITY, class);
+    if admitted {
+        events.push(event);
+    }
+    admitted
+}
+
 /// Puts `log` in time order, events at one frame keeping the order they
 /// were sent in (an off before the on that follows it). Insertion sort:
 /// the log is nearly sorted already and this allocates nothing, which a
@@ -138,16 +176,11 @@ impl NoteList {
 
     /// Appends `event`, or counts it dropped when the list is full.
     pub fn push(&mut self, event: TapEvent) {
-        let class = crate::note_input::class_of_tap(&event);
-        let fits = self.events.len() < self.events.capacity();
-        if fits && crate::note_input::admit(self.events.len(), NOTE_OUT_CAPACITY, class) {
-            self.events.push(event);
-        } else {
+        if !push_admitted(&mut self.events, event) {
             self.dropped = self.dropped.saturating_add(1);
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
     pub fn events(&self) -> &[TapEvent] {
         &self.events
     }
@@ -158,14 +191,12 @@ impl NoteList {
     }
 
     /// Events refused since the last call.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
     pub fn take_dropped(&mut self) -> u32 {
         std::mem::take(&mut self.dropped)
     }
 
     /// Moves `other`'s events, put in time order, and its drop count onto
     /// the end of this list, leaving `other` empty.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
     pub fn append_from(&mut self, other: &mut NoteList) {
         sort_by_offset(&mut other.events);
         for event in other.events.drain(..) {
@@ -200,12 +231,18 @@ impl<'a> RecordingSink<'a> {
     }
 
     fn push(&mut self, event: TapEvent) {
-        let class = crate::note_input::class_of_tap(&event);
-        if crate::note_input::admit(self.log.len(), NOTE_OUT_CAPACITY, class) {
-            self.log.push(event);
-        } else {
+        if !push_admitted(self.log, event) {
             self.dropped += 1;
         }
+    }
+
+    /// `push`, flagged `LIVE` when the call was.
+    fn push_from(&mut self, event: TapEvent, live: bool) {
+        self.push(if live {
+            event.with_flag(TapEvent::LIVE)
+        } else {
+            event
+        });
     }
 }
 
@@ -228,26 +265,32 @@ impl Instrument for RecordingSink<'_> {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.note_on_at(note, velocity, channel, offset_frames, live);
         }
-        self.push(TapEvent::new(
-            TapKind::NoteOn,
-            note,
-            channel,
-            velocity as f32,
-            offset_frames,
-        ));
+        self.push_from(
+            TapEvent::new(
+                TapKind::NoteOn,
+                note,
+                channel,
+                velocity as f32,
+                offset_frames,
+            ),
+            live,
+        );
     }
 
     fn note_off_at(&mut self, note: u8, velocity: u8, channel: u8, offset_frames: u32, live: bool) {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.note_off_at(note, velocity, channel, offset_frames, live);
         }
-        self.push(TapEvent::new(
-            TapKind::NoteOff,
-            note,
-            channel,
-            velocity as f32,
-            offset_frames,
-        ));
+        self.push_from(
+            TapEvent::new(
+                TapKind::NoteOff,
+                note,
+                channel,
+                velocity as f32,
+                offset_frames,
+            ),
+            live,
+        );
     }
 
     fn note_expression_at(
@@ -271,7 +314,7 @@ impl Instrument for RecordingSink<'_> {
             offset_frames,
         );
         event.note_id = note_id;
-        self.push(event);
+        self.push_from(event, live);
     }
 
     fn control_change(&mut self, cc: u8, value: u8) {
@@ -311,26 +354,32 @@ impl Instrument for RecordingSink<'_> {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.control_change_at(cc, value, channel, offset_frames, live);
         }
-        self.push(TapEvent::new(
-            TapKind::ControlChange,
-            cc,
-            channel,
-            value as f32,
-            offset_frames,
-        ));
+        self.push_from(
+            TapEvent::new(
+                TapKind::ControlChange,
+                cc,
+                channel,
+                value as f32,
+                offset_frames,
+            ),
+            live,
+        );
     }
 
     fn pitch_bend_at(&mut self, value_14bit: u16, channel: u8, offset_frames: u32, live: bool) {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.pitch_bend_at(value_14bit, channel, offset_frames, live);
         }
-        self.push(TapEvent::new(
-            TapKind::PitchBend,
-            0,
-            channel,
-            value_14bit as f32,
-            offset_frames,
-        ));
+        self.push_from(
+            TapEvent::new(
+                TapKind::PitchBend,
+                0,
+                channel,
+                value_14bit as f32,
+                offset_frames,
+            ),
+            live,
+        );
     }
 
     /// Not a renderer: the engine renders the real instrument itself.

@@ -22,6 +22,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/frozen_tests.rs` | Test-only: the frozen player inside `render_track`: what a frozen track plays and skips, its latency, its way back. |
 | `audio/bus_routing_tests/graph_fixture.rs` | Test-only: a seeded random track graph (buses, cycles, sidechains, automation, MIDI route) for the golden digests of the mix. |
 | `audio/bus_routing_tests/graph_model.rs` | Test-only: a list-scheduling model of the track graph on several threads, fed with measured per-track costs. |
+| `audio/bus_routing_tests/midi_stage_tests.rs` | Test-only: a track's MIDI effects stage in the callback: transposed notes at their offsets, slot order, the pass-through slots, bypass-flagged events merged, live flags, missed locks, the log after the chain (no instrument, frozen), mute, no allocation, parallel equals serial. |
 | `audio/bus_routing_tests/midi_capture_tests.rs` | Test-only: the audio-thread capture of live MIDI events for the recorder (lane and song beat). |
 | `audio/bus_routing_tests/note_expression_tests.rs` | Test-only: placed notes' expressions and release velocity on their way to the instrument. |
 | `audio/bus_routing_tests/automation_tests.rs` | Test-only: automation through the callback: clip-bound lanes, user overrides, plugin-parameter targets, knob tapers. |
@@ -59,6 +60,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `note_input.rs` | `NoteInput`: a slot's cross-block delay queue that puts incoming notes on the slot's own clock, and the held notes it must end. |
 | `audio/bus_routing_tests/note_log_tests.rs` | Test-only: the per-track note log: contents, gating, a missed lock, overflow, no allocation. |
 | `audio/bus_routing_tests/note_alignment_tests.rs` | Test-only: a vocoder-shaped fake behind latency gets audio, sidechain and notes in the same frame; stop, mute, route, latency and bypass end held notes. |
+| `audio/midi_stage.rs` | A track's MIDI effects stage: the block's notes collected, split on `BYPASS`, run through the MIDI chain (`EffectChain::process_notes`), merged and replayed into the instrument and the note log; `MidiStageScratch`, one per task scratch. |
 | `audio/clip_player.rs` | The clip player: `ClipSchedule`, `ScheduledClip`, `play_block`, the per-track `PlayerState`; a Sample or Recording track's clips played by the engine. |
 | `audio/frozen.rs` | `FrozenAudio`: a rendered buffer a frozen track plays at its dry or wet tap, with `copy_block`. |
 | `audio/track_render.rs` | One or more tracks' dry or wet signal rendered to song-aligned files, and `crop_track_render` (the base of Freeze and Bake). |
