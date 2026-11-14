@@ -220,7 +220,8 @@ impl SlimphonicApp {
             crate::midi_clip::MidiAutomationTarget,
         )> = Vec::new();
         let snap_enabled = &mut self.snap_enabled;
-        let piano_keys_held = &mut self.piano_keys_held;
+        let piano_keys_held = &mut self.piano_roll_windows.keys_held;
+        let modes = &mut self.piano_roll_windows.modes;
         let window_placements = &mut self.window_placements;
         let mut drawn_ids: Vec<u64> = Vec::new();
         // The computer keyboard plays from a focused piano roll as from an instrument window;
@@ -353,6 +354,7 @@ impl SlimphonicApp {
                         })
                         .map(|t| t.note_names_cached())
                         .unwrap_or_default();
+                    let mode = modes.entry(midi_id).or_default();
                     let panel_result = piano_roll::draw_panel(
                         ui,
                         clip,
@@ -368,6 +370,7 @@ impl SlimphonicApp {
                         note_key,
                         project_key,
                         snap_enabled,
+                        mode,
                         |note| lit.iter().any(|h| h.is_note_active(note)),
                         move |pitch, vel| {
                             for t in &preview_tracks_on {
@@ -448,13 +451,18 @@ impl SlimphonicApp {
         self.computer_keys.keyboard_feed.absorb(keys);
         // A key held in a window that closed, or whose clip is gone, would
         // otherwise ring forever.
-        self.piano_keys_held.retain(|id, (tracks, pitch)| {
+        let windows = &mut self.piano_roll_windows;
+        windows.keys_held.retain(|id, (tracks, pitch)| {
             let keep = drawn_ids.contains(id) && !closed_ids.contains(id);
             if !keep {
                 tracks.iter().for_each(|t| t.note_off(*pitch));
             }
             keep
         });
+        // A window opened again starts in Edit.
+        windows
+            .modes
+            .retain(|id, _| drawn_ids.contains(id) && !closed_ids.contains(id));
         // Applied after the loop, via the no-undo-entry path.
         for (id, name) in renames {
             self.live_rename_midi_clip(id, &name);

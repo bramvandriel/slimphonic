@@ -1427,10 +1427,8 @@ struct SlimphonicApp {
     clip_play_parked: Option<u64>,
     /// A Groovebox window's pattern playing in a loop (`app_groovebox_play.rs`).
     groovebox_play: Option<app_groovebox_play::GrooveboxPlay>,
-    /// Per open piano roll (by clip id), the key-column key the mouse
-    /// holds and the track that got its note-on, so the note-off reaches
-    /// the same instrument (see `app_clip_preview::step_held_piano_key`).
-    piano_keys_held: std::collections::HashMap<u64, (Vec<Arc<audio::TrackHandle>>, u8)>,
+    /// The open piano roll windows' own state: held key-column keys, modes.
+    piano_roll_windows: app_state::PianoRollWindows,
     /// When any instrument GUI was last destroyed, for the recreate
     /// cooldown in `ui/effects_ui.rs`. Global, not per track: plugins
     /// share driver state (Vital's crash was inside the GPU driver).
@@ -1697,7 +1695,7 @@ impl SlimphonicApp {
             clip_play: None,
             clip_play_parked: None,
             groovebox_play: None,
-            piano_keys_held: std::collections::HashMap::new(),
+            piano_roll_windows: Default::default(),
             any_gui_destroyed_at: None,
             midi_library: Vec::new(),
             sample_library: Vec::new(),

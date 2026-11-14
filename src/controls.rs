@@ -1,7 +1,8 @@
 //! The control scheme (`plans/20261019.ControlSchemes.md`): which modifier
 //! bypasses snap, which one copies on a drag, which one adds to the
 //! selection, what a right-click on a placed item does, and how a name is
-//! renamed with the mouse, and whether a double-click deletes a note. Six choices; everything else a pane needs is a
+//! renamed with the mouse, whether a double-click deletes a note, and which modifier lets a
+//! piano roll paint drag follow the pointer's row. Seven choices; everything else a pane needs is a
 //! query on them (`snap`, `copy_drag`, `click_mods`, `rmb_on_item`, ...), so
 //! no call site reads `modifiers.alt` itself and a preset changes every
 //! gesture at once. Read everywhere through [`current`], the way the theme's
@@ -192,9 +193,10 @@ pub(crate) enum Intention {
     Eraser,
     ValueDrag,
     NoteDoubleClick,
+    PaintFollow,
 }
 
-/// The six choices. Always valid: see the module doc for the rules the
+/// The seven choices. Always valid: see the module doc for the rules the
 /// setters keep.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Controls {
@@ -204,6 +206,9 @@ pub(crate) struct Controls {
     rmb: RmbAction,
     rename: RenameGesture,
     note_double_click: NoteDoubleClick,
+    /// Held during a piano roll paint drag, each new note lands on the pointer's row instead
+    /// of the row the drag began on.
+    paint_follow: Modifier,
     /// The user confirmed Alt+mouse reaches the app (the desktop's
     /// window-move binding was changed); only read on Linux.
     alt_mouse_ok: bool,
@@ -296,6 +301,8 @@ impl Controls {
             rmb,
             rename,
             note_double_click,
+            // No DAW we model binds it: Shift in every column.
+            paint_follow: Modifier::Shift,
             alt_mouse_ok: false,
             picked: preset,
         }
@@ -355,6 +362,9 @@ impl Controls {
     }
     pub(crate) fn note_double_click(&self) -> NoteDoubleClick {
         self.note_double_click
+    }
+    pub(crate) fn paint_follow(&self) -> Modifier {
+        self.paint_follow
     }
     pub(crate) fn alt_mouse_ok(&self) -> bool {
         self.alt_mouse_ok
@@ -434,6 +444,13 @@ impl Controls {
         self.edited(|c| c.note_double_click = action);
     }
 
+    pub(crate) fn set_paint_follow(&mut self, m: Modifier) {
+        if !self.press_modifier_available(m) {
+            return;
+        }
+        self.edited(|c| c.paint_follow = m);
+    }
+
     /// Ticking or unticking re-repairs a lit preset from its own column, so
     /// it gets its Alt back (or loses it again); other schemes are repaired
     /// where they stand.
@@ -466,6 +483,7 @@ impl Controls {
         RmbAction,
         RenameGesture,
         NoteDoubleClick,
+        Modifier,
     ) {
         (
             self.precision,
@@ -474,6 +492,7 @@ impl Controls {
             self.rmb,
             self.rename,
             self.note_double_click,
+            self.paint_follow,
         )
     }
 
@@ -496,6 +515,9 @@ impl Controls {
             }
             if self.select == Modifier::Alt {
                 self.select = Modifier::Ctrl;
+            }
+            if self.paint_follow == Modifier::Alt {
+                self.paint_follow = Modifier::Shift;
             }
         }
         if self.copy == self.precision {
@@ -627,6 +649,11 @@ impl Controls {
         self.select.held(mods)
     }
 
+    /// A piano roll paint drag lays its next note on the pointer's row. Read every frame.
+    pub(crate) fn paint_follows(&self, mods: &egui::Modifiers) -> bool {
+        self.paint_follow.held(mods)
+    }
+
     /// What a right-click on a placed item does now: the chosen action, or
     /// the other one with Shift held.
     pub(crate) fn rmb_on_item(&self, mods: &egui::Modifiers) -> RmbAction {
@@ -681,6 +708,9 @@ impl Controls {
                 NoteDoubleClick::Delete => "double-click".to_string(),
                 NoteDoubleClick::Nothing => "double-click (off in this scheme)".to_string(),
             },
+            Intention::PaintFollow => {
+                format!("hold {} while painting", self.paint_follow.label())
+            }
             Intention::Eraser => match self.rmb {
                 RmbAction::Delete => "right-drag".to_string(),
                 RmbAction::Menu => "Shift+right-drag".to_string(),
@@ -708,6 +738,7 @@ pub(crate) fn shortcut_keys(keys: &str) -> String {
             scheme.describe(Intention::Eraser)
         ),
         "{menu}" => capitalized(&scheme.describe(Intention::ItemMenu)),
+        "{paint_follow}" => capitalized(&scheme.describe(Intention::PaintFollow)),
         "{fine_nudge}" => format!("{} + Left / Right", scheme.precision().label()),
         other => other.to_string(),
     }
@@ -730,6 +761,7 @@ static CURRENT: RwLock<Controls> = RwLock::new(Controls {
     rmb: RmbAction::Delete,
     rename: RenameGesture::ShiftClick,
     note_double_click: NoteDoubleClick::Nothing,
+    paint_follow: Modifier::Shift,
     alt_mouse_ok: false,
     picked: Preset::Slimphonic,
 });
@@ -777,6 +809,9 @@ pub(crate) struct ControlsSetting {
     /// Absent in a file from before the row existed: the saved preset's own value then.
     #[serde(default)]
     pub note_double_click: Option<String>,
+    /// Absent in a file from before the row existed: Shift then.
+    #[serde(default)]
+    pub paint_follow: Option<String>,
     #[serde(default)]
     pub alt_mouse_ok: bool,
 }
@@ -791,6 +826,7 @@ impl Controls {
             rmb: self.rmb.id().to_string(),
             rename: self.rename.id().to_string(),
             note_double_click: Some(self.note_double_click.id().to_string()),
+            paint_follow: Some(self.paint_follow.id().to_string()),
             alt_mouse_ok: self.alt_mouse_ok,
         }
     }
@@ -811,6 +847,11 @@ impl Controls {
                 "controls.note_double_click",
                 s.note_double_click.as_deref(),
                 Controls::preset_unrepaired(picked).note_double_click,
+            ),
+            paint_follow: stored_choice(
+                "controls.paint_follow",
+                s.paint_follow.as_deref(),
+                base.paint_follow,
             ),
             alt_mouse_ok: s.alt_mouse_ok,
             picked,
@@ -844,7 +885,8 @@ mod tests {
         if !c.alt_press_usable()
             && (c.precision == Modifier::Alt
                 || c.copy == Modifier::Alt
-                || c.select == Modifier::Alt)
+                || c.select == Modifier::Alt
+                || c.paint_follow == Modifier::Alt)
         {
             return Err("Alt offered for a role on a reserving desktop".to_string());
         }
@@ -1236,6 +1278,7 @@ mod tests {
             rmb: "delete".into(),
             rename: "shift-click".into(),
             note_double_click: None,
+            paint_follow: Some("nope".into()),
             alt_mouse_ok: false,
         };
         let c = Controls::from_setting(&bad);
@@ -1243,9 +1286,48 @@ mod tests {
         assert_eq!(c.precision(), Modifier::Ctrl);
         assert_ne!(c.copy(), Modifier::Ctrl);
         assert_eq!(c.rename(), RenameGesture::DoubleClick);
+        assert_eq!(
+            c.paint_follow(),
+            Modifier::Shift,
+            "an unknown id falls back"
+        );
         let json = serde_json::to_string(&Controls::default().to_setting()).unwrap();
         let parsed: ControlsSetting = serde_json::from_str(&json).unwrap();
         assert_eq!(Controls::from_setting(&parsed), Controls::default());
+    }
+
+    #[test]
+    fn paint_follows_the_paint_follow_modifier_and_round_trips() {
+        let mut c = Controls::default();
+        assert_eq!(c.paint_follow(), Modifier::Shift);
+        assert!(c.paint_follows(&mods(true, false, false)));
+        assert!(!c.paint_follows(&mods(false, true, false)));
+        assert_eq!(
+            c.describe(Intention::PaintFollow),
+            "hold Shift while painting"
+        );
+        c.set_paint_follow(Modifier::Ctrl);
+        assert!(c.paint_follows(&mods(false, true, false)));
+        assert_eq!(c.preset_of(), Preset::Custom, "a hand edit");
+        let back = Controls::from_setting(&c.to_setting());
+        assert_eq!(back, c);
+        // Alt only where the desktop lets it through.
+        c.set_paint_follow(Modifier::Alt);
+        assert_eq!(c.paint_follow() == Modifier::Alt, !ALT_MOUSE_RESERVED_HERE);
+        let mut ok = Controls::default();
+        ok.set_alt_mouse_ok(true);
+        ok.set_paint_follow(Modifier::Alt);
+        assert_eq!(ok.paint_follow(), Modifier::Alt);
+        ok.set_alt_mouse_ok(false);
+        valid(&ok).unwrap();
+        // A file from before the row: Shift.
+        let json = r#"{"preset":"slimphonic","precision":"shift","copy":"ctrl","select":"ctrl",
+            "rmb":"delete","rename":"shift-click"}"#;
+        let parsed: ControlsSetting = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            Controls::from_setting(&parsed).paint_follow(),
+            Modifier::Shift
+        );
     }
 
     #[test]

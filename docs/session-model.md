@@ -31,6 +31,7 @@ Paths are relative to `src/`.
 | `app_state/status_line_tests.rs` | Test-only: an Info fades and goes, an Error stays, a newer notice restarts the time. |
 | `app_state/perf_readouts.rs` | `PerfReadouts`: the watchdog heartbeat, real-time warning state, restart notice, worker count and the CPU dropdown's averages and memory reading. |
 | `app_state/performed_notes.rs` | `PerformedNotes`: performed notes kept between frames: each open piano roll's played view (by clip, rebuilt on its `expansion_key`, pass or bar length) and the song build's placement memo (`PlacementBuild`, keyed on instance id and placement + clip hash, holding only the last build's placements). |
+| `app_state/piano_roll_windows.rs` | `PianoRollWindows`: each open piano roll window's own state, by clip id: the key-column key the mouse holds (`keys_held`) and its mode (`modes`, Edit or Paint; dropped when the window closes, so it opens in Edit). |
 | `app_state/autosave.rs` | `AutosaveState`, `SaveTier`, `StateOwner`: the pair each tier last wrote, the quiet (5 s) and cap (60 s) timers, `due`, the state files of the last Full or Manual write, the last failure, the revision. |
 | `app_session_marker.rs` | The session marker's owner: writes it when the project home changes (open, Save As, New, the first write into the hidden folder), removes it on a clean quit, reopens a crashed session's project at start, refuses a folder another live window has open. |
 | `app_session_marker_tests.rs` | Test-only: reopen after a crash, live and stale markers (boot id), the crash-loop guard, the refusal, the lazy folder, the clean quit. |
@@ -144,7 +145,7 @@ Paths are relative to `src/`.
 | `clip_placement.rs` | The one shape every placed clip shares: `Placement`, the `PlacedClip` trait, snapping and length rules. |
 | `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup (`KeyboardLayout`: root, scale and the octave the Z row starts in, default 4, and `spelling`: Plain sharps by default or ByKey, all set in the picker; root and scale are the project's key, octave and spelling saved in settings, composed by `SlimphonicApp::keyboard_layout()`; `note_key()` is the one place note names read it) and held-key tracking. |
 | `keyboard_chord_tests.rs` | Test-only: the computer keyboard's chord path end to end, egui key events in, live events on the target track out. |
-| `controls.rs` | The control scheme (see "Controls"): five choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
+| `controls.rs` | The control scheme (see "Controls"): seven choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
 | `clip_mix.rs` | `resolve_clips`: the one rule for what each Sample or Recording clip plays (audible span, fades, crossfade law, declick, covered clips); the Tracks lane and the engine both read it. |
 | `decoded_audio.rs` | `DecodedAudioCache` (device-rate buffers shared by freeze and the clip player) and `ClipDecodeWorker`. |
 | `edit_history.rs` | A per-editor undo/redo over whole-state snapshots, shared by the piano roll and the automation editor. |
@@ -1303,13 +1304,15 @@ other), the rename gesture (*Shift+click* or *double-click*; F2 and
 Ctrl+R rename in every scheme, as does an item's menu) and *double-click a note*
 (*Delete* in the Ableton preset only, else *Nothing*; piano roll notes only, by
 `list_click` so both clicks hit the same note, and only a note that existed before
-the first press). Presets spell the
+the first press) and the *paint follow* modifier (Shift in every preset; held during a piano
+roll Paint drag, each new note lands on the pointer's row instead of the row the drag began
+on, `paint_follows`, read every frame). Presets spell the
 habits of Slimphonic (the default: Shift, Ctrl, Ctrl, delete, Shift+click),
 Ableton, FL Studio, Bitwig and Cubase; any edited row is Custom. The setters
 keep the rules: precision and copy differ (picking a taken key swaps), Shift
 never both renames and toggles (Shift+click rename gives way to double-click
-while Shift selects), and on Linux Alt stays off all three
-modifier rows (precision, copy, select; a preset's Alt precision gets the
+while Shift selects), and on Linux Alt stays off all four
+modifier rows (precision, copy, select, paint follow; a preset's Alt precision gets the
 permutation substitute) until the user ticks "Alt with the mouse works on this
 desktop", because the desktop's window-move grab eats Alt+press. The
 precision modifier also picks the fine nudge: Left/Right move selected

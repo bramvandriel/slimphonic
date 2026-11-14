@@ -204,7 +204,7 @@ fn the_grid_is_as_wide_as_before_the_pane_at_the_default_window_size() {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(700.0, WINDOW_SIZE.y),
+            egui::vec2(WINDOW_SIZE.x, WINDOW_SIZE.y),
         )),
         ..Default::default()
     };
@@ -1105,7 +1105,7 @@ fn reset_centre_shows_only_with_a_stored_centre_and_clears_it_as_one_undo_step()
 
 #[test]
 fn performance_sits_right_of_ghost_notes_at_the_windows_right_edge_at_two_window_widths() {
-    for width in [700.0, 1200.0] {
+    for width in [WINDOW_SIZE.x, 1200.0] {
         let mut clip = MidiClip::new(1, "P".to_string());
         let mut h = Harness::with(crate::fonts::context(), egui::vec2(width, 560.0));
         h.frame(&mut clip, Vec::new());
@@ -1191,11 +1191,11 @@ fn the_window_grows_by_the_pane_when_it_appears_and_shrinks_when_it_hides_once_e
 
 #[test]
 fn a_window_opens_wider_only_when_its_clips_performance_is_on() {
-    assert_eq!(window_size(false), egui::vec2(700.0, 560.0));
+    assert_eq!(window_size(false), egui::vec2(820.0, 560.0));
     assert_eq!(
         window_size(true),
         egui::vec2(
-            700.0 + performance_pane::PANE_WIDTH + performance_pane::SEPARATOR_WIDTH,
+            820.0 + performance_pane::PANE_WIDTH + performance_pane::SEPARATOR_WIDTH,
             560.0
         )
     );

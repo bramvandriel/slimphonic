@@ -18,13 +18,21 @@ current binding, this file the Slimphonic defaults.
 | Ctrl + Scroll | Zoom the timeline |
 | Middle-drag | Pan the timeline |
 
+## Modes
+
+| Shortcut | Function |
+| -------- | -------- |
+| 1 | Edit: a drag on empty space box-selects |
+| 2 | Paint: a drag on empty space lays notes back to back, each with the length and velocity of the last clicked or edited note, on the row the drag began on; a note of that pitch in the way is skipped, never removed |
+| Paint follow modifier while painting (Shift by default) | Paint each new note on the row under the pointer |
+
 ## Selecting notes
 
 | Shortcut | Function |
 | -------- | -------- |
 | Click | Select a note, clearing any other selection |
 | Selection modifier + Click (Ctrl by default) | Toggle into / out of selection |
-| Drag empty space | Box-select notes |
+| Drag empty space | In Edit: box-select notes |
 | Ctrl + A | Select all notes |
 
 ## Copy & paste

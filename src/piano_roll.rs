@@ -46,11 +46,19 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Modes",
+        &[
+            ("1", "Edit: a drag on empty space box-selects"),
+            ("2", "Paint: a drag on empty space lays notes back to back, each with the length and velocity of the last clicked or edited note, on the row the drag began on; a note of that pitch in the way is skipped, never removed"),
+            ("{paint_follow}", "Paint each new note on the row under the pointer"),
+        ],
+    ),
+    (
         "Selecting notes",
         &[
             ("Click", "Select a note, clearing any other selection"),
             ("{select}", "Toggle one note into/out of the selection"),
-            ("Drag empty space", "Box-select every note whose start falls inside"),
+            ("Drag empty space", "In Edit: box-select every note whose start falls inside"),
             ("Ctrl + A", "Select all notes"),
         ],
     ),
@@ -102,15 +110,55 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     ("Help", &[("F1", "Show/hide this shortcut list"), ("Esc", "Close this shortcut list")]),
 ];
 
+/// What a primary drag on the note grid's empty space does; a press on a note does the same
+/// in every mode. Not saved: every piano roll opens in Edit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PianoRollMode {
+    /// A drag on empty space draws a selection box.
+    #[default]
+    Edit,
+    /// A drag on empty space lays notes back to back (`edit_ops::paint_slots`).
+    Paint,
+}
+
+impl PianoRollMode {
+    /// The toolbar's order, which is also the number keys' (1, 2).
+    pub(crate) const ALL: [PianoRollMode; 2] = [PianoRollMode::Edit, PianoRollMode::Paint];
+
+    fn label(self) -> &'static str {
+        match self {
+            PianoRollMode::Edit => "Edit",
+            PianoRollMode::Paint => "Paint",
+        }
+    }
+
+    fn key(self) -> egui::Key {
+        match self {
+            PianoRollMode::Edit => egui::Key::Num1,
+            PianoRollMode::Paint => egui::Key::Num2,
+        }
+    }
+
+    fn hover_text(self) -> &'static str {
+        match self {
+            PianoRollMode::Edit => "Edit (1): a drag on empty space selects the notes it boxes",
+            PianoRollMode::Paint => {
+                "Paint (2): a drag on empty space lays notes back to back with the length and \
+                 velocity of the last clicked or edited note"
+            }
+        }
+    }
+}
+
 /// The F1 shortcut help from `SHORTCUTS`, the window every editor shares
 /// (`widgets::shortcuts_window`).
 fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
     crate::ui::shortcuts_window(ctx, "piano_roll", "Piano Roll Shortcuts", open, SHORTCUTS);
 }
 
-/// The piano roll window's inner size without the performance pane: 700 px for the grid and
-/// its key column.
-pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(700.0, 560.0);
+/// The piano roll window's inner size without the performance pane: 820 px for the grid and
+/// its key column, as wide as the toolbar needs with its mode pills.
+pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(820.0, 560.0);
 
 /// How much wider the window is while the performance pane shows: the pane and its line.
 const PANE_EXTRA_WIDTH: f32 = performance_pane::PANE_WIDTH + performance_pane::SEPARATOR_WIDTH;
@@ -345,9 +393,70 @@ enum DragState {
     /// mid-drag never jumps the value.
     Value {
         originals: Vec<MidiNote>,
+        /// The grabbed note: its velocity becomes the default when the drag set velocity.
+        anchor_id: u64,
         axis: Option<DragAxis>,
         raw: f32,
     },
+    /// Paint mode's drag from empty space, laying notes back to back.
+    Paint(PaintDrag),
+}
+
+/// A paint drag: notes `length` long from `first_start`, slot by slot as the pointer reaches
+/// them (`edit_ops::paint_slots`); its one undo step is taken at the press.
+#[derive(Clone)]
+struct PaintDrag {
+    first_start: f32,
+    length: f32,
+    velocity: u8,
+    /// The row the drag began on, where every note lands unless the paint-follow modifier
+    /// is held.
+    row: u8,
+    /// Every slot reached so far, painted or skipped, so none is filled later on another row.
+    visited: Vec<i32>,
+}
+
+impl PaintDrag {
+    /// Paints the slots reached with the pointer at `pointer_beat` onto `row`, each free of
+    /// that row's notes (`range`: the clip's beats). Whether any note was painted.
+    fn paint_to(
+        &mut self,
+        pointer_beat: f32,
+        row: u8,
+        range: (f32, f32),
+        notes: &mut Vec<MidiNote>,
+        next_note_id: &mut u64,
+    ) -> bool {
+        let row_notes: Vec<(f32, f32)> = notes
+            .iter()
+            .filter(|n| n.note == row)
+            .map(|n| (n.start_beat, n.length_beats))
+            .collect();
+        let slots = paint_slots(
+            self.first_start,
+            self.length,
+            pointer_beat,
+            range,
+            &self.visited,
+            &row_notes,
+        );
+        let mut painted = false;
+        for slot in slots {
+            self.visited.push(slot.index);
+            if slot.paint {
+                place_note(
+                    notes,
+                    next_note_id,
+                    row,
+                    slot.start,
+                    self.length,
+                    self.velocity,
+                );
+                painted = true;
+            }
+        }
+        painted
+    }
 }
 
 /// Velocity moves one step per this many pixels, fine ones slower by `FINE_DIVISOR`.
@@ -388,12 +497,13 @@ pub struct PanelResult {
 const PREVIEW_HOLD_SECS: f64 = 0.35;
 
 /// The top toolbar: the clip's name field, the shortcuts help (button and
-/// F1), Grid/Snap, undo/redo, the ghost-notes toggle and, at the window's
+/// F1), Grid/Snap, the mode pills, undo/redo, the ghost-notes toggle and, at the window's
 /// right edge, the Performance toggle.
 fn draw_toolbar(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
     snap_enabled: &mut bool,
+    mode: &mut PianoRollMode,
     result: &mut PanelResult,
 ) {
     let MidiClip {
@@ -413,8 +523,8 @@ fn draw_toolbar(
         ui.label("Name");
         let mut output = None;
         crate::ui::flat_field(ui, |ui| {
-            // Narrow enough that the toolbar, Performance at its right end, fits the 700 px
-            // window without the pane.
+            // Narrow enough that the toolbar, Performance at its right end, fits the
+            // `WINDOW_SIZE` window without the pane.
             let shown = egui::TextEdit::singleline(&mut *name_edit)
                 .desired_width(120.0)
                 .show(ui);
@@ -451,6 +561,8 @@ fn draw_toolbar(
         // also handles Ctrl+Z / Ctrl+Y for this window. The step is taken
         // once the toolbar lets go of the clip (`MidiClip::step_history`).
         grid_snap_controls(ui, "piano_roll_grid", grid_division, snap_enabled);
+        ui.separator();
+        draw_mode_pills(ui, mode);
         history_step = undo_redo_request(ui, history.can_undo(), history.can_redo(), true);
         ui.separator();
         let ghost = crate::ui::pill_toggle(ui, "Ghost notes", *show_ghost_notes);
@@ -489,6 +601,25 @@ fn draw_toolbar(
     }
 }
 
+/// One pill per mode, the current one lit, side by side as one group.
+fn draw_mode_pills(ui: &mut egui::Ui, mode: &mut PianoRollMode) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for m in PianoRollMode::ALL {
+            let pill = crate::ui::pill_toggle(ui, m.label(), *mode == m);
+            #[cfg(test)]
+            performance_pane::test_geometry::note(
+                ui.ctx(),
+                &format!("mode_{}", m.label()),
+                pill.rect,
+            );
+            if pill.on_hover_text(m.hover_text()).clicked() {
+                *mode = m;
+            }
+        }
+    });
+}
+
 /// The editing shortcuts that act on the selection without the mouse:
 /// select all, delete, copy/cut/paste, duplicate, quantize, glue,
 /// legato, chop, ghost toggle, and arrow-key pitch/time nudges (which
@@ -497,6 +628,7 @@ fn draw_toolbar(
 fn handle_edit_shortcuts(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
+    mode: &mut PianoRollMode,
     meter: TimeSignature,
     now: f64,
     sounding: &mut Vec<u8>,
@@ -518,6 +650,16 @@ fn handle_edit_shortcuts(
     // otherwise delete the selection, the arrows would nudge it.
     if ui.ctx().egui_wants_keyboard_input() {
         return;
+    }
+    // The number row picks the mode; the computer keyboard plays only the letter rows.
+    let picked = ui.input(|i| {
+        let plain = !i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift;
+        PianoRollMode::ALL
+            .into_iter()
+            .find(|m| plain && i.key_pressed(m.key()))
+    });
+    if let Some(m) = picked {
+        *mode = m;
     }
     let (
         select_all,
@@ -957,6 +1099,7 @@ struct NoteGridCtx<'a> {
     loop_start: f32,
     loop_end: f32,
     snap_enabled: &'a mut bool,
+    mode: PianoRollMode,
     /// A value drag switches it to the lane of the value it changes.
     lower_lane: &'a mut LowerLane,
     content_width: f32,
@@ -1001,6 +1144,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         loop_start,
         loop_end,
         snap_enabled,
+        mode,
         lower_lane,
         content_width,
         view,
@@ -1184,6 +1328,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     };
     let hit_test =
         |pos: egui::Pos2, notes: &[MidiNote]| notes.iter().position(|n| note_rect(n).contains(pos));
+    // Where a paint drag may lay a note: the grid's whole span, as a click may place one.
+    let clip_range = (0.0, grid_bars as f32 * meter.bar_beats());
 
     // Ghost notes: drawn first, outline-only, never hit-tested.
     if *show_ghost_notes {
@@ -1445,6 +1591,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                                 .filter(|nn| resize_ids.contains(&nn.id))
                                 .cloned()
                                 .collect(),
+                            anchor_id: n.id,
                             axis: None,
                             raw: 0.0,
                         }
@@ -1493,6 +1640,40 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     };
                     ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(state)));
                     select_box.cancel(ui.ctx());
+                } else if mode == PianoRollMode::Paint {
+                    // Empty space in Paint: the first note on the snapped press beat and the
+                    // pressed row, the whole drag one undo step that also drops the selection,
+                    // as a click's placement does.
+                    select_box.cancel(ui.ctx());
+                    push_undo(notes, selected_notes, history);
+                    selected_notes.clear();
+                    let snap_on =
+                        ui.input(|i| crate::controls::current().snap(*snap_enabled, &i.modifiers));
+                    let first_start = crate::span_edit::snap_place(
+                        view.x_to_beat(grid_rect, pos.x),
+                        SnapGrid::new(*grid_division, meter),
+                        snap_on,
+                    )
+                    .max(0.0);
+                    let row = y_to_note(pos.y);
+                    let mut paint = PaintDrag {
+                        first_start,
+                        length: *default_length,
+                        velocity: *default_velocity,
+                        row,
+                        visited: Vec::new(),
+                    };
+                    if paint.paint_to(first_start, row, clip_range, notes, next_note_id) {
+                        apply_preview(
+                            &[row],
+                            paint.velocity,
+                            sounding,
+                            &mut preview_note_on,
+                            &mut preview_note_off,
+                        );
+                        *release_at = now + PREVIEW_HOLD_SECS;
+                    }
+                    ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(DragState::Paint(paint))));
                 } else {
                     // Empty space: start a box-select instead of
                     // moving/resizing anything.
@@ -1561,6 +1742,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 now,
             );
             ui.memory_mut(|m| m.data.insert_temp(scrolled_id, scrolled));
+            // The note just edited sets the velocity the next placed note gets.
+            if let Some(n) = notes.iter().find(|n| n.id == hovered) {
+                *default_velocity = n.velocity;
+            }
         }
     }
 
@@ -1599,6 +1784,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     }
                     DragState::Value {
                         originals,
+                        anchor_id,
                         axis,
                         raw,
                     } => {
@@ -1636,12 +1822,34 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                                     drag_id,
                                     Some(DragState::Value {
                                         originals,
+                                        anchor_id,
                                         axis: Some(picked),
                                         raw,
                                     }),
                                 )
                             });
                         }
+                    }
+                    // Every slot the pointer reaches, on the starting row or, with the
+                    // paint-follow modifier held, the row under the pointer.
+                    DragState::Paint(mut paint) => {
+                        let follow =
+                            ui.input(|i| crate::controls::current().paint_follows(&i.modifiers));
+                        let row = if follow { y_to_note(cur.y) } else { paint.row };
+                        let beat = view.x_to_beat(grid_rect, cur.x);
+                        if paint.paint_to(beat, row, clip_range, notes, next_note_id) {
+                            apply_preview(
+                                &[row],
+                                paint.velocity,
+                                sounding,
+                                &mut preview_note_on,
+                                &mut preview_note_off,
+                            );
+                            *release_at = now + PREVIEW_HOLD_SECS;
+                        }
+                        ui.memory_mut(|m| {
+                            m.data.insert_temp(drag_id, Some(DragState::Paint(paint)))
+                        });
                     }
                     // Leans toward a clean time or pitch move, re-decided every
                     // frame while close to an axis; past `AXIS_LOCK_RATIO` both
@@ -1734,7 +1942,18 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     *default_length = n.length_beats;
                 }
             }
-            Some(DragState::Value { originals, .. }) => {
+            Some(DragState::Value {
+                originals,
+                anchor_id,
+                axis,
+                ..
+            }) => {
+                // A velocity drag's grabbed note sets the velocity the next placed note gets.
+                if matches!(axis, Some(DragAxis::Vertical)) {
+                    if let Some(n) = notes.iter().find(|n| n.id == anchor_id) {
+                        *default_velocity = n.velocity;
+                    }
+                }
                 let mut before = Vec::clone(notes);
                 restore_notes(&mut before, &originals);
                 if before != **notes {
@@ -1813,7 +2032,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 };
                 let double = crate::ui::list_click::list_click(ui, target, &response).is_double();
                 if let Some(idx) = hit {
+                    // The last clicked note sets what the next placed or painted note gets.
                     *default_length = notes[idx].length_beats;
+                    *default_velocity = notes[idx].velocity;
                     let id = notes[idx].id;
                     if double
                         && !toggle_held
@@ -1848,17 +2069,14 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         let note = y_to_note(pos.y);
         push_undo(notes, selected_notes, history);
         selected_notes.clear();
-        let id = *next_note_id;
-        *next_note_id += 1;
-        notes.push(MidiNote {
-            id,
+        place_note(
+            notes,
+            next_note_id,
             note,
-            start_beat: beat,
-            length_beats: *default_length,
-            velocity: *default_velocity,
-            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
-            expressions: Vec::new(),
-        });
+            beat,
+            *default_length,
+            *default_velocity,
+        );
         apply_preview(
             &[note],
             *default_velocity,
@@ -2875,6 +3093,8 @@ pub fn draw_panel(
     // The same persistent Snap toggle as the main timeline, by mutable
     // reference so the toolbar button flips the shared state.
     snap_enabled: &mut bool,
+    // This window's mode (`PianoRollMode`), kept by the caller per open window.
+    mode: &mut PianoRollMode,
     is_note_active: impl Fn(u8) -> bool,
     mut preview_note_on: impl FnMut(u8, u8),
     mut preview_note_off: impl FnMut(u8),
@@ -2898,7 +3118,7 @@ pub fn draw_panel(
             preview_note_off(p);
         }
     }
-    draw_toolbar(ui, clip, snap_enabled, &mut result);
+    draw_toolbar(ui, clip, snap_enabled, mode, &mut result);
     let pane_view = (clip.generator.is_none() && clip.performance.enabled).then_some(
         performance_pane::PaneView {
             performance: &clip.performance,
@@ -2931,6 +3151,7 @@ pub fn draw_panel(
     handle_edit_shortcuts(
         ui,
         clip,
+        mode,
         meter,
         now,
         &mut sounding,
@@ -3195,6 +3416,7 @@ pub fn draw_panel(
                             loop_start: *loop_start,
                             loop_end: *loop_end,
                             snap_enabled: &mut *snap_enabled,
+                            mode: *mode,
                             lower_lane: &mut *lower_lane,
                             content_width,
                             view,
@@ -3234,6 +3456,9 @@ mod tests;
 
 #[cfg(test)]
 mod pointer_and_key_tests;
+
+#[cfg(test)]
+mod paint_mode_tests;
 
 #[cfg(test)]
 mod vertical_middle_drag_scroll_id_tests;

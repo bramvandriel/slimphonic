@@ -374,6 +374,87 @@ pub(super) fn duplicate_notes(
     *selected = new_selected;
 }
 
+/// Adds a note the pointer placed (a click on empty space, a painted slot): the given
+/// length and velocity, the default release velocity, no expressions. Returns its id.
+pub(super) fn place_note(
+    notes: &mut Vec<MidiNote>,
+    next_note_id: &mut u64,
+    pitch: u8,
+    start_beat: f32,
+    length_beats: f32,
+    velocity: u8,
+) -> u64 {
+    let id = *next_note_id;
+    *next_note_id += 1;
+    notes.push(MidiNote {
+        id,
+        note: pitch,
+        start_beat,
+        length_beats,
+        velocity,
+        release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+        expressions: Vec::new(),
+    });
+    id
+}
+
+/// One slot a paint drag has just reached: slot `index` starts at
+/// `first_start + index * length`; `paint` is false when a note of the row overlaps it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PaintSlot {
+    pub(super) index: i32,
+    pub(super) start: f32,
+    pub(super) paint: bool,
+}
+
+/// The slots a paint drag reaches with the pointer at `pointer_beat`, notes `length` long laid
+/// back to back from `first_start`: every slot from the first note's (index 0) to the one under
+/// the pointer, on either side, in order outward, except those already `visited` and those
+/// whose start lies outside `range` (the clip's beats, end excluded). `row` holds the
+/// `(start, length)` of every note on the row the slots land on; a slot any of them overlaps,
+/// even partly, is reached but not painted.
+pub(super) fn paint_slots(
+    first_start: f32,
+    length: f32,
+    pointer_beat: f32,
+    range: (f32, f32),
+    visited: &[i32],
+    row: &[(f32, f32)],
+) -> Vec<PaintSlot> {
+    const EPS: f32 = 1e-4;
+    if length <= EPS {
+        return Vec::new();
+    }
+    let slot_start = |k: i32| first_start + k as f32 * length;
+    // The pointer's slot, held to the slots whose start is inside the range, so a far pointer
+    // never walks slots that cannot be painted.
+    let lowest = ((range.0 - first_start - EPS) / length).ceil() as i32;
+    let highest = ((range.1 - first_start - EPS) / length).ceil() as i32 - 1;
+    let under = ((pointer_beat - first_start) / length).floor() as i32;
+    let reach = under.clamp(lowest.min(0), highest.max(0));
+    let indices: Vec<i32> = if reach >= 0 {
+        (0..=reach).collect()
+    } else {
+        (reach..=0).rev().collect()
+    };
+    indices
+        .into_iter()
+        .filter(|k| !visited.contains(k) && (lowest..=highest).contains(k))
+        .map(|index| {
+            let start = slot_start(index);
+            let end = start + length;
+            let paint = row
+                .iter()
+                .all(|&(s, l)| s >= end - EPS || s + l <= start + EPS);
+            PaintSlot {
+                index,
+                start,
+                paint,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -863,5 +944,57 @@ pub(super) mod tests {
             "an empty paste must not clear an existing selection"
         );
         assert_eq!(next_id, 2);
+    }
+
+    fn starts(slots: &[PaintSlot]) -> Vec<(i32, f32, bool)> {
+        slots.iter().map(|s| (s.index, s.start, s.paint)).collect()
+    }
+
+    #[test]
+    fn paint_slots_to_the_right_reach_up_to_the_slot_under_the_pointer() {
+        let slots = paint_slots(1.0, 0.5, 2.3, (0.0, 16.0), &[], &[]);
+        assert_eq!(
+            starts(&slots),
+            [(0, 1.0, true), (1, 1.5, true), (2, 2.0, true)]
+        );
+        // The slots already visited are not reached again.
+        let slots = paint_slots(1.0, 0.5, 2.6, (0.0, 16.0), &[0, 1, 2], &[]);
+        assert_eq!(starts(&slots), [(3, 2.5, true)]);
+    }
+
+    #[test]
+    fn paint_slots_to_the_left_of_the_first_note_run_leftwards() {
+        let slots = paint_slots(2.0, 0.5, 1.2, (0.0, 16.0), &[0], &[]);
+        assert_eq!(starts(&slots), [(-1, 1.5, true), (-2, 1.0, true)]);
+    }
+
+    #[test]
+    fn a_paint_slot_overlapping_a_note_of_the_row_is_reached_but_skipped() {
+        // A note from 1.25 to 1.75 overlaps slots 1.0..1.5 and 1.5..2.0; one ending exactly at
+        // a slot's start does not.
+        let row = [(1.25, 0.5), (2.0, 0.5)];
+        let slots = paint_slots(0.0, 0.5, 2.9, (0.0, 16.0), &[], &row);
+        assert_eq!(
+            starts(&slots),
+            [
+                (0, 0.0, true),
+                (1, 0.5, true),
+                (2, 1.0, false),
+                (3, 1.5, false),
+                (4, 2.0, false),
+                (5, 2.5, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn no_paint_slot_starts_outside_the_clip() {
+        // Left of beat 0 and from the range's end on, nothing is reached however far the
+        // pointer goes.
+        let slots = paint_slots(1.0, 1.0, -5.0, (0.0, 4.0), &[0], &[]);
+        assert_eq!(starts(&slots), [(-1, 0.0, true)]);
+        let slots = paint_slots(1.0, 1.0, 50.0, (0.0, 4.0), &[0], &[]);
+        assert_eq!(starts(&slots), [(1, 2.0, true), (2, 3.0, true)]);
+        assert!(paint_slots(1.0, 0.0, 3.0, (0.0, 4.0), &[], &[]).is_empty());
     }
 }

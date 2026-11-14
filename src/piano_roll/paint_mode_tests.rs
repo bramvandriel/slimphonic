@@ -1,0 +1,375 @@
+//! The piano roll's modes through real frames: the pills and number keys, Paint's drag on
+//! empty space, and the "last clicked or edited note" every placed note copies.
+
+use super::edit_ops::tests::note;
+use super::performance_pane::test_geometry;
+use super::pointer_and_key_tests::{
+    alt_notch, alt_usable, button, key, press_move_release, two_clicked_notes, value_mods, Harness,
+};
+use super::*;
+use crate::edit_history::UndoStep;
+
+/// A clip with one note of pitch 64 at beat 0, half a beat long at velocity 70, drawn once.
+fn clip_with_a_short_quiet_note(h: &mut Harness) -> MidiClip {
+    let mut clip = MidiClip::new(1, "Paint".to_string());
+    let mut n = note(1, 64, 0.0, 0.5);
+    n.velocity = 70;
+    *clip.notes = vec![n];
+    clip.next_note_id = 100;
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, Vec::new());
+    clip
+}
+
+/// Where `beat` on `pitch`'s row is drawn: a little inside the beat, mid-row.
+fn at(h: &Harness, clip: &MidiClip, beat: f32, pitch: u8) -> egui::Pos2 {
+    let grid = test_geometry::get(&h.ctx, "note_grid");
+    let view = TimelineView::new(clip.visible_bars, clip.scroll_beats, 4.0);
+    egui::pos2(
+        view.beat_to_x(grid, beat) + 0.5,
+        grid.top() + (HIGH_NOTE - pitch) as f32 * ROW_H + ROW_H / 2.0,
+    )
+}
+
+/// Presses at the first point, moves through the rest a frame each, releases at the last.
+fn drag_through(h: &mut Harness, clip: &mut MidiClip, path: &[egui::Pos2]) {
+    let first = path[0];
+    h.frame(
+        clip,
+        vec![egui::Event::PointerMoved(first), button(true, first)],
+    );
+    for p in &path[1..] {
+        h.frame(clip, vec![egui::Event::PointerMoved(*p)]);
+    }
+    let last = *path.last().unwrap();
+    h.frame(clip, vec![button(false, last)]);
+}
+
+fn click(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
+    h.frame(clip, vec![egui::Event::PointerMoved(at), button(true, at)]);
+    h.frame(clip, vec![button(false, at)]);
+}
+
+/// The notes of `pitch` as `(start, length, velocity)`, by start.
+fn row(clip: &MidiClip, pitch: u8) -> Vec<(f32, f32, u8)> {
+    let mut out: Vec<(f32, f32, u8)> = clip
+        .notes
+        .iter()
+        .filter(|n| n.note == pitch)
+        .map(|n| (n.start_beat, n.length_beats, n.velocity))
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+fn starts(clip: &MidiClip, pitch: u8) -> Vec<f32> {
+    row(clip, pitch).into_iter().map(|(s, _, _)| s).collect()
+}
+
+/// Clicks the note at beat 0 (so its length and velocity become the defaults), then Paint.
+fn painting(h: &mut Harness) -> MidiClip {
+    let mut clip = clip_with_a_short_quiet_note(h);
+    let on_note = at(h, &clip, 0.25, 64);
+    click(h, &mut clip, on_note);
+    h.mode = PianoRollMode::Paint;
+    clip
+}
+
+#[test]
+fn the_piano_roll_opens_in_edit_and_two_switches_to_paint_and_one_back() {
+    let mut h = Harness::new();
+    assert_eq!(h.mode, PianoRollMode::Edit);
+    let mut clip = MidiClip::new(1, "Keys".to_string());
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, vec![key(egui::Key::Num2)]);
+    assert_eq!(h.mode, PianoRollMode::Paint);
+    h.frame(&mut clip, vec![key(egui::Key::Num1)]);
+    assert_eq!(h.mode, PianoRollMode::Edit);
+}
+
+#[test]
+fn the_number_keys_leave_the_mode_alone_while_the_name_field_has_the_keyboard() {
+    let mut h = Harness::new();
+    let mut clip = MidiClip::new(1, "Keys".to_string());
+    clip.name_needs_focus = true;
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, vec![key(egui::Key::Num2)]);
+    assert_eq!(h.mode, PianoRollMode::Edit);
+}
+
+#[test]
+fn clicking_each_mode_pill_switches_to_its_mode() {
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    let mut clip = MidiClip::new(1, "Pills".to_string());
+    h.frame(&mut clip, Vec::new());
+    for (pill, mode) in [
+        ("mode_Paint", PianoRollMode::Paint),
+        ("mode_Edit", PianoRollMode::Edit),
+    ] {
+        let at = test_geometry::get(&h.ctx, pill).center();
+        click(&mut h, &mut clip, at);
+        assert_eq!(h.mode, mode, "{pill}");
+    }
+}
+
+#[test]
+fn the_mode_pills_sit_after_snap_and_fit_the_window_with_performance_at_its_right_edge() {
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    let mut clip = MidiClip::new(1, "Pills".to_string());
+    h.frame(&mut clip, Vec::new());
+    let get = |k: &str| test_geometry::get(&h.ctx, k);
+    let (edit, paint) = (get("mode_Edit"), get("mode_Paint"));
+    let (ghost, performance) = (get("ghost_notes"), get("performance_toggle"));
+    assert!(edit.right() < paint.left(), "{edit:?} then {paint:?}");
+    assert!(paint.right() < ghost.left(), "{paint:?} before {ghost:?}");
+    assert!(ghost.right() < performance.left());
+    assert!(performance.right() <= WINDOW_SIZE.x);
+}
+
+#[test]
+fn in_edit_a_drag_on_empty_space_still_box_selects() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    assert_eq!(h.mode, PianoRollMode::Edit);
+    press_move_release(
+        &mut h,
+        &mut clip,
+        egui::pos2(450.0, 180.0),
+        egui::pos2(600.0, 280.0),
+    );
+    assert_eq!(clip.notes.len(), 2, "nothing painted");
+    assert_eq!(clip.selected_notes.len(), 2, "both notes boxed");
+}
+
+#[test]
+fn in_paint_a_click_on_empty_space_places_one_note() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let p = at(&h, &clip, 2.05, 66);
+    click(&mut h, &mut clip, p);
+    assert_eq!(row(&clip, 66), vec![(2.0, 0.5, 70)]);
+}
+
+#[test]
+fn a_paint_drag_lays_notes_back_to_back_on_the_starting_row_with_the_last_clicked_notes_length_and_velocity(
+) {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let path = [
+        at(&h, &clip, 2.05, 66),
+        at(&h, &clip, 2.6, 67),
+        at(&h, &clip, 3.1, 69),
+        at(&h, &clip, 3.6, 71),
+    ];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(
+        row(&clip, 66),
+        vec![
+            (2.0, 0.5, 70),
+            (2.5, 0.5, 70),
+            (3.0, 0.5, 70),
+            (3.5, 0.5, 70)
+        ],
+        "from the snapped press beat, though the pointer wandered up"
+    );
+    assert_eq!(
+        clip.notes.len(),
+        5,
+        "nothing on the rows the pointer crossed"
+    );
+    assert!(h.ons.borrow().contains(&66), "the painted row rings");
+}
+
+#[test]
+fn with_the_paint_follow_modifier_held_new_notes_land_on_the_pointers_row() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let path = [
+        at(&h, &clip, 2.05, 66),
+        at(&h, &clip, 2.6, 66),
+        at(&h, &clip, 3.1, 69),
+        at(&h, &clip, 3.6, 71),
+    ];
+    let first = path[0];
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(first), button(true, first)],
+    );
+    h.frame(&mut clip, vec![egui::Event::PointerMoved(path[1])]);
+    h.modifiers = egui::Modifiers {
+        shift: crate::controls::current().paint_follow() == crate::controls::Modifier::Shift,
+        ..Default::default()
+    };
+    for p in &path[2..] {
+        h.frame(&mut clip, vec![egui::Event::PointerMoved(*p)]);
+    }
+    h.frame(&mut clip, vec![button(false, path[3])]);
+    assert_eq!(starts(&clip, 66), vec![2.0, 2.5]);
+    assert_eq!(starts(&clip, 69), vec![3.0]);
+    assert_eq!(starts(&clip, 71), vec![3.5]);
+    let ons = h.ons.borrow();
+    assert!(
+        ons.contains(&69) && ons.contains(&71),
+        "each new pitch rings: {ons:?}"
+    );
+}
+
+#[test]
+fn a_paint_drag_to_the_left_lays_notes_leftwards() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let path = [
+        at(&h, &clip, 3.05, 66),
+        at(&h, &clip, 2.6, 66),
+        at(&h, &clip, 1.6, 66),
+    ];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(starts(&clip, 66), vec![1.5, 2.0, 2.5, 3.0]);
+}
+
+#[test]
+fn dragging_back_over_painted_notes_removes_none() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let path = [
+        at(&h, &clip, 2.05, 66),
+        at(&h, &clip, 3.6, 66),
+        at(&h, &clip, 2.6, 66),
+        at(&h, &clip, 2.1, 66),
+    ];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(starts(&clip, 66), vec![2.0, 2.5, 3.0, 3.5]);
+}
+
+#[test]
+fn a_slot_a_note_of_the_same_pitch_overlaps_is_skipped_and_the_next_free_slot_is_painted() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let mut long = note(50, 66, 2.75, 0.5);
+    long.velocity = 30;
+    clip.notes.push(long);
+    let path = [
+        at(&h, &clip, 2.05, 66),
+        at(&h, &clip, 2.6, 66),
+        at(&h, &clip, 3.6, 66),
+    ];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(
+        row(&clip, 66),
+        vec![(2.0, 0.5, 70), (2.75, 0.5, 30), (3.5, 0.5, 70)],
+        "2.5 and 3.0 overlap the written note, which stays as it was"
+    );
+}
+
+#[test]
+fn a_note_of_another_pitch_under_the_drag_is_untouched_and_a_chord_builds() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    clip.notes.push(note(50, 69, 2.0, 2.0));
+    let path = [at(&h, &clip, 2.05, 66), at(&h, &clip, 3.1, 66)];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(starts(&clip, 66), vec![2.0, 2.5, 3.0]);
+    assert_eq!(row(&clip, 69), vec![(2.0, 2.0, 100)]);
+}
+
+#[test]
+fn nothing_is_painted_before_the_clips_start() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let left_of_grid = at(&h, &clip, 0.0, 66) - egui::vec2(30.0, 0.0);
+    let path = [
+        at(&h, &clip, 1.05, 66),
+        at(&h, &clip, 0.3, 66),
+        left_of_grid,
+    ];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(starts(&clip, 66), vec![0.0, 0.5, 1.0]);
+}
+
+#[test]
+fn a_whole_paint_drag_undoes_in_one_step() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let before = Vec::clone(&clip.notes);
+    let path = [at(&h, &clip, 2.05, 66), at(&h, &clip, 3.6, 66)];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(clip.notes.len(), before.len() + 4);
+    clip.step_history(UndoStep::Undo);
+    assert_eq!(*clip.notes, before);
+    assert!(!clip.history.can_undo(), "one step for the whole drag");
+}
+
+#[test]
+fn in_paint_a_drag_on_a_note_moves_it_as_in_edit() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let path = [
+        at(&h, &clip, 0.25, 64),
+        at(&h, &clip, 1.25, 64),
+        at(&h, &clip, 2.25, 64),
+    ];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(clip.notes.len(), 1, "nothing painted");
+    assert_eq!(clip.notes[0].start_beat, 2.0, "the note moved");
+}
+
+#[test]
+fn in_paint_a_right_drag_still_erases() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let p = at(&h, &clip, 0.25, 64);
+    let secondary = |pressed| egui::Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(p), secondary(true)],
+    );
+    h.frame(&mut clip, vec![secondary(false)]);
+    assert!(clip.notes.is_empty(), "the eraser took the note");
+}
+
+#[test]
+fn a_click_on_a_note_sets_the_velocity_the_next_painted_note_gets() {
+    let mut h = Harness::new();
+    let clip = painting(&mut h);
+    assert_eq!((clip.default_length, clip.default_velocity), (0.5, 70));
+}
+
+#[test]
+fn a_velocity_drag_sets_the_velocity_the_next_painted_note_gets() {
+    let mut h = Harness::new();
+    let mut clip = clip_with_a_short_quiet_note(&mut h);
+    let from = at(&h, &clip, 0.25, 64);
+    h.modifiers = value_mods();
+    press_move_release(&mut h, &mut clip, from, from - egui::vec2(0.0, 20.0));
+    h.modifiers = egui::Modifiers::NONE;
+    let velocity = clip.notes[0].velocity;
+    assert!(velocity > 70, "the drag raised it: {velocity}");
+    assert_eq!(clip.default_velocity, velocity);
+    h.mode = PianoRollMode::Paint;
+    let p = at(&h, &clip, 2.05, 66);
+    click(&mut h, &mut clip, p);
+    assert_eq!(row(&clip, 66)[0].2, velocity);
+}
+
+#[test]
+fn the_velocity_wheel_on_a_note_sets_the_velocity_the_next_painted_note_gets() {
+    alt_usable(|| {
+        let mut h = Harness::new();
+        let mut clip = clip_with_a_short_quiet_note(&mut h);
+        let over = at(&h, &clip, 0.25, 64);
+        h.frame(&mut clip, vec![egui::Event::PointerMoved(over)]);
+        h.modifiers = egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        h.frame(&mut clip, vec![alt_notch(true)]);
+        h.modifiers = egui::Modifiers::NONE;
+        assert_eq!(clip.notes[0].velocity, 75);
+        assert_eq!(clip.default_velocity, 75);
+    });
+}

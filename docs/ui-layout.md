@@ -254,6 +254,23 @@ conversation, not ad hoc descriptions like "the left panel":
   "Per-note expressions".
   The piano roll's Performance toggle, its pane and the played view: "The piano roll's performance
   panel" below.
+  **Piano roll modes.** The toolbar's **Edit** and **Paint** pills, right after Grid/Snap
+  (`piano_roll::PianoRollMode`; keys **1** and **2**, not while the Name field has the keyboard;
+  3 is kept for a third mode). The mode is per open window (`app_state::PianoRollWindows`), not
+  saved: every piano roll opens in Edit. It changes only what a primary drag on empty space does:
+  in Edit it draws a selection box; in Paint it lays notes back to back on the row the drag began
+  on, the first on the snapped press beat (unsnapped with Snap off or the precision modifier held
+  at the press), slot k at `first + k * length` on either side once the pointer reaches it
+  (`edit_ops::paint_slots`). A slot a note of that pitch overlaps at all is skipped, never shortened
+  or removed, and stays visited; dragging back removes nothing; no slot starts before beat 0 or past
+  the grid's end. While the control scheme's paint-follow modifier is held (Shift by default), each
+  new slot lands on the row under the pointer and rings. The whole drag is one undo step and drops
+  the selection, as a click's placement does; a click on empty space places one note in either
+  mode. A press on a note, the right button, the wheel, a middle drag and the key column behave the
+  same in both modes. Every placed or painted note takes the length and velocity of the last
+  clicked or edited note: a click on a note sets both, a resize sets the length, a velocity value
+  drag, the velocity wheel on a note and the Velocity lane set the velocity
+  (`MidiClip::default_length`, `default_velocity`).
   A row that will record shows the armed pulse (`RowCtx::will_record`, audio or MIDI: an armed Recording
   track, or an Instrument/Group that is the focus or claims a device while Record is on, or has "Record
   now"); once a take runs it draws the growing take box (`take_box_rect`) and, for MIDI, the note
@@ -582,7 +599,7 @@ clip's master switch (`Performance::enabled`), one step in the clip's own histor
 plays as written and the pane is hidden; on, the pane shows at the right of the note grid behind
 a 1 px line. The window's width follows the pane by state, not by the click
 (`piano_roll::follow_pane_width`, `window_size`), so an undo or a load resizes alike and the grid
-keeps its 700 px and its zoom: it grows by the pane's 264 px and the line when the pane shows and
+keeps its 820 px and its zoom: it grows by the pane's 264 px and the line when the pane shows and
 shrinks by as much when it hides. The toolbar's Name field is 120 px wide so the toolbar fits
 the narrow window. A generator clip has no pane.
 

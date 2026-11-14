@@ -7,9 +7,11 @@ use std::cell::RefCell;
 pub(super) struct Harness {
     pub(super) ctx: egui::Context,
     time: f64,
-    snap_enabled: bool,
-    modifiers: egui::Modifiers,
-    ons: RefCell<Vec<u8>>,
+    pub(super) snap_enabled: bool,
+    /// What the caller keeps as the window's mode.
+    pub(super) mode: PianoRollMode,
+    pub(super) modifiers: egui::Modifiers,
+    pub(super) ons: RefCell<Vec<u8>>,
     /// Whether an editor window reporting Escape after the panel drew would have seen one.
     escape_reported: bool,
     /// The window's inner size.
@@ -44,6 +46,7 @@ impl Harness {
             ctx,
             time: 0.0,
             snap_enabled: true,
+            mode: PianoRollMode::Edit,
             modifiers: egui::Modifiers::NONE,
             ons: RefCell::new(Vec::new()),
             escape_reported: false,
@@ -76,6 +79,7 @@ impl Harness {
         let mut result = PanelResult::default();
         let ons = &self.ons;
         let snap_enabled = &mut self.snap_enabled;
+        let mode = &mut self.mode;
         let played = self.played.as_ref();
         let (playhead, sounding) = (self.playhead, &self.sounding);
         let project_key = self.project_key;
@@ -100,6 +104,7 @@ impl Harness {
                     None,
                     project_key,
                     snap_enabled,
+                    mode,
                     |note: u8| sounding.contains(&note),
                     |pitch: u8, _vel: u8| ons.borrow_mut().push(pitch),
                     |_pitch: u8| {},
@@ -186,6 +191,7 @@ fn the_key_column_labels_its_c_rows_by_the_key() {
                     key,
                     crate::computer_keyboard::DEFAULT_KEY,
                     &mut snap_enabled,
+                    &mut PianoRollMode::Edit,
                     |_note: u8| false,
                     |_pitch: u8, _vel: u8| {},
                     |_pitch: u8| {},
@@ -252,6 +258,7 @@ fn a_note_shows_its_name_inside_its_rect_and_a_pad_its_pad_name() {
                     key,
                     crate::computer_keyboard::DEFAULT_KEY,
                     &mut snap_enabled,
+                    &mut PianoRollMode::Edit,
                     |_note: u8| false,
                     |_pitch: u8, _vel: u8| {},
                     |_pitch: u8| {},
@@ -573,7 +580,7 @@ mod loop_ruler {
 
 /// A clip with two notes placed by real clicks, one above the other
 /// at x = 500 (rows at y = 200 and y = 260).
-fn two_clicked_notes(h: &mut Harness) -> MidiClip {
+pub(super) fn two_clicked_notes(h: &mut Harness) -> MidiClip {
     let mut clip = MidiClip::new(1, "Drag".to_string());
     h.frame(&mut clip, Vec::new());
     for y in [200.0, 260.0] {
@@ -609,7 +616,12 @@ fn pitches(clip: &MidiClip) -> Vec<u8> {
 }
 
 /// Presses at `from`, moves to `to` over a few frames, releases.
-fn press_move_release(h: &mut Harness, clip: &mut MidiClip, from: egui::Pos2, to: egui::Pos2) {
+pub(super) fn press_move_release(
+    h: &mut Harness,
+    clip: &mut MidiClip,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) {
     h.frame(
         clip,
         vec![egui::Event::PointerMoved(from), button(true, from)],
@@ -888,6 +900,7 @@ fn painted_rects(clip: &mut MidiClip) -> Vec<egui::epaint::RectShape> {
                     None,
                     crate::computer_keyboard::DEFAULT_KEY,
                     &mut snap_enabled,
+                    &mut PianoRollMode::Edit,
                     |_note: u8| false,
                     |_pitch: u8, _vel: u8| {},
                     |_pitch: u8| {},
@@ -968,7 +981,7 @@ fn a_selected_note_is_outlined_near_white_and_an_unselected_one_in_the_accent() 
 }
 
 /// The keys of the scheme's value drag held down, whatever the scheme and desktop.
-fn value_mods() -> egui::Modifiers {
+pub(super) fn value_mods() -> egui::Modifiers {
     let keys = crate::controls::current().value_keys();
     egui::Modifiers {
         shift: keys.contains("Shift"),
@@ -1085,14 +1098,14 @@ fn escape_cancels_a_value_drag() {
 }
 
 /// Runs `f` under a scheme where Alt with the mouse works, so Alt is the velocity wheel's key.
-fn alt_usable<R>(f: impl FnOnce() -> R) -> R {
+pub(super) fn alt_usable<R>(f: impl FnOnce() -> R) -> R {
     crate::controls::with_scheme(
         crate::controls::Controls::preset_with(crate::controls::Preset::Slimphonic, true),
         f,
     )
 }
 
-fn alt_notch(up: bool) -> egui::Event {
+pub(super) fn alt_notch(up: bool) -> egui::Event {
     egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
         phase: egui::TouchPhase::Move,
@@ -1300,6 +1313,7 @@ fn panel_bottoms(lane: LowerLane, size: egui::Vec2) -> (f32, f32) {
                     None,
                     crate::computer_keyboard::DEFAULT_KEY,
                     &mut snap,
+                    &mut PianoRollMode::Edit,
                     |_| false,
                     |_, _| {},
                     |_| {},

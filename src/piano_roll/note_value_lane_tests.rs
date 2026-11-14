@@ -294,7 +294,7 @@ fn a_double_click_resets_a_bar_and_drops_the_entry() {
 #[test]
 fn the_piano_roll_opens_at_one_size() {
     let tracks = include_str!("../ui/tracks/piano_roll_windows.rs");
-    assert!(!tracks.contains("vec2(700.0, 560.0)"));
+    assert!(!tracks.contains("vec2(820.0, 560.0)"));
     // Opening and a generator's bake both size through `window_size`, which adds the
     // performance pane to `WINDOW_SIZE` when the clip shows it.
     assert_eq!(tracks.matches("piano_roll::window_size(").count(), 2);
