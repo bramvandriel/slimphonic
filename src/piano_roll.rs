@@ -894,6 +894,17 @@ fn note_label_fits(rect: egui::Vec2, text: egui::Vec2) -> bool {
     rect.y >= text.y + 2.0 && rect.x >= text.x + 4.0
 }
 
+/// The colour a note's fill shades from: `clip_fill` in `key`, `clip_fill_off_key` outside it,
+/// so the odd note out shows at a glance.
+fn key_fill(pitch: u8, key: crate::midi_clip::NoteKey) -> egui::Color32 {
+    let palette = crate::theme::palette();
+    if crate::midi_clip::pitch_in_key(pitch, key) {
+        palette.clip_fill
+    } else {
+        palette.clip_fill_off_key
+    }
+}
+
 /// How white a note starting at `start` flashes with the playhead at `playhead` (content
 /// beats): 1 as the playhead reaches the start, fading linearly to 0 over a sixteenth of a
 /// bar (`bar_beats / 16`) of playhead travel, "as if touched"; 0 before the start and with no
@@ -962,6 +973,8 @@ struct NoteGridCtx<'a> {
     note_name_overrides: &'a [crate::clap_host::ClapNoteNameEntry],
     /// The key the key column spells its names in.
     note_key: Option<crate::midi_clip::NoteKey>,
+    /// The project's key, whatever the spelling: a note outside it is drawn duller.
+    project_key: crate::midi_clip::NoteKey,
     is_note_active: &'a dyn Fn(u8) -> bool,
     preview_note_on: &'a mut dyn FnMut(u8, u8),
     preview_note_off: &'a mut dyn FnMut(u8),
@@ -1000,6 +1013,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         audible,
         note_name_overrides,
         note_key,
+        project_key,
         is_note_active,
         mut preview_note_on,
         mut preview_note_off,
@@ -1208,7 +1222,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         } else {
             visuals.faint_bg_color
         };
-        let fill = crate::ui::widgets::level_fill(velocity, 100, off, accent);
+        let fill = crate::ui::widgets::level_fill(velocity, 100, off, key_fill(pitch, project_key));
         let flash = note_flash(playhead_beat, start, bar_beats);
         crate::blend_color(fill, egui::Color32::WHITE, flash)
     };
@@ -2854,7 +2868,10 @@ pub fn draw_panel(
     note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
     // The computer keyboard's lowest octave: where an empty clip's view opens.
     root_octave: u8,
+    // How note names are spelt: `None` is sharps.
     note_key: Option<crate::midi_clip::NoteKey>,
+    // The project's key, whatever the spelling: what the note fills are coloured by.
+    project_key: crate::midi_clip::NoteKey,
     // The same persistent Snap toggle as the main timeline, by mutable
     // reference so the toolbar button flips the shared state.
     snap_enabled: &mut bool,
@@ -3190,6 +3207,7 @@ pub fn draw_panel(
                             audible: editor_time.audible,
                             note_name_overrides,
                             note_key,
+                            project_key,
                             is_note_active: &is_note_active,
                             preview_note_on: &mut preview_note_on,
                             preview_note_off: &mut preview_note_off,

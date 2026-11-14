@@ -25,6 +25,10 @@ pub(super) struct Harness {
     /// Every window size the panel asked for (`follow_pane_width`), oldest first; the
     /// harness's window takes each, as a real one would.
     pub(super) size_requests: Vec<egui::Vec2>,
+    /// What the caller hands `draw_panel` as the project's key.
+    pub(super) project_key: crate::midi_clip::NoteKey,
+    /// What the caller hands `draw_panel` as the other clips' ghost notes.
+    pub(super) ghosts: Vec<GhostClip>,
     pass: u64,
 }
 
@@ -49,6 +53,8 @@ impl Harness {
             playhead: None,
             sounding: Vec::new(),
             size_requests: Vec::new(),
+            project_key: crate::computer_keyboard::DEFAULT_KEY,
+            ghosts: Vec::new(),
             pass: 0,
         }
     }
@@ -72,6 +78,8 @@ impl Harness {
         let snap_enabled = &mut self.snap_enabled;
         let played = self.played.as_ref();
         let (playhead, sounding) = (self.playhead, &self.sounding);
+        let project_key = self.project_key;
+        let ghosts = &self.ghosts;
         self.pass += 1;
         let pass = self.pass;
         let output = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
@@ -81,7 +89,7 @@ impl Harness {
                     ui,
                     clip,
                     TimeSignature::COMMON,
-                    &[],
+                    ghosts,
                     playhead,
                     EditorTime::default(),
                     played,
@@ -90,6 +98,7 @@ impl Harness {
                     &[],
                     4,
                     None,
+                    project_key,
                     snap_enabled,
                     |note: u8| sounding.contains(&note),
                     |pitch: u8, _vel: u8| ons.borrow_mut().push(pitch),
@@ -175,6 +184,7 @@ fn the_key_column_labels_its_c_rows_by_the_key() {
                     &[],
                     4,
                     key,
+                    crate::computer_keyboard::DEFAULT_KEY,
                     &mut snap_enabled,
                     |_note: u8| false,
                     |_pitch: u8, _vel: u8| {},
@@ -240,6 +250,7 @@ fn a_note_shows_its_name_inside_its_rect_and_a_pad_its_pad_name() {
                     names,
                     4,
                     key,
+                    crate::computer_keyboard::DEFAULT_KEY,
                     &mut snap_enabled,
                     |_note: u8| false,
                     |_pitch: u8, _vel: u8| {},
@@ -875,6 +886,7 @@ fn painted_rects(clip: &mut MidiClip) -> Vec<egui::epaint::RectShape> {
                     &[],
                     4,
                     None,
+                    crate::computer_keyboard::DEFAULT_KEY,
                     &mut snap_enabled,
                     |_note: u8| false,
                     |_pitch: u8, _vel: u8| {},
@@ -1286,6 +1298,7 @@ fn panel_bottoms(lane: LowerLane, size: egui::Vec2) -> (f32, f32) {
                     &[],
                     4,
                     None,
+                    crate::computer_keyboard::DEFAULT_KEY,
                     &mut snap,
                     |_| false,
                     |_, _| {},

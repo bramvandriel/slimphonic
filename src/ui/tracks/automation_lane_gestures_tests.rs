@@ -152,6 +152,7 @@ impl PianoRollRig {
                         &[],
                         4,
                         None,
+                        crate::computer_keyboard::DEFAULT_KEY,
                         &mut snap_enabled,
                         |_note: u8| false,
                         |_pitch: u8, _vel: u8| {},

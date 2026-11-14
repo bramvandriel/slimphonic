@@ -16,6 +16,7 @@ const PALETTE_JSON: &str = include_str!("../config/palette.json");
 struct RawPalette {
     playhead: String,
     clip_fill: String,
+    clip_fill_off_key: String,
     clip_text: String,
     mute_active: String,
     record_active: String,
@@ -45,6 +46,9 @@ struct RawPalette {
 pub struct Palette {
     pub playhead: Color32,
     pub clip_fill: Color32,
+    /// A piano-roll note whose pitch is outside the project's key: `clip_fill` duller and
+    /// greyer at about its lightness, so velocity shading reads alike.
+    pub clip_fill_off_key: Color32,
     pub clip_text: Color32,
     pub mute_active: Color32,
     /// Mute lit by someone else's Solo: `mute_active` at 0.6 lightness.
@@ -93,6 +97,7 @@ fn load() -> Palette {
     Palette {
         playhead: hex_to_color32(&raw.playhead),
         clip_fill: hex_to_color32(&raw.clip_fill),
+        clip_fill_off_key: hex_to_color32(&raw.clip_fill_off_key),
         clip_text: hex_to_color32(&raw.clip_text),
         mute_active,
         // Derived, not a second hex, so the pair cannot drift apart.
@@ -339,6 +344,26 @@ mod tests {
         assert!(hits.is_empty(), "the removed green is named in {hits:?}");
         assert!(!PALETTE_JSON.contains(&field));
         assert!(!PALETTE_JSON.to_lowercase().contains(&hex.to_lowercase()));
+    }
+
+    #[test]
+    fn the_off_key_note_blue_is_greyer_than_the_note_blue_at_about_its_lightness() {
+        let (key, off) = (
+            oklch(palette().clip_fill),
+            oklch(palette().clip_fill_off_key),
+        );
+        assert!((key.l - off.l).abs() < 0.05, "{} vs {}", key.l, off.l);
+        assert!(
+            off.chroma < key.chroma * 0.7,
+            "{} vs {}",
+            off.chroma,
+            key.chroma
+        );
+        let hue = (key.hue.into_degrees() - off.hue.into_degrees()).abs();
+        assert!(
+            hue.min(360.0 - hue) < 25.0,
+            "still a blue: hue moved by {hue}"
+        );
     }
 
     #[test]

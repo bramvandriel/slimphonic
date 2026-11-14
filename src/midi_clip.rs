@@ -1077,6 +1077,11 @@ pub(crate) const NOTE_NAMES: [&str; 12] = chords::SHARP_NAMES;
 /// The key a note is spelt in: the computer keyboard's root (pitch class) and scale.
 pub(crate) type NoteKey = (u8, crate::computer_keyboard::KeyboardScale);
 
+/// Whether `pitch`'s pitch class belongs to `key`'s scale, in any octave.
+pub(crate) fn pitch_in_key(pitch: u8, (root, scale): NoteKey) -> bool {
+    scale.contains_pitch_class(i32::from(pitch) - i32::from(root))
+}
+
 /// Sharps only, whatever the key (the readouts spell by the key now).
 #[cfg(test)]
 pub(crate) fn note_name(note: u8) -> String {
@@ -1173,6 +1178,21 @@ pub(crate) fn note_name_override(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pitch_is_in_key_when_its_pitch_class_is_in_the_scale_in_any_octave() {
+        use crate::computer_keyboard::KeyboardScale as S;
+        let in_key =
+            |key: NoteKey| -> Vec<u8> { (60..72).filter(|&p| pitch_in_key(p, key)).collect() };
+        // C major: the white keys.
+        assert_eq!(in_key((0, S::Major)), [60, 62, 64, 65, 67, 69, 71]);
+        // D minor: D E F G A Bb C.
+        assert_eq!(in_key((2, S::NaturalMinor)), [60, 62, 64, 65, 67, 69, 70]);
+        // A minor pentatonic: A C D E G.
+        assert_eq!(in_key((9, S::MinorPentatonic)), [60, 62, 64, 67, 69]);
+        assert!(pitch_in_key(2, (2, S::NaturalMinor)) && pitch_in_key(122, (2, S::NaturalMinor)));
+        assert!(!pitch_in_key(3, (2, S::NaturalMinor)) && !pitch_in_key(123, (2, S::NaturalMinor)));
+    }
 
     fn key_of(clip: &MidiClip) -> u64 {
         use std::hash::Hasher;

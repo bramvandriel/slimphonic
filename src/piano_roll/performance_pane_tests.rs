@@ -1434,3 +1434,181 @@ fn a_key_held_in_the_key_column_is_painted_in_the_note_colour_and_not_the_select
     );
     h.frame(&mut clip, vec![button(false, at)]);
 }
+
+// ------------------------------------------------------------ notes out of the project's key
+
+/// Notes `(pitch, velocity)`, one a beat from beat 0, ids from 1, drawn in `key`.
+fn notes_in(key: crate::midi_clip::NoteKey, notes: &[(u8, u8)]) -> (Harness, MidiClip) {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    *clip.notes = notes
+        .iter()
+        .zip(0u64..)
+        .map(|(&(pitch, velocity), i)| MidiNote {
+            velocity,
+            ..note(i + 1, pitch, i as f32, 1.0)
+        })
+        .collect();
+    let mut h = Harness::with(crate::fonts::context(), window_size(false));
+    h.project_key = key;
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, Vec::new());
+    (h, clip)
+}
+
+const D_MINOR: crate::midi_clip::NoteKey =
+    (2, crate::computer_keyboard::KeyboardScale::NaturalMinor);
+
+#[test]
+fn in_d_minor_a_d_an_f_and_an_a_are_drawn_in_the_key_blue_and_a_d_sharp_in_the_off_key_blue() {
+    let palette = crate::theme::palette();
+    let (h, clip) = notes_in(D_MINOR, &[(62, 100), (65, 100), (69, 100), (63, 100)]);
+    assert_eq!(fill_at(&h, &clip, 0.0, 62), palette.clip_fill);
+    assert_eq!(fill_at(&h, &clip, 1.0, 65), palette.clip_fill);
+    assert_eq!(fill_at(&h, &clip, 2.0, 69), palette.clip_fill);
+    assert_eq!(fill_at(&h, &clip, 3.0, 63), palette.clip_fill_off_key);
+}
+
+#[test]
+fn under_plain_note_names_the_default_an_off_key_note_is_still_drawn_in_the_off_key_blue() {
+    let layout = crate::computer_keyboard::KeyboardLayout {
+        root: D_MINOR.0,
+        scale: D_MINOR.1,
+        ..Default::default()
+    };
+    assert_eq!(
+        layout.spelling,
+        crate::computer_keyboard::NoteSpelling::Plain
+    );
+    assert_eq!(layout.note_key(), None, "no spelling key under Plain");
+    let (h, clip) = notes_in((layout.root, layout.scale), &[(63, 100)]);
+    assert_eq!(
+        fill_at(&h, &clip, 0.0, 63),
+        crate::theme::palette().clip_fill_off_key
+    );
+}
+
+#[test]
+fn the_key_blue_and_the_off_key_blue_differ_clearly_at_velocity_40_and_at_127() {
+    for velocity in [40, 127] {
+        let (h, clip) = notes_in(D_MINOR, &[(62, velocity), (63, velocity)]);
+        let (in_key, off_key) = (fill_at(&h, &clip, 0.0, 62), fill_at(&h, &clip, 1.0, 63));
+        let distance: i32 = [
+            (in_key.r(), off_key.r()),
+            (in_key.g(), off_key.g()),
+            (in_key.b(), off_key.b()),
+        ]
+        .iter()
+        .map(|&(a, b)| (i32::from(a) - i32::from(b)).abs())
+        .sum();
+        assert!(
+            distance >= 20,
+            "velocity {velocity}: {in_key:?} vs {off_key:?} ({distance})"
+        );
+    }
+}
+
+#[test]
+fn changing_the_key_from_d_minor_to_c_major_recolours_a_b_on_the_next_frame() {
+    let palette = crate::theme::palette();
+    let (mut h, mut clip) = notes_in(D_MINOR, &[(71, 100)]);
+    assert_eq!(fill_at(&h, &clip, 0.0, 71), palette.clip_fill_off_key);
+    h.project_key = (0, crate::computer_keyboard::KeyboardScale::Major);
+    h.frame(&mut clip, Vec::new());
+    assert_eq!(fill_at(&h, &clip, 0.0, 71), palette.clip_fill);
+}
+
+#[test]
+fn an_added_arp_step_is_coloured_by_its_own_pitch() {
+    use crate::midi_performance::{AddedNote, PlayedNote, PlayedNotes};
+    let palette = crate::theme::palette();
+    let mut clip = MidiClip::new(1, "P".to_string());
+    *clip.notes = vec![note(1, 62, 2.0, 1.0)];
+    flamming(&mut clip);
+    let mut h = Harness::with(crate::fonts::context(), window_size(true));
+    let step = |start: f32, pitch: u8| AddedNote {
+        start,
+        length: 1.0,
+        pitch,
+        velocity: 100,
+    };
+    h.played = Some(PlayedNotes {
+        written: [(
+            1u64,
+            PlayedNote {
+                start: 2.0,
+                length: 1.0,
+                velocity: 100,
+                pan: None,
+                tuning: None,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        skipped: Default::default(),
+        // An octave up from the D, in key; a D sharp an octave up, out of it.
+        added: vec![step(0.0, 74), step(1.0, 75)],
+    });
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, Vec::new());
+    let half = |c: egui::Color32| c.gamma_multiply(played_view::ADDED_OPACITY);
+    assert_eq!(fill_at(&h, &clip, 0.0, 74), half(palette.clip_fill));
+    assert_eq!(fill_at(&h, &clip, 1.0, 75), half(palette.clip_fill_off_key));
+}
+
+#[test]
+fn an_off_key_note_flashes_white_and_returns_to_the_off_key_blue() {
+    let (mut h, mut clip) = notes_in(D_MINOR, &[(63, 100)]);
+    h.playhead = Some(0.0);
+    h.frame(&mut clip, Vec::new());
+    assert_eq!(fill_at(&h, &clip, 0.0, 63), egui::Color32::WHITE);
+    h.playhead = Some(0.25);
+    h.frame(&mut clip, Vec::new());
+    assert_eq!(
+        fill_at(&h, &clip, 0.0, 63),
+        crate::theme::palette().clip_fill_off_key
+    );
+}
+
+#[test]
+fn a_selected_off_key_note_has_the_off_key_fill_and_the_selection_outline() {
+    let palette = crate::theme::palette();
+    let (mut h, mut clip) = notes_in(D_MINOR, &[(63, 100)]);
+    clip.selected_notes.insert(1);
+    h.frame(&mut clip, Vec::new());
+    assert_eq!(fill_at(&h, &clip, 0.0, 63), palette.clip_fill_off_key);
+    let centre = grid_point(&h, &clip, 0.0, 63).lerp(grid_point(&h, &clip, 1.0, 63), 0.5);
+    let strokes: Vec<egui::Color32> = rects_at(&h, centre)
+        .iter()
+        .filter(|r| r.stroke.width > 0.0)
+        .map(|r| r.stroke.color)
+        .collect();
+    assert_eq!(strokes, vec![palette.selection_stroke]);
+}
+
+#[test]
+fn ghost_notes_keep_their_outline_whether_in_key_or_not() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    *clip.notes = vec![note(1, 62, 3.0, 1.0)];
+    let mut h = Harness::with(crate::fonts::context(), window_size(false));
+    h.project_key = D_MINOR;
+    h.ghosts = vec![GhostClip {
+        notes: vec![note(10, 62, 0.0, 1.0), note(11, 63, 1.0, 1.0)],
+        transpose_beats: 0.0,
+    }];
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, Vec::new());
+    let ghost = crate::theme::palette().ghost_note.gamma_multiply(0.35);
+    for (start, pitch) in [(0.0, 62), (1.0, 63)] {
+        let centre = grid_point(&h, &clip, start, pitch)
+            .lerp(grid_point(&h, &clip, start + 1.0, pitch), 0.5);
+        let rects = rects_at(&h, centre);
+        assert!(!rects.is_empty(), "no ghost on {pitch}");
+        for r in rects {
+            assert_eq!(
+                (r.fill, r.stroke.color),
+                (egui::Color32::TRANSPARENT, ghost),
+                "{pitch}"
+            );
+        }
+    }
+}
