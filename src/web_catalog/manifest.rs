@@ -36,6 +36,11 @@ pub(crate) const GITHUB_ASSET_HOSTS: [&str; 3] = [
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 ];
+/// - GitLab (`gitlab-asset`): `gitlab.com` alone. A job artefact, a release's
+///   `/-/releases/<tag>/downloads/` link, a package file and a generic package all answered
+///   from `gitlab.com` itself when probed on 2026-11-14 (a release link to a file elsewhere
+///   redirects off it, and is refused).
+pub(crate) const GITLAB_ASSET_HOSTS: [&str; 1] = ["gitlab.com"];
 /// - Free closed-source vendors with a direct download (`vendor-download`): TAL,
 ///   u-he, whose `dl.u-he.com` links redirect
 ///   through its CDN pull zone (`uhe-dl.b-cdn.net`) and, for some files, on to
@@ -292,6 +297,12 @@ pub(crate) struct Content {
 pub(crate) enum InstallKind {
     GithubReleaseAsset,
     DebAsset,
+    /// A file on `gitlab.com` of an open-source plugin, pinned like a GitHub release asset:
+    /// a release's asset link (`<project>/-/releases/<tag>/downloads/<file>`) or a CI job's
+    /// artefact (`<project>/-/jobs/<id>/artifacts/raw/<file>`, LibreArp's only Linux build).
+    /// GitLab expires job artefacts unless the project keeps them: an entry whose artefact
+    /// expired fails its download until the catalogue pins a new URL.
+    GitlabAsset,
     /// A direct download from the vendor's own site (a free closed-source plugin).
     VendorDownload,
     ManualLink,
@@ -303,6 +314,7 @@ impl InstallKind {
     pub(crate) fn asset_hosts(self) -> &'static [&'static str] {
         match self {
             InstallKind::GithubReleaseAsset | InstallKind::DebAsset => &GITHUB_ASSET_HOSTS,
+            InstallKind::GitlabAsset => &GITLAB_ASSET_HOSTS,
             InstallKind::VendorDownload => &VENDOR_ASSET_HOSTS,
             InstallKind::ManualLink => &[],
         }
@@ -823,8 +835,9 @@ impl Checker {
 
     /// The listing policy for free closed-source plugins (Bram, 2026-10-12): one-click
     /// install only from the vendor's own direct download, otherwise the page; and a vendor
-    /// download is only ever for a closed-source plugin (an open-source one installs from its
-    /// GitHub release or not at all).
+    /// download is only ever for a closed-source plugin. An open-source one installs from its
+    /// GitHub release or, since Bram widened it on 2026-11-14, from `gitlab.com` under the
+    /// same checks (`gitlab-asset`), or not at all.
     fn install_policy(&mut self, platform: &str, license: LicenseKind, kind: InstallKind) {
         let what = format!("install.{platform}.kind");
         match (license, kind) {
@@ -833,7 +846,7 @@ impl Checker {
             }
             (
                 LicenseKind::FreeClosedSource,
-                InstallKind::GithubReleaseAsset | InstallKind::DebAsset,
+                InstallKind::GithubReleaseAsset | InstallKind::DebAsset | InstallKind::GitlabAsset,
             ) => self.fail(
                 &what,
                 "a closed-source entry installs by vendor-download or manual-link",
@@ -883,12 +896,22 @@ impl Checker {
             }
             InstallKind::GithubReleaseAsset
             | InstallKind::DebAsset
+            | InstallKind::GitlabAsset
             | InstallKind::VendorDownload => {
                 if i.link_url.is_some() || i.link_label.is_some() {
                     self.fail(&what, "only a manual-link has link_url or link_label");
                 }
                 match &i.url {
-                    Some(url) => self.asset_url(&w("url"), url, i.kind.asset_hosts()),
+                    Some(url) => {
+                        self.asset_url(&w("url"), url, i.kind.asset_hosts());
+                        if i.kind == InstallKind::GitlabAsset && !pinned_gitlab_file(url) {
+                            self.fail(
+                                &w("url"),
+                                "a gitlab-asset is a release's downloads link or a job's \
+                                 artifacts/raw file",
+                            );
+                        }
+                    }
                     None => self.fail(&w("url"), "missing"),
                 }
                 match &i.sha256 {
@@ -935,6 +958,33 @@ impl Checker {
             }
         }
     }
+}
+
+/// A `gitlab-asset` URL names one fixed file of one project: `<group>/<project>/-/` then a
+/// release's `releases/<tag>/downloads/<file>` or a numbered job's
+/// `jobs/<id>/artifacts/raw/<file>`. A job URL by branch name (`jobs/artifacts/<ref>/...`)
+/// moves with every pipeline, and a query could select another file: both refused.
+fn pinned_gitlab_file(url: &str) -> bool {
+    let Some(path) = url.strip_prefix("https://gitlab.com/") else {
+        return false;
+    };
+    if path.contains(['?', '#']) {
+        return false;
+    }
+    let Some((project, rest)) = path.split_once("/-/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    let file_ok = |file: &[&str]| !file.is_empty() && file.iter().all(|c| !c.is_empty());
+    let project_ok = project.split('/').count() >= 2 && project.split('/').all(|c| !c.is_empty());
+    project_ok
+        && match parts.as_slice() {
+            ["jobs", id, "artifacts", "raw", file @ ..] => {
+                !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && file_ok(file)
+            }
+            ["releases", tag, "downloads", file @ ..] => !tag.is_empty() && file_ok(file),
+            _ => false,
+        }
 }
 
 /// `1.2.3` with numeric parts.
@@ -1260,7 +1310,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 62);
+        assert_eq!(catalog.plugins.len(), 63);
         assert_eq!(catalog.hidden.len(), 32);
         let picks = catalog
             .plugins
@@ -1268,10 +1318,10 @@ mod tests {
             .filter(|e| e.score.editors_pick)
             .count();
         assert_eq!(
-            picks, 27,
+            picks, 28,
             "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick, Terrain, \
              BYOD, Chow Multi Tool, Chow Tape Model and Sunset Circuits, plus the four u-he \
-             freeware synths, sforzando, KR-106, Charlatan 3 and TeAr"
+             freeware synths, sforzando, KR-106, Charlatan 3, TeAr and LibreArp"
         );
         let experimental: Vec<_> = catalog
             .plugins
@@ -1581,6 +1631,89 @@ mod tests {
             },
             "not an allowed download host",
         );
+    }
+
+    const LIBREARP_JOB: &str = "https://gitlab.com/LibreArp/LibreArp/-/jobs/3873390790/\
+                                artifacts/raw/build/LibreArp_artefacts/VST3/LibreArp.vst3.tar.gz";
+
+    /// An open-source entry installed from `gitlab.com` at `url`.
+    fn gitlab(e: &mut Value, url: &str) {
+        e["install"]["linux-x86_64"]["kind"] = json!("gitlab-asset");
+        e["install"]["linux-x86_64"]["url"] = json!(url);
+    }
+
+    #[test]
+    fn a_gitlab_asset_installs_an_open_source_entry_from_a_pinned_gitlab_com_file() {
+        for url in [
+            LIBREARP_JOB,
+            "https://gitlab.com/group/sub/project/-/releases/v1.0/downloads/x.tar.gz",
+        ] {
+            let catalog = check(|e| gitlab(e, url)).unwrap();
+            let entry = &catalog.plugins[0];
+            assert_eq!(
+                entry.linux_install().unwrap().kind,
+                InstallKind::GitlabAsset
+            );
+            assert_eq!(entry.download_host(), Some("gitlab.com"));
+        }
+        rejected(
+            |e| {
+                closed_source(e);
+                gitlab(e, LIBREARP_JOB);
+            },
+            "installs by vendor-download or manual-link",
+        );
+    }
+
+    #[test]
+    fn a_gitlab_asset_is_refused_from_any_other_host_or_over_http() {
+        for url in [
+            "https://librearp.gitlab.io/LibreArp/-/jobs/1/artifacts/raw/x.tar.gz",
+            "https://gitlab.io/LibreArp/LibreArp/-/jobs/1/artifacts/raw/x.tar.gz",
+            "https://www.gitlab.com/LibreArp/LibreArp/-/jobs/1/artifacts/raw/x.tar.gz",
+            "https://gitlab.com.evil.example/LibreArp/LibreArp/-/jobs/1/artifacts/raw/x.tar.gz",
+            "https://evil.gitlab.com/LibreArp/LibreArp/-/jobs/1/artifacts/raw/x.tar.gz",
+            "https://github.com/a/b/releases/download/1/b.zip",
+        ] {
+            rejected(|e| gitlab(e, url), "not an allowed download host");
+        }
+        rejected(
+            |e| gitlab(e, &LIBREARP_JOB.replace("https://", "http://")),
+            "must start with https://",
+        );
+        // Each kind keeps its own hosts: a GitHub asset or a vendor download on gitlab.com.
+        rejected(
+            |e| e["install"]["linux-x86_64"]["url"] = json!(LIBREARP_JOB),
+            "not an allowed download host",
+        );
+        rejected(
+            |e| {
+                closed_source(e);
+                e["install"]["linux-x86_64"]["url"] = json!(LIBREARP_JOB);
+            },
+            "not an allowed download host",
+        );
+    }
+
+    #[test]
+    fn a_gitlab_asset_names_one_fixed_file_of_one_project() {
+        for url in [
+            // The latest artefact of a branch moves with every pipeline.
+            "https://gitlab.com/a/b/-/jobs/artifacts/main/raw/x.tar.gz?job=build",
+            "https://gitlab.com/a/b/-/jobs/artifacts/main/raw/x.tar.gz",
+            "https://gitlab.com/a/b/-/jobs/12x/artifacts/raw/x.tar.gz",
+            "https://gitlab.com/a/b/-/jobs/1/artifacts/download",
+            "https://gitlab.com/a/b/-/jobs/1/artifacts/raw/",
+            "https://gitlab.com/a/b/-/jobs/1/artifacts/raw/x.tar.gz?file=y",
+            "https://gitlab.com/a/b/-/releases/v1/downloads/x.tar.gz#y",
+            "https://gitlab.com/a/b/-/archive/v1/b-v1.tar.gz",
+            "https://gitlab.com/a/b/-/raw/main/x.tar.gz",
+            "https://gitlab.com/b/-/jobs/1/artifacts/raw/x.tar.gz",
+            "https://gitlab.com/a//b/-/jobs/1/artifacts/raw/x.tar.gz",
+            "https://gitlab.com/a/b/uploads/0123/x.tar.gz",
+        ] {
+            rejected(|e| gitlab(e, url), "a release's downloads link");
+        }
     }
 
     /// A u-he style entry: one `.so` inside the data folder, per format.

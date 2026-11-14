@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated_at": "2026-11-14",
-  "min_app_version": "0.7.2",
+  "min_app_version": "0.7.3",
   "plugins": [
     {
       "catalog_id": "surge-xt",
@@ -4498,6 +4498,57 @@
           "archive": "zip",
           "companions": [],
           "min_glibc": "2.38",
+          "distro_hint": null,
+          "post_install_notes": "A MIDI effect: put it on a track's MIDI block, before the instrument.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "librearp",
+      "name": "LibreArp",
+      "vendor": "LibreArp",
+      "kind": "midi-effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "url": "https://gitlab.com/LibreArp/LibreArp",
+        "kind": "open-source"
+      },
+      "description": "A pattern arpeggiator: draw the pattern, hold a chord, and it plays the pattern over your notes.",
+      "image": null,
+      "homepage": "https://librearp.gitlab.io/",
+      "source": "https://gitlab.com/LibreArp/LibreArp",
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "A pattern arpeggiator; makes no sound itself.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb4c6172784c617278"
+          ],
+          "bundles": [
+            "LibreArp.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "linux-x86_64": {
+          "kind": "gitlab-asset",
+          "version": "2.5",
+          "url": "https://gitlab.com/LibreArp/LibreArp/-/jobs/3873390790/artifacts/raw/build/LibreArp_artefacts/VST3/LibreArp.vst3.tar.gz",
+          "sha256": "f8a7021f845bb7952bddcb8c48b124cb6b9d1ac84be136d2304411a8a4538d58",
+          "size_bytes": 4001051,
+          "archive": "tar.gz",
+          "companions": [],
+          "min_glibc": "2.29",
           "distro_hint": null,
           "post_install_notes": "A MIDI effect: put it on a track's MIDI block, before the instrument.",
           "link_url": null,

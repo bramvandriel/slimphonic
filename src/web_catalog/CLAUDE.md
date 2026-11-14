@@ -50,7 +50,10 @@ checks it; no egui anywhere in it, each file one concern:
   to its other format's key both ways (an id paired with several class ids is left out);
   `License::kind` (`OpenSource` or `FreeClosedSource`, which has no `source` and no
   `github`, and installs only by `vendor-download` or `manual-link`; a `vendor-download`
-  is only ever closed source: `validate` enforces both) and
+  is only ever closed source: `validate` enforces both; an open-source entry installs from
+  GitHub or, since 2026-11-14, from `gitlab.com` by `gitlab-asset`: a release's
+  `/-/releases/<tag>/downloads/` link or a numbered job's `/-/jobs/<id>/artifacts/raw/` file,
+  `pinned_gitlab_file`; a job artefact can expire, and the entry then fails until re-pinned) and
   `DataInstall` (`install.data`: a vendor data folder, `InstallTo::UHeData` or, with
   its `under` folder, `InstallTo::XdgData`; the library `.so` inside the folder takes the
   folder's name, one beside it its own, `DataInstall::library_product`);
@@ -165,11 +168,12 @@ RWRyOC7V8ljCl6LjPEZvukjQk44YosUwsiTvHoJGaD8xVPvOJPII78/b`, then commit and push 
 and `linux.json.minisig` in one commit (a `linux.json` whose signature is for other bytes is
 refused, with a Status bar line, by every app that checks before the pair is complete). Bump `generated_at` (a date): an
 equal one counts as up to date. Copy `linux.json` into this repo's `catalog/` as before: it
-is the embedded fallback. A manifest using a kind or field an older app does not parse (`midi-effect` needs 0.7.2)
-raises `min_app_version` (the generator's `MIN_APP_VERSION`) and the app's version with it.
+is the embedded fallback. A manifest using a kind or field an older app does not parse (`midi-effect` needs 0.7.2,
+`gitlab-asset` 0.7.3) raises `min_app_version` (the generator's `MIN_APP_VERSION`) and the app's version with it.
 
-`catalog/linux.json` is the vendored manifest (62 entries, 27 editor's
-picks; 13 entries free closed source; one `midi-effect`, TeAr, CLAP only), synced from the catalogue repo (see the root `CLAUDE.md`, "Established conventions").
+`catalog/linux.json` is the vendored manifest (63 entries, 28 editor's
+picks; 13 entries free closed source; two `midi-effect`s, TeAr (CLAP only) and LibreArp (VST3
+only, the one `gitlab-asset`)), synced from the catalogue repo (see the root `CLAUDE.md`, "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
 is the second child mode beside `SLIMPHONIC_SMOKE`.

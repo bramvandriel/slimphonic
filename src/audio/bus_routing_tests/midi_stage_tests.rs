@@ -1643,6 +1643,69 @@ fn tear_on_a_midi_chain_plays_notes_over_a_held_chord() {
     assert!(!ons.is_empty(), "TeAr plays nothing over a held chord");
 }
 
+/// The released LibreArp VST3 (a third-party pattern arpeggiator, an instrument by its own
+/// categories) loaded in process as a MIDI effect, no GUI: its event output is on and it
+/// declares a note input and output. A new instance has an empty pattern (LibreArp 2.5's
+/// `ArpPattern` starts with no notes; the user draws one in its editor), and while the song
+/// plays it takes the held keys as its chord and passes none of them on, so with C, E and G
+/// held for one second the instrument hears nothing. Run with the bundle's path:
+/// `SLIMPHONIC_LIBREARP_VST3=<path to LibreArp.vst3> cargo test librearp_on_a_midi_chain --
+/// --ignored --nocapture`.
+#[test]
+#[ignore]
+fn librearp_on_a_midi_chain_takes_a_held_chord_and_plays_nothing_until_a_pattern_is_drawn() {
+    let bundle = std::path::PathBuf::from(
+        std::env::var_os("SLIMPHONIC_LIBREARP_VST3")
+            .expect("set SLIMPHONIC_LIBREARP_VST3 to the path of LibreArp.vst3"),
+    );
+    let info = crate::vst3_host::scan_dirs(
+        &[bundle.parent().unwrap().to_path_buf()],
+        &crate::plugin_library::ScanSafety::NONE,
+    )
+    .into_iter()
+    .find(|p| {
+        crate::plugin_key::vst3_class_id_hex(&p.class_id) == "abcdef019182faeb4c6172784c617278"
+    })
+    .expect("the bundle holds LibreArp");
+    let (processor, controls) = crate::vst3_host::instantiate_as(
+        &info,
+        48_000,
+        BLOCK,
+        None,
+        crate::effects::EffectRole::Midi,
+    )
+    .expect("LibreArp loads as a MIDI effect");
+    assert!(processor.has_note_output(), "its event output is on");
+    let slot = slot_of(&info.name, processor, controls);
+    let ports = slot.with_native_gui_mut(|gui| (gui.has_note_input(), gui.has_note_output()));
+    assert_eq!(ports, Some((true, true)), "a note input and a note output");
+
+    let (track, notes) = tracked_track(1);
+    track.midi_effects.edit(|s| s.push(slot));
+    for key in [60, 64, 67] {
+        track.note_on(key, 100);
+    }
+    let harness = playing(vec![track]);
+    let mut ons = Vec::new();
+    for block in 0..48_000 / BLOCK {
+        harness.render_block();
+        let start = (block * BLOCK) as u64;
+        ons.extend(
+            notes
+                .lock_ignore_poison()
+                .drain(..)
+                .filter(|&(_, on, _, _)| on)
+                .map(|(key, _, offset, _)| (start + u64::from(offset), key)),
+        );
+    }
+    eprintln!("LibreArp's note-ons over one second, (frame, key): {ons:?}");
+    assert_eq!(
+        ons,
+        [],
+        "no pattern, so nothing played and the chord not passed on"
+    );
+}
+
 #[test]
 fn the_committed_arpeggiatore_plays_swung_steps_with_the_songs_swing() {
     let _swing = SongSwing::set(66.0);

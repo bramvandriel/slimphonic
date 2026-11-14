@@ -603,32 +603,35 @@ fn a_redirect_to_another_host_is_refused() {
     assert!(!dest.exists());
 }
 
+/// Whether a download whose fake curl reports it ended on `https://<end>/x` is accepted for
+/// an install kind with `hosts`.
+fn ends_on(end: &str, hosts: &[&str]) -> bool {
+    let dir = TempDir::new();
+    let fakes = FakeTools::new().script(
+        Tool::Curl,
+        &format!(
+            "while [ $# -gt 0 ]; do [ \"$1\" = \"-o\" ] && out=\"$2\"; shift; done\n\
+             printf 'x' > \"$out\"\necho '200 https://{end}/x'"
+        ),
+    );
+    let ctx = ToolCtx {
+        path: Some(fakes.path_env()),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let dest = dir.path().join("a.bin");
+    let req = Download {
+        url: URL,
+        dest: &dest,
+        size_bytes: 100,
+        hosts,
+    };
+    download::download(&ctx, &req, &|_| {}).is_ok()
+}
+
 /// The hosts are per install kind: a GitHub release asset may not end on a vendor's host,
 /// nor a vendor download on GitHub's; each ends fine on its own.
 #[test]
 fn a_redirect_must_end_on_the_install_kinds_own_hosts() {
-    let ends_on = |end: &str, hosts: &[&str]| {
-        let dir = TempDir::new();
-        let fakes = FakeTools::new().script(
-            Tool::Curl,
-            &format!(
-                "while [ $# -gt 0 ]; do [ \"$1\" = \"-o\" ] && out=\"$2\"; shift; done\n\
-                 printf 'x' > \"$out\"\necho '200 https://{end}/x'"
-            ),
-        );
-        let ctx = ToolCtx {
-            path: Some(fakes.path_env()),
-            cancel: Arc::new(AtomicBool::new(false)),
-        };
-        let dest = dir.path().join("a.bin");
-        let req = Download {
-            url: URL,
-            dest: &dest,
-            size_bytes: 100,
-            hosts,
-        };
-        download::download(&ctx, &req, &|_| {}).is_ok()
-    };
     assert!(!ends_on("dl.u-he.com", &GITHUB_ASSET_HOSTS));
     assert!(!ends_on(
         "release-assets.githubusercontent.com",
@@ -639,6 +642,26 @@ fn a_redirect_must_end_on_the_install_kinds_own_hosts() {
         &GITHUB_ASSET_HOSTS
     ));
     assert!(ends_on("uhe-dl.b-cdn.net", &VENDOR_ASSET_HOSTS));
+}
+
+/// A GitLab file ends on `gitlab.com` itself (no storage host: GitLab served every shape
+/// we pin straight from there); anywhere else, GitLab's pages and GitHub's storage included,
+/// is refused.
+#[test]
+fn a_gitlab_download_must_end_on_gitlab_com() {
+    let hosts = manifest::InstallKind::GitlabAsset.asset_hosts();
+    assert!(ends_on("gitlab.com", hosts));
+    for end in [
+        "librearp.gitlab.io",
+        "gitlab.io",
+        "www.gitlab.com",
+        "gitlab.com.evil.example",
+        "release-assets.githubusercontent.com",
+        "evil.example",
+    ] {
+        assert!(!ends_on(end, hosts), "{end}");
+    }
+    assert!(!ends_on("gitlab.com", &GITHUB_ASSET_HOSTS));
 }
 
 #[test]
@@ -1811,6 +1834,56 @@ fn live_tear_installs_from_the_embedded_catalogue_as_a_midi_effect() {
         let any = crate::AnyPluginInfo::from_arc(Arc::new(info));
         assert_eq!(prefs.kind_of(&any), crate::HostedKind::MidiEffect);
         eprintln!("TeAr installed, probed and listed as a MIDI effect");
+    });
+}
+
+/// Downloads the real LibreArp build from its GitLab job artefact through the app's own
+/// install path into a temp plugin folder (download, sha256 check, unpack, probe in a child,
+/// place), then scans it: one VST3 bundle, an instrument by its own categories and a MIDI
+/// effect by the catalogue. Needs network access and the real `curl` and `tar`:
+/// `cargo test live_librearp -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn live_librearp_installs_from_gitlab_as_a_midi_effect() {
+    crate::settings::with_temp_config_home(|| {
+        let mut warnings = crate::load_safety::LoadWarnings::default();
+        let catalog = Catalog::embedded(&mut warnings);
+        let tmp = TempDir::new();
+        let mut env = PlanEnv::real().unwrap();
+        for format in PluginFormat::catalogue_formats() {
+            env.set_target_dir(format, Ok(tmp.path().join(format!("{format:?}"))));
+        }
+        let vst3_dir = tmp.path().join(format!("{:?}", PluginFormat::Vst3));
+        env.cache_dir = tmp.path().join("cache");
+        let plan = plan_install_in(&env, &catalog, "librearp", &[], &HashMap::new()).unwrap();
+        let steps = Mutex::new(Vec::new());
+        let record = install(&plan, &Arc::new(AtomicBool::new(false)), &|step| {
+            if !matches!(step, Step::Downloading { .. }) {
+                eprintln!("{step:?}");
+                steps.lock().unwrap().push(format!("{step:?}"));
+            }
+        })
+        .unwrap();
+        eprintln!("{record:?}");
+        assert!(steps.lock().unwrap().iter().any(|s| s == "Probing"));
+        assert_eq!(
+            record.files,
+            [(PluginFormat::Vst3, vst3_dir.join("LibreArp.vst3"))]
+        );
+        let found =
+            crate::vst3_host::scan_dirs(&[vst3_dir], &crate::plugin_library::ScanSafety::NONE);
+        let info = found
+            .into_iter()
+            .find(|p| {
+                crate::plugin_key::vst3_class_id_hex(&p.class_id)
+                    == "abcdef019182faeb4c6172784c617278"
+            })
+            .expect("the scan finds LibreArp");
+        assert!(info.is_instrument, "an instrument by its own categories");
+        let prefs = crate::plugin_prefs::PluginPrefs::from_catalog(&catalog);
+        let any = crate::AnyPluginInfo::from_arc(Arc::new(info));
+        assert_eq!(prefs.kind_of(&any), crate::HostedKind::MidiEffect);
+        eprintln!("LibreArp installed from gitlab.com, probed and listed as a MIDI effect");
     });
 }
 

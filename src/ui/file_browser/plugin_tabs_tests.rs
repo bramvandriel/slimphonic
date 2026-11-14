@@ -1601,6 +1601,128 @@ mod from_web {
         });
     }
 
+    /// LibreArp's VST3 class id, as the catalogue spells it.
+    const LIBREARP_CLASS_ID: &str = "abcdef019182faeb4c6172784c617278";
+
+    /// LibreArp's VST3 class as its scan reports it: an instrument by its own categories.
+    fn librearp_vst3(so_path: &str) -> AnyPluginInfo {
+        let mut canonical = [0u8; 16];
+        for (i, byte) in canonical.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&LIBREARP_CLASS_ID[2 * i..2 * i + 2], 16).unwrap();
+        }
+        AnyPluginInfo::from_arc(Arc::new(crate::vst3_host::Vst3PluginInfo {
+            so_path: so_path.into(),
+            class_id: vst3_abi::from_canonical(canonical),
+            name: "LibreArp".into(),
+            is_instrument: true,
+            sub_categories: "Instrument|Fx Instrument Tools".into(),
+            replaces: Vec::new(),
+        }))
+    }
+
+    /// LibreArp, the catalogue's GitLab-hosted MIDI effect: an editor's pick under Effects
+    /// only, and filed as a MIDI effect by its class id although it calls itself an instrument.
+    #[test]
+    fn librearp_is_an_editors_pick_in_the_effects_tabs_from_web_list_and_a_midi_effect() {
+        with_temp_config_home(|| {
+            let app = catalog_app(Vec::new(), Vec::new());
+            let librearp = app
+                .web_catalog
+                .catalog
+                .entry("librearp")
+                .expect("the catalogue lists LibreArp");
+            assert_eq!(librearp.kind, PluginKind::MidiEffect);
+            assert!(librearp.score.editors_pick);
+            assert_eq!(librearp.download_host(), Some("gitlab.com"));
+            let (picks, _) = crate::ui::web_tab::from_web_rows(&app, false, "");
+            assert!(picks.iter().any(|r| r.id == "librearp"), "an editor's pick");
+            assert!(!in_section(&app, true).contains(&"librearp".to_string()));
+            let info = librearp_vst3("/l/LibreArp.vst3/Contents/x86_64-linux/LibreArp.so");
+            assert_eq!(
+                info.kind(),
+                crate::HostedKind::Instrument,
+                "by its own categories"
+            );
+            assert_eq!(
+                app.web_catalog.prefs.kind_of(&info),
+                crate::HostedKind::MidiEffect
+            );
+        });
+    }
+
+    /// The released LibreArp VST3 bundle, copied into a temporary plugin folder and scanned
+    /// there: an instrument by its own categories, listed in the Effects tab's "MIDI effects"
+    /// group by the catalogue's kind once its install record is there, and not under
+    /// Instruments. Run with the bundle's path:
+    /// `SLIMPHONIC_LIBREARP_VST3=<path to LibreArp.vst3> cargo test the_released_librearp --
+    /// --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn the_released_librearp_scans_as_an_instrument_and_is_listed_under_midi_effects() {
+        let source = PathBuf::from(
+            std::env::var_os("SLIMPHONIC_LIBREARP_VST3")
+                .expect("set SLIMPHONIC_LIBREARP_VST3 to the path of LibreArp.vst3"),
+        );
+        with_temp_config_home(|| {
+            let root = crate::web_catalog::tools_tests::TempDir::new();
+            let bundle = root.path().join("LibreArp.vst3");
+            copy_tree(&source, &bundle);
+            let found = crate::vst3_host::scan_dirs(
+                &[root.path().to_path_buf()],
+                &crate::plugin_library::ScanSafety::NONE,
+            );
+            let info = found
+                .into_iter()
+                .find(|p| crate::plugin_key::vst3_class_id_hex(&p.class_id) == LIBREARP_CLASS_ID)
+                .expect("the scan finds LibreArp");
+            eprintln!(
+                "LibreArp scanned: \"{}\", sub-categories {:?}, instrument {}",
+                info.name, info.sub_categories, info.is_instrument
+            );
+            let info = AnyPluginInfo::from_arc(Arc::new(info));
+            assert_eq!(info.kind(), crate::HostedKind::Instrument, "by itself");
+
+            let ctx = crate::fonts::context();
+            let record = Record {
+                catalog_id: "librearp".into(),
+                version: "2.5".into(),
+                files: vec![(PluginFormat::Vst3, bundle.clone())],
+                installed_at: 0,
+                data_dirs: Vec::new(),
+                data_files: None,
+            };
+            let mut app = catalog_app(vec![record], Vec::new());
+            assert_eq!(
+                app.web_catalog.prefs.kind_of(&info),
+                crate::HostedKind::MidiEffect
+            );
+            app.available_plugins = vec![info];
+            app.left_tab = LeftTab::Effects;
+            let texts = frame(&mut app, &ctx, Vec::new());
+            let group = y_of(&texts, MIDI_EFFECTS_GROUP);
+            assert!(group < y_of(&texts, "LibreArp"), "{texts:?}");
+            eprintln!("Effects tab: \"{MIDI_EFFECTS_GROUP}\" at {group}, LibreArp below it");
+
+            app.left_tab = LeftTab::Instruments;
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(!lists(&texts, "LibreArp"), "{texts:?}");
+        });
+    }
+
+    /// Copies the folder `from` to `to`, files and subfolders.
+    fn copy_tree(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+    }
+
     /// TeAr's install record, with the file at `file`: nothing left to do, no From web row.
     fn tear_record(file: &Path) -> Record {
         Record {
