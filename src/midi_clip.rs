@@ -918,6 +918,12 @@ pub(crate) struct ExpandedNote {
     /// Tuning, Pressure and Brightness points from the note's own start (first
     /// at 0), empty where the note has no such curve.
     pub curves: [Vec<ExpressionPoint>; 3],
+    /// The written note it plays: an index into the clip's `notes`.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the performance panel's unit 7
+    pub source: usize,
+    /// Its [`content_segments`] index: 0 is the intro (or the only pass), then one per loop pass.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the performance panel's unit 6
+    pub pass: u32,
 }
 
 /// `n`'s curves for the part of it that plays: from `cut` beats into the note,
@@ -961,7 +967,7 @@ pub(crate) fn expand_notes(
         .iter()
         .enumerate()
     {
-        for n in notes {
+        for (source, n) in notes.iter().enumerate() {
             let end = n.start_beat + n.length_beats;
             let starts_inside = n.start_beat >= seg.content_start && n.start_beat < seg.content_end;
             let straddles_crop =
@@ -987,6 +993,8 @@ pub(crate) fn expand_notes(
                 release_velocity: n.release_velocity,
                 expressions,
                 curves,
+                source,
+                pass: i as u32,
             });
         }
     }
@@ -1738,6 +1746,15 @@ mod loop_tests {
             vec![(60, 0.0), (64, 4.0), (64, 8.0), (64, 12.0), (64, 16.0)],
             "intro once, the loop every 4 beats, the tail never"
         );
+    }
+
+    #[test]
+    fn each_expanded_note_names_its_written_note_and_its_pass() {
+        // Intro [0, 4) then the loop [4, 8): the intro pass plays both, two loop passes follow.
+        let notes = vec![note(1, 60, 0.0, 1.0), note(2, 64, 5.0, 1.0)];
+        let out = expand_notes(&notes, 0.0, 16.0, region(4.0, 8.0));
+        let tags: Vec<(usize, u32)> = out.iter().map(|n| (n.source, n.pass)).collect();
+        assert_eq!(tags, vec![(0, 0), (1, 0), (1, 1), (1, 2)]);
     }
 
     #[test]

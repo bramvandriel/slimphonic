@@ -2362,18 +2362,59 @@ fn instance_notes(
         .collect()
 }
 
-/// `instance_notes` with each note's mid-note expression curves, for the engine.
+/// `instance_notes` with each note's mid-note expression curves, as written.
 fn instance_curved_notes(
     instance: &MidiClipInstance,
     midi_library: &[crate::midi_clip::MidiClip],
     beats_per_bar: f32,
 ) -> Vec<audio::CurvedNote> {
-    let Some(clip) = midi_library.iter().find(|c| c.id == instance.midi_id) else {
+    instance_expanded_notes(instance, midi_library, beats_per_bar)
+        .map_or_else(Vec::new, |(_, expanded)| {
+            placed_curved_notes(instance, expanded)
+        })
+}
+
+/// The notes `instance` plays in the song: as written, then through the clip's performance
+/// settings (`midi_performance::perform`). The views keep `instance_notes`.
+fn instance_performed_notes(
+    instance: &MidiClipInstance,
+    midi_library: &[crate::midi_clip::MidiClip],
+    beats_per_bar: f32,
+) -> Vec<audio::CurvedNote> {
+    let Some((clip, expanded)) = instance_expanded_notes(instance, midi_library, beats_per_bar)
+    else {
         return Vec::new();
     };
+    let expanded = if clip.performance.is_neutral() {
+        expanded
+    } else {
+        crate::midi_performance::perform(expanded, &clip.notes, &clip.performance)
+    };
+    placed_curved_notes(instance, expanded)
+}
+
+/// `instance`'s clip and its written notes over the placement's trimmed window, loop included.
+fn instance_expanded_notes<'a>(
+    instance: &MidiClipInstance,
+    midi_library: &'a [crate::midi_clip::MidiClip],
+    beats_per_bar: f32,
+) -> Option<(
+    &'a crate::midi_clip::MidiClip,
+    Vec<crate::midi_clip::ExpandedNote>,
+)> {
+    let clip = midi_library.iter().find(|c| c.id == instance.midi_id)?;
     let length = instance.effective_length(midi_library, beats_per_bar);
     let trim = playing_trim(instance, clip);
-    crate::midi_clip::expand_notes(&clip.notes, trim, length, clip.loop_region())
+    let expanded = crate::midi_clip::expand_notes(&clip.notes, trim, length, clip.loop_region());
+    Some((clip, expanded))
+}
+
+/// The one mapper from a placement's expanded notes to the engine's notes in song beats.
+fn placed_curved_notes(
+    instance: &MidiClipInstance,
+    expanded: Vec<crate::midi_clip::ExpandedNote>,
+) -> Vec<audio::CurvedNote> {
+    expanded
         .into_iter()
         .map(|n| audio::CurvedNote {
             note: audio::PlacedMidiNote {

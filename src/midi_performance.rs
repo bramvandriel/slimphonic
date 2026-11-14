@@ -5,8 +5,12 @@
 //! clip snapshot, the piano roll's `UndoSnapshot`, `clone_midi_clip_with`) takes it whole,
 //! so a new section touches only this file and the project mapping.
 
+use crate::midi_clip::{ExpandedNote, MidiNote};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
+
+#[cfg(test)]
+mod tests;
 
 /// Velocity's Range: the factor on a note's distance from the centre (0 equalises, 2 doubles).
 pub(crate) const VELOCITY_RANGE: RangeInclusive<f32> = 0.0..=2.0;
@@ -76,7 +80,6 @@ impl Performance {
     }
 
     /// No note would change: the master switch is off, or every section is.
-    #[cfg_attr(not(test), allow(dead_code))] // until `perform` takes its fast path on it
     pub(crate) fn is_neutral(&self) -> bool {
         !self.enabled || !self.velocity.enabled
     }
@@ -93,6 +96,51 @@ impl Performance {
         (enabled, seed, vary_per_pass).hash(hasher);
         velocity.hash_into(hasher);
     }
+}
+
+/// The notes `expanded` (one placement's [`crate::midi_clip::expand_notes`] of `written`)
+/// play under `performance`: each section in the plan's fixed order, a section switched off
+/// passing its input through. Pure, so a clip placed twice performs alike.
+pub(crate) fn perform(
+    expanded: Vec<ExpandedNote>,
+    written: &[MidiNote],
+    performance: &Performance,
+) -> Vec<ExpandedNote> {
+    if !performance.enabled {
+        return expanded;
+    }
+    velocity(expanded, written, &performance.velocity)
+}
+
+/// Velocity: every note's velocity moved by the Range around the centre, then the Offset,
+/// rounded and kept to 1..=127. Release velocities and expressions are left alone.
+fn velocity(
+    mut expanded: Vec<ExpandedNote>,
+    written: &[MidiNote],
+    section: &Velocity,
+) -> Vec<ExpandedNote> {
+    if !section.enabled {
+        return expanded;
+    }
+    let centre = section
+        .centre
+        .map_or_else(|| mean_velocity(written), f32::from);
+    for n in &mut expanded {
+        let moved =
+            centre + (f32::from(n.velocity) - centre) * section.range + f32::from(section.offset);
+        n.velocity = moved.round().clamp(1.0, 127.0) as u8;
+    }
+    expanded
+}
+
+/// The mean velocity of every written note (not the crop, the pass or what Chance skips),
+/// 64 for a clip without notes.
+fn mean_velocity(written: &[MidiNote]) -> f32 {
+    if written.is_empty() {
+        return 64.0;
+    }
+    let sum: u32 = written.iter().map(|n| u32::from(n.velocity)).sum();
+    sum as f32 / written.len() as f32
 }
 
 /// Whether a clip's notes go through its track's MIDI effects.

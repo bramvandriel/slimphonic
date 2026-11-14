@@ -387,7 +387,7 @@ impl SlimphonicApp {
                 .midi_instances
                 .iter()
                 .flat_map(|inst| {
-                    crate::instance_curved_notes(inst, &self.midi_library, beats_per_bar)
+                    crate::instance_performed_notes(inst, &self.midi_library, beats_per_bar)
                 })
                 .collect();
             for id in destination {

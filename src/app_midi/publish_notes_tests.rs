@@ -267,3 +267,101 @@ fn a_running_take_is_heard_and_the_placed_notes_return_after_it() {
     app.publish_midi_notes(4.0);
     assert_eq!(starts(&app, idx), vec![0.0]);
 }
+
+/// (start, velocity) of every published note, in start order.
+fn published_velocities(app: &SlimphonicApp, idx: usize) -> Vec<(f32, u8)> {
+    let mut v: Vec<(f32, u8)> = app.tracks[idx].track.midi_notes.with_published(|s| {
+        s.notes()
+            .iter()
+            .map(|n| (n.start_beat, n.velocity))
+            .collect()
+    });
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    v
+}
+
+/// `one_track` with the written velocities 40, 80 and 120 and Velocity on at Range 0, so
+/// every note plays at the mean, 80, plus `offset`.
+fn equalised_track(offset: i8) -> (SlimphonicApp, usize) {
+    let (mut app, idx) = one_track(&[0.0, 1.0, 2.0]);
+    for (i, v) in [40u8, 80, 120].into_iter().enumerate() {
+        app.midi_library[0].notes[i].velocity = v;
+    }
+    let p = &mut app.midi_library[0].performance;
+    p.enabled = true;
+    p.velocity.enabled = true;
+    p.velocity.range = 0.0;
+    p.velocity.offset = offset;
+    (app, idx)
+}
+
+#[test]
+fn a_neutral_clip_publishes_the_written_notes_bit_for_bit() {
+    let (mut app, idx) = one_track(&[0.0, 1.5, 3.0]);
+    app.midi_library[0].notes[1].velocity = 30;
+    app.midi_library[0].notes[2].set_expression(midi_clip::NoteExpressionKind::Tuning, 0.5);
+    app.midi_library[0].loop_end = 4.0;
+    app.tracks[idx].midi_instances[0].placement.length = PlacementLength::Pinned(10.0);
+    // The master switch on with every section off is still neutral, as is the reverse.
+    for (master, velocity) in [(false, false), (true, false), (false, true)] {
+        app.midi_library[0].performance.enabled = master;
+        app.midi_library[0].performance.velocity.enabled = velocity;
+        app.midi_library[0].performance.velocity.range = 0.0;
+        let inst = &app.tracks[idx].midi_instances[0];
+        let performed = crate::instance_performed_notes(inst, &app.midi_library, 4.0);
+        assert_eq!(
+            performed,
+            crate::instance_curved_notes(inst, &app.midi_library, 4.0),
+            "master {master}, velocity {velocity}"
+        );
+        assert_eq!(performed.len(), 8, "three notes, then two looped passes");
+    }
+}
+
+#[test]
+fn with_velocity_on_the_song_plays_the_new_velocities_and_the_views_the_written_ones() {
+    let (app, idx) = equalised_track(5);
+    app.publish_midi_notes(4.0);
+    assert_eq!(
+        published_velocities(&app, idx),
+        vec![(0.0, 85), (1.0, 85), (2.0, 85)]
+    );
+    let shown: Vec<u8> =
+        crate::instance_notes(&app.tracks[idx].midi_instances[0], &app.midi_library, 4.0)
+            .iter()
+            .map(|n| n.velocity)
+            .collect();
+    assert_eq!(
+        shown,
+        vec![40, 80, 120],
+        "the lane and the ghost notes show what is written"
+    );
+}
+
+#[test]
+fn the_same_clip_placed_twice_performs_alike() {
+    let (mut app, idx) = equalised_track(-20);
+    app.create_midi_instance(idx, 7, 8.0);
+    app.publish_midi_notes(4.0);
+    let all = published_velocities(&app, idx);
+    assert_eq!(all.len(), 6);
+    let velocities = |notes: &[(f32, u8)]| notes.iter().map(|n| n.1).collect::<Vec<_>>();
+    assert_eq!(velocities(&all[..3]), velocities(&all[3..]));
+    assert_eq!(velocities(&all[..3]), vec![60; 3]);
+}
+
+#[test]
+fn switching_the_master_switch_off_returns_the_written_notes() {
+    let (mut app, idx) = equalised_track(0);
+    app.publish_midi_notes(4.0);
+    assert_eq!(
+        published_velocities(&app, idx),
+        vec![(0.0, 80), (1.0, 80), (2.0, 80)]
+    );
+    app.midi_library[0].performance.enabled = false;
+    app.publish_midi_notes(4.0);
+    assert_eq!(
+        published_velocities(&app, idx),
+        vec![(0.0, 40), (1.0, 80), (2.0, 120)]
+    );
+}
