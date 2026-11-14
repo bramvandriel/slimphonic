@@ -347,14 +347,15 @@ mod tests {
     }
 
     #[test]
-    fn the_off_key_note_blue_is_greyer_than_the_note_blue_at_about_its_lightness() {
+    fn the_off_key_note_blue_is_greyer_and_a_little_darker_than_the_note_blue() {
         let (key, off) = (
             oklch(palette().clip_fill),
             oklch(palette().clip_fill_off_key),
         );
-        assert!((key.l - off.l).abs() < 0.05, "{} vs {}", key.l, off.l);
+        let darker = key.l - off.l;
+        assert!((0.04..0.10).contains(&darker), "{} vs {}", key.l, off.l);
         assert!(
-            off.chroma < key.chroma * 0.7,
+            off.chroma < key.chroma * 0.5,
             "{} vs {}",
             off.chroma,
             key.chroma
