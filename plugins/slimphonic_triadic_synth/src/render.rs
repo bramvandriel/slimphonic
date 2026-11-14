@@ -110,10 +110,16 @@ pub(crate) struct BlockSettings {
     /// never a source.
     mod_type_into: [i32; NUM_OSC],
     mod_amount_into: [f64; NUM_OSC],
+    /// What the Amount knob of the route into each oscillator is scaled by
+    /// (the mod wheel, or 1), for an LFO -> Osc Mod amount row's offset.
+    mod_amount_scale: [f64; NUM_OSC],
     osc_levels: [f64; NUM_OSC],
     /// What a basic oscillator's heard signal is scaled by: its Level times
     /// its waveform's balance gain (`balance::basic_gain`).
     basic_out_gain: [f64; NUM_OSC],
+    /// That balance gain alone (1 on a chaos generator), for an LFO -> Osc
+    /// Level row's offset.
+    wave_gain: [f64; NUM_OSC],
     /// The filter's makeup gain (`balance`) per SVF type (by its
     /// `dsp::FILTER_*`, Off's 1) and per comb (C1, C2, once or twice as
     /// Filter Type says).
@@ -242,6 +248,7 @@ impl AudioState {
         let per_grid = |ms: f64| LFO_GRID as f64 / (ms * 0.001 * sr);
         let phase_in = p[PARAM_OSC_LFO_PHASE_IN];
         let phase_out = p[PARAM_OSC_LFO_PHASE_OUT];
+        let target = std::array::from_fn(|o| OscTarget::from_value(p[osc_lfo_target(o)], o));
         OscLfoSettings {
             shape: LfoShape::from_value(p[PARAM_OSC_LFO_SHAPE]),
             step: rate / sr,
@@ -256,8 +263,9 @@ impl AudioState {
             } else {
                 0.0
             },
-            target: std::array::from_fn(|o| OscTarget::from_value(p[osc_lfo_target(o)], o)),
+            target,
             depth: std::array::from_fn(|o| p[osc_lfo_depth(o)] / 100.0),
+            base: std::array::from_fn(|o| target[o].knob(o).map_or(0.0, |k| p[k])),
             phase: p[PARAM_OSC_LFO_PHASE] / 100.0,
             sync,
             jitter: p[PARAM_OSC_LFO_JITTER],
@@ -411,15 +419,25 @@ impl AudioState {
         // With its Mod Wheel switch on, a slot's Amount is scaled by the
         // wheel (down mutes it).
         let mod_type_into = [0, p[mod_type(0)] as i32, p[mod_type(1)] as i32];
-        let amount = |slot: usize| {
+        let scale = |slot: usize| {
             if p[mod_wheel_enabled(slot)] >= 0.5 {
-                p[mod_amount(slot)] * self.mod_wheel
+                self.mod_wheel
             } else {
-                p[mod_amount(slot)]
+                1.0
             }
         };
-        let mod_amount_into = [0.0, amount(0), amount(1)];
+        let mod_amount_scale = [0.0, scale(0), scale(1)];
+        let mod_amount_into = [
+            0.0,
+            p[mod_amount(0)] * scale(0),
+            p[mod_amount(1)] * scale(1),
+        ];
         let osc_levels = [p[osc_level(0)], p[osc_level(1)], p[osc_level(2)]];
+        // An LFO -> Osc row that may raise a Level or an Amount from 0 makes
+        // that oscillator or route count as heard.
+        let level_heard: [bool; NUM_OSC] =
+            std::array::from_fn(|o| osc_levels[o] > 0.0 || osc_lfo.may_raise(o, OscTarget::Level));
+        let amount_raised = |o: usize| o > 0 && osc_lfo.may_raise(o - 1, OscTarget::ModAmount);
         // A target reads its source's one-voice signal (`osc_raw`) while it
         // and everything feeding it are single voices; once any of them is
         // a stack, each target voice gets its own detuned modulators.
@@ -440,17 +458,18 @@ impl AudioState {
                 && chaos[o].is_none();
         }
         let chaos_needed: [bool; NUM_OSC] = std::array::from_fn(|o| {
-            chaos[o].is_some()
-                && (osc_levels[o] > 0.0 || (o + 1 < NUM_OSC && mod_type_into[o + 1] != 0))
+            chaos[o].is_some() && (level_heard[o] || (o + 1 < NUM_OSC && mod_type_into[o + 1] != 0))
         });
         // A route at Amount 0 changes nothing for FM (a phase offset of 0)
         // or AM (a scale of exactly 1), so it runs no modulation code; RM at
         // 0 scales its target by 0, which silences it.
         let mod_active: [bool; NUM_OSC] = std::array::from_fn(|o| {
-            mod_type_into[o] != 0 && (mod_amount_into[o] != 0.0 || mod_type_into[o] == MOD_RM)
+            mod_type_into[o] != 0
+                && (mod_amount_into[o] != 0.0 || mod_type_into[o] == MOD_RM || amount_raised(o))
         });
-        let mod_silences: [bool; NUM_OSC] =
-            std::array::from_fn(|o| mod_type_into[o] == MOD_RM && mod_amount_into[o] == 0.0);
+        let mod_silences: [bool; NUM_OSC] = std::array::from_fn(|o| {
+            mod_type_into[o] == MOD_RM && mod_amount_into[o] == 0.0 && !amount_raised(o)
+        });
         // Noise with a slope keeps filter state per sample, so it always
         // runs (white Noise and the other waveforms are pure functions of
         // the phase), and so does a stack whose modulator copies include it.
@@ -471,7 +490,7 @@ impl AudioState {
         let basic_runs: [bool; NUM_OSC] = std::array::from_fn(|o| {
             keeps_state[o]
                 || stack_keeps_state[o]
-                || (!mod_silences[o] && (osc_levels[o] > 0.0 || read_by_next(o)))
+                || (!mod_silences[o] && (level_heard[o] || read_by_next(o)))
         });
 
         let fm_octaves: [f64; NUM_OSC] = std::array::from_fn(|o| {
@@ -481,10 +500,11 @@ impl AudioState {
                 0.0
             }
         });
-        let basic_out_gain: [f64; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
-            OscWave::Basic(w) => osc_levels[o] * balance::basic_gain(w),
-            OscWave::Chaos(_) => osc_levels[o],
+        let wave_gain: [f64; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
+            OscWave::Basic(w) => balance::basic_gain(w),
+            OscWave::Chaos(_) => 1.0,
         });
+        let basic_out_gain: [f64; NUM_OSC] = std::array::from_fn(|o| osc_levels[o] * wave_gain[o]);
         let comb_osc = (0..NUM_OSC).find(|&o| osc_levels[o] > 0.0).unwrap_or(0);
         let filter_mode = FilterMode::from_value(p[PARAM_FILTER_TYPE]);
         let filter_resonance = p[PARAM_FILTER_RESONANCE];
@@ -511,6 +531,7 @@ impl AudioState {
             filter_resonance,
             filter_q,
             basic_out_gain,
+            wave_gain,
             svf_makeup,
             comb_makeup,
             filter_keytrack_amt: p[PARAM_FILTER_KEYTRACK] / 100.0,
@@ -539,6 +560,7 @@ impl AudioState {
             unison_pan: p[osc_pan(UNISON_OSC)],
             mod_type_into,
             mod_amount_into,
+            mod_amount_scale,
             osc_levels,
             stacked_mod,
             chaos_needed,
@@ -982,7 +1004,8 @@ impl Voice {
         let m = self.lfo.mods();
         chain.osc_dt = std::array::from_fn(|o| base_dt[o] * m.ratio[o]);
         for o in 1..NUM_OSC {
-            chain.amount[o] = block.mod_amount_into[o] * m.mod_amount[o - 1];
+            chain.amount[o] =
+                block.mod_amount_into[o] + block.mod_amount_scale[o] * m.mod_amount_offset[o - 1];
         }
         chain.mods = m;
         if let Some((from, to)) = &chain.unison_lfo {
@@ -1090,7 +1113,7 @@ impl Voice {
         let (x, y) = generator.next();
         let g = CHAOS_GAIN * am_rm_scale;
         let (x, y) = (x as f64 * g, y as f64 * g);
-        let lvl = block.osc_levels[o] * chain.mods.level[o];
+        let lvl = block.osc_levels[o] + chain.mods.level_offset[o];
         if lvl > 0.0 {
             let (bl, br) = chain.mods.balance[o];
             out.0 += (x * lvl * block.chaos_pan[o].0 * bl) as f32;
@@ -1120,7 +1143,7 @@ impl Voice {
         if chain.active[o] && !stacked {
             (phase_mod, am_rm_scale) = chain.terms(o, modulator);
         }
-        let lvl = block.basic_out_gain[o] * chain.mods.level[o];
+        let lvl = block.basic_out_gain[o] + block.wave_gain[o] * chain.mods.level_offset[o];
         // The LFO's balance folded into the Level per channel: at rest both
         // are the Level itself, bit for bit.
         let (bl, br) = chain.mods.balance[o];
@@ -1305,15 +1328,14 @@ impl UnisonSpread {
 }
 
 impl BlockSettings {
-    /// Osc 3's voices with a Detune or Width row's `offset` (a share of
-    /// the knob's range) added to that knob, kept in its range.
+    /// Osc 3's voices with a Detune or Width row's `offset` (in the knob's
+    /// units, already kept in its range by `OscTarget::applied`) added to
+    /// that knob; the clamp only absorbs rounding.
     fn unison_moved(&self, target: OscTarget, offset: f64) -> UnisonSpread {
         let (mut detune, mut width) = (self.unison_detune, self.unison_width);
         match target {
-            OscTarget::Detune => {
-                detune = (detune + offset * MAX_DETUNE_CENTS).clamp(0.0, MAX_DETUNE_CENTS)
-            }
-            OscTarget::Width => width = (width + offset * 100.0).clamp(0.0, 100.0),
+            OscTarget::Detune => detune = (detune + offset).clamp(0.0, MAX_DETUNE_CENTS),
+            OscTarget::Width => width = (width + offset).clamp(0.0, 100.0),
             _ => {}
         }
         UnisonSpread::new(self.unison_n[UNISON_OSC], detune, width, self.unison_pan)

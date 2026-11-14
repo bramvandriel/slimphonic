@@ -255,7 +255,8 @@ struct AudioState {
     voices: [Voice; VOICE_SLOTS],
     /// Note-ons so far, each voice's `age`; restarted by `reset`.
     notes_started: u64,
-    /// The LFO -> Voice's cursor: free-running, shared by every voice.
+    /// The Filter LFO's cursor (pitch, filter, amp): free-running, shared
+    /// by every voice.
     lfo: lfo::LfoCursor,
     /// The LFO -> Osc's shared Free cursor, read as where it was at its
     /// last rate change (`osc_lfo_base`, at frame `osc_lfo_base_frame`, at

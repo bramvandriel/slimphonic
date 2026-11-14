@@ -1,5 +1,5 @@
-//! The synth's one LFO type: a cursor running through a shape. The LFO ->
-//! Voice (vibrato, filter, tremolo) is one global cursor; the LFO -> Osc is
+//! The synth's one LFO type: a cursor running through a shape. The Filter
+//! LFO (vibrato, filter, tremolo) is one global cursor; the LFO -> Osc is
 //! built on the same type. Its shapes are the oscillators' own clean
 //! functions (`chaos_osc::basic`, Chaos 0: at LFO rates analog character
 //! cannot be heard), so no second waveform table exists; the two noise
@@ -9,11 +9,13 @@
 //! Retrig (from note-on), or the shared Free cursor every voice reads;
 //! phase-in from note-on and phase-out from release grow and shrink both
 //! its rate and its depth. Each oscillator's row sends it to one
-//! destination ([`OscTarget`]) at a bipolar depth. It is evaluated on a
+//! destination ([`OscTarget`]) at a signed depth: the wave read as 0..1
+//! ([`unipolar`]) moves the target from its own setting, up for a positive
+//! depth and down for a negative one. It is evaluated on a
 //! grid of [`LFO_GRID`] frames counted from the voice's note-on, never per
 //! host block, so any buffer size renders the same; between grid points
-//! each row's applied value (a gain, a balance, a pitch ratio, a Chaos
-//! offset) is interpolated linearly, so no `pow2` or trigonometry runs per
+//! each row's applied value (an offset from the setting, or for Fine a
+//! pitch ratio) is interpolated linearly, so no `pow2` or trigonometry runs per
 //! sample (a Detune or Width row's unison voices are worked out at both
 //! ends of the grid step and interpolated the same way).
 
@@ -21,11 +23,15 @@ use chaos_osc::basic::{hash_bipolar, smooth_noise, waveform_sample, BasicWave};
 use clap_plugin_support::HostTransport;
 
 use crate::dsp::pow2;
-use crate::params::{NUM_OSC, UNISON_OSC};
+use crate::params::{
+    mod_amount, osc_freedom, osc_level, NUM_OSC, PARAM_SPECS, PARAM_UNISON_DETUNE,
+    PARAM_UNISON_WIDTH, UNISON_OSC,
+};
 
 /// Frames between the LFO -> Osc's evaluations (the analog drift's step).
 pub(crate) const LFO_GRID: u32 = analog_character::DRIFT_STEP_FRAMES;
-/// A Fine destination at depth 100 % swings this many cents each way.
+/// A Fine destination at depth 100 % bends this many cents above the
+/// pitch (below it at -100 %).
 const FINE_CENTS: f64 = 100.0;
 /// Jitter (see [`VoiceLfo`]): each row's rate off by up to this share,
 /// its phase by up to half a cycle, at Jitter 0.5; above 0.75 the rate
@@ -124,25 +130,34 @@ impl LfoCursor {
     }
 }
 
+/// An LFO value (-1..1) read as 0..1, how the LFO -> Osc moves a target:
+/// a signed depth then pushes it to one side of its setting only, so the
+/// sign means up or down rather than the wave turned over.
+#[inline]
+pub(crate) fn unipolar(v: f64) -> f64 {
+    0.5 * (v + 1.0)
+}
+
 /// Where one oscillator's LFO -> Osc row goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum OscTarget {
     #[default]
     None,
-    /// Added to the oscillator's Chaos (Freedom), kept in 0..1; on Noise
-    /// that slider is its slope.
+    /// Moves the oscillator's Chaos (Freedom); on Noise that slider is
+    /// its slope.
     Chaos,
-    /// Scales its Level down from where it is (never above it).
+    /// Moves its Level.
     Level,
-    /// Moves its balance left and right.
+    /// Moves its balance from where its pan (or a unison stack's spread)
+    /// puts it.
     Pan,
     /// Bends it by up to [`FINE_CENTS`].
     Fine,
-    /// Scales its outgoing cross-mod Amount (Osc 1 and 2 only).
+    /// Moves its outgoing cross-mod Amount (Osc 1 and 2 only).
     ModAmount,
-    /// Added to the Unison Detune, kept in its range (Osc 3 only).
+    /// Moves the Unison Detune (Osc 3 only).
     Detune,
-    /// Added to the Unison Width, kept in its range (Osc 3 only).
+    /// Moves the Unison Width (Osc 3 only).
     Width,
 }
 
@@ -194,26 +209,61 @@ impl OscTarget {
         row[(value.round().max(0.0) as usize).min(row.len() - 1)]
     }
 
-    /// The row's applied value for a signed depth `d` (depth times the
-    /// phase-in/out level, -1..1) and LFO value `v`: a gain for Level and
-    /// Mod amount (1 at rest, down to 1 - |d|; a negative depth inverts
-    /// the LFO), a balance offset for Pan, a pitch ratio for Fine, a Chaos
-    /// offset for Chaos, a share of the knob's whole range for Detune and
-    /// Width.
-    fn applied(self, d: f64, v: f64) -> f64 {
+    /// The knob a target moves, as the row's `base` reads it on
+    /// oscillator `o`: its range is the target's (see [`Self::reach`]).
+    pub(crate) fn knob(self, o: usize) -> Option<usize> {
         match self {
-            OscTarget::None => 1.0,
-            OscTarget::Level | OscTarget::ModAmount => 1.0 - d.abs() * (1.0 - d.signum() * v) * 0.5,
-            OscTarget::Pan | OscTarget::Chaos | OscTarget::Detune | OscTarget::Width => d * v,
-            OscTarget::Fine => pow2(d * v * FINE_CENTS / 1200.0),
+            OscTarget::Chaos => Some(osc_freedom(o)),
+            OscTarget::Level => Some(osc_level(o)),
+            OscTarget::ModAmount => (o < UNISON_OSC).then(|| mod_amount(o)),
+            OscTarget::Detune => Some(PARAM_UNISON_DETUNE),
+            OscTarget::Width => Some(PARAM_UNISON_WIDTH),
+            OscTarget::None | OscTarget::Pan | OscTarget::Fine => None,
         }
     }
 
-    /// Its applied value at rest.
+    /// How far depth 100 % moves the target (`span`) and the range it is
+    /// kept in. A knob's target spans the knob's whole range, so 100 %
+    /// from the bottom reaches the top. Pan is the balance offset from the
+    /// oscillator's own placement (0), one side fully at 100 %; Fine a
+    /// bend in cents from the pitch, which its Fine knob already holds.
+    fn reach(self) -> (f64, f64, f64) {
+        if let Some(knob) = self.knob(0) {
+            let spec = &PARAM_SPECS[knob];
+            return (spec.max - spec.min, spec.min, spec.max);
+        }
+        match self {
+            OscTarget::Pan => (1.0, -1.0, 1.0),
+            OscTarget::Fine => (FINE_CENTS, -FINE_CENTS, FINE_CENTS),
+            _ => (0.0, 0.0, 0.0),
+        }
+    }
+
+    /// The row's applied value for a signed depth `d` (depth times the
+    /// phase-in/out level, -1..1), the LFO at `u` (0..1, [`unipolar`]) and
+    /// the target's own setting `base`: the target moves to `base + d · u
+    /// · span`, kept in its range, so a positive depth only ever raises it
+    /// and a negative one only lowers it. The value is that move as an
+    /// offset from `base` (in the knob's units), and for Fine the pitch
+    /// ratio it bends by, so it interpolates without a `pow2` per sample.
+    fn applied(self, d: f64, u: f64, base: f64) -> f64 {
+        if self == OscTarget::None {
+            return self.rest();
+        }
+        let (span, lo, hi) = self.reach();
+        let offset = (base + d * u * span).clamp(lo, hi) - base;
+        if self == OscTarget::Fine {
+            pow2(offset / 1200.0)
+        } else {
+            offset
+        }
+    }
+
+    /// Its applied value at rest: no offset, or a pitch ratio of 1.
     fn rest(self) -> f64 {
         match self {
-            OscTarget::Pan | OscTarget::Chaos | OscTarget::Detune | OscTarget::Width => 0.0,
-            _ => 1.0,
+            OscTarget::Fine => 1.0,
+            _ => 0.0,
         }
     }
 }
@@ -233,6 +283,9 @@ pub(crate) struct OscLfoSettings {
     pub(crate) target: [OscTarget; NUM_OSC],
     /// -1..1.
     pub(crate) depth: [f64; NUM_OSC],
+    /// Each row's target's own setting (its knob's value; 0 for Pan and
+    /// Fine), which the row moves from.
+    pub(crate) base: [f64; NUM_OSC],
     /// Where in its cycle the LFO is read, in cycles (-0.5..0.5).
     pub(crate) phase: f64,
     /// Sync while the song plays: the song clock the LFO follows.
@@ -262,6 +315,12 @@ impl OscLfoSettings {
     /// Some row does something.
     pub(crate) fn active(&self) -> bool {
         (0..NUM_OSC).any(|o| self.heard_target(o) != OscTarget::None)
+    }
+
+    /// Row `o` may raise `target` above its setting (a positive depth on
+    /// it): a Level or Amount at 0 then still has to run.
+    pub(crate) fn may_raise(&self, o: usize, target: OscTarget) -> bool {
+        self.heard_target(o) == target && self.depth[o] > 0.0
     }
 }
 
@@ -296,20 +355,22 @@ impl SyncClock {
 /// the identity where no row aims.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct OscMods {
-    pub(crate) level: [f64; NUM_OSC],
+    /// Added to each oscillator's Level knob.
+    pub(crate) level_offset: [f64; NUM_OSC],
     /// Left and right balance gains.
     pub(crate) balance: [(f64, f64); NUM_OSC],
     pub(crate) ratio: [f64; NUM_OSC],
-    /// Scales the cross-mod route out of each oscillator (into o + 1).
-    pub(crate) mod_amount: [f64; NUM_OSC],
+    /// Added to the Amount knob of the cross-mod route out of each
+    /// oscillator (into o + 1).
+    pub(crate) mod_amount_offset: [f64; NUM_OSC],
 }
 
 impl OscMods {
     pub(crate) const IDENTITY: OscMods = OscMods {
-        level: [1.0; NUM_OSC],
+        level_offset: [0.0; NUM_OSC],
         balance: [(1.0, 1.0); NUM_OSC],
         ratio: [1.0; NUM_OSC],
-        mod_amount: [1.0; NUM_OSC],
+        mod_amount_offset: [0.0; NUM_OSC],
     };
 }
 
@@ -428,8 +489,8 @@ impl VoiceLfo {
         }
     }
 
-    /// Osc 3's row on Detune or Width: the target and its offsets (a
-    /// share of the knob's range) at the last and the next grid point.
+    /// Osc 3's row on Detune or Width: the target and its offsets (in the
+    /// knob's units) at the last and the next grid point.
     pub(crate) fn unison_offsets(&self) -> Option<(OscTarget, f64, f64)> {
         let o = UNISON_OSC;
         matches!(self.target[o], OscTarget::Detune | OscTarget::Width)
@@ -519,8 +580,8 @@ impl VoiceLfo {
                 continue;
             }
             let row = self.row_cursor(&cursor, set, o, advanced);
-            let v = row.value_salted(set.shape, set.step * grid, salt);
-            self.to[o] = target.applied(set.depth[o] * fade, v);
+            let u = unipolar(row.value_salted(set.shape, set.step * grid, salt));
+            self.to[o] = target.applied(set.depth[o] * fade, u, set.base[o]);
         }
         self.countdown = LFO_GRID;
     }
@@ -533,10 +594,10 @@ impl VoiceLfo {
         for o in 0..NUM_OSC {
             let x = self.from[o] + (self.to[o] - self.from[o]) * t;
             match self.target[o] {
-                OscTarget::Level => m.level[o] = x,
+                OscTarget::Level => m.level_offset[o] = x,
                 OscTarget::Pan => m.balance[o] = ((1.0 - x).min(1.0), (1.0 + x).min(1.0)),
                 OscTarget::Fine => m.ratio[o] = x,
-                OscTarget::ModAmount => m.mod_amount[o] = x,
+                OscTarget::ModAmount => m.mod_amount_offset[o] = x,
                 // Chaos steps per grid point; Detune and Width move the
                 // unison voices (`unison_offsets`).
                 OscTarget::None | OscTarget::Chaos | OscTarget::Detune | OscTarget::Width => {}
@@ -613,17 +674,131 @@ mod tests {
     }
 
     #[test]
-    fn the_applied_values_rest_at_their_identity() {
-        for target in OscTarget::ALL {
-            assert_eq!(target.applied(0.0, 0.7), target.rest(), "{target:?}");
+    fn every_shape_read_as_0_to_1_stays_in_range_and_the_saw_rises_from_0_to_1() {
+        for shape in LfoShape::ALL {
+            for v in run(shape, 0.003, 10_000) {
+                assert!((0.0..=1.0).contains(&unipolar(v)), "{shape:?}: {v}");
+            }
         }
-        // Level never rises above its setting and reaches 1 - |d| at the
-        // LFO's opposite peak; a negative depth inverts it.
+        // The Saw rises through the middle at phase 0, to the top at half
+        // a cycle, drops to 0 and rises back to the middle: one fall per
+        // cycle, a rise everywhere else.
+        let u: Vec<f64> = run(LfoShape::Saw, 0.001, 1000)
+            .into_iter()
+            .map(unipolar)
+            .collect();
+        assert!((u[0] - 0.5).abs() < 1e-6);
+        // The drop is softened over a step or two (PolyBLEP): count where
+        // a fall begins.
+        let falling: Vec<bool> = u.windows(2).map(|w| w[1] < w[0]).collect();
+        let falls = falling.windows(2).filter(|f| f[1] && !f[0]).count();
+        assert_eq!(falls, 1, "one drop per cycle");
+        let top = u.iter().cloned().fold(0.0, f64::max);
+        let bottom = u.iter().cloned().fold(1.0, f64::min);
+        assert!(top > 0.99 && bottom < 0.01, "{bottom}..{top}");
+    }
+
+    /// Each target's setting tried: the bottom, the middle and the top of
+    /// its range, and a little inside each end.
+    fn bases(target: OscTarget) -> Vec<f64> {
+        let (_, lo, hi) = target.reach();
+        match target.knob(0) {
+            Some(_) => [0.0, 0.1, 0.5, 0.9, 1.0]
+                .map(|t| lo + (hi - lo) * t)
+                .to_vec(),
+            // Pan and Fine move from the oscillator's own placement.
+            None => vec![0.0],
+        }
+    }
+
+    /// Where `target` stands from `base` at depth `d` and LFO `u`, in the
+    /// knob's units (Fine in cents).
+    fn moved(target: OscTarget, d: f64, u: f64, base: f64) -> f64 {
+        let applied = target.applied(d, u, base);
+        if target == OscTarget::Fine {
+            base + 1200.0 * applied.log2()
+        } else {
+            base + applied
+        }
+    }
+
+    #[test]
+    fn at_depth_0_every_target_rests_at_its_setting() {
+        for target in OscTarget::ALL {
+            for base in bases(target) {
+                for u in [0.0, 0.3, 1.0] {
+                    assert_eq!(target.applied(0.0, u, base), target.rest(), "{target:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_positive_depth_only_raises_its_target_and_a_negative_one_only_lowers_it() {
+        let us: Vec<f64> = (0..=20).map(|i| i as f64 / 20.0).collect();
+        for target in &OscTarget::ALL[1..] {
+            let target = *target;
+            let (span, lo, hi) = target.reach();
+            for base in bases(target) {
+                for d in [0.3, 1.0] {
+                    for &u in &us {
+                        let up = moved(target, d, u, base);
+                        let down = moved(target, -d, u, base);
+                        assert!(up >= base - 1e-9, "{target:?} {base} {d} {u}: {up}");
+                        assert!(down <= base + 1e-9, "{target:?} {base} -{d} {u}: {down}");
+                        assert!((lo - 1e-9..=hi + 1e-9).contains(&up));
+                        assert!((lo - 1e-9..=hi + 1e-9).contains(&down));
+                    }
+                }
+                // At the wave's top 100 % reaches a whole span away, or
+                // the end of the range.
+                let top = moved(target, 1.0, 1.0, base);
+                let bottom = moved(target, -1.0, 1.0, base);
+                assert!(
+                    (top - (base + span).min(hi)).abs() < 1e-9,
+                    "{target:?} {base}: {top}"
+                );
+                assert!(
+                    (bottom - (base - span).max(lo)).abs() < 1e-9,
+                    "{target:?} {base}: {bottom}"
+                );
+                // At the wave's bottom it stands at its setting.
+                assert!((moved(target, 1.0, 0.0, base) - base).abs() < 1e-9);
+                assert!((moved(target, -1.0, 0.0, base) - base).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_at_its_maximum_ignores_a_positive_depth() {
         let level = OscTarget::Level;
-        assert_eq!(level.applied(0.6, 1.0), 1.0);
-        assert!((level.applied(0.6, -1.0) - 0.4).abs() < 1e-12);
-        assert!((level.applied(-0.6, 1.0) - 0.4).abs() < 1e-12);
-        assert!((OscTarget::Fine.applied(1.0, 1.0) - pow2(100.0 / 1200.0)).abs() < 1e-12);
+        let (_, _, max) = level.reach();
+        for u in [0.0, 0.5, 1.0] {
+            assert_eq!(level.applied(1.0, u, max), 0.0);
+        }
+        assert!(
+            (level.applied(-1.0, 1.0, max) + max).abs() < 1e-12,
+            "down to 0"
+        );
+    }
+
+    #[test]
+    fn the_reach_of_each_target_is_its_knob_s_range() {
+        assert_eq!(OscTarget::Level.reach(), (1.0, 0.0, 1.0));
+        assert_eq!(OscTarget::ModAmount.reach(), (1.0, 0.0, 1.0));
+        assert_eq!(OscTarget::Chaos.reach(), (1.0, 0.0, 1.0));
+        assert_eq!(
+            OscTarget::Detune.reach(),
+            (
+                crate::params::MAX_DETUNE_CENTS,
+                0.0,
+                crate::params::MAX_DETUNE_CENTS
+            )
+        );
+        assert_eq!(OscTarget::Width.reach(), (100.0, 0.0, 100.0));
+        assert_eq!(OscTarget::Fine.reach(), (100.0, -100.0, 100.0));
+        assert_eq!(OscTarget::Pan.reach(), (1.0, -1.0, 1.0));
+        assert!((OscTarget::Fine.applied(1.0, 1.0, 0.0) - pow2(100.0 / 1200.0)).abs() < 1e-12);
     }
 
     fn settings(retrig: bool, target: OscTarget, depth: f64) -> OscLfoSettings {
@@ -635,6 +810,7 @@ mod tests {
             fade_out_step: 1.0,
             target: [target; NUM_OSC],
             depth: [depth; NUM_OSC],
+            base: [0.0; NUM_OSC],
             phase: 0.0,
             sync: None,
             jitter: 0.0,
@@ -650,14 +826,43 @@ mod tests {
     fn a_row_moves_smoothly_between_grid_points() {
         let set = settings(true, OscTarget::Level, 1.0);
         let mut lfo = VoiceLfo::start(1, 0);
-        let mut last = 1.0;
+        let mut last = 0.0;
         for f in 0..48_000 {
             lfo.step(&set, f % 256);
-            let level = lfo.mods().level[0];
+            let level = lfo.mods().level_offset[0];
             assert!((0.0..=1.0).contains(&level));
             assert!((level - last).abs() < 0.01, "frame {f}: {last} -> {level}");
             last = level;
         }
+    }
+
+    /// A negative depth on a saw falls from the setting: a Level row at 1
+    /// stays at or under it, and after the saw's drop runs down from it
+    /// without a rise until the next drop.
+    #[test]
+    fn a_negative_depth_on_a_saw_falls_from_the_setting() {
+        let mut set = settings(true, OscTarget::Level, -1.0);
+        set.shape = LfoShape::Saw;
+        set.base = [1.0; NUM_OSC];
+        // 3 Hz at 48 kHz: one cycle in 16 000 frames.
+        let mut lfo = VoiceLfo::start(1, 0);
+        let offsets: Vec<f64> = (0..32_000)
+            .map(|f| {
+                lfo.step(&set, f % 256);
+                lfo.mods().level_offset[0]
+            })
+            .collect();
+        assert!(offsets.iter().all(|&x| x <= 0.0), "never above the setting");
+        // The saw's top (its drop) at half a cycle: the row jumps back to
+        // the setting there and falls from it for the next whole cycle.
+        let jumps: Vec<usize> = (1..offsets.len())
+            .filter(|&i| offsets[i] > offsets[i - 1] + 0.001)
+            .collect();
+        assert!(!jumps.is_empty(), "the saw drops back");
+        let start = *jumps.last().unwrap() + 2 * LFO_GRID as usize;
+        let falling = &offsets[start..(start + 8000).min(offsets.len())];
+        assert!(falling.windows(2).all(|w| w[1] <= w[0] + 1e-12), "falls");
+        assert!(falling[0] > -0.1 && *falling.last().unwrap() < -0.3);
     }
 
     /// A phase-in grows the depth from 0: early on the row barely moves.
@@ -717,9 +922,10 @@ mod tests {
             x.step(&set, f);
             y.step(&set, f);
         }
-        // Rate jitter has had one grid step to act, so nearly opposite.
+        // Rate jitter has had one grid step to act, so nearly opposite:
+        // the two balance offsets add up to the depth.
         assert!(
-            (x.to[0] + y.to[0]).abs() < 0.05,
+            (x.to[0] + y.to[0] - 1.0).abs() < 0.05,
             "{} vs {}",
             x.to[0],
             y.to[0]

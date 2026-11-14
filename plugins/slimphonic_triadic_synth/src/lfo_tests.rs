@@ -1,6 +1,7 @@
 //! The LFO -> Osc as the synth plays it (`lfo.rs`): independent of the
 //! buffer size, replayed after a reset, a zero depth bit-identical to no
-//! row, and each destination heard.
+//! row, and each destination heard, moved up from its setting by a
+//! positive depth and down by a negative one.
 
 use super::plugin_tests::{new_synth, param};
 use super::*;
@@ -120,10 +121,9 @@ fn a_zero_depth_unison_row_is_no_row() {
 }
 
 /// A Detune row spreads a stack the knob leaves in unison: at Detune 0
-/// the five voices are one wave (Width 0, so mono) until the row moves
-/// them apart. A negative depth pushes the Detune below 0 for the sine's
-/// first half cycle (1/6 s at 3 Hz), which the range keeps at 0: bit for
-/// bit the plain stack there, and spread in the second half.
+/// the five voices are one wave (Width 0, so mono) until a positive row
+/// moves them apart. A negative depth would push the Detune below 0,
+/// which the range keeps at 0: bit for bit the plain stack throughout.
 #[test]
 fn a_detune_row_spreads_the_unison() {
     let render = |depth: f64| {
@@ -137,13 +137,7 @@ fn a_detune_row_spreads_the_unison() {
         up > -6.0,
         "the detuned stack is {up:.1} dB from the unison one"
     );
-    let down = render(-100.0);
-    assert!(down[..7900] == plain[..7900], "kept at Detune 0");
-    let second_half = difference_db(&plain[8200..15_800], &down[8200..15_800]);
-    assert!(
-        second_half > -6.0,
-        "the second half only {second_half:.1} dB apart"
-    );
+    assert!(render(-100.0) == plain, "kept at Detune 0");
 }
 
 /// A Width row opens a stack the knob keeps mono: at Width 0 left and
@@ -216,77 +210,175 @@ fn window_rms(x: &[f32]) -> Vec<f64> {
         .collect()
 }
 
-/// A Level row is a tremolo: the level swings down from the setting.
+/// The lowest and highest of `x`.
+fn span_of(x: &[f64]) -> (f64, f64) {
+    x.iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)))
+}
+
+/// Osc 1's sine (Level 1) alone, the left channel's RMS per 10 ms.
+fn plain_rms() -> Vec<f64> {
+    let (l, _) = new_synth().render(&one_row(OscTarget::None, 0.0, true), 48_000, 256);
+    window_rms(&l[9600..])
+}
+
+/// A Level row is a tremolo: from Level 1 a negative depth swings the
+/// level down from the setting, never above it.
 #[test]
 fn a_level_row_swings_the_level() {
-    let (l, _) = new_synth().render(&one_row(OscTarget::Level, 100.0, true), 48_000, 256);
+    let (l, _) = new_synth().render(&one_row(OscTarget::Level, -100.0, true), 48_000, 256);
     let rms = window_rms(&l[9600..]);
-    let (lo, hi) = rms
-        .iter()
-        .fold((f64::MAX, 0.0f64), |(a, b), &v| (a.min(v), b.max(v)));
+    let (lo, hi) = span_of(&rms);
     assert!(hi > 4.0 * lo, "level swing {lo:.4}..{hi:.4}");
-}
-
-/// A Pan row moves the sound between the channels.
-#[test]
-fn a_pan_row_moves_the_balance() {
-    let (l, r) = new_synth().render(&one_row(OscTarget::Pan, 100.0, true), 48_000, 256);
-    let (rl, rr) = (window_rms(&l[9600..]), window_rms(&r[9600..]));
-    let balance: Vec<f64> = rl.iter().zip(&rr).map(|(a, b)| a - b).collect();
-    let (lo, hi) = balance
-        .iter()
-        .fold((f64::MAX, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
-    assert!(lo < -0.1 && hi > 0.1, "balance {lo:.3}..{hi:.3}");
-}
-
-/// A Fine row bends the pitch: the period measured per 50 ms window
-/// moves by several per cent at depth 100 (±100 cents is ±6 %).
-#[test]
-fn a_fine_row_bends_the_pitch() {
-    let (l, _) = new_synth().render(&one_row(OscTarget::Fine, 100.0, true), 96_000, 256);
-    let rates: Vec<f64> = l[9600..]
-        .chunks(2400)
-        .map(|w| w.windows(2).filter(|p| p[0] <= 0.0 && p[1] > 0.0).count() as f64)
-        .collect();
-    let (lo, hi) = rates
-        .iter()
-        .fold((f64::MAX, 0.0f64), |(a, b), &v| (a.min(v), b.max(v)));
+    let (_, plain) = span_of(&plain_rms());
     assert!(
-        hi / lo > 1.05,
-        "rising crossings per window {lo}..{hi} (A3 is 11 per 50 ms)"
+        hi <= plain * 1.001,
+        "{hi:.4} above the setting's {plain:.4}"
     );
 }
 
-/// A Mod amount row moves the cross-mod: the FM'd Osc 2 sounds different
-/// with it than without.
+/// At Level 1 (its top) a positive depth has nowhere to go: bit for bit
+/// the oscillator without the row.
 #[test]
-fn a_mod_amount_row_moves_the_cross_mod() {
-    let patch = |depth: f64| {
-        vec![
-            param(osc_level(0), 0.0),
-            param(osc_level(1), 1.0),
-            param(mod_type(0), MOD_FM as f64),
-            param(mod_amount(0), 0.6),
-            param(osc_lfo_target(0), target_value(OscTarget::ModAmount)),
-            param(osc_lfo_depth(0), depth),
-            TimedEvent::On(0, 57, 1.0),
-        ]
-    };
-    let (a, _) = new_synth().render(&patch(0.0), 24_000, 256);
-    let (b, _) = new_synth().render(&patch(100.0), 24_000, 256);
-    let diff: f64 = a
-        .iter()
-        .zip(&b)
-        .map(|(x, y)| ((x - y) as f64).powi(2))
-        .sum();
-    let power: f64 = a.iter().map(|&x| (x as f64).powi(2)).sum();
-    assert!(10.0 * (diff / power).log10() > -20.0);
+fn a_level_at_its_maximum_ignores_a_positive_depth() {
+    let plain = new_synth().render(&one_row(OscTarget::None, 0.0, true), 48_000, 256);
+    let row = new_synth().render(&one_row(OscTarget::Level, 100.0, true), 48_000, 256);
+    assert!(row == plain);
 }
 
-/// Osc 1 a sine with a Level row (a tremolo), Free or Retrig, synced at
-/// 1/4 or free at 2 Hz (the same speed at 120 BPM), a held A3.
+/// A positive Level row lifts a silent oscillator (Level 0) into hearing
+/// and back; a negative one leaves it silent.
+#[test]
+fn a_level_row_raises_a_silent_oscillator() {
+    let render = |depth: f64| {
+        let mut patch = one_row(OscTarget::Level, depth, true);
+        patch.insert(0, param(osc_level(0), 0.0));
+        let (l, _) = new_synth().render(&patch, 48_000, 256);
+        window_rms(&l[9600..])
+    };
+    let (lo, hi) = span_of(&render(100.0));
+    assert!(hi > 0.05 && lo < 0.2 * hi, "raised {lo:.4}..{hi:.4}");
+    assert!(render(-100.0).iter().all(|&v| v == 0.0));
+}
+
+/// A negative depth is not the Phase knob at 50 %: from Level 0.5 the
+/// negative row only ever plays under the setting and the positive one,
+/// read half a cycle on, only over it.
+#[test]
+fn a_negative_depth_is_not_the_lfo_half_a_cycle_on() {
+    let render = |depth: f64, phase: f64| {
+        let mut patch = one_row(OscTarget::Level, depth, true);
+        patch.insert(0, param(osc_level(0), 0.5));
+        patch.insert(0, param(PARAM_OSC_LFO_PHASE, phase));
+        let (l, _) = new_synth().render(&patch, 48_000, 256);
+        window_rms(&l[9600..])
+    };
+    // The setting's own windows wobble a little (10 ms is not a whole
+    // number of periods): compare against its lowest and highest.
+    let (set_lo, setting) = span_of(&render(0.0, 0.0));
+    let (down_lo, down_hi) = span_of(&render(-100.0, 0.0));
+    let (up_lo, up_hi) = span_of(&render(100.0, 50.0));
+    assert!(
+        down_hi <= setting * 1.001 && down_lo < 0.5 * setting,
+        "down {down_lo:.4}..{down_hi:.4} from {setting:.4}"
+    );
+    assert!(
+        up_lo >= set_lo * 0.999 && up_hi > 1.5 * setting,
+        "up {up_lo:.4}..{up_hi:.4} from {set_lo:.4}..{setting:.4}"
+    );
+}
+
+/// A Pan row moves the sound to one side of where the oscillator sits:
+/// right for a positive depth, left for a negative one, and back.
+#[test]
+fn a_pan_row_moves_the_balance_to_one_side() {
+    let balance = |depth: f64| {
+        let (l, r) = new_synth().render(&one_row(OscTarget::Pan, depth, true), 48_000, 256);
+        let (rl, rr) = (window_rms(&l[9600..]), window_rms(&r[9600..]));
+        let b: Vec<f64> = rl.iter().zip(&rr).map(|(a, b)| a - b).collect();
+        span_of(&b)
+    };
+    let (lo, hi) = balance(100.0);
+    assert!(lo < -0.1 && hi < 0.01, "right: balance {lo:.4}..{hi:.4}");
+    let (lo, hi) = balance(-100.0);
+    assert!(lo > -0.01 && hi > 0.1, "left: balance {lo:.4}..{hi:.4}");
+}
+
+/// The pitch per 50 ms window of `x` at 48 kHz, in Hz, from its rising
+/// zero crossings placed between samples.
+fn pitch_per_window(x: &[f32]) -> Vec<f64> {
+    x.chunks(2400)
+        .map(|w| {
+            let crossings: Vec<f64> = w
+                .windows(2)
+                .enumerate()
+                .filter(|(_, p)| p[0] <= 0.0 && p[1] > 0.0)
+                .map(|(i, p)| i as f64 + (p[0] / (p[0] - p[1])) as f64)
+                .collect();
+            let n = crossings.len() - 1;
+            n as f64 * 48_000.0 / (crossings[n] - crossings[0])
+        })
+        .collect()
+}
+
+/// A Fine row bends the pitch above the note for a positive depth and
+/// below it for a negative one, by up to 100 cents (6 %).
+#[test]
+fn a_fine_row_bends_the_pitch() {
+    let pitch = |depth: f64| {
+        let (l, _) = new_synth().render(&one_row(OscTarget::Fine, depth, true), 96_000, 256);
+        span_of(&pitch_per_window(&l[9600..]))
+    };
+    let a3 = 220.0;
+    let (lo, hi) = pitch(100.0);
+    assert!(lo > a3 * 0.999 && hi > a3 * 1.03, "up {lo:.1}..{hi:.1} Hz");
+    let (lo, hi) = pitch(-100.0);
+    assert!(
+        hi < a3 * 1.001 && lo < a3 / 1.03,
+        "down {lo:.1}..{hi:.1} Hz"
+    );
+}
+
+/// Osc 2 heard alone, FM'd by Osc 1 at `amount`, Osc 1's row on Mod
+/// amount at `depth`, one held A3, the left channel.
+fn mod_amount_row(amount: f64, depth: f64) -> Vec<f32> {
+    let patch = vec![
+        param(osc_level(0), 0.0),
+        param(osc_level(1), 1.0),
+        param(mod_type(0), MOD_FM as f64),
+        param(mod_amount(0), amount),
+        param(osc_lfo_target(0), target_value(OscTarget::ModAmount)),
+        param(osc_lfo_depth(0), depth),
+        TimedEvent::On(0, 57, 1.0),
+    ];
+    new_synth().render(&patch, 24_000, 256).0
+}
+
+/// A Mod amount row moves the cross-mod: the FM'd Osc 2 sounds different
+/// with it than without, raised from 0.6 or lowered from it.
+#[test]
+fn a_mod_amount_row_moves_the_cross_mod() {
+    let plain = mod_amount_row(0.6, 0.0);
+    for depth in [100.0, -100.0] {
+        let db = difference_db(&plain, &mod_amount_row(0.6, depth));
+        assert!(db > -20.0, "depth {depth}: {db:.1} dB");
+    }
+}
+
+/// A route at Amount 0 runs no modulation, but a positive Mod amount row
+/// brings it in as the knob would; a negative one leaves it at 0.
+#[test]
+fn a_mod_amount_row_raises_a_route_at_0() {
+    let plain = mod_amount_row(0.0, 0.0);
+    assert!(difference_db(&plain, &mod_amount_row(0.0, 100.0)) > -20.0);
+    assert!(mod_amount_row(0.0, -100.0) == plain);
+}
+
+/// Osc 1 a sine with a Level row (a tremolo down from Level 1), Free or
+/// Retrig, synced at 1/4 or free at 2 Hz (the same speed at 120 BPM), a
+/// held A3.
 fn tremolo(sync: bool, retrig: bool) -> Vec<TimedEvent> {
-    let mut patch = one_row(OscTarget::Level, 100.0, retrig);
+    let mut patch = one_row(OscTarget::Level, -100.0, retrig);
     // After the row's own Rate (4 Hz), so these win.
     patch.extend([
         param(PARAM_OSC_LFO_RATE, 2.0),
@@ -379,7 +471,7 @@ fn a_stopped_song_runs_the_synced_lfo_at_the_division_s_rate() {
 #[test]
 fn the_phase_knob_moves_the_lfo_half_a_cycle() {
     let render = |phase: f64| {
-        let mut patch = one_row(OscTarget::Level, 100.0, true);
+        let mut patch = one_row(OscTarget::Level, -100.0, true);
         patch.insert(0, param(PARAM_OSC_LFO_PHASE, phase));
         let (l, _) = new_synth().render(&patch, 48_000, 256);
         window_rms(&l[4800..])

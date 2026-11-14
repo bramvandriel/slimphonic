@@ -135,20 +135,34 @@ Preset management"). The design, from its record (plan A and later):
   `smooth_noise`: value noise); the old LFO (vibrato, filter, tremolo) is
   one global cursor on Sine, its sleep catch-up `LfoCursor::advance` over
   the slept frames; it changed from the f64 sine only by f32 rounding.
-  Its module (the Generic tab's heading) is "LFO -> Voice"; the param
-  names stayed, so presets keep their values. The LFO -> Osc (U3b):
+  Its module (the Generic tab's heading) is "Filter LFO" (2026-11-14,
+  Bram; it was "LFO→Voice"); the param names stayed, so presets keep
+  their values. The LFO -> Osc (U3b):
   params 52-62 ("Osc LFO Shape/Rate/Retrig/Phase In/Phase Out", "Osc n LFO
   Target/Depth", module "LFO -> Osc"; each row its own target list,
   `OscTarget::row`: Osc 1 and 2 end in Mod amount, Osc 3 (which sends no
   cross-mod and holds the unison) in Detune and Width);
   `lfo::VoiceLfo` per voice, evaluated every `LFO_GRID` (64) frames from
-  note-on with each row's applied value (Level and Mod amount a gain
-  never above 1, Pan a balance, Fine a pitch ratio, ±100 cents, Chaos an
-  offset added to Freedom (on Noise its slope, a `NoiseSlope` remade per
-  grid step and voice), Detune and Width a share of their knob's range
-  added to it, clamped; the unison voices, `render::UnisonSpread`, are
+  note-on with each row's applied value interpolated between grid points.
+  One rule for every target (2026-11-14, Bram; `OscTarget::applied`): the
+  LFO is read as 0..1 (`lfo::unipolar`; the Saw rises through the middle
+  at phase 0, so a negative depth plays the falling ramp), and the target
+  moves to `clamp(base + d · u · span)`, `base` its own setting
+  (`OscLfoSettings::base`, read from the knob `OscTarget::knob` names), so
+  a positive depth only raises it and a negative one only lowers it; the
+  sign is no longer the Phase knob at 50 %. Level, Mod amount, Chaos,
+  Detune and Width span their knob's whole range (`OscTarget::reach`, from
+  `PARAM_SPECS`) and act as that knob turned: the row is an offset added
+  to the Level (times the waveform's balance gain) or to the Amount
+  (times the mod wheel when it scales the route), so a row that may raise
+  a Level or an Amount at 0 makes that oscillator or route run
+  (`OscLfoSettings::may_raise`). Pan is the balance law on top of where
+  the oscillator sits (its pan, or a unison stack's spread), one side
+  fully at 100 %; Fine a bend of up to 100 cents from the pitch, as a
+  ratio so no `pow2` runs per sample. Chaos on Noise moves its slope, a
+  `NoiseSlope` remade per grid step and voice; the unison voices, `render::UnisonSpread`, are
   worked out at both ends of a grid step and interpolated per frame, so no
-  `pow2` or pan law runs per sample) interpolated between grid points; Retrig
+  `pow2` or pan law runs per sample); Retrig
   restarts the voice's cursor at note-on and on a Mono/Legato retrigger;
   Free reads one shared cursor as base + frames × step from its last
   rate change (`AudioState::osc_lfo_*`), so any buffer size renders the
@@ -209,14 +223,15 @@ Preset management"). The design, from its record (plan A and later):
   fade out under rate and phase, each label centred over its knob
   (`widgets::knob_column`); "Targets": Osc 1-3, each its name, a target
   dropdown (its label lit in the accent while the row does something,
-  `DropdownOpts::lit`) and a bipolar depth knob at the right, the dropdown
+  `DropdownOpts::lit`) and a signed depth knob at the right (right raises
+  the target from its setting, left lowers it), the dropdown
   as far from both; a level line across the gap from each heard row's
   pane edge to the middle of its Osc row, none at depth 0. The three
   columns (LFO→Osc, Osc rows, Output) are one `COLUMN_GAP` (18) apart;
   the panel is 732 pt wide (886 with the first, two-column pane). The
-  Filter pane's LFO row reads "LFO→Voice"; the headings use the arrow
-  glyph without spaces (`icons::LEADS_TO`: "Mod→Osc 2"), the plugin's
-  module names too ("LFO→Voice", "LFO→Osc"); param names keep "->",
+  Filter pane's LFO row reads "Filter LFO", as its params' module does;
+  the headings use the arrow glyph without spaces (`icons::LEADS_TO`:
+  "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",
   since presets store them by name.
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels

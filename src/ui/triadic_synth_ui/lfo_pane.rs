@@ -63,7 +63,7 @@ pub(super) const MOD_ROW_TARGETS: [(&str, &str); 6] = [
     FINE_TARGET,
     (
         "Mod amt",
-        "Scales the cross-mod amount this oscillator sends to the next",
+        "Moves the cross-mod amount this oscillator sends to the next",
     ),
 ];
 pub(super) const UNISON_ROW_TARGETS: [(&str, &str); 7] = [
@@ -72,29 +72,27 @@ pub(super) const UNISON_ROW_TARGETS: [(&str, &str); 7] = [
     LEVEL_TARGET,
     PAN_TARGET,
     FINE_TARGET,
-    (
-        "Detune",
-        "Adds to the Unison Detune, up to its whole range each way",
-    ),
-    (
-        "Width",
-        "Adds to the Unison Width, up to its whole range each way",
-    ),
+    ("Detune", "Moves the Unison Detune, up to its whole range"),
+    ("Width", "Moves the Unison Width, up to its whole range"),
 ];
 const NO_TARGET: (&str, &str) = ("None", "Not modulated");
+/// The depth knob's hover: the LFO only moves a target to one side of
+/// its setting, the knob's side.
+pub(super) const DEPTH_HOVER: &str =
+    "Depth: right raises the target from its setting, left lowers it";
 const CHAOS_TARGET: (&str, &str) = (
     "Chaos",
-    "Adds to the oscillator's Chaos (its Freedom on a chaos generator)",
+    "Moves the oscillator's Chaos (its Freedom on a chaos generator)",
 );
 const LEVEL_TARGET: (&str, &str) = (
     "Level",
-    "Lowers the oscillator's level from where it is set",
+    "Moves the oscillator's level, up to its whole range",
 );
-const PAN_TARGET: (&str, &str) = ("Pan", "Moves the oscillator left and right");
-const FINE_TARGET: (&str, &str) = (
-    "Fine",
-    "Bends the oscillator's pitch, up to 100 cents each way",
+const PAN_TARGET: (&str, &str) = (
+    "Pan",
+    "Moves the oscillator right (or left) from where it sits",
 );
+const FINE_TARGET: (&str, &str) = ("Fine", "Bends the oscillator's pitch, up to 100 cents");
 
 /// Oscillator `o`'s Target entries.
 pub(super) fn row_targets(o: usize) -> &'static [(&'static str, &'static str)] {
@@ -427,7 +425,7 @@ fn target_row(
         cell(ui, KnobSize::M.px(), &mut |ui| {
             let id = egui::Id::new((salt, "lfo_row", o, "depth"));
             knob_rect = pan_knob_control_ui(ui, id, depth, KnobSize::M, percent_of_control(depth))
-                .on_hover_text("Depth: right moves with the LFO, left against it")
+                .on_hover_text(DEPTH_HOVER)
                 .rect;
         });
         #[cfg(test)]

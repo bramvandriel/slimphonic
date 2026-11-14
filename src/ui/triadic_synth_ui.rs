@@ -956,11 +956,14 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
             })
         })
         .collect();
-        knob_row(ui, &format!("LFO{LEADS_TO}Voice"), salt, &lfo);
+        knob_row(ui, FILTER_LFO_TITLE, salt, &lfo);
         heading
     })
     .inner
 }
+
+/// The Filter pane's LFO row: the one global LFO on pitch, filter and amp.
+pub(super) const FILTER_LFO_TITLE: &str = "Filter LFO";
 
 /// The filter's type buttons: Off/LP/HP/BP, then the combs, each cycling
 /// off, once, twice.

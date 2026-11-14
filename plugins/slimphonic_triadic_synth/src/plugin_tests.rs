@@ -25,7 +25,7 @@ const FRAMES: usize = 256;
 
 /// A patch using everything at once: three oscillators with unison, both
 /// cross-mod slots, a resonant filter with keytracking and both fades,
-/// the LFO -> Voice on pitch, filter and amp, and the LFO -> Osc on every
+/// the Filter LFO on pitch, filter and amp, and the LFO -> Osc on every
 /// row.
 fn busy_patch() -> Vec<TimedEvent> {
     vec![

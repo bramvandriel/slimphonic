@@ -1182,3 +1182,25 @@ fn each_target_row_centres_its_name_dropdown_and_knob_on_one_line() {
         }
     }
 }
+
+/// The Filter pane's LFO row is titled "Filter LFO", as the plugin names
+/// the module of its params (the Generic tab's heading).
+#[test]
+fn the_filter_pane_s_lfo_row_reads_filter_lfo() {
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    assert!(
+        text_rect(&out, FILTER_LFO_TITLE).is_some(),
+        "the row's title"
+    );
+    assert_eq!(FILTER_LFO_TITLE, "Filter LFO");
+    for name in [
+        "LFO Rate",
+        "LFO Pitch Depth",
+        "LFO Filter Depth",
+        "LFO Amp Depth",
+    ] {
+        assert_eq!(&*h.control(name).meta().module, FILTER_LFO_TITLE, "{name}");
+    }
+}
