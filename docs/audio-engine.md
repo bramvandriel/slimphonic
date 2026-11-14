@@ -208,7 +208,12 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
 **A Group's MIDI chain and its members.** A Group some instrument takes its notes from runs them
 through its MIDI chain once per block, in the pre-pass (`run_group_chains`), into `group_out`,
 which each member plays as its own notes (`feed_group` in `render_track`, each event admitted by
-`HeldNotes::admits_from_group`). The pre-pass also keeps `SoundingNotes` (`midi_stage.rs`, on the
+`HeldNotes::admits_from_group`, which also notes the keys whose note goes around the member's own
+chain). A member's Group keys end in one function, `TrackHandle::end_group_keys`, each on the path
+its note took: muted, a note that went around its chain gets its off straight to the instrument,
+and one that went through a running chain of its own is ended by that chain's force-end, on the
+key the chain made; a link gone or changed (an unlink, a Groovebox Play taking the instrument)
+sends each off into the stage, through the chain or around it. The pre-pass also keeps `SoundingNotes` (`midi_stage.rs`, on the
 Group's `HeldNotes`): per channel and key whether the output holds the note sounding, its
 velocity and its `BYPASS` and `LIVE` flags, folded from `group_out` before its write guard goes
 and cleared by a reset of the Group; a track that feeds no member keeps none. A member that sat

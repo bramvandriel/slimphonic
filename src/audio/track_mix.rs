@@ -543,13 +543,12 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 );
                 DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
                 // The keys its Group's output holds here end too, since a muted member takes
-                // none of the Group's offs: straight to the instrument, or, behind a chain of
-                // its own, through the force-end of that chain's keys just above.
-                let direct = !midi_stage::runs(&track.midi_effects);
+                // none of the Group's offs: straight to the instrument, except, behind a chain
+                // of its own, a note that went through it, which the force-end of that chain's
+                // keys just above ended.
                 track.end_group_keys(
-                    slot.as_mut()
-                        .filter(|_| direct)
-                        .map(|i| i.as_mut() as &mut dyn Instrument),
+                    slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
+                    !midi_stage::runs(&track.midi_effects),
                 );
             }
         }
@@ -640,13 +639,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
         // `live`: these notes reach the instrument (not only the log), which then holds the
         // Group's keys. A link gone or changed ends what the old Group's output holds here, at
-        // frame 0 and through this track's own chain when it has one.
-        if live {
-            let link = group.map_or(0, |g| tracks[g].id());
-            track.midi_held.relink(link, |channel, key| {
-                TapEvent::release(channel, key).replay(instrument, false);
-                track.mark_note_off(key);
-            });
+        // frame 0, on the path its note took: through this track's own chain or around it.
+        if live && track.midi_held.relink(group.map_or(0, |g| tracks[g].id())) {
+            track.end_group_keys(Some(instrument), true);
         }
         // The Group's output: ordinary notes for this instrument, each with its own `LIVE` flag
         // and lit like its own; a Group clip's `BYPASS` goes around this track's chain too (as

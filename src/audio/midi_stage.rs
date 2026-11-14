@@ -350,6 +350,11 @@ pub(super) struct HeldNotes {
     /// so an instrument that never got the on (linked late, swapped, reset) gets no stale off,
     /// and the keys still held end when the link goes (`relink`) or the member is muted.
     group: [AtomicU64; HELD_WORDS],
+    /// Of `group`, the keys whose note goes around this member's chain (`BYPASS`): their offs
+    /// reach the instrument around it, so ending one is never left to the chain's force-end.
+    /// Not `bypass`, which the stage forgets whenever it stops (every muted block, before the
+    /// instrument's lock is taken).
+    group_around: [AtomicU64; HELD_WORDS],
     group_any: AtomicBool,
     /// The Group (its id; 0: none) whose output the last block fed to the instrument came from.
     group_link: AtomicU64,
@@ -503,6 +508,7 @@ impl HeldNotes {
             forget: AtomicBool::new(false),
             shape: AtomicU64::new(0),
             group: std::array::from_fn(|_| AtomicU64::new(0)),
+            group_around: std::array::from_fn(|_| AtomicU64::new(0)),
             group_any: AtomicBool::new(false),
             group_link: AtomicU64::new(0),
             delays: StageDelays::new(),
@@ -676,14 +682,24 @@ impl HeldNotes {
     pub(super) fn admits_from_group(&self, event: &TapEvent) -> bool {
         let (word, bit) = held_bit(event.channel, event.key);
         let held = self.group[word].load(Ordering::Relaxed);
+        let around = self.group_around[word].load(Ordering::Relaxed);
         match event.kind {
             TapKind::NoteOn => {
                 self.group[word].store(held | bit, Ordering::Relaxed);
+                self.group_around[word].store(
+                    if event.is_bypass() {
+                        around | bit
+                    } else {
+                        around & !bit
+                    },
+                    Ordering::Relaxed,
+                );
                 self.group_any.store(true, Ordering::Relaxed);
                 true
             }
             TapKind::NoteOff => {
                 self.group[word].store(held & !bit, Ordering::Relaxed);
+                self.group_around[word].store(around & !bit, Ordering::Relaxed);
                 held & bit != 0
             }
             _ => true,
@@ -691,15 +707,16 @@ impl HeldNotes {
     }
 
     /// In a block that feeds the instrument: `link` is the Group whose output it plays now (its
-    /// id; 0: none). When that is another than last block's, each key held from the old one
-    /// ends through `off(channel, key)`, since the old Group's offs no longer come here, and the
-    /// old Group's note-ons the bypass line still holds back are dropped, so none sounds after
-    /// its off.
-    pub(super) fn relink(&self, link: u64, off: impl FnMut(u8, u8)) {
-        if self.group_link.swap(link, Ordering::Relaxed) != link {
-            self.end_group_keys(off);
+    /// id; 0: none). `true` when that is another than last block's: the caller then ends each
+    /// key held from the old one (`TrackHandle::end_group_keys`), since the old Group's offs no
+    /// longer come here; the old Group's note-ons the bypass line still holds back are dropped,
+    /// so none sounds after its off.
+    pub(super) fn relink(&self, link: u64) -> bool {
+        let changed = self.group_link.swap(link, Ordering::Relaxed) != link;
+        if changed {
             self.delays.bypass.request_drop_group_ons();
         }
+        changed
     }
 
     /// Whether some key may be held from the Group.
@@ -707,24 +724,31 @@ impl HeldNotes {
         self.group_any.load(Ordering::Relaxed)
     }
 
-    /// Ends every key held from the Group: `off(channel, key)` for each, and the set cleared.
-    pub(super) fn end_group_keys(&self, mut off: impl FnMut(u8, u8)) {
+    /// Ends every key held from the Group: `off(channel, key, around)` for each (`around`: its
+    /// note went around this member's chain), and the set cleared.
+    pub(super) fn end_group_keys(&self, mut off: impl FnMut(u8, u8, bool)) {
         if !self.group_any.swap(false, Ordering::Relaxed) {
             return;
         }
-        for (word, bits) in self.group.iter().enumerate() {
+        for (word, (bits, around)) in self.group.iter().zip(&self.group_around).enumerate() {
             let mut keys = bits.swap(0, Ordering::Relaxed);
+            let around = around.swap(0, Ordering::Relaxed);
             while keys != 0 {
-                let index = word * 64 + keys.trailing_zeros() as usize;
+                let shift = keys.trailing_zeros();
                 keys &= keys - 1;
-                off((index / 128) as u8, (index % 128) as u8);
+                let index = word * 64 + shift as usize;
+                off(
+                    (index / 128) as u8,
+                    (index % 128) as u8,
+                    around & (1 << shift) != 0,
+                );
             }
         }
     }
 
     /// The instrument holds nothing from the Group any more (reset, replaced, restarted).
     fn clear_group_keys(&self) {
-        self.end_group_keys(|_, _| {});
+        self.end_group_keys(|_, _, _| {});
     }
 
     /// Whether the instrument holds `key` on `channel` from the Group's output.

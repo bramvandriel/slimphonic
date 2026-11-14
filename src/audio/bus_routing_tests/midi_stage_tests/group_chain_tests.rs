@@ -1252,34 +1252,130 @@ fn a_group_note_whose_on_falls_in_the_first_unmuted_block_is_heard_once_not_twic
     assert_eq!(heard(&heard_a), [(72, true, 50), (72, false, 130)]);
 }
 
-#[test]
-fn a_bypassing_group_note_is_chased_with_its_bypass_flag_around_the_members_chain() {
+/// A member with a transposing chain of its own (+7) in a Group transposing by 12 whose clip
+/// holds `note`, rendered one block: the harness, the member, what it heard, the Group.
+fn member_with_a_chain(
+    note: PlacedMidiNote,
+) -> (MixHarness, Arc<TrackHandle>, Heard, Arc<TrackHandle>) {
     let (a, heard_a) = tracked_track(1);
     a.midi_effects.edit(|s| s.push(transposer(7)));
+    let group = group_of(&[&a]);
+    group.set_midi_notes(vec![note]);
+    group.midi_effects.edit(|s| s.push(transposer(12)));
+    let harness = playing(vec![a.clone(), group.clone()]);
+    harness.render_block();
+    (harness, a, heard_a, group)
+}
+
+#[test]
+fn a_bypassing_group_note_is_chased_with_its_bypass_flag_around_the_members_chain() {
+    let (harness, a, heard_a, _) = member_with_a_chain(bypassing(60, 100, 4 * BLOCK as u32));
+    assert_eq!(heard(&heard_a), [(60, true, 100)], "as written");
+    a.set_muted(true);
+    harness.render_block();
+    assert_eq!(
+        heard(&heard_a),
+        [(60, true, 100), (60, false, 0)],
+        "the mute's off, around the member's chain"
+    );
+    a.set_muted(false);
+    harness.render_block();
+    harness.render_block();
+    harness.render_block();
+    assert_eq!(
+        heard(&heard_a),
+        [
+            (60, true, 100),
+            (60, false, 0),
+            (60, true, 0),
+            (60, false, 100)
+        ],
+        "chased as written, around both chains, and ended once"
+    );
+}
+
+#[test]
+fn a_member_with_its_own_chain_muted_while_a_bypassing_group_note_sounds_hears_one_off_at_frame_0_and_nothing_more(
+) {
+    let (harness, a, heard_a, _) = member_with_a_chain(bypassing(60, 100, 4 * BLOCK as u32));
+    a.set_muted(true);
+    for _ in 0..5 {
+        harness.render_block();
+    }
+    assert_eq!(heard(&heard_a), [(60, true, 100), (60, false, 0)]);
+    assert!(!a.midi_held.group_holds(0, 60));
+}
+
+#[test]
+fn a_member_with_its_own_chain_muted_while_a_group_note_through_it_sounds_hears_one_off_on_the_key_its_chain_made(
+) {
+    let (harness, a, heard_a, _) = member_with_a_chain(placed(60, 100, 4 * BLOCK as u32));
+    assert_eq!(heard(&heard_a), [(79, true, 100)], "through both chains");
+    a.set_muted(true);
+    for _ in 0..5 {
+        harness.render_block();
+    }
+    assert_eq!(heard(&heard_a), [(79, true, 100), (79, false, 0)]);
+    assert!(!a.midi_held.chain_holds(0, 79));
+    assert!(!a.midi_held.group_holds(0, 72));
+}
+
+#[test]
+fn a_member_without_a_chain_muted_while_a_bypassing_group_note_sounds_hears_one_off_as_before() {
+    let (a, heard_a) = tracked_track(1);
     let group = group_of(&[&a]);
     group.set_midi_notes(vec![bypassing(60, 100, 4 * BLOCK as u32)]);
     group.midi_effects.edit(|s| s.push(transposer(12)));
     let harness = playing(vec![a.clone(), group]);
     harness.render_block();
     a.set_muted(true);
-    harness.render_block();
-    a.set_muted(false);
-    let before_unmute = heard(&heard_a).len();
-    harness.render_block();
-    assert_eq!(
-        heard(&heard_a)[before_unmute..],
-        [(60, true, 0)],
-        "as written, around both chains"
-    );
-    harness.render_block();
-    harness.render_block();
-    assert_eq!(heard(&heard_a)[before_unmute + 1..], [(60, false, 100)]);
+    for _ in 0..5 {
+        harness.render_block();
+    }
+    assert_eq!(heard(&heard_a), [(60, true, 100), (60, false, 0)]);
+}
+
+#[test]
+fn a_member_with_its_own_chain_unlinked_or_taken_by_a_groovebox_play_ends_a_bypassing_group_note_once_around_its_chain(
+) {
+    type Action = fn(&MixHarness, &Arc<TrackHandle>, &Arc<TrackHandle>);
+    let actions: [(&str, Action); 2] = [
+        ("unlinked", |harness, a, group| {
+            a.set_note_group(None);
+            harness.publish_tracks(vec![a.clone(), group.clone()]);
+        }),
+        ("taken by a Play", |_, a, _| {
+            a.set_group_notes_withheld(true)
+        }),
+    ];
+    for (what, action) in actions {
+        let (harness, a, heard_a, group) =
+            member_with_a_chain(bypassing(60, 100, 4 * BLOCK as u32));
+        action(&harness, &a, &group);
+        for _ in 0..5 {
+            harness.render_block();
+        }
+        assert_eq!(
+            heard(&heard_a),
+            [(60, true, 100), (60, false, 0)],
+            "{what}: one off, on the key as written, not the chain's 67"
+        );
+        assert!(!a.midi_held.group_holds(0, 60), "{what}");
+    }
 }
 
 #[test]
 fn the_chase_allocates_nothing_over_many_mutes_unmutes_freezes_and_thaws() {
+    // Every other note goes around the chains, so a mute ends some keys straight and leaves
+    // the rest to the members' chains' force-ends.
     let notes = (0..40)
-        .map(|b| placed(40 + b as u8, (b * 3 * BLOCK + 10) as u32, 4 * BLOCK as u32))
+        .map(|b| {
+            let note = placed(40 + b as u8, (b * 3 * BLOCK + 10) as u32, 4 * BLOCK as u32);
+            PlacedMidiNote {
+                bypass: b % 2 == 1,
+                ..note
+            }
+        })
         .collect();
     let members: Vec<_> = (1..=2)
         .map(|id| tone_track(id, Vec::new(), &[transposer(-5)]))

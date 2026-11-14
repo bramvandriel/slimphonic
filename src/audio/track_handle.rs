@@ -700,13 +700,28 @@ impl TrackHandle {
         self.group_notes_withheld.load(Ordering::Relaxed)
     }
 
-    /// Ends the keys this instrument holds from its Group's output: an off at frame 0 for
-    /// each into `instrument` (`None`: only forgotten, what reached it ends another way) and
-    /// its lit key cleared. The caller holds `instrument`.
-    pub(super) fn end_group_keys(&self, mut instrument: Option<&mut dyn Instrument>) {
-        self.midi_held.end_group_keys(|channel, key| {
-            if let Some(instrument) = instrument.as_deref_mut() {
-                crate::note_log::TapEvent::release(channel, key).replay(instrument, false);
+    /// Ends the keys this instrument holds from its Group's output, each lit key cleared: an off
+    /// at frame 0 into `instrument` (`None`: only forgotten) for each whose note went around
+    /// this track's MIDI chain, flagged `BYPASS | GROUP` so it goes around again, and, with
+    /// `through`, for each that went through it too. Without `through` those are left to the
+    /// force-end of the chain's own keys, the off its output holds. `instrument` is the
+    /// instrument, or the stage's input while the chain runs; the caller holds the instrument.
+    pub(super) fn end_group_keys(
+        &self,
+        mut instrument: Option<&mut dyn Instrument>,
+        through: bool,
+    ) {
+        use crate::note_log::{self, TapEvent};
+        self.midi_held.end_group_keys(|channel, key, around| {
+            if let Some(instrument) = instrument.as_deref_mut().filter(|_| around || through) {
+                let flags = if around {
+                    TapEvent::BYPASS | TapEvent::GROUP
+                } else {
+                    0
+                };
+                note_log::send_flagged(instrument, flags, |sink| {
+                    TapEvent::release(channel, key).replay(sink, false)
+                });
             }
             self.mark_note_off(key);
         });
