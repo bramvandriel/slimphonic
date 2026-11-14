@@ -146,6 +146,10 @@ pub trait Instrument: Send {
     ) {
         let _ = (note, channel, note_id, kind, value, offset_frames, live);
     }
+    /// Flags (`note_log::TapEvent`'s) for every event sent until the next call; only the
+    /// MIDI effects stage's collecting `note_log::RecordingSink` keeps them, an instrument
+    /// ignores them. Set through `note_log::send_bypassing`.
+    fn set_event_flags(&mut self, _flags: u8) {}
     /// A MIDI CC (clip-bound automation and hardware controllers).
     /// Default no-op.
     fn control_change(&mut self, _cc: u8, _value: u8) {}

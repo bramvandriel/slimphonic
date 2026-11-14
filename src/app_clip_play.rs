@@ -46,7 +46,7 @@ pub(crate) struct ClipPlay {
     /// the pass must end in the MIDI-only stretch, not in an engine wrap.
     stop_at_end: bool,
     handles: Vec<Arc<audio::TrackHandle>>,
-    sounding: Vec<(u8, f32, u8)>,
+    sounding: Vec<crate::app_clip_preview::SoundingNote>,
     /// `SlimphonicApp::ui_time` of the last step.
     last_time: f64,
     /// Clip notes starting at or before this beat were already fired.
@@ -425,7 +425,7 @@ mod tests {
 
     fn sounding(app: &SlimphonicApp) -> Vec<u8> {
         let play = app.clip_play.as_ref().unwrap();
-        let mut pitches: Vec<u8> = play.sounding.iter().map(|s| s.0).collect();
+        let mut pitches: Vec<u8> = play.sounding.iter().map(|s| s.pitch).collect();
         pitches.sort_unstable();
         pitches
     }
@@ -634,6 +634,39 @@ mod tests {
         clip_mut(&mut app, clip).performance.enabled = false;
         advance(&mut app, &ctx, 2.0);
         assert_eq!(note_ons(&app), vec![(61, 100)], "as written");
+    }
+
+    #[test]
+    fn clip_play_outside_the_placement_of_a_clip_whose_midi_effects_box_is_off_bypasses_the_chain_on_and_off(
+    ) {
+        for bypass in [true, false] {
+            let (mut app, _driver, ctx) = app_on_fake();
+            let clip = placed_clip(&mut app, &[8.0, 12.0], 0.0, PlacementLength::Pinned(4.0));
+            set_range(&mut app, clip, Some((8.0, 16.0)));
+            if bypass {
+                clip_mut(&mut app, clip).midi_effects =
+                    crate::midi_performance::MidiEffects::Bypass;
+            }
+            app.ui_time = 100.0;
+            app.toggle_clip_play(clip);
+            app.step_clip_play(&ctx);
+            advance(&mut app, &ctx, 2.0);
+            let handle = &app.clip_play.as_ref().unwrap().handles[0];
+            let events: Vec<_> = std::iter::from_fn(|| handle.pop_live_event_timed())
+                .map(|(event, _, source)| (event, source.bypass_midi_effects))
+                .collect();
+            assert!(
+                events.iter().any(|(e, _)| matches!(
+                    e,
+                    crate::live_events::LiveEvent::NoteOffVelocity { .. }
+                )),
+                "the first note ended: {events:?}"
+            );
+            assert!(
+                events.iter().all(|&(_, flagged)| flagged == bypass),
+                "bypass {bypass}: {events:?}"
+            );
+        }
     }
 
     #[test]

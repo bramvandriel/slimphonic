@@ -20,6 +20,15 @@ fn placed(pitch: u8, start_frame: u32, length_frames: u32) -> PlacedMidiNote {
         velocity: 100,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
+    }
+}
+
+/// `placed`, its clip's "MIDI effects" box off.
+fn bypassing(pitch: u8, start_frame: u32, length_frames: u32) -> PlacedMidiNote {
+    PlacedMidiNote {
+        bypass: true,
+        ..placed(pitch, start_frame, length_frames)
     }
 }
 
@@ -502,8 +511,12 @@ fn a_muted_track_runs_the_idle_housekeeping_and_no_stage() {
 fn the_midi_effects_stage_allocates_nothing_over_many_blocks_with_notes() {
     // A note in every block, on a track with an instrument and a listener,
     // through two slots.
-    let notes = (0..300)
-        .map(|b| placed(40 + (b % 40) as u8, (b * BLOCK + 10) as u32, 100))
+    // Every third note bypasses the chain.
+    let notes = (0..300usize)
+        .map(|b| PlacedMidiNote {
+            bypass: b.is_multiple_of(3),
+            ..placed(40 + (b % 40) as u8, (b * BLOCK + 10) as u32, 100)
+        })
         .collect();
     let track = tone_track(1, notes, &[transposer(12), transposer(-5)]);
     let harness = playing(vec![track.clone()]);
@@ -540,7 +553,10 @@ fn the_parallel_graph_matches_the_serial_mix_bit_for_bit_with_midi_chains_on_sev
                 let notes = (0..12)
                     .map(|n| {
                         let pitch = 36 + ((seed * 7 + i * 5 + n * 3) % 48) as u8;
-                        placed(pitch, (n * 97 + i * 31) as u32 % 600, 60 + (n * 13) as u32)
+                        PlacedMidiNote {
+                            bypass: (seed + n).is_multiple_of(3),
+                            ..placed(pitch, (n * 97 + i * 31) as u32 % 600, 60 + (n * 13) as u32)
+                        }
                     })
                     .collect();
                 let chain: Vec<_> = (0..(seed + i) % 3)
@@ -1028,5 +1044,190 @@ fn after_mute_and_unmute_the_midi_chains_plugin_is_reset_before_it_processes_aga
         state.resets.load(Ordering::Relaxed),
         resets + 1,
         "and only once"
+    );
+}
+
+// ---- Notes that bypass the MIDI effects (a clip whose "MIDI effects" box is off) ----
+
+#[test]
+fn a_bypassing_placed_note_reaches_the_instrument_untransposed_while_the_next_note_is_transposed() {
+    let (track, notes) = tracked_track(1);
+    track.set_midi_notes(vec![bypassing(60, 100, 80), placed(62, 200, 40)]);
+    track.midi_effects.edit(|s| s.push(transposer(12)));
+    playing(vec![track]).render_block();
+    assert_eq!(
+        heard(&notes),
+        [
+            (60, true, 100),
+            (60, false, 180),
+            (74, true, 200),
+            (74, false, 240)
+        ]
+    );
+}
+
+#[test]
+fn a_bypassing_notes_off_blocks_later_also_bypasses_and_nothing_hangs() {
+    let (track, notes) = tracked_track(1);
+    track.set_midi_notes(vec![bypassing(60, 100, 3 * BLOCK as u32)]);
+    track.midi_effects.edit(|s| s.push(transposer(12)));
+    let harness = playing(vec![track.clone()]);
+    for _ in 0..5 {
+        harness.render_block();
+    }
+    assert_eq!(heard(&notes), [(60, true, 100), (60, false, 100)]);
+    assert!(sounding(&notes).is_empty());
+    assert!(!track.midi_held.chain_holds(0, 72));
+}
+
+#[test]
+fn a_bypassing_and_a_chain_note_overlapping_on_one_pitch_each_end_on_their_own_key_in_either_order()
+{
+    // The first runs from frame 0 to 300, the second from 280 (in the second block) to 380.
+    for first_bypasses in [true, false] {
+        let first = PlacedMidiNote {
+            bypass: first_bypasses,
+            ..placed(60, 0, 300)
+        };
+        let second = PlacedMidiNote {
+            bypass: !first_bypasses,
+            ..placed(60, 280, 100)
+        };
+        let (track, notes) = tracked_track(1);
+        track.set_midi_notes(vec![first, second]);
+        track.midi_effects.edit(|s| s.push(transposer(12)));
+        let harness = playing(vec![track]);
+        for _ in 0..3 {
+            harness.render_block();
+        }
+        // At one frame the chain's output comes first.
+        let expected = if first_bypasses {
+            [
+                (60, true, 0),
+                (72, true, 24),
+                (60, false, 24),
+                (72, false, 124),
+            ]
+        } else {
+            [
+                (72, true, 0),
+                (72, false, 24),
+                (60, true, 24),
+                (60, false, 124),
+            ]
+        };
+        assert_eq!(heard(&notes), expected, "first bypasses: {first_bypasses}");
+        assert!(
+            sounding(&notes).is_empty(),
+            "first bypasses: {first_bypasses}"
+        );
+    }
+}
+
+#[test]
+fn a_loop_wrap_a_seek_and_stop_end_a_bypassing_note_on_its_written_key() {
+    type Action = fn(&MixHarness);
+    let actions: [(&str, Action); 3] = [
+        ("loop wrap", |harness| {
+            harness.song_end_beats.set(16.0);
+            harness.loop_range.store(0.0, 0.05);
+        }),
+        ("seek", |harness| harness.post_seek(2.0)),
+        ("Stop", |harness| {
+            harness.playing.store(false, Ordering::Relaxed);
+            harness.reset_generation.fetch_add(1, Ordering::Release);
+        }),
+    ];
+    for (what, action) in actions {
+        let (track, notes) = tracked_track(1);
+        // From frame 100 for a beat: held across every block below.
+        track.set_midi_notes(vec![bypassing(60, 100, 24_000)]);
+        track.midi_effects.edit(|s| s.push(transposer(12)));
+        let harness = playing(vec![track]);
+        harness.render_block();
+        action(&harness);
+        for _ in 0..6 {
+            harness.render_block();
+        }
+        let heard = heard(&notes);
+        assert!(
+            heard.iter().any(|&(key, on, _)| key == 60 && !on),
+            "{what}: ended: {heard:?}"
+        );
+        assert!(
+            heard.iter().all(|&(key, _, _)| key == 60),
+            "{what}: only the written key: {heard:?}"
+        );
+        if what != "loop wrap" {
+            assert!(sounding(&notes).is_empty(), "{what}: nothing hangs");
+        }
+    }
+}
+
+#[test]
+fn without_a_midi_chain_a_bypassing_note_renders_bit_identically_to_one_that_follows() {
+    let render = |bypass: bool| {
+        let notes = vec![
+            PlacedMidiNote {
+                bypass,
+                ..placed(60, 100, 300)
+            },
+            placed(67, 500, 200),
+        ];
+        let track = tone_track(1, notes, &[]);
+        let harness = playing(vec![track.clone()]);
+        (0..4)
+            .map(|_| (harness.render_block(), logged(&track)))
+            .collect::<Vec<_>>()
+    };
+    let follows = render(false);
+    assert!(follows.iter().any(|(out, _)| out.iter().any(|s| *s != 0.0)));
+    assert_eq!(render(true), follows);
+}
+
+#[test]
+fn a_live_note_of_a_clip_played_alone_that_bypasses_skips_the_chain_while_a_key_held_with_it_goes_through(
+) {
+    let (track, notes) = tracked_track(1);
+    track.set_note_listeners(1);
+    track.midi_effects.edit(|s| s.push(transposer(12)));
+    let alone = crate::live_events::LiveSource::clip_alone(true);
+    track.note_on_from(alone, 60, 100);
+    track.note_expression_from(
+        alone,
+        60,
+        0,
+        crate::midi_clip::NoteExpressionKind::Pan,
+        0.25,
+    );
+    // A computer key, held at the same time.
+    track.note_on(64, 90);
+    let harness = playing(vec![track.clone()]);
+    harness.render_block();
+    let keys: Vec<_> = heard(&notes)
+        .iter()
+        .map(|&(key, on, _)| (key, on))
+        .collect();
+    // At one frame the chain's output comes first.
+    assert_eq!(keys, [(76, true), (60, true)]);
+    let pan = track
+        .note_out
+        .contents()
+        .iter()
+        .find(|e| matches!(e.kind, TapKind::Expression(_)))
+        .copied()
+        .expect("the expression is logged");
+    assert_eq!(
+        (pan.key, pan.is_bypass()),
+        (60, true),
+        "the expression bypasses with its note"
+    );
+    track.note_off_velocity_from(alone, 60, 64);
+    track.note_off(64);
+    harness.render_block();
+    assert!(
+        sounding(&notes).is_empty(),
+        "each off on its own key: {:?}",
+        heard(&notes)
     );
 }

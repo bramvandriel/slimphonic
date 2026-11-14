@@ -385,6 +385,7 @@ fn bench_realistic_tracks() -> Vec<Arc<TrackHandle>> {
             velocity: n.velocity,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         })
         .collect();
     // The smoke clip, shifted by up to an octave down per track.
@@ -410,6 +411,7 @@ fn bench_realistic_tracks() -> Vec<Arc<TrackHandle>> {
                     velocity,
                     release_velocity: 64,
                     expressions: Default::default(),
+                    bypass: false,
                 });
             };
             if step % 8 == 0 {
@@ -834,6 +836,7 @@ fn chord_stack(shift: u8) -> Vec<PlacedMidiNote> {
                 velocity: n.velocity,
                 release_velocity: 64,
                 expressions: Default::default(),
+                bypass: false,
             })
         })
         .collect()
@@ -909,6 +912,7 @@ fn bench_note_scan() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         })
         .collect();
     let tracks: Vec<Arc<TrackHandle>> = (1..=TRACKS)
@@ -1069,6 +1073,7 @@ fn dense_notes(points: bool) -> Vec<crate::audio::CurvedNote> {
                 velocity: 90,
                 release_velocity: 64,
                 expressions: Default::default(),
+                bypass: false,
             });
             if points {
                 for (slot, curve) in n.curves.iter_mut().enumerate() {

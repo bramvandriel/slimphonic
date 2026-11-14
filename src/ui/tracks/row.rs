@@ -681,6 +681,7 @@ fn draw_lane_contents(
                 velocity: n.velocity,
                 release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
                 expressions: Default::default(),
+                bypass: false,
             })
             .collect();
         draw_take_box(

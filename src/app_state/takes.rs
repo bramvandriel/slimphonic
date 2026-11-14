@@ -119,6 +119,7 @@ impl Takes {
                 velocity: n.velocity,
                 release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
                 expressions: Default::default(),
+                bypass: false,
             })
             .collect()
     }

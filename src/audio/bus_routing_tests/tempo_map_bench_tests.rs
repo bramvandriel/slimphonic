@@ -66,6 +66,7 @@ fn bench_track(id: u64, tempo: f64, generation: u64) -> Arc<TrackHandle> {
                 velocity: 100,
                 release_velocity: 64,
                 expressions: Default::default(),
+                bypass: false,
             })
             .collect(),
     );

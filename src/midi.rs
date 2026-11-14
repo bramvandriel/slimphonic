@@ -108,6 +108,7 @@ impl LiveTargets {
                 device: note.device,
                 channel: note.channel,
                 record_lane: None,
+                bypass_midi_effects: false,
             };
             for track in &note.handles {
                 track.note_off_on_channel(source, note.note, note.instrument_channel);
@@ -150,6 +151,7 @@ impl KeyboardNotes {
         device: KEYBOARD_INDEX,
         channel: 0,
         record_lane: None,
+        bypass_midi_effects: false,
     };
 
     /// A key down, routed as device 1: to the pool, or to the tracks that
@@ -703,6 +705,7 @@ fn handle_midi_message(
         device,
         channel,
         record_lane: None,
+        bypass_midi_effects: false,
     };
     let mpe_on = targets.routes.mpe_devices.contains(&device);
     let outs = targets.mpe.entry(device).or_default().process(msg, mpe_on);
@@ -769,6 +772,7 @@ fn pass_through(targets: &mut LiveTargets, device: u16, msg: ParsedMidi, ctx: &e
         device,
         channel,
         record_lane: None,
+        bypass_midi_effects: false,
     };
     match status {
         0x90 if velocity > 0 => {
@@ -920,6 +924,7 @@ mod tests {
             device: 5,
             channel: 3,
             record_lane: None,
+            bypass_midi_effects: false,
         };
         assert!(routed.iter().all(|(_, source)| *source == expected));
         assert_eq!(parse_message(&[0x90, 60]), None, "too short");
@@ -1134,6 +1139,7 @@ mod tests {
             device: 7,
             channel: 2,
             record_lane: None,
+            bypass_midi_effects: false,
         };
         assert_eq!(sources.len(), 2);
         assert!(sources.iter().all(|(_, source)| *source == expected));

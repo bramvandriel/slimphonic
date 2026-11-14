@@ -206,6 +206,23 @@ impl NoteList {
     }
 }
 
+/// Sends what `send` sends to `instrument` flagged `TapEvent::BYPASS` when `bypass` (a note of
+/// a clip whose "MIDI effects" box is off), so a track's MIDI effects stage plays it around the
+/// chain. Only a `RecordingSink` records the flag; anything else is called unchanged.
+pub fn send_bypassing(
+    instrument: &mut dyn Instrument,
+    bypass: bool,
+    send: impl FnOnce(&mut dyn Instrument),
+) {
+    if bypass {
+        instrument.set_event_flags(TapEvent::BYPASS);
+        send(instrument);
+        instrument.set_event_flags(0);
+    } else {
+        send(instrument);
+    }
+}
+
 /// Forwards every note call to the instrument (when there is one) and
 /// appends it to the log. With no instrument (an empty slot, or its lock
 /// missed this block) the song's notes still reach the log, so a receiver
@@ -215,6 +232,8 @@ pub struct RecordingSink<'a> {
     log: &'a mut Vec<TapEvent>,
     /// Events the full log refused this block.
     pub dropped: u32,
+    /// ORed into every event recorded (`Instrument::set_event_flags`).
+    flags: u8,
     no_instrument: (),
 }
 
@@ -226,12 +245,13 @@ impl<'a> RecordingSink<'a> {
             inner,
             log,
             dropped: 0,
+            flags: 0,
             no_instrument: (),
         }
     }
 
     fn push(&mut self, event: TapEvent) {
-        if !push_admitted(self.log, event) {
+        if !push_admitted(self.log, event.with_flag(self.flags)) {
             self.dropped += 1;
         }
     }
@@ -247,6 +267,10 @@ impl<'a> RecordingSink<'a> {
 }
 
 impl Instrument for RecordingSink<'_> {
+    fn set_event_flags(&mut self, flags: u8) {
+        self.flags = flags;
+    }
+
     fn note_on(&mut self, note: u8, velocity: u8) {
         if let Some(inner) = self.inner.as_deref_mut() {
             inner.note_on(note, velocity);

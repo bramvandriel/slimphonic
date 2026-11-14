@@ -15,6 +15,7 @@ fn placed(pitch: u8, start_frame: u32, length_frames: u32) -> PlacedMidiNote {
         velocity: 100,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
     }
 }
 

@@ -61,6 +61,7 @@ fn note_silhouette_is_shared_by_clip_and_take() {
         velocity: 100,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
     };
     let notes = [note(60, 0.0), note(72, 1.0)];
     let rects = note_silhouette_rects(view, lane, lane, &notes, (60, 72));
@@ -83,6 +84,7 @@ fn a_notes_silhouette_y_is_the_same_for_the_full_clip_and_a_trimmed_window() {
         velocity: 100,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
     };
     let range = (48, 72);
     let full = note_silhouette_rects(view, lane, lane, &[note(48, 0.0), note(72, 1.0)], range);
@@ -119,6 +121,7 @@ fn a_clip_spanning_three_semitones_draws_in_the_lower_quarter_of_the_silhouette(
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         })
         .collect();
     let rects = note_silhouette_rects(view, lane, lane, &notes, range);

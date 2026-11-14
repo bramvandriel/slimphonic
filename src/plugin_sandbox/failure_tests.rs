@@ -534,6 +534,7 @@ fn a_crashed_instrument_is_silent_shows_on_its_pill_refuses_freezing_and_restart
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         });
         handle.set_midi_notes(notes.collect());
         rig.app.audio.as_ref().unwrap().set_playing(true);

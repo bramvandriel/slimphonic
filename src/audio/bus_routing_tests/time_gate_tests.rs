@@ -640,6 +640,7 @@ fn pn(note: u8, start: f32, len: f32, vel: u8) -> PlacedMidiNote {
         velocity: vel,
         release_velocity: vel / 2,
         expressions: Default::default(),
+        bypass: false,
     }
 }
 

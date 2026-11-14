@@ -145,6 +145,7 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
         PlacedMidiNote {
             note: 64,
@@ -153,6 +154,7 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
     ]);
 
@@ -270,6 +272,7 @@ fn mix_callback_does_not_allocate_or_free_on_first_block() {
                 velocity: 100,
                 release_velocity: 64,
                 expressions: Default::default(),
+                bypass: false,
             })
             .collect(),
     );
@@ -440,6 +443,7 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
                 velocity: 100,
                 release_velocity: 64,
                 expressions: Default::default(),
+                bypass: false,
             })
             .collect()
     };
@@ -579,6 +583,7 @@ fn mix_callback_with_stem_taps_does_not_allocate() {
         velocity: 100,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
     }]);
     let ids = [source.id(), bus.id()];
     let harness = MixHarness::new(vec![source, bus]);

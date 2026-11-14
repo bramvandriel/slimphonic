@@ -610,3 +610,34 @@ fn a_key_change_republishes_a_clip_that_protects_roots_and_no_other() {
         );
     }
 }
+
+/// `(start, bypass)` of the track's published notes.
+fn bypasses(app: &SlimphonicApp, idx: usize) -> Vec<(f32, bool)> {
+    let mut notes = app.tracks[idx].track.midi_notes.with_published(|s| {
+        s.notes()
+            .iter()
+            .map(|n| (n.start_beat, n.bypass))
+            .collect::<Vec<_>>()
+    });
+    notes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    notes
+}
+
+#[test]
+fn a_clip_whose_midi_effects_box_is_off_publishes_its_notes_as_bypassing_and_a_toggle_republishes()
+{
+    use crate::midi_performance::MidiEffects;
+    // Clip 7 at beat 0 follows the MIDI effects; clip 8, on the same track at beat 4, does not.
+    let (mut app, idx) = one_track(&[0.0]);
+    let mut clip = midi_clip::MidiClip::new(8, "Around".to_string());
+    clip.notes = vec![note(1, 0.0, 1.0)].into();
+    clip.midi_effects = MidiEffects::Bypass;
+    app.midi_library.push(clip);
+    app.create_midi_instance(idx, 8, 4.0);
+    app.publish_midi_notes(4.0);
+    assert_eq!(bypasses(&app, idx), [(0.0, false), (4.0, true)]);
+    app.midi_library[0].midi_effects = MidiEffects::Bypass;
+    app.midi_library[1].midi_effects = MidiEffects::Follow;
+    app.publish_midi_notes(4.0);
+    assert_eq!(bypasses(&app, idx), [(0.0, true), (4.0, false)]);
+}

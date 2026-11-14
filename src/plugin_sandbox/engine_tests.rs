@@ -203,6 +203,7 @@ fn synth_track(engine: &AudioEngine, id: u64, hosting: Hosting) -> Arc<TrackHand
             velocity: n.velocity,
             release_velocity: n.release_velocity,
             expressions: Default::default(),
+            bypass: false,
         })
         .collect();
     track.set_midi_notes(notes);

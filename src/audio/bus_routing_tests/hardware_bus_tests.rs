@@ -145,6 +145,7 @@ fn placed(pitch: u8, start_frame: u32, length_frames: u32, pan: Option<f32>) -> 
             pan,
             ..Default::default()
         },
+        bypass: false,
     }
 }
 

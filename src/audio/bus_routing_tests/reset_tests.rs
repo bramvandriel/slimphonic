@@ -18,6 +18,7 @@ fn a_stop_resets_every_instrument_on_the_next_block() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
         PlacedMidiNote {
             note: 64,
@@ -26,6 +27,7 @@ fn a_stop_resets_every_instrument_on_the_next_block() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
     ]);
     let harness = MixHarness::new(vec![track.clone()]);
@@ -205,6 +207,7 @@ fn firefly_goes_silent_after_a_stop_in_the_middle_of_a_note() {
         velocity: 100,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
     }]);
     let harness = MixHarness::new(vec![track.clone()]);
     harness.playing.store(true, Ordering::Relaxed);

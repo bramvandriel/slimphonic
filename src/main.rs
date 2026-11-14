@@ -270,7 +270,7 @@ struct ClipPreview {
     /// slightly negative so a note at beat 0 fires.
     cursor_beat: f32,
     /// Pitches sounding because of this preview, with their release beat.
-    sounding: Vec<(u8, f32, u8)>,
+    sounding: Vec<app_clip_preview::SoundingNote>,
     /// The clip's performed, swung notes, on the preview's content axis.
     notes: app_clip_preview::AloneNotes,
 }
@@ -2460,10 +2460,13 @@ fn performed_curved_notes(
     start_beat: f32,
     key: crate::midi_clip::NoteKey,
 ) -> Vec<audio::CurvedNote> {
-    placed_curved_notes(
+    let mut notes = placed_curved_notes(
         start_beat,
         performed_expanded(clip, trim, window_len, region, first_pass, key),
-    )
+    );
+    let bypass = clip.midi_effects == crate::midi_performance::MidiEffects::Bypass;
+    notes.iter_mut().for_each(|c| c.note.bypass = bypass);
+    notes
 }
 
 /// `performed_curved_notes` before placing: offsets from the window's start, each note still
@@ -2588,6 +2591,7 @@ fn placed_curved_notes(
                 velocity: n.velocity,
                 release_velocity: n.release_velocity,
                 expressions: n.expressions,
+                bypass: false,
             },
             curves: n.curves,
         })

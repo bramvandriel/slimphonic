@@ -7,6 +7,7 @@ use eframe::egui;
 use std::sync::Arc;
 
 use crate::audio::{CurvedNote, TrackHandle};
+use crate::live_events::LiveSource;
 use crate::midi_clip::{LoopRegion, MidiClip};
 use crate::track_hierarchy::MAX_MIDI_DESTINATION;
 #[cfg(test)]
@@ -25,10 +26,22 @@ pub(crate) fn preview_target_label(tracks: &[Track], id: u64, name: &str) -> Str
     format!("{name} ({n} instrument{})", if n == 1 { "" } else { "s" })
 }
 
-impl ClipPreview {
-    fn note_off(&self, pitch: u8, release: u8) {
-        for handle in &self.handles {
-            handle.note_off_velocity(pitch, release);
+/// A note a clip played alone (the audition, clip play) has started: the beat it ends on, its
+/// release velocity, and whether it bypasses the track's MIDI effects, so its note-off takes
+/// the path its note-on took.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SoundingNote {
+    pub(crate) pitch: u8,
+    pub(crate) off_beat: f32,
+    pub(crate) release: u8,
+    pub(crate) bypass: bool,
+}
+
+impl SoundingNote {
+    fn end(&self, handles: &[Arc<TrackHandle>]) {
+        let source = LiveSource::clip_alone(self.bypass);
+        for handle in handles {
+            handle.note_off_velocity_from(source, self.pitch, self.release);
         }
     }
 }
@@ -75,25 +88,25 @@ impl AloneNotes {
 /// Note-offs for the `sounding` notes whose end is at or before `beat`.
 pub(crate) fn release_ended(
     handles: &[Arc<TrackHandle>],
-    sounding: &mut Vec<(u8, f32, u8)>,
+    sounding: &mut Vec<SoundingNote>,
     beat: f32,
 ) {
-    sounding.retain(|&(pitch, off_beat, release)| {
-        let done = off_beat <= beat;
+    sounding.retain(|note| {
+        let done = note.off_beat <= beat;
         if done {
-            for handle in handles {
-                handle.note_off_velocity(pitch, release);
-            }
+            note.end(handles);
         }
         !done
     });
 }
 
 /// Note-ons for the notes whose start `onset` accepts, each followed by its start
-/// expressions, remembered in `sounding` with their end beat and release velocity.
+/// expressions, remembered in `sounding`. A note of a clip whose "MIDI effects" box is off
+/// (`PlacedMidiNote::bypass`) goes around the track's MIDI effects, its expressions and its
+/// note-off with it.
 pub(crate) fn start_notes(
     handles: &[Arc<TrackHandle>],
-    sounding: &mut Vec<(u8, f32, u8)>,
+    sounding: &mut Vec<SoundingNote>,
     notes: &[CurvedNote],
     onset: impl Fn(f32) -> bool,
 ) {
@@ -102,21 +115,26 @@ pub(crate) fn start_notes(
         .map(|c| &c.note)
         .filter(|n| onset(n.start_beat))
     {
+        let source = LiveSource::clip_alone(n.bypass);
         for handle in handles {
-            handle.note_on(n.note, n.velocity);
-            n.expressions
-                .for_each(|kind, value| handle.note_expression(n.note, kind, value));
+            handle.note_on_from(source, n.note, n.velocity);
+            n.expressions.for_each(|kind, value| {
+                handle.note_expression_from(source, n.note, 0, kind, value)
+            });
         }
-        sounding.push((n.note, n.start_beat + n.length_beats, n.release_velocity));
+        sounding.push(SoundingNote {
+            pitch: n.note,
+            off_beat: n.start_beat + n.length_beats,
+            release: n.release_velocity,
+            bypass: n.bypass,
+        });
     }
 }
 
 /// Note-offs for everything in `sounding`, which it then empties.
-pub(crate) fn release_all(handles: &[Arc<TrackHandle>], sounding: &mut Vec<(u8, f32, u8)>) {
-    for &(pitch, _, release) in sounding.iter() {
-        for handle in handles {
-            handle.note_off_velocity(pitch, release);
-        }
+pub(crate) fn release_all(handles: &[Arc<TrackHandle>], sounding: &mut Vec<SoundingNote>) {
+    for note in sounding.iter() {
+        note.end(handles);
     }
     sounding.clear();
 }
@@ -223,10 +241,8 @@ impl SlimphonicApp {
     /// Releases every currently-sounding preview note and clears
     /// `clip_preview`, if any is active. Safe to call unconditionally.
     pub(crate) fn stop_clip_preview(&mut self) {
-        if let Some(preview) = self.clip_preview.take() {
-            for &(pitch, _, release) in &preview.sounding {
-                preview.note_off(pitch, release);
-            }
+        if let Some(mut preview) = self.clip_preview.take() {
+            release_all(&preview.handles, &mut preview.sounding);
         }
     }
 
@@ -329,9 +345,7 @@ impl SlimphonicApp {
         if wrapped && !looping {
             // Reached the end with no loop point to repeat — stop
             // cleanly rather than wrapping back to the start.
-            for &(pitch, _, release) in &preview.sounding {
-                preview.note_off(pitch, release);
-            }
+            release_all(&preview.handles, &mut preview.sounding);
             self.clip_preview = None;
             return;
         }
@@ -851,11 +865,53 @@ mod audition_performance_tests {
 
     fn sounding(app: &SlimphonicApp) -> Vec<u8> {
         let preview = app.clip_preview.as_ref().unwrap();
-        preview.sounding.iter().map(|s| s.0).collect()
+        preview.sounding.iter().map(|s| s.pitch).collect()
     }
 
     fn builds() -> usize {
         ALONE_BUILDS.with(|b| b.get())
+    }
+
+    /// Every event the audition queued, with whether it bypasses the MIDI effects.
+    fn bypassing_events(app: &SlimphonicApp) -> Vec<(LiveEvent, bool)> {
+        let handle = &app.clip_preview.as_ref().unwrap().handles[0];
+        std::iter::from_fn(|| handle.pop_live_event_timed())
+            .map(|(event, _, source)| (event, source.bypass_midi_effects))
+            .collect()
+    }
+
+    #[test]
+    fn the_audition_of_a_clip_whose_midi_effects_box_is_off_sends_on_expression_and_off_around_the_chain(
+    ) {
+        for bypass in [true, false] {
+            let (mut app, clip) = auditioned(&[0.0]);
+            let clip = clip_mut(&mut app, clip);
+            if bypass {
+                clip.midi_effects = crate::midi_performance::MidiEffects::Bypass;
+            }
+            let mut notes = Vec::clone(&clip.notes);
+            notes[0].set_expression(NoteExpressionKind::Pan, 0.5);
+            clip.notes = notes.into();
+            step(&mut app, 0.0);
+            // A beat at 120 BPM is half a second: the note ends.
+            step(&mut app, 0.6);
+            let events = bypassing_events(&app);
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [
+                        (LiveEvent::NoteOn { .. }, _),
+                        (LiveEvent::NoteExpression { .. }, _),
+                        (LiveEvent::NoteOffVelocity { .. }, _),
+                    ]
+                ),
+                "{events:?}"
+            );
+            assert!(
+                events.iter().all(|&(_, flagged)| flagged == bypass),
+                "bypass {bypass}: {events:?}"
+            );
+        }
     }
 
     #[test]

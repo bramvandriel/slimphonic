@@ -683,6 +683,7 @@ pub(crate) mod live_support {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         }]);
         let prep = app.prepare_render();
         let dir =

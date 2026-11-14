@@ -703,6 +703,7 @@ fn note_graph(consumers: usize, routed: bool) -> MixHarness {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
         PlacedMidiNote {
             note: 64,
@@ -711,6 +712,7 @@ fn note_graph(consumers: usize, routed: bool) -> MixHarness {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
     ]);
     source.set_note_listeners(consumers as u32);

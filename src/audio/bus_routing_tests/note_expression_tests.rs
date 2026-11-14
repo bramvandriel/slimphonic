@@ -83,6 +83,7 @@ fn note(pitch: u8, release_velocity: u8, expressions: ExpressionValues) -> Place
         velocity: 90,
         release_velocity,
         expressions,
+        bypass: false,
     }
 }
 
@@ -153,6 +154,7 @@ fn sliding(pitch: u8, start: f32, length: f32, tuning: &[(f32, f32)]) -> CurvedN
             tuning: tuning.first().map(|p| p.1),
             ..Default::default()
         },
+        bypass: false,
     });
     curved.curves[0] = tuning
         .iter()
@@ -168,7 +170,7 @@ fn sliding(pitch: u8, start: f32, length: f32, tuning: &[(f32, f32)]) -> CurvedN
 struct Player {
     track: Arc<TrackHandle>,
     recorder: Recorder,
-    offs: Vec<(u8, u8, u32)>,
+    offs: Vec<QueuedOff>,
     ons: Vec<Onset>,
 }
 

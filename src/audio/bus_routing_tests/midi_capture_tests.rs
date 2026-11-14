@@ -18,6 +18,7 @@ fn tagged(device: u16, lane: Option<u64>) -> LiveSource {
         device,
         channel: 2,
         record_lane: lane,
+        bypass_midi_effects: false,
     }
 }
 

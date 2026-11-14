@@ -234,6 +234,7 @@ mod tests {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         };
         let mut curved = [note(0.0, 0.25), note(0.25, 0.25)].map(crate::audio::CurvedNote::plain);
         swing(70.0).apply(&mut curved, FOUR, &flat(120.0));
@@ -258,6 +259,7 @@ mod tests {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         });
         note.curves[0] = vec![point(0.0, 0.0), point(0.125, 1.0)];
         let mut notes = [note];

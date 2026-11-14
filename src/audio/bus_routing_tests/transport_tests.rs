@@ -72,6 +72,7 @@ fn a_tempo_change_keeps_the_beat_position_and_note_ends() {
             length_beats: length,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         }]);
         let harness = MixHarness::new(vec![track]);
         harness.publish_tempo(from as f32);

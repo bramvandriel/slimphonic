@@ -87,6 +87,9 @@ pub struct LiveSource {
     pub device: u16,
     pub channel: u8,
     pub record_lane: Option<u64>,
+    /// The event goes around the track's MIDI effects, straight to the instrument: set only
+    /// by a clip played alone whose "MIDI effects" box is off (`MidiEffects::Bypass`).
+    pub bypass_midi_effects: bool,
 }
 
 impl LiveSource {
@@ -94,7 +97,16 @@ impl LiveSource {
         device: 0,
         channel: 0,
         record_lane: None,
+        bypass_midi_effects: false,
     };
+
+    /// No device, its events bypassing the MIDI effects when `bypass`: a clip played alone.
+    pub fn clip_alone(bypass: bool) -> Self {
+        Self {
+            bypass_midi_effects: bypass,
+            ..Self::NONE
+        }
+    }
 }
 
 /// What `drain_live_events` needs of a block to date a delivered event on

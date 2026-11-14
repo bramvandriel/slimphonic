@@ -141,7 +141,7 @@ pub(super) struct TaskScratch {
     /// What the tracks feeding this one routed in, summed.
     pub(super) received: Vec<f32>,
     /// Deferred note emission (see `queue_onset`).
-    pub(super) note_offs: Vec<(u8, u8, u32)>,
+    pub(super) note_offs: Vec<super::schedule::QueuedOff>,
     pub(super) note_ons: Vec<Onset>,
     /// A copy of one source's note log, for a MIDI Output Bus forwarding it.
     pub(super) note_scratch: Vec<crate::note_log::TapEvent>,

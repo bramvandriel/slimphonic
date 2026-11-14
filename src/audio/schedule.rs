@@ -19,6 +19,10 @@ pub struct PlacedMidiNote {
     /// The note's expressions, as plain `Copy` values so the audio thread
     /// reads them without allocating.
     pub expressions: crate::midi_clip::ExpressionValues,
+    /// Plays around the track's MIDI effects, straight to the instrument (its clip's
+    /// "MIDI effects" box is off): its note-on, expressions and note-off are flagged
+    /// `TapEvent::BYPASS`.
+    pub bypass: bool,
 }
 
 /// A placed note or clip's span in song beats, for `SortedNotes`.
@@ -178,15 +182,20 @@ pub(super) fn block_offset(sample: i64, block_start: i64, frame_count: usize) ->
     (sample - block_start).clamp(0, frame_count as i64 - 1) as u32
 }
 
+/// A note-off `schedule_segment` delivers before its onsets: pitch,
+/// release velocity, block offset and the ending note's own bypass bit.
+pub(super) type QueuedOff = (u8, u8, u32, bool);
+
 /// Queues an onset for `mix_callback`'s deferred note emission and
 /// books its note-off deadline. If an earlier note on the same pitch is
 /// still sounding, its own note-off is queued first, no later than this
 /// onset's offset, so the plugin sees off-then-on rather than a stale
-/// note-off cutting the new note short.
+/// note-off cutting the new note short; it takes the earlier note's
+/// bypass bit, read before this onset books its own.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn queue_onset(
     track: &TrackHandle,
-    note_offs: &mut Vec<(u8, u8, u32)>,
+    note_offs: &mut Vec<QueuedOff>,
     note_ons: &mut Vec<Onset>,
     onset: Onset,
     release_velocity: u8,
@@ -201,10 +210,11 @@ pub(super) fn queue_onset(
             pitch,
             track.scheduled_release_velocity(pitch),
             segment.offset_of(prior_due).min(onset.offset),
+            track.scheduled_bypass(pitch),
         ));
     }
     track.mark_note_on(pitch);
-    track.schedule_note_off(pitch, end_sample, end_beat, release_velocity);
+    track.schedule_note_off(pitch, end_sample, end_beat, release_velocity, onset.bypass);
     note_ons.push(onset);
 }
 
@@ -216,6 +226,8 @@ pub(super) struct Onset {
     pub(super) velocity: u8,
     pub(super) offset: u32,
     pub(super) expressions: crate::midi_clip::ExpressionValues,
+    /// `PlacedMidiNote::bypass`.
+    pub(super) bypass: bool,
 }
 
 /// One block's clip-note scheduling for one track, sample-accurate.
@@ -245,7 +257,7 @@ pub(super) struct Onset {
 pub(super) fn schedule_block(
     track: &TrackHandle,
     instrument: &mut dyn Instrument,
-    note_offs: &mut Vec<(u8, u8, u32)>,
+    note_offs: &mut Vec<QueuedOff>,
     note_ons: &mut Vec<Onset>,
     base: i64,
     frames: usize,
@@ -299,13 +311,10 @@ pub(super) fn schedule_block(
 fn end_scheduled_notes(track: &TrackHandle, instrument: &mut dyn Instrument, offset: u32) {
     for pitch in 0u8..128 {
         if track.scheduled_note_off_sample(pitch) < i64::MAX {
-            instrument.note_off_at(
-                pitch,
-                track.scheduled_release_velocity(pitch),
-                0,
-                offset,
-                false,
-            );
+            let release = track.scheduled_release_velocity(pitch);
+            note_log::send_bypassing(instrument, track.scheduled_bypass(pitch), |i| {
+                i.note_off_at(pitch, release, 0, offset, false)
+            });
             track.mark_note_off(pitch);
             track.clear_scheduled_note_off(pitch);
         }
@@ -328,7 +337,7 @@ fn end_scheduled_notes(track: &TrackHandle, instrument: &mut dyn Instrument, off
 pub(super) fn schedule_segment(
     track: &TrackHandle,
     instrument: &mut dyn Instrument,
-    note_offs: &mut Vec<(u8, u8, u32)>,
+    note_offs: &mut Vec<QueuedOff>,
     note_ons: &mut Vec<Onset>,
     seg_start: i64,
     seg_len: usize,
@@ -394,6 +403,7 @@ pub(super) fn schedule_segment(
                         velocity: note.velocity,
                         offset,
                         expressions,
+                        bypass: note.bypass,
                     },
                     note.release_velocity,
                     end_sample,
@@ -403,8 +413,10 @@ pub(super) fn schedule_segment(
             }
         }
     }
-    for &(pitch, release, offset) in note_offs.iter() {
-        instrument.note_off_at(pitch, release, 0, offset, false);
+    for &(pitch, release, offset, bypass) in note_offs.iter() {
+        note_log::send_bypassing(instrument, bypass, |i| {
+            i.note_off_at(pitch, release, 0, offset, false)
+        });
     }
     let mut points = PointStream {
         placed: placed.as_deref().map(|p| &**p),
@@ -417,11 +429,13 @@ pub(super) fn schedule_segment(
     };
     for on in note_ons.iter() {
         points.send_before(track, instrument, Some(on.offset));
-        instrument.note_on_at(on.pitch, on.velocity, 0, on.offset, false);
-        // Right behind the note-on, at its frame: the plugin applies them
-        // to the voice that note-on starts.
-        on.expressions.for_each(|kind, value| {
-            instrument.note_expression_at(on.pitch, 0, -1, kind, value, on.offset, false)
+        note_log::send_bypassing(instrument, on.bypass, |i| {
+            i.note_on_at(on.pitch, on.velocity, 0, on.offset, false);
+            // Right behind the note-on, at its frame: the plugin applies them
+            // to the voice that note-on starts.
+            on.expressions.for_each(|kind, value| {
+                i.note_expression_at(on.pitch, 0, -1, kind, value, on.offset, false)
+            });
         });
     }
     points.send_before(track, instrument, None);
@@ -468,15 +482,10 @@ impl PointStream<'_> {
                 .frame_at_beat(note.start_beat as f64 + note.length_beats as f64);
             let near = |due: i64| due.saturating_sub(end).abs() <= 1;
             if near(track.scheduled_note_off_sample(note.note)) {
-                instrument.note_expression_at(
-                    note.note,
-                    0,
-                    -1,
-                    point.kind,
-                    point.value,
-                    offset,
-                    false,
-                );
+                // The deadline is this note's, so the pitch's bypass bit is too.
+                note_log::send_bypassing(instrument, track.scheduled_bypass(note.note), |i| {
+                    i.note_expression_at(note.note, 0, -1, point.kind, point.value, offset, false)
+                });
             }
         }
     }
@@ -504,9 +513,12 @@ pub(super) fn sweep_note_offs(
         let due_at = track.scheduled_note_off_sample(pitch);
         if due_at < i64::MAX && due_at < seg_end {
             let release = track.scheduled_release_velocity(pitch);
+            let bypass = track.scheduled_bypass(pitch);
             track.mark_note_off(pitch);
             track.clear_scheduled_note_off(pitch);
-            instrument.note_off_at(pitch, release, 0, segment.offset_of(due_at), false);
+            note_log::send_bypassing(instrument, bypass, |i| {
+                i.note_off_at(pitch, release, 0, segment.offset_of(due_at), false)
+            });
         }
     }
 }

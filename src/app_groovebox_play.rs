@@ -143,6 +143,7 @@ impl SlimphonicApp {
                     velocity: n.velocity,
                     release_velocity: n.release_velocity,
                     expressions: crate::midi_clip::ExpressionValues::of(n),
+                    bypass: false,
                 };
                 crate::audio::CurvedNote::with_expressions(placed, &n.expressions)
             })

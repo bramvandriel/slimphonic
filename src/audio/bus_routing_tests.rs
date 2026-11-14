@@ -398,6 +398,7 @@ fn loop_wrap_setup(playhead: u64) -> (MixHarness, NoteEvents) {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
         PlacedMidiNote {
             note: 64,
@@ -406,6 +407,7 @@ fn loop_wrap_setup(playhead: u64) -> (MixHarness, NoteEvents) {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
     ]);
     let harness = MixHarness::new(vec![track]);
@@ -543,6 +545,7 @@ fn bench_song_tracks(new_track: impl Fn(u64) -> Arc<TrackHandle>) -> Vec<Arc<Tra
             velocity: n.velocity,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         })
         .collect();
     let tracks: Vec<Arc<TrackHandle>> = (1..=8)

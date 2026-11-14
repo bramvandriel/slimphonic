@@ -410,6 +410,7 @@ fn unfreezing_resets_the_instrument_and_the_chain_before_they_run_and_chases_the
         velocity: 100,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
     }]);
     rig.track.set_frozen(frozen(&buffer, 0, TapPoint::Wet));
     let harness = playing_at(vec![rig.track.clone()], 0);
@@ -479,6 +480,7 @@ fn a_frozen_track_still_carries_its_clip_notes_to_a_midi_route() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
         PlacedMidiNote {
             note: 64,
@@ -487,6 +489,7 @@ fn a_frozen_track_still_carries_its_clip_notes_to_a_midi_route() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
     ];
     let log_with = |frozen_dry: Option<TapPoint>| {
@@ -549,6 +552,7 @@ fn a_frozen_block_allocates_nothing() {
         velocity: 100,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
     }]);
     rig.track.set_note_listeners(1);
     let buffer = signal(2 * BEAT as usize);

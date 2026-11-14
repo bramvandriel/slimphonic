@@ -95,6 +95,7 @@ impl Destination {
                 device: RECORDABLE,
                 channel: 0,
                 record_lane,
+                bypass_midi_effects: false,
             },
         }
     }
@@ -162,6 +163,7 @@ pub(crate) fn route(
             device: if dest.source.device == 0 { 0 } else { device },
             channel: channel0,
             record_lane: dest.source.record_lane,
+            bypass_midi_effects: false,
         };
         (dest.handle.clone(), source)
     };

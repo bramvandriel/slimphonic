@@ -291,6 +291,8 @@ pub(super) fn process_collected(
     DropoutCounters::add(&dropouts.lost_effect_lock, missed);
 
     let mut dropped = notes.take_dropped() + spare.take_dropped() + bypassed.take_dropped();
+    // The bypassing notes are not yet delayed by the chain's latency (unit 9b), so behind a
+    // latent MIDI effect they play that much early.
     collected.clear();
     for &event in notes.events().iter().chain(bypassed.events()) {
         if !note_log::push_admitted(collected, event) {

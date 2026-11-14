@@ -1,6 +1,8 @@
 //! When notes reach an instrument: sample offsets inside a block, retriggers, catch-up onsets, live events and the segment scan.
 
 use super::*;
+use crate::midi_clip::{ExpressionPoint, ExpressionValues, NoteExpressionKind};
+use crate::note_log::{RecordingSink, TapEvent, TapKind};
 
 /// 120 BPM at 48kHz: one beat is 24000 samples, so a note placed at
 /// sample 100 must reach the instrument at offset 100 of the first
@@ -19,6 +21,7 @@ fn notes_are_delivered_with_their_sample_offset_inside_the_block() {
         velocity: 100,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
     }]);
     let harness = MixHarness::new(vec![track]);
     harness.playing.store(true, Ordering::Relaxed);
@@ -47,6 +50,7 @@ fn a_note_ending_mid_block_is_released_once_and_not_retriggered() {
         velocity: 100,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
     }]);
     let harness = MixHarness::new(vec![track]);
     harness.playing.store(true, Ordering::Relaxed);
@@ -78,6 +82,7 @@ fn an_overlapping_same_pitch_retrigger_gets_off_then_on_at_the_new_onset() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
         PlacedMidiNote {
             start_beat: 280.0 / 24000.0,
@@ -86,6 +91,7 @@ fn an_overlapping_same_pitch_retrigger_gets_off_then_on_at_the_new_onset() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
     ]);
     let harness = MixHarness::new(vec![track]);
@@ -120,6 +126,7 @@ fn starting_playback_mid_note_still_triggers_it() {
         length_beats: 4.0,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
     }]);
 
     let harness = MixHarness::new(vec![track]);
@@ -152,6 +159,7 @@ fn mid_note_catch_up_does_not_repeat_on_later_blocks() {
         length_beats: 4.0,
         release_velocity: 64,
         expressions: Default::default(),
+        bypass: false,
     }]);
 
     let harness = MixHarness::new(vec![track]);
@@ -241,6 +249,7 @@ fn in_segment_keeps_every_note_the_full_scan_would_consider() {
                 velocity: 100,
                 release_velocity: 64,
                 expressions: Default::default(),
+                bypass: false,
             })
             .collect();
         let sorted = SortedNotes::new(notes.clone());
@@ -279,6 +288,7 @@ fn unsorted_notes_play_in_order() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
         PlacedMidiNote {
             note: 60,
@@ -287,6 +297,7 @@ fn unsorted_notes_play_in_order() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
         PlacedMidiNote {
             note: 64,
@@ -295,6 +306,7 @@ fn unsorted_notes_play_in_order() {
             velocity: 100,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         },
     ]);
     let harness = MixHarness::new(vec![track]);
@@ -414,4 +426,172 @@ fn a_note_held_before_mute_is_released_while_muted() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[0], (60, true, 0));
     assert_eq!((events[1].0, events[1].1), (60, false));
+}
+
+// ---- Notes that bypass the MIDI effects (`PlacedMidiNote::bypass`) ----
+
+/// A note at `pitch` from beat `start` for `length` beats, bypassing when `bypass`.
+fn bypassing(pitch: u8, start: f32, length: f32, bypass: bool) -> CurvedNote {
+    CurvedNote::plain(PlacedMidiNote {
+        note: pitch,
+        start_beat: start,
+        length_beats: length,
+        velocity: 90,
+        release_velocity: 64,
+        expressions: Default::default(),
+        bypass,
+    })
+}
+
+/// One track's notes scheduled block by block into the collecting sink the MIDI effects
+/// stage feeds, which keeps each event's flags.
+struct FlagRig {
+    track: Arc<TrackHandle>,
+    offs: Vec<QueuedOff>,
+    ons: Vec<Onset>,
+    log: Vec<TapEvent>,
+}
+
+impl FlagRig {
+    fn new(notes: Vec<CurvedNote>) -> Self {
+        let track = TrackHandle::new(1);
+        track.set_curved_notes(notes);
+        Self {
+            track,
+            offs: Vec::with_capacity(NOTES_RESERVED),
+            ons: Vec::with_capacity(NOTES_RESERVED),
+            log: Vec::with_capacity(crate::note_log::NOTE_LOG_ROOM),
+        }
+    }
+
+    /// One block at song sample `base`: `(kind, key, offset, bypass)` of what it sent, in time
+    /// order as the stage reads it.
+    fn block(
+        &mut self,
+        base: i64,
+        frames: usize,
+        wrap_at: Option<u32>,
+        rechase: bool,
+        stop_offset: Option<u32>,
+    ) -> Vec<(TapKind, u8, u32, bool)> {
+        self.log.clear();
+        let track = self.track.clone();
+        let mut sink = RecordingSink::new(None, &mut self.log);
+        crate::lock::as_audio_thread(|| {
+            track.refresh_published();
+            schedule_block(
+                &track,
+                &mut sink,
+                &mut self.offs,
+                &mut self.ons,
+                base,
+                frames,
+                wrap_at,
+                0,
+                rechase,
+                stop_offset,
+                &song_120(),
+            );
+        });
+        crate::note_log::sort_by_offset(&mut self.log);
+        self.log
+            .iter()
+            .map(|e| (e.kind, e.key, e.offset_frames, e.is_bypass()))
+            .collect()
+    }
+}
+
+const TUNING: TapKind = TapKind::Expression(NoteExpressionKind::Tuning);
+
+#[test]
+fn a_bypassing_notes_on_start_expression_mid_note_point_and_later_off_all_carry_the_flag_and_the_next_notes_do_not(
+) {
+    // 120 BPM at 48 kHz: one beat is 24 000 samples, blocks of a quarter beat.
+    let mut slide = bypassing(60, 0.0, 1.0, true);
+    slide.note.expressions = ExpressionValues {
+        tuning: Some(0.5),
+        ..Default::default()
+    };
+    slide.curves[0] = vec![
+        ExpressionPoint {
+            offset_beats: 0.0,
+            value: 0.5,
+        },
+        ExpressionPoint {
+            offset_beats: 0.5,
+            value: 1.0,
+        },
+    ];
+    let mut rig = FlagRig::new(vec![slide, bypassing(62, 1.0, 0.25, false)]);
+    let mut sent = Vec::new();
+    for block in 0..6 {
+        let base = block * 6_000;
+        sent.extend(
+            rig.block(base, 6_000, None, false, None)
+                .into_iter()
+                .map(|(kind, key, offset, bypass)| (kind, key, base as u32 + offset, bypass)),
+        );
+    }
+    assert_eq!(
+        sent,
+        [
+            (TapKind::NoteOn, 60, 0, true),
+            (TUNING, 60, 0, true),
+            (TUNING, 60, 12_000, true),
+            (TapKind::NoteOn, 62, 24_000, false),
+            (TapKind::NoteOff, 60, 24_000, true),
+            (TapKind::NoteOff, 62, 30_000, false),
+        ]
+    );
+}
+
+#[test]
+fn a_same_pitch_takeover_ends_the_earlier_note_on_its_own_path_in_either_order() {
+    for first_bypasses in [true, false] {
+        let mut rig = FlagRig::new(vec![
+            bypassing(60, 0.0, 1.0, first_bypasses),
+            bypassing(60, 0.5, 1.0, !first_bypasses),
+        ]);
+        assert_eq!(
+            rig.block(0, 24_000, None, false, None),
+            [
+                (TapKind::NoteOn, 60, 0, first_bypasses),
+                (TapKind::NoteOff, 60, 12_000, first_bypasses),
+                (TapKind::NoteOn, 60, 12_000, !first_bypasses),
+            ],
+            "first bypasses: {first_bypasses}"
+        );
+        assert_eq!(
+            rig.block(24_000, 24_000, None, false, None),
+            [(TapKind::NoteOff, 60, 12_000, !first_bypasses)],
+            "the second's own off, first bypasses: {first_bypasses}"
+        );
+    }
+}
+
+#[test]
+fn a_loop_wrap_a_seek_and_a_render_stop_end_a_bypassing_note_with_the_flag() {
+    let held = || FlagRig::new(vec![bypassing(60, 0.0, 4.0, true)]);
+    let off_at = |sent: &[(TapKind, u8, u32, bool)], at: u32| {
+        sent.contains(&(TapKind::NoteOff, 60, at, true))
+    };
+    // A wrap at frame 100 (the loop's start is song sample 0, where the note is chased again).
+    let mut rig = held();
+    rig.block(0, 256, None, false, None);
+    let sent = rig.block(256, 256, Some(100), false, None);
+    assert!(off_at(&sent, 100), "loop wrap: {sent:?}");
+    // A seek chases the note again after ending it at frame 0.
+    let mut rig = held();
+    rig.block(0, 256, None, false, None);
+    let sent = rig.block(10_000, 256, None, true, None);
+    assert!(off_at(&sent, 0), "seek: {sent:?}");
+    // A render's stop ends it at the stop frame.
+    let mut rig = held();
+    rig.block(0, 256, None, false, None);
+    let sent = rig.block(256, 256, None, false, Some(50));
+    assert!(off_at(&sent, 50), "render stop: {sent:?}");
+    assert!(
+        sent.iter().all(|&(_, _, _, bypass)| bypass),
+        "every event of a bypassing note bypasses: {sent:?}"
+    );
 }

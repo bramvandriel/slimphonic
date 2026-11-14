@@ -265,6 +265,7 @@ pub(super) fn build(seed: u64, channels: usize) -> Fixture {
             velocity: 60 + rng.below(60) as u8,
             release_velocity: 64,
             expressions: Default::default(),
+            bypass: false,
         })
         .collect();
     tracks[note_source].set_midi_notes(notes);

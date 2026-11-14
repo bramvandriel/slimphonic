@@ -252,6 +252,10 @@ pub struct TrackHandle {
     /// Per pitch: the release velocity the scheduled note-off carries,
     /// frozen with the deadline.
     pub(super) scheduled_release: [AtomicU8; 128],
+    /// Per pitch: whether the scheduled note bypasses the MIDI effects
+    /// (`PlacedMidiNote::bypass`), frozen with the deadline so its note-off
+    /// and its mid-note points take the same path as its note-on.
+    pub(super) scheduled_bypass: [AtomicBool; 128],
     /// The last `AudioEngine::reset_generation` this track's instrument was
     /// reset for (`apply_reset`). Written by whoever holds `instrument` for
     /// the reset: the audio thread, or `reset_offline` at shutdown.
@@ -505,6 +509,7 @@ impl TrackHandle {
             scheduled_off_beat: std::array::from_fn(|_| AtomicU64::new(0)),
             map_generation_applied: AtomicU64::new(0),
             scheduled_release: std::array::from_fn(|_| AtomicU8::new(0)),
+            scheduled_bypass: std::array::from_fn(|_| AtomicBool::new(false)),
             reset_applied: AtomicU64::new(0),
             panic_applied: AtomicU64::new(0),
             effects: EffectChain::new(),
@@ -736,6 +741,7 @@ impl TrackHandle {
         due_at_sample: i64,
         due_at_beat: f64,
         release_velocity: u8,
+        bypass: bool,
     ) {
         if let Some(cell) = self.scheduled_off_sample.get(note as usize) {
             cell.store(due_at_sample, Ordering::Relaxed);
@@ -746,6 +752,16 @@ impl TrackHandle {
         if let Some(cell) = self.scheduled_release.get(note as usize) {
             cell.store(release_velocity, Ordering::Relaxed);
         }
+        if let Some(cell) = self.scheduled_bypass.get(note as usize) {
+            cell.store(bypass, Ordering::Relaxed);
+        }
+    }
+    /// Whether the note scheduled on `note` bypasses the MIDI effects; read before the
+    /// deadline is cleared or booked over.
+    pub(super) fn scheduled_bypass(&self, note: u8) -> bool {
+        self.scheduled_bypass
+            .get(note as usize)
+            .is_some_and(|c| c.load(Ordering::Relaxed))
     }
     pub(super) fn scheduled_release_velocity(&self, note: u8) -> u8 {
         self.scheduled_release
@@ -1225,7 +1241,12 @@ impl TrackHandle {
     }
 
     /// A clip audition's note-off, with the note's release velocity.
-    pub fn note_off_velocity(&self, note: u8, velocity: u8) {
+    pub fn note_off_velocity_from(
+        &self,
+        source: crate::live_events::LiveSource,
+        note: u8,
+        velocity: u8,
+    ) {
         self.mark_note_off(note);
         self.live_events.push_from(
             crate::live_events::LiveEvent::NoteOffVelocity {
@@ -1233,7 +1254,7 @@ impl TrackHandle {
                 velocity,
                 channel: 0,
             },
-            crate::live_events::LiveSource::NONE,
+            source,
         );
     }
 
@@ -1354,6 +1375,11 @@ impl TrackHandle {
             {
                 continue;
             }
+            // A clip played alone whose "MIDI effects" box is off: around the chain.
+            let bypass = source.bypass_midi_effects;
+            if bypass {
+                instrument.set_event_flags(crate::note_log::TapEvent::BYPASS);
+            }
             match event {
                 LiveEvent::NoteOn {
                     note,
@@ -1387,6 +1413,9 @@ impl TrackHandle {
                     self.sent_controllers[(cc & 0x7f) as usize]
                         .store(CONTROLLER_UNSENT, Ordering::Relaxed);
                 }
+            }
+            if bypass {
+                instrument.set_event_flags(0);
             }
         }
     }
