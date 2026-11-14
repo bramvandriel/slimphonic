@@ -276,9 +276,11 @@ conversation, not ad hoc descriptions like "the left panel":
   or removed, and stays visited; dragging back removes nothing; no slot starts before beat 0 or past
   the grid's end. While the control scheme's paint-follow modifier is held (Shift by default), each
   new slot lands on the row under the pointer and rings. The whole drag is one undo step and drops
-  the selection, as a click's placement does; a click on empty space places one note in either
-  mode. A press on a note, the right button, the wheel, a middle drag and the key column behave the
-  same in both modes. In **Cut** a click on a note splits it at the pointer's beat (nearest grid
+  the selection, even when there is one. A click on empty space (or a drag too short to be a box)
+  in either mode only clears the selection when there is one, with no undo step, so the note
+  takes a second click; with nothing selected, or with the selection modifier held, it places one
+  note in the same click. A press on a note, the right button, the wheel, a middle drag and the key
+  column behave the same in both modes. In **Cut** a click on a note splits it at the pointer's beat (nearest grid
   line while snapping, unsnapped with the precision modifier) through `edit_ops::split_note`: the
   left part keeps the id, start, velocity and the curve points before the cut, with the default
   release velocity; the right part gets a new id, the note's release velocity and each curve opening

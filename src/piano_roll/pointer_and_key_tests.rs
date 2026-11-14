@@ -630,16 +630,107 @@ pub(super) fn press_move_release(
     h.frame(clip, vec![button(false, to)]);
 }
 
+/// A press and release at `at`, as one click.
+fn click_at(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
+    h.frame(clip, vec![egui::Event::PointerMoved(at), button(true, at)]);
+    h.frame(clip, vec![button(false, at)]);
+}
+
+/// Past egui's own 6 px click distance, short of the box threshold.
+fn sloppy_click(h: &mut Harness, clip: &mut MidiClip, from: egui::Pos2) {
+    press_move_release(h, clip, from, from + egui::vec2(7.0, 0.0));
+}
+
+/// The undo steps `clip` holds, counted by undoing them all.
+fn undo_depth(clip: &MidiClip) -> usize {
+    let mut probe = clip.clone();
+    let mut depth = 0;
+    while probe.history.can_undo() {
+        probe.step_history(crate::edit_history::UndoStep::Undo);
+        depth += 1;
+    }
+    depth
+}
+
 #[test]
 fn a_short_drag_on_empty_space_is_still_a_click() {
     let mut h = Harness::new();
     let mut clip = two_clicked_notes(&mut h);
-    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
-    // Past egui's own 6 px click distance, short of the box threshold.
-    let from = egui::pos2(300.0, 320.0);
-    press_move_release(&mut h, &mut clip, from, from + egui::vec2(7.0, 0.0));
+    sloppy_click(&mut h, &mut clip, egui::pos2(300.0, 320.0));
     assert_eq!(clip.notes.len(), 3, "the sloppy click places a note");
-    assert_eq!(clip.selected_notes.len(), 0, "and clears the selection");
+}
+
+#[test]
+fn a_short_drag_on_empty_space_with_a_selection_only_deselects() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+    sloppy_click(&mut h, &mut clip, egui::pos2(300.0, 320.0));
+    assert_eq!(clip.notes.len(), 2, "the sloppy click places nothing");
+    assert!(clip.selected_notes.is_empty(), "it clears the selection");
+}
+
+#[test]
+fn in_edit_with_a_note_selected_a_click_on_empty_space_only_deselects_and_takes_no_undo_step() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    click_at(&mut h, &mut clip, egui::pos2(540.0, 200.0));
+    assert_eq!(clip.selected_notes.len(), 1);
+    let depth = undo_depth(&clip);
+    click_at(&mut h, &mut clip, egui::pos2(300.0, 320.0));
+    assert_eq!(clip.notes.len(), 2, "no note placed");
+    assert!(clip.selected_notes.is_empty(), "the selection is gone");
+    assert_eq!(undo_depth(&clip), depth, "the undo history is untouched");
+    assert!(h.ons.borrow().is_empty(), "nothing auditioned");
+}
+
+#[test]
+fn a_second_click_on_empty_space_after_deselecting_places_a_note() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    click_at(&mut h, &mut clip, egui::pos2(540.0, 200.0));
+    let empty = egui::pos2(300.0, 320.0);
+    click_at(&mut h, &mut clip, empty);
+    click_at(&mut h, &mut clip, empty);
+    assert_eq!(clip.notes.len(), 3, "the second click places the note");
+}
+
+#[test]
+fn with_nothing_selected_the_first_click_on_empty_space_places_a_note() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    assert!(clip.selected_notes.is_empty());
+    let depth = undo_depth(&clip);
+    click_at(&mut h, &mut clip, egui::pos2(300.0, 320.0));
+    assert_eq!(clip.notes.len(), 3);
+    assert_eq!(undo_depth(&clip), depth + 1, "one undo step for the note");
+}
+
+#[test]
+fn with_the_selection_modifier_held_a_click_on_empty_space_still_clears_and_places_a_note() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    click_at(&mut h, &mut clip, egui::pos2(540.0, 200.0));
+    h.modifiers = holding(crate::controls::current().select());
+    click_at(&mut h, &mut clip, egui::pos2(300.0, 320.0));
+    assert_eq!(clip.notes.len(), 3, "placed in the same click");
+    assert!(clip.selected_notes.is_empty());
+}
+
+#[test]
+fn a_click_on_a_note_with_another_note_selected_selects_the_clicked_note() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    let upper = clip.notes[0].id;
+    let lower = clip.notes[1].id;
+    click_at(&mut h, &mut clip, egui::pos2(540.0, 200.0));
+    click_at(&mut h, &mut clip, egui::pos2(540.0, 260.0));
+    assert_eq!(clip.notes.len(), 2);
+    assert_eq!(
+        clip.selected_notes.iter().copied().collect::<Vec<_>>(),
+        vec![lower]
+    );
+    assert_ne!(upper, lower);
 }
 
 #[test]

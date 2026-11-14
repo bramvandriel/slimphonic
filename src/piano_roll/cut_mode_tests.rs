@@ -282,6 +282,19 @@ fn a_click_on_empty_space_in_cut_does_nothing() {
 }
 
 #[test]
+fn a_click_on_empty_space_in_cut_keeps_the_selection() {
+    let mut h = Harness::new();
+    let mut clip = cutting(&mut h);
+    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+    let selected = clip.selected_notes.clone();
+    let before = Vec::clone(&clip.notes);
+    let p = at(&h, &clip, 3.0, 66);
+    click(&mut h, &mut clip, p);
+    assert_eq!(*clip.notes, before);
+    assert_eq!(clip.selected_notes, selected);
+}
+
+#[test]
 fn a_right_click_in_cut_opens_no_menu_where_right_click_opens_one() {
     let scheme = crate::controls::Controls::preset(crate::controls::Preset::Bitwig);
     crate::controls::with_scheme(scheme, || {

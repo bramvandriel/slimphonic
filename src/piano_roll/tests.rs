@@ -168,11 +168,10 @@ fn apply_preview_only_retriggers_on_an_actual_pitch_change() {
 /// click and drag across the whole window, in Velocity mode and in a
 /// clip-bound automation mode, must never panic, and must reach the
 /// note grid for real (a click on empty grid space adds a note).
-/// One click on empty grid space with a note selected both drops the
-/// selection and places a new note -- not a first click that only
-/// deselects.
+/// With a note selected, the first click on empty grid space only drops
+/// the selection; the second places a note.
 #[test]
-fn one_click_on_empty_space_deselects_and_places_a_note() {
+fn with_a_note_selected_a_click_on_empty_space_deselects_and_the_next_places_a_note() {
     let ctx = egui::Context::default();
     let mut clip = MidiClip::new(1, "OneClick".to_string());
     *clip.notes = vec![note(90, 60, 0.0, 1.0)];
@@ -229,8 +228,14 @@ fn one_click_on_empty_space_deselects_and_places_a_note() {
         &mut clip,
     );
     frame(vec![button(false, pos)], &mut clip);
-    assert_eq!(clip.notes.len(), 2, "the click must place a note");
-    assert!(clip.selected_notes.is_empty(), "and drop the old selection");
+    assert_eq!(clip.notes.len(), 1, "the first click places nothing");
+    assert!(clip.selected_notes.is_empty(), "it drops the selection");
+    frame(
+        vec![egui::Event::PointerMoved(pos), button(true, pos)],
+        &mut clip,
+    );
+    frame(vec![button(false, pos)], &mut clip);
+    assert_eq!(clip.notes.len(), 2, "the second click places a note");
 }
 
 #[test]

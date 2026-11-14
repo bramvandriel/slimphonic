@@ -66,12 +66,21 @@ fn starts(clip: &MidiClip, pitch: u8) -> Vec<f32> {
     row(clip, pitch).into_iter().map(|(s, _, _)| s).collect()
 }
 
-/// Clicks the note at beat 0 (so its length and velocity become the defaults), then Paint.
-fn painting(h: &mut Harness) -> MidiClip {
+/// Clicks the note at beat 0 (so its length and velocity become the defaults), then Paint, the
+/// note still selected.
+fn painting_with_a_selection(h: &mut Harness) -> MidiClip {
     let mut clip = clip_with_a_short_quiet_note(h);
     let on_note = at(h, &clip, 0.25, 64);
     click(h, &mut clip, on_note);
+    assert_eq!(clip.selected_notes.len(), 1);
     h.mode = PianoRollMode::Paint;
+    clip
+}
+
+/// `painting_with_a_selection` with the selection dropped, so a click on empty space places.
+fn painting(h: &mut Harness) -> MidiClip {
+    let mut clip = painting_with_a_selection(h);
+    clip.selected_notes.clear();
     clip
 }
 
@@ -279,6 +288,32 @@ fn in_paint_a_click_on_empty_space_places_one_note() {
     let p = at(&h, &clip, 2.05, 66);
     click(&mut h, &mut clip, p);
     assert_eq!(row(&clip, 66), vec![(2.0, 0.5, 70)]);
+}
+
+#[test]
+fn in_paint_with_a_selection_a_click_on_empty_space_only_deselects_and_a_second_paints_one_note() {
+    let mut h = Harness::new();
+    let mut clip = painting_with_a_selection(&mut h);
+    let p = at(&h, &clip, 2.05, 66);
+    click(&mut h, &mut clip, p);
+    assert!(row(&clip, 66).is_empty(), "the first click paints nothing");
+    assert!(clip.selected_notes.is_empty(), "it clears the selection");
+    assert!(!clip.history.can_undo(), "and takes no undo step");
+    click(&mut h, &mut clip, p);
+    assert_eq!(row(&clip, 66), vec![(2.0, 0.5, 70)]);
+}
+
+#[test]
+fn in_paint_with_a_selection_a_drag_on_empty_space_still_paints_at_once() {
+    let mut h = Harness::new();
+    let mut clip = painting_with_a_selection(&mut h);
+    let path = [at(&h, &clip, 2.05, 66), at(&h, &clip, 2.6, 66)];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(starts(&clip, 66), vec![2.0, 2.5]);
+    assert!(
+        clip.selected_notes.is_empty(),
+        "the drag drops the selection"
+    );
 }
 
 #[test]

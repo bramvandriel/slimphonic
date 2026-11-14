@@ -60,6 +60,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Click", "Select a note, clearing any other selection"),
             ("{select}", "Toggle one note into/out of the selection"),
+            ("Click empty space", "In Edit and Paint: clear the selection; with nothing selected, place a note (the last clicked or edited note's length and velocity); with the selection modifier held it always places one"),
             ("Drag empty space", "In Edit: box-select every note whose start falls inside"),
             ("Ctrl + A", "Select all notes"),
         ],
@@ -1723,8 +1724,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     select_box.cancel(ui.ctx());
                 } else if mode == PianoRollMode::Paint {
                     // Empty space in Paint: the first note where a click would place it, on the
-                    // pressed row, the whole drag one undo step that also drops the selection,
-                    // as a click's placement does.
+                    // pressed row, the whole drag one undo step that also drops the selection.
+                    // A drag paints at once even with a selection: unlike a click it is a
+                    // deliberate paint gesture.
                     select_box.cancel(ui.ctx());
                     push_undo(notes, selected_notes, history);
                     selected_notes.clear();
@@ -2185,7 +2187,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             if pos.x >= grid_rect.left() {
                 let hit = hit_test(pos, notes);
                 // Per target, so the second click of a pair must land on the same note; a
-                // click on empty space (which places a note) is its own target and ends a pair.
+                // click on empty space is its own target and ends a pair.
                 let target = match hit {
                     Some(idx) => ui.id().with(("note_double_click", notes[idx].id)),
                     None => ui.id().with("note_double_click_empty"),
@@ -2218,10 +2220,15 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             }
         }
     }
-    // One click on empty space both drops any selection and places a note
-    // (with the last-used length and velocity). The undo snapshot is taken
-    // first, so one Undo restores the selection too.
-    if let Some(pos) = empty_space_click {
+    // With a selection, a click on empty space only drops it: someone with notes selected
+    // clicks away to deselect, not to draw, so the note takes a second click. Like any pure
+    // selection change it takes no undo step. The selection modifier keeps the one-click
+    // placement. Otherwise the click drops the selection and places a note (with the last-used
+    // length and velocity), the undo snapshot taken first so one Undo restores the selection.
+    let deselect_only = !selected_notes.is_empty() && !toggle_held;
+    if empty_space_click.is_some() && deselect_only {
+        selected_notes.clear();
+    } else if let Some(pos) = empty_space_click {
         let beat = snap_place(
             view.x_to_beat(grid_rect, pos.x),
             SnapGrid::new(*grid_division, meter),
