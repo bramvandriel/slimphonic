@@ -268,12 +268,11 @@ impl SlimphonicApp {
                     MissingTarget::Instrument(_) => crate::HostedKind::Instrument,
                     _ => crate::HostedKind::Effect,
                 };
-                let plugins: Vec<_> = self
-                    .web_catalog
-                    .prefs
+                let prefs = &self.web_catalog.prefs;
+                let plugins: Vec<_> = prefs
                     .visible_plugins(&self.available_plugins)
                     .into_iter()
-                    .filter(|p| p.kind() == wanted)
+                    .filter(|p| prefs.kind_of(p) == wanted)
                     .collect();
                 egui::Window::new(format!("Replace {} with…", missing.display_name))
                     .id(egui::Id::new("replace_missing_plugin_pick"))

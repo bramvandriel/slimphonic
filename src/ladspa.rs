@@ -147,7 +147,7 @@ impl crate::plugin_format::ScannedPlugin for LadspaPluginInfo {
     }
     fn hover_text(&self) -> String {
         format!(
-            "{} (LADSPA {})\n{} in / {} out, {} control{}\nDrag onto a track or Master's chain.",
+            "{} (LADSPA {})\n{} in / {} out, {} control{}",
             self.maker,
             self.label,
             self.audio_in_count,

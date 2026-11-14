@@ -106,17 +106,33 @@ impl TreeMemo {
 pub(super) enum Kind {
     Instruments,
     Effects,
+    MidiEffects,
     Both,
 }
 
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::Instruments, Kind::Effects, Kind::Both];
+    const ALL: [Kind; 4] = [
+        Kind::Instruments,
+        Kind::Effects,
+        Kind::MidiEffects,
+        Kind::Both,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Kind::Instruments => "Instruments",
             Kind::Effects => "Effects",
+            Kind::MidiEffects => "MIDI effects",
             Kind::Both => "Both",
+        }
+    }
+
+    /// The branch a scanned plugin of this kind sits under.
+    fn of_hosted(kind: HostedKind) -> Kind {
+        match kind {
+            HostedKind::Instrument => Kind::Instruments,
+            HostedKind::Effect => Kind::Effects,
+            HostedKind::MidiEffect => Kind::MidiEffects,
         }
     }
 }
@@ -166,13 +182,13 @@ pub(super) fn entry_place(status: &EntryStatus, recorded: bool) -> Place {
     }
 }
 
-/// The tree's branch for an entry's kind; a MIDI effect has no branch yet.
-fn entry_kind(kind: PluginKind) -> Option<Kind> {
+/// The tree's branch for an entry's kind.
+fn entry_kind(kind: PluginKind) -> Kind {
     match kind {
-        PluginKind::Instrument => Some(Kind::Instruments),
-        PluginKind::Effect => Some(Kind::Effects),
-        PluginKind::Both => Some(Kind::Both),
-        PluginKind::MidiEffect => None,
+        PluginKind::Instrument => Kind::Instruments,
+        PluginKind::Effect => Kind::Effects,
+        PluginKind::Both => Kind::Both,
+        PluginKind::MidiEffect => Kind::MidiEffects,
     }
 }
 
@@ -183,18 +199,17 @@ pub(super) fn tree_items(catalog: &WebCatalog, plugins: &[AnyPluginInfo]) -> Vec
         .catalog
         .plugins
         .iter()
-        .filter_map(|entry| {
-            let kind = entry_kind(entry.kind)?;
+        .map(|entry| {
             let status = row_status(catalog, &entry.catalog_id);
-            Some(TreeItem {
+            TreeItem {
                 item: ManagedItem::Entry(entry.catalog_id.clone()),
                 name: entry.name.clone(),
                 note: state_label(&status).0,
                 vendor: entry.vendor.clone(),
-                kind,
+                kind: entry_kind(entry.kind),
                 place: entry_place(&status, catalog.is_recorded(&entry.catalog_id)),
                 pick: entry.score.editors_pick,
-            })
+            }
         })
         .collect();
     let mut seen = std::collections::HashSet::new();
@@ -202,11 +217,7 @@ pub(super) fn tree_items(catalog: &WebCatalog, plugins: &[AnyPluginInfo]) -> Vec
         if plugin.is_bundled() || catalogue_id_of(&catalog.catalog, &plugin.source()).is_some() {
             continue;
         }
-        let kind = match plugin.kind() {
-            HostedKind::Instrument => Kind::Instruments,
-            HostedKind::Effect => Kind::Effects,
-            HostedKind::MidiEffect => continue,
-        };
+        let kind = Kind::of_hosted(catalog.prefs.kind_of(plugin));
         let key = plugin.key();
         if !seen.insert(key.clone()) {
             continue;
@@ -432,7 +443,7 @@ impl SlimphonicApp {
                             &self.available_plugins,
                             &self.web_catalog.catalog,
                         ),
-                        kind: plugin.kind(),
+                        kind: self.web_catalog.prefs.kind_of(plugin),
                     },
                     None => Detail::Nothing,
                 }

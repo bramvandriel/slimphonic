@@ -1065,22 +1065,20 @@ impl SlimphonicApp {
             }
             // An instrument plugin becomes the track's instrument; an
             // effect selects the track and appends to its chain.
-            DragPayload::Plugin(plugin) => match &plugin {
+            DragPayload::Plugin(plugin) => match self.web_catalog.prefs.kind_of(&plugin) {
                 // On a Group: a new Instrument track inside it plays it.
-                plugin
-                    if plugin.kind() == HostedKind::Instrument
-                        && self.tracks.get(idx).map(|t| t.kind)
-                            == Some(crate::TrackKind::Group) =>
+                HostedKind::Instrument
+                    if self.tracks.get(idx).map(|t| t.kind) == Some(crate::TrackKind::Group) =>
                 {
                     let group = self.tracks[idx].id;
                     self.add_instrument_into_group(group, &plugin.source(), plugin.name());
                 }
-                plugin if plugin.kind() == HostedKind::Instrument => {
+                HostedKind::Instrument => {
                     self.change_instrument_to_plugin(idx, &plugin.source(), plugin.name());
                 }
                 // No MIDI effects chain to take it yet.
-                plugin if plugin.kind() == HostedKind::MidiEffect => {}
-                _ => {
+                HostedKind::MidiEffect => {}
+                HostedKind::Effect => {
                     self.select_track(idx);
                     if let Some(track) = self.tracks.get(idx).map(|c| c.track.clone()) {
                         self.add_effect_to_chain(&track.effects, &plugin);
@@ -1158,7 +1156,7 @@ impl SlimphonicApp {
         let create_and_drop = |app: &mut Self| {
             let idx = match (drop, &payload) {
                 (NewTrackDrop::Instrument, DragPayload::Plugin(plugin))
-                    if plugin.kind() == HostedKind::Instrument =>
+                    if app.web_catalog.prefs.kind_of(plugin) == HostedKind::Instrument =>
                 {
                     app.add_track_with_plugin(&plugin.source(), plugin.name());
                     return true;

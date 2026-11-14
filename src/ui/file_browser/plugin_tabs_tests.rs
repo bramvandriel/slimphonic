@@ -1,5 +1,6 @@
 //! Test-only: the Instruments and Effects tabs through the real Browser: visibility tiers, grouping, From web, selection.
 
+use super::plugin_tabs::MIDI_EFFECTS_GROUP;
 use super::*;
 use crate::plugin_format::PluginFormat;
 use crate::settings::with_temp_config_home;
@@ -268,11 +269,12 @@ fn the_instruments_tab_draws_native_discovered_then_a_collapsed_hidden() {
         // A hidden row's hover (egui shows no tooltip to a test's pointer) says who hid it.
         let plugin = app.available_plugins[2].clone();
         let by = app.web_catalog.prefs.hidden_by(&plugin);
-        assert!(plugin_row_hover(&plugin, by).ends_with("\nHidden by you."));
+        let instrument = crate::HostedKind::Instrument;
+        assert!(plugin_row_hover(&plugin, instrument, by).ends_with("\nHidden by you."));
         let editor = app.available_plugins[3].clone();
         let by = app.web_catalog.prefs.hidden_by(&editor);
-        assert!(plugin_row_hover(&editor, by).ends_with("\nHidden by the Editor."));
-        assert!(!plugin_row_hover(&editor, None).contains("Hidden by"));
+        assert!(plugin_row_hover(&editor, instrument, by).ends_with("\nHidden by the Editor."));
+        assert!(!plugin_row_hover(&editor, instrument, None).contains("Hidden by"));
     });
 }
 
@@ -306,6 +308,120 @@ fn the_effects_tab_puts_hidden_below_its_groups() {
             "{open:?}"
         );
         assert!(y_of(&open, "User Hid Fx") > hidden && y_of(&open, editor_hid) > hidden);
+    });
+}
+
+/// `app()` with a third-party CLAP note effect, "Arp Thing".
+fn app_with_a_midi_effect() -> SlimphonicApp {
+    let mut app = app();
+    app.available_plugins.push(clap(
+        "Arp Thing",
+        "org.c.arp",
+        &["note-effect"],
+        "/arp.clap",
+    ));
+    app
+}
+
+#[test]
+fn the_effects_tab_lists_a_midi_effects_group_first() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app_with_a_midi_effect();
+        app.left_tab = LeftTab::Effects;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        let group = y_of(&texts, MIDI_EFFECTS_GROUP);
+        let arp = y_of(&texts, "Arp Thing");
+        assert!(group < arp, "{texts:?}");
+        for after in ["Native", "Discovered", "Slim Test Delay", "Plain Fx"] {
+            assert!(arp < y_of(&texts, after), "{after} follows: {texts:?}");
+        }
+        // Its hover promises no click or drag: the MIDI effects chain does not exist yet.
+        let arp = app.available_plugins.last().unwrap().clone();
+        let kind = app.web_catalog.prefs.kind_of(&arp);
+        assert_eq!(kind, crate::HostedKind::MidiEffect);
+        let hover = plugin_row_hover(&arp, kind, None);
+        assert!(
+            !hover.contains("Drag") && !hover.contains("Click"),
+            "{hover}"
+        );
+
+        app.left_tab = LeftTab::Instruments;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(!lists(&texts, "Arp Thing") && !lists(&texts, MIDI_EFFECTS_GROUP));
+    });
+}
+
+/// Picks `label` in the row `name`'s Kind submenu.
+fn pick_kind(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str, label: &str) {
+    let menu = open_menu(app, ctx, name);
+    assert!(lists(&menu, "Kind"), "{name}'s menu: {menu:?}");
+    click_text(app, ctx, "Kind");
+    click_text(app, ctx, label);
+}
+
+#[test]
+fn an_instrument_overridden_to_midi_effect_leaves_the_instruments_tab_for_the_midi_effects_group() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.left_tab = LeftTab::Instruments;
+        assert!(lists(&frame(&mut app, &ctx, Vec::new()), "Plain Synth"));
+        pick_kind(&mut app, &ctx, "Plain Synth", "MIDI effect");
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(!lists(&texts, "Plain Synth"), "{texts:?}");
+        assert_eq!(
+            crate::settings::load_plugin_prefs().kinds,
+            [("clap:org.a.plain".to_string(), "midi-effect".to_string())].into()
+        );
+
+        app.left_tab = LeftTab::Effects;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        let group = y_of(&texts, MIDI_EFFECTS_GROUP);
+        let plain = y_of(&texts, "Plain Synth");
+        assert!(group < plain && plain < y_of(&texts, "Native"), "{texts:?}");
+
+        pick_kind(&mut app, &ctx, "Plain Synth", "Use default (Instrument)");
+        assert!(!lists(&frame(&mut app, &ctx, Vec::new()), "Plain Synth"));
+        app.left_tab = LeftTab::Instruments;
+        assert!(lists(&frame(&mut app, &ctx, Vec::new()), "Plain Synth"));
+        assert!(crate::settings::load_plugin_prefs().kinds.is_empty());
+    });
+}
+
+#[test]
+fn the_kind_menu_is_offered_on_third_party_rows_not_native_ones() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.left_tab = LeftTab::Instruments;
+        let native = open_menu(&mut app, &ctx, "Slim Test Synth");
+        assert!(
+            lists(&native, "Hide") && !lists(&native, "Kind"),
+            "{native:?}"
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        app.left_tab = LeftTab::Effects;
+        pick_kind(&mut app, &ctx, "Plain Fx", "Instrument");
+        let fx = app
+            .available_plugins
+            .iter()
+            .find(|p| p.name() == "Plain Fx")
+            .unwrap();
+        assert_eq!(
+            app.web_catalog.prefs.kind_override(fx),
+            Some(crate::HostedKind::Instrument)
+        );
     });
 }
 
@@ -1197,7 +1313,7 @@ mod from_web {
                     PluginKind::Instrument => assert!(in_i && !in_e, "{}", e.name),
                     PluginKind::Effect => assert!(!in_i && in_e, "{}", e.name),
                     PluginKind::Both => assert!(in_i && in_e, "{}", e.name),
-                    PluginKind::MidiEffect => assert!(!in_i && !in_e, "{}", e.name),
+                    PluginKind::MidiEffect => assert!(!in_i && in_e, "{}", e.name),
                 }
             }
             // Picks and the rest are split on the editor's pick.
@@ -1215,9 +1331,9 @@ mod from_web {
         });
     }
 
-    /// A MIDI effect entry has no "From web" group yet: it is listed in neither tab.
+    /// A catalogue `midi-effect` entry is listed with the effects, never the instruments.
     #[test]
-    fn a_midi_effect_entry_is_in_neither_from_web_list() {
+    fn a_catalogue_midi_effect_entry_is_in_the_effects_tabs_from_web_list() {
         with_temp_config_home(|| {
             let mut doc: serde_json::Value =
                 serde_json::from_str(include_str!("../../../catalog/linux.json")).unwrap();
@@ -1248,7 +1364,7 @@ mod from_web {
             entry["kind"] = serde_json::json!("midi-effect");
             let (instruments, effects) = listed(&doc);
             assert!(!instruments.contains(&id), "{id} is under Instruments");
-            assert!(!effects.contains(&id), "{id} is under Effects");
+            assert!(effects.contains(&id), "{id} is not under Effects");
         });
     }
 
@@ -1508,10 +1624,10 @@ mod plugin_tab {
         };
         frame(&mut app, &ctx, vec![down]);
         match &app.browser_selection.effect {
-            Some(NavItem::Item(p)) => assert_eq!(
-                p.kind(),
-                crate::HostedKind::Effect,
-                "{} is not an effect",
+            Some(NavItem::Item(p)) => assert_ne!(
+                app.web_catalog.prefs.kind_of(p),
+                crate::HostedKind::Instrument,
+                "{} is an instrument",
                 p.name()
             ),
             Some(NavItem::Web(_)) => {}

@@ -115,7 +115,10 @@ pub(super) struct RowCtx<'a> {
     pub bound_input_picks: &'a HashMap<(String, InputChannels), (u64, String)>,
     /// The input dialog's track offers, for the Recording tracks whose dialog is open.
     pub input_offers: &'a HashMap<u64, crate::app_inputs::TrackInputOffers>,
-    pub available_plugins: &'a [AnyPluginInfo],
+    /// The visible plugins whose kind is Instrument, for the instrument picker.
+    pub instrument_plugins: &'a [AnyPluginInfo],
+    /// The dragged plugin's kind as the user sees it (`drop_zones::dragged_plugin_kind`).
+    pub dragged_plugin_kind: Option<crate::HostedKind>,
     pub active_takes: &'a HashMap<u64, ActiveTake>,
     /// The running MIDI takes, by lane.
     pub midi_takes: &'a HashMap<u64, crate::midi_take::MidiTake>,
@@ -873,6 +876,7 @@ pub(super) fn draw_row_drop_targets(
             track_kind,
             row.midi_lanes.contains(&track_id),
             payload,
+            row.dragged_plugin_kind,
             on_lane,
         )
     });

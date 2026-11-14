@@ -11,6 +11,19 @@ pub(crate) enum RowDropTarget {
     WholeRow,
 }
 
+/// The kind a dragged plugin is dropped as: the user's choice, the catalogue's, then the
+/// scan's (`PluginPrefs::kind_of`); `None` when the drag is no plugin. Resolved once per
+/// frame, so the row checks need no prefs.
+pub(crate) fn dragged_plugin_kind(
+    prefs: &crate::plugin_prefs::PluginPrefs,
+    dragging: Option<&DragPayload>,
+) -> Option<crate::HostedKind> {
+    match dragging {
+        Some(DragPayload::Plugin(plugin)) => Some(prefs.kind_of(plugin)),
+        _ => None,
+    }
+}
+
 /// The one rule for dropping `payload` on a `track_kind` row, on its lane
 /// side (`on_lane`) or its header side; `None` means the row neither lights
 /// up nor accepts it. An Automation track takes only automation clips: it
@@ -20,10 +33,12 @@ pub(crate) enum RowDropTarget {
 /// `add_instrument_into_group`); a Bus has no lane, so a
 /// sample never lands there, and a Group's lane takes MIDI clips only
 /// while `accepts_midi`. A reorder or routing cable is handled elsewhere.
+/// `plugin_kind` is the dragged plugin's kind (`dragged_plugin_kind`).
 pub(crate) fn row_drop_target(
     track_kind: crate::TrackKind,
     accepts_midi: bool,
     payload: &DragPayload,
+    plugin_kind: Option<crate::HostedKind>,
     on_lane: bool,
 ) -> Option<RowDropTarget> {
     let automation = track_kind == crate::TrackKind::Automation;
@@ -32,11 +47,11 @@ pub(crate) fn row_drop_target(
     }
     match payload {
         // A MIDI effect has no chain to land on yet.
-        DragPayload::Plugin(plugin) => (!automation
-            && match plugin.kind() {
-                crate::HostedKind::Instrument => track_kind != crate::TrackKind::Bus,
-                crate::HostedKind::Effect => true,
-                crate::HostedKind::MidiEffect => false,
+        DragPayload::Plugin(_) => (!automation
+            && match plugin_kind {
+                Some(crate::HostedKind::Instrument) => track_kind != crate::TrackKind::Bus,
+                Some(crate::HostedKind::Effect) => true,
+                Some(crate::HostedKind::MidiEffect) | None => false,
             })
         .then_some(RowDropTarget::WholeRow),
         DragPayload::EffectSlot { .. } => (!automation).then_some(RowDropTarget::WholeRow),
@@ -180,6 +195,7 @@ pub(crate) enum NewTrackDrop {
 pub(crate) fn below_tracks_drop(
     zone: TracksDropZone,
     payload: &DragPayload,
+    plugin_kind: Option<crate::HostedKind>,
 ) -> Option<NewTrackDrop> {
     let lanes = match zone {
         TracksDropZone::EmptyHeaders => false,
@@ -187,7 +203,7 @@ pub(crate) fn below_tracks_drop(
         TracksDropZone::Header { .. } | TracksDropZone::Lane { .. } => return None,
     };
     match payload {
-        DragPayload::Plugin(plugin) if plugin.kind() == crate::HostedKind::Instrument => {
+        DragPayload::Plugin(_) if plugin_kind == Some(crate::HostedKind::Instrument) => {
             Some(NewTrackDrop::Instrument)
         }
         DragPayload::Wav(_) if lanes => Some(NewTrackDrop::SamplesTrackWithClip),
@@ -296,7 +312,8 @@ fn draw_drop_hint(
 /// zone a droppable payload hovers, and the drop itself.
 pub(super) fn draw_below_tracks_drop_zones(
     ui: &egui::Ui,
-    dragging: Option<&DragPayload>,
+    // The drag, with its plugin's kind (`dragged_plugin_kind`).
+    dragging: Option<(&DragPayload, Option<crate::HostedKind>)>,
     actions: &mut TracksPaneActions,
     layout: BelowTracksLayout,
     view: TimelineView,
@@ -362,7 +379,7 @@ pub(super) fn draw_below_tracks_drop_zones(
         }
     }
 
-    let (Some(payload), Some(pos)) = (dragging, pointer_pos) else {
+    let (Some((payload, dragged_plugin_kind)), Some(pos)) = (dragging, pointer_pos) else {
         return;
     };
     if !visible.contains(pos) {
@@ -372,7 +389,7 @@ pub(super) fn draw_below_tracks_drop_zones(
     let Some(zone) = tracks_drop_zone(pos, row, add_row, split_x, view, ruler) else {
         return;
     };
-    let Some(drop) = below_tracks_drop(zone, payload) else {
+    let Some(drop) = below_tracks_drop(zone, payload, dragged_plugin_kind) else {
         return;
     };
     let (highlight, beat) = match zone {

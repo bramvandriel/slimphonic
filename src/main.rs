@@ -2232,7 +2232,9 @@ impl eframe::App for SlimphonicApp {
                     icon = Some(icons::PaintedIcon::Link);
                     self.dragged_automation_name(payload)
                 }
-                DragPayload::Plugin(plugin) if plugin.kind() == HostedKind::Instrument => {
+                DragPayload::Plugin(plugin)
+                    if self.web_catalog.prefs.kind_of(plugin) == HostedKind::Instrument =>
+                {
                     format!("{} {}", icons::INSTRUMENT, plugin.name())
                 }
                 DragPayload::Plugin(plugin) => format!("{} {}", icons::EFFECT, plugin.name()),

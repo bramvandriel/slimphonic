@@ -1,6 +1,7 @@
 //! Every per-plugin preference, in one place: who hides a plugin from the Browser (the
 //! Editor's catalogue list, the user's own Hide and Unhide), which category it is filed under
-//! (the user's override, the catalogue's curated row, its own metadata) and the scale its
+//! (the user's override, the catalogue's curated row, its own metadata), which kind it is
+//! (instrument, audio effect or MIDI effect, in the same three layers) and the scale its
 //! native GUI is created at (the wrapper bar's choice; Auto follows the display). All of them are
 //! keyed by `PluginKey` and looked up the same way (`lookup`): the plugin's own key first, then
 //! its other format's key through `FormatAliases`, so a setting made on a VST3 row still holds
@@ -11,9 +12,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::app_web_catalog::dedupe_formats;
 use crate::plugin_category::{metadata_category, resolve, PluginCategory};
+use crate::plugin_format::{HostedKind, PluginFormat};
 use crate::plugin_key::PluginKey;
 use crate::settings;
-use crate::web_catalog::manifest::{Catalog, FormatAliases};
+use crate::web_catalog::manifest::{Catalog, FormatAliases, PluginKind};
 use crate::AnyPluginInfo;
 
 /// The native-GUI scales the wrapper bar offers, in percent; `None` is Auto (the display
@@ -55,6 +57,11 @@ pub(crate) struct PluginPrefs {
     curated: HashMap<PluginKey, PluginCategory>,
     /// The user's own category choices, stored under the key of the row they were made on.
     overrides: HashMap<PluginKey, PluginCategory>,
+    /// The catalogue's curated kinds: its `midi-effect` entries, which a scan cannot always
+    /// tell (a VST3 has no MIDI effect class).
+    curated_kinds: HashMap<PluginKey, HostedKind>,
+    /// The user's own kind choices, stored under the key of the row they were made on.
+    kind_overrides: HashMap<PluginKey, HostedKind>,
     /// The user's native-GUI scale per plugin, in percent.
     gui_scales: HashMap<PluginKey, u16>,
     /// Plugins whose wrapper's keyboard pill is selected: letters, digits and Space go to the
@@ -91,6 +98,7 @@ impl PluginPrefs {
                     ))
                 })
                 .collect(),
+            curated_kinds: curated_kinds(catalog),
             ..Default::default()
         }
     }
@@ -101,6 +109,7 @@ impl PluginPrefs {
         self.aliases = fresh.aliases;
         self.editor_hidden = fresh.editor_hidden;
         self.curated = fresh.curated;
+        self.curated_kinds = fresh.curated_kinds;
     }
 
     /// The user's part, as the settings file holds it; a key that does not parse or a
@@ -112,6 +121,13 @@ impl PluginPrefs {
             .categories
             .iter()
             .filter_map(|(key, id)| Some((PluginKey::parse(key)?, PluginCategory::from_id(id)?)))
+            .collect();
+        self.kind_overrides = saved
+            .kinds
+            .iter()
+            .filter_map(|(key, label)| {
+                Some((PluginKey::parse(key)?, HostedKind::from_label(label)?))
+            })
             .collect();
         self.gui_scales = saved
             .gui_scales
@@ -139,6 +155,14 @@ impl PluginPrefs {
                     PluginKey::parse(key).is_none() || PluginCategory::from_id(id).is_none()
                 })
                 .map(|(key, id)| (key.clone(), id.clone()))
+                .collect(),
+            kinds: saved
+                .kinds
+                .iter()
+                .filter(|(key, label)| {
+                    PluginKey::parse(key).is_none() || HostedKind::from_label(label).is_none()
+                })
+                .map(|(key, label)| (key.clone(), label.clone()))
                 .collect(),
             gui_scales: saved
                 .gui_scales
@@ -170,6 +194,12 @@ impl PluginPrefs {
                 .iter()
                 .map(|(key, category)| (key.to_string(), category.id().to_string())),
         );
+        let mut kinds = self.unread.kinds.clone();
+        kinds.extend(
+            self.kind_overrides
+                .iter()
+                .map(|(key, kind)| (key.to_string(), kind.label().to_string())),
+        );
         let mut gui_scales = self.unread.gui_scales.clone();
         gui_scales.extend(
             self.gui_scales
@@ -180,6 +210,7 @@ impl PluginPrefs {
             hidden: sorted(&self.user_hidden, &self.unread.hidden),
             unhidden: sorted(&self.unhidden, &self.unread.unhidden),
             categories,
+            kinds,
             gui_scales,
             keys_to_plugin: sorted(&self.keys_to_plugin, &self.unread.keys_to_plugin),
             never_sleep: sorted(&self.never_sleep, &self.unread.never_sleep),
@@ -293,6 +324,45 @@ impl PluginPrefs {
     pub(crate) fn category_override(&self, plugin: &AnyPluginInfo) -> Option<PluginCategory> {
         self.lookup(|k| self.overrides.get(k), &plugin.key())
             .copied()
+    }
+
+    /// Lists and accepts the plugin with this key as `kind`, or with `None` as its default
+    /// (both of its keys' choices go), saved at once.
+    pub(crate) fn set_kind(
+        &mut self,
+        key: &PluginKey,
+        kind: Option<HostedKind>,
+    ) -> Result<(), String> {
+        if let Some(alias) = self.aliases.alias(key) {
+            self.unread.kinds.remove(&alias.to_string());
+            self.kind_overrides.remove(&alias);
+        }
+        self.unread.kinds.remove(&key.to_string());
+        match kind {
+            Some(k) => self.kind_overrides.insert(key.clone(), k),
+            None => self.kind_overrides.remove(key),
+        };
+        self.save()
+    }
+
+    /// The user's own kind for this plugin, if they picked one.
+    pub(crate) fn kind_override(&self, plugin: &AnyPluginInfo) -> Option<HostedKind> {
+        self.lookup(|k| self.kind_overrides.get(k), &plugin.key())
+            .copied()
+    }
+
+    /// The kind without the user's choice: the curated kind, then the scan's.
+    pub(crate) fn default_kind_of(&self, plugin: &AnyPluginInfo) -> HostedKind {
+        self.lookup(|k| self.curated_kinds.get(k), &plugin.key())
+            .copied()
+            .unwrap_or_else(|| plugin.kind())
+    }
+
+    /// What the plugin is everywhere it is listed, dragged, dropped or replaced: the user's
+    /// override, the curated kind, then the scan's.
+    pub(crate) fn kind_of(&self, plugin: &AnyPluginInfo) -> HostedKind {
+        self.kind_override(plugin)
+            .unwrap_or_else(|| self.default_kind_of(plugin))
     }
 
     /// The scale this plugin's native GUI is created at, in percent; `None` is Auto.
@@ -421,6 +491,24 @@ impl PluginPrefs {
         self.category_override(plugin)
             .unwrap_or_else(|| self.default_category_of(plugin))
     }
+}
+
+/// Every key of the catalogue's `midi-effect` entries, in both formats.
+fn curated_kinds(catalog: &Catalog) -> HashMap<PluginKey, HostedKind> {
+    let mut kinds = HashMap::new();
+    for entry in catalog
+        .plugins
+        .iter()
+        .filter(|e| e.kind == PluginKind::MidiEffect)
+    {
+        let clap = entry.formats.clap.iter().flat_map(|c| &c.plugin_ids);
+        let vst3 = entry.formats.vst3.iter().flat_map(|v| &v.class_ids);
+        let keys = clap
+            .map(|id| PluginKey::new(PluginFormat::Clap, id.as_str()))
+            .chain(vst3.map(|id| PluginKey::new(PluginFormat::Vst3, id.to_ascii_lowercase())));
+        kinds.extend(keys.map(|key| (key, HostedKind::MidiEffect)));
+    }
+    kinds
 }
 
 /// The keys among `texts`; a hand-edited settings file may hold junk, which is dropped.
@@ -574,6 +662,7 @@ mod tests {
                     ("clap:org.x.y".to_string(), "keys".to_string()),
                 ]
                 .into(),
+                kinds: [("lv2:urn:k".to_string(), "effect".to_string())].into(),
                 gui_scales: [("lv2:urn:z".to_string(), 125)].into(),
                 keys_to_plugin: vec!["lv2:urn:k".to_string()],
                 never_sleep: Vec::new(),
@@ -596,6 +685,7 @@ mod tests {
                 "the unknown key's scale kept"
             );
             assert_eq!(file.keys_to_plugin, ["lv2:urn:k"]);
+            assert_eq!(file.kinds, saved.kinds, "the unknown key's kind kept");
 
             let newer = clap("org.x.z", &["instrument"]);
             prefs
@@ -771,6 +861,115 @@ mod tests {
             assert!(restarted.may_sleep(&vst3.key()));
             assert!(crate::settings::load_plugin_prefs().never_sleep.is_empty());
         });
+    }
+
+    /// Surge XT filed as a MIDI effect by the catalogue: its scan says instrument.
+    #[cfg(target_os = "linux")]
+    fn prefs_with_surge_a_midi_effect() -> PluginPrefs {
+        PluginPrefs::from_catalog(&Catalog::embedded_with_midi_effect("surge-xt"))
+    }
+
+    #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
+    fn the_users_kind_beats_the_curated_kind_which_beats_the_scan() {
+        crate::settings::with_temp_config_home(|| {
+            let mut prefs = prefs_with_surge_a_midi_effect();
+            let surge = clap(SURGE_CLAP, &["instrument"]);
+            assert_eq!(surge.kind(), HostedKind::Instrument, "the scan's answer");
+            assert_eq!(prefs.default_kind_of(&surge), HostedKind::MidiEffect);
+            assert_eq!(prefs.kind_of(&surge), HostedKind::MidiEffect);
+            assert_eq!(
+                prefs.kind_of(&surge_vst3("Instrument|Synth")),
+                HostedKind::MidiEffect,
+                "the VST3 face is curated too"
+            );
+            let unlisted = clap("org.x.y", &["instrument"]);
+            assert_eq!(prefs.kind_of(&unlisted), HostedKind::Instrument);
+
+            prefs
+                .set_kind(&surge.key(), Some(HostedKind::Effect))
+                .unwrap();
+            assert_eq!(prefs.kind_override(&surge), Some(HostedKind::Effect));
+            assert_eq!(prefs.kind_of(&surge), HostedKind::Effect);
+            assert_eq!(prefs.default_kind_of(&surge), HostedKind::MidiEffect);
+            assert_eq!(
+                prefs.kind_of(&unlisted),
+                HostedKind::Instrument,
+                "only that one"
+            );
+        });
+    }
+
+    #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
+    fn clearing_the_kind_override_returns_to_the_default() {
+        crate::settings::with_temp_config_home(|| {
+            let mut prefs = prefs_with_surge_a_midi_effect();
+            let surge = clap(SURGE_CLAP, &["instrument"]);
+            prefs
+                .set_kind(&surge.key(), Some(HostedKind::Instrument))
+                .unwrap();
+            assert_eq!(prefs.kind_of(&surge), HostedKind::Instrument);
+            prefs.set_kind(&surge.key(), None).unwrap();
+            assert_eq!(prefs.kind_override(&surge), None);
+            assert_eq!(prefs.kind_of(&surge), HostedKind::MidiEffect);
+            assert!(crate::settings::load_plugin_prefs().kinds.is_empty());
+        });
+    }
+
+    /// Set on the VST3 row, the kind is saved under that key, read back by a fresh start
+    /// and holds for the CLAP row; a choice on the CLAP row then replaces it.
+    #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
+    fn a_kind_override_survives_a_reload_and_follows_the_other_format() {
+        crate::settings::with_temp_config_home(|| {
+            let mut first = prefs();
+            let vst3 = surge_vst3("Instrument|Synth");
+            let clap = clap(SURGE_CLAP, &["instrument"]);
+            first
+                .set_kind(&vst3.key(), Some(HostedKind::MidiEffect))
+                .unwrap();
+            let file = crate::settings::load_plugin_prefs();
+            assert_eq!(
+                file.kinds,
+                [(vst3.key().to_string(), "midi-effect".to_string())].into()
+            );
+
+            let mut restarted = prefs();
+            restarted.apply_saved(&file);
+            assert_eq!(restarted.kind_of(&clap), HostedKind::MidiEffect);
+            restarted
+                .set_kind(&clap.key(), Some(HostedKind::Effect))
+                .unwrap();
+            assert_eq!(restarted.kind_of(&vst3), HostedKind::Effect);
+            assert_eq!(crate::settings::load_plugin_prefs().kinds.len(), 1);
+        });
+    }
+
+    #[test]
+    fn junk_in_the_saved_kinds_is_dropped() {
+        let mut prefs = prefs();
+        prefs.apply_saved(&settings::PluginPrefsState {
+            kinds: [
+                ("clap:org.x.y".to_string(), "midi-effect".to_string()),
+                ("clap:org.x.z".to_string(), "synth".to_string()),
+                ("nonsense".to_string(), "effect".to_string()),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        assert_eq!(prefs.kind_overrides.len(), 1);
+        assert_eq!(
+            prefs.kind_of(&clap("org.x.y", &["instrument"])),
+            HostedKind::MidiEffect
+        );
+        assert_eq!(
+            prefs.kind_of(&clap("org.x.z", &["instrument"])),
+            HostedKind::Instrument
+        );
     }
 
     fn clap_key(id: &str) -> PluginKey {

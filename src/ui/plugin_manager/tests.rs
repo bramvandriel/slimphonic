@@ -134,7 +134,7 @@ fn each_entry_and_plugin_sits_under_its_kind_and_who_installed_it() {
         let items = tree_items(&f.app.web_catalog, &f.app.available_plugins);
         let managed = find(&items, &ManagedItem::Entry(f.managed.catalog_id.clone()));
         assert_eq!(managed.place, Place::Managed);
-        assert_eq!(Some(managed.kind), entry_kind(f.managed.kind));
+        assert_eq!(managed.kind, entry_kind(f.managed.kind));
         let system = find(&items, &ManagedItem::Entry(f.system.catalog_id.clone()));
         assert_eq!(system.place, Place::System);
         // Every other entry is not installed.
@@ -169,6 +169,42 @@ fn each_entry_and_plugin_sits_under_its_kind_and_who_installed_it() {
         for gone in ["Managed", "Distro", "Slim Test"] {
             assert!(items.iter().all(|i| i.name != gone), "{gone}");
         }
+    });
+}
+
+/// A scanned CLAP note effect, a scanned instrument the user filed as a MIDI effect and a
+/// catalogue `midi-effect` entry all sit under the MIDI effects branch.
+#[test]
+// Linux only: the catalogue exists on Linux only (docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
+fn scanned_and_catalogue_midi_effects_sit_under_the_midi_effects_branch() {
+    with_temp_config_home(|| {
+        let mut f = fixture();
+        let arp = clap("Arp Thing", "org.c.arp", &["note-effect"], "/arp.clap");
+        f.app.available_plugins.push(arp.clone());
+        let loner = PluginKey::new(PluginFormat::Clap, "org.loner");
+        f.app
+            .web_catalog
+            .prefs
+            .set_kind(&loner, Some(HostedKind::MidiEffect))
+            .unwrap();
+        let items = tree_items(&f.app.web_catalog, &f.app.available_plugins);
+        for key in [arp.key(), loner] {
+            let item = find(&items, &ManagedItem::Scanned(key));
+            assert_eq!(item.kind, Kind::MidiEffects, "{}", item.name);
+        }
+
+        let catalog = Catalog::embedded_with_midi_effect(&f.system.catalog_id);
+        f.app.web_catalog = WebCatalog::with_parts(
+            catalog,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Box::new(|| Err(Refusal::UnknownEntry)),
+        );
+        let items = tree_items(&f.app.web_catalog, &f.app.available_plugins);
+        let entry = find(&items, &ManagedItem::Entry(f.system.catalog_id.clone()));
+        assert_eq!(entry.kind, Kind::MidiEffects);
     });
 }
 

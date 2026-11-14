@@ -135,7 +135,8 @@ impl ClapPluginInfo {
     }
 
     /// Browser hover: name, vendor and version, what it does (the category
-    /// features as words), the descriptor's description, then the drag hint.
+    /// features as words) and the descriptor's description. The row adds the drag hint for
+    /// the kind it is listed as.
     pub fn hover_text(&self) -> String {
         let mut text = self.name.clone();
         let who: Vec<&str> = [self.vendor.as_str(), self.version.as_str()]
@@ -164,11 +165,6 @@ impl ClapPluginInfo {
         if !self.description.is_empty() {
             text.push_str(&format!("\n{}", self.description));
         }
-        text.push_str(match self.kind() {
-            HostedKind::Instrument => "\nClick: add as a new track. Drag onto a track: change its instrument. Drag onto the + slot: add a new track.",
-            HostedKind::Effect => "\nDrag onto a track or Master's chain.",
-            HostedKind::MidiEffect => "",
-        });
         text
     }
 
@@ -571,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn hover_names_vendor_version_category_and_the_drag_hint() {
+    fn hover_names_vendor_version_and_category() {
         let reverb = bundled("Slim Reverb");
         let hover = reverb.hover_text();
         assert!(
@@ -583,10 +579,8 @@ mod tests {
             "{hover}"
         );
         assert!(hover.contains("reverb"), "{hover}");
-        assert!(hover.contains("Drag onto a track"), "{hover}");
         let synth = bundled("Slim Drum Kit").hover_text();
         assert!(synth.contains("CLAP instrument: drum machine"), "{synth}");
-        assert!(synth.contains("Click: add as a new track"), "{synth}");
     }
 
     #[test]
@@ -595,10 +589,7 @@ mod tests {
             name: "X".into(),
             ..Default::default()
         };
-        assert_eq!(
-            info.hover_text(),
-            "X\nCLAP\nDrag onto a track or Master's chain."
-        );
+        assert_eq!(info.hover_text(), "X\nCLAP");
     }
 
     #[test]

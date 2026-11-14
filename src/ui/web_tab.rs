@@ -426,17 +426,17 @@ pub(in crate::ui) fn has_work_left(status: &EntryStatus) -> bool {
 }
 
 /// The rows of an Instruments (`instruments`) or Effects tab's "From web" section: the
-/// entries of its kind or `Both` with work left that match `filter`, as (editor's picks,
-/// all other).
+/// entries of its kind or `Both` (the Effects tab's also `MidiEffect`) with work left that
+/// match `filter`, as (editor's picks, all other).
 pub(in crate::ui) fn from_web_rows(
     app: &SlimphonicApp,
     instruments: bool,
     filter: &str,
 ) -> (Vec<Row>, Vec<Row>) {
-    let kind = if instruments {
-        PluginKind::Instrument
+    let kinds: &[PluginKind] = if instruments {
+        &[PluginKind::Instrument, PluginKind::Both]
     } else {
-        PluginKind::Effect
+        &[PluginKind::Effect, PluginKind::MidiEffect, PluginKind::Both]
     };
     let filter = if super::file_browser::search_active(filter) {
         filter
@@ -445,7 +445,7 @@ pub(in crate::ui) fn from_web_rows(
     };
     let (mut picks, mut others) = (Vec::new(), Vec::new());
     for entry in listed(&app.web_catalog.catalog.plugins, filter) {
-        if entry.kind != kind && entry.kind != PluginKind::Both {
+        if !kinds.contains(&entry.kind) {
             continue;
         }
         if !has_work_left(&row_status(&app.web_catalog, &entry.catalog_id)) {

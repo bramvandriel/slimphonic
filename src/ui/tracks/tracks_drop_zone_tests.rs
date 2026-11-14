@@ -1,3 +1,4 @@
+use super::row_drop_target_tests::kind_of_drag;
 use super::*;
 use crate::lane_owner::LaneOwner;
 
@@ -269,19 +270,31 @@ fn each_payload_creates_its_track_on_each_side_below_the_tracks() {
         ),
     ];
     for (i, (payload, on_header, on_lanes)) in cases.into_iter().enumerate() {
-        assert_eq!(below_tracks_drop(header, payload), on_header, "case {i}");
-        assert_eq!(below_tracks_drop(lanes, payload), on_lanes, "case {i}");
+        assert_eq!(
+            below_tracks_drop(header, payload, kind_of_drag(payload)),
+            on_header,
+            "case {i}"
+        );
+        assert_eq!(
+            below_tracks_drop(lanes, payload, kind_of_drag(payload)),
+            on_lanes,
+            "case {i}"
+        );
     }
     // A reorder never creates a track.
     let reorder = DragPayload::TrackReorder { track_id: 0 };
-    assert_eq!(below_tracks_drop(header, &reorder), None);
-    assert_eq!(below_tracks_drop(lanes, &reorder), None);
+    assert_eq!(below_tracks_drop(header, &reorder, None), None);
+    assert_eq!(below_tracks_drop(lanes, &reorder, None), None);
     // A track row's own zones are never "below the tracks".
     let row = TracksDropZone::Lane {
         track_idx: 0,
         beat: 0.0,
     };
-    assert_eq!(below_tracks_drop(row, &plugin(&["instrument"])), None);
+    let instrument = plugin(&["instrument"]);
+    assert_eq!(
+        below_tracks_drop(row, &instrument, kind_of_drag(&instrument)),
+        None
+    );
 }
 
 #[test]

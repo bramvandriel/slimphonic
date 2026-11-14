@@ -104,20 +104,29 @@ pub(super) enum PickedInstrument {
     },
 }
 
-/// The one instrument-picker menu: every discovered instrument plugin in
-/// the Instruments tab's order (both read `available_plugins` directly).
+/// What the instrument picker offers: the visible plugins whose kind
+/// (`PluginPrefs::kind_of`) is Instrument, in the Instruments tab's order.
+pub(super) fn instrument_plugins(
+    prefs: &crate::plugin_prefs::PluginPrefs,
+    available: &[AnyPluginInfo],
+) -> Vec<AnyPluginInfo> {
+    prefs
+        .visible_plugins(available)
+        .into_iter()
+        .filter(|p| prefs.kind_of(p) == crate::HostedKind::Instrument)
+        .collect()
+}
+
+/// The one instrument-picker menu over `instruments` (`instrument_plugins`).
 /// Shared by a track's "Change Instrument" submenu and an empty
 /// Instrument track's name button.
 pub(super) fn instrument_picker_ui(
     ui: &mut egui::Ui,
-    available_plugins: &[AnyPluginInfo],
+    instruments: &[AnyPluginInfo],
     mut on_pick: impl FnMut(PickedInstrument),
 ) {
     ui.set_min_width(160.0);
-    for plugin in available_plugins
-        .iter()
-        .filter(|p| p.kind() == crate::HostedKind::Instrument)
-    {
+    for plugin in instruments {
         // not a pill: menu entry
         if ui.button(plugin.name()).clicked() {
             on_pick(PickedInstrument::Plugin {
@@ -1108,7 +1117,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         if is_empty_instrument {
             picker_popup(instrument_popup_id, &name_response, 160.0, |ui| {
-                instrument_picker_ui(ui, row.available_plugins, |slot| {
+                instrument_picker_ui(ui, row.instrument_plugins, |slot| {
                     row.actions.change_instrument_action = Some((i, slot))
                 });
             });
@@ -1154,7 +1163,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                     crate::TrackKind::Instrument => {
                         ui.separator();
                         ui.menu_button("Change Instrument", |ui| {
-                            instrument_picker_ui(ui, row.available_plugins, |slot| {
+                            instrument_picker_ui(ui, row.instrument_plugins, |slot| {
                                 row.actions.change_instrument_action = Some((i, slot))
                             });
                         });

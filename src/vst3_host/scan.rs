@@ -126,7 +126,7 @@ impl ScannedPlugin for Vst3PluginInfo {
         }
     }
     fn hover_text(&self) -> String {
-        "(VST3, experimental)\nDrag onto a track or Master's chain.".to_string()
+        "(VST3, experimental)".to_string()
     }
     fn sub_categories(&self) -> Option<&str> {
         Some(&self.sub_categories)

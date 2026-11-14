@@ -382,10 +382,10 @@ impl SlimphonicApp {
             // Every automatable parameter for an automation track's "connect"
             // picker, computed before the row loop borrows `self.tracks`.
             // `master_effects` is `None` only without an audio engine.
-            let listed_plugins = self
-                .web_catalog
-                .prefs
-                .visible_plugins(&self.available_plugins);
+            let prefs = &self.web_catalog.prefs;
+            let instrument_plugins = header::instrument_plugins(prefs, &self.available_plugins);
+            let dragged_plugin_kind =
+                drop_zones::dragged_plugin_kind(prefs, self.dragging.as_ref());
             let automation_target_params: Vec<parameters::Parameter> = parameters::list_parameters(
                 &self.tracks,
                 self.audio.as_ref().map(|a| a.master_effects.as_ref()),
@@ -595,7 +595,8 @@ impl SlimphonicApp {
                             input_level: &mut self.input_state.level,
                             bound_input_picks: &bound_input_picks,
                             input_offers: &input_offers,
-                            available_plugins: &listed_plugins,
+                            instrument_plugins: &instrument_plugins,
+                            dragged_plugin_kind,
                             active_takes: &self.takes.active_takes,
                             dragging: &mut self.dragging,
                             loaded_clip: &mut self.loaded_clip,
@@ -849,7 +850,7 @@ impl SlimphonicApp {
             if let (Some(split_x), Some(add_rect)) = (header_split_x, add_row_rect) {
                 draw_below_tracks_drop_zones(
                     ui,
-                    self.dragging.as_ref(),
+                    self.dragging.as_ref().map(|d| (d, dragged_plugin_kind)),
                     &mut actions,
                     BelowTracksLayout {
                         add_row: add_rect,

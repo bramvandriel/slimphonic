@@ -3,6 +3,7 @@
 use super::super::web_tab::{draw_one, Intent, Row};
 use super::*;
 use crate::ui::widgets::MenuUntilClosedExt;
+use crate::HostedKind;
 
 /// Opens a plugin's web page in the system browser through egui's own
 /// `open_url` (egui-winit's `webbrowser`, already compiled in), so there
@@ -38,6 +39,8 @@ pub(super) struct PluginRowActions {
     pub(super) uninstall: Option<String>,
     /// File the plugin with this key under a category, or (`None`) back under its default.
     pub(super) category: Option<(PluginKey, Option<PluginCategory>)>,
+    /// List the plugin with this key as a kind, or (`None`) back as its default.
+    pub(super) kind: Option<(PluginKey, Option<HostedKind>)>,
 }
 
 /// A bundled "Slim <Name>" plugin: the "Native" section, flat and curated, so its rows have
@@ -64,20 +67,44 @@ pub(super) fn record_in_use(record: &crate::settings::Record, in_use: &[PathBuf]
         .any(|used| record.files.iter().any(|(_, file)| used.starts_with(file)))
 }
 
-/// A row's hover text: the plugin's own, and who hid it if someone did.
-pub(super) fn plugin_row_hover(plugin: &AnyPluginInfo, hidden_by: Option<HiddenBy>) -> String {
-    match hidden_by {
-        Some(by) => format!("{}\n{}", plugin.hover_text(), by.hover_note()),
-        None => plugin.hover_text(),
+/// What a row listed as `kind` does on a click and a drag. A MIDI effect has no chain to land
+/// on yet, so its rows promise nothing.
+fn action_hint(kind: HostedKind) -> Option<&'static str> {
+    match kind {
+        HostedKind::Instrument => Some(
+            "Click: add as a new track. Drag onto a track: change its instrument. \
+             Drag onto the + slot: add a new track.",
+        ),
+        HostedKind::Effect => Some("Drag onto a track or Master's chain."),
+        HostedKind::MidiEffect => None,
     }
+}
+
+/// A row's hover text: the plugin's own, what a row of its `kind` does, and who hid it if
+/// someone did.
+pub(super) fn plugin_row_hover(
+    plugin: &AnyPluginInfo,
+    kind: HostedKind,
+    hidden_by: Option<HiddenBy>,
+) -> String {
+    let mut text = plugin.hover_text();
+    for line in [action_hint(kind), hidden_by.map(HiddenBy::hover_note)]
+        .into_iter()
+        .flatten()
+    {
+        text.push('\n');
+        text.push_str(line);
+    }
+    text
 }
 
 /// One draggable, selectable plugin row, shared by "Discovered" and
 /// "Browse for more". A click selects (the caller updates its state);
 /// the caller classifies the click with `list_click` for the tab's own
-/// double-click action. The right-click menu is Hide/Unhide, a Category submenu for a
-/// non-bundled instrument, plus Uninstall for a plugin the web catalogue installed; the
-/// Manual/Website/Support links live in the web catalogue's inspector.
+/// double-click action. The right-click menu is Hide/Unhide, a Kind submenu for a
+/// non-bundled plugin, a Category submenu for a non-bundled instrument, plus Uninstall for a
+/// plugin the web catalogue installed; the Manual/Website/Support links live in the web
+/// catalogue's inspector.
 pub(super) fn plugin_row_ui(
     ui: &mut egui::Ui,
     plugin: &AnyPluginInfo,
@@ -87,9 +114,10 @@ pub(super) fn plugin_row_ui(
     env: &mut PluginRowEnv<'_>,
 ) -> egui::Response {
     let hidden_by = env.catalog.prefs.hidden_by(plugin);
-    let icon = match plugin.kind() {
-        crate::HostedKind::Instrument => icons::INSTRUMENT,
-        crate::HostedKind::Effect | crate::HostedKind::MidiEffect => icons::EFFECT,
+    let kind = env.catalog.prefs.kind_of(plugin);
+    let icon = match kind {
+        HostedKind::Instrument => icons::INSTRUMENT,
+        HostedKind::Effect | HostedKind::MidiEffect => icons::EFFECT,
     };
     let response = selectable_row(ui, selected, active, |ui| {
         truncating_label(
@@ -97,7 +125,7 @@ pub(super) fn plugin_row_ui(
             format!("{icon} {}", plugin.name()),
             egui::Sense::click_and_drag(),
         )
-        .on_hover_text(plugin_row_hover(plugin, hidden_by))
+        .on_hover_text(plugin_row_hover(plugin, kind, hidden_by))
     });
     begin_plugin_drag(&response, plugin, dragging);
     response.context_menu_until_closed(|ui| {
@@ -107,8 +135,11 @@ pub(super) fn plugin_row_ui(
             env.actions.hide = Some((plugin.key(), hide));
             ui.close();
         }
-        if plugin.kind() == crate::HostedKind::Instrument && !is_native(plugin) {
-            category_menu(ui, plugin, env);
+        if !is_native(plugin) {
+            kind_menu(ui, plugin, env);
+            if kind == HostedKind::Instrument {
+                category_menu(ui, plugin, env);
+            }
         }
         // A plugin the project uses is not offered for removal (Bram, 2026-10-10).
         if let Some(record) = env.catalog.record_for_path(plugin.path()) {
@@ -218,6 +249,52 @@ fn category_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowE
             }
         }
     });
+}
+
+/// The Kind submenu: Instrument, Audio effect, MIDI effect with the current one checked, and
+/// "Use default (<label>)" while the user's own choice is set, for a plugin the scan files
+/// under the wrong kind. Recorded, applied after the rows.
+fn kind_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowEnv<'_>) {
+    let prefs = &env.catalog.prefs;
+    let current = prefs.kind_of(plugin);
+    let chosen = prefs.kind_override(plugin);
+    let default = prefs.default_kind_of(plugin);
+    ui.menu_button("Kind", |ui| {
+        for kind in KIND_CHOICES {
+            // not a pill: Kind submenu entry
+            if ui.radio(kind == current, kind_menu_label(kind)).clicked() {
+                env.actions.kind = Some((plugin.key(), Some(kind)));
+                ui.close();
+            }
+        }
+        if chosen.is_some() {
+            ui.separator();
+            // not a pill: Kind submenu entry
+            if ui
+                .button(format!("Use default ({})", kind_menu_label(default)))
+                .clicked()
+            {
+                env.actions.kind = Some((plugin.key(), None));
+                ui.close();
+            }
+        }
+    });
+}
+
+/// The Kind submenu's entries, in order.
+const KIND_CHOICES: [HostedKind; 3] = [
+    HostedKind::Instrument,
+    HostedKind::Effect,
+    HostedKind::MidiEffect,
+];
+
+/// A kind as the Kind submenu names it.
+fn kind_menu_label(kind: HostedKind) -> &'static str {
+    match kind {
+        HostedKind::Instrument => "Instrument",
+        HostedKind::Effect => "Audio effect",
+        HostedKind::MidiEffect => "MIDI effect",
+    }
 }
 
 /// The "Hidden" section: one flat list under a header that

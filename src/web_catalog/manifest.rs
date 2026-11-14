@@ -389,6 +389,23 @@ impl Catalog {
     }
 }
 
+#[cfg(test)]
+impl Catalog {
+    /// The shipped catalogue with the entry `catalog_id` filed as a `midi-effect`, validated
+    /// as a refresh would be: the vendored file lists none yet.
+    pub(crate) fn embedded_with_midi_effect(catalog_id: &str) -> Validated<Catalog> {
+        let mut json: serde_json::Value = serde_json::from_str(EMBEDDED).unwrap();
+        let entry = json["plugins"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|e| e["catalog_id"] == catalog_id)
+            .expect("the embedded catalogue has the entry");
+        entry["kind"] = serde_json::json!("midi-effect");
+        validate(&json.to_string()).unwrap()
+    }
+}
+
 impl Entry {
     pub(crate) fn linux_install(&self) -> Option<&Install> {
         self.install.get("linux-x86_64")

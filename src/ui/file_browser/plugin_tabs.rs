@@ -3,9 +3,12 @@
 use super::*;
 use crate::ui::widgets::icon_label;
 
+/// The Effects tab's first group: the plugins listed as MIDI effects, installed ones only.
+pub(super) const MIDI_EFFECTS_GROUP: &str = "MIDI effects";
+
 impl SlimphonicApp {
     /// The Instruments (`instruments`) or Effects tab: the "Native" and
-    /// "Discovered" lists and keyboard navigation
+    /// "Discovered" lists (the Effects tab's "MIDI effects" first) and keyboard navigation
     /// across them. Returns the plugin a double-click or Enter
     /// activated (the selection is then cleared, so the Enter doesn't
     /// stay pending and re-add on the next press); adding it is the
@@ -25,26 +28,30 @@ impl SlimphonicApp {
         };
 
         // "Native": every bundled "Slim <Name>" plugin ahead of the
-        // alphabetical "Discovered" list (`is_native`).
-        // A MIDI effect is listed in neither tab yet.
+        // alphabetical "Discovered" list (`is_native`). Every plugin is listed as the kind
+        // `PluginPrefs::kind_of` resolves; the Effects tab lists the MIDI effects in a flat
+        // group of their own, first.
         let kind = if instruments {
             crate::HostedKind::Instrument
         } else {
             crate::HostedKind::Effect
         };
-        let (listed, hidden) = self
-            .web_catalog
-            .prefs
-            .partition_hidden(&self.available_plugins);
-        let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) = listed
-            .iter()
-            .filter(|p| p.kind() == kind)
-            .cloned()
-            .partition(is_native);
+        let prefs = &self.web_catalog.prefs;
+        let in_tab = |p: &AnyPluginInfo| {
+            let resolved = prefs.kind_of(p);
+            resolved == kind || (!instruments && resolved == crate::HostedKind::MidiEffect)
+        };
+        let (listed, hidden) = prefs.partition_hidden(&self.available_plugins);
+        let (midi_effects, audio_kind): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) = listed
+            .into_iter()
+            .filter(|p| in_tab(p))
+            .partition(|p| prefs.kind_of(p) == crate::HostedKind::MidiEffect);
+        let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) =
+            audio_kind.into_iter().partition(is_native);
         let hidden: Vec<AnyPluginInfo> = hidden
             .into_iter()
             .map(|(p, _)| p)
-            .filter(|p| p.kind() == kind)
+            .filter(|p| in_tab(p))
             .collect();
         // The daily catalogue check, as the web catalogue's first draw does; cheap when not due.
         let filter = self.browser_filters.get(self.left_tab).to_string();
@@ -84,6 +91,11 @@ impl SlimphonicApp {
             }
         };
         let sections = [
+            PluginSection {
+                title: MIDI_EFFECTS_GROUP,
+                plugins: &midi_effects,
+                grouped: false,
+            },
             PluginSection {
                 title: "Native",
                 plugins: &native,
@@ -145,6 +157,12 @@ impl SlimphonicApp {
             if let Err(e) = self.web_catalog.prefs.set_category(&key, category) {
                 self.status
                     .error(format!("Could not save the plugin category: {e}"));
+            }
+        }
+        if let Some((key, kind)) = row_actions.kind.take() {
+            if let Err(e) = self.web_catalog.prefs.set_kind(&key, kind) {
+                self.status
+                    .error(format!("Could not save the plugin kind: {e}"));
             }
         }
         if let Some(catalog_id) = row_actions.uninstall.take() {
@@ -259,17 +277,17 @@ impl SlimphonicApp {
         // track menus). A click selects; double-click or Enter adds
         // a track. Up/Down walk "Native" + "Discovered".
         if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, true) {
-            if plugin.kind() == crate::HostedKind::Instrument {
+            if self.web_catalog.prefs.kind_of(&plugin) == crate::HostedKind::Instrument {
                 self.add_track_with_plugin(&plugin.source(), plugin.name());
             }
         }
     }
 
-    /// The Effects tab: `draw_plugin_tab` for effects; activating one adds it
-    /// to the current chain.
+    /// The Effects tab: `draw_plugin_tab` for effects; activating an audio effect adds it
+    /// to the current chain. A MIDI effect has no chain to join yet.
     pub(super) fn draw_effects_tab(&mut self, ui: &mut egui::Ui) {
         if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, false) {
-            if plugin.kind() == crate::HostedKind::Effect {
+            if self.web_catalog.prefs.kind_of(&plugin) == crate::HostedKind::Effect {
                 self.add_effect_to_current_chain(&plugin);
             }
         }

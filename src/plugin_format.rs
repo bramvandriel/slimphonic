@@ -272,7 +272,8 @@ pub(crate) trait ScannedPlugin: Send + Sync + 'static {
     }
     /// Which plugin this is, as a loaded slot names it.
     fn source(&self) -> PluginSource;
-    /// The Browser row's hover.
+    /// The Browser row's hover, without the drag hint: the row adds the one for the kind it
+    /// lists the plugin as (`PluginPrefs::kind_of`).
     fn hover_text(&self) -> String;
     /// CLAP-style feature strings, for the instrument categories and the probe.
     fn features(&self) -> &[String] {
