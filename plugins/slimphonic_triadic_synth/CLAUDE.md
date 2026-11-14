@@ -145,8 +145,13 @@ Preset management"). The design, from its record (plan A and later):
   `lfo::VoiceLfo` per voice, evaluated every `LFO_GRID` (64) frames from
   note-on with each row's applied value interpolated between grid points.
   One rule for every target (2026-11-14, Bram; `OscTarget::applied`): the
-  LFO is read as 0..1 (`lfo::unipolar`; the Saw rises through the middle
-  at phase 0, so a negative depth plays the falling ramp), and the target
+  LFO is read as 0..1 (`lfo::unipolar`) from the wave's bottom
+  (2026-11-14, Bram: "start at the setting"; `LfoShape::osc_row_start`,
+  added to the Phase knob where the rows read the cursor: Sine and
+  Triangle from their trough, Saw from the foot of its ramp, Square low
+  for the first half cycle, the noise shapes as they are), so a Retrig row
+  begins at its setting and a Saw is a clean ramp away from it (a negative
+  depth plays the falling ramp), and the target
   moves to `clamp(base + d · u · span)`, `base` its own setting
   (`OscLfoSettings::base`, read from the knob `OscTarget::knob` names), so
   a positive depth only raises it and a negative one only lowers it; the
@@ -218,7 +223,8 @@ Preset management"). The design, from its record (plan A and later):
   (RND1 sample-and-hold, RND2 smooth noise); Free / Sync left and Retrig
   right on one row; rate (Hz or the division through
   `widgets::rate_control`, no value line, `DIVISION_LABELS` mirroring the
-  plugin), phase (param 67, "Osc LFO Phase", -50..50 % of a cycle,
+  plugin), phase (param 67, "Osc LFO Phase", -50..50 % of a cycle
+  from the shape's start, so ±50 % starts at the far end,
   `OscLfoSettings::phase`) and jitter in three equal columns, fade in and
   fade out under rate and phase, each label centred over its knob
   (`widgets::knob_column`); "Targets": Osc 1-3, each its name, a target

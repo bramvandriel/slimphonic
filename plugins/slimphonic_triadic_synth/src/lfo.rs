@@ -10,8 +10,9 @@
 //! phase-in from note-on and phase-out from release grow and shrink both
 //! its rate and its depth. Each oscillator's row sends it to one
 //! destination ([`OscTarget`]) at a signed depth: the wave read as 0..1
-//! ([`unipolar`]) moves the target from its own setting, up for a positive
-//! depth and down for a negative one. It is evaluated on a
+//! ([`unipolar`]) from its bottom ([`LfoShape::osc_row_start`]) moves the
+//! target from its own setting, up for a positive depth and down for a
+//! negative one. It is evaluated on a
 //! grid of [`LFO_GRID`] frames counted from the voice's note-on, never per
 //! host block, so any buffer size renders the same; between grid points
 //! each row's applied value (an offset from the setting, or for Fine a
@@ -71,6 +72,19 @@ impl LfoShape {
 
     pub(crate) fn from_value(value: f64) -> Self {
         Self::ALL[(value.round().max(0.0) as usize).min(Self::ALL.len() - 1)]
+    }
+
+    /// How far into its cycle an LFO -> Osc row reads this shape at its
+    /// phase 0, so that it starts at the wave's bottom ([`unipolar`] 0, the
+    /// target at its setting) and rises: Sine and Triangle from their
+    /// trough, Saw from the foot of its ramp, Square in its low half. The
+    /// noise shapes have no start to move to.
+    pub(crate) fn osc_row_start(self) -> f64 {
+        match self {
+            LfoShape::Sine | LfoShape::Triangle => 0.75,
+            LfoShape::Saw | LfoShape::Square => 0.5,
+            LfoShape::SampleHold | LfoShape::SmoothNoise => 0.0,
+        }
     }
 }
 
@@ -286,7 +300,8 @@ pub(crate) struct OscLfoSettings {
     /// Each row's target's own setting (its knob's value; 0 for Pan and
     /// Fine), which the row moves from.
     pub(crate) base: [f64; NUM_OSC],
-    /// Where in its cycle the LFO is read, in cycles (-0.5..0.5).
+    /// Where in its cycle the LFO is read, in cycles (-0.5..0.5) from the
+    /// shape's start ([`LfoShape::osc_row_start`]).
     pub(crate) phase: f64,
     /// Sync while the song plays: the song clock the LFO follows.
     pub(crate) sync: Option<SyncClock>,
@@ -557,10 +572,11 @@ impl VoiceLfo {
             }
         };
         self.fade = fade;
-        // The Phase knob reads the cycle that much earlier or later; at 0
-        // the cursor as it is.
-        let cursor = if set.phase != 0.0 {
-            cursor.shifted(set.phase)
+        // Read from the shape's start, so a row begins at its setting, and
+        // the Phase knob that much earlier or later.
+        let offset = set.shape.osc_row_start() + set.phase;
+        let cursor = if offset != 0.0 {
+            cursor.shifted(offset)
         } else {
             cursor
         };
@@ -673,29 +689,94 @@ mod tests {
         assert!(back.phase.abs() < 1e-9);
     }
 
+    /// A row's `u` (0..1) of `shape` at `n` grid points `step` apart from
+    /// phase 0, read from the shape's start as the rows read it.
+    fn row_run(shape: LfoShape, step: f64, n: usize) -> Vec<f64> {
+        let mut c = LfoCursor::default();
+        (0..n)
+            .map(|_| {
+                let u = unipolar(c.shifted(shape.osc_row_start()).value(shape, step));
+                c.advance(step);
+                u
+            })
+            .collect()
+    }
+
     #[test]
     fn every_shape_read_as_0_to_1_stays_in_range_and_the_saw_rises_from_0_to_1() {
         for shape in LfoShape::ALL {
-            for v in run(shape, 0.003, 10_000) {
-                assert!((0.0..=1.0).contains(&unipolar(v)), "{shape:?}: {v}");
+            for u in row_run(shape, 0.003, 10_000) {
+                assert!((0.0..=1.0).contains(&u), "{shape:?}: {u}");
             }
         }
-        // The Saw rises through the middle at phase 0, to the top at half
-        // a cycle, drops to 0 and rises back to the middle: one fall per
-        // cycle, a rise everywhere else.
-        let u: Vec<f64> = run(LfoShape::Saw, 0.001, 1000)
-            .into_iter()
-            .map(unipolar)
-            .collect();
-        assert!((u[0] - 0.5).abs() < 1e-6);
-        // The drop is softened over a step or two (PolyBLEP): count where
-        // a fall begins.
-        let falling: Vec<bool> = u.windows(2).map(|w| w[1] < w[0]).collect();
+        // The Saw rises from 0 at phase 0 to the top at the cycle's end and
+        // drops there: one fall per cycle, a rise everywhere else.
+        let u = row_run(LfoShape::Saw, 0.001, 1500);
+        // Phase 0 is the drop itself, which PolyBLEP softens to its middle
+        // over a step; the clean ramp starts at 0.
+        assert!(LfoCursor::default().shifted(0.5).value(LfoShape::Saw, 0.0) == -1.0);
+        assert!(u[1] < 0.01, "{}", u[1]);
+        assert!(u[1..].windows(2).take(990).all(|w| w[1] > w[0]), "rises");
+        // The drop is softened over a step or two: count where a fall begins.
+        let falling: Vec<bool> = u[1..].windows(2).map(|w| w[1] < w[0]).collect();
         let falls = falling.windows(2).filter(|f| f[1] && !f[0]).count();
         assert_eq!(falls, 1, "one drop per cycle");
         let top = u.iter().cloned().fold(0.0, f64::max);
-        let bottom = u.iter().cloned().fold(1.0, f64::min);
-        assert!(top > 0.99 && bottom < 0.01, "{bottom}..{top}");
+        assert!(top > 0.99, "{top}");
+    }
+
+    #[test]
+    fn a_row_reads_every_periodic_shape_from_0_and_rising() {
+        for shape in [
+            LfoShape::Sine,
+            LfoShape::Triangle,
+            LfoShape::Saw,
+            LfoShape::Square,
+        ] {
+            let start = LfoCursor::default().shifted(shape.osc_row_start());
+            // The clean wave (no PolyBLEP) at phase 0 is its bottom.
+            assert!(unipolar(start.value(shape, 0.0)).abs() < 1e-12, "{shape:?}");
+            // A grid step on it has risen, or for the Square stays low.
+            let u = row_run(shape, 0.001, 300);
+            if shape == LfoShape::Square {
+                assert!(u[2..].iter().all(|&x| x == 0.0), "{shape:?}");
+            } else {
+                assert!(u[2..].windows(2).all(|w| w[1] > w[0]), "{shape:?} rises");
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_s_square_is_low_for_the_first_half_and_high_for_the_second() {
+        let u = row_run(LfoShape::Square, 0.001, 2000);
+        for (i, &x) in u.iter().enumerate() {
+            // PolyBLEP softens each edge over a step either side.
+            let near_edge = [0, 500, 1000, 1500, 2000]
+                .iter()
+                .any(|&e: &usize| i.abs_diff(e) <= 1);
+            if near_edge {
+                continue;
+            }
+            let high = (i % 1000) >= 500;
+            assert_eq!(x, if high { 1.0 } else { 0.0 }, "step {i}");
+        }
+    }
+
+    #[test]
+    fn the_noise_shapes_are_read_as_they_are() {
+        assert_eq!(LfoShape::SampleHold.osc_row_start(), 0.0);
+        assert_eq!(LfoShape::SmoothNoise.osc_row_start(), 0.0);
+    }
+
+    /// The Filter LFO reads the cursor itself, with no start moved: its
+    /// sine rises through 0 at phase 0, bipolar around the setting.
+    #[test]
+    fn the_filter_lfo_s_sine_still_rises_through_0_at_phase_0() {
+        let step = 0.001;
+        for (k, v) in run(LfoShape::Sine, step, 1000).into_iter().enumerate() {
+            let expected = (k as f64 * step * 2.0 * std::f64::consts::PI).sin();
+            assert!((v - expected).abs() < 1e-6, "step {k}: {v} vs {expected}");
+        }
     }
 
     /// Each target's setting tried: the bottom, the middle and the top of
@@ -836,33 +917,95 @@ mod tests {
         }
     }
 
-    /// A negative depth on a saw falls from the setting: a Level row at 1
-    /// stays at or under it, and after the saw's drop runs down from it
-    /// without a rise until the next drop.
-    #[test]
-    fn a_negative_depth_on_a_saw_falls_from_the_setting() {
-        let mut set = settings(true, OscTarget::Level, -1.0);
-        set.shape = LfoShape::Saw;
+    /// A Level row's offsets over `frames` from note-on (Retrig, from Level
+    /// 1 at `depth` on `shape`, 3 Hz at 48 kHz: a cycle in 16 000 frames).
+    fn level_row(shape: LfoShape, depth: f64, phase: f64, frames: usize) -> Vec<f64> {
+        let mut set = settings(true, OscTarget::Level, depth);
+        set.shape = shape;
         set.base = [1.0; NUM_OSC];
-        // 3 Hz at 48 kHz: one cycle in 16 000 frames.
+        set.phase = phase;
         let mut lfo = VoiceLfo::start(1, 0);
-        let offsets: Vec<f64> = (0..32_000)
+        (0..frames)
             .map(|f| {
                 lfo.step(&set, f % 256);
                 lfo.mods().level_offset[0]
             })
-            .collect();
+            .collect()
+    }
+
+    /// A negative depth on a saw falls from the setting: from note-on a
+    /// Level row at 1 runs down from it for a whole cycle without a rise,
+    /// jumps back to it at the cycle's end and falls again.
+    #[test]
+    fn a_negative_depth_on_a_saw_falls_from_the_setting() {
+        let offsets = level_row(LfoShape::Saw, -1.0, 0.0, 32_000);
         assert!(offsets.iter().all(|&x| x <= 0.0), "never above the setting");
-        // The saw's top (its drop) at half a cycle: the row jumps back to
-        // the setting there and falls from it for the next whole cycle.
-        let jumps: Vec<usize> = (1..offsets.len())
-            .filter(|&i| offsets[i] > offsets[i - 1] + 0.001)
+        // The note's first frame is 1/64 of the way to the first grid point.
+        assert!(offsets[0] > -1e-4, "starts at the setting: {}", offsets[0]);
+        let first = &offsets[..15_800];
+        assert!(first.windows(2).all(|w| w[1] <= w[0] + 1e-12), "falls");
+        assert!(first[LFO_GRID as usize] > -0.01 && first[15_799] < -0.95);
+        // The only rises are the drops at each cycle's end.
+        let cycle = 16_000;
+        let grid = LFO_GRID as usize;
+        for i in 1..offsets.len() {
+            if offsets[i] > offsets[i - 1] + 1e-12 {
+                let into = (i + 2 * grid) % cycle;
+                assert!(into < 3 * grid, "rose at frame {i}");
+            }
+        }
+        assert!(offsets[cycle + 2 * grid] > -0.05, "back at the setting");
+    }
+
+    /// With Retrig every periodic shape's Level row starts at the knob's
+    /// level on the note's first frame and stays near it for a grid step
+    /// (64 frames, over which a row read from the wave's middle reached
+    /// half its swing).
+    #[test]
+    fn a_retriggered_level_row_starts_at_the_knob_s_level() {
+        for shape in [
+            LfoShape::Sine,
+            LfoShape::Triangle,
+            LfoShape::Saw,
+            LfoShape::Square,
+        ] {
+            let offsets = level_row(shape, -1.0, 0.0, LFO_GRID as usize);
+            assert!(offsets[0] > -1e-3, "{shape:?}: {}", offsets[0]);
+            assert!(
+                offsets.iter().all(|&x| x > -0.02),
+                "{shape:?}: {:?}",
+                offsets.last()
+            );
+        }
+    }
+
+    /// A positive Fine row starts at the unbent pitch: a ratio of 1 on the
+    /// note's first frame, rising from there.
+    #[test]
+    fn a_retriggered_fine_row_starts_at_the_unbent_pitch() {
+        let set = settings(true, OscTarget::Fine, 1.0);
+        let mut lfo = VoiceLfo::start(1, 0);
+        let ratios: Vec<f64> = (0..4000)
+            .map(|f| {
+                lfo.step(&set, f % 256);
+                lfo.mods().ratio[0]
+            })
             .collect();
-        assert!(!jumps.is_empty(), "the saw drops back");
-        let start = *jumps.last().unwrap() + 2 * LFO_GRID as usize;
-        let falling = &offsets[start..(start + 8000).min(offsets.len())];
-        assert!(falling.windows(2).all(|w| w[1] <= w[0] + 1e-12), "falls");
-        assert!(falling[0] > -0.1 && *falling.last().unwrap() < -0.3);
+        assert!((ratios[0] - 1.0).abs() < 1e-6, "{}", ratios[0]);
+        assert!(ratios[LFO_GRID as usize] - 1.0 < 1e-4);
+        assert!(ratios.windows(2).all(|w| w[1] >= w[0]), "rises");
+        assert!(ratios[3999] > 1.01);
+    }
+
+    /// Phase +50 % starts a sine row at its far end: the first grid point
+    /// already stands a whole depth from the setting.
+    #[test]
+    fn phase_plus_50_starts_a_sine_row_at_its_far_end() {
+        let offsets = level_row(LfoShape::Sine, -1.0, 0.5, 2 * LFO_GRID as usize);
+        let grid = LFO_GRID as usize;
+        assert!(offsets[grid] < -0.99, "{}", offsets[grid]);
+        let at_0 = level_row(LfoShape::Sine, -1.0, 0.0, 2 * grid);
+        assert!(at_0[grid] > -0.01, "{}", at_0[grid]);
     }
 
     /// A phase-in grows the depth from 0: early on the row barely moves.

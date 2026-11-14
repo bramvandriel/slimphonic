@@ -1,12 +1,13 @@
 //! The LFO -> Osc as the synth plays it (`lfo.rs`): independent of the
 //! buffer size, replayed after a reset, a zero depth bit-identical to no
 //! row, and each destination heard, moved up from its setting by a
-//! positive depth and down by a negative one.
+//! positive depth and down by a negative one; the Filter LFO untouched by
+//! the rows' start and Phase.
 
 use super::plugin_tests::{new_synth, param};
 use super::*;
 use crate::lfo::OscTarget;
-use clap_test_host::{EventList, TestPlugin, TimedEvent};
+use clap_test_host::{EventList, StereoBlock, TestPlugin, TimedEvent};
 
 /// `t`'s Target value on oscillator `o`'s row.
 fn target_value_on(t: OscTarget, o: usize) -> f64 {
@@ -501,4 +502,35 @@ fn the_division_param_indexes_the_division_table() {
         PARAM_SPECS[PARAM_OSC_LFO_DIVISION].max as usize,
         LFO_DIVISIONS.len() - 1
     );
+}
+
+/// The Filter LFO alone (vibrato, a low-pass swept, tremolo) over a held
+/// A3, with the LFO -> Osc's Shape and Phase at `shape` and `phase` but no
+/// row heard.
+fn filter_lfo_only(shape: f64, phase: f64) -> StereoBlock {
+    let patch = vec![
+        param(PARAM_OSC_LFO_SHAPE, shape),
+        param(PARAM_OSC_LFO_PHASE, phase),
+        param(PARAM_FILTER_TYPE, 1.0),
+        param(PARAM_FILTER_CUTOFF, 1200.0),
+        param(PARAM_LFO_RATE, 5.0),
+        param(PARAM_LFO_PITCH_DEPTH, 40.0),
+        param(PARAM_LFO_FILTER_DEPTH, 60.0),
+        param(PARAM_LFO_AMP_DEPTH, 70.0),
+        TimedEvent::On(0, 57, 1.0),
+    ];
+    new_synth().render(&patch, 24_000, 256)
+}
+
+/// The LFO -> Osc's start and Phase are its own: the Filter LFO renders
+/// bit for bit the same whatever they are.
+#[test]
+fn the_filter_lfo_ignores_the_osc_lfo_s_start_and_phase() {
+    let reference = filter_lfo_only(0.0, 0.0);
+    for (shape, phase) in [(1.0, 0.0), (2.0, 30.0), (3.0, -50.0)] {
+        assert!(
+            filter_lfo_only(shape, phase) == reference,
+            "shape {shape}, phase {phase}"
+        );
+    }
 }
