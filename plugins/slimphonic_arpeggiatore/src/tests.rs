@@ -1,6 +1,7 @@
-//! Arpeggiatore through its C ABI: `clap_test_host` creates and activates it, and [`Rig`]
-//! runs blocks with a transport of the test's choosing (stopped, looping, ramping) and
-//! collects the events the plugin sends, at absolute frames.
+//! Arpeggiatore through its C ABI: `clap_test_host` creates and activates it (its host
+//! offering the song's swing or not), and [`Rig`] runs blocks with a transport of the test's
+//! choosing (stopped, looping, ramping) and collects the events the plugin sends, at absolute
+//! frames.
 
 use super::*;
 use arp_patterns::{Tone, MAX_STEP_TONES};
@@ -56,11 +57,24 @@ struct Song {
 }
 
 /// The song playing from beat 0 at a steady `bpm`, as it stands at `frame`.
-fn steady(bpm: f64) -> impl Fn(u64) -> Option<Song> {
+fn steady(bpm: f64) -> impl Fn(u64) -> Option<Song> + Copy {
     move |frame| {
         Some(Song {
             playing: true,
             beat: frame as f64 * bpm / (60.0 * FS),
+            tempo: bpm,
+            tempo_inc: 0.0,
+            loop_beats: None,
+        })
+    }
+}
+
+/// The song stopped, its transport reporting `bpm`.
+fn stopped(bpm: f64) -> impl Fn(u64) -> Option<Song> + Copy {
+    move |_| {
+        Some(Song {
+            playing: false,
+            beat: 0.0,
             tempo: bpm,
             tempo_inc: 0.0,
             loop_beats: None,
@@ -170,7 +184,9 @@ unsafe extern "C" fn collect(list: *const ClapOutputEvents, h: *const ClapEventH
 
 fn transport_event(song: &Song) -> ClapEventTransport {
     let fixed = |b: f64| (b * CLAP_BEATTIME_FACTOR).round() as i64;
-    let mut flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE;
+    let mut flags = CLAP_TRANSPORT_HAS_TEMPO
+        | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
+        | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
     if song.playing {
         flags |= CLAP_TRANSPORT_IS_PLAYING;
     }
@@ -210,9 +226,20 @@ struct Rig {
 }
 
 impl Rig {
+    /// Its host offers no swing.
     fn new() -> Self {
+        Self::with(TestPlugin::new(&clap_entry, PLUGIN_ID))
+    }
+
+    /// Its host offers the song's swing, `amount` percent and `feel_ms`.
+    fn swung(amount: f32, feel_ms: f32) -> Self {
+        let swing = ClapSwing { amount, feel_ms };
+        Self::with(TestPlugin::with_host_swing(&clap_entry, PLUGIN_ID, swing))
+    }
+
+    fn with(plugin: TestPlugin) -> Self {
         Self {
-            plugin: TestPlugin::new(&clap_entry, PLUGIN_ID),
+            plugin,
             frame: 0,
             collected: Collected {
                 events: Vec::with_capacity(4096),
@@ -590,7 +617,7 @@ fn busy_input() -> Vec<In> {
     ]
 }
 
-fn song_133() -> impl Fn(u64) -> Option<Song> {
+fn song_133() -> impl Fn(u64) -> Option<Song> + Copy {
     steady(133.0)
 }
 
@@ -607,16 +634,24 @@ fn one_512_frame_block_and_32_frame_blocks_give_identical_events_at_identical_fr
 
 #[test]
 fn reset_returns_to_the_start_up_state() {
+    assert_reset_returns_to_the_start_up_state(Rig::new, song_133());
+}
+
+/// After something else and a `reset`, `busy_input` plays as on a fresh rig from `make`.
+fn assert_reset_returns_to_the_start_up_state(
+    make: impl Fn() -> Rig,
+    song: impl Fn(u64) -> Option<Song> + Copy,
+) {
     let inputs = busy_input();
-    let fresh = Rig::new().run(24_576, 512, &inputs, song_133());
-    let mut rig = Rig::new();
+    let fresh = make().run(24_576, 512, &inputs, song);
+    let mut rig = make();
     // Something else first: held keys, Random drawn from, a gate open at the reset.
     let other = [
         In::On(0, 40),
         In::On(0, 52),
         In::Param(0, PARAM_PATTERN, 3.0),
     ];
-    rig.run(10_000, 512, &other, song_133());
+    rig.run(10_000, 512, &other, song);
     rig.plugin.reset();
     rig.set(PARAM_PATTERN, 0.0);
     rig.set(PARAM_RATE, DEFAULT_RATE_INDEX);
@@ -635,7 +670,6 @@ fn reset_returns_to_the_start_up_state() {
         })
         .collect();
     // The same song position as the fresh run had at its frame 0.
-    let song = song_133();
     let after = rig.run(24_576, 512, &shifted, |f| song(f - start));
     let unshifted: Vec<Out> = after
         .into_iter()
@@ -667,24 +701,227 @@ fn random_after_a_reset_plays_what_a_fresh_instance_plays() {
 }
 
 #[test]
-fn stopped_nothing_is_sent_and_sounding_notes_end_at_the_stop() {
+fn stopped_the_first_step_sounds_at_the_key_press_and_the_next_ones_every_1_rate_beat_at_the_reported_tempo(
+) {
+    // 100 BPM: a beat is 28,800 frames, a step of 1/4 is 7,200 and its gate 5,760.
     let mut rig = Rig::new();
-    let playing = rig.run(4_096, 4_096, &c_e_g(0), steady(120.0));
-    assert_eq!(playing, [Out::On(0, 60, 0, 0.75)]);
-    let stopped = |frame: u64| {
+    let out = rig.run(24_000, 512, &c_e_g(1_234), stopped(100.0));
+    let at = |n: u64| 1_234 + n * 7_200;
+    assert_eq!(
+        ons(&out),
+        [(at(0), 60), (at(1), 64), (at(2), 67), (at(3), 60)]
+    );
+    assert_eq!(
+        offs(&out),
+        [
+            (at(0) + 5_760, 60),
+            (at(1) + 5_760, 64),
+            (at(2) + 5_760, 67)
+        ]
+    );
+    // A Rate change runs from the last step: 1/8 is 3,600 frames.
+    rig.set(PARAM_RATE, 5.0);
+    let out = rig.run(10_000, 512, &[], stopped(100.0));
+    let frames: Vec<u64> = ons(&out).iter().map(|&(f, _)| f).collect();
+    assert_eq!(frames, [at(3) + 3_600, at(3) + 7_200, at(3) + 10_800]);
+}
+
+#[test]
+fn stopped_with_no_tempo_reported_it_runs_at_120_bpm() {
+    let mut rig = Rig::new();
+    let out = rig.run(4 * STEP, 512, &c_e_g(500), |_| None);
+    assert_eq!(
+        ons(&out),
+        [
+            (500, 60),
+            (500 + STEP, 64),
+            (500 + 2 * STEP, 67),
+            (500 + 3 * STEP, 60)
+        ]
+    );
+}
+
+/// Stopped at 120 BPM until `start`, then playing from `beat` there.
+fn starting_at(start: u64, beat: f64) -> impl Fn(u64) -> Option<Song> + Copy {
+    move |frame| {
         Some(Song {
-            playing: false,
-            beat: frame as f64 / 24_000.0,
+            playing: frame >= start,
+            beat: beat + frame.saturating_sub(start) as f64 / 24_000.0,
             tempo: 120.0,
             tempo_inc: 0.0,
             loop_beats: None,
         })
+    }
+}
+
+#[test]
+fn starting_the_transport_with_keys_held_moves_the_steps_onto_the_grid_without_a_doubled_or_lost_step(
+) {
+    // Free steps at 0 and 6,000; the song starts at 9,000 on beat 0, a grid line.
+    let out = Rig::new().run(22_000, 500, &c_e_g(0), starting_at(9_000, 0.0));
+    assert_eq!(
+        ons(&out),
+        [
+            (0, 60),
+            (6_000, 64),
+            (9_000, 67),
+            (15_000, 60),
+            (21_000, 64)
+        ]
+    );
+    assert_paired(&out);
+    // Started between lines (beat 0.1): the next step waits for the line at 0.25.
+    let out = Rig::new().run(20_000, 500, &c_e_g(0), starting_at(9_000, 0.1));
+    assert_eq!(
+        ons(&out),
+        [(0, 60), (6_000, 64), (12_600, 67), (18_600, 60)]
+    );
+    assert_paired(&out);
+}
+
+#[test]
+fn stopping_it_continues_in_free_run() {
+    let mut rig = Rig::new();
+    let playing = rig.run(8_000, 500, &c_e_g(0), steady(120.0));
+    assert_eq!(ons(&playing), [(0, 60), (6_000, 64)]);
+    // The stop at 8,000: free run goes on a step after the last one, E's gate untouched.
+    let out = rig.run(16_000, 500, &[], stopped(120.0));
+    assert_eq!(ons(&out), [(12_000, 67), (18_000, 60)]);
+    assert_eq!(offs(&out), [(10_800, 64), (16_800, 67), (22_800, 60)]);
+    // Releasing every key ends what sounds, and nothing follows.
+    let out = rig.run(
+        8_000,
+        500,
+        &[
+            In::Off(24_100, 60),
+            In::Off(24_100, 64),
+            In::Off(24_100, 67),
+        ],
+        stopped(120.0),
+    );
+    assert_eq!(out, [Out::On(24_000, 64, 0, 0.75), Out::Off(24_100, 64)]);
+    // No transport at all is stopped too: a fresh press runs free again from its frame.
+    let out = rig.run(7_000, 500, &[In::On(33_000, 72)], |_| None);
+    assert_eq!(ons(&out), [(33_000, 72)]);
+}
+
+/// The frame a step plays on: the first at or past `beat` at 120 BPM.
+fn frame_of(beat: f64) -> u64 {
+    (beat * 24_000.0 - 1e-6).ceil() as u64
+}
+
+/// Where the song plays a note written at `beat`, at 120 BPM in 4/4.
+fn warped(amount: f32, feel_ms: f32, beat: f64) -> f64 {
+    swing::Swing { amount, feel_ms }.warp(beat, 4.0, |_| 120.0)
+}
+
+#[test]
+fn with_the_songs_swing_at_66_percent_the_off_steps_at_rate_1_4_start_where_swing_warp_puts_them_and_the_on_steps_do_not_move(
+) {
+    let out = Rig::swung(66.0, 0.0).run(8 * STEP, 512, &c_e_g(0), steady(120.0));
+    let frames: Vec<u64> = ons(&out).iter().map(|&(f, _)| f).collect();
+    let expected: Vec<u64> = (0..8)
+        .map(|k| frame_of(warped(66.0, 0.0, k as f64 * 0.25)))
+        .collect();
+    assert_eq!(frames, expected);
+    for (k, frame) in frames.iter().enumerate() {
+        if k % 2 == 0 {
+            assert_eq!(*frame, k as u64 * STEP, "on step {k} stays on its line");
+        } else {
+            assert_eq!(
+                *frame,
+                (k as u64 - 1) * STEP + 7_920,
+                "off step {k} at 66 %"
+            );
+        }
+    }
+    let keys: Vec<i16> = ons(&out).iter().map(|&(_, k)| k).collect();
+    assert_eq!(keys, [60, 64, 67, 60, 64, 67, 60, 64]);
+}
+
+#[test]
+fn gate_lengths_follow_the_swung_step() {
+    for (amount, feel) in [(66.0, 0.0), (75.0, -12.0)] {
+        let out = Rig::swung(amount, feel).run(8 * STEP, 512, &c_e_g(0), steady(120.0));
+        let expected: Vec<u64> = (0..8)
+            .map(|k| {
+                let line = k as f64 * 0.25;
+                let on = frame_of(warped(amount, feel, line)) as f64 / 24_000.0;
+                let length = warped(amount, feel, line + 0.25) - warped(amount, feel, line);
+                frame_of(on + 0.8 * length)
+            })
+            .collect();
+        let ends: Vec<u64> = offs(&out).iter().map(|&(f, _)| f).collect();
+        assert_eq!(ends, expected, "swing {amount} %, feel {feel} ms");
+        // A long on step and a short off step.
+        assert!(
+            ends[0] > 4_800 && ends[1] - ons(&out)[1].0 < 4_800,
+            "{ends:?}"
+        );
+    }
+}
+
+#[test]
+fn with_the_extension_at_straight_the_output_is_bit_identical_to_without_it() {
+    let loop_song = |frame: u64| {
+        Some(Song {
+            playing: true,
+            beat: 0.5 + (frame as f64 / 24_000.0) % 0.6,
+            tempo: 120.0,
+            tempo_inc: 0.0,
+            loop_beats: Some((0.5, 1.1)),
+        })
     };
-    let out = rig.run(4 * STEP, 512, &[In::On(9_000, 72)], stopped);
-    assert_eq!(out, [Out::Off(4_096, 60)]);
-    // No transport at all is stopped too.
-    let out = rig.run(2 * STEP, 512, &[], |_| None);
-    assert!(out.is_empty(), "{out:?}");
+    for block in [32, 512] {
+        let without = Rig::new().run(24_576, block, &busy_input(), song_133());
+        let straight = Rig::swung(50.0, 0.0).run(24_576, block, &busy_input(), song_133());
+        assert_eq!(straight, without);
+        let without = Rig::new().run(30_000, block, &c_e_g(0), loop_song);
+        let straight = Rig::swung(50.0, 0.0).run(30_000, block, &c_e_g(0), loop_song);
+        assert_eq!(straight, without);
+    }
+    // And a swung host does differ.
+    let swung = Rig::swung(66.0, 0.0).run(24_576, 512, &busy_input(), song_133());
+    assert_ne!(
+        swung,
+        Rig::new().run(24_576, 512, &busy_input(), song_133())
+    );
+}
+
+#[test]
+fn without_the_extension_it_plays_straight() {
+    let out = Rig::new().run(4 * STEP, 512, &c_e_g(0), steady(120.0));
+    let frames: Vec<u64> = ons(&out).iter().map(|&(f, _)| f).collect();
+    assert_eq!(frames, [0, STEP, 2 * STEP, 3 * STEP]);
+}
+
+#[test]
+fn free_run_plays_straight_whatever_the_songs_swing() {
+    let out = Rig::swung(66.0, 20.0).run(4 * STEP, 512, &c_e_g(0), stopped(120.0));
+    let frames: Vec<u64> = ons(&out).iter().map(|&(f, _)| f).collect();
+    assert_eq!(frames, [0, STEP, 2 * STEP, 3 * STEP]);
+}
+
+#[test]
+fn one_512_frame_block_and_32_frame_blocks_match_with_swing_on_and_in_free_run() {
+    let inputs = busy_input();
+    let swung = || Rig::swung(66.0, 7.5);
+    let whole = swung().run(24_576, 512, &inputs, song_133());
+    let split = swung().run(24_576, 32, &inputs, song_133());
+    assert!(ons(&whole).len() > 8, "{whole:?}");
+    assert_eq!(whole, split);
+    assert_paired(&whole);
+    let whole = Rig::new().run(24_576, 512, &inputs, stopped(133.0));
+    let split = Rig::new().run(24_576, 32, &inputs, stopped(133.0));
+    assert!(ons(&whole).len() > 8, "{whole:?}");
+    assert_eq!(whole, split);
+    assert_paired(&whole);
+}
+
+#[test]
+fn reset_returns_to_the_start_up_state_with_swing_on_and_in_free_run() {
+    assert_reset_returns_to_the_start_up_state(|| Rig::swung(66.0, 7.5), song_133());
+    assert_reset_returns_to_the_start_up_state(Rig::new, stopped(133.0));
 }
 
 #[test]
@@ -835,10 +1072,19 @@ mod alloc_tests {
     /// grid.
     #[test]
     fn process_playing_steps_neither_allocates_nor_frees() {
+        assert_steps_never_allocate(Rig::new(), song_133());
+    }
+
+    #[test]
+    fn process_in_free_run_and_with_swing_neither_allocates_nor_frees() {
+        assert_steps_never_allocate(Rig::new(), stopped(133.0));
+        assert_steps_never_allocate(Rig::swung(66.0, 7.5), song_133());
+    }
+
+    /// Two passes of `busy_input` in blocks of 256 on `rig`, the second counted.
+    fn assert_steps_never_allocate(mut rig: Rig, song: impl Fn(u64) -> Option<Song>) {
         const BLOCK: u64 = 256;
         let inputs = busy_input();
-        let mut rig = Rig::new();
-        let song = song_133();
         // Every block's events built before counting.
         let blocks: Vec<(Vec<Stored>, Option<Song>)> = (0..2 * 24_576 / BLOCK)
             .map(|b| {

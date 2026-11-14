@@ -6,7 +6,9 @@
 //! counts per instance, noting any made off the main thread, and
 //! `clap.mini-curve-display/3` ([`TEST_CURVE_HINTS`] for a gain response,
 //! [`TEST_TIME_SERIES_HINTS`] for a time series;
-//! `changed` counted the same way, `set_dynamic` recorded).
+//! `changed` counted the same way, `set_dynamic` recorded). An instance made
+//! with [`TestPlugin::with_host_swing`] is also offered `com.slimphonic.swing`,
+//! the song's swing a test sets ([`TestPlugin::set_host_swing`]).
 //!
 //! [`process_while_loading_states`] is the shared concurrency test every
 //! bundled plugin runs: `process` on one thread while another thread keeps
@@ -36,6 +38,14 @@ struct HostLog {
     curve_changed_off_main: AtomicUsize,
     /// `set_dynamic`'s last value: 0 never called, 1 static, 2 dynamic.
     curve_dynamic: std::sync::atomic::AtomicU8,
+    /// Whether `get_extension` offers `com.slimphonic.swing`.
+    offers_swing: bool,
+    /// The swing it answers: amount and feel as `f32` bits, high and low half.
+    swing: AtomicU64,
+}
+
+fn swing_bits(swing: ClapSwing) -> u64 {
+    (u64::from(swing.amount.to_bits()) << 32) | u64::from(swing.feel_ms.to_bits())
 }
 
 /// # Safety
@@ -112,7 +122,23 @@ static HOST_MINI_CURVE: ClapHostMiniCurveDisplay = ClapHostMiniCurveDisplay {
     changed: host_curve_changed,
 };
 
-unsafe extern "C" fn host_get_extension(_: *const ClapHost, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn host_swing_get(host: *const ClapHost, out: *mut ClapSwing) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let bits = host_log(host).swing.load(Ordering::Relaxed);
+    *out = ClapSwing {
+        amount: f32::from_bits((bits >> 32) as u32),
+        feel_ms: f32::from_bits(bits as u32),
+    };
+    true
+}
+
+static HOST_SWING: ClapHostSwing = ClapHostSwing {
+    get: host_swing_get,
+};
+
+unsafe extern "C" fn host_get_extension(host: *const ClapHost, id: *const c_char) -> *const c_void {
     if id.is_null() {
         return std::ptr::null();
     }
@@ -121,6 +147,8 @@ unsafe extern "C" fn host_get_extension(_: *const ClapHost, id: *const c_char) -
         &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void
     } else if id == CLAP_EXT_MINI_CURVE_DISPLAY {
         &HOST_MINI_CURVE as *const ClapHostMiniCurveDisplay as *const c_void
+    } else if id == CLAP_EXT_SWING && host_log(host).offers_swing {
+        &HOST_SWING as *const ClapHostSwing as *const c_void
     } else {
         std::ptr::null()
     }
@@ -172,6 +200,21 @@ impl TestPlugin {
     /// Creates `plugin_id` from `entry`, then `init`, `activate(48 kHz)`
     /// and `start_processing`.
     pub fn new(entry: &ClapPluginEntry, plugin_id: &CStr) -> Self {
+        Self::create(entry, plugin_id, None)
+    }
+
+    /// As [`Self::new`], its host offering `com.slimphonic.swing`, answering `swing` until
+    /// [`Self::set_host_swing`] changes it.
+    pub fn with_host_swing(entry: &ClapPluginEntry, plugin_id: &CStr, swing: ClapSwing) -> Self {
+        Self::create(entry, plugin_id, Some(swing))
+    }
+
+    /// The swing the host answers from now on (an instance made by [`Self::with_host_swing`]).
+    pub fn set_host_swing(&self, swing: ClapSwing) {
+        self.log.swing.store(swing_bits(swing), Ordering::Relaxed);
+    }
+
+    fn create(entry: &ClapPluginEntry, plugin_id: &CStr, swing: Option<ClapSwing>) -> Self {
         let log = Box::new(HostLog {
             main_thread: std::thread::current().id(),
             callback_requests: AtomicUsize::new(0),
@@ -181,6 +224,8 @@ impl TestPlugin {
             curve_changed: AtomicUsize::new(0),
             curve_changed_off_main: AtomicUsize::new(0),
             curve_dynamic: Default::default(),
+            offers_swing: swing.is_some(),
+            swing: AtomicU64::new(swing_bits(swing.unwrap_or(ClapSwing::STRAIGHT))),
         });
         let host = Box::new(ClapHost {
             clap_version: CLAP_VERSION,

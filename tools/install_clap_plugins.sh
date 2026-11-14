@@ -36,6 +36,7 @@ TARGET_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
 # shipped .clap name (see each plugin's own top-of-file "Rebuild after
 # editing" doc comment for the authoritative mapping).
 PLUGINS=(
+  "slimphonic_arpeggiatore:libslimphonic_arpeggiatore.so:arpeggiatore.clap"
   "slimphonic_compressor:libslimphonic_compressor.so:compressor.clap"
   "slimphonic_delay:libslimphonic_delay.so:delay.clap"
   "slimphonic_drumkit:libslimphonic_drumkit.so:drumkit.clap"

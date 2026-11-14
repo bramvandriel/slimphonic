@@ -405,6 +405,53 @@ fn a_double_click_on_a_midi_effect_appends_it_to_the_selected_tracks_midi_effect
     });
 }
 
+/// The committed Arpeggiatore as the app's scan reports it.
+fn bundled_arpeggiatore() -> AnyPluginInfo {
+    let path = crate::plugin_library::bundled_clap("slimphonic_arpeggiatore", "arpeggiatore.clap");
+    let info = crate::clap_host::plugins_in_file(&path)
+        .expect("the committed Arpeggiatore scans")
+        .remove(0);
+    AnyPluginInfo::from_arc(Arc::new(info))
+}
+
+/// Bundled, it is listed once, in the Effects tab's MIDI effects group, above the audio
+/// effects' groups (its own bundled Native among them), and not in the Instruments tab; a
+/// double-click puts it on the selected track's MIDI chain.
+#[test]
+fn the_committed_arpeggiatore_is_listed_in_the_effects_tabs_midi_effects_group_only() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.available_plugins.push(bundled_arpeggiatore());
+        app.left_tab = LeftTab::Effects;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        let name = "Slim Arpeggiatore";
+        let rows = texts.iter().filter(|(t, _)| is_text(t, name)).count();
+        assert_eq!(rows, 1, "{texts:?}");
+        let arp = y_of(&texts, name);
+        assert!(y_of(&texts, MIDI_EFFECTS_GROUP) < arp, "{texts:?}");
+        for after in ["Native", "Slim Test Delay", "Plain Fx"] {
+            assert!(arp < y_of(&texts, after), "{after} follows: {texts:?}");
+        }
+        app.left_tab = LeftTab::Instruments;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(!lists(&texts, name), "{texts:?}");
+
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.available_plugins = vec![bundled_arpeggiatore()];
+        let idx = app.add_empty_instrument_track();
+        app.select_track(idx);
+        app.left_tab = LeftTab::Effects;
+        let track = app.tracks[idx].track.clone();
+        double_click_row(&mut app, &ctx, name);
+        assert_eq!(track.midi_effects.snapshot().len(), 1, "on the MIDI chain");
+        assert!(
+            track.effects.snapshot().is_empty(),
+            "not on the audio chain"
+        );
+    });
+}
+
 /// Picks `label` in the row `name`'s Kind submenu.
 fn pick_kind(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str, label: &str) {
     let menu = open_menu(app, ctx, name);

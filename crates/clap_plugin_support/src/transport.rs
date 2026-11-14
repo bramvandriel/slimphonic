@@ -6,7 +6,8 @@
 
 use clap_abi::{
     ClapEventTransport, ClapProcess, CLAP_BEATTIME_FACTOR, CLAP_TRANSPORT_HAS_BEATS_TIMELINE,
-    CLAP_TRANSPORT_HAS_TEMPO, CLAP_TRANSPORT_IS_LOOP_ACTIVE, CLAP_TRANSPORT_IS_PLAYING,
+    CLAP_TRANSPORT_HAS_TEMPO, CLAP_TRANSPORT_HAS_TIME_SIGNATURE, CLAP_TRANSPORT_IS_LOOP_ACTIVE,
+    CLAP_TRANSPORT_IS_PLAYING,
 };
 
 /// The lowest tempo [`HostTransport::beat_at`] integrates, so a long ramp
@@ -28,6 +29,9 @@ pub struct HostTransport {
     pub tempo_inc: f64,
     /// The active loop's start and end in beats, `None` without one.
     pub loop_beats: Option<(f64, f64)>,
+    /// The meter's bar length in quarter notes (6/8 is 3); `None` without a
+    /// time signature or for a zero one.
+    pub quarters_per_bar: Option<f64>,
 }
 
 /// The block's transport; the default (stopped, nothing known) without a
@@ -59,6 +63,10 @@ pub unsafe fn host_transport(proc: *const ClapProcess) -> HostTransport {
             0.0
         },
         loop_beats,
+        quarters_per_bar: (has(CLAP_TRANSPORT_HAS_TIME_SIGNATURE)
+            && t.tsig_num > 0
+            && t.tsig_denom > 0)
+            .then(|| f64::from(t.tsig_num) * 4.0 / f64::from(t.tsig_denom)),
     }
 }
 
@@ -149,6 +157,18 @@ mod tests {
         assert!(!none.playing && none.song_pos_beats.is_none() && none.tempo_bpm.is_none());
         // Counting from 0 at the fallback tempo: 120 BPM is 2 beats a second.
         assert!((none.beat_at(48_000.0, 48_000.0, 120.0) - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_meter_reads_as_quarters_per_bar_only_with_its_flag() {
+        let mut t = transport(ALL, 0.0, 120.0, 0.0, (0.0, 0.0));
+        assert_eq!(read(&t).quarters_per_bar, None);
+        t.flags |= CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+        assert_eq!(read(&t).quarters_per_bar, Some(4.0));
+        (t.tsig_num, t.tsig_denom) = (6, 8);
+        assert_eq!(read(&t).quarters_per_bar, Some(3.0));
+        t.tsig_denom = 0;
+        assert_eq!(read(&t).quarters_per_bar, None);
     }
 
     #[test]

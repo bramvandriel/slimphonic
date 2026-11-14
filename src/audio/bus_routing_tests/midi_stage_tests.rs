@@ -1231,3 +1231,75 @@ fn a_live_note_of_a_clip_played_alone_that_bypasses_skips_the_chain_while_a_key_
         heard(&notes)
     );
 }
+
+// ---- The committed Arpeggiatore on a MIDI chain ----
+
+/// The bundled Arpeggiatore, loaded from its committed `.clap` into a slot.
+fn arpeggiatore() -> Arc<EffectSlot> {
+    let path = crate::plugin_library::bundled_clap("slimphonic_arpeggiatore", "arpeggiatore.clap");
+    let info = crate::clap_host::plugins_in_file(&path)
+        .expect("the committed Arpeggiatore scans")
+        .remove(0);
+    let (processor, controls) = crate::clap_host::instantiate(&info, 48_000, BLOCK)
+        .expect("the committed Arpeggiatore loads as a MIDI effect");
+    slot_of(&info.name, processor, controls)
+}
+
+/// The song's swing for this test thread, put back to straight when dropped.
+struct SongSwing;
+
+impl SongSwing {
+    fn set(amount: f32) -> Self {
+        crate::clap_host::publish_song_swing(::swing::Swing::STRAIGHT.with_amount(amount).unwrap());
+        Self
+    }
+}
+
+impl Drop for SongSwing {
+    fn drop(&mut self) {
+        crate::clap_host::publish_song_swing(::swing::Swing::STRAIGHT);
+    }
+}
+
+/// C, E and G held on a track whose MIDI chain holds the Arpeggiatore, the song playing from
+/// beat 0 at 120 BPM for `blocks` blocks: each note-on the instrument got, `(frame, key)`.
+fn arpeggiated_c_e_g(blocks: usize) -> Vec<(u64, u8)> {
+    let (track, notes) = tracked_track(1);
+    track.midi_effects.edit(|s| s.push(arpeggiatore()));
+    for key in [60, 64, 67] {
+        track.note_on(key, 100);
+    }
+    let harness = playing(vec![track]);
+    let mut ons = Vec::new();
+    for block in 0..blocks {
+        harness.render_block();
+        let start = (block * BLOCK) as u64;
+        ons.extend(
+            notes
+                .lock_ignore_poison()
+                .drain(..)
+                .filter(|&(_, on, _, _)| on)
+                .map(|(key, _, offset, _)| (start + u64::from(offset), key)),
+        );
+    }
+    ons
+}
+
+#[test]
+fn the_committed_arpeggiatore_on_a_midi_chain_plays_c_e_g_held_as_up_steps_on_the_grid() {
+    // 1/4 of a beat at 120 BPM is 6,000 frames.
+    assert_eq!(
+        arpeggiated_c_e_g(19_000 / BLOCK),
+        [(0, 60), (6_000, 64), (12_000, 67), (18_000, 60)]
+    );
+}
+
+#[test]
+fn the_committed_arpeggiatore_plays_swung_steps_with_the_songs_swing() {
+    let _swing = SongSwing::set(66.0);
+    // At 66 % the off sixteenth of each pair moves from 6,000 frames to 7,920.
+    assert_eq!(
+        arpeggiated_c_e_g(21_000 / BLOCK),
+        [(0, 60), (7_920, 64), (12_000, 67), (19_920, 60)]
+    );
+}

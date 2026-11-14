@@ -14,6 +14,7 @@ crate-type = ["cdylib"]
 arp_patterns = { path = "../../crates/arp_patterns" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
+swing = { path = "../../crates/swing" }
 xorshift = { path = "../../crates/xorshift" }
 
 [dev-dependencies]

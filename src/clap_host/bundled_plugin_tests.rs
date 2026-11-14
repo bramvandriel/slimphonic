@@ -1710,3 +1710,41 @@ mod transient_shaper_hosting_tests {
         assert_eq!(text(13, 0.0).as_deref(), Some("Off"));
     }
 }
+
+/// Hosts the bundled Arpeggiatore, a MIDI effect, through the real path.
+#[cfg(test)]
+mod arpeggiatore_hosting_tests {
+    use super::*;
+
+    /// The app's own scan finds it among the bundled plugins and files it as a MIDI effect:
+    /// never an instrument, never an audio effect.
+    #[test]
+    fn the_committed_arpeggiatore_scans_as_a_midi_effect_with_one_note_input_and_one_note_output_and_no_audio_ports(
+    ) {
+        let info = scan_plugins()
+            .into_iter()
+            .find(|p| p.plugin_id == "com.slimphonic.arpeggiatore")
+            .expect("the app's scan finds the committed Arpeggiatore");
+        let committed = super::bundled("slimphonic_arpeggiatore", "arpeggiatore.clap");
+        assert_eq!(info.path, committed.path);
+        assert!(
+            is_bundled_plugin_path(&info.path),
+            "{}",
+            info.path.display()
+        );
+        assert_eq!(info.name, "Slim Arpeggiatore");
+        assert_eq!(info.kind(), crate::HostedKind::MidiEffect);
+        let core =
+            unsafe { load_and_activate(&info.path, &info.plugin_id, &info.name, 48_000, 512) }
+                .expect("it loads");
+        let ports = core.query_ports();
+        assert_eq!((ports.input_count(), ports.output_count()), (0, 0));
+        assert!(core.has_note_input() && core.has_note_output());
+        drop(core);
+        let (effect, controls) = instantiate(&info, 48_000, 512).expect("it hosts as an effect");
+        assert!(effect.has_note_output(), "its steps reach the chain");
+        let names: Vec<Arc<str>> = controls.iter().map(|c| c.name()).collect();
+        let expected = ["Pattern", "Rate", "Range", "Gate"];
+        assert_eq!(names.iter().map(|n| &**n).collect::<Vec<_>>(), expected);
+    }
+}

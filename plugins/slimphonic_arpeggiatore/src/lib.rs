@@ -6,29 +6,35 @@
 //! While the host's transport plays, a step starts on the first frame at or past each line of
 //! the grid (wherever the song's beat times the Rate is a whole number), worked out per frame
 //! from the block's transport (`engine::Timeline`), so the arpeggio lines up with the song and
-//! the other tracks whenever the keys went down. The block is walked frame by frame between
-//! its input events: each event applies on its own frame (params, presses, releases), then that
-//! frame's gate ends and step run, so the output does not depend on how the host splits blocks.
-//! Stopped (or without a beat timeline) it sends nothing and ends what sounds.
+//! the other tracks whenever the keys went down. A host offering the song's swing
+//! (`com.slimphonic.swing`, read once per block) has each step start where the song plays a
+//! note written on its line, and its gate follow the swung length. Stopped (or without a beat
+//! timeline) the steps run free: the first at the key press, then one every 1/rate beat at the
+//! transport's tempo (120 BPM without one), straight. A start hands over to the grid at its next
+//! line, a stop back to free run a step after the last; the pattern goes on through both. The
+//! block is walked frame by frame between its input events: each event applies on its own frame
+//! (params, presses, releases), then that frame's gate ends and step run, so the output does not
+//! depend on how the host splits blocks.
 //!
 //! The input notes are not passed on, only the steps. Note expressions and every other MIDI
 //! message (controllers, pitch bend, aftertouch) pass through at their frame.
 //!
 //! Rebuild after editing (never `cp` straight over the `.clap`: a running
 //! host has it mapped and dies with SIGBUS; a rename swaps it safely):
-//!   scripts/ritual.sh rebuild-clap arpeggiatore
+//!   scripts/ritual.sh rebuild-clap slimphonic_arpeggiatore
 
 mod engine;
 
 use arp_patterns::Pattern;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, note_events, param_values, parse_leading_number, push_note_off,
-    push_note_on, returns_true, Instance, NoteEvent, NoteMatch, NotePort, OutNote, ParamEvents,
-    ParamSpec, PluginInfo, PluginNotePorts, PluginParams,
+    does_nothing, ext, ext_lookup, host_swing, note_events, param_values, parse_leading_number,
+    push_note_off, push_note_on, returns_true, swing_ext, Instance, NoteEvent, NoteMatch, NotePort,
+    OutNote, ParamEvents, ParamSpec, PluginInfo, PluginNotePorts, PluginParams,
 };
 use engine::{Arp, Settings, Sink, Timeline};
 use std::ffi::{c_char, c_void, CStr};
+use swing::Swing;
 
 const PARAM_PATTERN: u32 = 0;
 const PARAM_RATE: u32 = 1;
@@ -147,6 +153,8 @@ struct AudioState {
     arp: Arp,
     /// The gate clock (`Timeline::clock`) at the next block's first frame.
     clock: f64,
+    /// The host's swing extension, looked up at activation; `None` plays straight.
+    swing_ext: Option<&'static ClapHostSwing>,
 }
 
 impl AudioState {
@@ -170,6 +178,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             events: ParamEvents::new(),
             arp: Arp::new(),
             clock: 0.0,
+            swing_ext: None,
         },
     )
 }
@@ -256,6 +265,7 @@ unsafe extern "C" fn plugin_activate(
 ) -> bool {
     clap_abi::ffi_guard(false, || {
         let inst = Plugin::audio_of(plugin);
+        inst.swing_ext = swing_ext(Plugin::host_of(plugin));
         inst.sample_rate = if sample_rate.is_finite() {
             sample_rate.max(1.0)
         } else {
@@ -288,12 +298,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let mut settings = shared.settings();
 
         let transport = clap_plugin_support::host_transport(process);
-        // Locked to the song only with a beat position to lock to.
-        let locked = transport.playing && transport.song_pos_beats.is_some();
-        if !locked {
-            inst.arp.end_all(0, &mut out);
-        }
-        let timeline = Timeline::new(transport, inst.sample_rate, inst.clock);
+        let swing = host_swing(Plugin::host_of(plugin), inst.swing_ext);
+        // A value that is no number plays straight.
+        let swing = Swing::STRAIGHT
+            .with_amount(swing.amount)
+            .and_then(|s| s.with_feel(swing.feel_ms))
+            .unwrap_or(Swing::STRAIGHT);
+        let timeline = Timeline::new(transport, inst.sample_rate, inst.clock, swing);
 
         // Every input event lands on a frame inside the block.
         let last = frame_count.saturating_sub(1);
@@ -309,14 +320,14 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
             .map(|t| t.max(cursor));
             let until = event_at.unwrap_or(frame_count);
-            if locked {
-                for frame in cursor..until {
-                    if inst.arp.has_sounding() {
-                        inst.arp.end_due(timeline.clock(frame), frame, &mut out);
-                    }
-                    if inst.arp.has_held() && timeline.starts_step(frame, settings.steps_per_beat) {
-                        let clock = timeline.clock(frame);
-                        inst.arp.step(&settings, clock, frame, &mut out);
+            for frame in cursor..until {
+                if inst.arp.has_sounding() {
+                    inst.arp.end_due(timeline.clock(frame), frame, &mut out);
+                }
+                if inst.arp.has_held() {
+                    let last = inst.arp.last_line();
+                    if let Some(at) = timeline.step_at(frame, settings.steps_per_beat, last) {
+                        inst.arp.step(&settings, at, frame, &mut out);
                     }
                 }
             }
@@ -359,9 +370,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 }
             }
         }
-        if locked {
-            inst.clock = timeline.clock(frame_count);
-        }
+        inst.clock = timeline.clock(frame_count);
         CLAP_PROCESS_CONTINUE
     })
 }

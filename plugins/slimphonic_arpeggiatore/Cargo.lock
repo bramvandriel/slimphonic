@@ -43,8 +43,13 @@ dependencies = [
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",
+ "swing",
  "xorshift",
 ]
+
+[[package]]
+name = "swing"
+version = "0.1.0"
 
 [[package]]
 name = "xorshift"
