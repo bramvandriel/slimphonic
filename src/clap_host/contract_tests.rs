@@ -167,10 +167,8 @@ unsafe fn flush_params(plugin_ptr: *const ClapPlugin, values: &[(u32, f64)]) {
         size: events_size,
         get: events_get,
     };
-    let out_events = ClapOutputEvents {
-        ctx: std::ptr::null_mut(),
-        try_push: out_events_try_push,
-    };
+    let out_context = OutputContext::discard();
+    let out_events = out_context.events();
     (params.flush)(plugin_ptr, &in_events, &out_events);
 }
 

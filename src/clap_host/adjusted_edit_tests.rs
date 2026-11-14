@@ -80,10 +80,8 @@ impl Rig {
             .param_id_at_index(0)
             .expect("param 0 has an id");
         let readouts = self.clap().readouts();
-        let out = ClapOutputEvents {
-            ctx: Arc::as_ptr(&readouts) as *mut c_void,
-            try_push: events::out_events_try_push,
-        };
+        let out_context = events::OutputContext::new(&readouts, None);
+        let out = out_context.events();
         let header = |size: usize| ClapEventHeader {
             size: size as u32,
             time: 0,

@@ -119,6 +119,9 @@ pub(crate) struct FakeState {
     pub note_dialects: std::sync::atomic::AtomicU32,
     /// The note-ports extension, when answered, declares no input port.
     pub no_note_input: AtomicBool,
+    /// The note-ports extension, when answered, also declares one note
+    /// output port (CLAP dialect): a MIDI effect, with `echo_notes` its output.
+    pub note_output: AtomicBool,
     /// Added to every output sample, as `f32` bits.
     pub tone: std::sync::atomic::AtomicU32,
     /// Records into `events_seen` (off by default: pushing allocates, which
@@ -755,7 +758,12 @@ static AUDIO_PORTS: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 unsafe extern "C" fn note_ports_count(plugin: *const ClapPlugin, is_input: bool) -> u32 {
-    u32::from(is_input && !state(plugin).no_note_input.load(Ordering::Relaxed))
+    let s = state(plugin);
+    u32::from(if is_input {
+        !s.no_note_input.load(Ordering::Relaxed)
+    } else {
+        s.note_output.load(Ordering::Relaxed)
+    })
 }
 unsafe extern "C" fn note_ports_get(
     plugin: *const ClapPlugin,
@@ -763,8 +771,19 @@ unsafe extern "C" fn note_ports_get(
     is_input: bool,
     info: *mut ClapNotePortInfo,
 ) -> bool {
-    if !is_input || index != 0 {
+    if index != 0 {
         return false;
+    }
+    if !is_input {
+        if !state(plugin).note_output.load(Ordering::Relaxed) {
+            return false;
+        }
+        let info = &mut *info;
+        info.id = 1;
+        info.supported_dialects = CLAP_NOTE_DIALECT_CLAP;
+        info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+        info.name[0] = 0;
+        return true;
     }
     let dialects = state(plugin).note_dialects.load(Ordering::Relaxed);
     let info = &mut *info;

@@ -621,6 +621,8 @@ fn the_audio_side_of_the_handshake_allocates_nothing() {
         ports: core.query_ports(),
         note_dialect: CLAP_NOTE_DIALECT_CLAP,
         has_note_port: false,
+        has_note_output: false,
+        notes_out: None,
         events: None,
     }));
     hs.phase.store(RESUME, Ordering::Release);

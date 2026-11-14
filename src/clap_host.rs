@@ -367,10 +367,8 @@ mod plugin_param_drift_tests {
     #[test]
     fn a_param_event_the_plugin_pushes_queues_that_param() {
         let readouts = Arc::new(crate::plugin_readouts::PluginReadouts::default());
-        let list = ClapOutputEvents {
-            ctx: Arc::as_ptr(&readouts) as *mut c_void,
-            try_push: out_events_try_push,
-        };
+        let context = OutputContext::new(&readouts, None);
+        let list = context.events();
         let mut event = ClapEventParamValue {
             header: ClapEventHeader {
                 size: std::mem::size_of::<ClapEventParamValue>() as u32,

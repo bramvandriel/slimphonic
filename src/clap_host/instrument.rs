@@ -480,10 +480,8 @@ impl crate::instrument::Instrument for ClapInstrument {
             size: events_size,
             get: events_get,
         };
-        let out_events = ClapOutputEvents {
-            ctx: Arc::as_ptr(&self.readouts) as *mut c_void,
-            try_push: out_events_try_push,
-        };
+        let out_context = OutputContext::new(&self.readouts, None);
+        let out_events = out_context.events();
 
         let transport_event = transport_event(transport);
 

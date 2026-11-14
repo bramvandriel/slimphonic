@@ -173,8 +173,9 @@ pub struct PluginReadouts {
     /// The last blocks' applied gain, for a panel's scrolling scope.
     gain_ring: GainRing,
     /// Where the note and MIDI events the plugin sends go (`note_out`). Unset in the app's
-    /// process, where they are dropped: plugin MIDI-out plugs its sink in here. A sandbox
-    /// child sets it to the ring that carries them back to the app.
+    /// process, where a CLAP effect with a note output collects them in its own list
+    /// (`Effect::take_notes`) instead. A sandbox child sets it to the ring that carries them
+    /// back to the app.
     note_out: std::sync::OnceLock<NoteOutSink>,
 }
 

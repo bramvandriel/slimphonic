@@ -115,6 +115,66 @@ pub fn sort_by_offset(log: &mut [TapEvent]) {
     }
 }
 
+/// A block's notes handed from one holder to the next on the audio thread
+/// (`Effect::take_notes`). Admitted by the log's rule (`note_input::admit` at
+/// `NOTE_OUT_CAPACITY`) and never past the storage it was built with, so a
+/// push never allocates; what it refuses is counted in `dropped`, for the
+/// reader to add to `DropoutCounters::midi_events_dropped`. `Default` holds
+/// nothing and refuses everything.
+#[derive(Default)]
+pub struct NoteList {
+    events: Vec<TapEvent>,
+    dropped: u32,
+}
+
+impl NoteList {
+    /// Storage for `NOTE_LOG_ROOM` events, allocated once.
+    pub fn preallocated() -> Self {
+        Self {
+            events: Vec::with_capacity(NOTE_LOG_ROOM),
+            dropped: 0,
+        }
+    }
+
+    /// Appends `event`, or counts it dropped when the list is full.
+    pub fn push(&mut self, event: TapEvent) {
+        let class = crate::note_input::class_of_tap(&event);
+        let fits = self.events.len() < self.events.capacity();
+        if fits && crate::note_input::admit(self.events.len(), NOTE_OUT_CAPACITY, class) {
+            self.events.push(event);
+        } else {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
+    pub fn events(&self) -> &[TapEvent] {
+        &self.events
+    }
+
+    /// Empties the events; the drop count stays until `take_dropped`.
+    pub fn clear(&mut self) {
+        self.events.clear();
+    }
+
+    /// Events refused since the last call.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
+    pub fn take_dropped(&mut self) -> u32 {
+        std::mem::take(&mut self.dropped)
+    }
+
+    /// Moves `other`'s events, put in time order, and its drop count onto
+    /// the end of this list, leaving `other` empty.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
+    pub fn append_from(&mut self, other: &mut NoteList) {
+        sort_by_offset(&mut other.events);
+        for event in other.events.drain(..) {
+            self.push(event);
+        }
+        self.dropped = self.dropped.saturating_add(other.take_dropped());
+    }
+}
+
 /// Forwards every note call to the instrument (when there is one) and
 /// appends it to the log. With no instrument (an empty slot, or its lock
 /// missed this block) the song's notes still reach the log, so a receiver

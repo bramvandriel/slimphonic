@@ -107,10 +107,8 @@ pub(super) unsafe fn flush_pending_param_changes(
         size: events_size,
         get: events_get,
     };
-    let out_events = ClapOutputEvents {
-        ctx: Arc::as_ptr(readouts) as *mut c_void,
-        try_push: out_events_try_push,
-    };
+    let out_context = OutputContext::new(readouts, None);
+    let out_events = out_context.events();
     ((*core.params_ext).flush)(core.plugin_ptr, &in_events, &out_events);
     params.commit(in_flight);
 }

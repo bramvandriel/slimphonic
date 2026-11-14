@@ -25,6 +25,10 @@ pub(super) struct RestartHandoff {
     pub(super) ports: PortBuffers,
     pub(super) note_dialect: u32,
     pub(super) has_note_port: bool,
+    pub(super) has_note_output: bool,
+    /// An effect's list for the notes it sends, built here when the restart
+    /// may have turned a note output on; the audio half swaps it in.
+    pub(super) notes_out: Option<crate::note_log::NoteList>,
     /// An effect's event list sized for its (new) note port, built here on
     /// the main thread so the audio half only swaps it in. An instrument's
     /// own list is always note-sized and ignores it.
@@ -57,6 +61,7 @@ impl ClapPluginCore {
                 let mut ports = self.query_ports();
                 let note_dialect = self.note_dialect();
                 let has_note_port = self.has_note_input();
+                let has_note_output = self.has_note_output();
                 if started {
                     self.warm_up(&mut ports, self.max_block);
                 }
@@ -68,6 +73,8 @@ impl ClapPluginCore {
                         ports,
                         note_dialect,
                         has_note_port,
+                        has_note_output,
+                        notes_out: has_note_output.then(crate::note_log::NoteList::preallocated),
                         events,
                     },
                     RestartResult {

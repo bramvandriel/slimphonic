@@ -3,7 +3,7 @@
 use super::note_events::push_tap_events;
 use super::*;
 use crate::note_input::NOTE_EVENT_ROOM;
-use crate::note_log::TapEvent;
+use crate::note_log::{NoteList, TapEvent};
 use crate::plugin_sleep::HeldNotes;
 
 /// The audio half of a hosted CLAP effect: non-interleaved per-port
@@ -34,6 +34,11 @@ pub struct ClapEffect {
     /// The notes `set_notes` was handed for the coming block; sent with it
     /// and cleared. Allocated once.
     notes: Vec<TapEvent>,
+    /// Whether the plugin declares a note output port (re-read on restart),
+    /// and the notes the last `process` collected from it, for `take_notes`.
+    /// Allocated once when it has one.
+    has_note_output: bool,
+    notes_out: NoteList,
     /// The notes sent and not yet ended: a plugin holding one does not
     /// sleep on a quiet input (`AudioSleep::after_block`).
     held: HeldNotes,
@@ -77,6 +82,10 @@ impl Effect for ClapEffect {
         let room = NOTE_EVENT_ROOM - self.notes.len();
         self.notes
             .extend_from_slice(&notes[..notes.len().min(room)]);
+    }
+
+    fn take_notes(&mut self, out: &mut NoteList) {
+        out.append_from(&mut self.notes_out);
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -135,6 +144,8 @@ impl Effect for ClapEffect {
         channels: usize,
         sample_rate: u32,
     ) {
+        // Only this call's notes are handed back.
+        self.notes_out.clear();
         // Not processing (stopped for a restart, or refused one): the
         // buffer passes through dry.
         if channels == 0 {
@@ -225,10 +236,11 @@ impl Effect for ClapEffect {
             size: events_size,
             get: events_get,
         };
-        let out_events = ClapOutputEvents {
-            ctx: Arc::as_ptr(&self.readouts) as *mut c_void,
-            try_push: out_events_try_push,
-        };
+        // Notes are collected only from a plugin that declares a note output, so an audio
+        // effect that happens to send some is not read as a MIDI effect.
+        let out_notes = self.has_note_output.then_some(&mut self.notes_out);
+        let out_context = OutputContext::new(&self.readouts, out_notes);
+        let out_events = out_context.events();
 
         // The CLAP transport event; `None` only before the first
         // `set_transport`.
@@ -311,6 +323,8 @@ impl ClapEffect {
         let ports = &mut self.ports;
         let note_dialect = &mut self.note_dialect;
         let has_note_port = &mut self.has_note_port;
+        let has_note_output = &mut self.has_note_output;
+        let notes_out = &mut self.notes_out;
         let pending_events = &mut self.pending_events;
         let sleep = &mut self.sleep;
         let readouts = &self.readouts;
@@ -321,6 +335,11 @@ impl ClapEffect {
                 std::mem::swap(ports, &mut handoff.ports);
                 *note_dialect = handoff.note_dialect;
                 *has_note_port = handoff.has_note_port;
+                *has_note_output = handoff.has_note_output;
+                // As the event list: the old one goes back to be freed on the GUI thread.
+                if let Some(list) = handoff.notes_out.as_mut() {
+                    std::mem::swap(notes_out, list);
+                }
                 // Sized on the GUI thread for the port the restart may have
                 // turned on; the old list goes back to be freed there.
                 if let Some(events) = handoff.events.as_mut() {
@@ -353,6 +372,13 @@ impl ClapEffect {
     /// can be routed to it.
     pub fn has_note_port(&self) -> bool {
         self.has_note_port
+    }
+
+    /// Whether the plugin declares a note output port, whose notes
+    /// `take_notes` hands back.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
+    pub fn has_note_output(&self) -> bool {
+        self.has_note_output
     }
 
     pub fn context_menu_supported(&self) -> bool {
@@ -481,6 +507,7 @@ pub(super) unsafe fn effect_from_core(
     let ports = core.take_ports();
     let note_dialect = core.note_dialect();
     let has_note_port = core.has_note_input();
+    let has_note_output = core.has_note_output();
     let core = Arc::new(core);
     let effect = ClapEffect {
         main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
@@ -488,6 +515,12 @@ pub(super) unsafe fn effect_from_core(
         ports,
         pending_events: effect_event_list(params.len(), has_note_port),
         notes: Vec::with_capacity(NOTE_EVENT_ROOM),
+        has_note_output,
+        notes_out: if has_note_output {
+            NoteList::preallocated()
+        } else {
+            NoteList::default()
+        },
         held: HeldNotes::default(),
         in_flight: params.in_flight(),
         params,

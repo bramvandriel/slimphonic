@@ -324,6 +324,17 @@ impl ClapPluginCore {
         }
     }
 
+    /// Whether the plugin declares a note output port (`clap.note-ports`): a
+    /// MIDI effect whose notes the host collects. `[main-thread]`.
+    pub(super) fn has_note_output(&self) -> bool {
+        // SAFETY: main thread; the plugin pointer lives as long as `self`.
+        unsafe {
+            let plugin = &*self.plugin_ptr;
+            query_ext::<ClapPluginNotePorts>(plugin, self.plugin_ptr, CLAP_EXT_NOTE_PORTS)
+                .is_some_and(|ext| ((*ext).count)(self.plugin_ptr, false) > 0)
+        }
+    }
+
     /// The audio ports' names, inputs then outputs. `[main-thread]`.
     #[cfg(test)]
     pub(super) fn audio_port_names(&self) -> Vec<String> {
@@ -653,10 +664,8 @@ impl ClapPluginCore {
             size: events_size,
             get: events_get,
         };
-        let out_events = ClapOutputEvents {
-            ctx: Arc::as_ptr(readouts) as *mut c_void,
-            try_push: out_events_try_push,
-        };
+        let out_context = OutputContext::new(readouts, None);
+        let out_events = out_context.events();
         unsafe { ((*self.params_ext).flush)(self.plugin_ptr, &in_events, &out_events) };
     }
 }
@@ -1070,10 +1079,8 @@ pub(super) unsafe fn process_silent_block(
         size: events_size,
         get: events_get,
     };
-    let out_events = ClapOutputEvents {
-        ctx: std::ptr::null_mut(),
-        try_push: out_events_try_push,
-    };
+    let out_context = OutputContext::discard();
+    let out_events = out_context.events();
     let transport = ClapEventTransport {
         header: ClapEventHeader {
             size: std::mem::size_of::<ClapEventTransport>() as u32,

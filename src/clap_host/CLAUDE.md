@@ -39,7 +39,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/mini_curve.rs` | `clap.mini-curve-display/3`: host hints (`axis_hints`) and `MiniCurve`, the curve a plugin renders for its slot. |
 | `clap_host/mini_curve_tests.rs` | Test-only: `clap.mini-curve-display/3`, host side, proven with `fake_plugin`. |
 | `clap_host/note_events.rs` | Notes, note expressions and raw MIDI as CLAP input events, shared by the instrument and an effect with a note port (`push_tap_events`). |
-| `clap_host/effect_notes_tests.rs` | Test-only: notes into a CLAP effect with a note port, against `fake_plugin`: offsets, wake from sleep, no port, MIDI dialect. |
+| `clap_host/effect_notes_tests.rs` | Test-only: notes into a CLAP effect with a note port, against `fake_plugin`: offsets, wake from sleep, no port, MIDI dialect; and back out of one with a note output (`take_notes`): offsets, taken once, no port, the full list, the param path beside it. |
 | `clap_host/params.rs` | CLAP param delivery on `ParamMirror` (`push_param_changes`, `control_meta`) and the rule for adopting the plugin's own changes. |
 | `clap_host/plugin_core.rs` | `ClapPluginCore`, one hosted instance shared by both halves: load, activation, warm-up block, state output, context menu. |
 | `clap_host/port_channel_tests.rs` | Test-only: mono and stereo ports against the track stream through the real host (`plugin_channels`, the shared rule), with `fake_plugin`. |
@@ -173,6 +173,13 @@ wrapper bar offers it now; it waits for a Browser preset drop or picker.
   effect"): converted by `note_events.rs` after the params and before the
   sleep decision, its event list sized for them, its `HeldNotes` keeping it
   awake while a note is held.
+- **Notes out of an effect** (`Effect::take_notes`, `has_note_output`, re-read through the
+  restart handoff with its list): `out_events_try_push`'s `ctx` is an `events::OutputContext`
+  built on the stack per `process`/`flush` call, the readouts plus, for an effect whose
+  `clap.note-ports` declares an output, the slot's preallocated `note_log::NoteList`. A note
+  goes to that list and to `PluginReadouts::note_out` (the sandbox child's sink); a full list
+  drops and counts (`NoteList::take_dropped`). Every other site passes no list, or
+  `OutputContext::discard()`.
 - **A plugin that says so sleeps** (`clap_host/sleep.rs`, `AudioSleep`
   in each audio half; the rules are `plugin_sleep.rs`, see
   `docs/plugin-hosting.md`, "Sleeping plugins"). After each block the

@@ -190,6 +190,12 @@ pub trait Effect: Send {
     /// the audio (`note_input`). Default: ignored. A plugin with a note
     /// port converts them and sends them with the block.
     fn set_notes(&mut self, _notes: &[crate::note_log::TapEvent]) {}
+    /// Audio thread, after `process`: appends to `out` the notes that call
+    /// produced (a plugin with a note output: an arpeggiator), offsets
+    /// relative to its block, in time order, and empties the slot's own list.
+    /// Default: no notes.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
+    fn take_notes(&mut self, _out: &mut crate::note_log::NoteList) {}
     /// Downcast to the concrete type for format-specific calls.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     /// Audio thread, in a block where `process` isn't called (a bypassed
