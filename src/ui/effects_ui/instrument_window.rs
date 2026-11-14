@@ -708,7 +708,7 @@ impl SlimphonicApp {
         let meter = self.time_sig();
         // For the wrapper's alphanumeric-keys-to-DAW passthrough.
         let keyboard_as_midi_enabled = self.computer_keys.keyboard_as_midi_enabled;
-        let keyboard_layout = self.computer_keys.keyboard;
+        let keyboard_layout = self.keyboard_layout();
         // `inner_rect`, not `outer_rect`, for the drag-position math below:
         // `outer_rect` includes the window manager's decorations (egui's
         // doc on `ViewportInfo::outer_rect`), while `hover_pos()` and every

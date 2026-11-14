@@ -683,11 +683,12 @@ impl SlimphonicApp {
             self.computer_keys.effect_wrapper_note_targets = targets;
         }
         if !self.computer_keys.effect_wrapper_note_targets.is_empty() {
+            let layout = self.keyboard_layout();
             play_grabbed_keys(
                 ctx,
                 &mut self.computer_keys.effect_wrapper_held_notes,
                 notes,
-                self.computer_keys.keyboard,
+                layout,
                 self.midi.keyboard(),
             );
         }

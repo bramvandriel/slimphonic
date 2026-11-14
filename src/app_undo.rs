@@ -171,6 +171,7 @@ pub(crate) struct SongSettings {
     pub master_pan: f32,
     pub declick_clip_edges: bool,
     pub swing: crate::swing::Swing,
+    pub key: crate::midi_clip::NoteKey,
 }
 
 /// Which value a knob gesture changed.
@@ -591,6 +592,7 @@ impl SlimphonicApp {
             master_pan: self.master_pan,
             declick_clip_edges: self.declick_clip_edges,
             swing: self.swing,
+            key: self.key,
         }
     }
 
@@ -968,6 +970,7 @@ impl SlimphonicApp {
         self.master_pan = song.master_pan;
         self.declick_clip_edges = song.declick_clip_edges;
         self.swing = song.swing;
+        self.key = song.key;
         if meter_changed {
             self.rerender_generators();
         }
@@ -2321,6 +2324,42 @@ mod song_settings_tests {
         assert_eq!(app.swing, crate::swing::Swing::STRAIGHT);
         app.redo();
         assert_eq!(app.swing.amount, 70.0);
+    }
+
+    #[test]
+    fn a_key_pick_is_one_undo_step_that_marks_unsaved_and_undo_restores_the_old_key() {
+        use crate::computer_keyboard::{KeyboardScale, DEFAULT_KEY};
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app();
+            let mut layout = app.keyboard_layout();
+            (layout.root, layout.scale) = (9, KeyboardScale::Dorian);
+            app.set_keyboard_layout(layout);
+            assert_eq!(app.undo.undo_stack.len(), 1);
+            assert!(app.has_unsaved_work());
+            app.undo();
+            assert_eq!(app.key, DEFAULT_KEY);
+            app.redo();
+            assert_eq!(app.key, (9, KeyboardScale::Dorian));
+        });
+    }
+
+    #[test]
+    fn an_octave_or_spelling_change_writes_settings_and_takes_no_undo_step() {
+        use crate::computer_keyboard::{NoteSpelling, DEFAULT_KEY};
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app();
+            let mut layout = app.keyboard_layout();
+            (layout.low_octave, layout.spelling) = (2, NoteSpelling::ByKey);
+            app.set_keyboard_layout(layout);
+            assert!(app.undo.undo_stack.is_empty());
+            assert!(!app.has_unsaved_work());
+            assert_eq!(app.key, DEFAULT_KEY);
+            assert_eq!(
+                crate::settings::load_keyboard_layout(),
+                (2, NoteSpelling::ByKey)
+            );
+            assert_eq!(app.keyboard_layout(), layout);
+        });
     }
 
     #[test]

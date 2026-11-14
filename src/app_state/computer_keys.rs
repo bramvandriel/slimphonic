@@ -14,7 +14,11 @@ pub(crate) struct ComputerKeys {
     /// off") -- never persisted, so this is the value every session
     /// actually starts at, not just the first one.
     pub(crate) keyboard_as_midi_enabled: bool,
-    pub(crate) keyboard: computer_keyboard::KeyboardLayout,
+    /// The octave the `Z` row starts in and how notes are spelt: this machine's half of
+    /// the layout, kept in `settings.json`. The root and scale are the project's key
+    /// (`SlimphonicApp::keyboard_layout` joins the two).
+    pub(crate) low_octave: u8,
+    pub(crate) spelling: computer_keyboard::NoteSpelling,
     /// The keys sounding a note (`computer_keyboard::HeldKeys`). Never
     /// persisted.
     pub(crate) keyboard_held_notes: computer_keyboard::HeldKeys,
@@ -34,10 +38,11 @@ pub(crate) struct ComputerKeys {
 }
 
 impl ComputerKeys {
-    pub(crate) fn new(layout: computer_keyboard::KeyboardLayout) -> Self {
+    pub(crate) fn new((low_octave, spelling): (u8, computer_keyboard::NoteSpelling)) -> Self {
         Self {
             keyboard_as_midi_enabled: true,
-            keyboard: layout,
+            low_octave,
+            spelling,
             keyboard_held_notes: Default::default(),
             keyboard_feed: Default::default(),
             effect_wrapper_held_notes: Default::default(),

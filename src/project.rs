@@ -41,6 +41,8 @@ pub struct ProjectFile {
     /// Defaulted, so a song saved before swing opens straight.
     #[serde(default = "default_swing")]
     pub swing: f32,
+    /// The project's key; a file without it is D minor (`computer_keyboard::DEFAULT_KEY`).
+    pub key: Option<KeyData>,
     /// Defaulted: the songs saved before the count-in rows and the follow
     /// mode existed lack both (the one reason for a default here).
     #[serde(default)]
@@ -74,6 +76,15 @@ pub struct ProjectFile {
     /// Hardware CCs bound to parameters (`midi_links.rs`).
     #[serde(default)]
     pub links: Vec<ControllerLinkData>,
+}
+
+/// The project's key as saved: the root as a pitch class (0 = C .. 11 = B) and the scale by
+/// its settings id (`StoredId`, e.g. `"natural_minor"`). Checked on load (`song_key_from_data`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct KeyData {
+    /// Wider than a pitch class, so a hand-edited 12 or -1 is reported, not a failed load.
+    pub root: i64,
+    pub scale: String,
 }
 
 /// The count-in choices as saved (`app_follow::CountIn`).
@@ -1673,6 +1684,10 @@ mod tests {
             snap_enabled: false,
             declick_clip_edges: false,
             swing: 62.0,
+            key: Some(KeyData {
+                root: 9,
+                scale: "dorian".to_string(),
+            }),
             count_in: CountInData {
                 on_record: false,
                 on_play: true,
@@ -1897,6 +1912,13 @@ mod tests {
         assert_eq!(read_back.project_name, "Test Song");
         assert_eq!(read_back.time_sig_num, 3);
         assert_eq!(read_back.swing, 62.0);
+        assert_eq!(
+            read_back.key,
+            Some(KeyData {
+                root: 9,
+                scale: "dorian".to_string()
+            })
+        );
         // A song saved before swing existed opens straight.
         let mut json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap())

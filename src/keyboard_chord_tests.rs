@@ -123,9 +123,7 @@ fn key(key: Key, pressed: bool, repeat: bool) -> egui::Event {
 
 fn notes(rig: &Rig, keys: &[Key]) -> Vec<u8> {
     keys.iter()
-        .map(|k| {
-            computer_keyboard::note_for_physical_key(*k, rig.app.computer_keys.keyboard).unwrap()
-        })
+        .map(|k| computer_keyboard::note_for_physical_key(*k, rig.app.keyboard_layout()).unwrap())
         .collect()
 }
 

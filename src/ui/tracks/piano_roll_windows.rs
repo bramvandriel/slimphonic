@@ -122,7 +122,8 @@ impl SlimphonicApp {
         };
         // A generator editor's context, worked out here because the loop below holds the
         // library: the colour of the track placing it and where the song is in its content.
-        let note_key = self.computer_keys.keyboard.note_key();
+        let note_key = self.keyboard_layout().note_key();
+        let low_octave = self.computer_keys.low_octave;
         let generator_ctxs: std::collections::HashMap<u64, generator_ui::GeneratorPanelCtx<'_>> =
             self.midi_library
                 .iter()
@@ -301,8 +302,8 @@ impl SlimphonicApp {
                         editor_time_map.get(&midi_id).copied().unwrap_or_default(),
                         automation_library,
                         &note_name_overrides,
-                        self.computer_keys.keyboard.low_octave,
-                        self.computer_keys.keyboard.note_key(),
+                        low_octave,
+                        note_key,
                         snap_enabled,
                         |note| lit.iter().any(|h| h.is_note_active(note)),
                         move |pitch, vel| {

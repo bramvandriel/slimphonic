@@ -657,11 +657,9 @@ mod gui_scale {
         let organ = app.add_empty_instrument_track();
         app.selection = crate::Selection::single(app.tracks[piano].id);
         app.midi.set_routes(app.live_routes());
-        let note = crate::computer_keyboard::note_for_physical_key(
-            egui::Key::Z,
-            app.computer_keys.keyboard,
-        )
-        .unwrap();
+        let note =
+            crate::computer_keyboard::note_for_physical_key(egui::Key::Z, app.keyboard_layout())
+                .unwrap();
 
         effect_keys(&mut app, 1.0, true, &[(egui::Key::Z, true)]);
         assert_eq!(

@@ -1307,9 +1307,7 @@ pub(super) mod drop_below_tracks_tests {
     fn a_dropped_template_places_a_new_generator_clip_as_one_closed_undo_step() {
         let kind = crate::midi_generator::GeneratorKind::Schrittmacher;
         let mut app = app();
-        // D with the Minor (Aeolian) scale: the Z key plays D4, the bottom row's note.
-        app.computer_keys.keyboard.root = 2;
-        app.computer_keys.keyboard.scale = crate::computer_keyboard::KeyboardScale::NaturalMinor;
+        // A new project is in D minor: the Z key plays D4, the bottom row's note.
         let idx = app.add_empty_instrument_track();
         let undo_depth = app.undo.undo_stack.len();
         app.drop_on_track(idx, DragPayload::NewGenerator(kind), 6.1, true);

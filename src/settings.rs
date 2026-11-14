@@ -55,14 +55,9 @@ struct SettingsFile {
     /// mtime.
     #[serde(default)]
     recent_projects: Vec<String>,
-    /// The computer-keyboard-as-MIDI root/scale
-    /// (`plans/20260923.ComputerKeyboardAsMidi.md`). The on/off toggle
-    /// itself is deliberately never persisted here -- see
-    /// `SlimphonicApp::keyboard_as_midi_enabled`'s own doc comment.
-    #[serde(default)]
-    keyboard_root: Option<u8>,
-    #[serde(default)]
-    keyboard_scale: Option<String>,
+    /// The computer keyboard's octave and spelling, this machine's half of the layout
+    /// (`plans/20260923.ComputerKeyboardAsMidi.md`); the root and scale are the project's
+    /// key. The on/off toggle is never persisted (`ComputerKeys::keyboard_as_midi_enabled`).
     /// The octave the Z row starts in; missing means 4.
     #[serde(default)]
     keyboard_low_octave: Option<u8>,
@@ -1274,41 +1269,31 @@ pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Resul
     })
 }
 
-/// The remembered computer-keyboard layout, if a root was ever saved. A field this version
-/// cannot read (an unknown scale or spelling) takes its default and is reported, keeping the
-/// others; a file without the octave loads 4.
-pub(crate) fn load_keyboard_layout() -> Option<crate::computer_keyboard::KeyboardLayout> {
+/// The remembered computer-keyboard octave and spelling, each defaulted on its own: a file
+/// without the octave loads 4, one without the spelling (or with one this version cannot
+/// read, reported) loads plain names.
+pub(crate) fn load_keyboard_layout() -> (u8, crate::computer_keyboard::NoteSpelling) {
     let file = read_settings_or_default();
-    let defaults = crate::computer_keyboard::KeyboardLayout::default();
-    let mut layout = crate::computer_keyboard::KeyboardLayout {
-        root: file.keyboard_root?,
-        scale: stored_choice(
-            "keyboard_scale",
-            file.keyboard_scale.as_deref(),
-            defaults.scale,
-        ),
-        spelling: stored_choice(
-            "keyboard_note_spelling",
-            file.keyboard_note_spelling.as_deref(),
-            defaults.spelling,
-        ),
-        ..defaults
-    };
+    let mut layout = crate::computer_keyboard::KeyboardLayout::default();
     if let Some(octave) = file.keyboard_low_octave {
         layout.set_low_octave(octave);
     }
-    Some(layout)
+    let spelling = stored_choice(
+        "keyboard_note_spelling",
+        file.keyboard_note_spelling.as_deref(),
+        layout.spelling,
+    );
+    (layout.low_octave, spelling)
 }
 
-/// Saves the computer-keyboard layout, leaving other settings untouched.
+/// Saves the computer keyboard's octave and spelling, leaving other settings untouched.
 pub(crate) fn save_keyboard_layout(
-    layout: crate::computer_keyboard::KeyboardLayout,
+    low_octave: u8,
+    spelling: crate::computer_keyboard::NoteSpelling,
 ) -> Result<(), String> {
     save(WriteKind::User, |file| {
-        file.keyboard_root = Some(layout.root);
-        file.keyboard_scale = Some(layout.scale.id().to_string());
-        file.keyboard_low_octave = Some(layout.low_octave);
-        file.keyboard_note_spelling = Some(layout.spelling.id().to_string());
+        file.keyboard_low_octave = Some(low_octave);
+        file.keyboard_note_spelling = Some(spelling.id().to_string());
     })
 }
 
@@ -1670,28 +1655,38 @@ mod tests {
     }
 
     #[test]
-    fn missing_computer_keyboard_settings_loads_as_none() {
+    fn missing_computer_keyboard_settings_load_octave_4_and_plain_names() {
         with_temp_config_home(|| {
-            assert_eq!(load_keyboard_layout(), None);
+            assert_eq!(
+                load_keyboard_layout(),
+                (4, crate::computer_keyboard::NoteSpelling::Plain)
+            );
         });
     }
 
     #[test]
-    fn computer_keyboard_layout_round_trips_for_every_scale() {
+    fn the_computer_keyboard_octave_and_spelling_round_trip() {
+        use crate::computer_keyboard::NoteSpelling;
         with_temp_config_home(|| {
-            for scale in crate::computer_keyboard::KeyboardScale::ALL {
-                let layout = crate::computer_keyboard::KeyboardLayout {
-                    root: 3,
-                    scale,
-                    low_octave: 2,
-                    spelling: crate::computer_keyboard::NoteSpelling::ByKey,
-                };
-                save_keyboard_layout(layout).expect("save should succeed");
-                assert_eq!(load_keyboard_layout(), Some(layout));
+            for saved in [(2, NoteSpelling::ByKey), (5, NoteSpelling::Plain)] {
+                save_keyboard_layout(saved.0, saved.1).expect("save should succeed");
+                assert_eq!(load_keyboard_layout(), saved);
             }
-            let plain = crate::computer_keyboard::KeyboardLayout::default();
-            save_keyboard_layout(plain).expect("save should succeed");
-            assert_eq!(load_keyboard_layout(), Some(plain));
+        });
+    }
+
+    #[test]
+    fn the_settings_file_holds_no_keyboard_root_or_scale() {
+        with_temp_config_home(|| {
+            save_keyboard_layout(3, crate::computer_keyboard::NoteSpelling::ByKey)
+                .expect("save should succeed");
+            let text = std::fs::read_to_string(settings_dir().unwrap().join("settings.json"))
+                .expect("the settings file is written");
+            assert!(text.contains("keyboard_low_octave"), "{text}");
+            assert!(
+                !text.contains("keyboard_root") && !text.contains("keyboard_scale"),
+                "{text}"
+            );
         });
     }
 
@@ -1724,24 +1719,16 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_keyboard_scale_keeps_the_rest_of_the_layout() {
+    fn a_bad_keyboard_spelling_keeps_the_octave() {
         with_temp_config_home(|| {
-            write_settings_text(
-                r#"{"keyboard_root": 5, "keyboard_scale": "blues", "keyboard_low_octave": 3,
-                    "keyboard_note_spelling": "by_key"}"#,
-            );
-            let layout = load_keyboard_layout().expect("the root is present");
-            let defaults = crate::computer_keyboard::KeyboardLayout::default();
-            assert_eq!(layout.root, 5);
-            assert_eq!(layout.low_octave, 3);
+            write_settings_text(r#"{"keyboard_low_octave": 3, "keyboard_note_spelling": "fancy"}"#);
             assert_eq!(
-                layout.spelling,
-                crate::computer_keyboard::NoteSpelling::ByKey
+                load_keyboard_layout(),
+                (3, crate::computer_keyboard::NoteSpelling::Plain)
             );
-            assert_eq!(layout.scale, defaults.scale);
             let notices = with_notices(|n| n.startup.clone());
             assert!(
-                notices.iter().any(|n| n.contains("keyboard_scale")),
+                notices.iter().any(|n| n.contains("keyboard_note_spelling")),
                 "{notices:?}"
             );
         });
@@ -1782,15 +1769,11 @@ mod tests {
     #[test]
     fn a_keyboard_settings_file_without_an_octave_loads_octave_4() {
         with_temp_config_home(|| {
-            let dir = settings_dir().unwrap();
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(
-                dir.join("settings.json"),
-                r#"{"keyboard_root": 5, "keyboard_scale": "major"}"#,
-            )
-            .unwrap();
-            let layout = load_keyboard_layout().expect("root and scale are present");
-            assert_eq!((layout.root, layout.low_octave), (5, 4));
+            write_settings_text(r#"{"keyboard_note_spelling": "by_key"}"#);
+            assert_eq!(
+                load_keyboard_layout(),
+                (4, crate::computer_keyboard::NoteSpelling::ByKey)
+            );
         });
     }
 

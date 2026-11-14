@@ -99,6 +99,7 @@ Paths are relative to `src/`.
 | `app_project_io/plugin_state_round_trip_tests.rs` | Test-only: every format's saved plugin state through one project file. |
 | `app_project_io/saved_state_tests.rs` | Test-only: a missing or corrupt plugin state file is one load warning. |
 | `app_project_io/tempo_range_tests.rs` | Test-only: a song tempo outside `TEMPO_RANGE` (or NaN) loads clamped with one warning line. |
+| `app_project_io/song_key_tests.rs` | Test-only: the project's key round-trips, defaults to D minor, and a bad root or scale warns once. |
 | `app_project_io/clip_mode_tests.rs` | Test-only: an automation clip's `domain` and `mode` round trip; a clip without or with an unknown one is reported and dropped with its placements. |
 | `app_project_io/sample_clip_fields_tests.rs` | Test-only: sample-clip fields through a project file. |
 | `app_project_io/missing_plugin_tests.rs` | Test-only: a project opened where its plugins are not installed: slots stay, save back unchanged, links kept. |

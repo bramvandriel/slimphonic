@@ -559,6 +559,40 @@ fn song_tempo_from_data(bpm: f32, warnings: &mut LoadWarnings) -> f32 {
     fixed
 }
 
+/// The project's key from a file: none is D minor. A root outside 0 to 11 becomes D and an
+/// unknown scale Natural minor, each reported once, the other half kept.
+fn song_key_from_data(
+    data: Option<&project::KeyData>,
+    warnings: &mut LoadWarnings,
+) -> crate::midi_clip::NoteKey {
+    use crate::settings::StoredId;
+    let (default_root, default_scale) = crate::computer_keyboard::DEFAULT_KEY;
+    let Some(data) = data else {
+        return crate::computer_keyboard::DEFAULT_KEY;
+    };
+    let root = u8::try_from(data.root)
+        .ok()
+        .filter(|root| *root < 12)
+        .unwrap_or_else(|| {
+            warnings.push(format!(
+                "The key's root {} is not a pitch class (0 to 11); using {}.",
+                data.root,
+                crate::midi_clip::NOTE_NAMES[default_root as usize]
+            ));
+            default_root
+        });
+    let scale =
+        crate::computer_keyboard::KeyboardScale::from_id(&data.scale).unwrap_or_else(|| {
+            warnings.push(format!(
+                "The key's scale \"{}\" is unknown; using {}.",
+                data.scale,
+                default_scale.name()
+            ));
+            default_scale
+        });
+    (root, scale)
+}
+
 /// A saved Track input names its source by the id it was saved under; `load` maps it onto the
 /// session's id once every track exists.
 pub(crate) fn audio_input_from_data(data: project::AudioInputData) -> Option<AudioInputBinding> {
@@ -793,6 +827,7 @@ impl SlimphonicApp {
         self.snap_enabled = true;
         self.declick_clip_edges = true;
         self.swing = crate::swing::Swing::STRAIGHT;
+        self.key = crate::computer_keyboard::DEFAULT_KEY;
         self.count_in = Default::default();
         self.tracks_view.follow = Default::default();
         self.tracks_view.follow_animation = None;
@@ -904,6 +939,7 @@ impl SlimphonicApp {
                 project_file.swing, self.swing.amount
             ));
         }
+        self.key = song_key_from_data(project_file.key.as_ref(), &mut warnings);
         self.count_in = crate::app_follow::CountIn {
             on_record: project_file.count_in.on_record,
             on_play: project_file.count_in.on_play,
@@ -2533,6 +2569,10 @@ impl SlimphonicApp {
             snap_enabled: self.snap_enabled,
             declick_clip_edges: self.declick_clip_edges,
             swing: self.swing.amount,
+            key: Some(project::KeyData {
+                root: self.key.0.into(),
+                scale: crate::settings::StoredId::id(self.key.1).to_string(),
+            }),
             count_in: project::CountInData {
                 on_record: self.count_in.on_record,
                 on_play: self.count_in.on_play,
@@ -3030,6 +3070,9 @@ mod sample_clip_fields_tests;
 
 #[cfg(test)]
 mod tempo_range_tests;
+
+#[cfg(test)]
+mod song_key_tests;
 
 #[cfg(test)]
 mod clip_mode_tests;

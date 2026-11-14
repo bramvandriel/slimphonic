@@ -134,8 +134,13 @@ const ROW_HIGH: [Key; 10] = [
     Key::P,
 ];
 
+/// A new project's key, and the key of a project file that names none: D minor.
+pub(crate) const DEFAULT_KEY: crate::midi_clip::NoteKey = (2, KeyboardScale::NaturalMinor);
+
 /// What the keyboard rows play: the root (pitch class, 0=C..11=B), the
-/// scale, and the octave the `Z` row starts in (C4 = MIDI 60).
+/// scale, and the octave the `Z` row starts in (C4 = MIDI 60). The root and
+/// scale are the project's key; the octave and spelling are this machine's
+/// (`SlimphonicApp::keyboard_layout`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct KeyboardLayout {
     pub root: u8,

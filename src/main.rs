@@ -1314,6 +1314,9 @@ struct SlimphonicApp {
     declick_clip_edges: bool,
     /// The project's swing (`swing.rs`), played on every MIDI note; a song setting.
     swing: swing::Swing,
+    /// The project's key, root and scale (D minor in a new project): a song setting. The
+    /// computer keyboard plays in it (`keyboard_layout`).
+    key: midi_clip::NoteKey,
     computer_keys: app_state::ComputerKeys,
     master_volume: f32,
     master_pan: f32,
@@ -1559,7 +1562,7 @@ impl SlimphonicApp {
         audio_error: Option<String>,
         command_line: app_command_line::CommandLine,
     ) -> Self {
-        let preferred_keyboard_layout = settings::load_keyboard_layout();
+        let keyboard_octave_and_spelling = settings::load_keyboard_layout();
         // The control scheme is read everywhere through `controls::current()`;
         // installed once here, then by the Controls dialog on each change.
         controls::set_current(settings::load_controls());
@@ -1613,9 +1616,8 @@ impl SlimphonicApp {
             snap_enabled: true,
             declick_clip_edges: true,
             swing: swing::Swing::STRAIGHT,
-            computer_keys: app_state::ComputerKeys::new(
-                preferred_keyboard_layout.unwrap_or_default(),
-            ),
+            key: computer_keyboard::DEFAULT_KEY,
+            computer_keys: app_state::ComputerKeys::new(keyboard_octave_and_spelling),
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
             tempo_drag_open: false,
@@ -1759,6 +1761,33 @@ impl SlimphonicApp {
         }
     }
 
+    /// The computer keyboard's layout: the project's key over this machine's octave and
+    /// spelling. The one reader of the two halves.
+    pub(crate) fn keyboard_layout(&self) -> computer_keyboard::KeyboardLayout {
+        let (root, scale) = self.key;
+        computer_keyboard::KeyboardLayout {
+            root,
+            scale,
+            low_octave: self.computer_keys.low_octave,
+            spelling: self.computer_keys.spelling,
+        }
+    }
+
+    /// Takes the layout the Top menu's picker left: a new root or scale is the project's
+    /// key (one undo step), a new octave or spelling goes to `settings.json` alone.
+    pub(crate) fn set_keyboard_layout(&mut self, layout: computer_keyboard::KeyboardLayout) {
+        if (layout.root, layout.scale) != self.key {
+            let before = self.song_settings();
+            self.key = (layout.root, layout.scale);
+            self.push_song_step(edit_history::GestureEdge::Instant, before);
+        }
+        let machine = (layout.low_octave, layout.spelling);
+        if machine != (self.computer_keys.low_octave, self.computer_keys.spelling) {
+            (self.computer_keys.low_octave, self.computer_keys.spelling) = machine;
+            let _ = settings::save_keyboard_layout(layout.low_octave, layout.spelling);
+        }
+    }
+
     /// The computer keyboard as MIDI: the key events every window fed
     /// this frame (`KeyboardFeed`) become note-ons, and graced releases
     /// become note-offs. Runs once per frame, after the main window and
@@ -1797,10 +1826,8 @@ impl SlimphonicApp {
             let now = feed.time;
             for fed in &feed.events {
                 if fed.pressed && !fed.repeat && !fed.chord {
-                    let note = computer_keyboard::note_for_physical_key(
-                        fed.key,
-                        self.computer_keys.keyboard,
-                    );
+                    let note =
+                        computer_keyboard::note_for_physical_key(fed.key, self.keyboard_layout());
                     if let Some(note) = self.computer_keys.keyboard_held_notes.press(fed.key, note)
                     {
                         self.midi.keyboard().note_on(note, 100);
