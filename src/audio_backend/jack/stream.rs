@@ -11,16 +11,17 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::api::{self, JackApi, JackPort, PORT_IS_INPUT, PORT_IS_PHYSICAL};
 use super::client::Client;
 use super::input::JackInputs;
 use super::output::JackOutputs;
-use super::ports::{links_to_restore, playback_targets, LinkSnapshot};
+use super::ports::{links_to_restore, outputs_lost, playback_targets, remembered, LinkSnapshot};
 use crate::audio_backend::worker_context::{CallbackPriority, WorkerContext, WorkerContextKind};
 use crate::audio_backend::{
-    AudioStream, ExtraOutput, ExtraOutputsError, FrameClock, Process, StreamEvents, StreamFormat,
+    AudioStream, ExtraOutput, ExtraOutputsError, FrameClock, OutputLinks, Process, Relink,
+    StreamEvents, StreamFormat,
 };
 use crate::lock::LockIgnorePoison;
 
@@ -217,7 +218,8 @@ impl JackStream {
         unsafe { &*self.state.as_ptr() }
     }
 
-    /// Records the links on our ports into the backend's memory. Before every deactivate.
+    /// Records the links on our ports into the backend's memory. Before every deactivate. A
+    /// stream whose links were lost leaves the memory as it was (`ports::remembered`).
     fn remember_links(&mut self) {
         if !self.active || self.shared().dead.load(Ordering::Acquire) {
             return;
@@ -230,54 +232,74 @@ impl JackStream {
                 taken.push((i, other));
             }
         }
-        *self.links.lock_ignore_poison() = Some(LinkSnapshot(taken));
+        let mut memory = self.links.lock_ignore_poison();
+        *memory = remembered(memory.take(), LinkSnapshot(taken));
     }
 
-    /// Links our ports as `links_to_restore` says. A refused connect is retried for 2 s (the
-    /// server must have seen the new port); a target that never takes is skipped, named.
+    /// Links our ports as `links_to_restore` says, retrying a refused link for 2 s (the
+    /// server must have seen the new port). On `start`.
     pub(super) fn connect_links(&self) {
+        self.link_outputs(Duration::from_secs(2));
+    }
+
+    /// One pass over the links `links_to_restore` plans, each refused link retried until
+    /// `wait` has passed; a target that left (an unplugged device) is skipped at once, named.
+    fn link_outputs(&self, wait: Duration) -> Relink {
         let st = self.state();
         let default = playback_targets(
             &|name| api::port_exists(st.api, st.client, name),
             &api::port_list(st.api, st.client, PORT_IS_INPUT | PORT_IS_PHYSICAL),
         );
-        // One listing before the loop: a target that left since the snapshot (an unplugged
-        // device) is skipped at once instead of retried for 2 s. A name the listing shows in
-        // another form still resolves by name.
+        // One listing for every target. A name the listing shows in another form still
+        // resolves by name.
         let listed = api::port_list(st.api, st.client, PORT_IS_INPUT);
+        let present = |target: &[u8]| {
+            listed.iter().any(|(name, _)| name == target)
+                || std::str::from_utf8(target)
+                    .is_ok_and(|name| api::port_exists(st.api, st.client, name))
+        };
         let snapshot = self.links.lock_ignore_poison().clone();
-        for (i, target) in links_to_restore(snapshot.as_ref(), &default) {
-            let Some(port) = st.ports.get(i) else {
+        let plan = links_to_restore(snapshot.as_ref(), &default, &present);
+        for target in &plan.gone {
+            eprintln!(
+                "JACK: link target {} is gone, skipped",
+                String::from_utf8_lossy(target)
+            );
+        }
+        if plan.links.is_empty() {
+            return Relink::NotLinked {
+                why: "no playback device found".to_string(),
+            };
+        }
+        let mut linked: Vec<String> = Vec::new();
+        let mut refused = None;
+        for (i, target) in &plan.links {
+            let Some(port) = st.ports.get(*i) else {
                 continue;
             };
-            let present = listed.iter().any(|(name, _)| *name == target)
-                || std::str::from_utf8(&target)
-                    .is_ok_and(|name| api::port_exists(st.api, st.client, name));
-            if !present {
-                eprintln!(
-                    "JACK: link target {} is gone, skipped",
-                    String::from_utf8_lossy(&target)
-                );
-                continue;
-            }
             let ours = api::port_full_name(st.api, *port);
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                // 0 is linked; EEXIST means a link is already there.
-                let code = api::connect(st.api, st.client, &ours, &target);
-                if code == 0 || code == 17 {
-                    break;
+            match api::connect_with_wait(st.api, st.client, &ours, target, wait) {
+                Ok(()) => {
+                    // Named by client: "system", not "system:playback_1, system:playback_2".
+                    let target = String::from_utf8_lossy(target);
+                    let client = target.split(':').next().unwrap_or(&target).to_string();
+                    if !linked.contains(&client) {
+                        linked.push(client);
+                    }
                 }
-                if Instant::now() >= deadline {
-                    eprintln!(
-                        "JACK: could not link {} to {}",
-                        String::from_utf8_lossy(&ours),
-                        String::from_utf8_lossy(&target)
-                    );
-                    break;
+                Err(e) => {
+                    eprintln!("{e}");
+                    refused = Some(e);
                 }
-                std::thread::sleep(Duration::from_millis(50));
             }
+        }
+        match (linked.is_empty(), refused) {
+            (false, _) => Relink::Linked {
+                to: linked.join(", "),
+            },
+            (true, why) => Relink::NotLinked {
+                why: why.unwrap_or_else(|| "no playback device found".to_string()),
+            },
         }
     }
 
@@ -374,6 +396,30 @@ impl AudioStream for JackStream {
             .outputs
             .set(outputs)
             .map_err(ExtraOutputsError::Failed)
+    }
+
+    /// Only the main pair: the extra outputs keep the links their Bus asked for.
+    fn output_links(&self) -> OutputLinks {
+        if !self.auto_connect || !self.active || self.shared().dead.load(Ordering::Acquire) {
+            return OutputLinks::Unchecked;
+        }
+        let st = self.state();
+        let counts: Vec<usize> = st
+            .ports
+            .iter()
+            .map(|port| api::connections_of(st.api, st.client, *port).len())
+            .collect();
+        match outputs_lost(&counts) {
+            true => OutputLinks::Lost,
+            false => OutputLinks::Linked,
+        }
+    }
+
+    fn relink_outputs(&self, wait: Duration) -> Relink {
+        if !self.auto_connect || !self.active || self.shared().dead.load(Ordering::Acquire) {
+            return Relink::Unsupported;
+        }
+        self.link_outputs(wait)
     }
 }
 

@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 use super::worker_context::{next_generation, CallbackPriority, WorkerContext, WorkerContextKind};
 use super::{
     frames_to_ns, run_block, AudioBackend, AudioStream, BlockTiming, DeviceInfo, ExtraOutput,
-    ExtraOutputs, ExtraOutputsError, FrameClock, OutputDevice, Process, StreamCallbacks,
-    StreamEvents, StreamFormat, StreamRequest, MAX_EXTRA_OUTPUTS,
+    ExtraOutputs, ExtraOutputsError, FrameClock, OutputDevice, OutputLinks, Process, Relink,
+    StreamCallbacks, StreamEvents, StreamFormat, StreamRequest, MAX_EXTRA_OUTPUTS,
 };
 use crate::audio_input::{
     AudioInputBackend, DeviceProducer, DeviceRegistry, InputCapture, InputPick, InputSource,
@@ -72,6 +72,13 @@ struct FakeDevice {
     extra_blocks: Vec<(u32, Vec<f32>)>,
     /// What `outputs()` lists.
     output_devices: Vec<OutputDevice>,
+    /// What streams report as `output_links` (`Unchecked`, as cpal, unless scripted).
+    output_links: OutputLinks,
+    /// What `relink_outputs` answers; `Unsupported` unless scripted. A `Linked` answer also
+    /// sets `output_links` to `Linked`, as a real relink does.
+    relink_result: Relink,
+    /// The `wait` of every `relink_outputs` call, in order.
+    relinks: Vec<std::time::Duration>,
 }
 
 struct OpenStream {
@@ -109,6 +116,9 @@ impl FakeBackend {
             extra_outputs: Vec::new(),
             extra_blocks: Vec::new(),
             output_devices: Vec::new(),
+            output_links: OutputLinks::Unchecked,
+            relink_result: Relink::Unsupported,
+            relinks: Vec::new(),
         }));
         (
             Self {
@@ -283,6 +293,19 @@ impl AudioStream for FakeStream {
         Ok(())
     }
 
+    fn output_links(&self) -> OutputLinks {
+        self.device.lock_ignore_poison().output_links
+    }
+
+    fn relink_outputs(&self, wait: std::time::Duration) -> Relink {
+        let mut device = self.device.lock_ignore_poison();
+        device.relinks.push(wait);
+        if matches!(device.relink_result, Relink::Linked { .. }) {
+            device.output_links = OutputLinks::Linked;
+        }
+        device.relink_result.clone()
+    }
+
     fn start(&mut self) -> Result<(), String> {
         self.running.store(true, Ordering::Relaxed);
         Ok(())
@@ -451,6 +474,21 @@ impl FakeDriver {
     /// Every buffer request the streams received, in order.
     pub fn buffer_requests(&self) -> Vec<Option<u32>> {
         self.device.lock_ignore_poison().buffer_requests.clone()
+    }
+
+    /// What every fake stream reports as its main outputs' links.
+    pub fn set_output_links(&self, links: OutputLinks) {
+        self.device.lock_ignore_poison().output_links = links;
+    }
+
+    /// What every fake stream answers to `relink_outputs`.
+    pub fn set_relink_result(&self, result: Relink) {
+        self.device.lock_ignore_poison().relink_result = result;
+    }
+
+    /// The `wait` of every relink the streams were asked for, in order.
+    pub fn relinks(&self) -> Vec<std::time::Duration> {
+        self.device.lock_ignore_poison().relinks.clone()
     }
 
     /// The next `open` fails with `message`.

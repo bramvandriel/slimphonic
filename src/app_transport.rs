@@ -1,7 +1,8 @@
-//! The main song transport: play/pause, stop, the audio-callback watchdog,
-//! song/loop-length helpers. (`app_clip_preview` is the separate
+//! The main song transport: play/pause, stop, the audio-callback watchdog, the output-link
+//! check, song/loop-length helpers. (`app_clip_preview` is the separate
 //! clip-audition transport.)
 
+use crate::audio_backend::{OutputLinks, Relink};
 use crate::time_signature::TimeSignature;
 use crate::{audio, timestamp_str, SlimphonicApp, TrackKind};
 
@@ -530,6 +531,82 @@ impl SlimphonicApp {
     }
 }
 
+impl SlimphonicApp {
+    /// About once a second: whether the main outputs still reach anything. A stream whose links
+    /// were dropped under it (a suspend, an output device switch) keeps rendering, so the
+    /// watchdog sees nothing wrong; this relinks it, one attempt per check (never a wait in a
+    /// frame), and says so in the Status bar and the log, a lasting loss once.
+    pub(crate) fn check_output_links(&mut self) {
+        const CHECK_EVERY_SECS: f64 = 1.0;
+        if self.ui_time - self.perf.output_links_checked_at < CHECK_EVERY_SECS {
+            return;
+        }
+        self.perf.output_links_checked_at = self.ui_time;
+        let Some(audio) = &self.audio else { return };
+        if audio.output_links() != OutputLinks::Lost {
+            if std::mem::take(&mut self.perf.output_loss_reported) {
+                eprintln!("[{}] JACK: audio output is linked again", timestamp_str());
+                self.status.info("Audio output is connected again.");
+            }
+            return;
+        }
+        match audio.relink_outputs(std::time::Duration::ZERO) {
+            Relink::Linked { to } => {
+                self.perf.output_loss_reported = false;
+                eprintln!(
+                    "[{}] JACK: audio output was disconnected; relinked to {to}",
+                    timestamp_str()
+                );
+                self.status.warn(format!(
+                    "Audio output was disconnected; reconnected to {to}."
+                ));
+            }
+            Relink::NotLinked { why } => {
+                if !self.perf.output_loss_reported {
+                    self.perf.output_loss_reported = true;
+                    eprintln!(
+                        "[{}] JACK: audio output is disconnected; {why}",
+                        timestamp_str()
+                    );
+                    self.status
+                        .warn(format!("Audio output is disconnected; {why}."));
+                }
+            }
+            Relink::Unsupported => {}
+        }
+    }
+
+    /// The Audio popup's "Reconnect audio": relinks the outputs (JACK) or recreates the stream
+    /// (cpal; the popup refuses that while a take records), and reports the result in the
+    /// Status bar and the log.
+    pub(crate) fn reconnect_audio(&mut self) {
+        let Some(audio) = &mut self.audio else { return };
+        match audio.reconnect_outputs() {
+            Ok(audio::Reconnected::Relinked { to }) => {
+                self.perf.output_loss_reported = false;
+                eprintln!("[{}] JACK: audio output relinked to {to}", timestamp_str());
+                self.status
+                    .info(format!("Audio output reconnected to {to}."));
+            }
+            Ok(audio::Reconnected::Rebuilt) => {
+                eprintln!(
+                    "[{}] audio output stream rebuilt on request",
+                    timestamp_str()
+                );
+                self.status.info("Audio output reconnected.");
+            }
+            Err(e) => {
+                eprintln!(
+                    "[{}] audio output could not be reconnected: {e}",
+                    timestamp_str()
+                );
+                self.status
+                    .error(format!("Could not reconnect the audio output: {e}."));
+            }
+        }
+    }
+}
+
 /// How long the watchdog waits for a heartbeat before the next rebuild, after
 /// `failures` rebuilds in a row that never processed a block: the timeout, doubled per
 /// failure, at most 30 s.
@@ -654,6 +731,9 @@ mod realtime_status_message_tests {
             .starts_with("PipeWire's audio thread"));
     }
 }
+
+#[cfg(test)]
+mod output_links_tests;
 
 #[cfg(test)]
 mod watchdog_wait_tests {

@@ -483,6 +483,17 @@ pub trait AudioStream {
             backend: BackendId::Jack,
         })
     }
+    /// Whether the main outputs still reach anything. The GUI asks about once a second, never
+    /// the callback; a backend whose output is a device rather than links has nothing to check.
+    fn output_links(&self) -> OutputLinks {
+        OutputLinks::Unchecked
+    }
+    /// Links the main outputs again: the remembered routing, else the default playback ports.
+    /// A refused link is retried until `wait` has passed (zero: one attempt, so the per-frame
+    /// check never waits). Main thread.
+    fn relink_outputs(&self, _wait: std::time::Duration) -> Relink {
+        Relink::Unsupported
+    }
 }
 
 /// One platform audio API (see the module doc).
@@ -595,6 +606,28 @@ impl std::fmt::Display for ExtraOutputsError {
             Self::Failed(why) => f.write_str(why),
         }
     }
+}
+
+/// What a check of the main outputs' links found (`AudioStream::output_links`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputLinks {
+    /// Nothing to check: the outputs are a device, not links (cpal), or the stream links
+    /// nothing itself.
+    Unchecked,
+    Linked,
+    /// No main output port has any link: the stream renders into nothing.
+    Lost,
+}
+
+/// What `AudioStream::relink_outputs` did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Relink {
+    /// The backend has no links to make.
+    Unsupported,
+    /// At least one main output is linked; `to` names where, for the Status bar.
+    Linked { to: String },
+    /// Nothing could be linked; `why` finishes "Audio output is disconnected; ...".
+    NotLinked { why: String },
 }
 
 /// Parses `SLIMPHONIC_BACKEND` (`None`: unset). A forced `jack` that cannot start is an

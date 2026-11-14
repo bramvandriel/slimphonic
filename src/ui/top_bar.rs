@@ -125,6 +125,9 @@ const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
 const THREADS_HOVER: &str = "Auto: tracks that don't depend on each other render on several \
     cores when one core wouldn't keep up. The output is identical; at least one core stays free.";
 
+/// The Audio popup's Output row: what "Reconnect audio" does per backend.
+const RECONNECT_HOVER: &str = "Sound stopped reaching the speakers (after a suspend or an output device change)? Under JACK this links Slimphonic's outputs to the playback device again; it also does that by itself within a second of noticing. On ALSA it reopens the output.";
+
 /// Why the Audio popup's Buffer and Sample Rate can't change now: a rebuild of the stream
 /// would break the take that records through it. A change the server takes itself (JACK's
 /// buffer request) rebuilds nothing and is never blocked.
@@ -1270,6 +1273,24 @@ impl SlimphonicApp {
                     }
                 }
 
+                if self.audio.is_some() {
+                    ui.label("Output").on_hover_text(RECONNECT_HOVER);
+                    if crate::ui::widgets::pill_button(ui, "Reconnect audio")
+                        .on_hover_text(RECONNECT_HOVER)
+                        .clicked()
+                    {
+                        // Under JACK a relink, which never breaks a take; elsewhere a rebuild.
+                        let rebuilds = self.audio.as_ref().is_some_and(|a| {
+                            a.output_links() == crate::audio_backend::OutputLinks::Unchecked
+                        });
+                        match stream_change_blocked_reason(take_running, rebuilds) {
+                            Some(reason) => self.status.warn(reason.to_string()),
+                            None => self.reconnect_audio(),
+                        }
+                    }
+                    ui.end_row();
+                }
+
                 let rt = crate::rt_priority::rt_status();
                 let mut rt_hover = "Whether the audio threads got real-time scheduling. If not, either add your user to the `audio` group with an rtprio limit (e.g. a file in /etc/security/limits.d with `@audio - rtprio 95`, then log in again), or make sure `rtkit-daemon` is running.\n\nPipeWire's own audio thread (\"pipewire\") is raised by this app when PipeWire's portal request fails. To fix it for every app: copy /usr/share/pipewire/client-rt.conf to ~/.config/pipewire/ and add `rtportal.enabled = false` to the libpipewire-module-rt args.".to_string();
                 if let Some(crate::platform::rt::RtOutcome::Normal { reason }) = &rt.audio_callback {
@@ -1971,6 +1992,77 @@ mod audio_settings_popup_tests {
             (220.0..600.0).contains(&width),
             "Audio popup width {width} should fit the row, not stretch"
         );
+    }
+
+    /// Clicks "Reconnect audio" in the open Audio popup of an app on a fake backend set up by
+    /// `script`; returns the driver.
+    fn click_reconnect(
+        script: impl FnOnce(&crate::audio_backend::fake::FakeDriver),
+    ) -> (SlimphonicApp, crate::audio_backend::fake::FakeDriver) {
+        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        script(&driver);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);
+        app.dialogs.audio_settings_popup_open = true;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 800.0));
+        let mut time = 0.0;
+        let mut frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_top_bar(ui))
+        };
+        frame(&mut app, vec![]);
+        let open = frame(&mut app, vec![]);
+        let pos = super::cpu_popup_tests::text_rect(&open, "Reconnect audio")
+            .expect("the Reconnect audio pill")
+            .center();
+        let pressed = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        frame(&mut app, vec![pressed(true)]);
+        frame(&mut app, vec![pressed(false)]);
+        (app, driver)
+    }
+
+    #[test]
+    fn the_audio_popups_reconnect_audio_relinks_under_a_linking_backend() {
+        use crate::audio_backend::{OutputLinks, Relink};
+        crate::settings::with_temp_config_home(|| {
+            let (app, driver) = click_reconnect(|driver| {
+                driver.set_output_links(OutputLinks::Linked);
+                driver.set_relink_result(Relink::Linked {
+                    to: "system".to_string(),
+                });
+            });
+            assert_eq!(driver.relinks(), vec![std::time::Duration::from_secs(2)]);
+            assert_eq!(
+                app.status.text(),
+                Some("Audio output reconnected to system.")
+            );
+        });
+    }
+
+    #[test]
+    fn the_audio_popups_reconnect_audio_rebuilds_the_stream_elsewhere() {
+        crate::settings::with_temp_config_home(|| {
+            let (app, driver) = click_reconnect(|_| {});
+            assert_eq!(
+                driver.requests().len(),
+                2,
+                "the first stream and its rebuild"
+            );
+            assert_eq!(app.status.text(), Some("Audio output reconnected."));
+        });
     }
 }
 

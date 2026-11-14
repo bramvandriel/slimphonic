@@ -83,11 +83,11 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio_backend/cpal.rs` | `CpalBackend`: output through cpal (ALSA); inputs through libpulse on Linux, `NoInputs` elsewhere; the fallback when no JACK server answers. |
 | `audio_backend/pulse_volume.rs` | Linux only. A Pulse source's system volume as dB over its base volume (`source_gain`, `set_source_gain`), and the Pulse source behind a JACK client's description. Blocking, one short Pulse session per call (`pulse_input::with_pulse_context`). |
 | `audio_backend/pulse_input.rs` | Linux only. The libpulse inputs of the cpal backend (JACK has its own, `jack/input.rs`). `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
-| `audio_backend/jack.rs` | Linux only. `JackBackend`: output through a dlopened libjack (pipewire-jack): a client with two output ports (`out_1`, `out_2`) whose process callback runs the engine; `start` links the ports to the default sink or restores the last stream's routing (`last_links`, memory only). |
+| `audio_backend/jack.rs` | Linux only. `JackBackend`: output through a dlopened libjack (pipewire-jack): a client with two output ports (`out_1`, `out_2`) whose process callback runs the engine; `start` links the ports to the default sink or restores the last stream's routing (`last_links`, memory only); `output_links`/`relink_outputs` let the GUI notice lost links and relink. |
 | `audio_backend/jack/api.rs` | The JACK ABI by hand: `JackFns` (the bound function pointers, `resolve` over a lookup), the library candidates, the process-wide load, `guard` for every trampoline. |
 | `audio_backend/jack/client.rs` | `Client`: one open JACK client (name rule per `ClientKind`, exact-name retry, rate, quantum, version); closes on drop. |
 | `audio_backend/jack/stream.rs` | `JackStream` and the state every callback shares (`ProcessState`: the process side apart from the atomics `Shared`); drop order deactivate, close, free; why the app raises the callback thread itself. |
-| `audio_backend/jack/ports.rs` | The pure link rules: `playback_targets` (`system:playback_1/2`, else the first two physical audio inputs), `LinkSnapshot` and `links_to_restore` (a snapshot, even an empty one, wins over the default). |
+| `audio_backend/jack/ports.rs` | The pure link rules: `playback_targets` (`system:playback_1/2`, else the first two physical audio inputs), `LinkSnapshot`, `links_to_restore` (a non-empty snapshot with a target still there wins over the default; an empty one restores the default), `remembered` (an empty link list never replaces the memory) and `outputs_lost` (no main port has any link). |
 | `audio_backend/jack/callbacks.rs` | The eight `extern "C"` trampolines (all under `api::guard`) over safe functions: `render_cycle` (interleave, `run_block`, de-interleave, refuse past 8192 frames, panic to silence), deadline and latency conversions. |
 | `audio_backend/jack/input.rs` | `JackInputBackend` (an `AudioInputBackend`): capture ports listed grouped by client (`group_sources`, `resolve_pick`), one `DeviceFeed` per open device (our `in_<n>` ports plus the producer), `feed_cycle` run by the process callback before the engine's block, `JackInputs` (the published feed list, the attached client, the hot-plug flag); feeds outlive the stream and re-register their ports on the next client. |
 | `audio_backend/jack/output.rs` | `JackOutputs`: the extra mono output ports beside `out_1`/`out_2`, one `OutputSlot` per slot the engine asked for (`set_extra_outputs`), a published list; `extra_outputs` builds the block's zeroed `ExtraOutputs` in the process callback; `group_playback` lists the physical playback ports by client. Slots outlive the stream and re-register on the next client. |
@@ -344,8 +344,18 @@ and recording robustness"); none of JACK's own claims about real time is trusted
   PipeWire's quantum for every app.
 - **Links.** `start` connects the two ports to the default sink (`system:playback_1/2`, else the
   first two physical audio inputs; `jack/ports.rs`). The last stream's routing is kept in memory
-  only (`last_links`) and restored after a rebuild, even when the user had unlinked everything; a
-  target that vanished is skipped. Nothing is saved to disk: a patchbay owns routing.
+  only (`last_links`) and restored after a rebuild; a target that vanished is skipped, and a
+  routing none of whose targets is left falls back to the default. An empty link list is never
+  remembered: links PipeWire dropped (a suspend, an output device switch) are no routing, so a
+  rebuild after them links the default again (Bram, 2026-11-14). Nothing is saved to disk: a
+  patchbay owns routing.
+- **Lost links.** PipeWire can drop our links while the callback keeps running into unlinked
+  ports, which the watchdog cannot see. `AudioStream::output_links` reports `Lost` when no main
+  output port has any link (one unlinked port is a mono or custom routing, left alone);
+  `SlimphonicApp::check_output_links` asks once a second from the GUI's per-frame pass and calls
+  `relink_outputs(Duration::ZERO)`, one `jack_connect` per port and no retry, so a frame never
+  waits; it tries again the next second while still lost. The Audio popup's "Reconnect audio"
+  relinks with the start's 2 s retry. Extra outputs (an Output Bus) are not checked.
 - **Events** reach the engine through `StreamEvents`: `shutdown` (server gone), `reset_requested`
   (a rate change), `latency_changed` (the timing fit must not read it as drift), `freewheel` (the
   wall clock then says nothing about frames: the fit pauses and a take is refused), `xrun`, and

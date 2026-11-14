@@ -6,7 +6,7 @@ use super::api::{
     JACK_USE_EXACT_NAME,
 };
 use super::client::{client_name, open_with, Client, ClientKind};
-use super::ports::{links_to_restore, playback_targets, LinkSnapshot};
+use super::ports::{links_to_restore, outputs_lost, playback_targets, remembered, LinkSnapshot};
 use super::JackBackend;
 use crate::audio_backend::AudioBackend;
 
@@ -491,27 +491,80 @@ fn playback_targets_fall_back_to_physical_non_monitor_inputs() {
     );
 }
 
+fn defaults() -> [Vec<u8>; 2] {
+    [name("system:playback_1"), name("system:playback_2")]
+}
+
+fn default_links() -> Vec<(usize, Vec<u8>)> {
+    vec![
+        (0, name("system:playback_1")),
+        (1, name("system:playback_2")),
+    ]
+}
+
 #[test]
-fn a_snapshot_is_restored_as_is() {
-    let default = [name("system:playback_1"), name("system:playback_2")];
+fn a_user_routing_snapshot_is_restored_as_is() {
     let user = LinkSnapshot(vec![(0, name("Carla:in_1")), (1, name("Carla:in_2"))]);
-    assert_eq!(
-        links_to_restore(Some(&user), &default),
-        vec![(0, name("Carla:in_1")), (1, name("Carla:in_2"))]
-    );
-    assert!(links_to_restore(Some(&LinkSnapshot::default()), &default).is_empty());
+    let plan = links_to_restore(Some(&user), &defaults(), &|_| true);
+    assert_eq!(plan.links, user.0);
+    assert!(plan.gone.is_empty());
+}
+
+#[test]
+fn an_empty_snapshot_restores_the_default_links_not_silence() {
+    let plan = links_to_restore(Some(&LinkSnapshot::default()), &defaults(), &|_| true);
+    assert_eq!(plan.links, default_links());
 }
 
 #[test]
 fn no_snapshot_means_the_default_links() {
-    let default = [name("system:playback_1"), name("system:playback_2")];
     assert_eq!(
-        links_to_restore(None, &default),
-        vec![
-            (0, name("system:playback_1")),
-            (1, name("system:playback_2"))
-        ]
+        links_to_restore(None, &defaults(), &|_| true).links,
+        default_links()
     );
+}
+
+#[test]
+fn a_snapshot_keeps_its_present_targets_and_names_the_gone_ones() {
+    let user = LinkSnapshot(vec![(0, name("Carla:in_1")), (1, name("Unplugged:in_2"))]);
+    let plan = links_to_restore(Some(&user), &defaults(), &|t| t != b"Unplugged:in_2");
+    assert_eq!(plan.links, vec![(0, name("Carla:in_1"))]);
+    assert_eq!(plan.gone, vec![name("Unplugged:in_2")]);
+}
+
+#[test]
+fn a_snapshot_whose_targets_all_left_falls_back_to_the_defaults() {
+    let user = LinkSnapshot(vec![(0, name("Unplugged:in_1"))]);
+    let plan = links_to_restore(Some(&user), &defaults(), &|t| t.starts_with(b"system:"));
+    assert_eq!(plan.links, default_links());
+    assert_eq!(plan.gone, vec![name("Unplugged:in_1")]);
+}
+
+#[test]
+fn with_no_target_present_nothing_is_planned() {
+    let plan = links_to_restore(None, &defaults(), &|_| false);
+    assert!(plan.links.is_empty());
+    assert_eq!(plan.gone, defaults().to_vec());
+}
+
+#[test]
+fn lost_links_are_never_remembered_over_a_routing() {
+    let user = LinkSnapshot(vec![(0, name("Carla:in_1"))]);
+    assert_eq!(
+        remembered(Some(user.clone()), LinkSnapshot::default()),
+        Some(user.clone())
+    );
+    assert_eq!(remembered(None, LinkSnapshot::default()), None);
+    let new = LinkSnapshot(vec![(1, name("Other:in"))]);
+    assert_eq!(remembered(Some(user), new.clone()), Some(new));
+}
+
+#[test]
+fn the_outputs_are_lost_only_when_no_port_has_a_link() {
+    assert!(outputs_lost(&[0, 0]));
+    assert!(!outputs_lost(&[1, 0]), "a mono routing is the user's");
+    assert!(!outputs_lost(&[0, 2]));
+    assert!(!outputs_lost(&[1, 1]));
 }
 
 mod inputs {
@@ -911,12 +964,19 @@ mod stream_on_fake_server {
     use crate::audio_backend::jack::stream::{DynamicPorts, JackStream, ProcessState, Shared};
     use crate::audio_backend::worker_context::{WorkerContext, WorkerContextKind};
     use crate::audio_backend::{
-        AudioStream, DuplexBlock, FrameClock, Process, StreamEvents, StreamFormat,
+        AudioStream, DuplexBlock, FrameClock, OutputLinks, Process, Relink, StreamEvents,
+        StreamFormat,
     };
 
     thread_local! {
         static BUFFER_CALLS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         static CONNECTS: Cell<u32> = const { Cell::new(0) };
+        /// `system:playback_1/2` resolve by name (a playback device is there).
+        static DEVICE_PRESENT: Cell<bool> = const { Cell::new(false) };
+        /// `jack_connect` succeeds (and links); otherwise it refuses.
+        static CONNECT_OK: Cell<bool> = const { Cell::new(false) };
+        /// Our ports hold a link to `system:playback_1`.
+        static LINKED: Cell<bool> = const { Cell::new(false) };
     }
 
     unsafe extern "C" fn fake_set_buffer_size(_client: JackClient, frames: u32) -> c_int {
@@ -929,14 +989,36 @@ mod stream_on_fake_server {
         _to: *const c_char,
     ) -> c_int {
         CONNECTS.with(|c| c.set(c.get() + 1));
+        if CONNECT_OK.with(Cell::get) {
+            LINKED.with(|l| l.set(true));
+            return 0;
+        }
         1
+    }
+    unsafe extern "C" fn fake_activate(_client: JackClient) -> c_int {
+        0
+    }
+    /// `system:playback_1` while `LINKED`, else no link. Leaked: a few bytes per test call.
+    unsafe extern "C" fn fake_get_all_connections(
+        _client: JackClient,
+        _port: JackPort,
+    ) -> *mut *const c_char {
+        if !LINKED.with(Cell::get) {
+            return std::ptr::null_mut();
+        }
+        let list = vec![c"system:playback_1".as_ptr(), std::ptr::null()];
+        Box::leak(list.into_boxed_slice()).as_mut_ptr()
     }
     unsafe extern "C" fn fake_port_name(_port: JackPort) -> *const c_char {
         c"Slimphonic:out_1".as_ptr()
     }
-    /// Nothing resolves by name.
-    unsafe extern "C" fn fake_port_by_name(_client: JackClient, _name: *const c_char) -> JackPort {
-        std::ptr::null_mut()
+    /// Only `system:playback_*`, and only while `DEVICE_PRESENT`.
+    unsafe extern "C" fn fake_port_by_name(_client: JackClient, name: *const c_char) -> JackPort {
+        let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes();
+        match DEVICE_PRESENT.with(Cell::get) && name.starts_with(b"system:playback_") {
+            true => 0x2000 as JackPort,
+            false => std::ptr::null_mut(),
+        }
     }
     /// The server lists no input port at all.
     unsafe extern "C" fn fake_get_ports(
@@ -964,6 +1046,22 @@ mod stream_on_fake_server {
     }
 
     fn stream(snapshot: Option<LinkSnapshot>) -> JackStream {
+        stream_and_memory(snapshot).0
+    }
+
+    /// A fresh fake server: no device, refused links, nothing linked.
+    fn reset_server() {
+        CONNECTS.with(|c| c.set(0));
+        DEVICE_PRESENT.with(|c| c.set(false));
+        CONNECT_OK.with(|c| c.set(false));
+        LINKED.with(|c| c.set(false));
+    }
+
+    /// The stream and the backend's link memory it reads and writes.
+    #[allow(clippy::type_complexity)]
+    fn stream_and_memory(
+        snapshot: Option<LinkSnapshot>,
+    ) -> (JackStream, Arc<Mutex<Option<LinkSnapshot>>>) {
         let mut t: HashMap<&str, *const c_void> = table(REQUIRED);
         t.insert(
             "jack_set_buffer_size",
@@ -974,6 +1072,12 @@ mod stream_on_fake_server {
         t.insert("jack_port_by_name", fake_port_by_name as *const c_void);
         t.insert("jack_get_ports", fake_get_ports as *const c_void);
         t.insert("jack_free", fake_free as *const c_void);
+        t.insert("jack_activate", fake_activate as *const c_void);
+        t.insert("jack_deactivate", fake_activate as *const c_void);
+        t.insert(
+            "jack_port_get_all_connections",
+            fake_get_all_connections as *const c_void,
+        );
         let fns = resolve(&|n| t.get(n).copied()).expect("resolves");
         let api: &'static JackApi = Box::leak(Box::new(JackApi {
             fns,
@@ -993,7 +1097,8 @@ mod stream_on_fake_server {
                 outputs: JackOutputs::new(),
             },
         ));
-        JackStream::new(
+        let memory = Arc::new(Mutex::new(snapshot));
+        let stream = JackStream::new(
             StreamFormat {
                 sample_rate: 48_000,
                 out_channels: 2,
@@ -1004,13 +1109,102 @@ mod stream_on_fake_server {
             Client::from_parts(api, handle),
             state,
             true,
-            Arc::new(Mutex::new(snapshot)),
-        )
+            memory.clone(),
+        );
+        (stream, memory)
+    }
+
+    /// A started stream linked to the default device.
+    fn linked_stream() -> (JackStream, Arc<Mutex<Option<LinkSnapshot>>>) {
+        reset_server();
+        DEVICE_PRESENT.with(|c| c.set(true));
+        CONNECT_OK.with(|c| c.set(true));
+        let (mut stream, memory) = stream_and_memory(None);
+        stream.start().unwrap();
+        assert_eq!(stream.output_links(), OutputLinks::Linked);
+        (stream, memory)
+    }
+
+    #[test]
+    fn a_stream_whose_links_were_dropped_reports_its_outputs_lost() {
+        let (stream, _memory) = linked_stream();
+        LINKED.with(|l| l.set(false));
+        assert_eq!(stream.output_links(), OutputLinks::Lost);
+    }
+
+    #[test]
+    fn an_unstarted_stream_has_no_links_to_check_or_make() {
+        reset_server();
+        let stream = stream(None);
+        assert_eq!(stream.output_links(), OutputLinks::Unchecked);
+        assert_eq!(stream.relink_outputs(Duration::ZERO), Relink::Unsupported);
+    }
+
+    #[test]
+    fn a_relink_with_no_wait_makes_one_attempt_per_port_and_returns_at_once() {
+        let (stream, _memory) = linked_stream();
+        LINKED.with(|l| l.set(false));
+        CONNECT_OK.with(|c| c.set(false));
+        CONNECTS.with(|c| c.set(0));
+        let started = Instant::now();
+        let answer = stream.relink_outputs(Duration::ZERO);
+        assert!(matches!(answer, Relink::NotLinked { .. }), "{answer:?}");
+        assert_eq!(CONNECTS.with(Cell::get), 2, "one attempt per port");
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            started.elapsed()
+        );
+        CONNECT_OK.with(|c| c.set(true));
+        assert_eq!(
+            stream.relink_outputs(Duration::ZERO),
+            Relink::Linked {
+                to: "system".to_string()
+            }
+        );
+        assert_eq!(stream.output_links(), OutputLinks::Linked);
+    }
+
+    #[test]
+    fn with_no_playback_device_a_relink_says_none_was_found() {
+        let (stream, _memory) = linked_stream();
+        LINKED.with(|l| l.set(false));
+        DEVICE_PRESENT.with(|c| c.set(false));
+        CONNECTS.with(|c| c.set(0));
+        assert_eq!(
+            stream.relink_outputs(Duration::ZERO),
+            Relink::NotLinked {
+                why: "no playback device found".to_string()
+            }
+        );
+        assert_eq!(CONNECTS.with(Cell::get), 0);
+    }
+
+    #[test]
+    fn a_stream_stopped_after_its_links_were_lost_remembers_no_silence() {
+        let (mut stream, memory) = linked_stream();
+        LINKED.with(|l| l.set(false));
+        stream.stop().unwrap();
+        assert_eq!(
+            *memory.lock().unwrap(),
+            None,
+            "the next stream links the defaults"
+        );
+        let user = LinkSnapshot(vec![(0, b"Carla:in_1".to_vec())]);
+        *memory.lock().unwrap() = Some(user.clone());
+        stream.start().unwrap();
+        LINKED.with(|l| l.set(false));
+        stream.stop().unwrap();
+        assert_eq!(
+            *memory.lock().unwrap(),
+            Some(user),
+            "the user's routing is kept"
+        );
     }
 
     #[test]
     fn a_vanished_link_target_is_skipped_without_retries() {
-        CONNECTS.with(|c| c.set(0));
+        reset_server();
         let gone = LinkSnapshot(vec![(0, b"Unplugged:playback_1".to_vec())]);
         let stream = stream(Some(gone));
         let started = Instant::now();

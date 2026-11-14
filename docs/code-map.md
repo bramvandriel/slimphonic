@@ -51,7 +51,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the dropout counters, closes normally. | `docs/session-model.md` |
 | `editor_window.rs` | The `EditorWindow` enum: what the one-open editor policy opens and what window placement keys by. | `docs/session-model.md` |
 | `app_tracks.rs` | Track and instrument/plugin lifecycle: add/remove/reorder, load instruments and effects, editor GUI lifecycle. | `docs/session-model.md` |
-| `app_transport.rs` | The main song transport: play/pause, stop, audio-callback watchdog, song and loop length helpers; `push_song_loop` pushes the Tracks range, or clip play's span while it runs. | `docs/session-model.md` |
+| `app_transport.rs` | The main song transport: play/pause, stop, audio-callback watchdog, the output-link check (`check_output_links`) and Reconnect audio, song and loop length helpers; `push_song_loop` pushes the Tracks range, or clip play's span while it runs. | `docs/session-model.md` |
 | `app_undo.rs` | App-level undo/redo: snapshot types and the snapshot, push and restore machinery. | `docs/session-model.md` |
 | `app_web_catalog.rs` | The plugin catalogue's session model: catalogue, install jobs per entry, entry status, install records in settings. | `src/web_catalog/CLAUDE.md` |
 | `atomic_value.rs` | `AtomicF32`: lock-free f32 storage shared between the GUI and the audio callback. | `src/audio/CLAUDE.md` |

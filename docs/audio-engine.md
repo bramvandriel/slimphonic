@@ -169,6 +169,20 @@ written; `latency_changed` makes the timing fit discard the step instead of read
 drift; `freewheel` pauses the fit and refuses a take, because the wall clock says nothing
 about frames then; `input_feed_missed` counts a capture device whose lock was busy.
 
+**Lost output links.** Under JACK the main outputs are links, which PipeWire may drop on a
+suspend or an output device switch while the callback keeps running (meters move, nothing is
+heard, the watchdog sees a healthy stream). The GUI's per-frame pass calls `check_output_links`
+(`app_transport.rs`) at most once a second (`PerfReadouts::output_links_checked_at`):
+`AudioStream::output_links` is `Lost` when no main output port has any link, and then
+`relink_outputs` makes one attempt per port with no wait, to the remembered non-empty routing if
+a target of it is there, else the default playback ports (`ports::links_to_restore`, the choice
+`start` makes). The Status bar and the log say "Audio output was disconnected; reconnected to
+<client>." or, once per loss, "Audio output is disconnected; no playback device found."; a loss
+mended from outside says "Audio output is connected again.". The Audio popup's "Reconnect audio"
+relinks with the 2 s retry under JACK and recreates the stream (`rebuild_stream`) on cpal
+(`AudioEngine::reconnect_outputs`). A backend whose output is a device reports `Unchecked` and is
+never relinked; the extra outputs of an Output Bus are not checked.
+
 **`AutoBackend`** (`audio_backend/auto.rs`) holds every candidate the OS built and an `auto_order`
 (JACK, then cpal). Under the `Auto` policy the first that opens is the selection and it is sticky:
 it stays until `retry_preferred` (the popup's Retry after a fallback) or a policy change. A failed

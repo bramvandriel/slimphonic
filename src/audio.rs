@@ -115,6 +115,15 @@ pub struct AudioBuffer {
 /// beat position.
 const NO_SEEK: u64 = u64::MAX;
 
+/// What `AudioEngine::reconnect_outputs` did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reconnected {
+    /// The outputs are linked to `to` again (JACK).
+    Relinked { to: String },
+    /// The stream was recreated (a backend whose output is a device).
+    Rebuilt,
+}
+
 /// What the parallel graph's workers can know about the callback's priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkerPriority {
@@ -929,6 +938,39 @@ impl AudioEngine {
     /// The backend runs faster than real time (JACK freewheel).
     pub fn freewheeling(&self) -> bool {
         self.stream.as_ref().is_some_and(|s| s.freewheeling())
+    }
+
+    /// Whether the stream's main outputs still reach anything (`AudioStream::output_links`).
+    pub fn output_links(&self) -> crate::audio_backend::OutputLinks {
+        self.stream
+            .as_ref()
+            .map_or(crate::audio_backend::OutputLinks::Unchecked, |s| {
+                s.output_links()
+            })
+    }
+
+    /// Links the main outputs again (`AudioStream::relink_outputs`).
+    pub fn relink_outputs(&self, wait: std::time::Duration) -> crate::audio_backend::Relink {
+        self.stream
+            .as_ref()
+            .map_or(crate::audio_backend::Relink::Unsupported, |s| {
+                s.relink_outputs(wait)
+            })
+    }
+
+    /// The Audio popup's "Reconnect audio": relinks the outputs where the backend links them
+    /// (JACK, retrying a refusal for 2 s), else recreates the stream as the watchdog does.
+    pub fn reconnect_outputs(&mut self) -> Result<Reconnected, String> {
+        use crate::audio_backend::Relink;
+        match self.relink_outputs(std::time::Duration::from_secs(2)) {
+            Relink::Linked { to } => Ok(Reconnected::Relinked { to }),
+            Relink::NotLinked { why } => Err(why),
+            Relink::Unsupported => {
+                self.refuse_while_rendering()?;
+                self.rebuild_stream(self.sample_rate, self.buffer_size_frames)?;
+                Ok(Reconnected::Rebuilt)
+            }
+        }
     }
 
     /// Observed frames per callback, `None` before the first one.

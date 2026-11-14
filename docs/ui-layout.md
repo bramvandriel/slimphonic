@@ -21,7 +21,10 @@ conversation, not ad hoc descriptions like "the left panel":
   some (`workers_text`), and end in an "Increase DAW priority" pill while fewer workers are
   real-time than the mixer could use, after a Stop retried; it runs `pkexec`
   once, `app_rt_raise.rs`) (Sample
-  Rate / Buffer — moved off the bar itself and into one button's popup
+  Rate / Buffer / Backend / Output — the Output row's "Reconnect audio" pill relinks the
+  outputs to the playback device under JACK (the app also does that by itself within a second
+  of noticing them unlinked, `check_output_links`) and reopens the stream on ALSA, refused while
+  a take records there; moved off the bar itself and into one button's popup
   so they don't crowd it; the master clip's own oversampling factor,
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,

@@ -1,5 +1,5 @@
-//! The performance readouts: the audio watchdog's heartbeat, the real-time warnings, the
-//! Audio popup's worker count and the CPU dropdown's averages. Written by the per-frame
+//! The performance readouts: the audio watchdog's heartbeat, the output-link check, the
+//! real-time warnings, the Audio popup's worker count and the CPU dropdown's averages. Written by the per-frame
 //! passes in `app_transport.rs`, `app_plugin_host.rs` and the top bar's CPU light.
 
 use crate::{app_transport, metering};
@@ -11,6 +11,12 @@ pub(crate) struct PerfReadouts {
     /// Watchdog rebuilds in a row after which the stream still processed no block: each
     /// doubles the wait before the next (`app_transport::watchdog_wait_secs`).
     pub(crate) watchdog_failures: u32,
+    /// `ui_time` of the last check of the main outputs' links (`check_output_links`, once a
+    /// second).
+    pub(crate) output_links_checked_at: f64,
+    /// The Status bar already said the outputs are disconnected and could not be relinked;
+    /// cleared once they are linked again.
+    pub(crate) output_loss_reported: bool,
     /// What the real-time warnings already told the user this run.
     pub(crate) rt_warnings: app_transport::RtWarningState,
     /// `ui_time` of the last CPU pressure reading handed to the engine
@@ -92,6 +98,8 @@ impl PerfReadouts {
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
             watchdog_failures: 0,
+            output_links_checked_at: f64::NEG_INFINITY,
+            output_loss_reported: false,
             rt_warnings: Default::default(),
             cpu_pressure_read_at: std::cell::Cell::new(f64::NEG_INFINITY),
             graph_workers_shown: (0, std::time::Instant::now()),
