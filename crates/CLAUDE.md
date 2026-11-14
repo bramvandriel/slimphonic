@@ -21,7 +21,7 @@ look, not one large file.
 | `crates/audio_decode/` | Audio file decoding through `symphonia` (`AudioFileDecoder`, `decode_audio_file`) for the app, Sampler and Drum Kit. `symphonia` is MPL-2.0, the one non-permissive dependency of a building block: GPL-compatible, per file, used unmodified. |
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
-| `crates/chords/` | Chord identification: `identify` names the chord sounding notes form (a jazz table of kinds, alterations on top, a scored reading, key-aware ties, `fallback`), and the inverse (`Chord::pitch_classes`, `role_of`, `notes_in`, `canonical`, `all_chords`). |
+| `crates/chords/` | Chord identification: `identify` names the chord sounding notes form (a jazz table of kinds, alterations on top, a scored reading, key-aware ties, `fallback`), and the inverse (`Chord::pitch_classes`, `role_of`, `notes_in`, `canonical`, `all_chords`); chord names (`Chord::name`, `parse`) and the one letter spelling of notes (`SpellingKey`, `Spelling`, `note_name`) the app's note names use. |
 | `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |
 | `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread, and `SegmentWalker`, which cuts a block at those events so each value lands on its own frame; `note_events.rs`, a block's note events decoded once (`NoteEvent`: on, off, choke, expression, MIDI notes folded in, `-1` wildcards as `NoteMatch` `None`s). |
 | `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
@@ -99,6 +99,18 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   canonical (`Chord::canonical`): an alteration giving another kind's set is that kind.
   Nothing explained, or one pitch class: the bass is the root, `fallback` set. The
   catalogue of readings is the test files (`ambiguity_tests.rs`, `INVERSION_HOMONYMS`).
+  Names: `Chord::name(Spelling)` writes one house style, the symbols in `Kind::symbol`
+  ("", "m", "maj7", "m7b5", "6/9", "q3" ...), alterations after it in the order b5 #5 b9 #9
+  #11 b13 (bracketed only after a bare major triad, "C(#5)", where they would join the
+  root), costly omissions as "(no5)", optional ones never shown, then "/bass". `parse`
+  reads that and the common variants (maj/M/Δ, m/min/-, ø, °, +, sus = sus4, alt = 7 b5 #5
+  b9 #9, add/omit/no, brackets and commas) into the canonical chord, a name meaning its
+  kind with every optional tone; `ParseError` gives a byte offset and a reason. Spelling:
+  `SpellingKey { tonic, intervals: [u8; 7] }` spells a heptatonic key (the app's
+  `midi_clip::spelling_intervals` turns a `KeyboardScale` into its seven), `note_name` is
+  the app's note names, `Spelling::Key` or `Flats` the chord names' root and bass.
+  `testdata/billboard_chord_labels.txt` is the McGill Billboard vocabulary (CC0, source in
+  its header), read by a Harte reader in `billboard_tests.rs` only.
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
   both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
   CLAP plugin build against — one shared, byte-for-byte-correct

@@ -1071,9 +1071,8 @@ pub(crate) struct UndoSnapshot {
     pub(crate) performance: Option<(Performance, MidiEffects)>,
 }
 
-pub(crate) const NOTE_NAMES: [&str; 12] = [
-    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-];
+/// Every pitch class in sharps: the spelling crate's table.
+pub(crate) const NOTE_NAMES: [&str; 12] = chords::SHARP_NAMES;
 
 /// The key a note is spelt in: the computer keyboard's root (pitch class) and scale.
 pub(crate) type NoteKey = (u8, crate::computer_keyboard::KeyboardScale);
@@ -1084,87 +1083,35 @@ pub(crate) fn note_name(note: u8) -> String {
     note_name_in_key(note, None)
 }
 
-const LETTERS: [char; 7] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
-const LETTER_PITCH: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
-
-/// The heptatonic scale whose spelling a scale takes: itself, its parent
-/// major/minor for the pentatonic and blues scales, none for whole tone.
-fn spelling_intervals(scale: crate::computer_keyboard::KeyboardScale) -> Option<&'static [i32]> {
+/// The seven intervals a scale is spelt by: its own, its parent major/minor's for the
+/// pentatonic and blues scales, none for whole tone.
+fn spelling_intervals(scale: crate::computer_keyboard::KeyboardScale) -> Option<[u8; 7]> {
     use crate::computer_keyboard::KeyboardScale as S;
-    match scale {
-        S::MajorPentatonic | S::MajorBlues => Some(S::Major.intervals()),
-        S::MinorPentatonic => Some(S::NaturalMinor.intervals()),
-        S::WholeTone => None,
-        s => Some(s.intervals()),
+    let intervals = match scale {
+        S::MajorPentatonic | S::MajorBlues => S::Major.intervals(),
+        S::MinorPentatonic => S::NaturalMinor.intervals(),
+        S::WholeTone => return None,
+        s => s.intervals(),
+    };
+    let mut seven = [0u8; 7];
+    if intervals.len() != seven.len() {
+        return None;
     }
+    for (out, &i) in seven.iter_mut().zip(intervals) {
+        *out = i.rem_euclid(12) as u8;
+    }
+    Some(seven)
 }
 
-/// Per pitch class: (letter index, accidental), `None` outside the key.
-type Spelling = [Option<(usize, i32)>; 12];
-
-/// Each pitch class's (letter index, accidental) in `key`, or `None` for a
-/// class outside the key. Degrees sit on consecutive letters from the root's
-/// letter; the root is spelt sharp or flat by whichever gives fewer
-/// accidentals (a tie takes sharps). `None` when the scale has no spelling or
-/// either root spelling would need a double accidental.
-fn key_spelling(key: NoteKey) -> Option<Spelling> {
-    let (root, scale) = key;
-    let intervals = spelling_intervals(scale)?;
-    let root = root as i32 % 12;
-    let natural = LETTER_PITCH.iter().position(|&p| p == root);
-    // Candidate root letters: a natural root has one; a black key can be
-    // the sharp of the letter below or the flat of the letter above.
-    let candidates: Vec<usize> = match natural {
-        Some(l) => vec![l],
-        None => {
-            let below = LETTER_PITCH.iter().position(|&p| p == root - 1)?;
-            vec![below, (below + 1) % 7]
-        }
-    };
-    let mut best: Option<(i32, Spelling)> = None;
-    for root_letter in candidates {
-        let mut table = [None; 12];
-        let mut cost = 0;
-        let mut valid = true;
-        for (degree, interval) in intervals.iter().enumerate() {
-            let letter = (root_letter + degree) % 7;
-            let pc = (root + interval).rem_euclid(12);
-            let mut acc = (pc - LETTER_PITCH[letter]).rem_euclid(12);
-            if acc > 6 {
-                acc -= 12;
-            }
-            if acc.abs() > 1 {
-                valid = false;
-                break;
-            }
-            cost += acc.abs();
-            table[pc as usize] = Some((letter, acc));
-        }
-        // Candidates run sharp first, so a strict `<` keeps sharps on a tie.
-        if valid && best.as_ref().is_none_or(|(c, _)| cost < *c) {
-            best = Some((cost, table));
-        }
-    }
-    best.map(|(_, table)| table)
+/// The crate's spelling key for `key`, `None` for a scale with no key signature.
+pub(crate) fn spelling_key((root, scale): NoteKey) -> Option<chords::SpellingKey> {
+    spelling_intervals(scale).map(|i| chords::SpellingKey::new(root, i))
 }
 
 /// `note`'s name, spelt for `key` (flats in a flat key) or in sharps for
 /// `None`, a note outside the key, and a scale with no key signature.
 pub(crate) fn note_name_in_key(note: u8, key: Option<NoteKey>) -> String {
-    let pc = note as usize % 12;
-    let spelled = key.and_then(key_spelling).and_then(|table| table[pc]);
-    let Some((letter, acc)) = spelled else {
-        let octave = (note as i32 / 12) - 1;
-        return format!("{}{octave}", NOTE_NAMES[pc]);
-    };
-    // The octave belongs to the letter (Cb4 is MIDI 59).
-    let octave = (note as i32 - acc).div_euclid(12) - 1;
-    let accidental = match acc {
-        1 => "#",
-        -1 => "b",
-        _ => "",
-    };
-    format!("{}{accidental}{octave}", LETTERS[letter])
+    chords::note_name(note, key.and_then(spelling_key))
 }
 
 /// `note_name_in_key` without the octave: "C#", "Db".
@@ -1384,6 +1331,28 @@ mod tests {
         assert_eq!(name_in(1, S::MajorPentatonic, 1), "Db");
         assert_eq!(name_in(5, S::MinorPentatonic, 10), "Bb");
         assert_eq!(name_in(5, S::MajorBlues, 10), "Bb");
+    }
+
+    #[test]
+    fn each_keyboard_scale_feeds_the_spelling_crate_its_seven_intervals() {
+        use crate::computer_keyboard::KeyboardScale as S;
+        let own = |s: S| s.intervals().iter().map(|&i| i as u8).collect::<Vec<_>>();
+        for scale in S::ALL {
+            let seven = spelling_intervals(scale).map(Vec::from);
+            let expected = match scale {
+                S::MajorPentatonic | S::MajorBlues => Some(own(S::Major)),
+                S::MinorPentatonic => Some(own(S::NaturalMinor)),
+                S::WholeTone => None,
+                s => Some(own(s)),
+            };
+            assert_eq!(seven, expected, "{scale:?}");
+        }
+        assert_eq!(spelling_key((3, S::WholeTone)), None);
+        assert_eq!(
+            spelling_key((1, S::MajorPentatonic)),
+            Some(chords::SpellingKey::major(1))
+        );
+        assert_eq!(note_name_in_key(70, Some((5, S::MinorPentatonic))), "Bb4");
     }
 
     #[test]
