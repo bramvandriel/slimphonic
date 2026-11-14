@@ -870,7 +870,7 @@ impl SlimphonicApp {
         };
         let delta = plan.delta(beat, self.snap_grid(), effective_snap);
         let move_set = |app: &mut Self| app.move_clip_set(&plan, delta);
-        if self.duplicating_instance.take() == Some((kind, instance_id)) {
+        if self.duplicating_instance.take().map(|d| d.copy) == Some((kind, instance_id)) {
             self.within_last_undo_step(move_set);
         } else {
             move_set(self);
@@ -993,7 +993,7 @@ impl SlimphonicApp {
                     ),
                 };
                 // A Ctrl+drag's copy checkpointed at the press: one step.
-                if self.duplicating_instance.take() == Some((kind, instance_id)) {
+                if self.duplicating_instance.take().map(|d| d.copy) == Some((kind, instance_id)) {
                     self.within_last_undo_step(move_it);
                 } else {
                     move_it(self);

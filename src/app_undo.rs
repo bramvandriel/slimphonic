@@ -884,6 +884,20 @@ impl SlimphonicApp {
         }
     }
 
+    /// Takes the step on top back as if it was never made: the state before it restored, no
+    /// redo entry, the edit counter put back where it can be. For a gesture whose press
+    /// checkpointed and changed something, then ended with no effect.
+    pub(crate) fn roll_back_last_undo_step(&mut self) {
+        let Some(snapshot) = self.undo.undo_stack.pop() else {
+            return;
+        };
+        let revision = snapshot.revision;
+        let mut current = self.snapshot_tracks();
+        self.restore_snapshot(snapshot, &mut current);
+        self.refresh_bus_children();
+        crate::edit_history::retract_edit(revision);
+    }
+
     /// Runs `f` as a single undo step: one checkpoint first, and every
     /// `push_app_undo` (or `cancel_pending_undo`) inside it does nothing.
     /// For a gesture built from several actions that each checkpoint on

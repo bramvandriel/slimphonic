@@ -487,8 +487,17 @@ impl PlacedClipsRig {
             lit = lights_up_at(&out, end);
         }
         self.run(t0 + 1.1, mods, vec![button(end, false)]);
+        // `update`'s catch-all after the release frame, which these frames do not run.
+        self.app.end_unclaimed_drag();
         self.run(t0 + 1.2, mods, Vec::new());
         lit
+    }
+
+    /// Every instance id handed out so far, of any kind: a copy made at a
+    /// press advances it, and taking the copy back leaves it advanced.
+    fn ids_handed_out(&self) -> u64 {
+        let ids = &self.app.ids;
+        ids.next_midi_instance_id + ids.next_sample_instance_id + ids.next_automation_instance_id
     }
 
     /// Well below the "+ Add" row, right of the separator, at beat 6.
@@ -518,13 +527,6 @@ impl PlacedClipsRig {
         };
         let app = &mut self.app;
         crate::headless_frame::run_frame(&self.ctx, input, |ui| app.draw_central_panel(ui))
-    }
-
-    /// The release's catch-all in `SlimphonicApp::update`, which these
-    /// frames do not run.
-    fn end_gesture(&mut self) {
-        self.app.dragging = None;
-        self.app.duplicating_instance = None;
     }
 }
 
@@ -559,7 +561,6 @@ fn a_placed_clip_released_in_the_empty_lanes_stays_on_its_track() {
         assert_eq!(rig.app.tracks.len(), tracks, "{kind:?}: no new track");
         assert_eq!(rig.clips(), before, "{kind:?}: every clip where it was");
         assert_eq!(rig.app.undo.undo_stack.len(), undo_depth, "{kind:?}");
-        rig.end_gesture();
     }
 }
 
@@ -592,34 +593,55 @@ fn a_browser_midi_clip_lights_the_empty_lanes_and_lands_on_a_new_track() {
     assert_eq!(track.midi_instances[0].start_beat, 6.0);
 }
 
-/// A Ctrl+drag of a placed clip released in the empty lanes ends the same
-/// for every kind: no new track, the original where it was, and the copy
-/// made at the press left on the source track at the original's beat, its
-/// own one undo step.
+/// A Ctrl+drag of a placed clip released in the empty lanes takes its copy
+/// back, the same for every kind: no new track, every clip where it was, the
+/// undo history as before the press and nothing to redo.
 #[test]
-fn a_ctrl_dragged_placed_clip_released_in_the_empty_lanes_makes_no_track() {
+fn a_ctrl_dragged_placed_clip_released_in_the_empty_lanes_takes_its_copy_back() {
     for row in 0..3 {
         let mut rig = PlacedClipsRig::new();
         let before = rig.clips();
         let tracks = rig.app.tracks.len();
         let undo_depth = rig.app.undo.undo_stack.len();
+        let ids = rig.ids_handed_out();
         let lit = rig.drag_below(row, egui::Modifiers::COMMAND);
         let kind = before[row].1;
         assert!(!lit, "{kind:?}");
+        assert_eq!(
+            rig.ids_handed_out(),
+            ids + 1,
+            "{kind:?}: the press made a copy"
+        );
         assert_eq!(rig.app.tracks.len(), tracks, "{kind:?}: no new track");
-        let after = rig.clips();
-        for clip in &before {
-            assert!(after.contains(clip), "{kind:?}: {clip:?} stays");
-        }
-        let added: Vec<_> = after
-            .iter()
-            .filter(|c| !before.contains(c))
-            .map(|c| (c.0, c.1, c.3))
-            .collect();
-        assert_eq!(added, [(row, kind, 1.0)], "{kind:?}: the press's copy");
-        assert_eq!(rig.app.undo.undo_stack.len(), undo_depth + 1, "{kind:?}");
-        rig.end_gesture();
+        assert_eq!(rig.clips(), before, "{kind:?}: the copy is gone");
+        assert_eq!(rig.app.undo.undo_stack.len(), undo_depth, "{kind:?}");
+        assert!(rig.app.undo.redo_stack.is_empty(), "{kind:?}");
+        assert!(rig.app.duplicating_instance.is_none(), "{kind:?}");
     }
+}
+
+/// A selected set Ctrl+dragged into the empty lanes: every copy goes, and
+/// the originals are the selection again.
+#[test]
+fn a_ctrl_dragged_set_released_in_the_empty_lanes_takes_every_copy_back() {
+    let mut rig = PlacedClipsRig::new();
+    let before = rig.clips();
+    let set: Vec<_> = before[..2]
+        .iter()
+        .map(|&(i, kind, id, _)| {
+            crate::app_clips::SelectedClipInstance::on_track(rig.app.tracks[i].id, kind, id)
+        })
+        .collect();
+    rig.app.clip_selection.replace(set.clone());
+    let undo_depth = rig.app.undo.undo_stack.len();
+    let ids = rig.ids_handed_out();
+    rig.drag_below(0, egui::Modifiers::COMMAND);
+    assert_eq!(rig.ids_handed_out(), ids + 2, "the press copied both");
+    assert_eq!(rig.clips(), before, "both copies gone");
+    assert_eq!(rig.app.undo.undo_stack.len(), undo_depth);
+    assert!(rig.app.undo.redo_stack.is_empty());
+    let selected: Vec<_> = rig.app.clip_selection.iter().copied().collect();
+    assert_eq!(selected, set);
 }
 
 /// The two input knobs sit side by side inside the row, Pan first then

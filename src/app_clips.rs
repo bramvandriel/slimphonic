@@ -295,6 +295,14 @@ impl LoadedClip {
     }
 }
 
+/// A Ctrl+drag's copy, made at the press: the pressed clip's copy, whose checkpoint its drop
+/// joins, and the clip selection before the press, given back if the drop lands nowhere.
+#[derive(Debug)]
+pub(crate) struct DragCopy {
+    pub(crate) copy: (ClipKind, u64),
+    selection_before: crate::selection::IdSelection<SelectedClipInstance>,
+}
+
 /// A cloned placement of any kind, awaiting `finish_duplicate_clip_instance`.
 #[derive(Clone)]
 pub(crate) enum ClipInstanceCopy {
@@ -1146,6 +1154,7 @@ impl SlimphonicApp {
         }
         let first = members.remove(pos);
         members.insert(0, first);
+        let selection_before = self.clip_selection.clone();
         let copies = self.as_one_undo_step(|app| {
             let mut copies = Vec::new();
             for (owner, sel) in members {
@@ -1162,7 +1171,10 @@ impl SlimphonicApp {
             copies
         });
         let pressed_copy = *copies.first()?;
-        self.duplicating_instance = Some((pressed_copy.kind, pressed_copy.instance_id));
+        self.duplicating_instance = Some(DragCopy {
+            copy: (pressed_copy.kind, pressed_copy.instance_id),
+            selection_before,
+        });
         // The pressed copy last: it is the focus.
         let mut ordered = copies;
         ordered.rotate_left(1);
@@ -1512,7 +1524,10 @@ impl SlimphonicApp {
             ClipInstanceCopy::Automation(_) => ClipKind::Automation,
         };
         // Its drop, later in this gesture, joins this undo step.
-        self.duplicating_instance = Some((kind, new_id));
+        self.duplicating_instance = Some(DragCopy {
+            copy: (kind, new_id),
+            selection_before: self.clip_selection.clone(),
+        });
         match copy {
             ClipInstanceCopy::Midi(dup) => self.finish_duplicate_midi_instance(
                 owner.track_idx().unwrap_or(usize::MAX),
@@ -1528,6 +1543,23 @@ impl SlimphonicApp {
                 self.finish_duplicate_automation_instance(owner, new_id, dup)
             }
         }
+    }
+
+    /// A release nothing claimed (`SlimphonicApp::update`'s catch-all): the drag ends, and a
+    /// Ctrl+drag's copy, which no drop took, is taken back.
+    pub(crate) fn end_unclaimed_drag(&mut self) {
+        self.dragging = None;
+        self.cancel_unlanded_duplicate();
+    }
+
+    /// A Ctrl+drag's copy let go where nothing takes it: its press's undo step is rolled back,
+    /// every copy of a set with it, and the selection the press replaced comes back.
+    fn cancel_unlanded_duplicate(&mut self) {
+        let Some(drag) = self.duplicating_instance.take() else {
+            return;
+        };
+        self.roll_back_last_undo_step();
+        self.clip_selection = drag.selection_before;
     }
 
     /// Repositions a placed clip (snapped unless `snap` is false, by either edge,

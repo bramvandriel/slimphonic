@@ -1530,9 +1530,9 @@ struct SlimphonicApp {
     /// and its `change_made` hasn't arrived yet (`effects_ui::apply_undo_events`).
     plugin_change_open: bool,
     /// The copy a Ctrl+drag made at this gesture's press, whose checkpoint
-    /// already covers its drop (`drop_on_track`, `drop_below_tracks`), so
-    /// a duplicate-and-move is one undo step. Cleared on every release.
-    duplicating_instance: Option<(ClipKind, u64)>,
+    /// already covers its drop (`drop_on_track`, `drop_clip_set`), so a
+    /// duplicate-and-move is one undo step. Taken back on a release no drop claimed.
+    duplicating_instance: Option<app_clips::DragCopy>,
 
     save: app_state::SaveState,
     folder_picker: Option<ui::FolderPicker>,
@@ -2346,8 +2346,7 @@ impl eframe::App for SlimphonicApp {
         // when it resolves one) claimed.
         self.draw_instrument_windows(ctx);
         if ctx.input(|i| i.pointer.any_released()) {
-            self.dragging = None;
-            self.duplicating_instance = None;
+            self.end_unclaimed_drag();
         }
 
         self.draw_piano_roll_windows(ctx);
