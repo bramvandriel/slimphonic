@@ -124,6 +124,7 @@ impl SlimphonicApp {
         // library: the colour of the track placing it and where the song is in its content.
         let note_key = self.keyboard_layout().note_key();
         let low_octave = self.computer_keys.low_octave;
+        let tempo_bpm = self.tempo_bpm;
         let generator_ctxs: std::collections::HashMap<u64, generator_ui::GeneratorPanelCtx<'_>> =
             self.midi_library
                 .iter()
@@ -300,6 +301,7 @@ impl SlimphonicApp {
                         &ghosts,
                         playhead_beat,
                         editor_time_map.get(&midi_id).copied().unwrap_or_default(),
+                        tempo_bpm,
                         automation_library,
                         &note_name_overrides,
                         low_octave,

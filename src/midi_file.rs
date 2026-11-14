@@ -157,15 +157,36 @@ fn beat_to_ticks(beat: f32) -> u32 {
 /// velocities), so the project file can name a note by the id it will have
 /// after loading.
 pub fn order_key(n: &SmfNote) -> (u32, u8, u32, u8, u8) {
-    let start = beat_to_ticks(n.start_beat);
-    let end = beat_to_ticks(n.start_beat + n.length_beats).max(start + 1);
-    (
-        start,
+    order_key_of(
         n.note,
-        end,
-        n.velocity.max(1),
-        n.release_velocity.min(127),
+        n.start_beat,
+        n.length_beats,
+        n.velocity,
+        n.release_velocity,
     )
+}
+
+/// [`order_key`] of a clip's note, without building its `SmfNote`.
+pub(crate) fn clip_note_order_key(n: &crate::midi_clip::MidiNote) -> (u32, u8, u32, u8, u8) {
+    order_key_of(
+        n.note,
+        n.start_beat,
+        n.length_beats,
+        n.velocity,
+        n.release_velocity,
+    )
+}
+
+fn order_key_of(
+    note: u8,
+    start_beat: f32,
+    length_beats: f32,
+    velocity: u8,
+    release_velocity: u8,
+) -> (u32, u8, u32, u8, u8) {
+    let start = beat_to_ticks(start_beat);
+    let end = beat_to_ticks(start_beat + length_beats).max(start + 1);
+    (start, note, end, velocity.max(1), release_velocity.min(127))
 }
 
 fn write_vlq(buf: &mut Vec<u8>, value: u32) {

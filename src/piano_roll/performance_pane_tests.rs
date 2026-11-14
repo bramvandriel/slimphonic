@@ -1,5 +1,5 @@
 use super::edit_ops::tests::note;
-use super::performance_pane::{test_geometry, CELL_WIDTH, KNOB_SIZE, TITLE_WIDTH};
+use super::performance_pane::{self, test_geometry, CELL_WIDTH, KNOB_SIZE, TITLE_WIDTH};
 use super::pointer_and_key_tests::{button, key, Harness};
 use super::*;
 use crate::edit_history::UndoStep;
@@ -167,12 +167,20 @@ fn six_section_rows_a_foot_and_the_checkbox_fit_the_pane_height() {
     let mut clip = MidiClip::new(1, "P".to_string());
     let h = rig(&mut clip);
     let pane = rect(&h, "pane");
+    // The last row noted is Velocity's; the first line is Humanize's, Timing its first knob.
     let row = rect(&h, "row");
     let checkbox = rect(&h, "midi_effects");
-    let header = row.top() - pane.top();
+    let header = rect(&h, "humanize_timing").top() - pane.top();
     let lines = 7.0 * (row.height() + KNOB_SPACING);
     let foot = KNOB_SIZE.px() + PANE_MARGIN;
     let checkbox_room = pane.bottom() - checkbox.top();
+    // The rows drawn so far end above the foot, the foot above the checkbox.
+    let drawn_foot = rect(&h, "foot");
+    assert!(
+        row.bottom() <= drawn_foot.top(),
+        "{row:?} over {drawn_foot:?}"
+    );
+    assert!(drawn_foot.bottom() <= checkbox.top());
     let instrument_row = 32.0;
     let needed = header + lines + foot + checkbox_room + instrument_row;
     assert!(
@@ -214,4 +222,75 @@ fn the_elements_of_the_velocity_row_share_one_vertical_centre() {
             "{part} at {y}, the title at {centre}"
         );
     }
+}
+
+#[test]
+fn the_dice_rolls_a_new_seed_as_one_undo_step() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    clip.performance.enabled = true;
+    let seed = clip.performance.seed;
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "dice");
+    assert_ne!(clip.performance.seed, seed);
+    undo(&mut clip);
+    assert_eq!(clip.performance.seed, seed);
+    assert!(!clip.history.can_undo(), "the click was one step");
+}
+
+#[test]
+fn a_drag_on_a_humanize_knob_is_one_undo_step() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    clip.performance.enabled = true;
+    clip.performance.humanize.enabled = true;
+    let mut h = rig(&mut clip);
+    drag_up(&mut h, &mut clip, "humanize_pan");
+    assert_ne!(clip.performance.humanize.pan, 0, "the drag moved Pan");
+    undo(&mut clip);
+    assert_eq!(clip.performance.humanize.pan, 0);
+    assert!(!clip.history.can_undo(), "the whole drag was one step");
+}
+
+#[test]
+fn the_six_humanize_knobs_and_the_foot_fit_inside_the_pane() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    let h = rig(&mut clip);
+    let pane = rect(&h, "pane");
+    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
+    let parts = [
+        "humanize_timing",
+        "humanize_length",
+        "humanize_velocity",
+        "humanize_release",
+        "humanize_pan",
+        "humanize_tuning",
+        "vary_per_pass",
+        "dice",
+        "foot",
+        "velocity_offset",
+    ];
+    for part in parts {
+        let r = rect(&h, part);
+        assert!(
+            content.contains_rect(r),
+            "{part} at {r:?}, the pane's content {content:?}"
+        );
+    }
+    // Two lines of three: Release sits under Timing, Tuning under Velocity.
+    for (top, bottom) in [
+        ("humanize_timing", "humanize_release"),
+        ("humanize_velocity", "humanize_tuning"),
+    ] {
+        let (a, b) = (rect(&h, top), rect(&h, bottom));
+        assert_eq!(a.center().x, b.center().x, "{bottom} under {top}");
+        assert!(b.top() > a.bottom(), "{bottom} below {top}");
+    }
+}
+
+#[test]
+fn the_timing_hover_names_milliseconds_at_the_given_tempo() {
+    let at_120 = performance_pane::timing_hover(20, 120.0);
+    assert!(at_120.contains("= 25 ms at 120 BPM"), "{at_120}");
+    let at_60 = performance_pane::timing_hover(20, 60.0);
+    assert!(at_60.contains("= 50 ms at 60 BPM"), "{at_60}");
+    assert!(!at_120.to_lowercase().contains("tick"));
 }

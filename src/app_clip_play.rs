@@ -298,15 +298,16 @@ impl SlimphonicApp {
             AloneWindow {
                 window: play.time.natural_length,
                 region: clip.loop_region(),
+                first_pass: play.notes.first_pass,
             }
         } else {
             AloneWindow {
                 window: play.time.natural_length.max(play.range.1),
                 region: None,
+                first_pass: play.notes.first_pass,
             }
         };
         self.refresh_alone_notes(&mut play.notes, clip, axis);
-        let notes = &play.notes.notes;
         let dt = (now - play.last_time).clamp(0.0, MAX_STEP_SECS) as f32;
         play.last_time = now;
         let old = play.cursor;
@@ -325,19 +326,26 @@ impl SlimphonicApp {
         };
         release_ended(&play.handles, &mut play.sounding, fire_to);
         let from = play.fired_to;
-        start_notes(&play.handles, &mut play.sounding, notes, |s| {
+        start_notes(&play.handles, &mut play.sounding, &play.notes.notes, |s| {
             s > from && s <= fire_to
         });
         play.fired_to = fire_to;
         let resume = if wrapped {
             release_all(&play.handles, &mut play.sounding);
+            // The next play of the range draws as the next passes.
+            play.notes.wrapped(clip, axis);
+            let axis = AloneWindow {
+                first_pass: play.notes.first_pass,
+                ..axis
+            };
+            self.refresh_alone_notes(&mut play.notes, clip, axis);
             new = play.range.0;
             play.fired_to = new - EPS;
             let song = play.time.content_to_song(new);
             if song.is_none() {
                 // The pass restarts with the notes at the range start.
                 let from = new - EPS;
-                start_notes(&play.handles, &mut play.sounding, notes, |s| {
+                start_notes(&play.handles, &mut play.sounding, &play.notes.notes, |s| {
                     s > from && s <= new
                 });
                 play.fired_to = new;

@@ -365,3 +365,51 @@ fn switching_the_master_switch_off_returns_the_written_notes() {
         vec![(0.0, 40), (1.0, 80), (2.0, 120)]
     );
 }
+
+/// A two-beat loop placed twice for three passes each, Humanize's Timing and Velocity at
+/// their maximum with Vary per pass on: each placement's pass n plays as the other's.
+#[test]
+fn the_same_clip_placed_twice_humanizes_alike_pass_for_pass() {
+    let (mut app, idx) = one_track(&[0.0, 0.5, 1.0, 1.5]);
+    app.create_midi_instance(idx, 7, 16.0);
+    let clip = &mut app.midi_library[0];
+    clip.loop_end = 2.0;
+    let p = &mut clip.performance;
+    p.enabled = true;
+    p.vary_per_pass = true;
+    p.humanize.enabled = true;
+    p.humanize.timing = *crate::midi_performance::HUMANIZE_TIMING.end();
+    p.humanize.velocity = *crate::midi_performance::HUMANIZE_VELOCITY.end();
+    for inst in &mut app.tracks[idx].midi_instances {
+        inst.placement.length = PlacementLength::Pinned(6.0);
+    }
+    app.publish_midi_notes(4.0);
+    let mut all: Vec<(f32, u8, f32)> = app.tracks[idx].track.midi_notes.with_published(|s| {
+        s.notes()
+            .iter()
+            .map(|n| (n.start_beat, n.velocity, n.length_beats))
+            .collect()
+    });
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(all.len(), 24, "four notes, three passes, two placements");
+    // Starts from each placement's own, to a ten-thousandth of a beat.
+    let from = |notes: &[(f32, u8, f32)], base: f32| -> Vec<(i32, u8, f32)> {
+        notes
+            .iter()
+            .map(|&(s, v, l)| (((s - base) * 1e4).round() as i32, v, l))
+            .collect()
+    };
+    let (first, second) = all.split_at(12);
+    assert_eq!(from(first, 0.0), from(second, 16.0));
+    assert_ne!(
+        from(&first[..4], 0.0)
+            .iter()
+            .map(|n| n.1)
+            .collect::<Vec<_>>(),
+        from(&first[4..8], 2.0)
+            .iter()
+            .map(|n| n.1)
+            .collect::<Vec<_>>(),
+        "the passes vary"
+    );
+}

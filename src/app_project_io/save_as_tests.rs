@@ -832,3 +832,103 @@ fn bypassing_midi_effects_survives_save_and_reopen() {
         assert_eq!(back.midi_library[0].midi_effects, MidiEffects::Bypass);
     });
 }
+
+/// Notes drawn out of order (ids against the file's order), two of them alike in pitch and
+/// start, every Humanize amount at its maximum: the reopened clip, whose notes the loader
+/// renumbers, plays exactly the same notes.
+#[test]
+fn a_clip_whose_notes_were_drawn_out_of_order_performs_bit_identically_after_save_and_reopen() {
+    use crate::midi_clip::{MidiNote, DEFAULT_RELEASE_VELOCITY};
+    use crate::midi_performance as mp;
+    crate::settings::with_temp_config_home(|| {
+        let drawn = [
+            (67, 3.0, 90),
+            (60, 0.5, 100),
+            (64, 1.25, 70),
+            (60, 0.5, 40),
+            (55, 0.0, 110),
+        ];
+        let (app, dir) = saved_with_performance("performance_out_of_order", |clip| {
+            clip.notes = drawn
+                .iter()
+                .enumerate()
+                .map(|(i, &(note, start_beat, velocity))| MidiNote {
+                    id: i as u64 + 1,
+                    note,
+                    start_beat,
+                    length_beats: 0.5,
+                    velocity,
+                    release_velocity: DEFAULT_RELEASE_VELOCITY,
+                    expressions: Vec::new(),
+                })
+                .collect::<Vec<_>>()
+                .into();
+            let p = &mut clip.performance;
+            p.enabled = true;
+            p.vary_per_pass = true;
+            p.humanize = mp::Humanize {
+                enabled: true,
+                timing: *mp::HUMANIZE_TIMING.end(),
+                length: *mp::HUMANIZE_LENGTH.end(),
+                velocity: *mp::HUMANIZE_VELOCITY.end(),
+                release_velocity: *mp::HUMANIZE_RELEASE_VELOCITY.end(),
+                pan: *mp::HUMANIZE_PAN.end(),
+                tuning: *mp::HUMANIZE_TUNING.end(),
+            };
+        });
+        let played = |app: &SlimphonicApp| {
+            let track = app.tracks.iter().find(|t| !t.midi_instances.is_empty());
+            let instance = &track.unwrap().midi_instances[0];
+            let mut notes =
+                crate::instance_performed_notes(instance, &app.midi_library, app.bar_beats());
+            // The loader stores the notes in the file's order; the set is what plays.
+            notes.sort_by(|a, b| a.note.start_beat.total_cmp(&b.note.start_beat));
+            notes
+        };
+        let before = played(&app);
+        assert_eq!(before.len(), drawn.len());
+        let (back, msg) = reopened(&dir);
+        assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+        let first = &back.midi_library[0].notes[0];
+        assert_eq!(
+            (first.id, first.note),
+            (1, 55),
+            "the loader renumbered the notes in the file's order"
+        );
+        assert_eq!(played(&back), before);
+    });
+}
+
+#[test]
+fn humanize_values_survive_save_and_reopen_and_out_of_range_ones_are_clamped_with_a_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let (app, dir) = saved_with_performance("performance_humanize", |clip| {
+            let h = &mut clip.performance.humanize;
+            (h.enabled, h.timing, h.length, h.velocity) = (true, 10, 20, 30);
+            (h.release_velocity, h.pan, h.tuning) = (5, 40, 15);
+        });
+        let (back, msg) = reopened(&dir);
+        assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+        assert_eq!(
+            back.midi_library[0].performance,
+            app.midi_library[0].performance
+        );
+
+        let mut file = project::read(&dir.0).unwrap();
+        let humanize = &mut file.midi_library[0].performance.as_mut().unwrap().humanize;
+        humanize.timing = 99;
+        humanize.pan = -3;
+        humanize.tuning = 21;
+        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
+        let (back, msg) = reopened(&dir);
+        for needle in [
+            "Humanize timing 99 clamped",
+            "Humanize pan -3 clamped",
+            "Humanize tuning 21 clamped",
+        ] {
+            assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
+        }
+        let h = back.midi_library[0].performance.humanize;
+        assert_eq!((h.timing, h.pan, h.tuning, h.length), (25, 0, 20, 20));
+    });
+}

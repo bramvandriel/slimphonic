@@ -7,7 +7,7 @@
 use super::*;
 use crate::edit_history::GestureEdge;
 
-pub(crate) struct IntKnob {
+pub(crate) struct IntKnob<'a> {
     pub(crate) id: egui::Id,
     pub(crate) min: i32,
     pub(crate) max: i32,
@@ -16,14 +16,14 @@ pub(crate) struct IntKnob {
     /// Symmetric around 0 (a timing offset): shown with a plus sign when positive, and its arc
     /// drawn from the centre, as a pan knob's.
     pub(crate) signed: bool,
-    pub(crate) hover: &'static str,
+    pub(crate) hover: &'a str,
     pub(crate) accent: egui::Color32,
     pub(crate) size: KnobSize,
     /// The number is written in the knob's centre (the Groovebox's Len), not only on hover.
     pub(crate) value_in_centre: bool,
 }
 
-impl IntKnob {
+impl IntKnob<'_> {
     /// The value as the knob's readout shows it: "+30%", "16".
     pub(crate) fn text(&self, value: i32) -> String {
         if self.signed && value > 0 {

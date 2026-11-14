@@ -45,6 +45,10 @@ thread_local! {
 pub(crate) struct AloneWindow {
     pub(crate) window: f32,
     pub(crate) region: Option<LoopRegion>,
+    /// Added to every note's pass before it performs: a player restarts the window on each
+    /// wrap, so with Vary per pass on it counts the passes it has played here
+    /// ([`AloneNotes::wrapped`]).
+    pub(crate) first_pass: u32,
 }
 
 /// A clip's notes as it plays alone, kept by clip play and the audition between frames:
@@ -53,6 +57,19 @@ pub(crate) struct AloneWindow {
 pub(crate) struct AloneNotes {
     key: Option<u64>,
     pub(crate) notes: Vec<CurvedNote>,
+    /// The next window's [`AloneWindow::first_pass`].
+    pub(crate) first_pass: u32,
+}
+
+impl AloneNotes {
+    /// The player wrapped back over `axis`: with Vary per pass on, the next play of the
+    /// window draws as the passes after the ones just played, as a placement's would.
+    pub(crate) fn wrapped(&mut self, clip: &MidiClip, axis: AloneWindow) {
+        if clip.performance.vary_per_pass {
+            let passes = crate::midi_clip::content_segments(0.0, axis.window, axis.region).len();
+            self.first_pass = self.first_pass.wrapping_add(passes as u32);
+        }
+    }
 }
 
 /// Note-offs for the `sounding` notes whose end is at or before `beat`.
@@ -111,8 +128,14 @@ impl SlimphonicApp {
     fn clip_alone_notes(&self, clip: &MidiClip, axis: AloneWindow) -> Vec<CurvedNote> {
         #[cfg(test)]
         ALONE_BUILDS.with(|b| b.set(b.get() + 1));
-        let expanded = crate::midi_clip::expand_notes(&clip.notes, 0.0, axis.window, axis.region);
-        let mut notes = crate::performed_curved_notes(clip, expanded, 0.0);
+        let mut notes = crate::performed_curved_notes(
+            clip,
+            0.0,
+            axis.window,
+            axis.region,
+            axis.first_pass,
+            0.0,
+        );
         let map = crate::tempo_map::TempoMap::flat(f64::from(self.tempo_bpm));
         self.swing.apply(&mut notes, self.time_sig(), &map);
         notes
@@ -136,6 +159,7 @@ impl SlimphonicApp {
         axis.region
             .map(|r| (r.start.to_bits(), r.end.to_bits()))
             .hash(&mut hasher);
+        axis.first_pass.hash(&mut hasher);
         let key = hasher.finish();
         if cache.key != Some(key) {
             cache.notes = self.clip_alone_notes(clip, axis);
@@ -287,6 +311,7 @@ impl SlimphonicApp {
         let axis = AloneWindow {
             window: loop_end,
             region,
+            first_pass: preview.notes.first_pass,
         };
         self.refresh_alone_notes(&mut preview.notes, clip, axis);
         let elapsed = crate::time::beat_at_seconds_f32(
@@ -310,26 +335,37 @@ impl SlimphonicApp {
             return;
         }
 
-        let (handles, sounding, notes) = (
-            &preview.handles,
-            &mut preview.sounding,
-            &preview.notes.notes,
-        );
         let from = preview.cursor_beat;
         if wrapped {
             // The cycle's tail, then everything released: a note ends at the loop end.
-            start_notes(handles, sounding, notes, |start| {
-                start > from && start < loop_end
-            });
-            release_all(handles, sounding);
-            start_notes(handles, sounding, notes, |start| {
-                start >= loop_start && start <= cur_beat
-            });
+            start_notes(
+                &preview.handles,
+                &mut preview.sounding,
+                &preview.notes.notes,
+                |start| start > from && start < loop_end,
+            );
+            release_all(&preview.handles, &mut preview.sounding);
+            // The next cycle plays the next pass.
+            preview.notes.wrapped(clip, axis);
+            let axis = AloneWindow {
+                first_pass: preview.notes.first_pass,
+                ..axis
+            };
+            self.refresh_alone_notes(&mut preview.notes, clip, axis);
+            start_notes(
+                &preview.handles,
+                &mut preview.sounding,
+                &preview.notes.notes,
+                |start| start >= loop_start && start <= cur_beat,
+            );
         } else {
-            release_ended(handles, sounding, cur_beat);
-            start_notes(handles, sounding, notes, |start| {
-                start > from && start <= cur_beat
-            });
+            release_ended(&preview.handles, &mut preview.sounding, cur_beat);
+            start_notes(
+                &preview.handles,
+                &mut preview.sounding,
+                &preview.notes.notes,
+                |start| start > from && start <= cur_beat,
+            );
         }
         preview.cursor_beat = cur_beat;
         self.clip_preview = Some(preview);
@@ -926,5 +962,49 @@ mod audition_performance_tests {
         assert_eq!(builds(), first + 2, "the swing");
         step(&mut app, 0.1);
         assert_eq!(builds(), first + 2);
+    }
+
+    /// The velocities of the audition's notes for the cycle it plays now.
+    fn cycle_velocities(app: &SlimphonicApp) -> Vec<u8> {
+        let preview = app.clip_preview.as_ref().unwrap();
+        preview
+            .notes
+            .notes
+            .iter()
+            .map(|n| n.note.velocity)
+            .collect()
+    }
+
+    /// A one-bar loop with Humanize's Velocity at its maximum, auditioned through one wrap:
+    /// the second cycle's velocities against the first's.
+    fn two_cycles(vary_per_pass: bool) -> (Vec<u8>, Vec<u8>) {
+        let (mut app, clip) = auditioned(&[0.0, 1.0, 2.0, 3.0]);
+        let c = clip_mut(&mut app, clip);
+        (c.loop_start, c.loop_end) = (0.0, 4.0);
+        let p = &mut c.performance;
+        p.enabled = true;
+        p.vary_per_pass = vary_per_pass;
+        p.humanize.enabled = true;
+        p.humanize.velocity = *crate::midi_performance::HUMANIZE_VELOCITY.end();
+        step(&mut app, 0.0);
+        let first = cycle_velocities(&app);
+        // Half a beat a frame at 120 BPM: the eighth frame wraps.
+        for _ in 0..8 {
+            step(&mut app, 0.25);
+        }
+        (first, cycle_velocities(&app))
+    }
+
+    #[test]
+    fn with_vary_per_pass_on_the_auditions_second_loop_cycle_differs_from_the_first() {
+        let (first, second) = two_cycles(true);
+        assert_eq!(first.len(), 4);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn with_vary_per_pass_off_the_auditions_loop_cycles_are_equal() {
+        let (first, second) = two_cycles(false);
+        assert_eq!(first, second);
     }
 }

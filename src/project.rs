@@ -15,7 +15,7 @@ use crate::midi_generator::schrittmacher::{
     Mode, Rate, Row, Schrittmacher, NOTE_RANGE, ROWS, STEPS,
 };
 use crate::midi_generator::{steps, Generator, Phase};
-use crate::midi_performance::{self, MidiEffects, Performance, Velocity};
+use crate::midi_performance::{self, Humanize, MidiEffects, Performance, Velocity};
 
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -674,7 +674,21 @@ pub struct PerformanceData {
     pub enabled: bool,
     pub seed: u64,
     pub vary_per_pass: bool,
+    #[serde(default)]
+    pub humanize: HumanizeData,
     pub velocity: VelocityData,
+}
+
+/// Mirrors `midi_performance::Humanize`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct HumanizeData {
+    pub enabled: bool,
+    pub timing: i32,
+    pub length: i32,
+    pub velocity: i32,
+    pub release_velocity: i32,
+    pub pan: i32,
+    pub tuning: i32,
 }
 
 /// Mirrors `midi_performance::Velocity`.
@@ -1683,10 +1697,28 @@ pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
         offset,
         centre,
     } = p.velocity;
+    let Humanize {
+        enabled: humanize_on,
+        timing,
+        length,
+        velocity,
+        release_velocity,
+        pan,
+        tuning,
+    } = p.humanize;
     PerformanceData {
         enabled: p.enabled,
         seed: p.seed,
         vary_per_pass: p.vary_per_pass,
+        humanize: HumanizeData {
+            enabled: humanize_on,
+            timing: timing.into(),
+            length: length.into(),
+            velocity: velocity.into(),
+            release_velocity: release_velocity.into(),
+            pan: pan.into(),
+            tuning: tuning.into(),
+        },
         velocity: VelocityData {
             enabled,
             range,
@@ -1708,10 +1740,50 @@ pub(crate) fn performance_from_data(
     let range = &midi_performance::VELOCITY_RANGE;
     let offset = &midi_performance::VELOCITY_OFFSET;
     let centre = &midi_performance::VELOCITY_CENTRE;
+    let h = d.humanize;
+    let humanize_what = |value: &str| format!("MIDI clip {clip:?}: Humanize {value}");
+    let amount = |value: i32, range: &RangeInclusive<u8>, name: &str, w: &mut LoadWarnings| {
+        int_in(value, range.clone(), &humanize_what(name), w)
+    };
+    let humanize = Humanize {
+        enabled: h.enabled,
+        timing: amount(
+            h.timing,
+            &midi_performance::HUMANIZE_TIMING,
+            "timing",
+            warnings,
+        ),
+        length: amount(
+            h.length,
+            &midi_performance::HUMANIZE_LENGTH,
+            "length",
+            warnings,
+        ),
+        velocity: amount(
+            h.velocity,
+            &midi_performance::HUMANIZE_VELOCITY,
+            "velocity",
+            warnings,
+        ),
+        release_velocity: amount(
+            h.release_velocity,
+            &midi_performance::HUMANIZE_RELEASE_VELOCITY,
+            "release velocity",
+            warnings,
+        ),
+        pan: amount(h.pan, &midi_performance::HUMANIZE_PAN, "pan", warnings),
+        tuning: amount(
+            h.tuning,
+            &midi_performance::HUMANIZE_TUNING,
+            "tuning",
+            warnings,
+        ),
+    };
     Performance {
         enabled: d.enabled,
         seed: d.seed,
         vary_per_pass: d.vary_per_pass,
+        humanize,
         velocity: Velocity {
             enabled: v.enabled,
             range: lfo_number(

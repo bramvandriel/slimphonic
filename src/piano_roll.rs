@@ -2693,6 +2693,8 @@ pub fn draw_panel(
     ghost_clips: &[GhostClip],
     playhead_beat: Option<f32>,
     editor_time: EditorTime,
+    // The song's tempo, for the performance pane's times in milliseconds.
+    tempo_bpm: f32,
     automation_library: &[crate::automation::AutomationLibraryClip],
     note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
     // The computer keyboard's lowest octave: where an empty clip's view opens.
@@ -2731,6 +2733,7 @@ pub fn draw_panel(
         .then_some(performance_pane::PaneView {
             performance: &clip.performance,
             midi_effects: clip.midi_effects,
+            tempo_bpm,
         });
     let (mut body, pane_edit) = performance_pane::split(ui, pane_view);
     if let Some(edit) = pane_edit {

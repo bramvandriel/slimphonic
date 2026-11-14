@@ -919,10 +919,10 @@ pub(crate) struct ExpandedNote {
     /// at 0), empty where the note has no such curve.
     pub curves: [Vec<ExpressionPoint>; 3],
     /// The written note it plays: an index into the clip's `notes`.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the performance panel's unit 7
     pub source: usize,
-    /// Its [`content_segments`] index: 0 is the intro (or the only pass), then one per loop pass.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the performance panel's unit 6
+    /// Its [`content_segments`] index: 0 is the intro (or the only pass), then one per loop
+    /// pass; a clip played alone adds the passes it has already played
+    /// (`AloneWindow::first_pass`).
     pub pass: u32,
 }
 

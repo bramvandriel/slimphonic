@@ -1,7 +1,36 @@
-//! `perform`'s Velocity section: the formula, the clamp and where the centre comes from.
+//! `perform`'s sections: Velocity (the formula, the clamp, where the centre comes from) and
+//! Humanize (the seeded draws, their bounds, what rerolls them, the edges).
 
 use super::*;
-use crate::midi_clip::{expand_notes, DEFAULT_RELEASE_VELOCITY};
+use crate::midi_clip::{
+    content_segments, expand_notes, ExpressionPoint, LoopRegion, NoteExpression,
+    DEFAULT_RELEASE_VELOCITY,
+};
+
+/// `expanded` performed as a placement from content beat 0 over `window` beats without a
+/// loop.
+fn perform_over(
+    expanded: Vec<ExpandedNote>,
+    written: &[MidiNote],
+    window: f32,
+    performance: &Performance,
+) -> Vec<ExpandedNote> {
+    let segments = content_segments(0.0, window, None);
+    perform(expanded, written, &segments, window, performance)
+}
+
+/// `written` expanded and performed as a placement from content beat 0 over `window` beats
+/// through `region`.
+fn played(
+    written: &[MidiNote],
+    window: f32,
+    region: Option<LoopRegion>,
+    performance: &Performance,
+) -> Vec<ExpandedNote> {
+    let expanded = expand_notes(written, 0.0, window, region);
+    let segments = content_segments(0.0, window, region);
+    perform(expanded, written, &segments, window, performance)
+}
 
 fn note(start_beat: f32, velocity: u8) -> MidiNote {
     MidiNote {
@@ -39,7 +68,7 @@ fn velocity_on(range: f32, offset: i8, centre: Option<u8>) -> Performance {
 /// The velocities `performance` gives `written`, played whole from beat 0.
 fn performed(written: &[MidiNote], performance: &Performance) -> Vec<u8> {
     let expanded = expand_notes(written, 0.0, written.len() as f32, None);
-    perform(expanded, written, performance)
+    perform_over(expanded, written, written.len() as f32, performance)
         .iter()
         .map(|n| n.velocity)
         .collect()
@@ -57,7 +86,7 @@ fn range_one_and_offset_zero_changes_nothing() {
     let mut notes = written(&[1, 33, 64, 100, 127]);
     notes[2].release_velocity = 10;
     let expanded = expand_notes(&notes, 0.0, 5.0, None);
-    let out = perform(expanded.clone(), &notes, &velocity_on(1.0, 0, None));
+    let out = perform_over(expanded.clone(), &notes, 5.0, &velocity_on(1.0, 0, None));
     assert_eq!(out, expanded);
 }
 
@@ -87,7 +116,7 @@ fn the_centre_is_the_mean_of_all_written_notes_even_when_only_some_are_expanded(
     let notes = written(&[20, 60, 100]);
     let expanded = expand_notes(&notes, 0.0, 1.0, None);
     assert_eq!(expanded.len(), 1);
-    let out = perform(expanded, &notes, &velocity_on(0.0, 0, None));
+    let out = perform_over(expanded, &notes, 1.0, &velocity_on(0.0, 0, None));
     assert_eq!(out[0].velocity, 60, "not the cropped note's own 20");
 }
 
@@ -111,6 +140,242 @@ fn an_empty_clip_uses_64_as_its_centre() {
     // An expanded note with no written notes behind it (a stale source) still has a centre.
     let lone = written(&[100]);
     let expanded = expand_notes(&lone, 0.0, 1.0, None);
-    let out = perform(expanded, &[], &velocity_on(0.0, 0, None));
+    let out = perform_over(expanded, &[], 1.0, &velocity_on(0.0, 0, None));
     assert_eq!(out[0].velocity, 64);
+}
+
+/// A note of `pitch` at `start_beat`, `length` beats long, velocity 100, release 64.
+fn pitched(pitch: u8, start_beat: f32, length_beats: f32) -> MidiNote {
+    MidiNote {
+        id: u64::from(pitch),
+        note: pitch,
+        start_beat,
+        length_beats,
+        velocity: 100,
+        release_velocity: DEFAULT_RELEASE_VELOCITY,
+        expressions: Vec::new(),
+    }
+}
+
+/// A two-bar phrase on the sixteenth grid, a different pitch on every step it plays.
+fn phrase() -> Vec<MidiNote> {
+    (0..16)
+        .map(|i| pitched(48 + i as u8, i as f32 * 0.5, 0.375))
+        .collect()
+}
+
+/// Humanize on with these amounts, Velocity off.
+fn humanize_on(seed: u64, amounts: [u8; 6]) -> Performance {
+    let [timing, length, velocity, release_velocity, pan, tuning] = amounts;
+    let mut p = Performance::new(1);
+    p.enabled = true;
+    p.seed = seed;
+    p.humanize = Humanize {
+        enabled: true,
+        timing,
+        length,
+        velocity,
+        release_velocity,
+        pan,
+        tuning,
+    };
+    p
+}
+
+fn every_amount_at_its_maximum(seed: u64) -> Performance {
+    humanize_on(
+        seed,
+        [
+            *HUMANIZE_TIMING.end(),
+            *HUMANIZE_LENGTH.end(),
+            *HUMANIZE_VELOCITY.end(),
+            *HUMANIZE_RELEASE_VELOCITY.end(),
+            *HUMANIZE_PAN.end(),
+            *HUMANIZE_TUNING.end(),
+        ],
+    )
+}
+
+/// The played note whose written note is `source` (the first pass's).
+fn of_source(out: &[ExpandedNote], source: usize) -> &ExpandedNote {
+    out.iter().find(|n| n.source == source).unwrap()
+}
+
+#[test]
+fn a_hundred_builds_of_the_same_clip_are_equal() {
+    let notes = phrase();
+    let p = every_amount_at_its_maximum(7);
+    let first = played(&notes, 8.0, None, &p);
+    assert_ne!(
+        first,
+        expand_notes(&notes, 0.0, 8.0, None),
+        "humanize moved something"
+    );
+    for _ in 0..100 {
+        assert_eq!(played(&notes, 8.0, None, &p), first);
+    }
+}
+
+#[test]
+fn two_different_seeds_humanize_differently() {
+    let notes = phrase();
+    assert_ne!(
+        played(&notes, 8.0, None, &every_amount_at_its_maximum(1)),
+        played(&notes, 8.0, None, &every_amount_at_its_maximum(2))
+    );
+}
+
+#[test]
+fn humanize_with_every_amount_at_zero_changes_nothing() {
+    let notes = phrase();
+    let p = humanize_on(3, [0; 6]);
+    assert_eq!(
+        played(&notes, 8.0, None, &p),
+        expand_notes(&notes, 0.0, 8.0, None)
+    );
+}
+
+/// A looped phrase at every amount's maximum, over many seeds: each note keeps to its pass
+/// and the window, never under 1/64 beat, its timing within 25 % of the 1/4 step of where it
+/// was written (or on an edge), its velocities in range.
+#[test]
+fn no_value_leaves_its_bounds_at_the_maximum_amounts() {
+    let mut notes = phrase();
+    // One at the very start (pulled earlier lands on it) and one just before the loop end.
+    notes.push(pitched(100, 0.0, 0.25));
+    notes.push(pitched(101, 3.99, 0.01));
+    notes[3].velocity = 1;
+    notes[4].velocity = 127;
+    notes[5].release_velocity = 0;
+    notes[6].release_velocity = 127;
+    let region = LoopRegion::new(0.0, 4.0);
+    let window = 14.0;
+    let segments = content_segments(0.0, window, region);
+    let written = expand_notes(&notes, 0.0, window, region);
+    for seed in 0..50 {
+        let mut p = every_amount_at_its_maximum(seed);
+        p.vary_per_pass = true;
+        let out = played(&notes, window, region, &p);
+        assert_eq!(out.len(), written.len());
+        for (n, w) in out.iter().zip(&written) {
+            let pass_end = segments
+                .get(w.pass as usize + 1)
+                .map_or(window, |s| s.offset);
+            assert!(n.offset >= 0.0, "seed {seed}: {n:?}");
+            assert!(n.length_beats >= MIN_NOTE_BEATS, "seed {seed}: {n:?}");
+            assert!(
+                n.offset + n.length_beats <= pass_end + 1e-5,
+                "seed {seed}: past the pass end {pass_end}: {n:?}"
+            );
+            let on_an_edge = n.offset == 0.0 || n.offset + MIN_NOTE_BEATS >= pass_end - 1e-5;
+            assert!(
+                on_an_edge || (n.offset - w.offset).abs() <= 0.25 * QUARTER_STEP + 1e-5,
+                "seed {seed}: moved {} from {}",
+                n.offset,
+                w.offset
+            );
+            assert!((1..=127).contains(&n.velocity));
+            assert!(n.release_velocity <= 127);
+            assert!((-1.0..=1.0).contains(&n.expressions.pan.unwrap()));
+        }
+    }
+}
+
+#[test]
+fn adding_a_note_leaves_every_other_notes_values_alone() {
+    let notes = phrase();
+    let p = every_amount_at_its_maximum(11);
+    let before = played(&notes, 8.0, None, &p);
+    let mut more = notes.clone();
+    more.insert(5, pitched(90, 2.25, 0.5));
+    let after = played(&more, 8.0, None, &p);
+    for (i, n) in before.iter().enumerate() {
+        let source = if i < 5 { i } else { i + 1 };
+        let mut moved = of_source(&after, source).clone();
+        moved.source = n.source;
+        assert_eq!(&moved, n, "note {i}");
+    }
+}
+
+#[test]
+fn moving_one_note_changes_only_that_notes_values() {
+    let notes = phrase();
+    let p = every_amount_at_its_maximum(12);
+    let before = played(&notes, 8.0, None, &p);
+    let mut moved = notes.clone();
+    moved[4].start_beat += 0.25;
+    let after = played(&moved, 8.0, None, &p);
+    for i in 0..notes.len() {
+        let (b, a) = (of_source(&before, i), of_source(&after, i));
+        if i == 4 {
+            assert_ne!(a.velocity, b.velocity, "the moved note draws anew");
+        } else {
+            assert_eq!(a, b, "note {i}");
+        }
+    }
+}
+
+#[test]
+fn two_identical_notes_on_the_same_pitch_and_start_draw_differently() {
+    let notes = vec![pitched(60, 1.0, 0.5), pitched(60, 1.0, 0.5)];
+    let p = every_amount_at_its_maximum(13);
+    let out = played(&notes, 4.0, None, &p);
+    let (a, b) = (of_source(&out, 0), of_source(&out, 1));
+    assert_ne!(
+        (a.offset, a.velocity, a.expressions.pan),
+        (b.offset, b.velocity, b.expressions.pan)
+    );
+}
+
+/// The one-bar phrase looped: pass 2's notes, moved back by a bar, against pass 1's.
+#[test]
+fn with_vary_per_pass_off_pass_two_equals_pass_one_and_with_it_on_they_differ() {
+    let notes: Vec<_> = phrase().into_iter().take(8).collect();
+    let region = LoopRegion::new(0.0, 4.0);
+    // Offsets to a hundred-thousandth of a beat: moving back by a bar rounds the last bit.
+    let pass = |out: &[ExpandedNote], pass: u32| -> Vec<(u8, i32, f32, u8)> {
+        out.iter()
+            .filter(|n| n.pass == pass)
+            .map(|n| {
+                let back = 4.0 * pass as f32;
+                let at = ((n.offset - back) * 1e5).round() as i32;
+                (n.note, at, n.length_beats, n.velocity)
+            })
+            .collect()
+    };
+    let mut p = every_amount_at_its_maximum(14);
+    let out = played(&notes, 12.0, region, &p);
+    assert_eq!(pass(&out, 1), pass(&out, 2));
+    p.vary_per_pass = true;
+    let out = played(&notes, 12.0, region, &p);
+    assert_ne!(pass(&out, 1), pass(&out, 2));
+}
+
+#[test]
+fn pan_and_tuning_shift_the_start_value_and_every_curve_point_by_the_same_amount() {
+    let mut note = pitched(60, 0.0, 2.0);
+    note.set_expression(NoteExpressionKind::Pan, 0.1);
+    note.expressions.push(NoteExpression {
+        kind: NoteExpressionKind::Tuning,
+        points: [(0.0, 0.5), (0.5, -1.0), (1.5, 2.0)]
+            .into_iter()
+            .map(|(offset_beats, value)| ExpressionPoint {
+                offset_beats,
+                value,
+            })
+            .collect(),
+    });
+    let notes = vec![note];
+    let written = expand_notes(&notes, 0.0, 4.0, None);
+    let out = played(&notes, 4.0, None, &humanize_on(15, [0, 0, 0, 0, 50, 20]));
+    let (w, n) = (&written[0], &out[0]);
+    let pan_shift = n.expressions.pan.unwrap() - w.expressions.pan.unwrap();
+    assert!(pan_shift != 0.0 && pan_shift.abs() <= 0.5);
+    let tuning_shift = n.expressions.tuning.unwrap() - w.expressions.tuning.unwrap();
+    assert!(tuning_shift != 0.0 && tuning_shift.abs() <= 0.2, "20 cents");
+    assert_eq!(n.curves[0].len(), 3);
+    for (a, b) in n.curves[0].iter().zip(&w.curves[0]) {
+        assert_eq!(a.offset_beats, b.offset_beats);
+        assert!((a.value - b.value - tuning_shift).abs() < 1e-6);
+    }
 }

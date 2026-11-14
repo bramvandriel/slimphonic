@@ -2372,10 +2372,14 @@ fn instance_curved_notes(
     midi_library: &[crate::midi_clip::MidiClip],
     beats_per_bar: f32,
 ) -> Vec<audio::CurvedNote> {
-    instance_expanded_notes(instance, midi_library, beats_per_bar)
-        .map_or_else(Vec::new, |(_, expanded)| {
+    instance_window(instance, midi_library, beats_per_bar).map_or_else(
+        Vec::new,
+        |(clip, trim, length)| {
+            let expanded =
+                crate::midi_clip::expand_notes(&clip.notes, trim, length, clip.loop_region());
             placed_curved_notes(instance.start_beat, expanded)
-        })
+        },
+    )
 }
 
 /// The notes `instance` plays in the song: as written, then through the clip's performance
@@ -2385,43 +2389,58 @@ fn instance_performed_notes(
     midi_library: &[crate::midi_clip::MidiClip],
     beats_per_bar: f32,
 ) -> Vec<audio::CurvedNote> {
-    let Some((clip, expanded)) = instance_expanded_notes(instance, midi_library, beats_per_bar)
-    else {
+    let Some((clip, trim, length)) = instance_window(instance, midi_library, beats_per_bar) else {
         return Vec::new();
     };
-    performed_curved_notes(clip, expanded, instance.start_beat)
+    performed_curved_notes(
+        clip,
+        trim,
+        length,
+        clip.loop_region(),
+        0,
+        instance.start_beat,
+    )
 }
 
-/// `expanded` (an [`crate::midi_clip::expand_notes`] of `clip`'s written notes) through the
-/// clip's performance settings, each offset placed from song beat `start_beat`. Shared by the
-/// song and the clips played alone (`SlimphonicApp::clip_alone_notes`).
+/// `clip`'s notes over a window of `window_len` beats from content beat `trim` through
+/// `region` (`midi_clip::expand_notes`), through the clip's performance settings, each
+/// offset placed from song beat `start_beat`. `first_pass` is added to every note's pass
+/// before it performs (a clip played alone counts its wraps there; the song passes 0).
+/// Shared by the song and the clips played alone (`SlimphonicApp::clip_alone_notes`).
 fn performed_curved_notes(
     clip: &crate::midi_clip::MidiClip,
-    expanded: Vec<crate::midi_clip::ExpandedNote>,
+    trim: f32,
+    window_len: f32,
+    region: Option<crate::midi_clip::LoopRegion>,
+    first_pass: u32,
     start_beat: f32,
 ) -> Vec<audio::CurvedNote> {
-    let expanded = if clip.performance.is_neutral() {
-        expanded
-    } else {
-        crate::midi_performance::perform(expanded, &clip.notes, &clip.performance)
-    };
+    let mut expanded = crate::midi_clip::expand_notes(&clip.notes, trim, window_len, region);
+    if !clip.performance.is_neutral() {
+        for n in &mut expanded {
+            n.pass += first_pass;
+        }
+        let segments = crate::midi_clip::content_segments(trim, window_len, region);
+        expanded = crate::midi_performance::perform(
+            expanded,
+            &clip.notes,
+            &segments,
+            window_len,
+            &clip.performance,
+        );
+    }
     placed_curved_notes(start_beat, expanded)
 }
 
-/// `instance`'s clip and its written notes over the placement's trimmed window, loop included.
-fn instance_expanded_notes<'a>(
+/// `instance`'s clip, the content beat its window starts at and the window's length.
+fn instance_window<'a>(
     instance: &MidiClipInstance,
     midi_library: &'a [crate::midi_clip::MidiClip],
     beats_per_bar: f32,
-) -> Option<(
-    &'a crate::midi_clip::MidiClip,
-    Vec<crate::midi_clip::ExpandedNote>,
-)> {
+) -> Option<(&'a crate::midi_clip::MidiClip, f32, f32)> {
     let clip = midi_library.iter().find(|c| c.id == instance.midi_id)?;
     let length = instance.effective_length(midi_library, beats_per_bar);
-    let trim = playing_trim(instance, clip);
-    let expanded = crate::midi_clip::expand_notes(&clip.notes, trim, length, clip.loop_region());
-    Some((clip, expanded))
+    Some((clip, playing_trim(instance, clip), length))
 }
 
 /// The one mapper from a placement's expanded notes to the engine's notes in song beats.

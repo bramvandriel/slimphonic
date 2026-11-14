@@ -5,13 +5,17 @@
 
 use crate::edit_history::GestureEdge;
 use crate::midi_performance::{
-    MidiEffects, Performance, VELOCITY_OFFSET, VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
+    Humanize, MidiEffects, Performance, HUMANIZE_LENGTH, HUMANIZE_PAN, HUMANIZE_RELEASE_VELOCITY,
+    HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY, QUARTER_STEP, VELOCITY_OFFSET,
+    VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
 };
 use crate::ui::widgets::{
-    checkbox_ui, knob_gesture_edge, knob_ui_face, power_toggle, titled_pane_with_switch,
-    widget_state_scope, IntKnob, KnobFace, KnobFormat, KnobSize, WidgetState, PANE_LEFT_MARGIN,
+    checkbox_ui, knob_gesture_edge, knob_ui_face, pill_button, pill_toggle, power_toggle,
+    titled_pane_with_switch, widget_state_scope, IntKnob, KnobFace, KnobFormat, KnobSize,
+    WidgetState, PANE_LEFT_MARGIN,
 };
 use eframe::egui;
+use std::ops::RangeInclusive;
 
 /// The pane's width, its frame included: a section row of three knobs is 238 px (title,
 /// switch 18, three cells, 4 px gaps) inside the frame's 14 + 10 px margins, measured with
@@ -31,6 +35,8 @@ pub(super) const KNOB_SIZE: KnobSize = KnobSize::L;
 pub(super) struct PaneView<'a> {
     pub(super) performance: &'a Performance,
     pub(super) midi_effects: MidiEffects,
+    /// The song's tempo: the Timing knob's hover says its amount in milliseconds at it.
+    pub(super) tempo_bpm: f32,
 }
 
 /// The settings after this frame's edits, and how they were reached: `Begin` or `Instant`
@@ -110,7 +116,8 @@ pub(super) fn split(ui: &mut egui::Ui, view: Option<PaneView<'_>>) -> (egui::Ui,
 }
 
 /// The pane's contents, top to bottom: the master switch in the heading, one row per
-/// section, then the MIDI effects checkbox.
+/// section, the foot (Vary per pass and the dice) at the pane's bottom, then the MIDI
+/// effects checkbox.
 fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> Option<PaneEdit> {
     let mut editor = Editor {
         performance: view.performance.clone(),
@@ -126,7 +133,11 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> Option<PaneEdit> {
         master_on,
         pane_height,
         Some(PANE_WIDTH),
-        |ui| velocity_row(ui, &mut editor),
+        |ui| {
+            humanize_row(ui, &mut editor, view.tempo_bpm);
+            velocity_row(ui, &mut editor);
+            foot(ui, &mut editor);
+        },
     );
     #[cfg(test)]
     test_geometry::note(ui.ctx(), "master", master.rect);
@@ -173,6 +184,166 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> Option<PaneEdit> {
         midi_effects,
         edge,
     })
+}
+
+/// Humanize: six amounts on two lines of three, Timing, Length and Velocity over Release,
+/// Pan and Tuning.
+fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
+    let section = editor.performance.humanize;
+    let timing_hover = timing_hover(section.timing, tempo_bpm);
+    let first: [Amount; 3] = [
+        Amount {
+            key: "humanize_timing",
+            caption: "Timing",
+            range: HUMANIZE_TIMING,
+            suffix: "%",
+            hover: &timing_hover,
+            field: |h| &mut h.timing,
+        },
+        Amount {
+            key: "humanize_length",
+            caption: "Length",
+            range: HUMANIZE_LENGTH,
+            suffix: "%",
+            hover: "Length: how much longer or shorter each note may play, as a share of \
+                    its own length",
+            field: |h| &mut h.length,
+        },
+        Amount {
+            key: "humanize_velocity",
+            caption: "Velocity",
+            range: HUMANIZE_VELOCITY,
+            suffix: "",
+            hover: "Velocity: how far each note's velocity may move up or down",
+            field: |h| &mut h.velocity,
+        },
+    ];
+    let second: [Amount; 3] = [
+        Amount {
+            key: "humanize_release",
+            caption: "Release",
+            range: HUMANIZE_RELEASE_VELOCITY,
+            suffix: "",
+            hover: "Release: how far each note's release velocity may move up or down",
+            field: |h| &mut h.release_velocity,
+        },
+        Amount {
+            key: "humanize_pan",
+            caption: "Pan",
+            range: HUMANIZE_PAN,
+            suffix: "%",
+            hover: "Pan: how far each note may move left or right (100% would be a whole side)",
+            field: |h| &mut h.pan,
+        },
+        Amount {
+            key: "humanize_tuning",
+            caption: "Tuning",
+            range: HUMANIZE_TUNING,
+            suffix: " ct",
+            hover: "Tuning: how far each note may go sharp or flat, in cents",
+            field: |h| &mut h.tuning,
+        },
+    ];
+    let switch = section_row(ui, "Humanize", section.enabled, |ui| {
+        for amount in &first {
+            amount.show(ui, editor);
+        }
+    });
+    continuation_line(ui, section.enabled, |ui| {
+        for amount in &second {
+            amount.show(ui, editor);
+        }
+    });
+    if switch
+        .on_hover_text(
+            "Humanize: small random changes to each note, the same on every playback; the \
+             dice below rolls new ones",
+        )
+        .clicked()
+    {
+        editor.change(GestureEdge::Instant, |p, _| {
+            p.humanize.enabled = !section.enabled
+        });
+    }
+}
+
+/// The Timing knob's hover: its amount as a share of the 1/4 step and as a time at the song's
+/// tempo.
+pub(super) fn timing_hover(percent: u8, tempo_bpm: f32) -> String {
+    let beats = f32::from(percent) / 100.0 * QUARTER_STEP;
+    let ms = crate::time::seconds_at_beat_f32(beats, tempo_bpm.max(1.0)) * 1000.0;
+    format!(
+        "Timing: how far each note may move earlier or later, {percent}% of a 1/4 step \
+         (= {ms:.0} ms at {tempo_bpm:.0} BPM)"
+    )
+}
+
+/// One of Humanize's amounts: a whole-number knob over `field` of the section.
+struct Amount<'a> {
+    /// Its key in the tests' geometry and its knob's id.
+    key: &'static str,
+    caption: &'static str,
+    range: RangeInclusive<u8>,
+    suffix: &'static str,
+    hover: &'a str,
+    field: fn(&mut Humanize) -> &mut u8,
+}
+
+impl Amount<'_> {
+    fn show(&self, ui: &mut egui::Ui, editor: &mut Editor) {
+        let mut section = editor.performance.humanize;
+        let value = *(self.field)(&mut section);
+        let knob = IntKnob {
+            id: ui.id().with(self.key),
+            min: i32::from(*self.range.start()),
+            max: i32::from(*self.range.end()),
+            default: 0,
+            suffix: self.suffix,
+            signed: false,
+            hover: self.hover,
+            accent: ui.visuals().selection.bg_fill,
+            size: KNOB_SIZE,
+            value_in_centre: true,
+        };
+        let (changed, _rect) = knob_cell(ui, self.caption, |ui| knob.show(ui, i32::from(value)));
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), self.key, _rect);
+        if let Some((value, edge)) = changed {
+            let field = self.field;
+            // `IntKnob` keeps the value within the range, which fits a `u8`.
+            editor.change(edge, |p, _| *field(&mut p.humanize) = value as u8);
+        }
+    }
+}
+
+/// The pane's foot: Vary per pass and the dice, which rolls a new seed.
+fn foot(ui: &mut egui::Ui, editor: &mut Editor) {
+    let vary = editor.performance.vary_per_pass;
+    // At the pane's bottom, whatever the rows above take.
+    let _foot = ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+        ui.horizontal(|ui| {
+            let toggle = pill_toggle(ui, "Vary per pass", vary).on_hover_text(
+                "On: each loop pass gets its own random changes. Off: every pass plays \
+                 like the first",
+            );
+            #[cfg(test)]
+            test_geometry::note(ui.ctx(), "vary_per_pass", toggle.rect);
+            if toggle.clicked() {
+                editor.change(GestureEdge::Instant, |p, _| p.vary_per_pass = !vary);
+            }
+            let dice = pill_button(ui, "Dice").on_hover_text(
+                "Roll new random changes for this clip (the old ones come back with undo)",
+            );
+            #[cfg(test)]
+            test_geometry::note(ui.ctx(), "dice", dice.rect);
+            if dice.clicked() {
+                editor.change(GestureEdge::Instant, |p, _| p.seed = xorshift::mix(p.seed));
+            }
+        })
+        .response
+    });
+    #[cfg(test)]
+    test_geometry::note(ui.ctx(), "foot", _foot.inner.rect);
 }
 
 /// Velocity: Range around the clip's average velocity, then Offset.
@@ -261,14 +432,11 @@ fn section_row(
     on: bool,
     controls: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
-    let line_height = KNOB_SIZE.px();
-    let caption_height = ui.text_style_height(&egui::TextStyle::Small);
-    let width = ui.available_width();
-    let line = ui.allocate_ui_with_layout(
-        egui::vec2(width, line_height),
-        egui::Layout::left_to_right(egui::Align::Center),
+    row_line(
+        ui,
+        on,
         |ui| {
-            ui.set_min_height(line_height);
+            let line_height = KNOB_SIZE.px();
             let _title = ui
                 .allocate_ui_with_layout(
                     egui::vec2(TITLE_WIDTH, line_height),
@@ -284,8 +452,50 @@ fn section_row(
             let switch = power_toggle(ui, on);
             #[cfg(test)]
             test_geometry::note(ui.ctx(), "row_switch", switch.rect);
-            widget_state_scope(ui, WidgetState::active_if(on), controls);
             switch
+        },
+        controls,
+    )
+}
+
+/// A further line of the section row above it: its `controls` under that row's, indented
+/// past the title and the switch, inactive while the section is off.
+fn continuation_line(ui: &mut egui::Ui, on: bool, controls: impl FnOnce(&mut egui::Ui)) {
+    row_line(
+        ui,
+        on,
+        |ui| {
+            // The title's and the switch's room, allocated as they are so the gaps match.
+            ui.allocate_exact_size(
+                egui::vec2(TITLE_WIDTH, KNOB_SIZE.px()),
+                egui::Sense::hover(),
+            );
+            let switch = ui.spacing().interact_size.y;
+            ui.allocate_exact_size(egui::Vec2::splat(switch), egui::Sense::hover());
+        },
+        controls,
+    );
+}
+
+/// One line of a section: `lead` (a title and switch, or the room they take), then
+/// `controls` inactive unless `on`, with room below for the knobs' captions.
+fn row_line<R>(
+    ui: &mut egui::Ui,
+    on: bool,
+    lead: impl FnOnce(&mut egui::Ui) -> R,
+    controls: impl FnOnce(&mut egui::Ui),
+) -> R {
+    let line_height = KNOB_SIZE.px();
+    let caption_height = ui.text_style_height(&egui::TextStyle::Small);
+    let width = ui.available_width();
+    let line = ui.allocate_ui_with_layout(
+        egui::vec2(width, line_height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(line_height);
+            let lead = lead(ui);
+            widget_state_scope(ui, WidgetState::active_if(on), controls);
+            lead
         },
     );
     // The knobs' captions hang below the line (`knob_cell`).
