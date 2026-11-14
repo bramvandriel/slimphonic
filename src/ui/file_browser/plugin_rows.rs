@@ -67,16 +67,17 @@ pub(super) fn record_in_use(record: &crate::settings::Record, in_use: &[PathBuf]
         .any(|used| record.files.iter().any(|(_, file)| used.starts_with(file)))
 }
 
-/// What a row listed as `kind` does on a click and a drag. A MIDI effect has no chain to land
-/// on yet, so its rows promise nothing.
-fn action_hint(kind: HostedKind) -> Option<&'static str> {
+/// What a row listed as `kind` does on a click and a drag.
+fn action_hint(kind: HostedKind) -> &'static str {
     match kind {
-        HostedKind::Instrument => Some(
+        HostedKind::Instrument => {
             "Click: add as a new track. Drag onto a track: change its instrument. \
-             Drag onto the + slot: add a new track.",
-        ),
-        HostedKind::Effect => Some("Drag onto a track or Master's chain."),
-        HostedKind::MidiEffect => None,
+             Drag onto the + slot: add a new track."
+        }
+        HostedKind::Effect => "Drag onto a track or Master's chain.",
+        HostedKind::MidiEffect => {
+            "Double-click: add to the selected track's MIDI effects. Drag onto the MIDI block."
+        }
     }
 }
 
@@ -88,7 +89,7 @@ pub(super) fn plugin_row_hover(
     hidden_by: Option<HiddenBy>,
 ) -> String {
     let mut text = plugin.hover_text();
-    for line in [action_hint(kind), hidden_by.map(HiddenBy::hover_note)]
+    for line in [Some(action_hint(kind)), hidden_by.map(HiddenBy::hover_note)]
         .into_iter()
         .flatten()
     {

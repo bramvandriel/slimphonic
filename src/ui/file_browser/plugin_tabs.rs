@@ -283,13 +283,11 @@ impl SlimphonicApp {
         }
     }
 
-    /// The Effects tab: `draw_plugin_tab` for effects; activating an audio effect adds it
-    /// to the current chain. A MIDI effect has no chain to join yet.
+    /// The Effects tab: `draw_plugin_tab` for effects; activating one adds it to the
+    /// current selection's chain of its kind (a MIDI effect to the track's MIDI effects).
     pub(super) fn draw_effects_tab(&mut self, ui: &mut egui::Ui) {
         if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, false) {
-            if self.web_catalog.prefs.kind_of(&plugin) == crate::HostedKind::Effect {
-                self.add_effect_to_current_chain(&plugin);
-            }
+            self.add_effect_to_current_chain(&plugin);
         }
     }
 

@@ -319,7 +319,8 @@ pub(super) fn draw_effect_editor_window(
                                 promoted,
                                 facts,
                                 None,
-                                !slot.readouts.keep_awake(),
+                                // A MIDI-chain slot (no `owner`) is always kept awake.
+                                owner.is_some().then(|| !slot.readouts.keep_awake()),
                                 Some(&call_main),
                                 slot.context_menu_supported,
                                 None,

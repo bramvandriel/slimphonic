@@ -350,9 +350,11 @@ impl SlimphonicApp {
         }
         self.apply_ruler_output(ruler, effective_snap);
         if let Some((idx, drop_lane_rect)) = drop_target {
-            if matches!(self.dragging, Some(DragPayload::EffectSlot { .. })) {
+            if let Some(DragPayload::EffectSlot { from, .. }) = &self.dragging {
+                // The same kind of chain on the row's track.
+                let role = from.role();
                 if let Some(id) = self.tracks.get(idx).map(|t| t.id) {
-                    self.drop_effect_slot(ctx, crate::EffectChainId::Track(id));
+                    self.drop_effect_slot(ctx, crate::EffectChainId::track(id, role));
                 }
             } else if let Some(payload) = self.dragging.take() {
                 let beat = pointer_pos
@@ -1064,7 +1066,7 @@ impl SlimphonicApp {
                 )));
             }
             // An instrument plugin becomes the track's instrument; an
-            // effect selects the track and appends to its chain.
+            // effect selects the track and appends to its chain of the effect's kind.
             DragPayload::Plugin(plugin) => match self.web_catalog.prefs.kind_of(&plugin) {
                 // On a Group: a new Instrument track inside it plays it.
                 HostedKind::Instrument
@@ -1076,12 +1078,16 @@ impl SlimphonicApp {
                 HostedKind::Instrument => {
                     self.change_instrument_to_plugin(idx, &plugin.source(), plugin.name());
                 }
-                // No MIDI effects chain to take it yet.
-                HostedKind::MidiEffect => {}
-                HostedKind::Effect => {
+                kind @ (HostedKind::Effect | HostedKind::MidiEffect) => {
+                    let Some(role) = crate::app_effect_move::effect_role_of(kind) else {
+                        return;
+                    };
                     self.select_track(idx);
-                    if let Some(track) = self.tracks.get(idx).map(|c| c.track.clone()) {
-                        self.add_effect_to_chain(&track.effects, &plugin);
+                    if let Some((id, track)) = self.tracks.get(idx).map(|c| (c.id, c.track.clone()))
+                    {
+                        if !self.refuse_wrong_block(crate::EffectChainId::track(id, role), role) {
+                            self.add_effect_to_chain(track.effect_chain(role), &plugin);
+                        }
                     }
                 }
             },

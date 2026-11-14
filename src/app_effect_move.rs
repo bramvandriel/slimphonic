@@ -12,6 +12,16 @@ use crate::lock::LockIgnorePoison;
 use crate::ui::effects_ui::offers;
 use crate::{DragPayload, EffectChainId, RouteTarget, SlimphonicApp, TrackKind};
 
+/// The chain a plugin of `kind` is added to: a MIDI effect a track's MIDI chain, an audio
+/// effect an audio chain; an instrument none.
+pub(crate) fn effect_role_of(kind: crate::HostedKind) -> Option<effects::EffectRole> {
+    match kind {
+        crate::HostedKind::Effect => Some(effects::EffectRole::Audio),
+        crate::HostedKind::MidiEffect => Some(effects::EffectRole::Midi),
+        crate::HostedKind::Instrument => None,
+    }
+}
+
 /// Whether the copy modifier is held right now.
 pub(crate) fn copy_held(ctx: &egui::Context) -> bool {
     let mods = ctx.input(|i| i.modifiers);
@@ -44,7 +54,7 @@ impl SlimphonicApp {
         let Some(DragPayload::EffectSlot { from, slot_id, .. }) = self.dragging.take() else {
             return;
         };
-        if from == to {
+        if from == to || self.refuse_wrong_block(to, from.role()) {
             return;
         }
         if copy_held(ctx) {
@@ -74,6 +84,53 @@ impl SlimphonicApp {
         to: EffectChainId,
     ) -> bool {
         self.transfer_effect(from, slot_id, to, true)
+    }
+
+    /// Why an effect of `dragged`'s kind does not go on chain `onto`, which is the other
+    /// kind: a track's MIDI block holds MIDI effects, its audio block audio effects; Master
+    /// and a track that plays no notes have no MIDI block.
+    fn misplaced_effect_message(
+        &self,
+        dragged: effects::EffectRole,
+        onto: EffectChainId,
+    ) -> String {
+        if dragged == effects::EffectRole::Audio {
+            return "An audio effect belongs in the audio block".to_string();
+        }
+        match onto
+            .track_id()
+            .and_then(|id| self.tracks.iter().find(|t| t.id == id))
+        {
+            Some(t) if t.kind.takes_midi_effects() => {
+                "A MIDI effect belongs in the MIDI block".to_string()
+            }
+            Some(t) => match t.no_effects_reason() {
+                Some(reason) => reason.to_string(),
+                None => format!("{} plays no notes: it takes no MIDI effects", t.name),
+            },
+            None => "Master takes no MIDI effects: they go on a track that plays notes".to_string(),
+        }
+    }
+
+    /// Whether an effect of `dragged`'s kind is refused on chain `onto` by a gesture (a drop,
+    /// a double-click): the other kind's chain, or a MIDI chain of a track without a MIDI
+    /// block. The status bar says why.
+    pub(crate) fn refuse_wrong_block(
+        &mut self,
+        onto: EffectChainId,
+        dragged: effects::EffectRole,
+    ) -> bool {
+        let midi_block = onto
+            .track_id()
+            .and_then(|id| self.tracks.iter().find(|t| t.id == id))
+            .is_some_and(|t| t.kind.takes_midi_effects());
+        let refused =
+            dragged != onto.role() || (onto.role() == effects::EffectRole::Midi && !midi_block);
+        if refused {
+            let why = self.misplaced_effect_message(dragged, onto);
+            self.status.warn(why);
+        }
+        refused
     }
 
     /// Why chain `id` cannot be edited by a drop, said in the status bar.

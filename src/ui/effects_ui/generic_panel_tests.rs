@@ -29,7 +29,7 @@ fn draw(
                     header_knob,
                     &facts,
                     track.map(|t| (t, &mut held)),
-                    true,
+                    Some(true),
                     None,
                     false,
                     None,
@@ -179,7 +179,7 @@ fn the_parameter_rows_are_drawn_below_the_test_note_row() {
                     None,
                     &facts,
                     Some((&track, &mut held)),
-                    true,
+                    Some(true),
                     None,
                     false,
                     None,
@@ -243,7 +243,7 @@ fn the_generic_head_runs_facts_then_reload_and_test_note_then_the_sleep_checkbox
                     None,
                     &facts,
                     Some((&track, &mut held)),
-                    true,
+                    Some(true),
                     None,
                     false,
                     None,
@@ -327,10 +327,19 @@ fn the_list_scrollbar_stays_at_the_panels_right_edge_with_every_module_collapsed
         let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 bar = ui.max_rect();
-                list =
-                    draw_generic_panel(ui, &controls, None, &facts, None, true, None, false, None)
-                        .list
-                        .unwrap();
+                list = draw_generic_panel(
+                    ui,
+                    &controls,
+                    None,
+                    &facts,
+                    None,
+                    Some(true),
+                    None,
+                    false,
+                    None,
+                )
+                .list
+                .unwrap();
             });
         });
     }
@@ -728,7 +737,15 @@ fn the_generic_list_draws_only_the_rows_in_view() {
             |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     drawn = draw_generic_panel(
-                        ui, &controls, None, &facts, None, true, None, false, None,
+                        ui,
+                        &controls,
+                        None,
+                        &facts,
+                        None,
+                        Some(true),
+                        None,
+                        false,
+                        None,
                     );
                 });
             },
@@ -819,7 +836,17 @@ fn the_generic_tab_row_glows_behind_its_handle() {
         };
         let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_generic_panel(ui, &controls, None, &facts, None, true, None, false, None);
+                draw_generic_panel(
+                    ui,
+                    &controls,
+                    None,
+                    &facts,
+                    None,
+                    Some(true),
+                    None,
+                    false,
+                    None,
+                );
             });
         });
         shapes = out.shapes.iter().map(|s| s.shape.clone()).collect();

@@ -247,7 +247,7 @@ mod wrapper_one_bar {
                             None,
                             &PluginFacts::default(),
                             None,
-                            true,
+                            Some(true),
                             None,
                             false,
                             Some(&mut claim),
@@ -299,7 +299,7 @@ mod wrapper_one_bar {
                         None,
                         &PluginFacts::default(),
                         Some((track, &mut held_note)),
-                        true,
+                        Some(true),
                         None,
                         false,
                         None,
@@ -378,7 +378,7 @@ mod wrapper_one_bar {
                     None,
                     &PluginFacts::default(),
                     None,
-                    true,
+                    Some(true),
                     None,
                     false,
                     None,
@@ -660,7 +660,7 @@ mod wrapper_consistency {
                             None,
                             &facts,
                             Some((&track, &mut held)),
-                            true,
+                            Some(true),
                             None,
                             false,
                             None,
@@ -1062,6 +1062,47 @@ mod effect_owner_accent {
                 !handle.effects.snapshot()[0].readouts.keep_awake(),
                 "on the audio chain it may sleep as before"
             );
+        });
+    }
+
+    /// A MIDI-chain slot is always kept awake, so its Generic tab offers no sleep
+    /// checkbox; an audio-chain slot's still does.
+    #[test]
+    fn a_midi_chain_slots_wrapper_has_no_sleep_checkbox_and_an_audio_ones_still_has() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+            let bass = app.add_track_with_name("Bass".into());
+            let handle = app.tracks[bass].track.clone();
+            for (chain, offered) in [(&handle.midi_effects, false), (&handle.effects, true)] {
+                app.add_effect_to_chain(chain, &bundled_gate());
+                let slot = chain.snapshot()[0].clone();
+                slot.show_editor.store(true, Ordering::Relaxed);
+                *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
+                let ctx = crate::fonts::context();
+                let mut out = None;
+                for _ in 0..2 {
+                    out = Some(crate::headless_frame::run_frame(
+                        &ctx,
+                        Default::default(),
+                        |ui| {
+                            let ctx = &ui.ctx().clone();
+                            let _ = app.draw_effect_windows(ctx);
+                        },
+                    ));
+                }
+                let mut texts = Vec::new();
+                for s in &out.unwrap().shapes {
+                    crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                        if let egui::Shape::Text(t) = shape {
+                            texts.push(t.galley.text().to_string());
+                        }
+                    });
+                }
+                assert!(texts.iter().any(|t| t == "Reload plugin"), "{texts:?}");
+                let sleep = texts.iter().any(|t| t == "May be put to sleep when silent");
+                assert_eq!(sleep, offered, "{:?} chain: {texts:?}", chain.role());
+                slot.show_editor.store(false, Ordering::Relaxed);
+            }
         });
     }
 

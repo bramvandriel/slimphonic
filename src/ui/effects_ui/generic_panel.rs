@@ -657,7 +657,7 @@ pub(super) fn clap_menu_picker_items(
 
 /// The Generic tab of every wrapper (CLAP or VST3 instrument, CLAP, VST3 or
 /// LADSPA effect): the facts line, the Reload button (and an instrument's Test Note
-/// button), the sleep checkbox (`may_sleep` is its state), a separator, then every parameter as one plain row in parameter order. Nothing
+/// button), the sleep checkbox (`may_sleep` is its state; `None` offers none), a separator, then every parameter as one plain row in parameter order. Nothing
 /// is matched by name, so the look is the same whatever it wraps; `header_knob`
 /// is the control an effect's header already shows. Plain on purpose: every text
 /// is the default light grey (`theme::plain_text_color`), only the sliders'
@@ -669,7 +669,7 @@ pub(super) fn draw_generic_panel(
     header_knob: Option<usize>,
     facts: &PluginFacts,
     test_note: Option<(&crate::audio::TrackHandle, &mut bool)>,
-    may_sleep: bool,
+    may_sleep: Option<bool>,
     call_main: Option<MainThreadCall>,
     context_menu: bool,
     extra_head: Option<&mut dyn FnMut(&mut egui::Ui)>,
@@ -698,12 +698,17 @@ pub(super) fn draw_generic_panel(
         if let Some(extra_head) = extra_head {
             ui.horizontal(|ui| extra_head(ui));
         }
-        let mut checked = may_sleep;
-        if super::super::widgets::checkbox_ui(ui, &mut checked, "May be put to sleep when silent")
+        if let Some(mut checked) = may_sleep {
+            if super::super::widgets::checkbox_ui(
+                ui,
+                &mut checked,
+                "May be put to sleep when silent",
+            )
             .on_hover_text("Off keeps the plugin processing even when it has nothing to play")
             .changed()
-        {
-            head.may_sleep = Some(checked);
+            {
+                head.may_sleep = Some(checked);
+            }
         }
         if let Some(one_core) = facts.one_core {
             head.keep_on_one_core = keep_on_one_core_row(ui, one_core);

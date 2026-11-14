@@ -283,7 +283,7 @@ pub(super) fn draw_instrument_panel(
                 None,
                 facts,
                 Some((track, test_note_held)),
-                !track.instrument_readouts().keep_awake(),
+                Some(!track.instrument_readouts().keep_awake()),
                 Some(&call_main),
                 menu_supported,
                 generic_head,

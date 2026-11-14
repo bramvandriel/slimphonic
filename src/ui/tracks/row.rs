@@ -857,12 +857,10 @@ pub(super) fn draw_row_drop_targets(
         TracksDropZone::Lane { beat, .. } => (true, beat),
         _ => (false, 0.0),
     };
-    // A carried effect: its own chain's row is not a target (the reorder in
+    // A carried effect: its own track's row is not a target (the reorder in
     // the pane is that), an Automation row refuses it.
     let carried_effect = match row.dragging.as_ref() {
-        Some(DragPayload::EffectSlot { from, .. }) => {
-            Some(*from == crate::EffectChainId::Track(track_id))
-        }
+        Some(DragPayload::EffectSlot { from, .. }) => Some(from.track_id() == Some(track_id)),
         _ => None,
     };
     let target = row.dragging.as_ref().and_then(|payload| {

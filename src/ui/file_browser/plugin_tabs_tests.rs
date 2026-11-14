@@ -336,19 +336,72 @@ fn the_effects_tab_lists_a_midi_effects_group_first() {
         for after in ["Native", "Discovered", "Slim Test Delay", "Plain Fx"] {
             assert!(arp < y_of(&texts, after), "{after} follows: {texts:?}");
         }
-        // Its hover promises no click or drag: the MIDI effects chain does not exist yet.
+        // Its hover says where it goes.
         let arp = app.available_plugins.last().unwrap().clone();
         let kind = app.web_catalog.prefs.kind_of(&arp);
         assert_eq!(kind, crate::HostedKind::MidiEffect);
         let hover = plugin_row_hover(&arp, kind, None);
         assert!(
-            !hover.contains("Drag") && !hover.contains("Click"),
+            hover.contains(
+                "Double-click: add to the selected track's MIDI effects. \
+                 Drag onto the MIDI block."
+            ),
             "{hover}"
         );
 
         app.left_tab = LeftTab::Instruments;
         let texts = frame(&mut app, &ctx, Vec::new());
         assert!(!lists(&texts, "Arp Thing") && !lists(&texts, MIDI_EFFECTS_GROUP));
+    });
+}
+
+/// Double-clicks the row `name` in the current tab.
+fn double_click_row(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str) {
+    let pos = rect_of(&frame(app, ctx, Vec::new()), name).center();
+    let p = egui::PointerButton::Primary;
+    frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+    for _ in 0..2 {
+        frame(app, ctx, vec![button(pos, p, true)]);
+        frame(app, ctx, vec![button(pos, p, false)]);
+    }
+    frame(app, ctx, Vec::new());
+}
+
+/// A double-click on a MIDI effect appends it to the selected track's MIDI effects as one
+/// undo step, its audio chain untouched; with Master shown it is refused with a status line.
+#[test]
+fn a_double_click_on_a_midi_effect_appends_it_to_the_selected_tracks_midi_effects() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        // A real Delay, filed as a MIDI effect, so the load succeeds.
+        let path = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+        let mut info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled plugin scans")
+            .remove(0);
+        info.features.push("note-effect".into());
+        let arp = AnyPluginInfo::from_arc(Arc::new(info));
+        let name = arp.name().to_string();
+        app.available_plugins = vec![arp];
+        let idx = app.add_empty_instrument_track();
+        app.select_track(idx);
+        app.left_tab = LeftTab::Effects;
+        let track = app.tracks[idx].track.clone();
+        let steps = app.undo.undo_stack.len();
+
+        double_click_row(&mut app, &ctx, &name);
+        assert_eq!(track.midi_effects.snapshot().len(), 1, "on the MIDI chain");
+        assert!(
+            track.effects.snapshot().is_empty(),
+            "not on the audio chain"
+        );
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
+
+        app.selection = crate::Selection::Master;
+        double_click_row(&mut app, &ctx, &name);
+        assert_eq!(track.midi_effects.snapshot().len(), 1, "nothing added");
+        let msg = app.status.text().unwrap_or_default().to_string();
+        assert!(msg.contains("Master takes no MIDI effects"), "{msg}");
     });
 }
 

@@ -1004,3 +1004,431 @@ fn the_effects_pane_keeps_its_height_after_a_click_and_a_drop() {
         }
     });
 }
+
+// ---- The MIDI block: a track's MIDI effects left of a separator, its audio chain right ----
+
+/// A real Delay filed as a MIDI effect (`note-effect`), so a load succeeds.
+fn midi_effect() -> AnyPluginInfo {
+    let path = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+    let mut info = crate::clap_host::plugins_in_file(&path)
+        .expect("the bundled plugin scans")
+        .remove(0);
+    info.features.push("note-effect".into());
+    let plugin = AnyPluginInfo::from_arc(Arc::new(info));
+    assert_eq!(plugin.kind(), crate::HostedKind::MidiEffect);
+    plugin
+}
+
+fn midi_names(app: &SlimphonicApp, idx: usize) -> Vec<String> {
+    app.tracks[idx]
+        .track
+        .midi_effects
+        .snapshot()
+        .iter()
+        .map(|s| s.display_name.clone())
+        .collect()
+}
+
+fn midi_slot_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
+    ctx.data(|d| {
+        d.get_temp::<Vec<egui::Rect>>(super::slot_rects_probe_id(crate::effects::EffectRole::Midi))
+    })
+    .unwrap_or_default()
+}
+
+/// The MIDI block, the separator and the audio block of the last pane drawn with a MIDI
+/// block; `None` when it showed none.
+fn blocks(ctx: &egui::Context) -> Option<[egui::Rect; 3]> {
+    ctx.data(|d| d.get_temp::<[egui::Rect; 3]>(egui::Id::new(super::EFFECT_BLOCKS_PROBE_ID)))
+}
+
+fn forget_blocks(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<[egui::Rect; 3]>(egui::Id::new(super::EFFECT_BLOCKS_PROBE_ID)));
+}
+
+/// An app with one Instrument track, selected: `midi` on its MIDI chain and `audio` on its
+/// audio chain, then two idle frames of the pane.
+fn midi_app(midi: &[(&str, &str)], audio: &[(&str, &str)]) -> (egui::Context, SlimphonicApp) {
+    let ctx = crate::fonts::context();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    let idx = app.add_empty_instrument_track();
+    let handle = app.tracks[idx].track.clone();
+    for (dir, file) in midi {
+        app.add_effect_to_chain(&handle.midi_effects, &bundled(dir, file));
+    }
+    for (dir, file) in audio {
+        app.add_effect_to_chain(&handle.effects, &bundled(dir, file));
+    }
+    app.select_track(idx);
+    for _ in 0..2 {
+        frame(&mut app, &ctx, Vec::new());
+    }
+    (ctx, app)
+}
+
+const GATE: (&str, &str) = ("slimphonic_gate", "gate.clap");
+const REVERB: (&str, &str) = ("slimphonic_reverb", "reverb.clap");
+
+fn status(app: &SlimphonicApp) -> String {
+    app.status.text().unwrap_or_default().to_string()
+}
+
+/// An instrument track's pane draws its MIDI block, a 1 px separator and its audio chain
+/// left to right; an empty MIDI block is its "+" box captioned "MIDI". Master and a Bus
+/// track show no MIDI block.
+#[test]
+fn the_pane_of_an_instrument_track_shows_the_midi_block_the_separator_and_the_audio_chain() {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[], &[GATE]);
+        let out = frame(&mut app, &ctx, Vec::new());
+        let [midi, separator, audio] = blocks(&ctx).expect("a MIDI block");
+        assert!(
+            midi.right() < separator.center().x,
+            "{midi:?} {separator:?}"
+        );
+        assert!(
+            separator.center().x < audio.left(),
+            "{separator:?} {audio:?}"
+        );
+        let gate = slot_rects(&ctx)[0];
+        assert!(audio.contains_rect(gate), "the Gate is in the audio block");
+        let separator_color = ctx
+            .global_style()
+            .visuals
+            .widgets
+            .noninteractive
+            .bg_stroke
+            .color;
+        let painted = out.shapes.iter().any(|c| {
+            matches!(&c.shape, egui::Shape::LineSegment { points, stroke }
+                if points[0].x == separator.center().x
+                    && points[1].x == separator.center().x
+                    && stroke.width == theme::BORDER_WIDTH
+                    && stroke.color == separator_color)
+        });
+        assert!(painted, "the separator is painted");
+        let mut caption = None;
+        for c in &out.shapes {
+            crate::ui::panel_probe::walk(&c.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text() == "MIDI" {
+                        caption = Some(t.pos);
+                    }
+                }
+            });
+        }
+        let caption = caption.expect("the empty MIDI block's caption");
+        assert!(midi.contains(caption), "{caption:?} in {midi:?}");
+
+        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);
+        let bus = app.add_track(crate::InstrumentKind::Bus);
+        for (what, select) in [("Master", None), ("a Bus", Some(bus))] {
+            match select {
+                Some(idx) => app.select_track(idx),
+                None => app.selection = crate::Selection::Master,
+            }
+            forget_blocks(&ctx);
+            frame(&mut app, &ctx, Vec::new());
+            assert!(blocks(&ctx).is_none(), "{what} shows no MIDI block");
+        }
+    });
+}
+
+/// The two blocks and the separator span one height, and the slots of both blocks stand
+/// on one line: their headers share one vertical centre.
+#[test]
+fn the_two_blocks_and_the_separator_share_the_panes_height_and_their_headers_one_centre() {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[GATE], &[REVERB]);
+        frame(&mut app, &ctx, Vec::new());
+        let [midi, separator, audio] = blocks(&ctx).expect("a MIDI block");
+        assert_eq!(midi.y_range(), separator.y_range());
+        assert_eq!(audio.y_range(), separator.y_range());
+        let pane = egui::PanelState::load(&ctx, egui::Id::new("bottom_panel"))
+            .expect("the pane was drawn")
+            .rect;
+        assert!(
+            (pane.bottom() - midi.bottom()).abs() <= 8.0,
+            "the blocks reach down the pane: {midi:?} in {pane:?}"
+        );
+        let (midi_slot, audio_slot) = (midi_slot_rects(&ctx)[0], slot_rects(&ctx)[0]);
+        assert!(midi.contains_rect(midi_slot), "{midi_slot:?} in {midi:?}");
+        assert_eq!(midi_slot.center().y, audio_slot.center().y);
+        assert_eq!(midi_slot.top(), audio_slot.top());
+    });
+}
+
+/// A MIDI effect dropped on the MIDI block is appended to the MIDI chain as one undo step;
+/// dropped on the audio block it is refused with a status line.
+#[test]
+fn a_midi_effect_dropped_on_the_midi_block_is_appended_and_on_the_audio_block_refused() {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[], &[GATE]);
+        let [midi, _, _] = blocks(&ctx).expect("a MIDI block");
+        let steps = app.undo.undo_stack.len();
+        app.dragging = Some(DragPayload::Plugin(midi_effect()));
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(midi.center())],
+        );
+        frame(&mut app, &ctx, vec![release(midi.center())]);
+        assert_eq!(midi_names(&app, 0), ["Delay"]);
+        assert_eq!(names(&app, 0), ["Gate"]);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
+
+        // The MIDI block grew: the audio block moved right.
+        frame(&mut app, &ctx, Vec::new());
+        let gate = slot_rects(&ctx)[0].center();
+        app.dragging = Some(DragPayload::Plugin(midi_effect()));
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(gate)]);
+        frame(&mut app, &ctx, vec![release(gate)]);
+        assert_eq!(midi_names(&app, 0), ["Delay"]);
+        assert_eq!(names(&app, 0), ["Gate"]);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
+        assert_eq!(status(&app), "A MIDI effect belongs in the MIDI block");
+    });
+}
+
+/// The reverse: an audio effect lands on the audio block and is refused on the MIDI block.
+#[test]
+fn an_audio_effect_dropped_on_the_audio_block_lands_and_on_the_midi_block_is_refused() {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[GATE], &[]);
+        let [_, _, audio] = blocks(&ctx).expect("a MIDI block");
+        let gate = midi_slot_rects(&ctx)[0].center();
+        app.dragging = Some(DragPayload::Plugin(bundled(REVERB.0, REVERB.1)));
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(gate)]);
+        frame(&mut app, &ctx, vec![release(gate)]);
+        assert_eq!(midi_names(&app, 0), ["Gate"]);
+        assert!(names(&app, 0).is_empty());
+        assert_eq!(status(&app), "An audio effect belongs in the audio block");
+
+        let steps = app.undo.undo_stack.len();
+        let at = egui::pos2(audio.left() + 30.0, audio.center().y);
+        app.dragging = Some(DragPayload::Plugin(bundled(REVERB.0, REVERB.1)));
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, &ctx, vec![release(at)]);
+        assert_eq!(names(&app, 0), ["Reverb"]);
+        assert_eq!(midi_names(&app, 0), ["Gate"]);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
+    });
+}
+
+/// A dragged plugin's insertion line shows in the block of its kind only.
+#[test]
+fn the_drop_line_shows_only_in_the_block_of_the_dragged_plugins_kind() {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[GATE], &[GATE]);
+        let [midi, _, audio] = blocks(&ctx).expect("a MIDI block");
+        let over_midi = midi_slot_rects(&ctx)[0].center();
+        let over_audio = slot_rects(&ctx)[0].center();
+        let cases = [
+            (midi_effect(), over_midi, Some(midi)),
+            (midi_effect(), over_audio, None),
+            (bundled(REVERB.0, REVERB.1), over_audio, Some(audio)),
+            (bundled(REVERB.0, REVERB.1), over_midi, None),
+        ];
+        for (plugin, at, block) in cases {
+            let name = plugin.name().to_string();
+            app.dragging = Some(DragPayload::Plugin(plugin));
+            let hover = frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+            let lines = drop_lines(&hover);
+            match block {
+                Some(block) => {
+                    assert_eq!(lines.len(), 1, "{name} at {at:?}: {lines:?}");
+                    assert!(block.x_range().contains(lines[0]), "{name}: {lines:?}");
+                }
+                None => assert!(lines.is_empty(), "{name} at {at:?}: {lines:?}"),
+            }
+        }
+        app.dragging = None;
+    });
+}
+
+/// A slot dragged inside the MIDI block reorders the MIDI chain, as one undo step.
+#[test]
+fn a_slot_is_reordered_inside_the_midi_block() {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[GATE, REVERB], &[]);
+        let rects = midi_slot_rects(&ctx);
+        assert_eq!(rects.len(), 2, "both MIDI slots drawn");
+        let steps = app.undo.undo_stack.len();
+        drag_through(&mut app, &ctx, grab(rects[0]), &[grab(rects[1])]);
+        assert_eq!(midi_names(&app, 0), ["Reverb", "Gate"]);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
+    });
+}
+
+/// Bypassing a MIDI slot from its header and removing it from its menu are one undo step
+/// each, and undo brings each back.
+#[test]
+fn bypassing_and_removing_a_midi_slot_from_the_pane_are_one_undo_step_each() {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[GATE], &[]);
+        let slot = app.tracks[0].track.midi_effects.snapshot()[0].clone();
+        let steps = app.undo.undo_stack.len();
+        // The audio chain is empty: the last header drawn is the MIDI Gate's.
+        let bypass = probed_rect(&ctx, EFFECT_SLOT_BYPASS_PROBE_ID);
+        click_frames(&mut app, &ctx, bypass.center());
+        assert!(slot.is_bypassed());
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
+        app.undo();
+        assert!(!slot.is_bypassed());
+
+        let steps = app.undo.undo_stack.len();
+        let rect = midi_slot_rects(&ctx)[0];
+        assert_eq!(right_click(&mut app, &ctx, grab(rect)), Some(slot.id));
+        let menu = frame(&mut app, &ctx, Vec::new());
+        let mut remove = None;
+        for c in &menu.shapes {
+            crate::ui::panel_probe::walk(&c.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text() == "Remove" {
+                        remove = Some(t.pos + t.galley.size() / 2.0);
+                    }
+                }
+            });
+        }
+        click_frames(&mut app, &ctx, remove.expect("the slot menu's Remove"));
+        assert!(midi_names(&app, 0).is_empty(), "removed");
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
+        app.undo();
+        assert_eq!(midi_names(&app, 0), ["Gate"]);
+    });
+}
+
+/// Each block's "+" picker lists the plugins of its kind only.
+#[test]
+fn each_blocks_plus_picker_lists_only_its_kind() {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[], &[]);
+        app.available_plugins = vec![bundled(GATE.0, GATE.1), midi_effect()];
+        let [midi, _, audio] = blocks(&ctx).expect("a MIDI block");
+        let listed = |app: &mut SlimphonicApp, at: egui::Pos2| {
+            click_at(app, &ctx, at);
+            let out = frame(app, &ctx, Vec::new());
+            let mut texts = Vec::new();
+            for c in &out.shapes {
+                crate::ui::panel_probe::walk(&c.shape, &mut |shape| {
+                    if let egui::Shape::Text(t) = shape {
+                        texts.push(t.galley.text().to_string());
+                    }
+                });
+            }
+            click_away(app, &ctx);
+            texts
+        };
+        let texts = listed(&mut app, midi.left_center() + egui::vec2(20.0, 0.0));
+        assert!(texts.iter().any(|t| t == "Slim Delay"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Slim Gate"), "{texts:?}");
+        let texts = listed(&mut app, audio.left_center() + egui::vec2(20.0, 0.0));
+        assert!(texts.iter().any(|t| t == "Slim Gate"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Slim Delay"), "{texts:?}");
+    });
+}
+
+/// A rig on the fake backend: track 0, selected, with a Gate on its MIDI chain and a Reverb
+/// on its audio chain; an empty Instrument track 1 and a Bus track 2.
+fn midi_rig() -> Rig {
+    let ctx = crate::fonts::context();
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+    let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);
+    let a = app.add_empty_instrument_track();
+    let handle = app.tracks[a].track.clone();
+    app.add_effect_to_chain(&handle.midi_effects, &bundled(GATE.0, GATE.1));
+    app.add_effect_to_chain(&handle.effects, &bundled(REVERB.0, REVERB.1));
+    app.add_empty_instrument_track();
+    app.add_track(crate::InstrumentKind::Bus);
+    app.select_track(a);
+    for _ in 0..3 {
+        full_frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+    }
+    Rig {
+        app,
+        ctx,
+        _driver: driver,
+    }
+}
+
+impl Rig {
+    /// Presses on the first MIDI slot and moves to `to`, a step per frame.
+    fn drag_midi_slot_to(&mut self, to: egui::Pos2) {
+        let from = grab(midi_slot_rects(&self.ctx)[0]);
+        let none = egui::Modifiers::NONE;
+        self.frame(vec![egui::Event::PointerMoved(from), press(from)], none);
+        for step in 1..=6 {
+            let pos = from.lerp(to, step as f32 / 6.0);
+            self.frame(vec![egui::Event::PointerMoved(pos)], none);
+        }
+    }
+}
+
+/// A MIDI slot carried onto the audio block is refused with a status line; both chains
+/// stay as they were.
+#[test]
+fn a_midi_slot_dragged_onto_the_audio_block_is_refused() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = midi_rig();
+        let steps = r.app.undo.undo_stack.len();
+        let target = slot_rects(&r.ctx)[0].center();
+        r.drag_midi_slot_to(target);
+        assert!(r.carried(), "out of its block the slot is carried");
+        r.let_go(target, egui::Modifiers::NONE);
+        assert_eq!(midi_names(&r.app, 0), ["Gate"]);
+        assert_eq!(r.names(0), ["Reverb"]);
+        assert_eq!(r.app.undo.undo_stack.len(), steps);
+        assert_eq!(status(&r.app), "A MIDI effect belongs in the MIDI block");
+    });
+}
+
+/// A MIDI slot carried onto another Instrument track's row moves to that track's MIDI
+/// chain, as one undo step; a Bus row does not light for it.
+#[test]
+fn a_midi_slot_is_moved_to_another_tracks_midi_block() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = midi_rig();
+        let steps = r.app.undo.undo_stack.len();
+        let bus = r.tracks_row(2);
+        r.drag_midi_slot_to(bus);
+        let hover = r.frame(Vec::new(), egui::Modifiers::NONE);
+        assert_eq!(highlights(&hover), 0, "a Bus row does not light");
+        let target = r.tracks_row(1);
+        for step in 1..=6 {
+            let pos = bus.lerp(target, step as f32 / 6.0);
+            r.frame(vec![egui::Event::PointerMoved(pos)], egui::Modifiers::NONE);
+        }
+        let hover = r.frame(Vec::new(), egui::Modifiers::NONE);
+        assert!(highlights(&hover) > 0, "the Instrument row lights up");
+        r.let_go(target, egui::Modifiers::NONE);
+        assert!(midi_names(&r.app, 0).is_empty());
+        assert_eq!(midi_names(&r.app, 1), ["Gate"]);
+        assert!(r.names(1).is_empty(), "not on its audio chain");
+        assert_eq!(r.app.undo.undo_stack.len(), steps + 1, "one undo step");
+    });
+}
+
+/// A MIDI effect dragged from the Browser onto an Instrument track's row is appended to
+/// that track's MIDI chain; a Bus row does not light for it.
+#[test]
+fn a_midi_effect_dropped_on_an_instrument_row_joins_its_midi_chain_and_a_bus_row_does_not_light() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = midi_rig();
+        let none = egui::Modifiers::NONE;
+        r.app.dragging = Some(DragPayload::Plugin(midi_effect()));
+        let bus = r.tracks_row(2);
+        r.frame(vec![egui::Event::PointerMoved(bus)], none);
+        let hover = r.frame(Vec::new(), none);
+        assert_eq!(highlights(&hover), 0, "a Bus row does not light");
+        let row = r.tracks_row(1);
+        r.frame(vec![egui::Event::PointerMoved(row)], none);
+        let hover = r.frame(Vec::new(), none);
+        assert!(highlights(&hover) > 0, "the Instrument row lights up");
+        r.let_go(row, none);
+        assert_eq!(midi_names(&r.app, 1), ["Delay"]);
+        assert!(r.names(1).is_empty(), "not on its audio chain");
+    });
+}

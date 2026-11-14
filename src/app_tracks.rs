@@ -1559,19 +1559,31 @@ impl SlimphonicApp {
     }
 
     /// `add_effect_to_chain` on the current selection (Master or the
-    /// selected track).
+    /// selected track), on its chain of `plugin`'s kind: a MIDI effect joins the track's
+    /// MIDI effects (Master has none), an audio effect its audio chain; an instrument
+    /// nothing.
     pub(crate) fn add_effect_to_current_chain(&mut self, plugin: &AnyPluginInfo) {
+        let Some(role) =
+            crate::app_effect_move::effect_role_of(self.web_catalog.prefs.kind_of(plugin))
+        else {
+            return;
+        };
         if self.selection.is_master() {
+            if self.refuse_wrong_block(crate::EffectChainId::Master, role) {
+                return;
+            }
             match self.audio.as_ref().map(|a| a.master_effects.clone()) {
                 Some(chain) => self.add_effect_to_chain(&chain, plugin),
                 None => self.status.warn("No audio device — effects unavailable."),
             }
-        } else if let Some(track) = self
+        } else if let Some((id, track)) = self
             .focus_track_idx()
             .and_then(|i| self.tracks.get(i))
-            .map(|c| c.track.clone())
+            .map(|c| (c.id, c.track.clone()))
         {
-            self.add_effect_to_chain(&track.effects, plugin);
+            if !self.refuse_wrong_block(crate::EffectChainId::track(id, role), role) {
+                self.add_effect_to_chain(track.effect_chain(role), plugin);
+            }
         } else {
             self.status.warn("Select a track or Master first.");
         }

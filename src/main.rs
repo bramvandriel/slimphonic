@@ -838,6 +838,12 @@ impl TrackKind {
         matches!(self, TrackKind::Instrument | TrackKind::Midi)
     }
 
+    /// Whether the kind has a MIDI effects chain: it plays notes into an instrument that
+    /// makes audio (a Midi track plays notes but has no effects at all).
+    pub(crate) fn takes_midi_effects(self) -> bool {
+        self.plays_notes() && self.makes_audio()
+    }
+
     /// Whether MIDI clips sit on this kind's lane with nothing loaded to play them.
     pub(crate) fn takes_midi_clips_without_instrument(self) -> bool {
         self == TrackKind::Midi

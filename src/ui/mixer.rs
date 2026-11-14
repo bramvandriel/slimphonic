@@ -930,11 +930,20 @@ impl SlimphonicApp {
         let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) else {
             return;
         };
+        // A slot keeps its kind: a MIDI effect goes to a track's MIDI chain, never to Master.
+        let midi = from.role() == crate::effects::EffectRole::Midi;
         let (chain, takes, rect) = if master.contains(pos) {
-            (crate::EffectChainId::Master, true, master)
+            (crate::EffectChainId::Master, !midi, master)
         } else if viewport.contains(pos) {
             match rows.iter().find(|(_, _, r)| r.contains(pos)) {
-                Some((id, kind, r)) => (crate::EffectChainId::Track(*id), kind.makes_audio(), *r),
+                Some((id, kind, r)) => {
+                    let takes = if midi {
+                        kind.takes_midi_effects()
+                    } else {
+                        kind.makes_audio()
+                    };
+                    (crate::EffectChainId::track(*id, from.role()), takes, *r)
+                }
                 None => return,
             }
         } else {

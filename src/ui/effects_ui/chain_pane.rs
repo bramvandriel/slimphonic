@@ -135,9 +135,73 @@ pub(super) struct ChainEdits {
     steps: Vec<EffectStep>,
 }
 
-/// Tests only: every slot box the last frame drew, left to right.
+/// Tests only: every slot box the last frame drew, left to right: the audio chain's under
+/// this id, a MIDI chain's under `slot_rects_probe_id(EffectRole::Midi)`.
 #[cfg(test)]
 pub(super) const EFFECT_SLOT_RECTS_PROBE_ID: &str = "effect_slot_rects_probe";
+
+#[cfg(test)]
+pub(crate) fn slot_rects_probe_id(role: effects::EffectRole) -> egui::Id {
+    match role {
+        effects::EffectRole::Audio => egui::Id::new(EFFECT_SLOT_RECTS_PROBE_ID),
+        effects::EffectRole::Midi => egui::Id::new(EFFECT_SLOT_RECTS_PROBE_ID).with("midi"),
+    }
+}
+
+/// Tests only: the pane's MIDI block, its separator and the audio block, as laid out.
+#[cfg(test)]
+pub(crate) const EFFECT_BLOCKS_PROBE_ID: &str = "effect_blocks_probe";
+
+/// The "+" box at a chain's end.
+const ADD_SLOT_WIDTH: f32 = 48.0;
+
+/// What an empty MIDI block's "+" box says it is.
+const MIDI_BLOCK_CAPTION: &str = "MIDI";
+
+/// The width of a chain of `slots` boxes drawn by `draw_effect_chain_ui`, its "+" box
+/// included while there is room for another: what the MIDI block is given, so it is as
+/// narrow as its contents.
+fn chain_row_width(style: &egui::Style, slots: usize) -> f32 {
+    let frame = egui::Frame::group(style).total_margin().sum().x;
+    let spacing = style.spacing.item_spacing.x;
+    let boxes = (0..slots)
+        .map(|_| EFFECT_SLOT_WIDTH)
+        .chain((slots < effects::MAX_CHAIN_LEN).then_some(ADD_SLOT_WIDTH));
+    let (count, inner) = boxes.fold((0usize, 0.0), |(n, w), b| (n + 1, w + b + frame));
+    inner + spacing * count.saturating_sub(1) as f32
+}
+
+/// The two blocks of a track's pane, left to right: the MIDI effects, the separator, the
+/// audio effects. The blocks and the separator span the slot row's height; each block's
+/// zone (where a reorder stays a reorder and a drop lands on it) runs to its side of the
+/// separator over the pane's full height.
+struct ChainBlocks {
+    midi: egui::Rect,
+    separator: egui::Rect,
+    audio: egui::Rect,
+    midi_zone: egui::Rect,
+    audio_zone: egui::Rect,
+}
+
+/// `ChainBlocks` in the rest of `ui` for a MIDI chain of `midi_slots`: the MIDI block as
+/// wide as its slots and "+" box, at most half the row (a longer chain scrolls in it).
+fn chain_blocks(ui: &egui::Ui, pane_rect: egui::Rect, midi_slots: usize) -> ChainBlocks {
+    let body = ui.available_rect_before_wrap();
+    let spacing = ui.spacing().item_spacing.x;
+    let width = chain_row_width(ui.style(), midi_slots).min(body.width() / 2.0);
+    let midi = egui::Rect::from_min_size(body.min, egui::vec2(width, body.height()));
+    let x = ui
+        .painter()
+        .round_to_pixel_center(midi.right() + spacing / 2.0);
+    let audio = egui::Rect::from_min_max(egui::pos2(midi.right() + spacing, body.top()), body.max);
+    ChainBlocks {
+        midi,
+        separator: egui::Rect::from_x_y_ranges(x..=x, body.y_range()),
+        audio,
+        midi_zone: egui::Rect::from_x_y_ranges(pane_rect.left()..=x, pane_rect.y_range()),
+        audio_zone: egui::Rect::from_x_y_ranges(x..=pane_rect.right(), pane_rect.y_range()),
+    }
+}
 
 /// Where the test reads which slot's context menu showed this pass.
 #[cfg(test)]
@@ -203,6 +267,7 @@ pub(super) fn draw_effect_chain_ui(
     // Where a missing plugin's Install looks for its entry; `None` offers none.
     catalog: Option<&Catalog>,
 ) -> ChainEdits {
+    let midi_chain = chain.role() == effects::EffectRole::Midi;
     let mut result = None;
     // Each slot box's horizontal span as drawn, for placing a drop.
     let mut slot_spans: Vec<egui::Rangef> = Vec::new();
@@ -678,12 +743,22 @@ pub(super) fn draw_effect_chain_ui(
                     let group_response = egui::Frame::group(ui.style())
                         .fill(ui.visuals().extreme_bg_color)
                         .show(ui, |ui| {
-                            ui.set_width(48.0);
+                            ui.set_width(ADD_SLOT_WIDTH);
                             ui.set_height(EFFECT_SLOT_HEIGHT);
                             ui.centered_and_justified(|ui| {
                                 ui.label(egui::RichText::new("+").size(16.0).color(weak_color));
                             });
                         });
+                    // An empty MIDI block is only this box: the caption says what it is.
+                    if slot_count == 0 && midi_chain {
+                        ui.painter().text(
+                            group_response.response.rect.center() + egui::vec2(0.0, 14.0),
+                            egui::Align2::CENTER_TOP,
+                            MIDI_BLOCK_CAPTION,
+                            crate::fonts::small_font(),
+                            weak_color,
+                        );
+                    }
                     let response = ui.interact(
                         group_response.response.rect,
                         ui.id().with((
@@ -701,7 +776,11 @@ pub(super) fn draw_effect_chain_ui(
                     }
                     picker_popup(popup_id, &response, 160.0, |ui| {
                         if available_effects.is_empty() {
-                            ui.weak("No effects found.");
+                            ui.weak(if midi_chain {
+                                "No MIDI effects found."
+                            } else {
+                                "No effects found."
+                            });
                         } else {
                             for plugin in available_effects {
                                 // not a pill: menu entry
@@ -718,7 +797,7 @@ pub(super) fn draw_effect_chain_ui(
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
         d.insert_temp(
-            egui::Id::new(EFFECT_SLOT_RECTS_PROBE_ID),
+            slot_rects_probe_id(chain.role()),
             slot_spans
                 .iter()
                 .map(|x| {
@@ -904,31 +983,44 @@ impl SlimphonicApp {
         } else {
             shown_track_id.map(crate::EffectChainId::Track)
         };
-        let in_hand = match &self.dragging {
-            Some(DragPayload::EffectSlot { from, slot_id, .. })
-                if Some(*from) == shown_chain_id =>
-            {
-                Some(*slot_id)
-            }
+        // A track that plays notes into an instrument shows its MIDI effects at the left.
+        let shows_midi_block = shown_no_effects.is_none()
+            && shown_track
+                .and_then(|i| self.tracks.get(i))
+                .is_some_and(|t| t.kind.takes_midi_effects());
+        let in_hand_of = |chain: crate::EffectChainId| match &self.dragging {
+            Some(DragPayload::EffectSlot { from, slot_id, .. }) if *from == chain => Some(*slot_id),
             _ => None,
         };
-        let dragging_effect = match &self.dragging {
-            Some(DragPayload::Plugin(p))
-                if self.web_catalog.prefs.kind_of(p) == crate::HostedKind::Effect =>
-            {
+        let in_hand = shown_chain_id.and_then(in_hand_of);
+        let in_hand_midi = shown_track_id
+            .map(crate::EffectChainId::TrackMidi)
+            .and_then(in_hand_of);
+        // Each block takes a dragged Browser plugin of its own kind only.
+        let dragging_of = |kind: crate::HostedKind| match &self.dragging {
+            Some(DragPayload::Plugin(p)) if self.web_catalog.prefs.kind_of(p) == kind => {
                 Some(p.clone())
             }
             _ => None,
         };
-        let available_effects: Vec<AnyPluginInfo> = self
-            .web_catalog
-            .prefs
-            .visible_plugins(&self.available_plugins)
-            .iter()
-            .filter(|p| self.web_catalog.prefs.kind_of(p) == crate::HostedKind::Effect)
-            .cloned()
-            .collect();
+        let dragging_effect = dragging_of(crate::HostedKind::Effect);
+        let dragging_midi_effect = dragging_of(crate::HostedKind::MidiEffect);
+        // Each block's "+" picker lists the plugins of its kind.
+        let offered = |kind: crate::HostedKind| -> Vec<AnyPluginInfo> {
+            self.web_catalog
+                .prefs
+                .visible_plugins(&self.available_plugins)
+                .iter()
+                .filter(|p| self.web_catalog.prefs.kind_of(p) == kind)
+                .cloned()
+                .collect()
+        };
+        let available_effects = offered(crate::HostedKind::Effect);
+        let available_midi_effects = offered(crate::HostedKind::MidiEffect);
         let mut edits = ChainEdits::default();
+        let mut midi_edits = ChainEdits::default();
+        // Where each shown chain takes a drop: its block, the pane's full height.
+        let mut drop_zones: Vec<(crate::EffectChainId, egui::Rect)> = Vec::new();
         let mut power_step: Option<EffectStep> = None;
         let mut background_clicked = false;
 
@@ -1135,6 +1227,69 @@ impl SlimphonicApp {
                     Some(ChainOwner::Track(_)) if shown_no_effects.is_some() => {
                         ui.weak(shown_no_effects.unwrap_or_default());
                     }
+                    Some(ChainOwner::Track(track)) if shows_midi_block => {
+                        let blocks =
+                            chain_blocks(ui, pane_rect, track.midi_effects.snapshot().len());
+                        ui.painter().vline(
+                            blocks.separator.center().x,
+                            blocks.separator.y_range(),
+                            egui::Stroke::new(
+                                theme::BORDER_WIDTH,
+                                ui.visuals().widgets.noninteractive.bg_stroke.color,
+                            ),
+                        );
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(
+                                egui::Id::new(EFFECT_BLOCKS_PROBE_ID),
+                                [blocks.midi, blocks.separator, blocks.audio],
+                            )
+                        });
+                        let mut block_ui = |rect: egui::Rect, salt: &str| {
+                            ui.new_child(
+                                egui::UiBuilder::new()
+                                    .id_salt(salt)
+                                    .max_rect(rect)
+                                    .layout(egui::Layout::left_to_right(egui::Align::Min)),
+                            )
+                        };
+                        let (mut midi_ui, mut audio_ui) = (
+                            block_ui(blocks.midi, "midi_block"),
+                            block_ui(blocks.audio, "audio_block"),
+                        );
+                        midi_edits = draw_effect_chain_ui(
+                            &mut midi_ui,
+                            &track.midi_effects,
+                            &mut self.selected_effect_slot,
+                            slot_selection_accent,
+                            dragging_midi_effect.as_ref(),
+                            blocks.midi_zone,
+                            in_hand_midi,
+                            pointer_pos,
+                            pointer_released,
+                            &available_midi_effects,
+                            Some(&self.web_catalog.catalog),
+                        );
+                        edits = draw_effect_chain_ui(
+                            &mut audio_ui,
+                            &track.effects,
+                            &mut self.selected_effect_slot,
+                            slot_selection_accent,
+                            dragging_effect.as_ref(),
+                            blocks.audio_zone,
+                            in_hand,
+                            pointer_pos,
+                            pointer_released,
+                            &available_effects,
+                            Some(&self.web_catalog.catalog),
+                        );
+                        if let Some(id) = shown_track_id {
+                            drop_zones = vec![
+                                (crate::EffectChainId::TrackMidi(id), blocks.midi_zone),
+                                (crate::EffectChainId::Track(id), blocks.audio_zone),
+                            ];
+                        }
+                    }
                     Some(ChainOwner::Track(track)) => {
                         edits = draw_effect_chain_ui(
                             ui,
@@ -1152,6 +1307,15 @@ impl SlimphonicApp {
                     }
                     None => {}
                 }
+                // A single chain shown: the whole pane is its block.
+                let single_chain = match &chain_owner {
+                    Some(ChainOwner::Master) => master_chain.is_some(),
+                    Some(ChainOwner::Track(_)) => shown_no_effects.is_none() && !shows_midi_block,
+                    None => false,
+                };
+                if let Some(id) = shown_chain_id.filter(|_| single_chain) {
+                    drop_zones.push((id, pane_rect));
+                }
             });
         if background_clicked {
             self.left_tab = crate::ui::LeftTab::Effects;
@@ -1159,12 +1323,35 @@ impl SlimphonicApp {
         for step in power_step
             .into_iter()
             .chain(std::mem::take(&mut edits.steps))
+            .chain(std::mem::take(&mut midi_edits.steps))
         {
             self.push_effect_step(step);
         }
         let Some(chain_id) = shown_chain_id.filter(|_| chain_owner.is_some()) else {
             return;
         };
+        let midi_chain_id = shown_track_id
+            .map(crate::EffectChainId::TrackMidi)
+            .filter(|_| shows_midi_block);
+        for (id, edits) in midi_chain_id
+            .map(|id| (id, midi_edits))
+            .into_iter()
+            .chain([(chain_id, edits)])
+        {
+            self.apply_chain_edits(id, edits);
+        }
+        if pointer_released {
+            let zone =
+                pointer_pos.and_then(|pos| drop_zones.iter().find(|(_, rect)| rect.contains(pos)));
+            if let Some(&(zone, _)) = zone {
+                self.release_on_effect_block(ctx, zone);
+            }
+        }
+    }
+
+    /// What one block's `draw_effect_chain_ui` returned, applied to chain `chain_id` as
+    /// undo steps.
+    fn apply_chain_edits(&mut self, chain_id: crate::EffectChainId, edits: ChainEdits) {
         if let Some((slot_id, name)) = edits.hand_off {
             self.dragging = Some(DragPayload::EffectSlot {
                 from: chain_id,
@@ -1184,19 +1371,35 @@ impl SlimphonicApp {
             self.apply_missing_action(MissingTarget::Effect(chain_id, slot), action);
         }
         if let Some((plugin, at)) = edits.picked {
-            let added = match &chain_owner {
-                Some(ChainOwner::Master) => master_chain
-                    .as_ref()
-                    .and_then(|chain| self.add_effect_to_chain_at(chain, &plugin, at)),
-                Some(ChainOwner::Track(track)) => {
-                    self.add_effect_to_chain_at(&track.effects, &plugin, at)
-                }
-                None => None,
-            };
+            let added = self
+                .effect_chain(chain_id)
+                .and_then(|chain| self.add_effect_to_chain_at(&chain, &plugin, at));
             // Only a drop names a position; the "+" picker appends and stays closed.
             if let (Some(id), Some(_)) = (added, at) {
                 self.open_editor(crate::editor_window::EditorWindow::Effect(id));
             }
+        }
+    }
+
+    /// A drag let go over the block of chain `zone`: a carried slot of another chain moves
+    /// or copies there (refused when it is the other kind), a Browser plugin of the other
+    /// kind is refused with a status line (one of the block's own kind is its drop).
+    fn release_on_effect_block(&mut self, ctx: &egui::Context, zone: crate::EffectChainId) {
+        match &self.dragging {
+            Some(DragPayload::EffectSlot { from, .. }) if *from != zone => {
+                self.drop_effect_slot(ctx, zone);
+            }
+            Some(DragPayload::Plugin(plugin)) => {
+                let kind = self.web_catalog.prefs.kind_of(plugin);
+                let Some(dragged) = crate::app_effect_move::effect_role_of(kind) else {
+                    return;
+                };
+                // Its own kind's drop is the block's (`ChainEdits::picked`).
+                if dragged != zone.role() {
+                    self.refuse_wrong_block(zone, dragged);
+                }
+            }
+            _ => {}
         }
     }
 }

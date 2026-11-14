@@ -535,6 +535,12 @@ impl SlimphonicApp {
                             {
                                 "drop on the selected track or Master's effect chain"
                             }
+                            DragPayload::Plugin(p)
+                                if self.web_catalog.prefs.kind_of(p)
+                                    == crate::HostedKind::MidiEffect =>
+                            {
+                                "drop on the MIDI block or a track that plays notes"
+                            }
                             DragPayload::EffectSlot { .. } => {
                                 "drop on a track to move it, with the copy modifier to copy it"
                             }

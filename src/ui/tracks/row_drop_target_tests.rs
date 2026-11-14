@@ -32,14 +32,19 @@ fn effect() -> DragPayload {
     clap_plugin(&["audio-effect"])
 }
 
-/// A MIDI effect has no chain to land on yet, and is never a track's instrument, even
-/// when it also lists "instrument".
+/// A MIDI effect lights the whole row of a track that plays notes into an instrument, on
+/// either side, and no other row; it is never a track's instrument, even when it also lists
+/// "instrument".
 #[test]
-fn a_midi_effect_lights_no_track_row() {
+fn a_midi_effect_lights_only_an_instrument_row() {
     for features in [&["note-effect"][..], &["instrument", "note-effect"]] {
         let midi_effect = clap_plugin(features);
-        for kind in EVERY_KIND.into_iter().chain([TrackKind::Group]) {
+        for kind in EVERY_KIND
+            .into_iter()
+            .chain([TrackKind::Group, TrackKind::Midi])
+        {
             for on_lane in [false, true] {
+                let expected = (kind == TrackKind::Instrument).then_some(RowDropTarget::WholeRow);
                 assert_eq!(
                     row_drop_target(
                         kind,
@@ -48,7 +53,7 @@ fn a_midi_effect_lights_no_track_row() {
                         kind_of_drag(&midi_effect),
                         on_lane
                     ),
-                    None,
+                    expected,
                     "{features:?} on {kind:?}, lane side {on_lane}"
                 );
             }
@@ -56,10 +61,47 @@ fn a_midi_effect_lights_no_track_row() {
     }
 }
 
-/// The row asks the user's kind, not the scan's: an instrument filed as an Effect lights
-/// every row an effect does, filed as a MIDI effect it lights none.
+/// A slot carried out of the MIDI block lights only a row whose track has a MIDI block; one
+/// carried out of an audio chain lights every row but an Automation one.
 #[test]
-fn a_plugin_overridden_to_effect_lights_a_track_row_and_to_midi_effect_none() {
+fn a_carried_midi_slot_lights_only_an_instrument_row() {
+    let carried = |from| DragPayload::EffectSlot {
+        from,
+        slot_id: 1,
+        name: "X".into(),
+    };
+    for kind in EVERY_KIND.into_iter().chain([TrackKind::Group]) {
+        let midi = row_drop_target(
+            kind,
+            false,
+            &carried(crate::EffectChainId::TrackMidi(9)),
+            None,
+            false,
+        );
+        let audio = row_drop_target(
+            kind,
+            false,
+            &carried(crate::EffectChainId::Track(9)),
+            None,
+            false,
+        );
+        assert_eq!(
+            midi,
+            (kind == TrackKind::Instrument).then_some(RowDropTarget::WholeRow),
+            "{kind:?}"
+        );
+        assert_eq!(
+            audio,
+            (kind != TrackKind::Automation).then_some(RowDropTarget::WholeRow),
+            "{kind:?}"
+        );
+    }
+}
+
+/// The row asks the user's kind, not the scan's: an instrument filed as an Effect lights
+/// every row an effect does, filed as a MIDI effect only an Instrument row.
+#[test]
+fn a_plugin_overridden_to_effect_lights_a_track_row_and_to_midi_effect_an_instrument_row() {
     crate::settings::with_temp_config_home(|| {
         let mut prefs = crate::plugin_prefs::PluginPrefs::default();
         let synth = clap_plugin(&["instrument"]);
@@ -87,7 +129,8 @@ fn a_plugin_overridden_to_effect_lights_a_track_row_and_to_midi_effect_none() {
             .set_kind(&plugin.key(), Some(crate::HostedKind::MidiEffect))
             .unwrap();
         for kind in EVERY_KIND.into_iter().chain([TrackKind::Group]) {
-            assert_eq!(target(&prefs, kind), None, "{kind:?}");
+            let expected = (kind == TrackKind::Instrument).then_some(RowDropTarget::WholeRow);
+            assert_eq!(target(&prefs, kind), expected, "{kind:?}");
         }
     });
 }
