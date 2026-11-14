@@ -368,8 +368,10 @@ and recording robustness"); none of JACK's own claims about real time is trusted
   output port has any link (one unlinked port is a mono or custom routing, left alone);
   `SlimphonicApp::check_output_links` asks once a second from the GUI's per-frame pass and calls
   `relink_outputs(Duration::ZERO)`, one `jack_connect` per port and no retry, so a frame never
-  waits; it tries again the next second while still lost. The Audio popup's "Reconnect audio"
-  relinks with the start's 2 s retry. Extra outputs (an Output Bus) are not checked.
+  waits; it tries again the next second while still lost. `SLIMPHONIC_JACK_AUTO_RECONNECT=0`
+  (`env_switch.rs`, read once into `PerfReadouts::jack_auto_reconnect`) leaves a loss unlinked and
+  only reported. The Audio popup's "Reconnect audio" relinks with the start's 2 s retry. Extra
+  outputs (an Output Bus) are not checked.
 - **Events** reach the engine through `StreamEvents`: `shutdown` (server gone), `reset_requested`
   (a rate change), `latency_changed` (the timing fit must not read it as drift), `freewheel` (the
   wall clock then says nothing about frames: the fit pauses and a take is refused), `xrun`, and

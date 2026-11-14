@@ -1,13 +1,14 @@
 //! The once-a-second check of the main outputs' links and the Audio popup's Reconnect audio,
 //! on the fake backend scripted to report its links lost.
 
+use std::ffi::OsStr;
 use std::time::Duration;
 
 use eframe::egui;
 
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
 use crate::audio_backend::{OutputLinks, Relink};
-use crate::SlimphonicApp;
+use crate::{env_switch, SlimphonicApp};
 
 fn app() -> (SlimphonicApp, FakeDriver) {
     let (backend, driver) = FakeBackend::new((48_000, 48_000));
@@ -177,4 +178,101 @@ fn reconnect_audio_with_no_target_reports_the_reason() {
         app.status.text(),
         Some("Could not reconnect the audio output: no playback device found.")
     );
+}
+
+fn switch(text: &str) -> Result<bool, String> {
+    env_switch::parse(Some(OsStr::new(text)))
+}
+
+#[test]
+fn the_auto_reconnect_switch_is_on_when_unset_or_empty() {
+    assert_eq!(env_switch::parse(None), Ok(true));
+    assert_eq!(switch(""), Ok(true));
+}
+
+#[test]
+fn each_on_spelling_of_the_switch_is_on_in_any_case() {
+    for text in ["1", "true", "TRUE", "True", "on", "On", "yes", "YeS"] {
+        assert_eq!(switch(text), Ok(true), "{text}");
+    }
+}
+
+#[test]
+fn each_off_spelling_of_the_switch_is_off_in_any_case() {
+    for text in ["0", "false", "FALSE", "fAlse", "off", "OFF", "no", "No"] {
+        assert_eq!(switch(text), Ok(false), "{text}");
+    }
+}
+
+#[test]
+fn an_unknown_switch_value_is_refused_by_name() {
+    assert_eq!(switch("maybe"), Err("maybe".to_string()));
+    assert_eq!(switch("2"), Err("2".to_string()));
+}
+
+const RECONNECT_OFF: &str =
+    "Audio output is disconnected; automatic reconnect is off (Audio > Reconnect audio).";
+
+#[test]
+fn with_auto_reconnect_off_a_lost_output_is_said_once_and_never_relinked() {
+    let (mut app, driver) = app();
+    app.perf.jack_auto_reconnect = false;
+    driver.set_output_links(OutputLinks::Lost);
+    driver.set_relink_result(linked());
+    frame_at(&mut app, 1.0);
+    assert_eq!(app.status.text(), Some(RECONNECT_OFF));
+    app.status.clear();
+    for at in 2..=30 {
+        frame_at(&mut app, at as f64);
+    }
+    assert!(driver.relinks().is_empty(), "never relinked");
+    assert_eq!(app.status.text(), None, "said once per loss");
+}
+
+#[test]
+fn with_auto_reconnect_off_links_restored_from_outside_are_still_reported() {
+    let (mut app, driver) = app();
+    app.perf.jack_auto_reconnect = false;
+    driver.set_output_links(OutputLinks::Lost);
+    frame_at(&mut app, 1.0);
+    driver.set_output_links(OutputLinks::Linked);
+    frame_at(&mut app, 2.0);
+    assert_eq!(app.status.text(), Some("Audio output is connected again."));
+    // A second loss is said again.
+    driver.set_output_links(OutputLinks::Lost);
+    frame_at(&mut app, 3.0);
+    assert_eq!(app.status.text(), Some(RECONNECT_OFF));
+    assert!(driver.relinks().is_empty());
+}
+
+#[test]
+fn with_auto_reconnect_off_reconnect_audio_still_relinks() {
+    let (mut app, driver) = app();
+    app.perf.jack_auto_reconnect = false;
+    driver.set_output_links(OutputLinks::Lost);
+    driver.set_relink_result(linked());
+    frame_at(&mut app, 1.0);
+    app.status.clear();
+    app.reconnect_audio();
+    assert_eq!(driver.relinks(), vec![Duration::from_secs(2)]);
+    assert_eq!(
+        app.status.text(),
+        Some("Audio output reconnected to system.")
+    );
+}
+
+#[test]
+fn with_auto_reconnect_on_a_lost_output_is_relinked_each_second_as_before() {
+    let (mut app, driver) = app();
+    assert!(app.perf.jack_auto_reconnect, "on is the default");
+    app.perf.jack_auto_reconnect = true;
+    driver.set_output_links(OutputLinks::Lost);
+    driver.set_relink_result(no_device());
+    frame_at(&mut app, 1.0);
+    assert_eq!(
+        app.status.text(),
+        Some("Audio output is disconnected; no playback device found.")
+    );
+    frame_at(&mut app, 2.0);
+    assert_eq!(driver.relinks(), vec![Duration::ZERO, Duration::ZERO]);
 }

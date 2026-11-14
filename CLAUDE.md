@@ -93,8 +93,9 @@ one area file your files belong to; do not read the rest of `docs/`.
   (pipewire-jack's `libjack.so.0`, dlopened and bound by hand, so no build dependency;
   inputs arrive inside the process callback on the output's clock). `AutoBackend` picks
   one: JACK first, cpal when no server answers, overridable by the Audio popup's Backend
-  row, `settings.json` or `SLIMPHONIC_BACKEND`. `NoInputs` stands in for capture
-  elsewhere; tests run the engine on `audio_backend::fake`.
+  row, `settings.json` or `SLIMPHONIC_BACKEND`. Under JACK lost output links are relinked
+  within a second; `SLIMPHONIC_JACK_AUTO_RECONNECT=0` turns that off. `NoInputs` stands in
+  for capture elsewhere; tests run the engine on `audio_backend::fake`.
 - **Audio file decode:** `symphonia` (WAV, AIFF, MP3, AAC, MP4-container
   formats), behind `crates/audio_decode`, which the app, the Sampler and
   the Drum Kit all decode through; no separate WAV-only crate.

@@ -78,6 +78,7 @@ mod edit_history;
 mod editor_window;
 mod effects;
 mod embedded_gui;
+mod env_switch;
 mod export_pipeline;
 mod fd_waker;
 mod frame_watchdog;

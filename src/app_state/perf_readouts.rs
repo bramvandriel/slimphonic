@@ -15,9 +15,12 @@ pub(crate) struct PerfReadouts {
     /// `ui_time` of the last check of the main outputs' links (`check_output_links`, once a
     /// second).
     pub(crate) output_links_checked_at: f64,
-    /// The Status bar already said the outputs are disconnected and could not be relinked;
+    /// The Status bar already said the outputs are disconnected and were not relinked;
     /// cleared once they are linked again.
     pub(crate) output_loss_reported: bool,
+    /// Whether `check_output_links` relinks lost outputs itself (`SLIMPHONIC_JACK_AUTO_RECONNECT`,
+    /// read once at startup); off, it only reports the loss.
+    pub(crate) jack_auto_reconnect: bool,
     /// The output device went away and the watchdog's rebuild found none: the Status bar
     /// said so once, and later retries stay quiet until one opens a device.
     pub(crate) output_device_lost: bool,
@@ -107,6 +110,7 @@ impl PerfReadouts {
             watchdog_failures: 0,
             output_links_checked_at: f64::NEG_INFINITY,
             output_loss_reported: false,
+            jack_auto_reconnect: app_transport::jack_auto_reconnect_for_this_run(),
             output_device_lost: false,
             rt_warnings: Default::default(),
             cpu_pressure_read_at: std::cell::Cell::new(f64::NEG_INFINITY),

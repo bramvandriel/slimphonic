@@ -562,11 +562,22 @@ impl SlimphonicApp {
     }
 }
 
+/// Turns `check_output_links`' relink off when set to an off spelling (`env_switch::parse`), for
+/// someone who unlinks the outputs on purpose in a patchbay.
+pub(crate) const JACK_AUTO_RECONNECT_ENV: &str = "SLIMPHONIC_JACK_AUTO_RECONNECT";
+
+/// `SLIMPHONIC_JACK_AUTO_RECONNECT`, read once at startup. Test builds ignore the environment
+/// (a test sets `PerfReadouts::jack_auto_reconnect` itself).
+pub(crate) fn jack_auto_reconnect_for_this_run() -> bool {
+    cfg!(test) || crate::env_switch::read(JACK_AUTO_RECONNECT_ENV)
+}
+
 impl SlimphonicApp {
     /// About once a second: whether the main outputs still reach anything. A stream whose links
     /// were dropped under it (a suspend, an output device switch) keeps rendering, so the
     /// watchdog sees nothing wrong; this relinks it, one attempt per check (never a wait in a
-    /// frame), and says so in the Status bar and the log, a lasting loss once.
+    /// frame), and says so in the Status bar and the log, a lasting loss once. With
+    /// `jack_auto_reconnect` off it only says so.
     pub(crate) fn check_output_links(&mut self) {
         const CHECK_EVERY_SECS: f64 = 1.0;
         if self.ui_time - self.perf.output_links_checked_at < CHECK_EVERY_SECS {
@@ -578,6 +589,20 @@ impl SlimphonicApp {
             if std::mem::take(&mut self.perf.output_loss_reported) {
                 eprintln!("[{}] JACK: audio output is linked again", timestamp_str());
                 self.status.info("Audio output is connected again.");
+            }
+            return;
+        }
+        if !self.perf.jack_auto_reconnect {
+            if !std::mem::replace(&mut self.perf.output_loss_reported, true) {
+                eprintln!(
+                    "[{}] JACK: audio output is disconnected; automatic reconnect is off \
+                     ({JACK_AUTO_RECONNECT_ENV})",
+                    timestamp_str()
+                );
+                self.status.warn(
+                    "Audio output is disconnected; automatic reconnect is off \
+                     (Audio > Reconnect audio).",
+                );
             }
             return;
         }
