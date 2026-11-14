@@ -1336,6 +1336,124 @@ fn a_member_without_a_chain_muted_while_a_bypassing_group_note_sounds_hears_one_
 }
 
 #[test]
+fn a_members_own_bypassing_note_behind_a_latent_group_chain_muted_mid_note_ends_and_nothing_hangs()
+{
+    // Muted in block 1 only. Each own note is held back 64 frames by the Group's chain, then
+    // goes around the member's own.
+    let cases: [(&str, PlacedMidiNote, &[SongNote]); 3] = [
+        (
+            "on delivered, off after the unmute",
+            bypassing(60, 100, 4 * BLOCK as u32),
+            &[(60, true, 164), (60, false, 1188)],
+        ),
+        (
+            "on delivered, off held back at the mute",
+            bypassing(60, 100, 150),
+            &[(60, true, 164), (60, false, BLOCK)],
+        ),
+        (
+            "on held back at the mute",
+            bypassing(60, 240, 4 * BLOCK as u32),
+            &[(60, false, 1328)],
+        ),
+    ];
+    for (what, note, expected) in cases {
+        let (a, heard_a) = tracked_track(1);
+        a.set_midi_notes(vec![note]);
+        a.midi_effects.edit(|s| s.push(transposer(7)));
+        let group = group_of(&[&a]);
+        group.midi_effects.edit(|s| s.push(note_delay_slot()));
+        let harness = playing(vec![a.clone(), group]);
+        assert_eq!(
+            timeline_muting(&harness, &a, &heard_a, 0..8, 1..2),
+            expected,
+            "{what}"
+        );
+        assert!(sounding(&heard_a).is_empty(), "{what}");
+        assert!(!a.midi_held.delays.is_queued(), "{what}");
+    }
+}
+
+/// A member whose own chain delays 64 frames holds, at the end of block 0, a bypassing Group
+/// note's on (264) and off (304) back on that chain's bypass line; the mute in block 1 drops
+/// the on and sends the off, an off for a note it never started. The key it cuts is ended by
+/// that same mute (the chain's output, by its force-end), or, around the chain, would have been
+/// cut by that same off unmuted, one latency later.
+#[test]
+fn a_bypassing_group_note_whose_on_a_muted_members_chain_held_back_ends_only_keys_the_mute_or_its_own_off_would(
+) {
+    let rig = |own: PlacedMidiNote| {
+        let (a, heard_a) = tracked_track(1);
+        a.set_midi_notes(vec![own]);
+        a.midi_effects.edit(|s| s.push(note_delay_slot()));
+        let group = group_of(&[&a]);
+        group.set_midi_notes(vec![bypassing(60, 200, 40)]);
+        group.midi_effects.edit(|s| s.push(transposer(0)));
+        (playing(vec![a.clone(), group]), a, heard_a)
+    };
+    let long = 8 * BLOCK as u32;
+    // The member's own note through its chain: unmuted, the Group's off is swallowed while the
+    // chain holds the key (the off and on at 320 are the member's own note restarted on its
+    // key, as after any Group note on it); muted, the stray off and the chain's force-end both
+    // end it at the mute, and it is restarted at the unmute.
+    let (harness, a, heard_a) = rig(placed(60, 0, long));
+    assert_eq!(
+        timeline_muting(&harness, &a, &heard_a, 0..12, 0..0),
+        [
+            (60, true, 64),
+            (60, true, 264),
+            (60, false, 320),
+            (60, true, 320),
+            (60, false, 2112)
+        ],
+        "through the chain, unmuted"
+    );
+    let (harness, a, heard_a) = rig(placed(60, 0, long));
+    assert_eq!(
+        timeline_muting(&harness, &a, &heard_a, 0..12, 1..2),
+        [
+            (60, true, 64),
+            (60, false, BLOCK),
+            (60, false, BLOCK),
+            (60, false, 2 * BLOCK + 64),
+            (60, true, 2 * BLOCK + 64),
+            (60, false, 2112)
+        ],
+        "through the chain, muted in block 1"
+    );
+    assert!(sounding(&heard_a).is_empty());
+    // The member's own note around its chain: unmuted, the Group's off cuts it at 304, as two
+    // notes on one key on one path do, and it is restarted at the next block; muted, the stray
+    // off cuts it at the mute instead, and it is restarted at the unmute.
+    let (harness, a, heard_a) = rig(bypassing(60, 0, long));
+    assert_eq!(
+        timeline_muting(&harness, &a, &heard_a, 0..12, 0..0),
+        [
+            (60, true, 64),
+            (60, true, 264),
+            (60, false, 304),
+            (60, false, 320),
+            (60, true, 320),
+            (60, false, 2112)
+        ],
+        "around the chain, unmuted"
+    );
+    let (harness, a, heard_a) = rig(bypassing(60, 0, long));
+    assert_eq!(
+        timeline_muting(&harness, &a, &heard_a, 0..12, 1..2),
+        [
+            (60, true, 64),
+            (60, false, BLOCK),
+            (60, false, 2 * BLOCK + 64),
+            (60, true, 2 * BLOCK + 64),
+            (60, false, 2112)
+        ],
+        "around the chain, muted in block 1"
+    );
+    assert!(sounding(&heard_a).is_empty());
+}
+
+#[test]
 fn a_member_with_its_own_chain_unlinked_or_taken_by_a_groovebox_play_ends_a_bypassing_group_note_once_around_its_chain(
 ) {
     type Action = fn(&MixHarness, &Arc<TrackHandle>, &Arc<TrackHandle>);
