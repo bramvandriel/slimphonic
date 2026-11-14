@@ -15,7 +15,9 @@ use crate::midi_generator::schrittmacher::{
     Mode, Rate, Row, Schrittmacher, NOTE_RANGE, ROWS, STEPS,
 };
 use crate::midi_generator::{steps, Generator, Phase};
-use crate::midi_performance::{self, Humanize, MidiEffects, Performance, Velocity};
+use crate::midi_performance::{
+    self, Humanize, MidiEffects, Performance, Strum, StrumDirection, Velocity,
+};
 
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -681,8 +683,37 @@ pub struct PerformanceData {
     pub seed: u64,
     pub vary_per_pass: bool,
     #[serde(default)]
+    pub strum: StrumData,
+    #[serde(default)]
     pub humanize: HumanizeData,
     pub velocity: VelocityData,
+}
+
+/// Mirrors `midi_performance::Strum`; the direction by its `StrumDirection::id`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct StrumData {
+    pub enabled: bool,
+    pub direction: String,
+    pub speed: i32,
+}
+
+impl Default for StrumData {
+    fn default() -> Self {
+        strum_to_data(Strum::default())
+    }
+}
+
+fn strum_to_data(s: Strum) -> StrumData {
+    let Strum {
+        enabled,
+        direction,
+        speed,
+    } = s;
+    StrumData {
+        enabled,
+        direction: direction.id().to_string(),
+        speed: speed.into(),
+    }
 }
 
 /// Mirrors `midi_performance::Humanize`.
@@ -1721,6 +1752,7 @@ pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
         enabled: p.enabled,
         seed: p.seed,
         vary_per_pass: p.vary_per_pass,
+        strum: strum_to_data(p.strum),
         humanize: HumanizeData {
             enabled: humanize_on,
             timing: timing.into(),
@@ -1790,10 +1822,30 @@ pub(crate) fn performance_from_data(
             warnings,
         ),
     };
+    let strum_what = |value: &str| format!("MIDI clip {clip:?}: Strum {value}");
+    let direction = StrumDirection::from_id(&d.strum.direction).unwrap_or_else(|| {
+        warnings.push(format!(
+            "{} \"{}\", using Up",
+            strum_what("has an unknown direction"),
+            d.strum.direction
+        ));
+        StrumDirection::Up
+    });
+    let strum = Strum {
+        enabled: d.strum.enabled,
+        direction,
+        speed: int_in(
+            d.strum.speed,
+            midi_performance::STRUM_SPEED,
+            &strum_what("speed"),
+            warnings,
+        ),
+    };
     Performance {
         enabled: d.enabled,
         seed: d.seed,
         vary_per_pass: d.vary_per_pass,
+        strum,
         humanize,
         velocity: Velocity {
             enabled: v.enabled,

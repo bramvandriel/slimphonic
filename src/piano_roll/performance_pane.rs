@@ -5,14 +5,14 @@
 
 use crate::edit_history::GestureEdge;
 use crate::midi_performance::{
-    Humanize, MidiEffects, Performance, HUMANIZE_LENGTH, HUMANIZE_PAN, HUMANIZE_RELEASE_VELOCITY,
-    HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY, QUARTER_STEP, VELOCITY_OFFSET,
-    VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
+    Humanize, MidiEffects, Performance, StrumDirection, HUMANIZE_LENGTH, HUMANIZE_PAN,
+    HUMANIZE_RELEASE_VELOCITY, HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY, QUARTER_STEP,
+    STRUM_SPEED, STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
 };
 use crate::ui::widgets::{
-    checkbox_ui, knob_gesture_edge, knob_ui_face, pill_button, pill_toggle, power_toggle,
-    titled_pane_with_switch, widget_state_scope, widget_state_scope_why, IntKnob, KnobFace,
-    KnobFormat, KnobSize, WidgetState, PANE_LEFT_MARGIN,
+    checkbox_ui, dropdown, knob_gesture_edge, knob_ui_face, pill_button, pill_toggle, power_toggle,
+    titled_pane_with_switch, widget_state_scope, widget_state_scope_why, DropdownOpts, IntKnob,
+    KnobFace, KnobFormat, KnobSize, WidgetState, PANE_LEFT_MARGIN,
 };
 use eframe::egui;
 use std::ops::RangeInclusive;
@@ -147,6 +147,7 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
         pane_height,
         Some(PANE_WIDTH),
         |ui| {
+            strum_row(ui, &mut editor, view.tempo_bpm);
             humanize_row(ui, &mut editor, view.tempo_bpm);
             velocity_row(ui, &mut editor);
             foot(ui, &mut editor, &mut played_view);
@@ -286,12 +287,92 @@ fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
 /// The Timing knob's hover: its amount as a share of the 1/4 step and as a time at the song's
 /// tempo.
 pub(super) fn timing_hover(percent: u8, tempo_bpm: f32) -> String {
+    format!(
+        "Timing: how far each note may move earlier or later, {}",
+        quarter_step_share(percent, tempo_bpm)
+    )
+}
+
+/// The Speed knob's hover, as Timing's.
+pub(super) fn strum_speed_hover(percent: u8, tempo_bpm: f32) -> String {
+    format!(
+        "Speed: how long after the one before it each tone starts, {}",
+        quarter_step_share(percent, tempo_bpm)
+    )
+}
+
+/// `percent` of the 1/4 step, and that time in milliseconds at `tempo_bpm`.
+fn quarter_step_share(percent: u8, tempo_bpm: f32) -> String {
     let beats = f32::from(percent) / 100.0 * QUARTER_STEP;
     let ms = crate::time::seconds_at_beat_f32(beats, tempo_bpm.max(1.0)) * 1000.0;
-    format!(
-        "Timing: how far each note may move earlier or later, {percent}% of a 1/4 step \
-         (= {ms:.0} ms at {tempo_bpm:.0} BPM)"
-    )
+    format!("{percent}% of a 1/4 step (= {ms:.0} ms at {tempo_bpm:.0} BPM)")
+}
+
+/// Strum: the Direction dropdown and the Speed knob, one line.
+fn strum_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
+    let section = editor.performance.strum;
+    let switch = section_row(ui, "Strum", section.enabled, |ui| {
+        // Two knob cells wide, so "Alternate" fits and Speed sits under Humanize's third knob.
+        let width = 2.0 * CELL_WIDTH + ui.spacing().item_spacing.x;
+        let mut direction = section.direction;
+        let _rect = cell(ui, width, width, "Direction", |ui| {
+            dropdown(
+                ui,
+                "strum_direction",
+                DropdownOpts::new(section.direction.name()).width(width),
+                |ui| {
+                    for d in StrumDirection::ALL {
+                        let _entry = ui.selectable_value(&mut direction, d, d.name());
+                        #[cfg(test)]
+                        test_geometry::note(ui.ctx(), &format!("strum_{}", d.id()), _entry.rect);
+                    }
+                },
+            )
+            .response
+            .on_hover_text(
+                "Direction: Up strums from the lowest tone, Down from the highest, Alternate \
+                 turns between them chord by chord",
+            )
+            .rect
+        });
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "strum_direction", _rect);
+        if direction != section.direction {
+            editor.change(GestureEdge::Instant, |p, _| p.strum.direction = direction);
+        }
+
+        let hover = strum_speed_hover(section.speed, tempo_bpm);
+        let speed = IntKnob {
+            id: ui.id().with("strum_speed"),
+            min: i32::from(*STRUM_SPEED.start()),
+            max: i32::from(*STRUM_SPEED.end()),
+            default: i32::from(STRUM_SPEED_DEFAULT),
+            suffix: "%",
+            signed: false,
+            hover: &hover,
+            accent: ui.visuals().selection.bg_fill,
+            size: KNOB_SIZE,
+            value_in_centre: true,
+        };
+        let (changed, _rect) =
+            knob_cell(ui, "Speed", |ui| speed.show(ui, i32::from(section.speed)));
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "strum_speed", _rect);
+        if let Some((value, edge)) = changed {
+            // `IntKnob` keeps the value within the range, which fits a `u8`.
+            editor.change(edge, |p, _| p.strum.speed = value as u8);
+        }
+    });
+    if switch
+        .on_hover_text(
+            "Strum: the tones of each chord start one after the other, like a strummed guitar",
+        )
+        .clicked()
+    {
+        editor.change(GestureEdge::Instant, |p, _| {
+            p.strum.enabled = !section.enabled
+        });
+    }
 }
 
 /// One of Humanize's amounts: a whole-number knob over `field` of the section.
@@ -486,10 +567,16 @@ fn section_row(
                 )
                 .inner;
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "row_title", _title);
+            {
+                test_geometry::note(ui.ctx(), "row_title", _title);
+                test_geometry::note(ui.ctx(), &format!("{title} title"), _title);
+            }
             let switch = power_toggle(ui, on);
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "row_switch", switch.rect);
+            {
+                test_geometry::note(ui.ctx(), "row_switch", switch.rect);
+                test_geometry::note(ui.ctx(), &format!("{title} switch"), switch.rect);
+            }
             switch
         },
         controls,
@@ -554,17 +641,29 @@ fn row_line<R>(
 /// exception, a knob with its label beside it vertically), so the line's centre is the
 /// knob's.
 fn knob_cell<R>(ui: &mut egui::Ui, caption: &str, knob: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    cell(ui, CELL_WIDTH, KNOB_SIZE.px(), caption, knob)
+}
+
+/// A cell `width` wide on a section's line: `control`, `control_width` wide, centred in it on
+/// the line, `caption` under it as [`knob_cell`]'s.
+fn cell<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    control_width: f32,
+    caption: &str,
+    control: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let line_height = KNOB_SIZE.px();
-    let (cell, _) =
-        ui.allocate_exact_size(egui::vec2(CELL_WIDTH, line_height), egui::Sense::hover());
-    let knob_rect = egui::Rect::from_center_size(cell.center(), egui::Vec2::splat(KNOB_SIZE.px()));
-    let mut knob_ui = ui.new_child(
+    let (cell, _) = ui.allocate_exact_size(egui::vec2(width, line_height), egui::Sense::hover());
+    let control_rect =
+        egui::Rect::from_center_size(cell.center(), egui::vec2(control_width, line_height));
+    let mut control_ui = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(caption)
-            .max_rect(knob_rect)
+            .max_rect(control_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    let ret = knob(&mut knob_ui);
+    let ret = control(&mut control_ui);
     ui.painter().text(
         egui::pos2(cell.center().x, cell.bottom()),
         egui::Align2::CENTER_TOP,

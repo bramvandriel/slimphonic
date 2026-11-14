@@ -36,6 +36,12 @@ pub(crate) const HUMANIZE_TUNING: RangeInclusive<u8> = 0..=20;
 
 /// The 1/4 step every timing amount is a percentage of, in beats.
 pub(crate) const QUARTER_STEP: f32 = 0.25;
+/// Notes starting within this of a chord's first note belong to that chord: 25 % of the 1/4
+/// step, in beats.
+pub(crate) const CHORD_WINDOW: f32 = 0.25 * QUARTER_STEP;
+/// Strum's Speed: % of the 1/4 step each tone starts after the one before it.
+pub(crate) const STRUM_SPEED: RangeInclusive<u8> = 1..=50;
+pub(crate) const STRUM_SPEED_DEFAULT: u8 = 10;
 /// The shortest a note a section moved or shortened may become, in beats (1/64 beat).
 pub(crate) const MIN_NOTE_BEATS: f32 = 1.0 / 64.0;
 
@@ -48,8 +54,66 @@ pub(crate) struct Performance {
     pub(crate) seed: u64,
     /// Each loop pass draws anew instead of repeating the first.
     pub(crate) vary_per_pass: bool,
+    pub(crate) strum: Strum,
     pub(crate) humanize: Humanize,
     pub(crate) velocity: Velocity,
+}
+
+/// Strum: the tones of each chord start one after the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Strum {
+    pub(crate) enabled: bool,
+    pub(crate) direction: StrumDirection,
+    /// Within [`STRUM_SPEED`].
+    pub(crate) speed: u8,
+}
+
+impl Default for Strum {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            direction: StrumDirection::Up,
+            speed: STRUM_SPEED_DEFAULT,
+        }
+    }
+}
+
+/// The order a chord's tones start in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum StrumDirection {
+    /// Lowest first.
+    #[default]
+    Up,
+    /// Highest first.
+    Down,
+    /// Up and Down by turns, chord by chord, starting Up at each pass.
+    Alternate,
+}
+
+impl StrumDirection {
+    pub(crate) const ALL: [Self; 3] = [Self::Up, Self::Down, Self::Alternate];
+
+    /// Its name in the pane.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Up => "Up",
+            Self::Down => "Down",
+            Self::Alternate => "Alternate",
+        }
+    }
+
+    /// Its stable id in the project file.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Alternate => "alternate",
+        }
+    }
+
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|d| d.id() == id)
+    }
 }
 
 /// Humanize: small seeded changes to each note, every amount within its `HUMANIZE_*` range
@@ -124,6 +188,7 @@ impl Performance {
             enabled: false,
             seed: xorshift::mix(clip_id),
             vary_per_pass: false,
+            strum: Strum::default(),
             humanize: Humanize::default(),
             velocity: Velocity::default(),
         }
@@ -131,7 +196,8 @@ impl Performance {
 
     /// No note would change: the master switch is off, or every section is.
     pub(crate) fn is_neutral(&self) -> bool {
-        !self.enabled || (!self.velocity.enabled && self.humanize.is_neutral())
+        !self.enabled
+            || (!self.strum.enabled && !self.velocity.enabled && self.humanize.is_neutral())
     }
 
     /// Streams every value into `hasher`, floats by their bits. Destructured, so a new
@@ -141,10 +207,11 @@ impl Performance {
             enabled,
             seed,
             vary_per_pass,
+            strum,
             humanize,
             velocity,
         } = self;
-        (enabled, seed, vary_per_pass, humanize).hash(hasher);
+        (enabled, seed, vary_per_pass, strum, humanize).hash(hasher);
         velocity.hash_into(hasher);
     }
 }
@@ -168,6 +235,7 @@ pub(crate) fn perform(
         segments,
         window_len,
     };
+    let expanded = strum(expanded, &edges, &performance.strum);
     let expanded = humanize(expanded, &dice, &edges, &performance.humanize);
     velocity(expanded, written, &performance.velocity)
 }
@@ -286,6 +354,91 @@ impl Edges<'_> {
         n.offset = start;
         n.length_beats = n.length_beats.min(pass_end - start).max(MIN_NOTE_BEATS);
     }
+}
+
+/// The chords of one placement's notes: each pass's notes in start order, cut into groups
+/// whose starts lie within [`CHORD_WINDOW`] of the group's first note, each group's tones low
+/// to high. Built by [`chords`], the one grouping rule of every chord-aware section.
+pub(crate) struct Chords {
+    /// Indices into the notes, chord after chord, each chord's tones by pitch (equal pitches
+    /// in start order).
+    order: Vec<usize>,
+    /// Where each chord starts in `order`, then `order.len()`.
+    bounds: Vec<usize>,
+}
+
+impl Chords {
+    /// Each chord's tones, as indices into the notes, lowest first; a single note is a chord
+    /// of one.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &[usize]> {
+        self.bounds.windows(2).map(|w| &self.order[w[0]..w[1]])
+    }
+}
+
+/// Groups `notes` (as they stand when the section runs) into [`Chords`]. Anchored on each
+/// group's first note, so a run of close notes does not chain into one long chord; a group
+/// never spans two passes.
+pub(crate) fn chords(notes: &[ExpandedNote]) -> Chords {
+    // Room for f32 rounding of a placement's offsets, far below any written difference.
+    const ROUNDING: f32 = 1e-4;
+    let mut order: Vec<usize> = (0..notes.len()).collect();
+    // Stable: notes starting together keep their order.
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&notes[a], &notes[b]);
+        a.pass.cmp(&b.pass).then(a.offset.total_cmp(&b.offset))
+    });
+    let mut bounds = Vec::new();
+    let mut anchor: Option<&ExpandedNote> = None;
+    for (k, &i) in order.iter().enumerate() {
+        let n = &notes[i];
+        let joins = anchor
+            .is_some_and(|a| a.pass == n.pass && n.offset - a.offset <= CHORD_WINDOW + ROUNDING);
+        if !joins {
+            bounds.push(k);
+            anchor = Some(n);
+        }
+    }
+    bounds.push(order.len());
+    for w in bounds.windows(2) {
+        order[w[0]..w[1]].sort_by_key(|&i| notes[i].note);
+    }
+    Chords { order, bounds }
+}
+
+/// Strum: in each chord of two or more tones, the k-th tone in strum order (from 0) starts
+/// k x Speed % of the 1/4 step after its own start. Up runs low to high, Down high to low,
+/// Alternate turns between them chord by chord, starting Up at each pass; single notes stay
+/// and do not count for Alternate.
+fn strum(mut expanded: Vec<ExpandedNote>, edges: &Edges<'_>, section: &Strum) -> Vec<ExpandedNote> {
+    if !section.enabled {
+        return expanded;
+    }
+    let step = f32::from(section.speed) / 100.0 * QUARTER_STEP;
+    let chords = chords(&expanded);
+    let mut pass = None;
+    let mut next_up = true;
+    for tones in chords.iter().filter(|tones| tones.len() > 1) {
+        let this_pass = expanded[tones[0]].pass;
+        if pass != Some(this_pass) {
+            pass = Some(this_pass);
+            next_up = true;
+        }
+        let up = match section.direction {
+            StrumDirection::Up => true,
+            StrumDirection::Down => false,
+            StrumDirection::Alternate => {
+                next_up = !next_up;
+                !next_up
+            }
+        };
+        for (rank, &i) in tones.iter().enumerate() {
+            let k = if up { rank } else { tones.len() - 1 - rank };
+            let n = &mut expanded[i];
+            let to = n.offset + k as f32 * step;
+            edges.place(n, to);
+        }
+    }
+    expanded
 }
 
 /// Humanize: each amount moves every note by its own draw times the amount, either way.

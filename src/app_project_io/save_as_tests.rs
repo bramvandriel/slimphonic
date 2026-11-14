@@ -932,3 +932,52 @@ fn humanize_values_survive_save_and_reopen_and_out_of_range_ones_are_clamped_wit
         assert_eq!((h.timing, h.pan, h.tuning, h.length), (25, 0, 20, 20));
     });
 }
+
+#[test]
+fn strum_values_survive_save_and_reopen_and_out_of_range_or_unknown_ones_warn_and_clamp() {
+    use crate::midi_performance::StrumDirection;
+    crate::settings::with_temp_config_home(|| {
+        let (app, dir) = saved_with_performance("performance_strum", |clip| {
+            let s = &mut clip.performance.strum;
+            (s.enabled, s.direction, s.speed) = (true, StrumDirection::Alternate, 37);
+        });
+        let (back, msg) = reopened(&dir);
+        assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+        assert_eq!(
+            back.midi_library[0].performance,
+            app.midi_library[0].performance
+        );
+        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        assert!(json.contains("\"alternate\""), "saved by its id");
+
+        let mut file = project::read(&dir.0).unwrap();
+        let strum = &mut file.midi_library[0].performance.as_mut().unwrap().strum;
+        strum.direction = "sideways".to_string();
+        strum.speed = 80;
+        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
+        let (back, msg) = reopened(&dir);
+        for needle in [
+            "Strum has an unknown direction \"sideways\", using Up",
+            "Strum speed 80 clamped",
+        ] {
+            assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
+        }
+        let s = back.midi_library[0].performance.strum;
+        assert_eq!(
+            (s.enabled, s.direction, s.speed),
+            (true, StrumDirection::Up, 50)
+        );
+
+        let mut file = project::read(&dir.0).unwrap();
+        file.midi_library[0]
+            .performance
+            .as_mut()
+            .unwrap()
+            .strum
+            .speed = 0;
+        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
+        let (back, msg) = reopened(&dir);
+        assert_eq!(msg.matches("Strum speed 0 clamped").count(), 1, "{msg:?}");
+        assert_eq!(back.midi_library[0].performance.strum.speed, 1);
+    });
+}

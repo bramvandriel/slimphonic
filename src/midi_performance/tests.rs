@@ -489,3 +489,220 @@ fn a_played_view_is_built_once_until_its_clip_or_its_pass_changes() {
     cache.refresh_played_views(std::iter::empty(), 4.0);
     assert_eq!(cache.played_view(clip.id), None, "a closed view is dropped");
 }
+
+/// The notes at `(pitch, start)`, each a beat long, expanded over `window` beats through
+/// `region`.
+fn chord_notes(tones: &[(u8, f32)]) -> Vec<MidiNote> {
+    tones.iter().map(|&(p, s)| pitched(p, s, 1.0)).collect()
+}
+
+/// Each chord of `notes` as its tones' pitches, lowest first.
+fn chord_pitches(notes: &[ExpandedNote]) -> Vec<Vec<u8>> {
+    chords(notes)
+        .iter()
+        .map(|tones| tones.iter().map(|&i| notes[i].note).collect())
+        .collect()
+}
+
+#[test]
+fn notes_within_a_quarter_of_the_quarter_step_of_the_first_are_one_chord_and_one_just_outside_starts_the_next(
+) {
+    let notes = chord_notes(&[(60, 1.0), (64, 1.0 + CHORD_WINDOW), (67, 1.07)]);
+    let expanded = expand_notes(&notes, 0.0, 4.0, None);
+    assert_eq!(chord_pitches(&expanded), vec![vec![60, 64], vec![67]]);
+}
+
+#[test]
+fn a_run_of_close_notes_does_not_chain_past_the_anchors_window() {
+    // Each 0.04 after the one before: the third is 0.08 after the anchor.
+    let notes = chord_notes(&[(60, 0.0), (62, 0.04), (64, 0.08), (65, 0.12)]);
+    let expanded = expand_notes(&notes, 0.0, 4.0, None);
+    assert_eq!(chord_pitches(&expanded), vec![vec![60, 62], vec![64, 65]]);
+}
+
+#[test]
+fn tones_are_numbered_by_pitch_from_the_lowest() {
+    // Written high to low, the lowest a little late, two on one pitch.
+    let notes = chord_notes(&[(72, 2.0), (67, 2.0), (67, 2.01), (60, 2.03)]);
+    let expanded = expand_notes(&notes, 0.0, 4.0, None);
+    let groups: Vec<Vec<usize>> = chords(&expanded).iter().map(<[usize]>::to_vec).collect();
+    assert_eq!(chord_pitches(&expanded), vec![vec![60, 67, 67, 72]]);
+    // Equal pitches keep their start order: the one at 2.0 before the one at 2.01.
+    let sources: Vec<usize> = groups[0].iter().map(|&i| expanded[i].source).collect();
+    assert_eq!(sources, vec![3, 1, 2, 0]);
+}
+
+#[test]
+fn the_same_notes_in_two_passes_are_two_groups() {
+    // A chord on the loop's last stretch and its repeat at the next pass's start would sit
+    // within the window if passes were ignored; here, one chord per pass.
+    let notes = chord_notes(&[(60, 0.0), (64, 0.0)]);
+    let region = LoopRegion::new(0.0, 1.0);
+    let expanded = expand_notes(&notes, 0.0, 2.0, region);
+    let groups: Vec<Vec<u32>> = chords(&expanded)
+        .iter()
+        .map(|tones| tones.iter().map(|&i| expanded[i].pass).collect())
+        .collect();
+    assert_eq!(groups.len(), 2, "{groups:?}");
+    assert!(groups.iter().all(|g| g.len() == 2 && g[0] == g[1]));
+}
+
+#[test]
+fn groups_never_span_passes_even_when_their_starts_touch() {
+    // A pass ending right after a note, the next pass's note within the window of it.
+    let notes = chord_notes(&[(60, 0.0), (64, 0.97)]);
+    let region = LoopRegion::new(0.0, 1.0);
+    let mut expanded = expand_notes(&notes, 0.0, 2.0, region);
+    // Pull pass 1's first note back to 0.99: within 0.0625 of the 0.97 in pass 0.
+    let first_of_pass_one = expanded.iter().position(|n| n.pass == 1).unwrap();
+    expanded[first_of_pass_one].offset = 0.99;
+    let sizes: Vec<usize> = chords(&expanded).iter().map(<[usize]>::len).collect();
+    assert!(sizes.iter().all(|&s| s == 1), "{sizes:?}");
+}
+
+/// Strum on in `direction` at `speed`, every other section off.
+fn strum_on(direction: StrumDirection, speed: u8) -> Performance {
+    let mut p = Performance::new(1);
+    p.enabled = true;
+    p.strum = Strum {
+        enabled: true,
+        direction,
+        speed,
+    };
+    p
+}
+
+/// Each played note's start, by pitch (one note per pitch).
+fn starts_by_pitch(out: &[ExpandedNote], pitches: &[u8]) -> Vec<f32> {
+    pitches
+        .iter()
+        .map(|&p| out.iter().find(|n| n.note == p).unwrap().offset)
+        .collect()
+}
+
+fn assert_starts(actual: &[f32], expected: &[f32]) {
+    for (a, e) in actual.iter().zip(expected) {
+        assert!((a - e).abs() < 1e-5, "{actual:?} against {expected:?}");
+    }
+}
+
+#[test]
+fn up_down_and_alternate_give_the_expected_starts_for_a_three_tone_chord_at_speed_10_and_50() {
+    // Written high to low, so Up's order is not the written one.
+    let notes = chord_notes(&[(67, 1.0), (64, 1.0), (60, 1.0)]);
+    let pitches = [60, 64, 67];
+    for speed in [10u8, 50] {
+        let step = f32::from(speed) / 100.0 * QUARTER_STEP;
+        let up = [1.0, 1.0 + step, 1.0 + 2.0 * step];
+        let down = [1.0 + 2.0 * step, 1.0 + step, 1.0];
+        for (direction, expected) in [
+            (StrumDirection::Up, up),
+            (StrumDirection::Down, down),
+            // One chord: Alternate starts Up.
+            (StrumDirection::Alternate, up),
+        ] {
+            let out = played(&notes, 4.0, None, &strum_on(direction, speed));
+            assert_starts(&starts_by_pitch(&out, &pitches), &expected);
+            assert!(out.iter().all(|n| n.length_beats == 1.0), "lengths kept");
+        }
+    }
+}
+
+#[test]
+fn alternate_restarts_with_up_at_each_pass_and_skips_single_notes() {
+    // Per one-bar pass: a chord, a single note, a chord.
+    let notes = chord_notes(&[(60, 0.0), (64, 0.0), (72, 1.0), (62, 2.0), (65, 2.0)]);
+    let region = LoopRegion::new(0.0, 4.0);
+    let out = played(
+        &notes,
+        8.0,
+        region,
+        &strum_on(StrumDirection::Alternate, 20),
+    );
+    let step = 0.2 * QUARTER_STEP;
+    for pass in [0u32, 1] {
+        let bar = 4.0 * pass as f32;
+        let of = |pitch: u8| {
+            out.iter()
+                .find(|n| n.pass == pass && n.note == pitch)
+                .unwrap()
+                .offset
+                - bar
+        };
+        // First chord Up, the single note untouched, the second chord Down.
+        assert_starts(
+            &[of(60), of(64), of(72), of(62), of(65)],
+            &[0.0, step, 1.0, 2.0 + step, 2.0],
+        );
+    }
+}
+
+#[test]
+fn a_strummed_tone_is_cut_at_its_passs_end_and_never_shorter_than_a_64th_beat() {
+    // A chord just before a one-bar loop's end: Speed 50 pushes the top tone 0.25 later.
+    let notes = vec![
+        pitched(60, 3.8, 0.2),
+        pitched(64, 3.8, 0.2),
+        pitched(67, 3.8, 0.2),
+    ];
+    let region = LoopRegion::new(0.0, 4.0);
+    let out = played(&notes, 8.0, region, &strum_on(StrumDirection::Up, 50));
+    for n in &out {
+        let pass_end = 4.0 * (n.pass as f32 + 1.0);
+        assert!(n.offset + n.length_beats <= pass_end + 1e-5, "{n:?}");
+        assert!(n.length_beats >= MIN_NOTE_BEATS, "{n:?}");
+    }
+    let top = out.iter().find(|n| n.pass == 0 && n.note == 67).unwrap();
+    assert!(
+        (top.offset - (4.0 - MIN_NOTE_BEATS)).abs() < 1e-5,
+        "{top:?}"
+    );
+    assert_eq!(top.length_beats, MIN_NOTE_BEATS);
+}
+
+#[test]
+fn strum_then_humanize_is_deterministic_over_100_builds() {
+    let mut notes = phrase();
+    notes.extend(chord_notes(&[(70, 1.0), (74, 1.02), (77, 1.0)]));
+    let mut p = every_amount_at_its_maximum(21);
+    p.strum = Strum {
+        enabled: true,
+        direction: StrumDirection::Alternate,
+        speed: 30,
+    };
+    let first = played(&notes, 8.0, None, &p);
+    for _ in 0..100 {
+        assert_eq!(played(&notes, 8.0, None, &p), first);
+    }
+}
+
+#[test]
+fn with_strum_off_or_the_master_off_nothing_moves() {
+    let notes = chord_notes(&[(60, 1.0), (64, 1.0), (67, 1.0)]);
+    let written = expand_notes(&notes, 0.0, 4.0, None);
+    let mut section_off = strum_on(StrumDirection::Down, 50);
+    section_off.strum.enabled = false;
+    let mut master_off = strum_on(StrumDirection::Down, 50);
+    master_off.enabled = false;
+    for p in [section_off, master_off] {
+        assert!(p.is_neutral());
+        assert_eq!(played(&notes, 4.0, None, &p), written);
+    }
+}
+
+#[test]
+fn the_played_view_shows_a_strummed_tone_where_it_plays() {
+    let mut clip = crate::midi_clip::MidiClip::new(9, "Chord".to_string());
+    clip.notes = chord_notes(&[(60, 1.0), (64, 1.0), (67, 1.0)]).into();
+    for (i, n) in clip.notes.iter_mut().enumerate() {
+        n.id = i as u64 + 1;
+    }
+    clip.performance = strum_on(StrumDirection::Down, 20);
+    let played = crate::played_notes(&clip, 4.0, 0);
+    let step = 0.2 * QUARTER_STEP;
+    // Down: 67 first, 60 last.
+    assert_starts(
+        &[played[&1].start, played[&2].start, played[&3].start],
+        &[1.0 + 2.0 * step, 1.0 + step, 1.0],
+    );
+}

@@ -486,3 +486,36 @@ fn a_removed_placement_leaves_the_memo_and_a_clip_placed_twice_is_two_entries() 
     app.publish_midi_notes(4.0);
     assert_eq!(app.performed.placement_count(), 0);
 }
+
+#[test]
+fn a_strummed_chord_reaches_the_song_build_with_shifted_starts_and_the_views_keep_the_written_ones()
+{
+    use crate::midi_performance::{StrumDirection, QUARTER_STEP};
+    let (mut app, idx) = one_track(&[1.0, 1.0, 1.0]);
+    for (i, pitch) in [60u8, 64, 67].into_iter().enumerate() {
+        app.midi_library[0].notes[i].note = pitch;
+    }
+    let p = &mut app.midi_library[0].performance;
+    p.enabled = true;
+    p.strum.enabled = true;
+    p.strum.direction = StrumDirection::Up;
+    p.strum.speed = 40;
+    app.publish_midi_notes(4.0);
+    let step = 0.4 * QUARTER_STEP;
+    let played = starts(&app, idx);
+    let mut played = played.clone();
+    played.sort_by(f32::total_cmp);
+    for (a, e) in played.iter().zip([1.0, 1.0 + step, 1.0 + 2.0 * step]) {
+        assert!((a - e).abs() < 1e-5, "{played:?}");
+    }
+    let shown: Vec<f32> =
+        crate::instance_notes(&app.tracks[idx].midi_instances[0], &app.midi_library, 4.0)
+            .iter()
+            .map(|n| n.start_beat)
+            .collect();
+    assert_eq!(
+        shown,
+        vec![1.0; 3],
+        "the lane and the ghost notes show what is written"
+    );
+}

@@ -144,13 +144,15 @@ fn a_section_row_of_three_knobs_fits_the_pane() {
         );
     }
     for caption in [
-        "Range", "Offset", "Timing", "Length", "Velocity", "Release", "Pan", "Tuning",
+        "Range", "Offset", "Timing", "Length", "Velocity", "Release", "Pan", "Tuning", "Speed",
     ] {
         assert!(
             width(caption, egui::TextStyle::Small) <= CELL_WIDTH,
             "{caption}"
         );
     }
+    // Strum's dropdown takes two cells.
+    assert!(width("Direction", egui::TextStyle::Small) <= rect(&h, "strum_direction").width());
     let content_right = rect(&h, "pane").right() - PANE_RIGHT_MARGIN;
     let third_cell_right =
         rect(&h, "velocity_offset").center().x + CELL_WIDTH / 2.0 + KNOB_SPACING + CELL_WIDTH;
@@ -167,10 +169,10 @@ fn six_section_rows_a_foot_and_the_checkbox_fit_the_pane_height() {
     let mut clip = MidiClip::new(1, "P".to_string());
     let h = rig(&mut clip);
     let pane = rect(&h, "pane");
-    // The last row noted is Velocity's; the first line is Humanize's, Timing its first knob.
+    // The last row noted is Velocity's; the first line is Strum's, Speed a knob on it.
     let row = rect(&h, "row");
     let checkbox = rect(&h, "midi_effects");
-    let header = rect(&h, "humanize_timing").top() - pane.top();
+    let header = rect(&h, "strum_speed").top() - pane.top();
     let lines = 7.0 * (row.height() + KNOB_SPACING);
     let checkbox_room = pane.bottom() - checkbox.top();
     // The rows drawn so far end above the foot (two lines), the foot above the checkbox.
@@ -268,6 +270,8 @@ fn the_six_humanize_knobs_and_the_foot_fit_inside_the_pane() {
         "played_view",
         "foot",
         "velocity_offset",
+        "strum_direction",
+        "strum_speed",
     ];
     for part in parts {
         let r = rect(&h, part);
@@ -415,4 +419,79 @@ fn a_notes_hover_names_its_played_pan_and_tuning_only_where_they_differ() {
         played_view::hover_text(&written, &moved).as_deref(),
         Some("Plays with pan L 12%, tuning +7 ct")
     );
+}
+
+fn strumming(clip: &mut MidiClip) {
+    clip.performance.enabled = true;
+    clip.performance.strum.enabled = true;
+}
+
+#[test]
+fn picking_a_strum_direction_is_one_undo_step() {
+    use crate::midi_performance::StrumDirection;
+    let mut clip = MidiClip::new(1, "P".to_string());
+    strumming(&mut clip);
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "strum_direction");
+    h.frame(&mut clip, Vec::new());
+    click(&mut h, &mut clip, "strum_down");
+    assert_eq!(clip.performance.strum.direction, StrumDirection::Down);
+    undo(&mut clip);
+    assert_eq!(clip.performance.strum.direction, StrumDirection::Up);
+    assert!(!clip.history.can_undo(), "the pick was one step");
+}
+
+#[test]
+fn a_drag_on_the_strum_speed_knob_is_one_undo_step() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    strumming(&mut clip);
+    let mut h = rig(&mut clip);
+    drag_up(&mut h, &mut clip, "strum_speed");
+    let default = crate::midi_performance::STRUM_SPEED_DEFAULT;
+    assert_ne!(
+        clip.performance.strum.speed, default,
+        "the drag moved Speed"
+    );
+    undo(&mut clip);
+    assert_eq!(clip.performance.strum.speed, default);
+    assert!(!clip.history.can_undo(), "the whole drag was one step");
+}
+
+#[test]
+fn the_strum_row_fits_the_pane_and_its_elements_share_one_vertical_centre() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    strumming(&mut clip);
+    let h = rig(&mut clip);
+    let pane = rect(&h, "pane");
+    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
+    let centre = rect(&h, "Strum title").center().y;
+    for part in ["Strum switch", "strum_direction", "strum_speed"] {
+        let r = rect(&h, part);
+        assert!(
+            content.contains_rect(r),
+            "{part} at {r:?}, the pane's content {content:?}"
+        );
+        let y = r.center().y;
+        assert!(
+            (y - centre).abs() <= 0.5,
+            "{part} at {y}, the title at {centre}"
+        );
+    }
+    assert!(
+        rect(&h, "strum_speed").bottom() < rect(&h, "humanize_timing").top(),
+        "Strum sits above Humanize"
+    );
+    // Speed under Humanize's third knob.
+    assert_eq!(
+        rect(&h, "strum_speed").center().x,
+        rect(&h, "humanize_velocity").center().x
+    );
+}
+
+#[test]
+fn the_strum_speed_hover_names_milliseconds_at_the_given_tempo() {
+    let at_120 = performance_pane::strum_speed_hover(10, 120.0);
+    assert!(at_120.contains("= 12 ms at 120 BPM"), "{at_120}");
+    let at_60 = performance_pane::strum_speed_hover(40, 60.0);
+    assert!(at_60.contains("= 100 ms at 60 BPM"), "{at_60}");
 }
