@@ -135,6 +135,9 @@ pub(crate) struct FakeState {
     /// Semitones added to the key of every note `echo_notes` sends back, so a test can tell
     /// a MIDI chain's output from its input.
     pub echo_transpose: AtomicI32,
+    /// Every this many `process` calls (0: never), sends a note-on of key 60 at frame 0 on
+    /// its own, with no note handed in: a free-running arpeggiator.
+    pub emit_every: AtomicUsize,
     /// Every `clap.gui` call, answered with `clap.gui` in `answers`: a GUI
     /// that only floats on X11 (its own window, never embedded). Logged as
     /// "create floating", "scale", "title <t>", "show", "hide", "destroy".
@@ -393,7 +396,7 @@ unsafe extern "C" fn reset(plugin: *const ClapPlugin) {
 unsafe extern "C" fn does_nothing(_: *const ClapPlugin) {}
 unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     let s = state(plugin);
-    s.processes.fetch_add(1, Ordering::Relaxed);
+    let processed = s.processes.fetch_add(1, Ordering::Relaxed) + 1;
     if !s.processing.load(Ordering::Relaxed) {
         s.bad();
     }
@@ -497,6 +500,25 @@ unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProc
         } else {
             0.0
         };
+    }
+    let every = s.emit_every.load(Ordering::Relaxed);
+    if every > 0 && processed % every == 0 {
+        let out = &*p.out_events;
+        let note = ClapEventNote {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventNote>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                event_type: CLAP_EVENT_NOTE_ON,
+                flags: 0,
+            },
+            note_id: -1,
+            port_index: 0,
+            channel: 0,
+            key: 60,
+            velocity: 1.0,
+        };
+        (out.try_push)(out, &note.header);
     }
     let end = frames.min(level.len());
     level[from..end].fill(held);

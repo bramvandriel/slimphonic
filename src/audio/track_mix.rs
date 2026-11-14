@@ -337,10 +337,11 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 }
             }
         }
-        // No MIDI effects stage on a muted track: its chain only keeps up, and the keys its
-        // output holds end now (or at the first block that gets the instrument).
+        // No MIDI effects stage on a muted track: its chain only keeps up, the keys its output
+        // holds end now (or at the first block that gets the instrument), and its plugins are
+        // reset before the unmute's first block.
         track.midi_effects.idle_block(panic_generation);
-        track.midi_held.stage_stops();
+        track.midi_stage_skipped();
         if track.midi_held.needs_service() {
             if let Ok(mut slot) = track.instrument.try_lock_audio() {
                 let dropped = track.midi_held.service(
@@ -474,7 +475,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             track.instrument_skipped.store(true, Ordering::Relaxed);
             if log.is_none() {
                 // Frozen with no listener, the stage does not run.
-                track.midi_held.stage_stops();
+                track.midi_stage_skipped();
             }
             let dropped = track.midi_held.service(
                 slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),

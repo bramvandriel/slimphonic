@@ -9,7 +9,43 @@ use crate::note_log::TapEvent;
 #[test]
 #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
 fn bench_mix_callback() {
+    bench_song("8 TriadicSynth tracks + 1 Reverb", |_| {});
+}
+
+/// `bench_mix_callback` with every track's MIDI effects chain set, empty (as a new track's
+/// is): must match the plain case within noise.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback_empty_midi_chains() {
+    bench_song(
+        "8 TriadicSynth tracks + 1 Reverb, empty MIDI chains",
+        |track| {
+            track.midi_effects.edit(|slots| slots.clear());
+        },
+    );
+}
+
+/// `bench_mix_callback` with one transposing fake on every track's MIDI effects chain: the
+/// stage's cost with a slot to run.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback_one_midi_slot_each() {
+    bench_song(
+        "8 TriadicSynth tracks + 1 Reverb, one MIDI slot each",
+        |track| {
+            let slot = super::midi_stage_tests::transposer(0);
+            track.midi_effects.edit(|slots| slots.push(slot));
+        },
+    );
+}
+
+/// `bench_song_tracks` with `setup` run on each of its tracks, 256-frame blocks: prints the
+/// median per block of 7 batches of 1000 on a `[bench] mix_callback, <label>` line.
+fn bench_song(label: &str, setup: impl Fn(&TrackHandle)) {
     let tracks = bench_song_tracks(TrackHandle::new);
+    for track in &tracks {
+        setup(track);
+    }
     let harness = MixHarness::new(tracks);
     harness.song_end_beats.set(8.0f32);
     harness.playing.store(true, Ordering::Relaxed);
@@ -29,7 +65,7 @@ fn bench_mix_callback() {
         .collect();
     per_block.sort_by(|a, b| a.total_cmp(b));
     println!(
-        "[bench] mix_callback, 8 TriadicSynth tracks + 1 Reverb: {:.2} µs per 256-frame block \
+        "[bench] mix_callback, {label}: {:.2} µs per 256-frame block \
              (median of 7 x {BATCH}); lost blocks: {:?}",
         per_block[3],
         harness.dropouts.snapshot()

@@ -1318,10 +1318,12 @@ impl SlimphonicApp {
             spectrum_tap,
         );
         // Before the slot can be published, so the audio half never sleeps a plugin the
-        // user keeps awake.
-        let may_sleep = source
-            .key()
-            .is_none_or(|key| self.web_catalog.prefs.may_sleep(&key));
+        // user keeps awake. A MIDI effect's audio is always quiet and the notes it sends are
+        // not counted, so it is never put to sleep: an arpeggiator keeps stepping.
+        let may_sleep = role == effects::EffectRole::Audio
+            && source
+                .key()
+                .is_none_or(|key| self.web_catalog.prefs.may_sleep(&key));
         slot.readouts.set_may_sleep(may_sleep);
         Ok((slot, loaded.state_refused))
     }

@@ -776,3 +776,54 @@ fn live_events_wake_a_sleeping_instrument_through_the_engine() {
     no_bad_calls(&state);
     drop(app);
 }
+
+/// The fake as a MIDI effect: stereo in and out, a note input and output, and a note of its
+/// own every `every` blocks with none handed in; `CONTINUE_IF_NOT_QUIET`, so its silent audio
+/// alone would let it sleep.
+fn free_running_midi_fx(every: usize) -> (Arc<FakeState>, Box<dyn Effect>) {
+    let state = Arc::new(FakeState::default());
+    {
+        let mut answers = state.answers.lock_ignore_poison();
+        answers.push(c"clap.audio-ports");
+        answers.push(c"clap.note-ports");
+    }
+    state
+        .note_dialects
+        .store(CLAP_NOTE_DIALECT_CLAP, Ordering::Relaxed);
+    *state.ports_in.lock_ignore_poison() = vec![STEREO_MAIN];
+    *state.ports_out.lock_ignore_poison() = vec![STEREO_MAIN];
+    state.note_output.store(true, Ordering::Relaxed);
+    state.emit_every.store(every, Ordering::Relaxed);
+    state.set_status(CLAP_PROCESS_CONTINUE_IF_NOT_QUIET);
+    let (effect, _) = fake_effect_sized(state.clone(), "Fake Arp", BLOCK);
+    (state, effect)
+}
+
+/// A MIDI-chain slot loads with the sleep flag off (`instantiate_effect_slot`): over three
+/// quiet seconds with no note in it keeps processing and sending its own notes. The same
+/// plugin allowed to sleep, as on an audio chain, sleeps after a second and stops sending.
+#[test]
+fn a_midi_effect_kept_awake_sends_its_own_notes_over_silent_blocks_and_sleeps_when_allowed() {
+    let run = |may_sleep: bool| {
+        let (state, mut effect) = free_running_midi_fx(10);
+        clap_effect(&mut effect).readouts.set_may_sleep(may_sleep);
+        let mut notes = crate::note_log::NoteList::preallocated();
+        let mut sent = 0;
+        for _ in 0..QUIET_BLOCKS * 3 {
+            process(&mut effect, &[0.0; BLOCK * 2]);
+            notes.clear();
+            effect.take_notes(&mut notes);
+            sent += notes.events().len();
+        }
+        no_bad_calls(&state);
+        (effect_asleep(&mut effect), sent, count(&state.stops))
+    };
+    let (asleep, sent, stops) = run(false);
+    assert!(!asleep, "kept awake");
+    assert_eq!(stops, 0);
+    assert_eq!(sent, QUIET_BLOCKS * 3 / 10, "a note every ten blocks");
+    let (asleep, sent, stops) = run(true);
+    assert!(asleep, "allowed, it sleeps as today");
+    assert_eq!(stops, 1);
+    assert!(sent <= QUIET_BLOCKS / 10 + 1, "silent once asleep: {sent}");
+}

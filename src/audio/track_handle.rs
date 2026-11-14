@@ -264,8 +264,8 @@ pub struct TrackHandle {
     pub effects: EffectChain,
     /// The MIDI effects chain: plugins that change the notes before the
     /// instrument. Reach both chains through `effect_chains`; only the
-    /// audio-specific paths (latency, the sidechain taps, an Output Bus's
-    /// strip) name `effects` alone.
+    /// audio-specific paths (the sidechain taps, an Output Bus's strip) name
+    /// `effects` alone. Its latency counts as the instrument's.
     pub midi_effects: EffectChain,
     /// The keys the MIDI effects stage holds on the instrument, by path, and
     /// the force-end due for them (`midi_stage::HeldNotes`).
@@ -628,11 +628,13 @@ impl TrackHandle {
         self.frozen_mode.load(Ordering::Relaxed)
     }
 
-    /// The instrument's latency as compensation counts it: a frozen track
-    /// plays a file with none.
+    /// The instrument's latency as compensation counts it, the MIDI effects' included (their
+    /// notes reach the instrument that much later): a frozen track plays a file with none.
     pub(super) fn instrument_latency_in_use(&self) -> u32 {
         match self.frozen_mode() {
-            FROZEN_NONE => self.instrument_latency(),
+            FROZEN_NONE => self
+                .instrument_latency()
+                .saturating_add(self.midi_effects.total_latency_samples()),
             _ => 0,
         }
     }
@@ -652,8 +654,9 @@ impl TrackHandle {
 
     /// Both effect chains, the audio chain first: what every walk over "each
     /// effect slot of the track" goes through (each chain says its `role`).
-    /// Latency (`own_latency`), the sidechain taps and an Output Bus's strip
-    /// stay on the audio chain alone: the MIDI chain makes no audio.
+    /// The sidechain taps and an Output Bus's strip stay on the audio chain
+    /// alone: the MIDI chain makes no audio. Its latency counts as the
+    /// instrument's (`instrument_latency_in_use`).
     pub fn effect_chains(&self) -> [&EffectChain; 2] {
         [&self.effects, &self.midi_effects]
     }
@@ -1451,6 +1454,15 @@ impl TrackHandle {
     /// before they next process, since the written notes' offs never reach them.
     pub(super) fn reset_midi_stage(&self) {
         self.midi_held.instrument_reset();
+        self.midi_effects.reset_before_next_process();
+    }
+
+    /// The MIDI effects stage does not run this block, the track muted or frozen with no
+    /// listener: the keys its chain's output holds end, and the chain's plugins are reset
+    /// before they next process, since the offs of the keys they were handed never reach
+    /// them (an arpeggiator would step stale keys after the unmute).
+    pub(super) fn midi_stage_skipped(&self) {
+        self.midi_held.stage_stops();
         self.midi_effects.reset_before_next_process();
     }
 

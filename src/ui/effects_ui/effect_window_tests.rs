@@ -1045,6 +1045,53 @@ mod effect_owner_accent {
         });
     }
 
+    /// Its audio is always quiet and the notes it sends are not counted, so the host never
+    /// puts a MIDI effect to sleep, whatever the user's sleep setting for the plugin.
+    #[test]
+    fn a_plugin_on_the_midi_chain_loads_kept_awake_though_the_user_lets_it_sleep() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_on_fake();
+            let gate = bundled_gate();
+            assert!(app.web_catalog.prefs.may_sleep(&gate.key()));
+            let bass = app.add_track_with_name("Bass".into());
+            let handle = app.tracks[bass].track.clone();
+            app.add_effect_to_chain(&handle.midi_effects, &gate);
+            app.add_effect_to_chain(&handle.effects, &gate);
+            assert!(handle.midi_effects.snapshot()[0].readouts.keep_awake());
+            assert!(
+                !handle.effects.snapshot()[0].readouts.keep_awake(),
+                "on the audio chain it may sleep as before"
+            );
+        });
+    }
+
+    /// The GUI's latency refresh reaches a MIDI-chain slot as it does an audio one: the
+    /// chain's total, which the engine adds to the instrument's latency, is the plugin's.
+    #[test]
+    fn the_latency_refresh_gives_a_midi_chain_slot_the_latency_its_plugin_reports() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_on_fake();
+            let path = crate::plugin_library::bundled_clap(
+                "slimphonic_transient_shaper",
+                "transient_shaper.clap",
+            );
+            let info = crate::clap_host::plugins_in_file(&path)
+                .unwrap_or_default()
+                .into_iter()
+                .next()
+                .expect("the bundled Transient Shaper");
+            let shaper = crate::AnyPluginInfo::from_arc(Arc::new(info));
+            let bass = app.add_track_with_name("Bass".into());
+            let handle = app.tracks[bass].track.clone();
+            app.add_effect_to_chain(&handle.midi_effects, &shaper);
+            app.add_effect_to_chain(&handle.effects, &shaper);
+            app.refresh_latency_caches();
+            let audio = handle.effects.total_latency_samples();
+            assert_eq!(audio, 72, "1.5 ms of lookahead at 48 kHz");
+            assert_eq!(handle.midi_effects.total_latency_samples(), audio);
+        });
+    }
+
     #[test]
     fn a_track_effects_window_takes_the_tracks_colour_and_follows_a_change() {
         crate::settings::with_temp_config_home(|| {

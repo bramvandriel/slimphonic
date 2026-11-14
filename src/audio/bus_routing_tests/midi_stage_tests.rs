@@ -62,7 +62,7 @@ fn fake_midi_fx(semitones: i32, note_output: bool) -> (Arc<FakeState>, Arc<Effec
     (state, slot_of("Fake MIDI FX", processor, controls))
 }
 
-fn transposer(semitones: i32) -> Arc<EffectSlot> {
+pub(super) fn transposer(semitones: i32) -> Arc<EffectSlot> {
     fake_midi_fx(semitones, true).1
 }
 
@@ -893,4 +893,140 @@ fn the_stage_allocates_nothing_while_it_holds_and_force_ends_notes() {
         alloc_counter::thread_free_count(),
     );
     assert_eq!(before, after, "(allocations, frees) over 150 blocks");
+}
+
+/// How late `NoteDelay` sends what it is handed.
+const NOTE_DELAY: u32 = 64;
+
+/// A MIDI effect that sends each note it is handed `NOTE_DELAY` frames later, across blocks:
+/// a look-ahead arpeggiator's shape. Its slot reports that as latency (`note_delay_slot`).
+#[derive(Default)]
+struct NoteDelay {
+    pending: Vec<TapEvent>,
+    due: Vec<TapEvent>,
+}
+
+impl crate::effects::Effect for NoteDelay {
+    fn set_notes(&mut self, notes: &[TapEvent]) {
+        for note in notes {
+            let mut later = *note;
+            later.offset_frames += NOTE_DELAY;
+            self.pending.push(later);
+        }
+    }
+    fn process(&mut self, buffer: &mut [f32], channels: usize, _: u32) {
+        let frames = (buffer.len() / channels.max(1)) as u32;
+        let mut i = 0;
+        while i < self.pending.len() {
+            if self.pending[i].offset_frames < frames {
+                self.due.push(self.pending.remove(i));
+            } else {
+                self.pending[i].offset_frames -= frames;
+                i += 1;
+            }
+        }
+    }
+    fn take_notes(&mut self, out: &mut crate::note_log::NoteList) {
+        for note in self.due.drain(..) {
+            out.push(note);
+        }
+    }
+    fn has_note_output(&self) -> bool {
+        true
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+fn note_delay_slot() -> Arc<EffectSlot> {
+    let slot = slot_of("Note delay", Box::new(NoteDelay::default()), Vec::new());
+    slot.latency.store(NOTE_DELAY, Ordering::Relaxed);
+    slot
+}
+
+#[test]
+fn a_midi_chain_slot_reporting_64_samples_raises_the_tracks_own_latency_by_64_and_by_none_while_frozen(
+) {
+    let track = tone_track(1, Vec::new(), &[]);
+    track.instrument_latency.store(10, Ordering::Relaxed);
+    let harness = playing(vec![track.clone()]);
+    harness.render_block();
+    assert_eq!(track.own_latency(), 10);
+    track
+        .midi_effects
+        .edit(|slots| slots.push(note_delay_slot()));
+    assert_eq!(track.own_latency(), 10 + 64);
+    for tap in [TapPoint::Dry, TapPoint::Wet] {
+        let frames = 4 * BLOCK;
+        let buffer = Arc::new(AudioBuffer {
+            samples: vec![0.0; frames * 2],
+            frames,
+        });
+        track.set_frozen(Some(FrozenAudio::new(buffer, 0, tap)));
+        harness.render_block();
+        assert_eq!(track.own_latency(), 0, "{tap:?}: the file holds the delay");
+    }
+    track.set_frozen(None);
+    harness.render_block();
+    assert_eq!(track.own_latency(), 10 + 64);
+}
+
+/// The first frame channel 0 of `output` sounds.
+fn onset(output: &[f32]) -> Option<usize> {
+    output.chunks(2).position(|frame| frame[0].abs() > 1e-6)
+}
+
+/// Two tracks play the same note at frame 100, one through a MIDI effect that delays it 64
+/// frames and says so: each, heard alone, starts at frame 164 at the mix.
+#[test]
+fn a_track_behind_a_latent_midi_effect_stays_sample_aligned_with_one_without() {
+    let arrival = |audible: u64| {
+        let late = tone_track(1, vec![placed(60, 100, 2000)], &[note_delay_slot()]);
+        let plain = tone_track(2, vec![placed(60, 100, 2000)], &[]);
+        for track in [&late, &plain] {
+            track.set_muted(track.id() != audible);
+        }
+        let harness = playing(vec![late, plain]);
+        onset(&harness.render_block())
+    };
+    assert_eq!(arrival(1), Some(100 + 64), "through the MIDI effect");
+    assert_eq!(arrival(2), Some(100 + 64), "compensated to match");
+}
+
+/// While muted the chain is not called, so the offs of the keys it was handed never reach it:
+/// it is reset before the unmute's first block, never while muted, and nothing stale plays.
+#[test]
+fn after_mute_and_unmute_the_midi_chains_plugin_is_reset_before_it_processes_again() {
+    let (track, notes, harness, _slot, state) = holding_72();
+    let resets = state.resets.load(Ordering::Relaxed);
+    track.set_muted(true);
+    harness.render_block();
+    harness.render_block();
+    assert_eq!(
+        state.resets.load(Ordering::Relaxed),
+        resets,
+        "not called while muted"
+    );
+    notes.lock_ignore_poison().clear();
+    let processes = state.processes.load(Ordering::Relaxed);
+    track.set_muted(false);
+    harness.render_block();
+    assert_eq!(
+        state.resets.load(Ordering::Relaxed),
+        resets + 1,
+        "reset once"
+    );
+    assert_eq!(state.processes.load(Ordering::Relaxed), processes + 1);
+    assert_eq!(
+        heard(&notes),
+        [],
+        "nothing for the key held before the mute"
+    );
+    harness.render_block();
+    assert_eq!(
+        state.resets.load(Ordering::Relaxed),
+        resets + 1,
+        "and only once"
+    );
 }
