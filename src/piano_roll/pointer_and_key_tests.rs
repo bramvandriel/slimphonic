@@ -2,8 +2,8 @@ use super::edit_ops::tests::note;
 use super::*;
 use std::cell::RefCell;
 
-/// Drives `draw_panel` through real `ctx.run` frames, recording every
-/// preview note-on it sends.
+/// Drives the window's first row and `draw_panel` through real `ctx.run` frames, recording
+/// every preview note-on it sends.
 pub(super) struct Harness {
     pub(super) ctx: egui::Context,
     time: f64,
@@ -31,6 +31,10 @@ pub(super) struct Harness {
     pub(super) project_key: crate::midi_clip::NoteKey,
     /// What the caller hands `draw_panel` as the other clips' ghost notes.
     pub(super) ghosts: Vec<GhostClip>,
+    /// What the caller hands the first row as the clip's placements (track id, name).
+    pub(super) placements: Vec<(u64, String)>,
+    /// What the Name field reported in the last frame.
+    pub(super) name: NameEdit,
 }
 
 impl Harness {
@@ -57,6 +61,8 @@ impl Harness {
             size_requests: Vec::new(),
             project_key: crate::computer_keyboard::DEFAULT_KEY,
             ghosts: Vec::new(),
+            placements: Vec::new(),
+            name: NameEdit::default(),
         }
     }
 
@@ -82,9 +88,12 @@ impl Harness {
         let (playhead, sounding) = (self.playhead, &self.sounding);
         let project_key = self.project_key;
         let ghosts = &self.ghosts;
+        let (placements, name) = (&self.placements, &mut self.name);
         let output = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
             egui::CentralPanel::default().show_inside(ui, |ui| {
+                let resolved = placements.first().map(|(id, _)| *id);
+                *name = draw_name_row(ui, clip, placements, resolved);
                 result = draw_panel(
                     ui,
                     clip,

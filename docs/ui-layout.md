@@ -262,12 +262,17 @@ conversation, not ad hoc descriptions like "the left panel":
   "Per-note expressions".
   The piano roll's Performance toggle, its pane and the played view: "The piano roll's performance
   panel" below.
-  **Piano roll modes.** The toolbar's **Edit**, **Paint** and **Cut** pills, right after Grid/Snap,
+  **Piano roll toolbar.** Two rows, each on one vertical centre. The first
+  (`piano_roll::draw_name_row`): the clip's **Name** field (200 px) and, once the clip is placed,
+  the **Instrument** dropdown picking the track it plays through (a name too long for the 760 px
+  window is cut short). The second (`draw_toolbar`): the mode pills | Grid and Snap | **Ghost
+  notes** | undo and redo, then Performance at the window's right edge. F1 shows the shortcut list;
+  there is no button for it.
+  **Piano roll modes.** The toolbar's **Edit**, **Paint** and **Cut** pills, first on the second row,
   each a glyph, not a word: a pen, a brush, a knife (`icons::PaintedIcon::Pen`/`Brush`/`Knife`
   through `widgets::pill_painted`, as wide as the Top menu's keyboard toggle; the hover names the
   mode and its key) (`piano_roll::PianoRollMode`; keys **1**, **2** and **3**, not while the Name
-  field has the keyboard). The Name field is 92 px, as wide as the 760 px window leaves with the
-  mode pills, the **Ghost** toggle (ghost notes) and Performance at the right edge. The mode is per open window
+  field has the keyboard). The mode is per open window
   (`app_state::PianoRollWindows`), not saved: every piano roll opens in Edit. In Edit and Paint it
   changes only what a primary drag on empty space does: in Edit it draws a selection box; in Paint it
   lays notes back to back on the row the drag began on, the first where a click would place it

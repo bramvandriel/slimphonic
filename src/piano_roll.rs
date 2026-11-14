@@ -478,12 +478,6 @@ const FINE_DIVISOR: f32 = 4.0;
 /// `MidiClip`) and hands back to its caller.
 #[derive(Default)]
 pub struct PanelResult {
-    /// The name field's text after a keystroke; the caller applies it
-    /// live but must not write anything back into the field.
-    pub name_committed: Option<String>,
-    /// The name field's text as the field lost focus; the caller trims,
-    /// dedupes and resyncs the field to the result.
-    pub name_finalized: Option<String>,
     /// What the clip-bound automation lane's gestures asked for (the Tracks lane's own
     /// `LaneAction`s, owned by this clip's lane); the caller applies them after its window
     /// loop through `apply_lane_actions`.
@@ -505,23 +499,115 @@ pub struct PanelResult {
 /// edit retriggers it only when the set of pitches changes.
 const PREVIEW_HOLD_SECS: f64 = 0.35;
 
-/// The top toolbar: the clip's name field, the shortcuts help (button and
-/// F1), Grid/Snap, the mode pills, undo/redo, the ghost-notes toggle and, at the window's
-/// right edge, the Performance toggle.
+/// What the clip's Name field reported this frame.
+#[derive(Default)]
+pub struct NameEdit {
+    /// The field's text after a keystroke; the caller applies it live but must not write
+    /// anything back into the field.
+    pub committed: Option<String>,
+    /// The field's text as the field lost focus; the caller trims, dedupes and resyncs the
+    /// field to the result.
+    pub finalized: Option<String>,
+}
+
+/// The Name field's width: in the `WINDOW_SIZE` window it leaves the Instrument dropdown
+/// 417 px (measured, `the_first_row_fits_the_window_with_a_long_track_name`); a longer
+/// track name is cut short.
+const NAME_FIELD_WIDTH: f32 = 200.0;
+
+/// The editor window's first row: the clip's Name field and, once the clip is placed, the
+/// Instrument dropdown picking which of `placements` (track id, name) it plays through
+/// (`resolved`: the one it plays through now).
+pub fn draw_name_row(
+    ui: &mut egui::Ui,
+    clip: &mut MidiClip,
+    placements: &[(u64, String)],
+    resolved: Option<u64>,
+) -> NameEdit {
+    let mut edit = NameEdit::default();
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        let mut output = None;
+        crate::ui::flat_field(ui, |ui| {
+            let shown = egui::TextEdit::singleline(&mut clip.name_edit)
+                .desired_width(NAME_FIELD_WIDTH)
+                .show(ui);
+            let response = shown.response.response.clone();
+            output = Some(shown);
+            response
+        });
+        let output = output.expect("the field was drawn");
+        #[cfg(test)]
+        performance_pane::test_geometry::note(ui.ctx(), "name_field", output.response.rect);
+        if clip.name_needs_focus {
+            output.response.request_focus();
+            let char_count = clip.name_edit.chars().count();
+            crate::ui::select_all_text(ui.ctx(), output.response.id, char_count);
+            clip.name_needs_focus = false;
+        }
+        // Live on every edit, final on focus loss. Only the final commit
+        // may resync the field: resyncing the trimmed, deduped name after
+        // every keystroke ate the space the user had just typed.
+        if output.response.changed() {
+            edit.committed = Some(clip.name_edit.clone());
+        }
+        if output.response.lost_focus() {
+            edit.finalized = Some(clip.name_edit.clone());
+        }
+        if placements.is_empty() {
+            return;
+        }
+        ui.label("Instrument:");
+        let current_label = resolved
+            .and_then(|id| placements.iter().find(|(pid, _)| *pid == id))
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| "—".to_string());
+        let width = crate::ui::widgets::dropdown_width_for(ui, [current_label.as_str()])
+            .min(ui.available_width());
+        #[cfg_attr(not(test), allow(unused_variables))] // its rect is for the tests
+        let picker = crate::ui::widgets::dropdown(
+            ui,
+            ("piano_roll_instrument_picker", clip.id),
+            crate::ui::widgets::DropdownOpts::new(current_label)
+                .width(width)
+                .truncate(),
+            |ui| {
+                if ui
+                    .selectable_label(clip.preview_track_id.is_none(), "Auto (first placement)")
+                    .clicked()
+                {
+                    clip.preview_track_id = None;
+                }
+                for (id, name) in placements {
+                    if ui
+                        .selectable_label(clip.preview_track_id == Some(*id), name)
+                        .clicked()
+                    {
+                        clip.preview_track_id = Some(*id);
+                    }
+                }
+            },
+        );
+        #[cfg(test)]
+        performance_pane::test_geometry::note(ui.ctx(), "instrument", picker.response.rect);
+    });
+    ui.separator();
+    edit
+}
+
+/// The second toolbar row: the mode pills | Grid/Snap | the Ghost notes toggle | undo/redo,
+/// and at the window's right edge the Performance toggle. F1 shows the shortcut list.
 fn draw_toolbar(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
     snap_enabled: &mut bool,
     mode: &mut PianoRollMode,
-    result: &mut PanelResult,
 ) {
     let MidiClip {
         grid_division,
         history,
         show_ghost_notes,
         show_shortcuts_help,
-        name_edit,
-        name_needs_focus,
         performance,
         ..
     } = clip;
@@ -529,62 +615,33 @@ fn draw_toolbar(
     let performance_on = performance.enabled;
     let mut performance_clicked = false;
     ui.horizontal(|ui| {
-        ui.label("Name");
-        let mut output = None;
-        crate::ui::flat_field(ui, |ui| {
-            // As wide as the toolbar, its three mode pills and Performance at its right end,
-            // leave in the `WINDOW_SIZE` window: measured 13.4 px spare at 80, 1.4 at 92
-            // (`the_three_mode_pills_sit_after_snap_..._at_its_right_edge`).
-            let shown = egui::TextEdit::singleline(&mut *name_edit)
-                .desired_width(92.0)
-                .show(ui);
-            let response = shown.response.response.clone();
-            output = Some(shown);
-            response
-        });
-        let output = output.expect("the field was drawn");
-        if *name_needs_focus {
-            output.response.request_focus();
-            let char_count = name_edit.chars().count();
-            crate::ui::select_all_text(ui.ctx(), output.response.id, char_count);
-            *name_needs_focus = false;
-        }
-        // Live on every edit, final on focus loss. Only the final commit
-        // may resync the field: resyncing the trimmed, deduped name after
-        // every keystroke ate the space the user had just typed.
-        if output.response.changed() {
-            result.name_committed = Some(name_edit.clone());
-        }
-        if output.response.lost_focus() {
-            result.name_finalized = Some(name_edit.clone());
-        }
-        ui.separator();
-        if crate::ui::pill_button(ui, icons::KEYBOARD)
-            .on_hover_text("Keyboard shortcuts (F1)")
-            .clicked()
-        {
-            *show_shortcuts_help = !*show_shortcuts_help;
-        }
+        draw_mode_pills(ui, mode);
         ui.separator();
         // The same Grid/Snap and undo/redo controls as the automation
         // editor (`grid_snap_controls`, `undo_redo_request`); the latter
         // also handles Ctrl+Z / Ctrl+Y for this window. The step is taken
         // once the toolbar lets go of the clip (`MidiClip::step_history`).
-        grid_snap_controls(ui, "piano_roll_grid", grid_division, snap_enabled);
+        #[cfg_attr(not(test), allow(unused_variables))] // its rect is for the tests
+        let grid =
+            ui.scope(|ui| grid_snap_controls(ui, "piano_roll_grid", grid_division, snap_enabled));
+        #[cfg(test)]
+        performance_pane::test_geometry::note(ui.ctx(), "grid_snap", grid.response.rect);
         ui.separator();
-        draw_mode_pills(ui, mode);
-        history_step = undo_redo_request(ui, history.can_undo(), history.can_redo(), true);
-        ui.separator();
-        let ghost = crate::ui::pill_toggle(ui, "Ghost", *show_ghost_notes);
+        let ghost = crate::ui::pill_toggle(ui, "Ghost notes", *show_ghost_notes);
         #[cfg(test)]
         performance_pane::test_geometry::note(ui.ctx(), "ghost_notes", ghost.rect);
         if ghost.clicked() {
             *show_ghost_notes = !*show_ghost_notes;
         }
         ghost.on_hover_text(
-            "Ghost notes: show other tracks' MIDI clips that play at the same time, for \
-             reference",
+            "Show other tracks' MIDI clips that play at the same time, for reference",
         );
+        ui.separator();
+        let undo_redo =
+            ui.scope(|ui| undo_redo_request(ui, history.can_undo(), history.can_redo(), true));
+        #[cfg(test)]
+        performance_pane::test_geometry::note(ui.ctx(), "undo_redo", undo_redo.response.rect);
+        history_step = undo_redo.inner;
         // At the window's right edge, above the pane it shows.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let toggle = crate::ui::pill_toggle(ui, "Performance", performance_on).on_hover_text(
@@ -3282,7 +3339,7 @@ pub fn draw_panel(
             preview_note_off(p);
         }
     }
-    draw_toolbar(ui, clip, snap_enabled, mode, &mut result);
+    draw_toolbar(ui, clip, snap_enabled, mode);
     let pane_view = performance_pane::PaneView {
         performance: &clip.performance,
         midi_effects: clip.midi_effects,

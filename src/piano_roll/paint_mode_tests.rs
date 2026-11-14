@@ -131,21 +131,111 @@ fn clicking_each_mode_pill_switches_to_its_mode() {
     }
 }
 
+/// Lesson 26: the elements of one toolbar row share one vertical centre.
+fn assert_one_centre(rects: &[(&str, egui::Rect)]) {
+    let (first, at) = rects[0];
+    for (name, rect) in &rects[1..] {
+        let off = (rect.center().y - at.center().y).abs();
+        assert!(off <= 0.5, "{name} sits {off} px off {first}'s centre");
+    }
+}
+
 #[test]
-fn the_three_mode_pills_sit_after_snap_and_fit_the_window_with_performance_at_its_right_edge() {
+fn the_second_row_runs_tools_grid_and_snap_ghost_notes_undo_redo_then_performance_at_the_right_edge(
+) {
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let mut clip = MidiClip::new(1, "Pills".to_string());
     h.frame(&mut clip, Vec::new());
     let get = |k: &str| test_geometry::get(&h.ctx, k);
-    let (edit, paint, cut) = (get("mode_Edit"), get("mode_Paint"), get("mode_Cut"));
-    let (ghost, performance) = (get("ghost_notes"), get("performance_toggle"));
-    assert!(edit.right() < paint.left(), "{edit:?} then {paint:?}");
-    assert!(paint.right() < cut.left(), "{paint:?} then {cut:?}");
-    assert!(cut.right() < ghost.left(), "{cut:?} before {ghost:?}");
-    // At least the toolbar's own gap: the Name field's width is measured against this.
-    let gap = performance.left() - ghost.right();
+    let row = [
+        "mode_Edit",
+        "mode_Paint",
+        "mode_Cut",
+        "grid_snap",
+        "ghost_notes",
+        "undo_redo",
+        "performance_toggle",
+    ]
+    .map(|k| (k, get(k)));
+    for pair in row.windows(2) {
+        let ((a, left), (b, right)) = (pair[0], pair[1]);
+        assert!(
+            left.right() < right.left(),
+            "{a} {left:?} then {b} {right:?}"
+        );
+    }
+    let (undo_redo, performance) = (get("undo_redo"), get("performance_toggle"));
+    let gap = performance.left() - undo_redo.right();
     assert!(gap >= h.ctx.global_style().spacing.item_spacing.x, "{gap}");
     assert!(performance.right() <= WINDOW_SIZE.x);
+    assert!(
+        get("name_field").bottom() < get("mode_Edit").top(),
+        "the second row"
+    );
+    assert_one_centre(&row);
+}
+
+#[test]
+fn the_toolbar_has_no_shortcuts_button_and_f1_still_toggles_the_list() {
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    let mut clip = MidiClip::new(1, "Help".to_string());
+    h.frame(&mut clip, Vec::new());
+    assert!(!texts(&h).iter().any(|t| t == icons::KEYBOARD));
+    h.frame(&mut clip, vec![key(egui::Key::F1)]);
+    assert!(clip.show_shortcuts_help);
+    h.frame(&mut clip, vec![key(egui::Key::F1)]);
+    assert!(!clip.show_shortcuts_help);
+}
+
+#[test]
+fn the_first_row_shows_name_then_the_instrument_dropdown_and_an_unplaced_clip_name_alone() {
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    let mut clip = MidiClip::new(1, "Row".to_string());
+    h.frame(&mut clip, Vec::new());
+    assert!(test_geometry::try_get(&h.ctx, "name_field").is_some());
+    assert!(test_geometry::try_get(&h.ctx, "instrument").is_none());
+
+    h.placements = vec![(7, "Keys".to_string())];
+    h.frame(&mut clip, Vec::new());
+    let (name, instrument) = (
+        test_geometry::get(&h.ctx, "name_field"),
+        test_geometry::get(&h.ctx, "instrument"),
+    );
+    assert!(
+        name.right() < instrument.left(),
+        "{name:?} then {instrument:?}"
+    );
+    assert_one_centre(&[("name_field", name), ("instrument", instrument)]);
+}
+
+#[test]
+fn the_first_row_fits_the_window_with_a_long_track_name() {
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    let mut clip = MidiClip::new(1, "Fit".to_string());
+    h.placements = vec![(7, "Grand piano with a very long name ".repeat(4))];
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, Vec::new());
+    let instrument = test_geometry::get(&h.ctx, "instrument");
+    assert!(instrument.right() <= WINDOW_SIZE.x, "{instrument:?}");
+    // The room the Name field leaves the dropdown: a realistic track name shows in full.
+    assert!(instrument.width() >= 300.0, "{instrument:?}");
+}
+
+#[test]
+fn typing_a_name_commits_each_keystroke_and_finalizes_when_the_field_lets_go() {
+    let mut h = Harness::new();
+    let mut clip = MidiClip::new(1, "Keys".to_string());
+    clip.name_needs_focus = true;
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, vec![egui::Event::Text("Bass".into())]);
+    assert_eq!(
+        h.name.committed.as_deref(),
+        Some("Bass"),
+        "the whole name was selected"
+    );
+    assert_eq!(h.name.finalized, None);
+    h.frame(&mut clip, vec![key(egui::Key::Escape)]);
+    assert_eq!(h.name.finalized.as_deref(), Some("Bass"));
 }
 
 /// Every shape painted inside `rect` this frame, `Shape::Vec`s opened.

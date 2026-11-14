@@ -300,45 +300,7 @@ impl SlimphonicApp {
                             .push((midi_id, generator_ui::window_body(ui, clip, &panel_ctx)));
                         return;
                     }
-                    // Which track's instrument this editor plays through; only
-                    // once the clip is placed somewhere.
-                    if !placements.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.label("Instrument:");
-                            let current_label = resolved_id
-                                .and_then(|id| placements.iter().find(|(pid, _)| *pid == id))
-                                .map(|(_, name)| name.clone())
-                                .unwrap_or_else(|| "—".to_string());
-                            crate::ui::widgets::dropdown(
-                                ui,
-                                ("piano_roll_instrument_picker", midi_id),
-                                crate::ui::widgets::DropdownOpts::new(current_label),
-                                |ui| {
-                                    if ui
-                                        .selectable_label(
-                                            clip.preview_track_id.is_none(),
-                                            "Auto (first placement)",
-                                        )
-                                        .clicked()
-                                    {
-                                        clip.preview_track_id = None;
-                                    }
-                                    for (id, name) in &placements {
-                                        if ui
-                                            .selectable_label(
-                                                clip.preview_track_id == Some(*id),
-                                                name,
-                                            )
-                                            .clicked()
-                                        {
-                                            clip.preview_track_id = Some(*id);
-                                        }
-                                    }
-                                },
-                            );
-                        });
-                        ui.separator();
-                    }
+                    let name = piano_roll::draw_name_row(ui, clip, &placements, resolved_id);
                     let preview_tracks_on = preview_tracks.clone();
                     let preview_tracks_off = preview_tracks.clone();
                     // `clap.note-name` labels (a drum kit's "Kick"/"Snare"),
@@ -401,10 +363,10 @@ impl SlimphonicApp {
                     if let Some(held) = held {
                         piano_keys_held.insert(midi_id, held);
                     }
-                    if let Some(name) = panel_result.name_committed {
+                    if let Some(name) = name.committed {
                         renames.push((midi_id, name));
                     }
-                    if let Some(name) = panel_result.name_finalized {
+                    if let Some(name) = name.finalized {
                         finalized_renames.push((midi_id, name));
                     }
                     midi_lane_actions.extend(panel_result.automation_actions);
