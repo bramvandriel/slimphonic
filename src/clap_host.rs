@@ -42,6 +42,8 @@ mod plugin_core;
 mod restart;
 mod scan;
 mod sleep;
+mod song_swing;
+pub(crate) use song_swing::{publish_song_swing, withhold_song_swing};
 
 pub use effect::*;
 use events::*;
@@ -89,6 +91,8 @@ mod param_cookie_tests;
 mod port_channel_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod posix_fd_tests;
+#[cfg(test)]
+mod song_swing_tests;
 #[cfg(test)]
 mod state_dirty_tests;
 #[cfg(test)]

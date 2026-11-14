@@ -23,7 +23,7 @@ look, not one large file.
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
 | `crates/chords/` | Chord identification: `identify` names the chord sounding notes form (a jazz table of kinds, alterations on top, a scored reading, key-aware ties, `fallback`), and the inverse (`Chord::pitch_classes`, `role_of`, `notes_in`, `canonical`, `all_chords`); chord names (`Chord::name`, `parse`) and the one letter spelling of notes (`SpellingKey`, `Spelling`, `note_name`) the app's note names use. |
 | `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |
-| `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread, and `SegmentWalker`, which cuts a block at those events so each value lands on its own frame; `note_events.rs`, a block's note events decoded once (`NoteEvent`: on, off, choke, expression, MIDI notes folded in, `-1` wildcards as `NoteMatch` `None`s). |
+| `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread, and `SegmentWalker`, which cuts a block at those events so each value lands on its own frame; `note_events.rs`, a block's note events decoded once (`NoteEvent`: on, off, choke, expression, MIDI notes folded in, `-1` wildcards as `NoteMatch` `None`s); `note_out.rs`, a note effect's `clap.note-ports` table (`PluginNotePorts`, `Instance::note_ports_ext`) and its outgoing notes at a frame (`push_note_on`, `push_note_off`); `swing_ext`/`host_swing`, the song's swing from the app's `com.slimphonic.swing`. |
 | `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
 | `crates/compressor/` | A small stereo-linked VCA-style bus compressor with a mix knob; the Drum Kit's "glue". |
 | `crates/crossover/` | Linkwitz-Riley 4th-order crossover splitting into in-phase low and high bands (`Lr4Crossover`, `StereoLr4`). |
@@ -46,6 +46,7 @@ look, not one large file.
 | `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping. |
 | `crates/sfz/` | An SFZ parser (`SfzInstrument`, `SfzRegion`, `parse`, `parse_file`): the header hierarchy, includes and defines, every opcode a sample player needs to pick and shape a hit, curves and controller modulations at their starting values, and a count of the opcodes it has no field for; the Drum Kit importer reads it, a corpus report test (`SFZ_CORPUS`) checks it against real kits. |
 | `crates/stretch/` | Phase-vocoder time stretcher (tempo change, pitch kept): `Stretcher` streams, `stretch_buffer` does a whole buffer. A Rust port of the design of Signalsmith Stretch (MIT, `LICENSE-SIGNALSMITH`); time-stretch only, no pitch shift. |
+| `crates/swing/` | The swing warp: `Swing` (amount, feel in ms), `warp` and its exact inverse `unwarp` over plain quarters-per-bar and `bpm_at`; no allocation, for the app's notes and a bundled note effect alike. |
 | `crates/transient_core/` | The Slim Transient Shaper's DSP: a two-band, threshold-free transient shaper, plus `drum_punch`. |
 | `crates/vst3_abi/` | Hand-transcribed VST3 COM/vtable ABI for hosting one main stereo bus with note input. |
 | `crates/warmth/` | A one-knob "warmth" stage: gentle low-order saturation plus soft top-end roll-off, level-matched. |
@@ -137,6 +138,11 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `HostTransport`: playing, song position, tempo and its per-frame ramp,
   the loop; `HostTransport::beat_at` is the one beat-at-a-frame rule,
   ramps and loop wraps included; `transport_tempo` is its tempo alone),
+  a note effect's side of notes (`note_out.rs`: `NotePort` and `PluginNotePorts` give
+  `Instance::note_ports_ext`, a whole `clap.note-ports` from two constant tables;
+  `push_note_on`/`push_note_off` send a note at a frame, `IS_LIVE` on request), the song's
+  swing (`swing_ext` looked up once, `host_swing` per block: the app's
+  `com.slimphonic.swing`, straight in another host or a sandbox child),
   and `single_plugin_entry!` (descriptor, factory, `clap_entry`; `plugin_entry!` for a
   `.clap` with several descriptors, `single_plugin_entry!` being its one-pair form), all
   inside `clap_abi::ffi_guard`. See `StyleGuideAndTips.md` section 11.
@@ -253,6 +259,12 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   shift. `Stretcher::new` allocates; `process` and `flush` allocate nothing, so a
   `Stretcher` built off the audio thread may stream on it. `stretch_buffer`,
   `stretch_offline` and `stretch_quick` allocate: never on the audio thread.
+- `swing` — `Swing::warp(beat, quarters_per_bar, bpm_at)` moves every second sixteenth of
+  a pair (paired from each bar line) to `amount` of the pair, plus Feel's milliseconds at the
+  tempo where the pair starts; `unwarp` is its exact inverse; beats before 0 and a bar's odd
+  sixteenth stay. The app's `swing.rs` wraps it with the song's meter and tempo map
+  (`src/pinned_table.in` pins the app's output from before the move, bit for bit); a bundled
+  note effect reads the song's value through `clap_plugin_support::host_swing`.
 - `transient_core` — the Transient Shaper's DSP (`TransientShaper`,
   `ShaperParams`, the pieces in `blocks`). The input is split by
   `crossover`; each band's mono level is a one-pole RMS read every `HOP`

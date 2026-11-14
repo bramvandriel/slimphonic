@@ -305,6 +305,8 @@ impl SlimphonicApp {
     /// comparison. Takes, a Groovebox Play and song patterns change without an edit, so a frame
     /// with any of them builds and compares as before.
     pub(crate) fn publish_midi_notes(&self, beats_per_bar: f32) {
+        // The swing the notes get below, for a bundled note effect that swings its own.
+        crate::clap_host::publish_song_swing(*self.swing);
         let mut play = self.groovebox_play_notes();
         let live = !self.takes.midi_takes.is_empty()
             || self.groovebox_play.is_some()

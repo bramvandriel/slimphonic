@@ -50,6 +50,8 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/host_call_tests.rs` | Test-only: the plugin's host callbacks counted in `PluginReadouts::host_calls`. |
 | `clap_host/sleep.rs` | `AudioSleep`: maps the process status onto the sleep rules (`stop_processing`, `start_processing`) for the audio halves. |
 | `clap_host/sleep_tests.rs` | Test-only: when a plugin sleeps, what wakes it, stop/start pairing, nothing lost, against the fake plugin. |
+| `clap_host/song_swing.rs` | `com.slimphonic.swing`, host side: the song's swing the GUI publishes each frame (`publish_song_swing`, from `publish_midi_notes`) for a bundled note effect; straight until the first publish, withheld in a sandbox child (`withhold_song_swing`). |
+| `clap_host/song_swing_tests.rs` | Test-only: `com.slimphonic.swing` against `fake_plugin`: the song's swing and its next publish read in process, nothing offered where withheld, no allocation. |
 | `clap_host/state_dirty_tests.rs` | Test-only: `clap.state`'s `mark_dirty` host side: counted in the dirty epoch, not during host loads or off the main thread. |
 | `clap_host/stop_tests.rs` | Test-only: what a Stop's reset sends a hosted synth: every held note's own note-off (fake plugin), and live (ignored) that Firefly Synth 2, Vital and Surge XT go silent. |
 | `clap_host/thread_check_tests.rs` | Test-only: `clap.thread-check` host side (which threads count as the audio thread) and that the draft `clap.scratch-memory` is not offered. |

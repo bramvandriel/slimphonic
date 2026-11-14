@@ -5,129 +5,59 @@
 //! handed (`SlimphonicApp::publish_midi_notes`) and undone on the notes a recording
 //! captures; nothing on the audio thread changes.
 //!
-//! Within each bar, sixteenths pair up from the bar's start: a pair's first sixteenth is
-//! stretched to `amount` of the pair and its second squeezed into the rest, so the second
-//! one's onset moves from 50 % of the pair (straight) to `amount` (66.7 % is triplet
-//! swing, 75 % a dotted eighth and a sixteenth). Positions inside a sixteenth move in
-//! proportion, so a note's start and end are warped alike and a legato pair stays legato.
-//! A bar with an odd sixteenth left over (5/16, 7/16) plays that one straight.
+//! The warp itself (pairs of sixteenths from each bar line, Feel in milliseconds on top) is
+//! `crates/swing`, shared with the bundled note effects; this module gives it the song's
+//! meter and tempo map and applies it to the app's notes. A bundled plugin hears the same
+//! value through the host's `com.slimphonic.swing` extension (`clap_host/song_swing.rs`).
 //!
-//! Feel moves that same off-beat point by a fixed time on top (Bram, 2026-10-31: swing and
-//! feel are the whole timing model; accent is out, humanize and push/drag are solved
-//! elsewhere): later is laid back, earlier pushes. It is in the code and not on the knob
-//! yet, so it stays 0 and is not saved.
+//! Feel (Bram, 2026-10-31: swing and feel are the whole timing model; accent is out,
+//! humanize and push/drag are solved elsewhere) is in the code and not on the knob yet, so
+//! it stays 0 and is not saved.
 
 use crate::tempo_map::TempoMap;
 use crate::time_signature::TimeSignature;
 
-/// One swing unit: a sixteenth, in quarter-note beats.
-const UNIT_BEATS: f64 = 0.25;
-/// A pair of units.
-const PAIR_BEATS: f64 = 2.0 * UNIT_BEATS;
-/// The amount's range, in percent of a pair: straight to a dotted feel.
-pub(crate) const SWING_MIN: f32 = 50.0;
-pub(crate) const SWING_MAX: f32 = 75.0;
+#[cfg(test)]
+use ::swing::FEEL_MAX_MS;
+pub(crate) use ::swing::{SWING_MAX, SWING_MIN};
 
-/// The most feel may move the off-beat, in milliseconds either way.
-pub(crate) const FEEL_MAX_MS: f32 = 30.0;
-/// However swing and feel combine, the off-beat stays this far (in pairs) inside its pair,
-/// so the warp keeps rising.
-const MID_MARGIN: f64 = 0.05;
+/// The project's swing: the crate's value, with the methods that read the app's meter,
+/// tempo map and notes. Derefs to it for `amount` and `feel_ms`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Swing(::swing::Swing);
 
-/// The project's swing: an amount, and a feel on top.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Swing {
-    /// Where a pair's second sixteenth starts, in percent of the pair:
-    /// `SWING_MIN..=SWING_MAX`.
-    pub(crate) amount: f32,
-    /// How much later (positive, laid back) or earlier (negative, pushing) that
-    /// sixteenth plays besides, in milliseconds: `-FEEL_MAX_MS..=FEEL_MAX_MS`.
-    pub(crate) feel_ms: f32,
-}
+impl std::ops::Deref for Swing {
+    type Target = ::swing::Swing;
 
-impl Default for Swing {
-    fn default() -> Self {
-        Self::STRAIGHT
+    fn deref(&self) -> &::swing::Swing {
+        &self.0
     }
 }
 
 impl Swing {
-    pub(crate) const STRAIGHT: Self = Self {
-        amount: SWING_MIN,
-        feel_ms: 0.0,
-    };
+    pub(crate) const STRAIGHT: Self = Self(::swing::Swing::STRAIGHT);
 
     /// This swing with `amount` kept in range; `None` for a value that is no number.
     pub(crate) fn with_amount(self, amount: f32) -> Option<Self> {
-        amount.is_finite().then(|| Self {
-            amount: amount.clamp(SWING_MIN, SWING_MAX),
-            ..self
-        })
+        self.0.with_amount(amount).map(Self)
     }
 
     /// This swing with `feel_ms` kept in range; `None` for a value that is no number.
     #[cfg(test)]
     pub(crate) fn with_feel(self, feel_ms: f32) -> Option<Self> {
-        feel_ms.is_finite().then(|| Self {
-            feel_ms: feel_ms.clamp(-FEEL_MAX_MS, FEEL_MAX_MS),
-            ..self
-        })
-    }
-
-    pub(crate) fn is_straight(self) -> bool {
-        self.amount <= SWING_MIN && self.feel_ms == 0.0
-    }
-
-    /// Where the pair starting at `pair_start` plays its second sixteenth, in beats into the
-    /// pair: the Feel is milliseconds, converted at the song's tempo where the pair starts.
-    fn mid(self, pair_start: f64, map: &TempoMap) -> f64 {
-        let swung = PAIR_BEATS * f64::from(self.amount.clamp(SWING_MIN, SWING_MAX)) / 100.0;
-        let feel = crate::time::beat_at_seconds(
-            f64::from(self.feel_ms.clamp(-FEEL_MAX_MS, FEEL_MAX_MS)) / 1000.0,
-            map.bpm_at(pair_start).max(1.0),
-        );
-        (swung + feel).clamp(PAIR_BEATS * MID_MARGIN, PAIR_BEATS * (1.0 - MID_MARGIN))
+        self.0.with_feel(feel_ms).map(Self)
     }
 
     /// Where `beat` (song beats, as written) plays on `map`.
     pub(crate) fn warp(self, beat: f64, meter: TimeSignature, map: &TempoMap) -> f64 {
-        self.map(beat, meter, |pair_start, x| {
-            let mid = self.mid(pair_start, map);
-            if x < UNIT_BEATS {
-                x * mid / UNIT_BEATS
-            } else {
-                mid + (x - UNIT_BEATS) * (PAIR_BEATS - mid) / UNIT_BEATS
-            }
-        })
+        self.0
+            .warp(beat, meter.quarters_per_bar(), |b| map.bpm_at(b))
     }
 
-    /// Where a note played at `beat` is written: `warp`'s inverse, exact since the warp is
-    /// strictly increasing.
+    /// Where a note played at `beat` is written: `warp`'s inverse.
     pub(crate) fn unwarp(self, beat: f64, meter: TimeSignature, map: &TempoMap) -> f64 {
-        self.map(beat, meter, |pair_start, x| {
-            let mid = self.mid(pair_start, map);
-            if x < mid {
-                x * UNIT_BEATS / mid
-            } else {
-                UNIT_BEATS + (x - mid) * UNIT_BEATS / (PAIR_BEATS - mid)
-            }
-        })
-    }
-
-    /// `f(pair start, offset)` applied to the offset inside `beat`'s pair; the beat itself
-    /// where there is no whole pair (before the song, a bar's odd unit, straight swing).
-    fn map(self, beat: f64, meter: TimeSignature, f: impl Fn(f64, f64) -> f64) -> f64 {
-        let bar = meter.quarters_per_bar();
-        if self.is_straight() || !beat.is_finite() || beat < 0.0 || bar <= 0.0 {
-            return beat;
-        }
-        let bar_start = (beat / bar).floor() * bar;
-        let pair = ((beat - bar_start) / PAIR_BEATS).floor();
-        let pair_start = bar_start + pair * PAIR_BEATS;
-        if pair_start + PAIR_BEATS > bar_start + bar + 1e-9 {
-            return beat;
-        }
-        pair_start + f(pair_start, beat - pair_start)
+        self.0
+            .unwarp(beat, meter.quarters_per_bar(), |b| map.bpm_at(b))
     }
 
     /// Every note's start and end moved to where they play, and its expression points
@@ -331,6 +261,42 @@ mod tests {
             last = played;
             assert!(
                 (both.unwarp(played, FOUR, &map) - beat).abs() < 1e-9,
+                "{beat}"
+            );
+        }
+    }
+
+    /// The table `crates/swing` pins, taken before the warp moved there: the app's meter and
+    /// tempo map reach the crate unchanged, so `warp`, `unwarp` and `apply` give the same bits.
+    #[test]
+    fn the_crates_pinned_table_holds_through_the_apps_meter_tempo_map_and_apply() {
+        type Row = (f32, f32, (u32, u32), f64, f64, u64, u64);
+        const PINNED: &[Row] = include!("../crates/swing/src/pinned_table.in");
+        for &(amount, feel_ms, (num, den), bpm, beat, warp, unwarp) in PINNED {
+            let s = Swing(::swing::Swing { amount, feel_ms });
+            let (meter, map) = (TimeSignature::new(num, den), flat(bpm));
+            assert_eq!(s.warp(beat, meter, &map).to_bits(), warp, "warp {beat}");
+            assert_eq!(
+                s.unwarp(beat, meter, &map).to_bits(),
+                unwarp,
+                "unwarp {beat}"
+            );
+            let mut notes = [crate::audio::CurvedNote::plain(
+                crate::audio::PlacedMidiNote {
+                    note: 60,
+                    start_beat: beat as f32,
+                    length_beats: 0.0,
+                    velocity: 100,
+                    release_velocity: 64,
+                    expressions: Default::default(),
+                    bypass: false,
+                },
+            )];
+            s.apply(&mut notes, meter, &map);
+            let expected = s.warp(f64::from(beat as f32), meter, &map) as f32;
+            assert_eq!(
+                notes[0].note.start_beat.to_bits(),
+                expected.to_bits(),
                 "{beat}"
             );
         }

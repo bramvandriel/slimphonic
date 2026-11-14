@@ -877,6 +877,42 @@ pub struct ClapHostStatePaths {
     pub absolute_path: unsafe extern "C" fn(*const ClapHost, *const u8, u32, *mut u8, u32) -> u32,
 }
 
+// com.slimphonic.swing: a custom host extension giving a bundled note effect
+// the song's swing, so the steps it plays swing as the song's clips do
+// (`crates/swing` warps them). Offered only by the app's own process; a
+// plugin in a sandbox child, or in another host, finds it absent and plays
+// straight.
+
+pub const CLAP_EXT_SWING: &[u8] = b"com.slimphonic.swing\0";
+
+/// The song's swing, as `crates/swing`'s `Swing` holds it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClapSwing {
+    /// Where a pair's second sixteenth starts, in percent of the pair:
+    /// 50 (straight) to 75.
+    pub amount: f32,
+    /// How much later (positive) or earlier that sixteenth plays besides,
+    /// in milliseconds.
+    pub feel_ms: f32,
+}
+
+impl ClapSwing {
+    pub const STRAIGHT: Self = Self {
+        amount: 50.0,
+        feel_ms: 0.0,
+    };
+}
+
+#[repr(C)]
+pub struct ClapHostSwing {
+    /// Writes the song's current swing into `*out` and returns `true`;
+    /// `false` (leaving `*out` alone) when the host has none to give.
+    /// `[thread-safe]` and real-time safe (two atomic loads): a plugin may
+    /// call it from `process` every block.
+    pub get: unsafe extern "C" fn(*const ClapHost, *mut ClapSwing) -> bool,
+}
+
 // clap.gui (embedding a third-party plugin's native GUI; see
 // `src/embedded_gui.rs`). Layout verified against Vital's CLAP build via
 // `tools/clap_gui_probe`. Host-side only.
@@ -1662,6 +1698,9 @@ mod layout_tests {
         assert_eq!(offset_of!(ClapHostParams, clear), 8);
         assert_eq!(offset_of!(ClapHostParams, request_flush), 16);
         assert_eq!(size_of::<ClapHostParams>(), 24);
+        assert_eq!(offset_of!(ClapSwing, feel_ms), 4);
+        assert_eq!(size_of::<ClapSwing>(), 8);
+        assert_eq!(size_of::<ClapHostSwing>(), 8);
         assert_eq!(
             [
                 CLAP_EVENT_PARAM_VALUE,

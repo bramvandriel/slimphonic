@@ -70,6 +70,8 @@ chaos_osc = { path = "crates/chaos_osc" }
 chords = { path = "crates/chords" }
 # The performance panel's clip Arp plays these patterns (midi_performance.rs).
 arp_patterns = { path = "crates/arp_patterns" }
+# The song's swing warp (swing.rs), shared with the bundled note effects.
+swing = { path = "crates/swing" }
 
 # Linux only: x11rb embeds a CLAP plugin's native GUI (src/embedded_gui.rs);
 # libc (direct SCHED_FIFO) and zbus (RealtimeKit over D-Bus) raise the

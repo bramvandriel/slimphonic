@@ -18,6 +18,9 @@
 //!   each value lands on its own frame;
 //! - [`note_events`]: a block's note events decoded once ([`NoteEvent`]: note on/off/
 //!   choke/expression, MIDI notes folded in, `-1` wildcards as [`NoteMatch`] `None`s);
+//! - a note effect's `clap.note-ports` table ([`NotePort`], [`PluginNotePorts`],
+//!   [`Instance::note_ports_ext`]) and the notes it sends at a frame ([`push_note_on`],
+//!   [`push_note_off`], `CLAP_EVENT_IS_LIVE` on request);
 //! - [`MainThreadCell`]: main-thread-only state (a GUI) inside the shared
 //!   state;
 //! - [`single_plugin_entry!`]: the descriptor, factory and `clap_entry`;
@@ -33,6 +36,8 @@
 //!   [`ext_lookup`] for `get_extension` as a table of [`ext`] pointers;
 //! - [`PluginRender`], [`RenderMode`] and [`Instance::render_ext`] for
 //!   `clap.render`, restarting the plugin when Export switches its mode;
+//! - the song's swing from the app's `com.slimphonic.swing` ([`swing_ext`] once,
+//!   [`host_swing`] per block; straight where the host offers none);
 //! - [`request_callback`], [`host_extension`] and the state-path mapping
 //!   ([`abstract_state_path`], [`absolute_state_path`]): calls into the host,
 //!   null-safe ([`Instance::request_callback`] for the instance's own).
@@ -48,6 +53,7 @@ mod latency;
 mod main_thread;
 mod mini_curve;
 mod note_events;
+mod note_out;
 mod param_events;
 mod params;
 mod render;
@@ -63,13 +69,15 @@ pub use entry::{
 };
 pub use extension::{ext, ext_lookup};
 pub use host::{
-    absolute_state_path, abstract_state_path, host_extension, request_callback, transport_tempo,
+    absolute_state_path, abstract_state_path, host_extension, host_swing, request_callback,
+    swing_ext, transport_tempo,
 };
 pub use instance::Instance;
 pub use latency::{LatencyCell, PluginLatency};
 pub use main_thread::MainThreadCell;
 pub use mini_curve::{curve_value, mini_curve_ext, MiniCurve, MiniCurveHost};
 pub use note_events::{note_events, NoteEvent, NoteMatch, TimedNoteEvent};
+pub use note_out::{push_note_off, push_note_on, NotePort, OutNote, PluginNotePorts};
 pub use param_events::{
     param_values, ParamEvent, ParamEvents, Segment, SegmentWalker, PARAM_EVENT_CAPACITY,
 };

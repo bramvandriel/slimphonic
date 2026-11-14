@@ -1,7 +1,10 @@
 //! Calls a plugin makes into its host, null-safe (a unit test's plugin
 //! has no host).
 
-use clap_abi::{ClapHost, ClapHostStatePaths, ClapProcess, CLAP_EXT_STATE_PATHS};
+use clap_abi::{
+    ClapHost, ClapHostStatePaths, ClapHostSwing, ClapProcess, ClapSwing, CLAP_EXT_STATE_PATHS,
+    CLAP_EXT_SWING,
+};
 use std::ffi::c_char;
 
 /// Asks the host to call the plugin's `on_main_thread` soon
@@ -42,6 +45,30 @@ pub unsafe fn host_extension<T>(host: *const ClapHost, id: &[u8]) -> Option<&'st
     }
     let ext = ((*host).get_extension)(host, id.as_ptr() as *const c_char) as *const T;
     ext.as_ref()
+}
+
+/// The host's `com.slimphonic.swing` (the song's swing), looked up once, from `init` on and
+/// never per block: a host may do work for an id it does not offer. `None` without a host
+/// or in one that offers no swing (another host, or the app's sandbox child).
+///
+/// # Safety
+/// As for [`request_callback`].
+pub unsafe fn swing_ext(host: *const ClapHost) -> Option<&'static ClapHostSwing> {
+    host_extension(host, CLAP_EXT_SWING)
+}
+
+/// The song's swing through `ext` from [`swing_ext`]; straight without the extension or
+/// when the host has none to give. `[thread-safe]`, allocates nothing: from `process`, once
+/// per block.
+///
+/// # Safety
+/// As for [`request_callback`], with `ext` looked up on that same host.
+pub unsafe fn host_swing(host: *const ClapHost, ext: Option<&ClapHostSwing>) -> ClapSwing {
+    let mut swing = ClapSwing::STRAIGHT;
+    match ext {
+        Some(ext) if !host.is_null() && (ext.get)(host, &mut swing) => swing,
+        _ => ClapSwing::STRAIGHT,
+    }
 }
 
 /// One of `ClapHostStatePaths`' two calls.
@@ -276,6 +303,70 @@ mod tests {
             assert!(long.starts_with("samples/kkk"));
             assert_eq!(absolute_state_path(&host, "/x/"), "rel");
             assert_eq!(absolute_state_path(&host, "other.wav"), "other.wav");
+        }
+    }
+
+    static SWING_AMOUNT: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn swing_get(_: *const ClapHost, out: *mut ClapSwing) -> bool {
+        let amount = SWING_AMOUNT.load(Ordering::Relaxed);
+        if amount == 0 {
+            return false;
+        }
+        *out = ClapSwing {
+            amount: amount as f32,
+            feel_ms: -4.5,
+        };
+        true
+    }
+    static SWING: ClapHostSwing = ClapHostSwing { get: swing_get };
+    unsafe extern "C" fn swing_extension(_: *const ClapHost, id: *const c_char) -> *const c_void {
+        if CStr::from_ptr(id).to_bytes_with_nul() == CLAP_EXT_SWING {
+            &SWING as *const ClapHostSwing as *const c_void
+        } else {
+            std::ptr::null()
+        }
+    }
+
+    /// The host's swing as it is now, read through the extension looked up once; straight
+    /// without a host, without the extension (another host, a sandbox child) or when the
+    /// host has none to give.
+    #[test]
+    fn the_swing_is_the_hosts_and_straight_where_the_host_has_none() {
+        let host_with = |get_extension| ClapHost {
+            clap_version: CLAP_VERSION,
+            host_data: std::ptr::null_mut(),
+            name: std::ptr::null(),
+            vendor: std::ptr::null(),
+            url: std::ptr::null(),
+            version: std::ptr::null(),
+            get_extension,
+            request_restart: noop,
+            request_process: noop,
+            request_callback: noop,
+        };
+        let (offering, other) = (host_with(swing_extension), host_with(get_extension));
+        unsafe {
+            assert!(swing_ext(std::ptr::null()).is_none());
+            assert_eq!(host_swing(std::ptr::null(), None), ClapSwing::STRAIGHT);
+            assert!(swing_ext(&other).is_none());
+            assert_eq!(host_swing(&other, swing_ext(&other)), ClapSwing::STRAIGHT);
+            let ext = swing_ext(&offering);
+            assert!(ext.is_some());
+            assert_eq!(
+                host_swing(&offering, ext),
+                ClapSwing::STRAIGHT,
+                "none to give"
+            );
+            SWING_AMOUNT.store(66, Ordering::Relaxed);
+            assert_eq!(
+                host_swing(&offering, ext),
+                ClapSwing {
+                    amount: 66.0,
+                    feel_ms: -4.5
+                }
+            );
+            SWING_AMOUNT.store(71, Ordering::Relaxed);
+            assert_eq!(host_swing(&offering, ext).amount, 71.0, "the host's change");
         }
     }
 }

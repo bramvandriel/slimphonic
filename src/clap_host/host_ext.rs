@@ -941,6 +941,8 @@ pub(super) fn offered_extension(id: &[u8]) -> *const c_void {
         b"com.slimphonic.state-paths" => {
             &HOST_STATE_PATHS as *const ClapHostStatePaths as *const c_void
         }
+        // Null in a sandbox child, which has no song.
+        b"com.slimphonic.swing" => super::song_swing::extension(),
         b"clap.voice-info" | b"clap.voice-info.draft/0" => {
             &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void
         }
