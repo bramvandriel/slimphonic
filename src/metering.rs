@@ -111,8 +111,12 @@ pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
 
 /// Peak dBFS of the block (amplitude 1.0 = 0dB).
 pub fn dbfs_peak(samples: &[f32]) -> f32 {
-    let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
-    decibel::gain_to_db(peak)
+    decibel::gain_to_db(linear_peak(samples))
+}
+
+/// The block's largest absolute sample (amplitude 1.0 = 0dB).
+pub fn linear_peak(samples: &[f32]) -> f32 {
+    samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()))
 }
 
 /// Peak dBFS of one interleaved channel within `samples` (stride

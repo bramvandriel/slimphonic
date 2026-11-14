@@ -52,12 +52,16 @@ pub(crate) fn exit_without_a_frame() {
 pub(crate) enum SmokeRun {
     /// Nothing built yet (the first frame).
     Pending { secs: f64 },
+    /// The song is built; Play waits for the next frame, so the rest of the build frame
+    /// (`publish_midi_notes`, the routes, the loop range) reaches the engine first and no
+    /// block plays the song before its notes are there.
+    Built { secs: f64 },
     /// Playing since `started`; counters reset after `SETTLE`.
     Playing {
         secs: f64,
         started: Instant,
         counters_reset: bool,
-        /// The loudest master peak seen since the reset, so the summary
+        /// The loudest master peak played since the reset, so the summary
         /// shows the song was actually audible.
         peak_dbfs: f32,
     },
@@ -180,22 +184,23 @@ impl SlimphonicApp {
         ctx.request_repaint();
         let run = match run {
             SmokeRun::Pending { secs } => match self.build_smoke_song() {
-                Ok(()) => {
-                    self.toggle_playback();
-                    eprintln!("[smoke] song built; playing {secs} s");
-                    SmokeRun::Playing {
-                        secs,
-                        started: Instant::now(),
-                        counters_reset: false,
-                        peak_dbfs: f32::NEG_INFINITY,
-                    }
-                }
+                Ok(()) => SmokeRun::Built { secs },
                 Err(e) => {
                     eprintln!("[smoke] FAILED to build the song: {e}");
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     SmokeRun::Closing
                 }
             },
+            SmokeRun::Built { secs } => {
+                self.toggle_playback();
+                eprintln!("[smoke] song built; playing {secs} s");
+                SmokeRun::Playing {
+                    secs,
+                    started: Instant::now(),
+                    counters_reset: false,
+                    peak_dbfs: f32::NEG_INFINITY,
+                }
+            }
             SmokeRun::Playing {
                 secs,
                 started,
@@ -206,10 +211,13 @@ impl SlimphonicApp {
                 if let Some(audio) = &self.audio {
                     if !counters_reset && elapsed >= SETTLE.as_secs_f64() {
                         audio.dropouts().reset();
+                        audio.take_master_peak_hold_dbfs();
                         counters_reset = true;
                     }
                     if counters_reset {
-                        peak_dbfs = peak_dbfs.max(audio.master_level_dbfs());
+                        // The hold, not the latest block's meter: every block since the
+                        // last frame counts, at any frame rate.
+                        peak_dbfs = peak_dbfs.max(audio.take_master_peak_hold_dbfs());
                     }
                 }
                 if elapsed >= SETTLE.as_secs_f64() + secs {
@@ -354,5 +362,114 @@ mod tests {
             .any(|c| c.id == generator_id && c.generator.is_some()));
         assert_eq!(app.loop_length_bars(), 2.0);
         assert!(!app.metronome_enabled);
+    }
+
+    use crate::audio_backend::fake::{FakeBackend, FakeDriver};
+
+    const BLOCK: usize = 512;
+
+    fn app_on_fake() -> (SlimphonicApp, FakeDriver) {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        (
+            SlimphonicApp::new(egui::Context::default(), Some(engine), None),
+            driver,
+        )
+    }
+
+    /// Plays the smoke song on the fake backend for three seconds past the settle, one GUI
+    /// frame every `blocks_per_frame` blocks; returns the run's peak and the true peak of
+    /// every block played after the settle.
+    fn smoke_peak(blocks_per_frame: usize) -> (f32, f32) {
+        let (mut app, driver) = app_on_fake();
+        let ctx = egui::Context::default();
+        app.build_smoke_song().expect("smoke song builds");
+        app.publish_midi_notes(app.bar_beats());
+        app.toggle_playback();
+        // Already past the settle: the first frame resets the counters and empties the hold,
+        // so the chord's attack played before it does not count.
+        app.smoke = Some(SmokeRun::Playing {
+            secs: 3600.0,
+            started: Instant::now() - SETTLE,
+            counters_reset: false,
+            peak_dbfs: f32::NEG_INFINITY,
+        });
+        driver.pump_blocks(10, BLOCK);
+        app.drive_smoke_run(&ctx);
+        let mut truth = 0.0f32;
+        for block in 1..=282 {
+            assert!(driver.pump(BLOCK));
+            truth = truth.max(crate::metering::linear_peak(&driver.output()));
+            if block % blocks_per_frame == 0 {
+                app.drive_smoke_run(&ctx);
+            }
+        }
+        let Some(SmokeRun::Playing {
+            counters_reset: true,
+            peak_dbfs,
+            ..
+        }) = app.smoke
+        else {
+            panic!("still playing, past the settle: {:?}", app.smoke);
+        };
+        assert!(peak_dbfs > -40.0, "the song is audible: {peak_dbfs}");
+        (peak_dbfs, decibel::gain_to_db(truth))
+    }
+
+    #[test]
+    fn a_smoke_run_with_one_frame_a_second_reports_the_same_peak_as_one_with_a_frame_per_block() {
+        // 94 blocks of 512 frames at 48 kHz: one frame a second.
+        let (sparse, sparse_truth) = smoke_peak(94);
+        let (dense, dense_truth) = smoke_peak(1);
+        assert_eq!(
+            sparse, sparse_truth,
+            "one frame a second sees every block's peak"
+        );
+        assert_eq!(dense, dense_truth);
+        assert_eq!(sparse, dense);
+    }
+
+    /// One audio block; the first one after Play must already sound the beat-0 chord.
+    fn pump_checking_the_first_played_block(
+        app: &SlimphonicApp,
+        driver: &FakeDriver,
+        first_played: &mut bool,
+    ) {
+        assert!(driver.pump(BLOCK));
+        if app.playing && !*first_played {
+            *first_played = true;
+            let peak = crate::metering::dbfs_peak(&driver.output());
+            assert!(
+                peak > -60.0,
+                "the first block after Play is silent: {peak} dBFS"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_audio_block_after_the_smoke_runs_play_already_holds_the_beat_0_notes() {
+        // Each bit puts an audio block at one point of the first two frames: after the first
+        // frame's smoke step, after its note publish, after the second frame's smoke step.
+        for points in 0u8..8 {
+            for _ in 0..2 {
+                let (mut app, driver) = app_on_fake();
+                let ctx = egui::Context::default();
+                app.smoke = Some(SmokeRun::Pending { secs: 3600.0 });
+                let mut first_played = false;
+                let mut maybe_pump = |app: &SlimphonicApp, point: u8| {
+                    if points & (1 << point) != 0 {
+                        pump_checking_the_first_played_block(app, &driver, &mut first_played);
+                    }
+                };
+                app.drive_smoke_run(&ctx);
+                maybe_pump(&app, 0);
+                app.publish_midi_notes(app.bar_beats());
+                maybe_pump(&app, 1);
+                app.drive_smoke_run(&ctx);
+                maybe_pump(&app, 2);
+                pump_checking_the_first_played_block(&app, &driver, &mut first_played);
+                assert!(app.playing && first_played, "points {points:03b}");
+            }
+        }
     }
 }

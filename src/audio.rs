@@ -211,6 +211,10 @@ pub(crate) struct EngineShared {
     /// Master peak level in dBFS, post hard-clip (combined, both
     /// channels) -- feeds the loudness chart.
     master_level_dbfs: AtomicF32,
+    /// The loudest linear master peak (post hard-clip, both channels) since the GUI last took
+    /// it (`take_master_peak_hold_dbfs`): `master_level_dbfs` holds only the latest block, so
+    /// a reader with fewer frames than blocks would miss the loud ones.
+    master_peak_hold: AtomicF32,
     /// Master peak level in dBFS, post hard-clip, split by channel --
     /// feeds the Mixer's Master Pan (left) and Gain (right) VU discs, the
     /// same treatment `TrackHandle::level_l_dbfs_bits` gives every track.
@@ -340,6 +344,11 @@ const DEFAULT_BPM: f64 = 120.0;
 const NO_PRESSURE: u32 = 0x7fc0_0000;
 
 impl EngineShared {
+    /// GUI: the loudest master peak, dBFS, since the last call, emptying the hold.
+    pub(crate) fn take_master_peak_hold_dbfs(&self) -> f32 {
+        decibel::gain_to_db(self.master_peak_hold.swap(0.0))
+    }
+
     /// GUI: publishes the flat map at `bpm` unless it is the one last published; a publish that
     /// is offered gets the next `map_generation`.
     #[cfg(test)]
@@ -387,6 +396,7 @@ impl EngineShared {
             master_volume: AtomicF32::new(100.0),
             master_pan: AtomicF32::new(50.0),
             master_level_dbfs: AtomicF32::new(f32::NEG_INFINITY),
+            master_peak_hold: AtomicF32::new(0.0),
             master_level_l_dbfs: AtomicF32::new(f32::NEG_INFINITY),
             master_level_r_dbfs: AtomicF32::new(f32::NEG_INFINITY),
             master_level_lufs: AtomicF32::new(f32::NEG_INFINITY),
@@ -1271,6 +1281,12 @@ impl AudioEngine {
     /// Master peak, dBFS, post hard-clip (combined, both channels).
     pub fn master_level_dbfs(&self) -> f32 {
         self.shared.master_level_dbfs.get()
+    }
+
+    /// The loudest master peak, dBFS, post hard-clip, of every block since the last call
+    /// (`-inf` when none was louder than silence); the call empties the hold.
+    pub fn take_master_peak_hold_dbfs(&self) -> f32 {
+        self.shared.take_master_peak_hold_dbfs()
     }
 
     /// Master left-channel peak, dBFS, post hard-clip.

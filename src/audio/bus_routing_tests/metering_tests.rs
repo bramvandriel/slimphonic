@@ -94,6 +94,64 @@ fn master_post_clip_metering_is_split_by_channel() {
     );
 }
 
+/// A constant track at `gain` output gain, centred, through a fresh harness.
+fn constant_master(gain: f32) -> (Arc<TrackHandle>, MixHarness) {
+    let track = TrackHandle::new(1);
+    track.set_instrument(Some(Box::new(ConstantInstrument)));
+    track.set_input_gain(100.0);
+    track.set_output_gain(gain);
+    track.set_pan(crate::DEFAULT_PAN);
+    let harness = MixHarness::new(vec![track.clone()]);
+    (track, harness)
+}
+
+#[test]
+fn the_master_peak_hold_keeps_the_loudest_block_over_many_and_reading_it_empties_it() {
+    let (track, harness) = constant_master(100.0);
+    let mut loudest = 0.0f32;
+    for block in 0..40 {
+        // Loud once, in the middle; quieter before and after.
+        track.set_output_gain(if block == 20 { 100.0 } else { 30.0 });
+        let output = harness.render_block();
+        loudest = loudest.max(crate::metering::linear_peak(&output));
+    }
+    let held = harness.take_master_peak_hold_dbfs();
+    assert_eq!(held, decibel::gain_to_db(loudest));
+    assert!(
+        held > harness.master_level_dbfs.get() + 1.0,
+        "the hold is the loud block's {held}, not the latest block's meter"
+    );
+    assert_eq!(
+        harness.take_master_peak_hold_dbfs(),
+        f32::NEG_INFINITY,
+        "emptied"
+    );
+    harness.render_block();
+    assert_eq!(
+        harness.take_master_peak_hold_dbfs(),
+        harness.master_level_dbfs.get(),
+        "after emptying it holds only what played since"
+    );
+}
+
+#[test]
+fn a_quiet_block_after_a_loud_one_lowers_the_block_meter_but_not_the_hold() {
+    let (track, harness) = constant_master(100.0);
+    harness.render_block();
+    harness.render_block();
+    let loud = harness.master_level_dbfs.get();
+    track.set_output_gain(20.0);
+    // The first block ramps down from the loud gain; the second is quiet throughout.
+    harness.render_block();
+    harness.render_block();
+    let quiet = harness.master_level_dbfs.get();
+    assert!(
+        quiet < loud - 6.0,
+        "the block meter drops: {quiet} after {loud}"
+    );
+    assert_eq!(harness.take_master_peak_hold_dbfs(), loud);
+}
+
 #[test]
 fn metronome_click_decays_to_near_silence_by_its_own_end() {
     let mut click = Metronome::new();

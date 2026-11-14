@@ -1116,6 +1116,7 @@ pub(super) fn render_master(
         master_pan,
         oversampling_factor,
         master_level_dbfs,
+        master_peak_hold,
         master_level_l_dbfs,
         master_level_r_dbfs,
         master_level_lufs,
@@ -1231,7 +1232,10 @@ pub(super) fn render_master(
     // Master VU reading, post-clip: combined (feeds the loudness chart)
     // and split by channel (feeds the Mixer's Pan/Gain VU discs -- see
     // `EngineShared::master_level_l_dbfs`'s doc comment).
-    master_level_dbfs.set(crate::metering::dbfs_peak(output));
+    // One pass gives the block meter and the smoke run's hold.
+    let peak = crate::metering::linear_peak(output);
+    master_level_dbfs.set(decibel::gain_to_db(peak));
+    master_peak_hold.fetch_max(peak);
     if out_channels >= 2 {
         master_level_l_dbfs.set(crate::metering::dbfs_peak_channel(output, 0, out_channels));
         master_level_r_dbfs.set(crate::metering::dbfs_peak_channel(output, 1, out_channels));
