@@ -27,6 +27,7 @@ Guards that can trip a change: `docs/guards.md`.
   (`audio_input/capture_core/bench.rs`) and `cargo test --release bench_jack_capture_feed --
   --ignored --nocapture --test-threads=1` (`audio_backend/jack/bench.rs`). Both print the worst
   single call, the number that matters on a callback. The cause log (`SLIMPHONIC_COST_LOG`) is unchanged.
+- Test what a clip plays: the song's notes come from `instance_performed_notes` (`main.rs`; `performed_expanded` before placing, `clip_alone_notes` for clip play and the audition); `perform` alone through `perform_over`/`played` in `src/midi_performance/tests.rs`, the published notes through Print's `Rig` and `published` in `src/app_midi/print_tests.rs`, the pane through real frames in `src/piano_roll/performance_pane_tests.rs`.
 - A test must remove every file it creates: put the cleanup in a `Drop` on the rig (`web_catalog/tools_tests.rs` shows it).
 - Measure a hardware pair's latency in a test: the `Loopback` rig in `app_bus_hardware.rs`'s tests (fake backend, a delayed copy of the Output Bus's slot fed back to the Input Bus; `a_loopback_on_the_fake_backend_measures_its_delay_exactly`).
 
@@ -41,6 +42,7 @@ Guards that can trip a change: `docs/guards.md`.
 - Put an OS call anywhere near the audio path: behind `src/platform/`.
 - A symbol or icon glyph: `ui::icons`, never a literal.
 - Add a hardware output slot: slots are handed out in `app_bus_hardware.rs`'s `publish_audio_outputs` from `HardwareBuses::next_slot` (never reused) and asked of the stream with `AudioStream::set_extra_outputs`; the engine writes a slot in `audio/hardware_bus.rs`, the fake backend reads it back with `FakeDriver::extra_output(slot)`.
+- Add a section to the performance panel: its struct, ranges, `is_neutral`, `hash_into` and its place in `perform`'s order in `src/midi_performance.rs` (every carrier takes `Performance` whole); its `*Data`, `performance_to_data` and the clamped `performance_from_data` in `src/project.rs`; its row in `section_rows` (`src/piano_roll/performance_pane.rs`); its tests in `src/midi_performance/tests.rs`.
 - Add a Bus window action: a `BusAction` variant (`ui/bus_window.rs`), its arm in `apply_bus_action` (`app_bus_hardware.rs`; a hardware change is one undo step through `push_app_undo` then `publish_hardware`), and the widget that emits it.
 - Find the unsaved projects' hidden folders: `settings::unsaved_root()` (`~/.local/state/slimphonic/unsaved/<yyyymmdd-hhmmss>-<pid>`); Open Recent lists each that holds a `project.json`.
 - Force a version: a Manual save (Ctrl+S) writes a `-manual` one; a test calls `save_project(SaveTier::Manual)` (`app_versions_tests.rs`'s `opened_project` rig), `revert_to(&version)` brings one back.

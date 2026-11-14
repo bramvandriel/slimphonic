@@ -73,7 +73,7 @@ Paths are relative to `src/`.
 | `ui/wrapper_overlay.rs` | The plugin wrapper bar's pickers, plugin menu and hover texts in an always-on-top OS window of their own while a native GUI is docked (`BarLayer`), egui's popup and tooltip otherwise. |
 | `fonts.rs` | The app's fonts (DejaVu Sans Condensed, Mono) and text-style sizes; `SMALL_FONT_SIZE` / `small_font()`, the one small-label size (9 pt: "wheel", axis and lane labels, a knob's centre value); the headless measuring context. |
 | `name_color.rs` | A stable colour derived from a name (`color_for_name`), and the swatch grid. |
-| `piano_roll.rs` | The piano roll editor windows: toolbar, note grid, lower lane (Velocity, Release velocity, Pan, Tuning, Pressure per note, or one clip-automation lane), loop ruler, shortcuts help. |
+| `piano_roll.rs` | The piano roll editor windows: toolbar (with the Performance toggle), note grid (the played view, the note flash, the sounding-row tint), lower lane (Velocity, Release velocity, Pan, Tuning, Pressure per note, or one clip-automation lane), loop ruler, shortcuts help. |
 | `theme.rs` | The colour palette from `config/palette.json` and the two `egui::Visuals` (DAW, plugin). |
 | `track_layout.rs` | Track heights and the once-per-frame layout pass that places every row. |
 
@@ -121,7 +121,7 @@ Paths are relative to `src/`.
 | `piano_roll/pointer_and_key_tests.rs` | Test-only: piano roll pointer and key handling through a real frame, including the editor and loop rulers. |
 | `piano_roll/vertical_middle_drag_scroll_id_tests.rs` | Test-only: the middle-drag vertical scroll area id stays stable. |
 | `piano_roll/note_value_lane_tests.rs` | Test-only: the note-value lane (pressure and other readouts) and the `WINDOW_SIZE` source scan. |
-| `piano_roll/performance_pane.rs` | The performance panel: the fixed pane right of the note grid (master switch, one row per section, the foot with Vary per pass and the dice over the Played view toggle and the Print dropdown, the MIDI effects checkbox); a read-only view in, one `PaneEdit`, the toggle's state and a Print pick out, the edit applied as one clip-history step by `draw_panel`. |
+| `piano_roll/performance_pane.rs` | The performance panel: the fixed pane right of the note grid, shown while the toolbar's Performance toggle is on (one row per section, scrolling above the pinned foot with Vary per pass and the Dice over the Played view toggle and the Print dropdown, then the MIDI effects checkbox); a read-only view in, one `PaneEdit`, the toggle's state and a Print pick out, the edit applied as one clip-history step by `draw_panel`. |
 | `piano_roll/played_view.rs` | The note grid's played view: a note's fill where it plays and its outline where it is written (`note_shapes`, the joining line), the hover naming its played pan and tuning; hit-testing never reads it. |
 | `piano_roll/performance_pane_tests.rs` | Test-only: the performance panel through real frames: one undo step per gesture, inactive controls, its fit in the window, the Played view toggle and the played view's shapes and clicks. |
 | `ui/quiet_frame_tests.rs` | Test-only: a frame with no input leaves every clip's notes generation alone, per view (generator editor, automation editors, clip-bound lane, clip preview, Tracks lanes and Clips tab) and for the whole app. |

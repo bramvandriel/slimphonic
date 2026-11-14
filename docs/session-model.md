@@ -53,7 +53,7 @@ Paths are relative to `src/`.
 | `app_bus_hardware.rs` | A Bus given hardware (`Track::hardware`: kind, signal, port) in the Bus window (`ui/bus_window.rs`): the types, `PortLists`, `apply_bus_action` (one undo step, in `TrackSnap`), the project record `TrackData::hardware` (`BusHardwareData`, absent for a plain Bus; a record on a non-Bus or a port that cannot be right is dropped with a `LoadWarnings` line, a port the hardware no longer offers stays as saved with one line naming the Bus). It also publishes the Buses to the engine: `sync_hardware_buses` (each frame, on a change) gives the stream the Audio Output Buses' extra outputs and starts a `NoteSender` per MIDI Output Bus, and an Input Bus's pick becomes an `AudioInputBinding` (`port_pick_to_input_pick`, `Track::accepts_audio_input`); an Output Bus is refused effects. The Bus window's latency actions (`SetLatencyBase`, `SetLatencyTrim`, `MeasureLatency`) name the Input Bus of the pair: base and trim are written there (typing a base resets the trim; one undo step each, `publish_hardware` after), and the Mixer's rope drop is `connect_hardware_rope` / `disconnect_hardware_rope`. |
 | `app_bake.rs` | Bake audio (a track's sound becomes a sample clip): the track menu's entries, the connections a bake would cut (`bake_casualties_of`), the confirm dialog and clean-up, the in-place swap in one undo step; renders through `app_freeze.rs`'s run. |
 | `app_clip_audio.rs` | The clip player's feed: worker decodes into `decoded_audio::DecodedAudioCache`, and each frame one `ClipSchedule` per Sample or Recording track from `clip_mix`, published to the engine. A track keeps a key (`clip_schedule_key`) of everything its schedule is built from; an unchanged key skips the build, so a new input to the build joins the key, with a republish test in the file. |
-| `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport. |
+| `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport; `clip_alone_notes`, the one builder of a clip's notes played alone (expanded, performed, swung), which clip play shares. |
 | `app_clip_play.rs` | Clip play (`ClipPlay`): Space in a piano roll loops the clip's play range. |
 | `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection, the set edits and the clip clipboard. |
 | `app_eraser.rs` | The right-drag eraser (`controls::current().eraser`): the sweep's stroke per frame, the hits the panes report folded into one undo step, the Status bar count on release. |
@@ -141,7 +141,7 @@ Paths are relative to `src/`.
 | `automation.rs` | Automation data model and evaluation: library clips, instances and the audio thread's placed shapes. |
 | `automation_override.rs` | The automation-override epoch: a user-touched parameter is left alone for the rest of a pass; also in `docs/plugin-hosting.md`. |
 | `clip_placement.rs` | The one shape every placed clip shares: `Placement`, the `PlacedClip` trait, snapping and length rules. |
-| `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup (`KeyboardLayout`: root, scale and the octave the Z row starts in, default 4, and `spelling`: Plain sharps by default or ByKey, all set in the picker and saved in settings; `note_key()` is the one place note names read it) and held-key tracking. |
+| `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup (`KeyboardLayout`: root, scale and the octave the Z row starts in, default 4, and `spelling`: Plain sharps by default or ByKey, all set in the picker; root and scale are the project's key, octave and spelling saved in settings, composed by `SlimphonicApp::keyboard_layout()`; `note_key()` is the one place note names read it) and held-key tracking. |
 | `keyboard_chord_tests.rs` | Test-only: the computer keyboard's chord path end to end, egui key events in, live events on the target track out. |
 | `controls.rs` | The control scheme (see "Controls"): five choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
 | `clip_mix.rs` | `resolve_clips`: the one rule for what each Sample or Recording clip plays (audible span, fades, crossfade law, declick, covered clips); the Tracks lane and the engine both read it. |
@@ -157,7 +157,7 @@ Paths are relative to `src/`.
 | `midi/mpe.rs` | `MpeInput`, per device and pure: MPE zones and RPN tracking turn member-channel bend, pressure and CC74 into note expressions; poly aftertouch into pressure on a plain device. |
 | `midi/mpe/tests.rs` | Test-only: the MPE rules, and the handler end to end on a recording track. |
 | `midi/routing.rs` | Where a live event goes: `LiveRoutes` (pool and claims, built per frame), the MIDI thread's pure `route`. |
-| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (release velocity, per-note expressions), `LowerLane`, clip-bound automation lanes, note naming. |
+| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (release velocity, per-note expressions), `LowerLane`, clip-bound automation lanes, note naming; the clip's `performance` and `midi_effects` (`midi_performance.rs`) and its Protect root cache (`root_flags`); `ExpandedNote` with its `source`, `pass`, `step` and `added`. |
 | `midi_file.rs` | A minimal Standard MIDI File codec (`write_smf`, `read_smf`) for round-tripping clip notes (release velocity in the note-off) as real `.mid` files. |
 | `midi_links.rs` | Controller links, the pure half: CC reading (absolute or three relative encodings), percent per message, the last-moved CC tracker. |
 | `midi_take.rs` | A MIDI take and its pure rules: when it starts, bar bounds, the clip lane a controller feeds, naming. |
@@ -173,7 +173,7 @@ Paths are relative to `src/`.
 | `plugin_prefs.rs` | Per-plugin preferences keyed by `PluginKey`: hidden-by sources and category overrides, with format aliasing. |
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, categories, `PresetFile`. |
 | `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
-| `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; the hand-written schema types (`ProjectFile`, `TrackData`). |
+| `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; the hand-written schema types (`ProjectFile`, `TrackData`), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
 | `routing_graph.rs` | The routing graph's one cycle check (`would_create_cycle`) and `reroute_around`. |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview (`PreviewDecoder`, prefetch window). |
 | `settings.rs` | App-level settings persisted across restarts, independent of any project (sample roots, the MIDI device registry, recent projects). |
@@ -791,6 +791,140 @@ and none checks `TrackKind::Group` itself:
 `SlimphonicApp::midi_destination_handles(id)` (`app_midi::
 destination_handles`) gives the live-event handles.
 
+### The project's key
+
+The root and scale are part of the project: `SlimphonicApp::key` (a `midi_clip::NoteKey`, root
+0..11 and a `KeyboardScale`), saved as the `key` block of `project.json` (`project::KeyData`:
+`root`, and `scale` by its settings id, `"natural_minor"`). A new project, File > New and a file
+without the block are D minor (`computer_keyboard::DEFAULT_KEY`); a root outside 0..11 becomes D
+and an unknown scale Natural minor, each with one `LoadWarnings` line, the other half kept
+(`song_key_from_data`). The key is a field of `SongSettings`: a pick in the Top menu's picker is
+one `GestureEdge::Instant` step (`push_song_step`), which also marks the project unsaved. The
+keyboard's octave (`low_octave`) and its note spelling describe the machine and the user's taste,
+so they stay in `settings.json` (`ComputerKeys`, `settings::save_keyboard_layout`).
+`SlimphonicApp::keyboard_layout()` composes the `KeyboardLayout` from both halves and is the one
+reader; the picker edits that copy and `set_keyboard_layout` splits it back (a new root or scale
+to the project, a new octave or spelling to the settings file). Its readers: the computer
+keyboard, note names, a new generator's tuning (`generator_init`) and Protect root (below).
+
+### MIDI clip performance
+
+How a clip's written notes are played, without changing them (the piano roll's performance
+panel; its interface: `docs/ui-layout.md`, "The piano roll's performance panel").
+
+*The model.* `MidiClip::performance` is a `midi_performance::Performance`: the master switch
+`enabled` (the piano roll's Performance toggle), a `seed` (`xorshift::mix(clip id)` for a new
+clip, so two clips never vary alike), `vary_per_pass`, and one block per section, each with its
+own `enabled`: `Chance` (chance 0..100 %, default 100; skew -100..100; `protect_root`), `Arp`
+(pattern, rate one of `GRID_OPTIONS`, default 4 steps per beat; range 1..3 octaves), `Strum`
+(direction Up, Down or Alternate; speed 1..50 % of the 1/4 step, default 10), `Flam` (time
+4..32 % of the 1/4 step, default 12; level 10..90 % of the note's velocity, default 50; above
+0..127, 0 meaning every note), `Humanize` (timing 0..25 % of the 1/4 step, length 0..25 % of the
+note, velocity 0..30, release velocity 0..30, pan 0..50 %, tuning 0..20 cents, each either way)
+and `Velocity` (range 0..200 %, offset -64..64, `centre: Option<f32>`). The ranges are the
+constants at the top of `midi_performance.rs`. `MidiClip::midi_effects` is `MidiEffects::Follow`
+or `Bypass`: whether the clip's notes go through the track's MIDI effects. `Performance::new` is
+all off; `is_neutral()` (the master off, or every section changing nothing) is the fast path: a
+neutral clip plays its expanded notes untouched, bit for bit. The five carriers take both fields
+whole: `MidiClip::expansion_key`, `snapshot_clone`, the app undo's `MidiClipSnapshot` (so the
+dirty mark and the freeze digest see a change), the piano roll's `UndoSnapshot` and
+`clone_midi_clip_with` (a duplicate keeps them, seed included). In `project.json` the clip entry's
+`performance` block (`project::PerformanceData`, one `*Data` per section) is written whenever it
+differs from a new clip's (the seed counts, so a panel switched off keeps its values), never for
+a generator clip; `midi_effects` is written as `"bypass"` only. On load every value is clamped
+into its range with one `LoadWarnings` line (`performance_from_data`); an unknown Arp pattern,
+an Arp rate off the grid, an unknown strum direction or MIDI effects choice warns, and a block on
+a generator clip is dropped with a warning.
+
+*Where it runs.* On the GUI thread, per placement, before swing: `midi_clip::expand_notes`, then
+`midi_performance::perform` unless the clip is neutral, then the one mapper to `CurvedNote`
+(`placed_curved_notes`, which `instance_curved_notes` uses too). The builders are in `main.rs`:
+`instance_performed_notes` (the song, from `publish_midi_notes`), `performed_curved_notes` (it
+also sets `PlacedMidiNote::bypass` from `midi_effects`) and `performed_expanded` (before placing;
+Print and the played view read it). `ExpandedNote` carries `source` (the written note's index),
+`pass` (its `content_segments` index), `step` (its Arp step) and `added` (a grace note or an Arp
+step beyond a tone's first). The Tracks lane, the ghost notes, the Clips tab, the lower lane and
+the Groovebox song pattern stay on written notes (`instance_notes`, `instance_curved_notes`).
+Clip play outside the placement and the audition use one builder,
+`SlimphonicApp::clip_alone_notes` (`app_clip_preview.rs`): a window of the intro and one loop
+cycle (the whole clip without a loop) from content beat 0, performed and swung as a placement at
+song beat 0 under the start tempo; each wrap with Vary per pass on plays the next passes
+(`AloneNotes::wrapped`). It is cached in `AloneNotes` and rebuilt only when its key changes
+(`refresh_alone_notes`). The song build memoizes performed placements in
+`app_state/performed_notes.rs` (`PlacementBuild`, keyed on instance id, placement and the clip's
+`expansion_key`, keeping only the last build's placements), and the same file keeps each open
+piano roll's played view; a quiet frame performs nothing. The audio thread is untouched: it gets
+ordinary notes, plus the bypass flag plan 2's MIDI effects read.
+
+*The sections,* in this order, each passing its input through while off. A chord is one rule for
+every chord-aware section (`midi_performance::chords`): within a pass, notes whose starts lie
+within 25 % of the 1/4 step (`CHORD_WINDOW`) of the group's first note, anchored on that first
+note so a run of close notes does not chain; tones numbered by pitch from the lowest. Each section
+regroups the notes as they reach it.
+- **Chance**: a tone at t = (k-1)/(n-1) in its chord (0.5 for a single note) plays when its draw
+  is under p = clamp(C - S(2t - 1)min(C, 1 - C), 0, 1), so 100 % plays everything, 0 % nothing,
+  the mean over a chord stays C, and a positive Skew drops the high tones first. Protect root
+  keeps every note `root_flags` marks: the written notes grouped by the same rule over their
+  written starts (never across a loop marker), each chord of two or more named once by
+  `chords::identify` in the project's key and its root found by `role_of`; a single note is its
+  own root. The flags are cached per clip (`RootCache`, keyed on the notes' generation, the loop
+  markers and the key), so 64 passes name each chord once. The key joins the publish key, the
+  placement memo, the played view, the alone-notes key and the freeze digest only for a clip
+  that reads it (`Performance::reads_key`, `hash_key_into`).
+- **Arp**: each chord played as steps of a `arp_patterns::Pattern`, a step every 1/rate beat from
+  the chord's start until its longest tone ends, each step drawing only from the tones still
+  held, over Range octaves (a pitch above the piano roll's range is dropped). A tone's first step
+  at its own octave is that written note's occurrence; every other step is added. Random draws
+  per step. Switching the Arp on also sets `midi_effects` to Bypass, in the same undo step.
+- **Strum**: in each chord of two or more, the k-th tone in strum order starts k x Speed % of
+  the 1/4 step later; Up low to high, Down high to low, Alternate turning chord by chord and
+  starting Up at each pass.
+- **Flam**: before each note louder than Above, a grace note of the same pitch starting Time %
+  of the 1/4 step earlier and ending where the note starts, at Level % of its velocity (at least
+  1); one that would start before the placement is dropped. A grace note sits directly before its
+  note, and Humanize keeps the pair together (`keep_grace_notes_before_their_notes`).
+- **Humanize**: each amount its own draw either way: Timing shifts the start, Length scales the
+  length (not a grace note's), Velocity and Release velocity add, Pan and Tuning shift the start
+  value and every curve point. Each Arp step draws its own values.
+- **Velocity**: new = centre + (v - centre) x Range + Offset, rounded and kept to 1..=127. The
+  centre is the mean velocity of all the clip's written notes (not the crop, the pass or what
+  Chance skipped; 64 for an empty clip), or the stored `centre` a Print without Arp leaves.
+A moved note keeps its length, is cut at its pass's end and at the window's end, is never shorter
+than 1/64 beat, and a start before the placement lands on it (`Edges::place`). A clip placed twice
+performs alike in both placements, pass for pass.
+
+*Randomness.* Every draw is `xorshift::seed(&[seed, pitch, start tick, rank, pass, kind, step])`
+(`Dice`): the note's key is its content on the grid the `.mid` stores (`midi_file::
+clip_note_order_key`: pitch, start tick, and its rank among the written notes with that pitch and
+tick in that order), because note ids are renumbered on every load. `pass` counts only with Vary
+per pass on (otherwise every pass draws as the first), `kind` keeps a note's draws of different
+kinds independent, and `step` gives each Arp step its own. So save and reopen, a copy and a Print
+draw alike; moving or re-pitching a note rerolls that note alone (and an exact duplicate's rank);
+the Dice (`seed = xorshift::mix(seed)`, one undo step) rerolls everything, and Vary per pass
+changes what the later passes draw.
+
+*Print* (`app_midi/print.rs`, `print_midi_clip`). Both entries write a new library clip
+"<name> printed" through `clone_midi_clip_with`, switch only the editor's placement to it (the one
+`ClipTime::resolve` maps the editor through; others keep the original, which stays in the Clips
+tab; an unplaced clip prints as a placement of trim 0 over its natural length) and move the
+editor to it, as one main-window undo step (`push_app_undo`). **Print** writes every note the
+placement plays (`performed_expanded`, every pass, before swing) with their start expressions and
+curves, no loop markers, the placement's trim at 0 and its length kept (pinned if need be); the
+copy's panel is neutral with the seed kept, its MIDI effects choice copied. **Print without Arp**
+(offered while the Arp is on and Vary per pass off) writes the written notes Chance keeps
+(`chance_skips`), the loop markers and the trim kept, Chance off, the Arp and the later sections
+still live, and Velocity's centre stored as the original's exact value. A Print that would write
+more than `PRINT_NOTE_LIMIT` (200,000) notes changes nothing and says so in the Status bar. Known
+edges (written at `print_midi_clip`): exact duplicate notes may draw anew after Print without Arp,
+as a skipped one changes the survivor's rank; a flat Print leaves clip-bound automation lanes as
+they are, although the trim and the loop change.
+
+*Undo.* Every pane edit is one step in the clip's own history (the piano roll's Ctrl+Z): the
+`UndoSnapshot` carries the performance and the MIDI effects choice, pushed at a gesture's start,
+`Continue` folding a drag into it. The toolbar's Performance toggle is one such step. The Played
+view toggle is view state (`MidiClip::show_played_view`, on for a new clip), neither saved nor
+undone.
+
 ### Cables carry MIDI (slot sources)
 
 **One route, one rope, all signals** (Bram, 2026-10-24). A Mixer cable from
@@ -1257,6 +1391,8 @@ The loop range (`loop_range`, `null` without one; whether it is on isn't
 saved) is validated like one made on the ruler (`LoopRange::new`): one
 that isn't finite, starts before 0, ends at or before its start or is
 too short is dropped with a warning.
+The song's `key` block is "The project's key" above; a MIDI clip's entry carries its
+`performance` block and `midi_effects` choice ("MIDI clip performance" above), never the `.mid`.
 A sample library entry stores its natural length in seconds
 (`natural_length_secs`, required): an untrimmed sample placement
 (`PlacementLength::FollowsClip`) is that long at any tempo

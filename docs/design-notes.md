@@ -2407,3 +2407,50 @@ Added the same evening: a `manual-link` entry
   output events, the child's own `mark_dirty`, a render-switch restart longer than 2 s, show/hide
   lost on a full socket, Bram's live check of real plugin windows. Account: `docs/plugin-hosting.md`
   "Sandbox", `src/plugin_sandbox/CLAUDE.md`.
+- **20261113. MIDI performance panel and the chord crate** (`plans/20261113.MidiPerformancePanel.md`
+  v07, plan 1 of 3 beside `20261113.MidiEffects.md` and `20261113.PlayHelpers.md`; reviewed three
+  times; built 2026-11-13/14). The ask: a pane in the piano roll that changes how a clip's written
+  notes play without changing the notes, and a Print that writes the result into real notes.
+  Decided (Bram): the settings are a field of `MidiClip`, saved in `project.json`, never in the
+  `.mid`; one pure function per placement on the GUI thread, before swing, the audio thread
+  untouched; the sections in a fixed order, Chance, Arp, Strum, Flam, Humanize, Velocity, then the
+  song's swing, then the track's MIDI effects (plan 2); every timing amount a percentage of the
+  1/4 step, never ticks, with the milliseconds at the song's tempo in the hover; Chance in
+  Ableton's sense (the chance a note plays) with a Protect root built on a real chord-naming crate;
+  a light clip Arp (typed MIDI only; switching it on sets the clip to bypass the track's MIDI
+  effects); no automation of the settings, no presets, no panel on a generator clip; the views
+  (Tracks lane, Clips tab, ghost notes, lower lane) stay on the written notes; the audition and
+  clip play go through the panel and swing as the song does; panel edits join the clip's own
+  history, Print is a main-window step; the project's key (root and scale) moves from
+  `settings.json` into the project, D minor when new or absent, so Protect root plays alike on
+  every machine. Randomness is keyed on note content (pitch, start on the `.mid`'s tick grid,
+  rank), not note ids, which a load renumbers. Shipped (master hashes): the seeded-mix pre-work
+  `55959bff` (`xorshift::mix`/`seed`, the one seeded mix), U0 `04338bd0` (the project's key), U1
+  `f5049425` (model, carriers, project block), U2 `a39ee767` (`perform`, Velocity, the song), U3
+  and U4 together `a61a0aed` (clip play outside the placement and the audition on one builder), U5
+  `6539a703` (the pane), U6 `9fb51d41` (Humanize, seed, Vary per pass, Dice), U7 `28da1f3f`
+  (played view, lane mark, placement memo), U8 `60cca0ff` (Strum and the chord grouping), U9
+  `bbd0a358` (`crates/chords` A: table, `identify`, inverse), U11 `0f25322f` (Flam, built before
+  Chance), U10 `ebdee02e` (Chance, Protect root, the key joining the caches), U12 `d539bd35`
+  (`crates/arp_patterns`, the Arp), U13 `fe367f7f` (Print), Bram's piano roll tweaks `6c03bf37`
+  (the toolbar's Performance toggle replaces the pane's master switch, the window width follows it,
+  the computer keyboard plays from a focused piano roll, the sounding-row tint, the note flash),
+  U14 `64a0f06e` (`crates/chords` B: `name`, `parse`, the spelling table moved in, the Billboard
+  fixtures), U15 (these docs). Built otherwise than the plan says: `perform` takes the clip's root
+  flags (`Option<&[bool]>`, named once per chord of the written notes and cached per clip), not
+  the key; it returns one `Vec<ExpandedNote>` whose notes carry `added` and `step`, not a
+  parallel kind list; Chance groups the placement's notes per pass while Protect root reads the
+  written chords (grouped per loop zone); Velocity's stored centre is an `Option<f32>`, cleared by
+  a Reset centre pill; the MIDI effects checkbox sits under the pane, outside its foot; the played
+  view also lists as skipped a tone the Arp never plays at its own octave. Account:
+  `docs/session-model.md`, "MIDI clip performance" and "The project's key"; `docs/ui-layout.md`,
+  "The piano roll's performance panel"; `crates/CLAUDE.md` (`chords`, `arp_patterns`). For Bram
+  to judge: the 71 inversion readings (`INVERSION_HOMONYMS`, `crates/chords/src/table_tests.rs`);
+  the nine Arp pattern definitions (each `Pattern`'s doc comment); the toolbar's Name field
+  narrowed to 120 px; the sounding-row tint taken from the note colour; with Vary per pass on, the
+  played view applies the pass under the playhead to notes before the loop start too; swing in a
+  looped audition matches the song only when the loop sits on bar lines; a trimmed placement
+  protects the root of the whole written chord; exact duplicate notes (same pitch and tick) may
+  draw anew after Print without Arp; a flat Print leaves clip-bound automation lanes as they are
+  although the trim and the loop change. Left: chord names in the piano roll and a chord track
+  (the rest of `crates/chords`), the MIDI effects chain itself (plan 2).

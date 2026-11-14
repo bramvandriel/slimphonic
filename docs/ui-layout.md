@@ -245,6 +245,8 @@ conversation, not ad hoc descriptions like "the left panel":
   `Press 40 %`, `Bright 50 %`. A note with a recorded curve draws it as a thin step line across the note; a drag moves the whole curve by the bar's delta, shortening a note drops its points past the end (`MidiNote::set_length`). A drag on a selected note moves the whole selection by the same delta, an unselected
   note alone; double-click resets; one undo step per gesture. Model and snaps: `docs/session-model.md`,
   "Per-note expressions".
+  The piano roll's Performance toggle, its pane and the played view: "The piano roll's performance
+  panel" below.
   A row that will record shows the armed pulse (`RowCtx::will_record`, audio or MIDI: an armed Recording
   track, or an Instrument/Group that is the focus or claims a device while Record is on, or has "Record
   now"); once a take runs it draws the growing take box (`take_box_rect`) and, for MIDI, the note
@@ -562,6 +564,65 @@ checkbox (the High-quality row's `checkbox_ui`, ticked by default per dialog) "E
 record in real time first". Ticked, the footer runs the real-time pass first (it is audible: the
 Bus passes the live input to Master meanwhile) and then the render; unticked, a warning line
 "External hardware is not in the file" shows under it and the render is the offline one.
+
+## The piano roll's performance panel
+
+The model, the order of the sections, their rules and Print: `docs/session-model.md`, "MIDI
+clip performance". This is what the user sees.
+
+**The toggle.** The piano roll's toolbar ends, right-aligned, with a **Performance** toggle: the
+clip's master switch (`Performance::enabled`), one step in the clip's own history. Off, the clip
+plays as written and the pane is hidden; on, the pane shows at the right of the note grid behind
+a 1 px line. The window's width follows the pane by state, not by the click
+(`piano_roll::follow_pane_width`, `window_size`), so an undo or a load resizes alike and the grid
+keeps its 700 px and its zoom: it grows by the pane's 264 px and the line when the pane shows and
+shrinks by as much when it hides. The toolbar's Name field is 120 px wide so the toolbar fits
+the narrow window. A generator clip has no pane.
+
+**The pane** (`piano_roll/performance_pane.rs`; a read-only `PaneView` in, one `PaneEdit`, the
+Played view state and a Print pick out, the edit applied by `draw_panel` as one clip-history
+step per gesture, pushed at its start). One row per section, top to bottom: **Chance** (Chance
+and Skew knobs, a Root checkbox for Protect root), **Arp** (a Pattern dropdown across the row,
+then a second line with a Rate dropdown in the grid's labels and a Range knob), **Strum** (a
+Direction dropdown, a Speed knob), **Flam** (Time, Level, Above), **Humanize** (two lines: Timing,
+Length, Velocity over Release, Pan, Tuning) and **Velocity** (Range, Offset, and a line with a
+**Reset centre** pill while the clip holds a stored centre). Each row is a title and a power
+switch, its controls inactive while it is off (`widget_state_scope`); every control is a house
+widget (`pill_toggle`, `widgets::dropdown`, knobs with the value in the centre). Timing amounts
+read as a percentage, the hover adding the time: "12% of a 1/4 step (= 15 ms at 120 BPM)".
+Switching the Arp on also unchecks MIDI effects, in the same step. The rows sit in a vertical
+scroll area: at the window's default size they all fit, a shorter window scrolls them under the
+**foot**, pinned at the pane's bottom: Vary per pass and the **Dice** (a new seed, one step) on
+one line, the **Played view** toggle and the **Print** dropdown ("Print", and "Print without Arp"
+while the Arp is on and Vary per pass off) on the line under it, both inactive while the panel
+changes no note. Under the pane, outside it, the **MIDI effects** checkbox: unchecked, this clip's
+notes skip the track's MIDI effects.
+
+**The played view** (`piano_roll/played_view.rs`, on for a new clip, view state only): while it
+is on and the panel changes notes, each note's outline stays where it is written and its fill
+moves to where and how it plays (start, length, velocity); a thin line joins the outline's start
+to a fill that left it. A note Chance skipped (or a tone the Arp never plays at its own octave) is
+its outline alone; a note the panel added (an Arp step beyond a tone's first, a grace note) is a
+fill alone at half opacity, under the written notes. The hover names a played pan or tuning that
+differs from the written one. Clicks and drags edit the outline: hit-testing never reads the
+played view. With Vary per pass on and the song playing, it shows the pass the song plays under
+the editor's placement, otherwise the first. Fills are not swung, and ghost notes of other clips
+stay written. The view is kept per open piano roll in `app_state/performed_notes.rs`, rebuilt only
+when the clip, the pass or the bar length changes.
+
+**Playback in the grid.** A note flashes white as the playhead passes its played start and fades
+back over a sixteenth of a bar of playhead travel (`note_flash`; a looped clip flashes every
+pass). A sounding pitch tints its grid row and its key with a muted shade of the note colour, a
+white key a little more of it, a key held with the mouse the strongest shade (`SoundingTint`).
+
+**The computer keyboard** plays from a focused piano roll as it does from an instrument window
+(fed into the frame's `KeyboardFeed`, applied once by `apply_keyboard_events`), while
+keyboard-as-MIDI is on; a Ctrl or Alt chord stays the piano roll's shortcut, a focused Name field
+keeps its letters, and a generator's editor keeps its keys to itself.
+
+**The Tracks lane** marks a clip whose panel changes its notes with three short bars at its top
+right, each a little off the one above (`lane_draw::performed_mark`), left out on a box too small
+for it; the lane itself draws the written notes.
 
 ## `src/ui/` beyond the five regions
 

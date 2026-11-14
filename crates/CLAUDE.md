@@ -66,7 +66,14 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   (tone index, octave) pairs one step plays into a `MAX_STEP_TONES` buffer and returns how
   many; each `Pattern`'s doc comment is its definition (Bram judges them by ear). Pure and
   allocation-free, so the performance panel's clip Arp (`midi_performance.rs`) and a real-time
-  arpeggiator share one set of patterns.
+  arpeggiator share one set of patterns. `L` is the held tones repeated over the Range's
+  octaves, low to high. The nine: Up (`L` low to high, again from the bottom), Down (high to
+  low), Up-Down (up then down, top and bottom once per turn), Random (any entry of `L`, by the
+  random number), Alberti (lowest, top, then each inner tone alternating with the top, once per
+  octave of the Range), Broken (up two, back one over `L`), Extended (up then down, top and
+  bottom twice), Waltz (the lowest alone, then the others together on the next two steps, per
+  octave) and Octave bass (the lowest alternating with itself an octave up; a Range of 3 walks
+  0, +1, +2, +1). Each `Pattern` has a stable `id` for saved files.
 - `audio_decode` — `AudioFileDecoder` (packet-at-a-time decode, as
   stereo or as decoded), `decode_audio_file` (whole file, stereo) and
   `decode_mono_or_stereo` (keeps mono mono; the Sampler's and Drum Kit's
@@ -94,12 +101,17 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `Chord { root, kind, alterations, omissions, bass }`. Each `Kind`'s row (`Kind::shape`)
   lists its tones, the optional ones (dropped free), the omittable ones (dropped at a
   cost) and its family and prior; b5 #5 b9 #9 #11 b13 are read on top of a kind, never
-  rows. Every sounding pitch class is tried as the root and the `Score` decides, field by
-  field: unexplained notes, missing root, the bass's role (so the bass decides C6 against
-  Am7), omissions, alterations, prior, then the key, then a fixed order. A chord is
+  rows (41 kinds). Every sounding pitch class is tried as the root (an absent root too with
+  `Options::rootless`) and the `Score` decides, field by field, smaller winning: unexplained
+  notes, missing root, the bass's role (so the bass decides C6 against Am7), costly omissions,
+  optional omissions, alterations, a 13 without its seventh, the kind's prior (triad, seventh,
+  sixth or add, extended, sus, power, quartal), then with a key the non-diatonic tones and a root
+  outside the scale, then a fixed order; `Reading` keeps up to eight `alternates` and `why`
+  shows the winning score. A chord is
   canonical (`Chord::canonical`): an alteration giving another kind's set is that kind.
   Nothing explained, or one pitch class: the bass is the root, `fallback` set. The
-  catalogue of readings is the test files (`ambiguity_tests.rs`, `INVERSION_HOMONYMS`).
+  catalogue of readings is the test files (`ambiguity_tests.rs`, and `INVERSION_HOMONYMS` in
+  `table_tests.rs`: the 71 inversions whose bass hands the reading to another root).
   Names: `Chord::name(Spelling)` writes one house style, the symbols in `Kind::symbol`
   ("", "m", "maj7", "m7b5", "6/9", "q3" ...), alterations after it in the order b5 #5 b9 #9
   #11 b13 (bracketed only after a bare major triad, "C(#5)", where they would join the
