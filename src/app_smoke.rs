@@ -4,15 +4,18 @@
 //! `SLIMPHONIC_SMOKE_SECS` seconds (default 15), print one `[smoke]` line
 //! with the dropout counters, and close its window. The close goes
 //! through the normal exit path (`on_exit`, `graceful_shutdown_plugins`),
-//! so the run also proves shutdown. The ritual's smoke run
+//! so the run also proves shutdown. A window that gets no frames (minimised:
+//! eframe then runs none) still ends: a guard thread prints the line from
+//! the engine's readings (`SmokeRun::guard`). The window opens without
+//! taking the keyboard. The ritual's smoke run
 //! (CLAUDE.md, "Before every commit") uses it:
 //! `SLIMPHONIC_SMOKE=1 timeout 30 cargo run --release --quiet > FILE 2>&1`: the
 //! default 15 s of play, with the rest of the 30 s for cargo, the plugin scan
 //! and the shutdown.
 
 use crate::{clap_host, midi_clip, AnyPluginInfo, InstrumentKind, SlimphonicApp};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 fn bundled_reverb_path() -> std::path::PathBuf {
@@ -26,57 +29,89 @@ fn bundled_transient_shaper_path() -> std::path::PathBuf {
 const SETTLE: Duration = Duration::from_millis(500);
 const DEFAULT_SECS: f64 = 15.0;
 /// The smoke track's volume (unity is 100): at unity the song peaked at -0.89 dBFS on the
-/// devices, so 78 (-2.2 dB) puts it near -3 dBFS (-4.4 on the fake backend).
+/// devices, so 78 (-2.2 dB) puts it near -3 dBFS.
 const SMOKE_TRACK_VOLUME: f32 = 78.0;
-/// How long past the run's end the process waits for the frame that closes it.
-pub(crate) const FRAME_GRACE: Duration = Duration::from_secs(8);
+/// How long past the run's end the guard waits for the audio to finish the span.
+const FRAME_GRACE: Duration = Duration::from_secs(8);
+/// How long the guard, having printed the summary itself, waits for a frame to close the
+/// window the normal way before it ends the process.
+const CLOSE_GRACE: Duration = Duration::from_secs(3);
+/// How often the guard looks at the engine.
+const GUARD_POLL: Duration = Duration::from_millis(20);
+/// The guard ends the run only after this long without a frame: while frames come, they do.
+const FRAMES_STOPPED: Duration = Duration::from_millis(250);
 
-/// Set once the run asked its window to close.
-static CLOSING: AtomicBool = AtomicBool::new(false);
-
-/// A window that gets no frames never advances the run (it never builds the song or reads the
-/// clock), so a thread gives up `FRAME_GRACE` after the run should have ended.
-pub(crate) fn guard_deadline(secs: f64, grace: Duration, give_up: impl FnOnce() + Send + 'static) {
-    crate::frame_watchdog::after_unless(
-        SETTLE + Duration::from_secs_f64(secs) + grace,
-        || CLOSING.load(Ordering::SeqCst),
-        give_up,
-    );
-}
-
-/// The run got no frame to end in: a failure for the ritual, not a hang.
-pub(crate) fn exit_without_a_frame() {
-    eprintln!("[smoke] FAILED: no frame came to end the run (window not drawn?)");
-    std::process::exit(1);
-}
-
-/// Where a smoke run is.
+/// A smoke run: where its frames are, and what it shares with its guard thread.
 #[derive(Debug)]
-pub(crate) enum SmokeRun {
+pub(crate) struct SmokeRun {
+    stage: Stage,
+    shared: Arc<RunShared>,
+}
+
+/// Where a smoke run's frames are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stage {
     /// Nothing built yet (the first frame).
-    Pending { secs: f64 },
+    Pending,
     /// The song is built; Play waits for the next frame, so the rest of the build frame
     /// (`publish_midi_notes`, the routes, the loop range) reaches the engine first and no
     /// block plays the song before its notes are there.
-    Built { secs: f64 },
-    /// Playing since `started`. With an engine the run is measured in played audio: the
-    /// counters reset `SETTLE` into the song and the run ends `secs` of audio later, at any
-    /// frame rate; without one, on the wall clock.
-    Playing {
-        secs: f64,
-        started: Instant,
-        /// The engine's play-start count before this run's Play, to tell its start apart.
-        play_starts_before: u64,
-        counters_reset: bool,
-        /// The loudest master peak over the measured span, so the summary shows the song was
-        /// actually audible.
-        peak_dbfs: f32,
-    },
-    /// The span is played and metered; the next frame prints the `[smoke]` line with this
-    /// peak and closes.
-    Measured { secs: f64, peak_dbfs: f32 },
-    /// The `[smoke]` line is out and the window was asked to close.
+    Built,
+    /// Playing; each frame asks `RunShared::finish` whether the span is played.
+    Playing,
+    /// The window was asked to close.
     Closing,
+}
+
+/// What a frame and the guard thread both see. The run ends exactly once: whichever of the two
+/// first finds the span played claims `finished` and is the one reader of the peak hold (no one
+/// reads it while the song plays: the engine counts only the span's blocks into it).
+#[derive(Debug)]
+struct RunShared {
+    secs: f64,
+    created: Instant,
+    /// When the latest frame ran, in milliseconds since `created`.
+    last_frame_ms: AtomicU64,
+    built: AtomicBool,
+    /// Frames after the build frame (the one that pressed Play counts).
+    frames_since_build: AtomicU64,
+    /// Set by the frame that pressed Play.
+    play: OnceLock<PlayStart>,
+    counters_reset: AtomicBool,
+    /// Claimed by whoever ends the run.
+    finished: AtomicBool,
+    /// The end as printed.
+    ending: OnceLock<Ending>,
+    /// A frame asked the window to close: from here the main thread owns the ending.
+    closing: AtomicBool,
+}
+
+#[derive(Debug)]
+struct Ending {
+    /// The tests compare it at full precision; the line rounds it to 0.1 dB.
+    #[cfg_attr(not(test), allow(dead_code))]
+    peak_dbfs: f32,
+    line: String,
+}
+
+struct PlayStart {
+    /// `None` without an audio device: the run is then timed on the wall clock.
+    engine: Option<crate::audio::EngineWatch>,
+    at: Instant,
+    /// The engine's play-start count before this run's Play, to tell its start apart.
+    play_starts_before: u64,
+    /// The measured span in frames since Play (`measured_span`).
+    span: (u64, u64),
+    backend: String,
+}
+
+impl std::fmt::Debug for PlayStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlayStart")
+            .field("span", &self.span)
+            .field("backend", &self.backend)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The measured span in frames since Play, `[from, until)`: from the settle to `secs` of
@@ -89,8 +124,8 @@ fn measured_span(sample_rate: u32, secs: f64) -> (u64, u64) {
 
 /// Frames the engine has played since this run's Play, up to the start of its latest block
 /// (every block before that one has been metered); 0 until the Play reached it.
-fn frames_played(audio: &crate::audio::AudioEngine, play_starts_before: u64) -> u64 {
-    let stamps = audio.transport_stamps();
+fn frames_played(engine: &crate::audio::EngineWatch, play_starts_before: u64) -> u64 {
+    let stamps = engine.transport_stamps();
     if stamps.play_starts > play_starts_before && stamps.latest_playing {
         stamps.latest_frame.saturating_sub(stamps.play_start_frame)
     } else {
@@ -98,13 +133,195 @@ fn frames_played(audio: &crate::audio::AudioEngine, play_starts_before: u64) -> 
     }
 }
 
+impl RunShared {
+    fn new(secs: f64) -> Self {
+        Self {
+            secs,
+            created: Instant::now(),
+            last_frame_ms: AtomicU64::new(0),
+            built: AtomicBool::new(false),
+            frames_since_build: AtomicU64::new(0),
+            play: OnceLock::new(),
+            counters_reset: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            ending: OnceLock::new(),
+            closing: AtomicBool::new(false),
+        }
+    }
+
+    /// Resets the counters once the settle is played and, once the span is, claims the end
+    /// and returns the `[smoke]` line; `None` before that and to whoever comes second.
+    fn finish(&self) -> Option<String> {
+        let play = self.play.get()?;
+        let done = match &play.engine {
+            Some(engine) => {
+                let played = frames_played(engine, play.play_starts_before);
+                if played >= play.span.0 && !self.counters_reset.swap(true, Ordering::SeqCst) {
+                    engine.dropouts().reset();
+                }
+                played >= play.span.1
+            }
+            None => play.at.elapsed() >= SETTLE + Duration::from_secs_f64(self.secs),
+        };
+        if !done || self.finished.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let ending = self.ending.get_or_init(|| self.summary(play));
+        Some(ending.line.clone())
+    }
+
+    /// The one `[smoke]` line: how long it played, whether the transport was still running,
+    /// the loudest master peak of the span, and every dropout counter.
+    fn summary(&self, play: &PlayStart) -> Ending {
+        let Some(engine) = &play.engine else {
+            return Ending {
+                peak_dbfs: f32::NEG_INFINITY,
+                line: format!("[smoke] no audio device; played nothing ({} s)", self.secs),
+            };
+        };
+        let counters: Vec<String> = engine
+            .dropouts()
+            .snapshot()
+            .iter()
+            .map(|(counter, value)| format!("{}={value}", counter.name))
+            .collect();
+        let peak_dbfs = engine.take_master_peak_hold_dbfs();
+        let line = smoke_line(
+            self.secs,
+            engine.transport_stamps().latest_playing,
+            peak_dbfs,
+            &play.backend,
+            &counters,
+        );
+        Ending { peak_dbfs, line }
+    }
+
+    fn frame_ran(&self) {
+        let ms = self.created.elapsed().as_millis() as u64;
+        self.last_frame_ms.store(ms, Ordering::SeqCst);
+    }
+
+    /// `finish` for the guard: only once frames have stopped for `stopped`.
+    fn finish_without_frames(&self, stopped: Duration) -> Option<String> {
+        let last = Duration::from_millis(self.last_frame_ms.load(Ordering::SeqCst));
+        if self.created.elapsed().saturating_sub(last) < stopped {
+            return None;
+        }
+        self.finish()
+    }
+
+    /// Why the run had not ended by its deadline.
+    fn deadline_failure(&self) -> String {
+        let frames = self.frames_since_build.load(Ordering::SeqCst);
+        let played = self.play.get().map(|play| {
+            let played = play
+                .engine
+                .as_ref()
+                .map_or(0, |engine| frames_played(engine, play.play_starts_before));
+            (played, play.span.1)
+        });
+        deadline_failure(self.built.load(Ordering::SeqCst), frames, played)
+    }
+}
+
+/// The deadline's message: no frame came (to build the song, or after the build to press
+/// Play), or the audio played `played.0` of the `played.1` frames the span wants.
+fn deadline_failure(built: bool, frames_since_build: u64, played: Option<(u64, u64)>) -> String {
+    match played {
+        _ if !built => {
+            "[smoke] FAILED: no frame came to build the song (window not drawn?)".to_string()
+        }
+        _ if frames_since_build == 0 => {
+            "[smoke] FAILED: no frame came after the build to press Play (window not drawn?)"
+                .to_string()
+        }
+        Some((played, wanted)) => format!(
+            "[smoke] FAILED: the audio played {played} of the {wanted} frames the run wants \
+             by its deadline ({frames_since_build} GUI frames since the build)"
+        ),
+        None => format!(
+            "[smoke] FAILED: Play was never pressed ({frames_since_build} GUI frames since the \
+             build)"
+        ),
+    }
+}
+
 impl SmokeRun {
     /// `Some` when `SLIMPHONIC_SMOKE` is set (to anything but `0`).
     pub(crate) fn from_env() -> Option<Self> {
-        requested().then(|| SmokeRun::Pending {
-            secs: parse_secs(std::env::var("SLIMPHONIC_SMOKE_SECS").ok().as_deref()),
+        requested().then(|| {
+            Self::new(parse_secs(
+                std::env::var("SLIMPHONIC_SMOKE_SECS").ok().as_deref(),
+            ))
         })
     }
+
+    fn new(secs: f64) -> Self {
+        Self {
+            stage: Stage::Pending,
+            shared: Arc::new(RunShared::new(secs)),
+        }
+    }
+
+    /// The last line, from `on_exit`; a window closed before the run ended (by the user or the
+    /// window manager) says so first, as no summary came.
+    pub(crate) fn report_shutdown(&self) {
+        if !self.shared.finished.load(Ordering::SeqCst) && self.stage != Stage::Closing {
+            eprintln!("[smoke] FAILED: the window was closed before the run ended");
+        }
+        eprintln!("[smoke] shutdown done");
+    }
+
+    /// Starts the thread that ends the run when frames stop: a window that is minimised or
+    /// hidden gets none, while the audio plays on. It ends the run from the engine's readings
+    /// once the span is played, or fails it at the deadline with the reason.
+    pub(crate) fn guard(&self, ctx: egui::Context) {
+        let shared = self.shared.clone();
+        let deadline = Instant::now() + SETTLE + Duration::from_secs_f64(shared.secs) + FRAME_GRACE;
+        let spawned = std::thread::Builder::new()
+            .name("smoke-guard".to_string())
+            .spawn(move || loop {
+                std::thread::sleep(GUARD_POLL);
+                if shared.closing.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(line) = shared.finish_without_frames(FRAMES_STOPPED) {
+                    eprintln!("{line}");
+                    eprintln!(
+                        "[smoke] frames had stopped, so the guard ended the run ({} GUI frames \
+                         since the build)",
+                        shared.frames_since_build.load(Ordering::SeqCst)
+                    );
+                    end_without_frames(&shared, &ctx);
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    eprintln!("{}", shared.deadline_failure());
+                    std::process::exit(1);
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("[smoke] the guard thread did not start: {e}");
+        }
+    }
+}
+
+/// The guard printed the summary: a frame that still comes closes the window the normal way
+/// (`on_exit`); when none comes, the process ends here, the summary already out.
+fn end_without_frames(shared: &RunShared, ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    ctx.request_repaint();
+    let until = Instant::now() + CLOSE_GRACE;
+    while Instant::now() < until {
+        if shared.closing.load(Ordering::SeqCst) {
+            return;
+        }
+        std::thread::sleep(GUARD_POLL);
+    }
+    eprintln!("[smoke] shutdown done without a frame (the window got none; plugins not torn down)");
+    crate::platform::signals::mark_run_ended();
+    crate::app_session_marker::remove_own_marker();
+    std::process::exit(0);
 }
 
 /// Whether `SLIMPHONIC_SMOKE` is set (to anything but `0`): readable before the app exists.
@@ -220,104 +437,69 @@ impl SlimphonicApp {
 
     /// Drives a smoke run, once per frame from `update()`.
     pub(crate) fn drive_smoke_run(&mut self, ctx: &egui::Context) {
-        let Some(run) = self.smoke.take() else { return };
+        let Some(mut run) = self.smoke.take() else {
+            return;
+        };
         ctx.request_repaint();
-        let run = match run {
-            SmokeRun::Pending { secs } => match self.build_smoke_song() {
-                Ok(()) => SmokeRun::Built { secs },
+        let shared = run.shared.clone();
+        shared.frame_ran();
+        if run.stage != Stage::Pending {
+            shared.frames_since_build.fetch_add(1, Ordering::SeqCst);
+        }
+        if run.stage != Stage::Closing && ctx.input(|i| i.viewport().close_requested()) {
+            eprintln!("[smoke] the window manager asked the window to close (closed by hand?)");
+        }
+        run.stage = match run.stage {
+            Stage::Pending => match self.build_smoke_song() {
+                Ok(()) => {
+                    shared.built.store(true, Ordering::SeqCst);
+                    Stage::Built
+                }
                 Err(e) => {
                     eprintln!("[smoke] FAILED to build the song: {e}");
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    SmokeRun::Closing
+                    Stage::Closing
                 }
             },
-            SmokeRun::Built { secs } => {
-                let mut play_starts_before = 0;
+            Stage::Built => {
+                let mut play = PlayStart {
+                    engine: None,
+                    at: Instant::now(),
+                    play_starts_before: 0,
+                    span: (0, 0),
+                    backend: String::new(),
+                };
                 if let Some(audio) = &self.audio {
-                    let (from, until) = measured_span(audio.sample_rate, secs);
+                    let (from, until) = measured_span(audio.sample_rate, shared.secs);
                     audio.set_master_peak_span(from, until);
-                    play_starts_before = audio.transport_stamps().play_starts;
+                    play.engine = Some(audio.watch());
+                    play.play_starts_before = audio.transport_stamps().play_starts;
+                    play.span = (from, until);
+                    play.backend = audio.backend_report().backend;
                 }
                 self.toggle_playback();
-                eprintln!("[smoke] song built; playing {secs} s");
-                SmokeRun::Playing {
-                    secs,
-                    started: Instant::now(),
-                    play_starts_before,
-                    counters_reset: false,
-                    peak_dbfs: f32::NEG_INFINITY,
-                }
+                let _ = shared.play.set(play);
+                eprintln!("[smoke] song built; playing {} s", shared.secs);
+                Stage::Playing
             }
-            SmokeRun::Playing {
-                secs,
-                started,
-                play_starts_before,
-                mut counters_reset,
-                mut peak_dbfs,
-            } => {
-                let done = match &self.audio {
-                    Some(audio) => {
-                        // The hold counts only the measured span's blocks, whenever it is read.
-                        peak_dbfs = peak_dbfs.max(audio.take_master_peak_hold_dbfs());
-                        let (from, until) = measured_span(audio.sample_rate, secs);
-                        let played = frames_played(audio, play_starts_before);
-                        if !counters_reset && played >= from {
-                            audio.dropouts().reset();
-                            counters_reset = true;
-                        }
-                        played >= until
-                    }
-                    None => started.elapsed() >= SETTLE + Duration::from_secs_f64(secs),
-                };
-                if done {
-                    // Blocks metered after the last read but inside the span.
-                    if let Some(audio) = &self.audio {
-                        peak_dbfs = peak_dbfs.max(audio.take_master_peak_hold_dbfs());
-                    }
-                    SmokeRun::Measured { secs, peak_dbfs }
+            Stage::Playing => {
+                if let Some(line) = shared.finish() {
+                    eprintln!("{line}");
+                }
+                if shared.finished.load(Ordering::SeqCst) {
+                    // Printed here or by the guard: either way this frame closes the normal way.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    Stage::Closing
                 } else {
-                    SmokeRun::Playing {
-                        secs,
-                        started,
-                        play_starts_before,
-                        counters_reset,
-                        peak_dbfs,
-                    }
+                    Stage::Playing
                 }
             }
-            SmokeRun::Measured { secs, peak_dbfs } => {
-                eprintln!("{}", self.smoke_summary(secs, peak_dbfs));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                SmokeRun::Closing
-            }
-            SmokeRun::Closing => SmokeRun::Closing,
+            Stage::Closing => Stage::Closing,
         };
-        if matches!(run, SmokeRun::Closing) {
-            CLOSING.store(true, Ordering::SeqCst);
+        if run.stage == Stage::Closing {
+            shared.closing.store(true, Ordering::SeqCst);
         }
         self.smoke = Some(run);
-    }
-
-    /// The one `[smoke]` line: how long it played, whether the transport
-    /// was still running, the loudest master peak, and every dropout
-    /// counter.
-    fn smoke_summary(&self, secs: f64, peak_dbfs: f32) -> String {
-        let Some(audio) = &self.audio else {
-            return format!("[smoke] no audio device; played nothing ({secs} s)");
-        };
-        let counters: Vec<String> = audio
-            .dropouts()
-            .snapshot()
-            .iter()
-            .map(|(counter, value)| format!("{}={value}", counter.name))
-            .collect();
-        smoke_line(
-            secs,
-            self.playing,
-            peak_dbfs,
-            &audio.backend_report().backend,
-            &counters,
-        )
     }
 }
 
@@ -338,20 +520,6 @@ fn smoke_line(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_smoke_run_ends_without_a_frame() {
-        let ended = Arc::new(AtomicBool::new(false));
-        let flag = ended.clone();
-        guard_deadline(0.01, Duration::from_millis(10), move || {
-            flag.store(true, Ordering::SeqCst)
-        });
-        let until = Instant::now() + Duration::from_secs(5);
-        while !ended.load(Ordering::SeqCst) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(ended.load(Ordering::SeqCst), "no frame was pumped");
-    }
 
     #[test]
     fn the_smoke_line_names_the_backend() {
@@ -440,22 +608,51 @@ mod tests {
     /// Long enough to hold the first loop pass and two whole ones after the settle.
     const TEST_SECS: f64 = 8.5;
 
-    /// A smoke run on the fake backend from the built song: `idle_blocks` audio blocks before
-    /// the frame that presses Play, then one GUI frame every `blocks_per_frame` blocks until
-    /// the run closes. Returns the reported peak and the true peak of the blocks that start
-    /// inside the measured span.
-    fn smoke_run(idle_blocks: usize, blocks_per_frame: usize) -> (f32, f32) {
+    /// One GUI frame as far as the engine hears it: the smoke step, then what the frame's tail
+    /// pushes every frame (the song end and loop range, the notes). Without the loop push the
+    /// engine plays the two bars once into its default song length and never loops them.
+    fn frame(app: &mut SlimphonicApp, ctx: &egui::Context) {
+        app.drive_smoke_run(ctx);
+        if let Some(audio) = &app.audio {
+            app.push_song_loop(audio);
+        }
+        app.publish_midi_notes(app.bar_beats());
+    }
+
+    fn stage(app: &SlimphonicApp) -> Stage {
+        app.smoke.as_ref().expect("a smoke run").stage
+    }
+
+    /// What a run reported, and what the span's blocks really peaked at.
+    struct Measured {
+        peak_dbfs: f32,
+        truth_dbfs: f32,
+    }
+
+    /// A smoke run on the fake backend: `idle_before_build` blocks before the frame that builds
+    /// the song, `idle_before_play` before the one that presses Play, then a GUI frame every
+    /// `blocks_per_frame` blocks; with `frames_after_play` false no frame comes after Play and
+    /// the guard's step ends the run. Returns the reported peak and the true peak of the blocks
+    /// that start inside the measured span.
+    fn smoke_run(
+        idle_before_build: usize,
+        idle_before_play: usize,
+        blocks_per_frame: usize,
+        frames_after_play: bool,
+    ) -> Measured {
         let (mut app, driver) = app_on_fake();
         let ctx = egui::Context::default();
-        app.build_smoke_song().expect("smoke song builds");
-        app.publish_midi_notes(app.bar_beats());
-        app.smoke = Some(SmokeRun::Built { secs: TEST_SECS });
-        driver.pump_blocks(idle_blocks, BLOCK);
-        app.drive_smoke_run(&ctx);
+        app.smoke = Some(SmokeRun::new(TEST_SECS));
+        let shared = app.smoke.as_ref().unwrap().shared.clone();
+        driver.pump_blocks(idle_before_build, BLOCK);
+        frame(&mut app, &ctx);
+        assert_eq!(stage(&app), Stage::Built);
+        driver.pump_blocks(idle_before_play, BLOCK);
+        frame(&mut app, &ctx);
         assert!(app.playing);
         let (from, until) = measured_span(48_000, TEST_SECS);
         let (mut played, mut truth, mut blocks) = (0u64, 0.0f32, 0usize);
-        while !matches!(app.smoke, Some(SmokeRun::Measured { .. })) {
+        while !shared.finished.load(Ordering::SeqCst) {
             assert!(driver.pump(BLOCK));
             if (from..until).contains(&played) {
                 truth = truth.max(crate::metering::linear_peak(&driver.output()));
@@ -463,47 +660,140 @@ mod tests {
             played += BLOCK as u64;
             blocks += 1;
             if blocks % blocks_per_frame == 0 {
-                app.drive_smoke_run(&ctx);
+                if frames_after_play {
+                    frame(&mut app, &ctx);
+                } else {
+                    shared.finish_without_frames(Duration::ZERO);
+                }
             }
             assert!(played < until + 200 * BLOCK as u64, "the run never ended");
         }
-        let Some(SmokeRun::Measured { peak_dbfs, .. }) = app.smoke else {
-            panic!("not measured: {:?}", app.smoke);
-        };
-        app.drive_smoke_run(&ctx);
-        assert!(
-            matches!(app.smoke, Some(SmokeRun::Closing)),
-            "printed and closing"
-        );
-        assert!(peak_dbfs > -40.0, "the song is audible: {peak_dbfs}");
-        (peak_dbfs, decibel::gain_to_db(truth))
+        let ending = shared.ending.get().expect("the run ended with a summary");
+        assert!(ending.line.contains("playing=true"), "{}", ending.line);
+        assert!(ending.peak_dbfs > -40.0, "audible: {}", ending.line);
+        if frames_after_play {
+            assert_eq!(stage(&app), Stage::Closing, "printed and closing");
+        } else {
+            assert_eq!(stage(&app), Stage::Playing, "no frame came");
+        }
+        Measured {
+            peak_dbfs: ending.peak_dbfs,
+            truth_dbfs: decibel::gain_to_db(truth),
+        }
     }
 
     #[test]
     fn a_smoke_run_with_one_frame_a_second_measures_the_same_audio_as_one_with_a_frame_per_block() {
         // 94 blocks of 512 frames at 48 kHz: one frame a second.
-        let (sparse, sparse_truth) = smoke_run(0, 94);
-        let (dense, dense_truth) = smoke_run(0, 1);
-        assert_eq!(sparse, sparse_truth, "the span's blocks, no more, no fewer");
-        assert_eq!(dense, dense_truth);
-        assert_eq!(sparse, dense);
+        let sparse = smoke_run(0, 0, 94, true);
+        let dense = smoke_run(0, 0, 1, true);
+        assert_eq!(
+            sparse.peak_dbfs, sparse.truth_dbfs,
+            "the span's blocks, no more, no fewer"
+        );
+        assert_eq!(dense.peak_dbfs, dense.truth_dbfs);
+        assert_eq!(sparse.peak_dbfs, dense.peak_dbfs);
     }
 
     #[test]
-    fn the_smoke_peak_does_not_depend_on_how_many_idle_blocks_came_before_play() {
-        // Other free-running state still moves the peak by about 0.0005 dB, far under the
+    fn a_smoke_run_whose_window_gets_no_frame_after_play_ends_from_the_engine_with_the_same_peak() {
+        let without = smoke_run(0, 0, 1, false);
+        let with = smoke_run(0, 0, 1, true);
+        assert_eq!(without.peak_dbfs, without.truth_dbfs);
+        assert_eq!(without.peak_dbfs, with.peak_dbfs);
+    }
+
+    #[test]
+    fn the_smoke_peak_does_not_depend_on_how_many_idle_blocks_came_before_the_build_or_play() {
+        // 1500 blocks is 16 s: every plugin of the song has gone to sleep and woken again.
+        // Other free-running state still moves the peak by about 0.002 dB, far under the
         // line's 0.1 dB; a modulating Reverb moved it by 0.2 dB here and 1.5 dB on a device.
-        let peaks: Vec<f32> = [0, 3, 7].iter().map(|&idle| smoke_run(idle, 1).0).collect();
+        let gaps = [0, 7, 60, 300, 1500];
+        let mut peaks: Vec<(usize, usize, f32)> = Vec::new();
+        for idle in gaps {
+            peaks.push((idle, 0, smoke_run(idle, 0, 1, true).peak_dbfs));
+            peaks.push((0, idle, smoke_run(0, idle, 1, true).peak_dbfs));
+        }
+        let first = peaks[0].2;
         assert!(
-            peaks.iter().all(|&p| (p - peaks[0]).abs() < 0.01),
-            "{peaks:?}"
+            peaks.iter().all(|&(_, _, p)| (p - first).abs() < 0.01),
+            "(before build, before play, peak): {peaks:?}"
         );
     }
 
     #[test]
-    fn the_smoke_song_peaks_clear_of_the_master_clip() {
-        let (peak, _) = smoke_run(0, 1);
-        assert!(peak < -2.0, "{peak} dBFS");
+    fn the_smoke_song_peaks_clear_of_the_master_clip_and_loops_its_two_bars() {
+        let peak = smoke_run(0, 0, 1, true).peak_dbfs;
+        // The second pass, over the first's reverb tail, is the loud one: the devices print
+        // -3.0, and a song that plays its two bars only once measured -4.4.
+        assert!(peak < -2.0 && peak > -3.5, "{peak} dBFS");
+    }
+
+    #[test]
+    fn a_frame_after_the_guard_ended_the_run_closes_the_window_without_a_second_summary() {
+        let (mut app, driver) = app_on_fake();
+        let ctx = egui::Context::default();
+        app.smoke = Some(SmokeRun::new(0.5));
+        let shared = app.smoke.as_ref().unwrap().shared.clone();
+        frame(&mut app, &ctx);
+        frame(&mut app, &ctx);
+        assert_eq!(stage(&app), Stage::Playing);
+        let mut line = None;
+        while line.is_none() {
+            assert!(driver.pump(BLOCK));
+            assert!(
+                shared
+                    .finish_without_frames(Duration::from_secs(3600))
+                    .is_none(),
+                "frames still come: the guard leaves the end to them"
+            );
+            line = shared.finish_without_frames(Duration::ZERO);
+        }
+        assert!(shared.finish().is_none(), "the end is claimed once");
+        frame(&mut app, &ctx);
+        assert_eq!(stage(&app), Stage::Closing);
+        assert!(shared.closing.load(Ordering::SeqCst));
+        assert!(shared.finish().is_none());
+    }
+
+    #[test]
+    fn the_deadline_says_no_frame_came_only_when_none_came_after_the_build() {
+        let unbuilt = deadline_failure(false, 0, None);
+        assert!(
+            unbuilt.contains("no frame came to build the song"),
+            "{unbuilt}"
+        );
+        let built = deadline_failure(true, 0, None);
+        assert!(built.contains("no frame came after the build"), "{built}");
+        let short = deadline_failure(true, 412, Some((96_256, 744_000)));
+        assert!(!short.contains("no frame came"), "{short}");
+        assert!(
+            short.contains("played 96256 of the 744000 frames")
+                && short.contains("412 GUI frames since the build"),
+            "{short}"
+        );
+    }
+
+    #[test]
+    fn the_guards_deadline_reports_the_frames_played_against_the_span() {
+        let (mut app, driver) = app_on_fake();
+        let ctx = egui::Context::default();
+        app.smoke = Some(SmokeRun::new(TEST_SECS));
+        let shared = app.smoke.as_ref().unwrap().shared.clone();
+        assert!(shared.deadline_failure().contains("no frame came to build"));
+        frame(&mut app, &ctx);
+        assert!(shared
+            .deadline_failure()
+            .contains("no frame came after the build"));
+        frame(&mut app, &ctx);
+        driver.pump_blocks(10, BLOCK);
+        let (_, until) = measured_span(48_000, TEST_SECS);
+        let message = shared.deadline_failure();
+        assert!(
+            message.contains(&format!("of the {until} frames"))
+                && message.contains("1 GUI frames since the build"),
+            "{message}"
+        );
     }
 
     /// One audio block; the first one after Play must already sound the beat-0 chord.
@@ -531,7 +821,7 @@ mod tests {
             for _ in 0..2 {
                 let (mut app, driver) = app_on_fake();
                 let ctx = egui::Context::default();
-                app.smoke = Some(SmokeRun::Pending { secs: 3600.0 });
+                app.smoke = Some(SmokeRun::new(3600.0));
                 let mut first_played = false;
                 let mut maybe_pump = |app: &SlimphonicApp, point: u8| {
                     if points & (1 << point) != 0 {

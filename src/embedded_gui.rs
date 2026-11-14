@@ -122,6 +122,15 @@ pub fn set_transient_for_main(_wm_class: &str) -> bool {
     false
 }
 
+/// Asks the window manager not to give the main window the keyboard focus when it first shows
+/// (EWMH `_NET_WM_USER_TIME` 0: "mapped without user action"), for a run that must not take
+/// the user's keyboard (the smoke run). winit ignores `with_active(false)` on X11; eframe shows
+/// the window only after its first frame, so this lands before the map. True once set.
+#[cfg(not(target_os = "linux"))]
+pub fn map_main_window_without_focus() -> bool {
+    false
+}
+
 /// The app id (X11 WM_CLASS) of the plugin wrapper viewport `viewport_id`:
 /// unique across every window on the display (our pid plus the viewport's
 /// id), so `EmbeddedPluginGui::try_dock` can find the wrapper's X11 window
@@ -316,6 +325,32 @@ mod linux {
             AtomEnum::WM_TRANSIENT_FOR,
             AtomEnum::WINDOW,
             &[main],
+        );
+        set.is_ok() && conn.flush().is_ok()
+    }
+
+    pub fn map_main_window_without_focus() -> bool {
+        let Some(&main) = MAIN_WINDOW.get() else {
+            return false;
+        };
+        let Some(conn) = hint_connection() else {
+            return false;
+        };
+        let guard = crate::lock::LockIgnorePoison::lock_ignore_poison(conn);
+        let (conn, _) = &*guard;
+        let Some(user_time) = conn
+            .intern_atom(false, b"_NET_WM_USER_TIME")
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        else {
+            return false;
+        };
+        let set = conn.change_property32(
+            x11rb::protocol::xproto::PropMode::REPLACE,
+            main,
+            user_time.atom,
+            AtomEnum::CARDINAL,
+            &[0],
         );
         set.is_ok() && conn.flush().is_ok()
     }
@@ -1091,7 +1126,7 @@ mod linux {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{set_transient_for_main, EmbeddedPluginGui};
+pub use linux::{map_main_window_without_focus, set_transient_for_main, EmbeddedPluginGui};
 
 #[cfg(not(target_os = "linux"))]
 pub struct EmbeddedPluginGui;

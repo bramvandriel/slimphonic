@@ -356,6 +356,28 @@ const DEFAULT_BPM: f64 = 120.0;
 /// `EngineShared::cpu_pressure` with no reading waiting: a NaN's bits.
 const NO_PRESSURE: u32 = 0x7fc0_0000;
 
+/// The engine's progress, master peak hold and dropout counters, readable from any thread: the
+/// smoke run's guard ends the run from them when the window gets no frames.
+#[derive(Clone)]
+pub(crate) struct EngineWatch(Arc<EngineShared>);
+
+impl EngineWatch {
+    /// The callback's latest transport stamps (see `take_timing`).
+    pub(crate) fn transport_stamps(&self) -> TransportStamps {
+        self.0.transport_stamps.read()
+    }
+
+    /// The loudest master peak, dBFS, post hard-clip, of every block since the last call
+    /// (`-inf` when none was louder than silence); the call empties the hold.
+    pub(crate) fn take_master_peak_hold_dbfs(&self) -> f32 {
+        self.0.take_master_peak_hold_dbfs()
+    }
+
+    pub(crate) fn dropouts(&self) -> &DropoutCounters {
+        &self.0.dropouts
+    }
+}
+
 impl EngineShared {
     /// GUI: the loudest master peak, dBFS, since the last call, emptying the hold.
     pub(crate) fn take_master_peak_hold_dbfs(&self) -> f32 {
@@ -1335,10 +1357,9 @@ impl AudioEngine {
         self.shared.master_level_dbfs.get()
     }
 
-    /// The loudest master peak, dBFS, post hard-clip, of every block since the last call
-    /// (`-inf` when none was louder than silence); the call empties the hold.
-    pub fn take_master_peak_hold_dbfs(&self) -> f32 {
-        self.shared.take_master_peak_hold_dbfs()
+    /// A handle on the readings any thread may take without the GUI.
+    pub(crate) fn watch(&self) -> EngineWatch {
+        EngineWatch(self.shared.clone())
     }
 
     /// From now on the hold counts only the blocks that start `from..until` frames after the

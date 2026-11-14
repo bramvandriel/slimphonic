@@ -2404,8 +2404,8 @@ impl eframe::App for SlimphonicApp {
         self.takes.finish_takes_for_exit();
         self.purge_parked_samples();
         self.graceful_shutdown_plugins();
-        if self.smoke.is_some() {
-            eprintln!("[smoke] shutdown done");
+        if let Some(run) = &self.smoke {
+            run.report_shutdown();
         }
     }
 }
@@ -2992,8 +2992,12 @@ fn main() -> eframe::Result<()> {
             app_session_marker::exit_without_a_frame,
         );
     });
+    // A smoke run plays on the user's desktop: its window must not take the keyboard.
+    let smoke = app_smoke::requested();
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1100.0, 750.0])
+            .with_active(!smoke),
         ..Default::default()
     };
     let result = eframe::run_native(
@@ -3002,6 +3006,9 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             embedded_gui::keep_foreign_x_errors_from_winit(cc);
             embedded_gui::remember_main_window(cc);
+            if smoke {
+                embedded_gui::map_main_window_without_focus();
+            }
             fd_waker::set_repaint_context(&cc.egui_ctx);
             fonts::apply_text_style_sizes(&cc.egui_ctx);
             cc.egui_ctx.set_visuals(theme::daw_visuals());
@@ -3032,12 +3039,8 @@ fn main() -> eframe::Result<()> {
                 app_command_line::command_line(),
             );
             app.smoke = app_smoke::SmokeRun::from_env();
-            if let Some(app_smoke::SmokeRun::Pending { secs }) = &app.smoke {
-                app_smoke::guard_deadline(
-                    *secs,
-                    app_smoke::FRAME_GRACE,
-                    app_smoke::exit_without_a_frame,
-                );
+            if let Some(run) = &app.smoke {
+                run.guard(cc.egui_ctx.clone());
             }
             Ok(Box::new(app))
         }),
