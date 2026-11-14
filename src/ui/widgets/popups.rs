@@ -219,6 +219,25 @@ pub(crate) fn dropdown<R>(
     .inner
 }
 
+/// The closed box width that shows the widest of `labels` in full, in `ui`'s style (a plugin
+/// panel's tighter padding included): one width whatever is picked, so the line never shifts.
+pub(crate) fn dropdown_width_for<'a>(
+    ui: &egui::Ui,
+    labels: impl IntoIterator<Item = &'a str>,
+) -> f32 {
+    let (font, pad, icon_room) = label_metrics(ui);
+    let pad = if crate::theme::is_plugin_panel(ui.visuals()) {
+        pad.min(PLUGIN_DROPDOWN_PAD_X)
+    } else {
+        pad
+    };
+    let widest = labels
+        .into_iter()
+        .map(|label| text_width(ui, label, &font))
+        .fold(0.0, f32::max);
+    (widest + 2.0 * pad + icon_room).ceil()
+}
+
 /// The label's font, the box's left padding and the arrow's room: what sizes a dropdown.
 fn label_metrics(ui: &egui::Ui) -> (egui::FontId, f32, f32) {
     let spacing = ui.spacing();

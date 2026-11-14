@@ -6,7 +6,7 @@ use super::*;
 /// Measured panels lay out inside a probe `CentralPanel`, so its margin
 /// is added back once here; otherwise the real window insets the content
 /// a second time (~12px too small, `StyleGuideAndTips.md` section 5, step 5).
-fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
+pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
     use effects::BundledEffectKind as K;
     let content = match kind {
         // The EQ graph stretches to a fixed width; only height is measured.
@@ -22,6 +22,7 @@ fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
         K::Wummsgeber => super::super::wummsgeber_ui::measure_panel_size(),
         K::Saturation => super::super::saturation_ui::measure_panel_size(),
         K::TransientShaper => super::super::transient_shaper_ui::measure_panel_size(),
+        K::Arpeggiatore => super::super::arpeggiatore_ui::measure_panel_size(),
     };
     wrapper_window_size(content).into()
 }
@@ -300,6 +301,9 @@ pub(super) fn draw_effect_editor_window(
                                 }
                                 K::TransientShaper => {
                                     super::super::transient_shaper_ui::draw_panel(ui, slot);
+                                }
+                                K::Arpeggiatore => {
+                                    super::super::arpeggiatore_ui::draw_panel(ui, slot);
                                 }
                             }
                         } else if let Some(missing) = &slot.missing {

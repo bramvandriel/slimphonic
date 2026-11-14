@@ -13,6 +13,7 @@ Paths are relative to `src/`.
 
 | File | Owns |
 |---|---|
+| `ui/arpeggiatore_ui.rs` | Slim Arpeggiatore's panel (a MIDI effect, `BundledEffectKind::Arpeggiatore`): one Arp pane, one line of Pattern and Rate dropdowns (the clip Arp's words: the nine `arp_patterns` names, the grid's "1/1".."1/12"), Range and Gate knobs with their values in the centre, each a column with its label above, every control centred on one line; the hint line under it; the pane spans the window and is tall enough for the Pattern list to open in full (`open_list_height`). |
 | `ui/audio_input_ui.rs` | The Recording track's input dialog: two columns built from `input_source_ui.rs` (the source tree with Disconnect under it; Level, Gain and arm on the right); `InputDialogView` in, `InputDialogAction` out; the feedback-risk modal. |
 | `ui/input_source_ui.rs` | The source-and-level widget the Recording dialog and the Bus window share: the source tree (`draw_source_tree`: inputs with Connected tracks / Audio interfaces / Hidden each optional, or output ports by device; folds reset at each opening through `open_epoch` + `TreeScope`), the right pane (`draw_arm_pane`: Level row with chart and clip light, Gain row, the arm pills and Go wild). |
 | `ui/audio_load.rs` | Engine busy/calm state from the CPU light's load, published per frame so scopes can ease off. |
@@ -139,6 +140,7 @@ Paths are relative to `src/`.
 | `ui/luthier_ui/top_view.rs` | The Luthier top view's gestures: palette row, canvas clicks, drags, scrolls, context menu, info line. |
 | `ui/native_gui_live_tests.rs` | Test-only, live (ignored; needs a display and the real Vital): a native plugin GUI docks and stays mapped in its wrapper. |
 | `ui/effects_ui/wrapper_bar_tests.rs` | Test-only: the plugin wrapper bar: tab strip, GUI scale and keyboard pills, retry pill, external window button. |
+| `ui/effects_ui/arpeggiatore_window_tests.rs` | Test-only: the Arpeggiatore panel in its wrapper window on a MIDI effects chain, the real `.clap`: its panel not the generic one, the dropdowns' entries, one undo step per pick or turn, one line, the fit, automation read back, no audio tap. |
 | `ui/effects_ui/effect_window_tests.rs` | Test-only: the wrapper windows: one bar and one tab rule, Claim MIDI, modal hide, owner accent. |
 | `ui/effects_ui/header_controls_tests.rs` | Test-only: the chain power toggle and the effect slot header knobs. |
 | `ui/effects_ui/generic_panel_tests.rs` | Test-only: the one generic panel: parameter order, rows, many parameters, keep-on-one-core. |

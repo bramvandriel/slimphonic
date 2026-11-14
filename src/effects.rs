@@ -110,10 +110,12 @@ pub enum BundledEffectKind {
     Wummsgeber,
     Saturation,
     TransientShaper,
+    /// The one MIDI effect here: no audio, so no tap and no wet/dry.
+    Arpeggiatore,
 }
 
 impl BundledEffectKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::ParametricEq,
         Self::Delay,
         Self::Reverb,
@@ -123,6 +125,7 @@ impl BundledEffectKind {
         Self::Wummsgeber,
         Self::Saturation,
         Self::TransientShaper,
+        Self::Arpeggiatore,
     ];
 
     pub fn plugin_id(self) -> &'static str {
@@ -136,6 +139,7 @@ impl BundledEffectKind {
             Self::Wummsgeber => crate::BUNDLED_WUMMSGEBER_ID,
             Self::Saturation => crate::BUNDLED_SATURATION_ID,
             Self::TransientShaper => crate::BUNDLED_TRANSIENT_SHAPER_ID,
+            Self::Arpeggiatore => crate::BUNDLED_ARPEGGIATORE_ID,
         }
     }
 
@@ -154,7 +158,8 @@ impl BundledEffectKind {
             | Self::Wummsgeber
             | Self::Saturation
             | Self::TransientShaper => true,
-            Self::Delay | Self::Reverb => false,
+            // The Arpeggiatore's audio is silence: nothing to analyse.
+            Self::Delay | Self::Reverb | Self::Arpeggiatore => false,
         }
     }
 

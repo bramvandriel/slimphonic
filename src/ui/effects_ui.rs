@@ -375,6 +375,9 @@ mod control_layout_tests;
 mod effect_window_tests;
 
 #[cfg(test)]
+mod arpeggiatore_window_tests;
+
+#[cfg(test)]
 mod effects_ui_tests;
 
 #[cfg(test)]

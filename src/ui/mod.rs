@@ -9,6 +9,7 @@
 //! across several panels (and, for the timeline cluster, `piano_roll.rs`
 //! too) rather than belonging to any one of them.
 
+mod arpeggiatore_ui;
 pub(crate) mod audio_input_ui;
 mod audio_load;
 pub(crate) mod automation_targets_ui;
