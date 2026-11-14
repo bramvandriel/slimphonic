@@ -5,9 +5,10 @@
 
 use crate::edit_history::GestureEdge;
 use crate::midi_performance::{
-    Humanize, MidiEffects, Performance, StrumDirection, HUMANIZE_LENGTH, HUMANIZE_PAN,
-    HUMANIZE_RELEASE_VELOCITY, HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY, QUARTER_STEP,
-    STRUM_SPEED, STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
+    MidiEffects, Performance, StrumDirection, FLAM_ABOVE, FLAM_LEVEL, FLAM_LEVEL_DEFAULT,
+    FLAM_TIME, FLAM_TIME_DEFAULT, HUMANIZE_LENGTH, HUMANIZE_PAN, HUMANIZE_RELEASE_VELOCITY,
+    HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY, QUARTER_STEP, STRUM_SPEED,
+    STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
 };
 use crate::ui::widgets::{
     checkbox_ui, dropdown, knob_gesture_edge, knob_ui_face, pill_button, pill_toggle, power_toggle,
@@ -148,6 +149,7 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
         Some(PANE_WIDTH),
         |ui| {
             strum_row(ui, &mut editor, view.tempo_bpm);
+            flam_row(ui, &mut editor, view.tempo_bpm);
             humanize_row(ui, &mut editor, view.tempo_bpm);
             velocity_row(ui, &mut editor);
             foot(ui, &mut editor, &mut played_view);
@@ -215,7 +217,8 @@ fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             range: HUMANIZE_TIMING,
             suffix: "%",
             hover: &timing_hover,
-            field: |h| &mut h.timing,
+            default: 0,
+            field: |p| &mut p.humanize.timing,
         },
         Amount {
             key: "humanize_length",
@@ -224,7 +227,8 @@ fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             suffix: "%",
             hover: "Length: how much longer or shorter each note may play, as a share of \
                     its own length",
-            field: |h| &mut h.length,
+            default: 0,
+            field: |p| &mut p.humanize.length,
         },
         Amount {
             key: "humanize_velocity",
@@ -232,7 +236,8 @@ fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             range: HUMANIZE_VELOCITY,
             suffix: "",
             hover: "Velocity: how far each note's velocity may move up or down",
-            field: |h| &mut h.velocity,
+            default: 0,
+            field: |p| &mut p.humanize.velocity,
         },
     ];
     let second: [Amount; 3] = [
@@ -242,7 +247,8 @@ fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             range: HUMANIZE_RELEASE_VELOCITY,
             suffix: "",
             hover: "Release: how far each note's release velocity may move up or down",
-            field: |h| &mut h.release_velocity,
+            default: 0,
+            field: |p| &mut p.humanize.release_velocity,
         },
         Amount {
             key: "humanize_pan",
@@ -250,7 +256,8 @@ fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             range: HUMANIZE_PAN,
             suffix: "%",
             hover: "Pan: how far each note may move left or right (100% would be a whole side)",
-            field: |h| &mut h.pan,
+            default: 0,
+            field: |p| &mut p.humanize.pan,
         },
         Amount {
             key: "humanize_tuning",
@@ -258,7 +265,8 @@ fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             range: HUMANIZE_TUNING,
             suffix: " ct",
             hover: "Tuning: how far each note may go sharp or flat, in cents",
-            field: |h| &mut h.tuning,
+            default: 0,
+            field: |p| &mut p.humanize.tuning,
         },
     ];
     let switch = section_row(ui, "Humanize", section.enabled, |ui| {
@@ -297,6 +305,14 @@ pub(super) fn timing_hover(percent: u8, tempo_bpm: f32) -> String {
 pub(super) fn strum_speed_hover(percent: u8, tempo_bpm: f32) -> String {
     format!(
         "Speed: how long after the one before it each tone starts, {}",
+        quarter_step_share(percent, tempo_bpm)
+    )
+}
+
+/// Flam's Time knob's hover, as Timing's.
+pub(super) fn flam_time_hover(percent: u8, tempo_bpm: f32) -> String {
+    format!(
+        "Time: how long before its note each grace note starts, {}",
         quarter_step_share(percent, tempo_bpm)
     )
 }
@@ -375,26 +391,77 @@ fn strum_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
     }
 }
 
-/// One of Humanize's amounts: a whole-number knob over `field` of the section.
+/// Flam: Time, Grace level and Above, one line.
+fn flam_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
+    let section = editor.performance.flam;
+    let time_hover = flam_time_hover(section.time, tempo_bpm);
+    let knobs: [Amount; 3] = [
+        Amount {
+            key: "flam_time",
+            caption: "Time",
+            range: FLAM_TIME,
+            default: FLAM_TIME_DEFAULT,
+            suffix: "%",
+            hover: &time_hover,
+            field: |p| &mut p.flam.time,
+        },
+        Amount {
+            key: "flam_level",
+            caption: "Level",
+            range: FLAM_LEVEL,
+            default: FLAM_LEVEL_DEFAULT,
+            suffix: "%",
+            hover: "Level: each grace note's velocity, as a share of its note's",
+            field: |p| &mut p.flam.level,
+        },
+        Amount {
+            key: "flam_above",
+            caption: "Above",
+            range: FLAM_ABOVE,
+            default: 0,
+            suffix: "",
+            hover: "Above: only notes with a velocity above this get a grace note (0: every \
+                    note)",
+            field: |p| &mut p.flam.above,
+        },
+    ];
+    let switch = section_row(ui, "Flam", section.enabled, |ui| {
+        for knob in &knobs {
+            knob.show(ui, editor);
+        }
+    });
+    if switch
+        .on_hover_text(
+            "Flam: a short, softer grace note just before each note, as a drummer plays a flam",
+        )
+        .clicked()
+    {
+        editor.change(GestureEdge::Instant, |p, _| {
+            p.flam.enabled = !section.enabled
+        });
+    }
+}
+
+/// One of a section's whole-number values (Flam's, Humanize's): a knob over `field`.
 struct Amount<'a> {
     /// Its key in the tests' geometry and its knob's id.
     key: &'static str,
     caption: &'static str,
     range: RangeInclusive<u8>,
+    default: u8,
     suffix: &'static str,
     hover: &'a str,
-    field: fn(&mut Humanize) -> &mut u8,
+    field: fn(&mut Performance) -> &mut u8,
 }
 
 impl Amount<'_> {
     fn show(&self, ui: &mut egui::Ui, editor: &mut Editor) {
-        let mut section = editor.performance.humanize;
-        let value = *(self.field)(&mut section);
+        let value = *(self.field)(&mut editor.performance);
         let knob = IntKnob {
             id: ui.id().with(self.key),
             min: i32::from(*self.range.start()),
             max: i32::from(*self.range.end()),
-            default: 0,
+            default: i32::from(self.default),
             suffix: self.suffix,
             signed: false,
             hover: self.hover,
@@ -408,7 +475,7 @@ impl Amount<'_> {
         if let Some((value, edge)) = changed {
             let field = self.field;
             // `IntKnob` keeps the value within the range, which fits a `u8`.
-            editor.change(edge, |p, _| *field(&mut p.humanize) = value as u8);
+            editor.change(edge, |p, _| *field(p) = value as u8);
         }
     }
 }

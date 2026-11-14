@@ -360,7 +360,10 @@ fn with_the_played_view_on_a_click_selects_a_moved_note_by_its_outline_only() {
         pan: None,
         tuning: None,
     };
-    h.played = Some([(1u64, played)].into_iter().collect());
+    h.played = Some(crate::midi_performance::PlayedNotes {
+        written: [(1u64, played)].into_iter().collect(),
+        added: Vec::new(),
+    });
     h.frame(&mut clip, Vec::new());
     let on_fill = grid_point(&h, &clip, 3.5, 60);
     click_at(&mut h, &mut clip, on_fill);
@@ -494,4 +497,148 @@ fn the_strum_speed_hover_names_milliseconds_at_the_given_tempo() {
     assert!(at_120.contains("= 12 ms at 120 BPM"), "{at_120}");
     let at_60 = performance_pane::strum_speed_hover(40, 60.0);
     assert!(at_60.contains("= 100 ms at 60 BPM"), "{at_60}");
+}
+
+fn flamming(clip: &mut MidiClip) {
+    clip.performance.enabled = true;
+    clip.performance.flam.enabled = true;
+}
+
+#[test]
+fn a_drag_on_a_flam_knob_is_one_undo_step() {
+    use crate::midi_performance::FLAM_LEVEL_DEFAULT;
+    let mut clip = MidiClip::new(1, "P".to_string());
+    flamming(&mut clip);
+    let mut h = rig(&mut clip);
+    drag_up(&mut h, &mut clip, "flam_level");
+    assert_ne!(
+        clip.performance.flam.level, FLAM_LEVEL_DEFAULT,
+        "the drag moved Level"
+    );
+    undo(&mut clip);
+    assert_eq!(clip.performance.flam.level, FLAM_LEVEL_DEFAULT);
+    assert!(!clip.history.can_undo(), "the whole drag was one step");
+}
+
+#[test]
+fn the_flam_row_fits_the_pane_between_strum_and_humanize_and_its_elements_share_one_vertical_centre(
+) {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    flamming(&mut clip);
+    let h = rig(&mut clip);
+    let pane = rect(&h, "pane");
+    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
+    let centre = rect(&h, "Flam title").center().y;
+    for part in ["Flam switch", "flam_time", "flam_level", "flam_above"] {
+        let r = rect(&h, part);
+        assert!(
+            content.contains_rect(r),
+            "{part} at {r:?}, the pane's content {content:?}"
+        );
+        let y = r.center().y;
+        assert!(
+            (y - centre).abs() <= 0.5,
+            "{part} at {y}, the title at {centre}"
+        );
+    }
+    assert!(rect(&h, "strum_speed").bottom() < rect(&h, "flam_time").top());
+    assert!(rect(&h, "flam_time").bottom() < rect(&h, "humanize_timing").top());
+    // One knob per Humanize column.
+    for (flam, humanize) in [
+        ("flam_time", "humanize_timing"),
+        ("flam_level", "humanize_length"),
+        ("flam_above", "humanize_velocity"),
+    ] {
+        assert_eq!(rect(&h, flam).center().x, rect(&h, humanize).center().x);
+    }
+}
+
+#[test]
+fn the_flam_time_hover_names_milliseconds_at_the_given_tempo() {
+    let at_120 = performance_pane::flam_time_hover(12, 120.0);
+    assert!(at_120.contains("= 15 ms at 120 BPM"), "{at_120}");
+    let at_60 = performance_pane::flam_time_hover(32, 60.0);
+    assert!(at_60.contains("= 80 ms at 60 BPM"), "{at_60}");
+}
+
+/// A played view with one note written at beat 1 and a grace note added before it at 0.5.
+fn with_an_added_note(clip: &mut MidiClip) -> Harness {
+    use crate::midi_performance::{AddedNote, PlayedNote, PlayedNotes};
+    *clip.notes = vec![note(1, 60, 1.0, 1.0)];
+    flamming(clip);
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    let written = PlayedNote {
+        start: 1.0,
+        length: 1.0,
+        velocity: 100,
+        pan: None,
+        tuning: None,
+    };
+    h.played = Some(PlayedNotes {
+        written: [(1u64, written)].into_iter().collect(),
+        added: vec![AddedNote {
+            start: 0.5,
+            length: 0.5,
+            pitch: 60,
+            velocity: 100,
+        }],
+    });
+    h.frame(clip, Vec::new());
+    h
+}
+
+/// Every rectangle the last frame painted whose centre is at `at`.
+fn rects_at(h: &Harness, at: egui::Pos2) -> Vec<egui::epaint::RectShape> {
+    h.shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if (r.rect.center() - at).length() < 1.0 => Some(r.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_added_note_is_drawn_as_a_fill_at_half_opacity_with_no_outline() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    let h = with_an_added_note(&mut clip);
+    let (left, right) = (
+        grid_point(&h, &clip, 0.5, 60),
+        grid_point(&h, &clip, 1.0, 60),
+    );
+    let added = rects_at(&h, left.lerp(right, 0.5));
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(added[0].stroke.width, 0.0, "no outline");
+    // The written note at the same velocity: its fill, opaque.
+    let (left, right) = (
+        grid_point(&h, &clip, 1.0, 60),
+        grid_point(&h, &clip, 2.0, 60),
+    );
+    let written = rects_at(&h, left.lerp(right, 0.5));
+    let fill = written
+        .iter()
+        .find(|r| r.fill != egui::Color32::TRANSPARENT)
+        .unwrap()
+        .fill;
+    assert_eq!(
+        added[0].fill,
+        fill.gamma_multiply(played_view::ADDED_OPACITY)
+    );
+    assert_eq!(played_view::ADDED_OPACITY, 0.5);
+}
+
+#[test]
+fn a_click_on_an_added_notes_fill_selects_nothing_and_acts_as_on_the_empty_grid() {
+    let click_on_the_fill = |keep_added: bool| {
+        let mut clip = MidiClip::new(1, "P".to_string());
+        let mut h = with_an_added_note(&mut clip);
+        if !keep_added {
+            h.played.as_mut().unwrap().added.clear();
+        }
+        let on_fill = grid_point(&h, &clip, 0.75, 60);
+        click_at(&mut h, &mut clip, on_fill);
+        assert!(!clip.selected_notes.contains(&1), "the fill is no note");
+        clip.notes.to_vec()
+    };
+    assert_eq!(click_on_the_fill(true), click_on_the_fill(false));
 }

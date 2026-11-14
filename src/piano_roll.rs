@@ -1103,6 +1103,34 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
 
     let accent = crate::theme::palette().clip_fill;
     let visible = grid_rect.intersect(ui.clip_rect());
+    let note_fill = |pitch: u8, velocity: u8| {
+        if is_note_active(pitch) {
+            active_color
+        } else {
+            let off = if is_black_key(pitch) {
+                visuals.extreme_bg_color
+            } else {
+                visuals.faint_bg_color
+            };
+            crate::ui::widgets::level_fill(velocity, 100, off, accent)
+        }
+    };
+    // The notes the panel added, under the written ones; never hit-tested.
+    for a in played.map_or(&[][..], |p| p.added.as_slice()) {
+        let r = egui::Rect::from_min_max(
+            egui::pos2(view.beat_to_x(grid_rect, a.start), note_to_y(a.pitch)),
+            egui::pos2(
+                view.beat_to_x(grid_rect, a.start + a.length),
+                note_to_y(a.pitch) + ROW_H,
+            ),
+        );
+        if r.intersects(visible) {
+            grid_painter.add(played_view::added_note_shape(
+                r,
+                note_fill(a.pitch, a.velocity),
+            ));
+        }
+    }
     for n in notes_selected_last(notes, selected_notes) {
         let r = note_rect(n);
         // The outline stays where the note is written, the fill goes where it plays.
@@ -1121,17 +1149,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         }
         let velocity = played_note.map_or(n.velocity, |p| p.velocity);
         let selected = selected_notes.contains(&n.id);
-        let fill = if is_note_active(n.note) {
-            active_color
-        } else {
-            let off = if is_black_key(n.note) {
-                visuals.extreme_bg_color
-            } else {
-                visuals.faint_bg_color
-            };
-            crate::ui::widgets::level_fill(velocity, 100, off, accent)
-        };
-        grid_painter.rect_filled(shapes.fill, 2.0, fill);
+        grid_painter.rect_filled(shapes.fill, 2.0, note_fill(n.note, velocity));
         let stroke_color = if selected {
             crate::theme::palette().selection_stroke
         } else {

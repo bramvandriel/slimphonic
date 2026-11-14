@@ -929,6 +929,9 @@ pub(crate) struct ExpandedNote {
     /// pass; a clip played alone adds the passes it has already played
     /// (`AloneWindow::first_pass`).
     pub pass: u32,
+    /// A note the performance panel added (a grace note), not a written note playing: the
+    /// piano roll draws it as a fill only. `expand_notes` sets it false.
+    pub added: bool,
 }
 
 /// `n`'s curves for the part of it that plays: from `cut` beats into the note,
@@ -1000,6 +1003,7 @@ pub(crate) fn expand_notes(
                 curves,
                 source,
                 pass: i as u32,
+                added: false,
             });
         }
     }

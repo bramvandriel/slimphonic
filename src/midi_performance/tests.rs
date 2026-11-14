@@ -1,5 +1,6 @@
-//! `perform`'s sections: Velocity (the formula, the clamp, where the centre comes from) and
-//! Humanize (the seeded draws, their bounds, what rerolls them, the edges).
+//! `perform`'s sections: Velocity (the formula, the clamp, where the centre comes from),
+//! Humanize (the seeded draws, their bounds, what rerolls them, the edges), Strum and Flam
+//! (the grace notes, their edges, how Humanize moves them).
 
 use super::*;
 use crate::midi_clip::{
@@ -395,10 +396,11 @@ fn the_played_notes_of_a_neutral_clip_are_the_written_ones() {
     for performance in [Performance::new(9), master_on] {
         let clip = phrase_clip(performance);
         let played = crate::played_notes(&clip, 4.0, 0);
-        assert_eq!(played.len(), clip.notes.len());
+        assert_eq!(played.written.len(), clip.notes.len());
+        assert!(played.added.is_empty());
         for n in clip.notes.iter() {
             assert_eq!(
-                played[&n.id],
+                played.written[&n.id],
                 PlayedNote {
                     start: n.start_beat,
                     length: n.length_beats,
@@ -420,7 +422,7 @@ fn with_humanize_timing_on_a_notes_played_start_moves_and_stays_its_written_note
     let mut moved = 0;
     for n in clip.notes.iter() {
         // Keyed by the written note's id, within Timing's reach of where it is written.
-        let shift = played[&n.id].start - n.start_beat;
+        let shift = played.written[&n.id].start - n.start_beat;
         assert!(shift.abs() <= most + 1e-5, "{} moved {shift}", n.id);
         moved += usize::from(shift.abs() > 1e-5);
     }
@@ -451,7 +453,7 @@ fn a_note_after_the_loop_end_has_no_played_note() {
     let played = crate::played_notes(&clip, 4.0, 0);
     for n in clip.notes.iter() {
         assert_eq!(
-            played.contains_key(&n.id),
+            played.written.contains_key(&n.id),
             n.start_beat < 4.0,
             "the note at {}",
             n.start_beat
@@ -702,7 +704,224 @@ fn the_played_view_shows_a_strummed_tone_where_it_plays() {
     let step = 0.2 * QUARTER_STEP;
     // Down: 67 first, 60 last.
     assert_starts(
-        &[played[&1].start, played[&2].start, played[&3].start],
+        &[
+            played.written[&1].start,
+            played.written[&2].start,
+            played.written[&3].start,
+        ],
         &[1.0 + 2.0 * step, 1.0 + step, 1.0],
     );
+}
+
+/// Flam on at `time`, `level` and `above`, every other section off.
+fn flam_on(time: u8, level: u8, above: u8) -> Performance {
+    let mut p = Performance::new(1);
+    p.enabled = true;
+    p.flam = Flam {
+        enabled: true,
+        time,
+        level,
+        above,
+    };
+    p
+}
+
+/// Each added note with the written note it plays before.
+fn grace_pairs(out: &[ExpandedNote]) -> Vec<(&ExpandedNote, &ExpandedNote)> {
+    out.iter()
+        .filter(|g| g.added)
+        .map(|g| {
+            let n = out
+                .iter()
+                .find(|n| !n.added && n.source == g.source && n.pass == g.pass)
+                .unwrap();
+            (g, n)
+        })
+        .collect()
+}
+
+#[test]
+fn every_note_gets_a_grace_note_of_level_percent_velocity_ending_where_the_note_starts() {
+    let notes = phrase();
+    let out = played(&notes, 8.0, None, &flam_on(20, 50, 0));
+    let pairs = grace_pairs(&out);
+    assert_eq!(
+        pairs.len(),
+        notes.len() - 1,
+        "every note but the one at beat 0"
+    );
+    let time = 0.2 * QUARTER_STEP;
+    for (g, n) in pairs {
+        assert_eq!((g.note, g.release_velocity), (n.note, n.release_velocity));
+        assert_eq!(g.velocity, 50, "50 % of 100");
+        assert!((g.offset - (n.offset - time)).abs() < 1e-6);
+        assert!((g.offset + g.length_beats - n.offset).abs() < 1e-6);
+        assert_eq!(g.expressions, n.expressions);
+        assert!(g.curves.iter().all(Vec::is_empty), "no curves");
+    }
+}
+
+#[test]
+fn the_first_note_at_the_placements_start_gets_no_grace_note() {
+    // `phrase` starts at beat 0: its grace note would start before the placement.
+    let notes = phrase();
+    let out = played(&notes, 8.0, None, &flam_on(32, 50, 0));
+    assert!(!out.iter().any(|g| g.added && g.source == 0));
+    assert!(
+        out.iter()
+            .any(|n| !n.added && n.source == 0 && n.offset == 0.0),
+        "its note still plays"
+    );
+}
+
+#[test]
+fn with_above_at_100_only_notes_louder_than_100_get_a_grace_note() {
+    let notes = written(&[90, 100, 101, 127]);
+    let out = played(&notes, 4.0, None, &flam_on(12, 50, 100));
+    let sources: Vec<usize> = out.iter().filter(|n| n.added).map(|n| n.source).collect();
+    assert_eq!(sources, vec![2, 3]);
+}
+
+#[test]
+fn a_grace_notes_velocity_is_never_under_1() {
+    let notes = written(&[1, 1, 3, 5]);
+    let out = played(&notes, 4.0, None, &flam_on(12, *FLAM_LEVEL.start(), 0));
+    let graces: Vec<u8> = out.iter().filter(|n| n.added).map(|n| n.velocity).collect();
+    assert_eq!(
+        graces,
+        vec![1, 1, 1],
+        "10 % of 1, 3 and 5, rounded, at least 1"
+    );
+}
+
+#[test]
+fn added_notes_are_marked_added_and_written_ones_are_not() {
+    let notes = phrase();
+    let out = played(&notes, 8.0, None, &flam_on(12, 50, 0));
+    assert_eq!(out.iter().filter(|n| n.added).count(), notes.len() - 1);
+    assert_eq!(out.iter().filter(|n| !n.added).count(), notes.len());
+    assert!(expand_notes(&notes, 0.0, 8.0, None)
+        .iter()
+        .all(|n| !n.added));
+}
+
+#[test]
+fn with_humanize_on_a_note_and_its_grace_note_shift_alike_and_the_grace_never_ends_after_its_note_starts(
+) {
+    let mut notes = phrase();
+    // Notes just after the placement's start, so the edge stops some pairs.
+    notes.push(pitched(80, 0.1, 0.25));
+    notes.push(pitched(81, 0.12, 0.25));
+    let without = played(&notes, 8.0, None, &flam_on(*FLAM_TIME.end(), 50, 0));
+    for seed in 0..200 {
+        let mut p = every_amount_at_its_maximum(seed);
+        p.flam = flam_on(*FLAM_TIME.end(), 50, 0).flam;
+        let out = played(&notes, 8.0, None, &p);
+        for (g, n) in grace_pairs(&out) {
+            assert!(
+                g.offset + g.length_beats <= n.offset + 1e-6,
+                "seed {seed}: the grace note of {} sounds into it",
+                n.note
+            );
+            let (g0, n0) = grace_pairs(&without)
+                .into_iter()
+                .find(|(_, n0)| n0.source == n.source)
+                .unwrap();
+            let (dg, dn) = (g.offset - g0.offset, n.offset - n0.offset);
+            // Away from the placement's start the pair moves as one.
+            if g.offset > 0.0 {
+                assert!((dg - dn).abs() < 1e-5, "seed {seed}: {dg} against {dn}");
+            }
+        }
+    }
+}
+
+#[test]
+fn flam_after_strum_puts_each_grace_note_before_its_strummed_tone() {
+    let notes = chord_notes(&[(60, 1.0), (64, 1.0), (67, 1.0)]);
+    let mut p = strum_on(StrumDirection::Up, 30);
+    p.flam = flam_on(8, 50, 0).flam;
+    let out = played(&notes, 4.0, None, &p);
+    let step = 0.3 * QUARTER_STEP;
+    let time = 0.08 * QUARTER_STEP;
+    for (k, pitch) in [60u8, 64, 67].into_iter().enumerate() {
+        let grace = out.iter().find(|n| n.added && n.note == pitch).unwrap();
+        assert_starts(&[grace.offset], &[1.0 + k as f32 * step - time]);
+    }
+}
+
+#[test]
+fn with_flam_off_nothing_is_added() {
+    let notes = phrase();
+    let mut p = flam_on(12, 50, 0);
+    p.flam.enabled = false;
+    assert!(p.is_neutral());
+    p.velocity.enabled = true;
+    assert!(played(&notes, 8.0, None, &p).iter().all(|n| !n.added));
+}
+
+#[test]
+fn a_hundred_flam_builds_are_equal() {
+    let mut notes = phrase();
+    notes.extend(chord_notes(&[(70, 1.0), (74, 1.02), (77, 1.0)]));
+    let mut p = every_amount_at_its_maximum(4);
+    p.strum = strum_on(StrumDirection::Alternate, 20).strum;
+    p.flam = flam_on(16, 40, 0).flam;
+    let first = played(&notes, 8.0, None, &p);
+    for _ in 0..100 {
+        assert_eq!(played(&notes, 8.0, None, &p), first);
+    }
+}
+
+#[test]
+fn the_velocity_section_moves_grace_notes_around_the_written_notes_mean() {
+    let notes = written(&[40, 80]);
+    let mut p = flam_on(12, 50, 0);
+    p.velocity = Velocity {
+        enabled: true,
+        range: 0.0,
+        offset: 0,
+        centre: None,
+    };
+    let out = played(&notes, 4.0, None, &p);
+    // Range 0 puts every note on the centre: the mean of 40 and 80, not of the grace notes.
+    assert!(out.iter().all(|n| n.velocity == 60), "{out:?}");
+}
+
+#[test]
+fn the_played_notes_list_the_grace_notes_as_added() {
+    let mut clip = phrase_clip(flam_on(12, 50, 0));
+    clip.loop_end = 0.0;
+    let played = crate::played_notes(&clip, 4.0, 0);
+    // Every note but the one at beat 0, each before its written note's played start.
+    assert_eq!(played.added.len(), clip.notes.len() - 1);
+    for a in &played.added {
+        let n = clip.notes.iter().find(|n| n.note == a.pitch).unwrap();
+        assert_eq!(a.velocity, 50);
+        assert!((a.start + a.length - played.written[&n.id].start).abs() < 1e-6);
+    }
+    assert_eq!(played.written.len(), clip.notes.len());
+}
+
+#[test]
+fn flam_and_humanize_over_5000_notes_and_8_passes_keep_each_grace_note_directly_before_its_note() {
+    let notes: Vec<MidiNote> = (0..5000)
+        .map(|i| pitched(36 + (i % 60) as u8, 0.1 + i as f32 * 0.125, 0.1))
+        .collect();
+    let content = 0.1 + 5000.0 * 0.125;
+    let region = LoopRegion {
+        start: 0.0,
+        end: content,
+    };
+    let mut p = every_amount_at_its_maximum(9);
+    p.flam = flam_on(*FLAM_TIME.end(), 50, 0).flam;
+    let out = played(&notes, 8.0 * content, Some(region), &p);
+    let graces = out.iter().filter(|n| n.added).count();
+    assert!(graces > 5000 * 7, "{graces} grace notes");
+    for (i, g) in out.iter().enumerate().filter(|(_, g)| g.added) {
+        let n = &out[i + 1];
+        assert!(!n.added && (n.source, n.pass) == (g.source, g.pass));
+        // f32 rounding at offsets near 5,000 beats is under 1e-3.
+        assert!(g.offset + g.length_beats <= n.offset + 1e-3);
+    }
 }

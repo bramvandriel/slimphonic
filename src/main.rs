@@ -2490,7 +2490,7 @@ fn performed_expanded(
 /// How `clip`'s written notes play on pass `pass`, for the piano roll's played view: a window
 /// from content beat 0 to the loop end (the whole clip without a loop), performed as that
 /// pass, each written note's first occurrence by its id. A note the window does not play
-/// (one after the loop end) has none.
+/// (one after the loop end) has none. Every note the panel added in the window is listed too.
 fn played_notes(
     clip: &crate::midi_clip::MidiClip,
     beats_per_bar: f32,
@@ -2498,12 +2498,22 @@ fn played_notes(
 ) -> crate::midi_performance::PlayedNotes {
     let region = clip.loop_region();
     let window = region.map_or_else(|| clip.length_beats(beats_per_bar), |r| r.end);
-    let mut played = crate::midi_performance::PlayedNotes::new();
+    let mut played = crate::midi_performance::PlayedNotes::default();
     for n in performed_expanded(clip, 0.0, window, region, pass) {
+        if n.added {
+            played.added.push(crate::midi_performance::AddedNote {
+                start: n.offset,
+                length: n.length_beats,
+                pitch: n.note,
+                velocity: n.velocity,
+            });
+            continue;
+        }
         let Some(written) = clip.notes.get(n.source) else {
             continue;
         };
         played
+            .written
             .entry(written.id)
             .or_insert(crate::midi_performance::PlayedNote {
                 start: n.offset,

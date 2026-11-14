@@ -42,6 +42,14 @@ pub(crate) const CHORD_WINDOW: f32 = 0.25 * QUARTER_STEP;
 /// Strum's Speed: % of the 1/4 step each tone starts after the one before it.
 pub(crate) const STRUM_SPEED: RangeInclusive<u8> = 1..=50;
 pub(crate) const STRUM_SPEED_DEFAULT: u8 = 10;
+/// Flam's Time: % of the 1/4 step a grace note starts before its note.
+pub(crate) const FLAM_TIME: RangeInclusive<u8> = 4..=32;
+pub(crate) const FLAM_TIME_DEFAULT: u8 = 12;
+/// Flam's Grace level: % of its note's velocity a grace note plays at.
+pub(crate) const FLAM_LEVEL: RangeInclusive<u8> = 10..=90;
+pub(crate) const FLAM_LEVEL_DEFAULT: u8 = 50;
+/// Flam's Above: only notes with a velocity above it get a grace note (0: every note).
+pub(crate) const FLAM_ABOVE: RangeInclusive<u8> = 0..=127;
 /// The shortest a note a section moved or shortened may become, in beats (1/64 beat).
 pub(crate) const MIN_NOTE_BEATS: f32 = 1.0 / 64.0;
 
@@ -55,6 +63,7 @@ pub(crate) struct Performance {
     /// Each loop pass draws anew instead of repeating the first.
     pub(crate) vary_per_pass: bool,
     pub(crate) strum: Strum,
+    pub(crate) flam: Flam,
     pub(crate) humanize: Humanize,
     pub(crate) velocity: Velocity,
 }
@@ -113,6 +122,29 @@ impl StrumDirection {
 
     pub(crate) fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|d| d.id() == id)
+    }
+}
+
+/// Flam: a short, softer grace note just before each note, as a drummer plays a flam.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Flam {
+    pub(crate) enabled: bool,
+    /// Within [`FLAM_TIME`].
+    pub(crate) time: u8,
+    /// Within [`FLAM_LEVEL`].
+    pub(crate) level: u8,
+    /// Within [`FLAM_ABOVE`].
+    pub(crate) above: u8,
+}
+
+impl Default for Flam {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            time: FLAM_TIME_DEFAULT,
+            level: FLAM_LEVEL_DEFAULT,
+            above: 0,
+        }
     }
 }
 
@@ -189,6 +221,7 @@ impl Performance {
             seed: xorshift::mix(clip_id),
             vary_per_pass: false,
             strum: Strum::default(),
+            flam: Flam::default(),
             humanize: Humanize::default(),
             velocity: Velocity::default(),
         }
@@ -197,7 +230,10 @@ impl Performance {
     /// No note would change: the master switch is off, or every section is.
     pub(crate) fn is_neutral(&self) -> bool {
         !self.enabled
-            || (!self.strum.enabled && !self.velocity.enabled && self.humanize.is_neutral())
+            || (!self.strum.enabled
+                && !self.flam.enabled
+                && !self.velocity.enabled
+                && self.humanize.is_neutral())
     }
 
     /// Streams every value into `hasher`, floats by their bits. Destructured, so a new
@@ -208,10 +244,11 @@ impl Performance {
             seed,
             vary_per_pass,
             strum,
+            flam,
             humanize,
             velocity,
         } = self;
-        (enabled, seed, vary_per_pass, strum, humanize).hash(hasher);
+        (enabled, seed, vary_per_pass, strum, flam, humanize).hash(hasher);
         velocity.hash_into(hasher);
     }
 }
@@ -236,6 +273,7 @@ pub(crate) fn perform(
         window_len,
     };
     let expanded = strum(expanded, &edges, &performance.strum);
+    let expanded = flam(expanded, &performance.flam);
     let expanded = humanize(expanded, &dice, &edges, &performance.humanize);
     velocity(expanded, written, &performance.velocity)
 }
@@ -253,8 +291,31 @@ pub(crate) struct PlayedNote {
     pub(crate) tuning: Option<f32>,
 }
 
-/// Each written note's [`PlayedNote`], by note id; a note that does not play has none.
-pub(crate) type PlayedNotes = std::collections::HashMap<u64, PlayedNote>;
+/// What the piano roll's played view draws: each written note's [`PlayedNote`] and the notes
+/// the panel added.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PlayedNotes {
+    /// By note id; a note that does not play has none.
+    pub(crate) written: std::collections::HashMap<u64, PlayedNote>,
+    pub(crate) added: Vec<AddedNote>,
+}
+
+impl PlayedNotes {
+    /// How the written note `id` first plays.
+    pub(crate) fn get(&self, id: &u64) -> Option<&PlayedNote> {
+        self.written.get(id)
+    }
+}
+
+/// A note the panel added (`ExpandedNote::added`), as the played view draws it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AddedNote {
+    /// In content beats.
+    pub(crate) start: f32,
+    pub(crate) length: f32,
+    pub(crate) pitch: u8,
+    pub(crate) velocity: u8,
+}
 
 /// One random quantity a section draws: a note's draws of different kinds are independent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -441,10 +502,42 @@ fn strum(mut expanded: Vec<ExpandedNote>, edges: &Edges<'_>, section: &Strum) ->
     expanded
 }
 
+/// Flam: before each note louder than Above, a grace note of the same pitch, written note
+/// and pass, starting Time % of the 1/4 step earlier and ending where the note starts, at
+/// Level % of its velocity (rounded, at least 1), with the note's start expressions and no
+/// curves. A grace note that would start before the placement is dropped; its note plays.
+fn flam(expanded: Vec<ExpandedNote>, section: &Flam) -> Vec<ExpandedNote> {
+    if !section.enabled {
+        return expanded;
+    }
+    let time = f32::from(section.time) / 100.0 * QUARTER_STEP;
+    let level = f32::from(section.level) / 100.0;
+    let mut out = Vec::with_capacity(expanded.len() * 2);
+    // A grace note sits directly before its note; Humanize relies on it.
+    for n in expanded {
+        let start = n.offset - time;
+        if n.velocity > section.above && start >= 0.0 {
+            out.push(ExpandedNote {
+                offset: start,
+                length_beats: time,
+                velocity: (f32::from(n.velocity) * level).round().max(1.0) as u8,
+                expressions: n.expressions,
+                curves: Default::default(),
+                added: true,
+                ..n
+            });
+        }
+        out.push(n);
+    }
+    out
+}
+
 /// Humanize: each amount moves every note by its own draw times the amount, either way.
 /// Timing shifts the start, Length scales the length (both kept within the edges), Velocity
 /// and Release velocity add (kept to 1..=127 and 0..=127), Pan and Tuning shift the start
-/// value and every curve point of that expression.
+/// value and every curve point of that expression. An added note draws as its note (the
+/// draws key on the written note and pass), so a grace note moves with it; see
+/// [`keep_grace_notes_before_their_notes`]. Works in place, keeping the notes' order.
 fn humanize(
     mut expanded: Vec<ExpandedNote>,
     dice: &Dice,
@@ -455,12 +548,16 @@ fn humanize(
         return expanded;
     }
     let amount = |a: u8| f32::from(a);
+    let moves = section.timing > 0 || section.length > 0;
     for n in &mut expanded {
-        if section.timing > 0 || section.length > 0 {
+        if moves {
             let shift =
                 dice.value(n, Draw::Timing, 0) * amount(section.timing) / 100.0 * QUARTER_STEP;
-            let scale = 1.0 + dice.value(n, Draw::Length, 0) * amount(section.length) / 100.0;
-            n.length_beats *= scale;
+            // A grace note's length is Flam's Time, not a played length to vary.
+            if !n.added {
+                let scale = 1.0 + dice.value(n, Draw::Length, 0) * amount(section.length) / 100.0;
+                n.length_beats *= scale;
+            }
             let to = n.offset + shift;
             edges.place(n, to);
         }
@@ -496,7 +593,38 @@ fn humanize(
             }
         }
     }
+    if moves {
+        keep_grace_notes_before_their_notes(&mut expanded);
+    }
     expanded
+}
+
+/// After Humanize moved a pair the same way, the edges may still have stopped one and not
+/// the other (and a grace note shorter than [`MIN_NOTE_BEATS`] was lengthened to it): a
+/// grace note is cut to end where its note now starts, and dropped when under half the
+/// shortest Time is left. A grace note sounding on into its note would cut the note off on
+/// the same pitch. Each grace note's note is the next one ([`flam`]); one walk, in place.
+fn keep_grace_notes_before_their_notes(notes: &mut Vec<ExpandedNote>) {
+    let shortest = 0.5 * f32::from(*FLAM_TIME.start()) / 100.0 * QUARTER_STEP;
+    let mut kept = 0;
+    for i in 0..notes.len() {
+        if notes[i].added {
+            let (grace, note) = (&notes[i], &notes[i + 1]);
+            debug_assert!(
+                note.source == grace.source && note.pass == grace.pass && !note.added,
+                "a grace note sits directly before its note"
+            );
+            let room = note.offset - grace.offset;
+            if room < shortest {
+                continue;
+            }
+            notes[i].length_beats = notes[i].length_beats.min(room);
+        }
+        // Compacts the kept notes in order; `notes[i + 1]` is not touched yet.
+        notes.swap(kept, i);
+        kept += 1;
+    }
+    notes.truncate(kept);
 }
 
 /// `value` moved by `shift`, kept within `kind`'s range.

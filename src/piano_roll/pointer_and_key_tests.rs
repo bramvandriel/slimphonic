@@ -16,6 +16,8 @@ pub(super) struct Harness {
     screen: egui::Vec2,
     /// What the caller hands `draw_panel` as the played notes.
     pub(super) played: Option<crate::midi_performance::PlayedNotes>,
+    /// What the last frame painted.
+    pub(super) shapes: Vec<egui::epaint::ClippedShape>,
 }
 
 impl Harness {
@@ -35,6 +37,7 @@ impl Harness {
             escape_reported: false,
             screen,
             played: None,
+            shapes: Vec::new(),
         }
     }
 
@@ -51,7 +54,7 @@ impl Harness {
         let ons = &self.ons;
         let snap_enabled = &mut self.snap_enabled;
         let played = self.played.as_ref();
-        let _ = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+        let output = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 result = draw_panel(
@@ -75,6 +78,7 @@ impl Harness {
             });
             self.escape_reported = crate::app_tracks::EditorEscape::report_if_pressed(ctx);
         });
+        self.shapes = output.shapes;
         result
     }
 }

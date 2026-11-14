@@ -981,3 +981,34 @@ fn strum_values_survive_save_and_reopen_and_out_of_range_or_unknown_ones_warn_an
         assert_eq!(back.midi_library[0].performance.strum.speed, 1);
     });
 }
+
+#[test]
+fn flam_values_survive_save_and_reopen_and_out_of_range_ones_warn_and_clamp() {
+    crate::settings::with_temp_config_home(|| {
+        let (app, dir) = saved_with_performance("performance_flam", |clip| {
+            let f = &mut clip.performance.flam;
+            (f.enabled, f.time, f.level, f.above) = (true, 21, 35, 90);
+        });
+        let (back, msg) = reopened(&dir);
+        assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+        assert_eq!(
+            back.midi_library[0].performance,
+            app.midi_library[0].performance
+        );
+
+        let mut file = project::read(&dir.0).unwrap();
+        let flam = &mut file.midi_library[0].performance.as_mut().unwrap().flam;
+        (flam.time, flam.level, flam.above) = (2, 95, 200);
+        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
+        let (back, msg) = reopened(&dir);
+        for needle in [
+            "Flam time 2 clamped to 4",
+            "Flam level 95 clamped to 90",
+            "Flam above 200 clamped to 127",
+        ] {
+            assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
+        }
+        let f = back.midi_library[0].performance.flam;
+        assert_eq!((f.enabled, f.time, f.level, f.above), (true, 4, 90, 127));
+    });
+}

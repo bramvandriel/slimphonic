@@ -519,3 +519,31 @@ fn a_strummed_chord_reaches_the_song_build_with_shifted_starts_and_the_views_kee
         "the lane and the ghost notes show what is written"
     );
 }
+
+#[test]
+fn the_song_build_holds_the_grace_notes_and_the_views_do_not() {
+    use crate::midi_performance::QUARTER_STEP;
+    let (mut app, idx) = one_track(&[1.0, 2.0]);
+    let p = &mut app.midi_library[0].performance;
+    p.enabled = true;
+    p.flam.enabled = true;
+    p.flam.time = 20;
+    app.publish_midi_notes(4.0);
+    let mut played = starts(&app, idx);
+    played.sort_by(f32::total_cmp);
+    let before = 0.2 * QUARTER_STEP;
+    for (a, e) in played.iter().zip([1.0 - before, 1.0, 2.0 - before, 2.0]) {
+        assert!((a - e).abs() < 1e-5, "{played:?}");
+    }
+    assert_eq!(played.len(), 4, "{played:?}");
+    let shown: Vec<f32> =
+        crate::instance_notes(&app.tracks[idx].midi_instances[0], &app.midi_library, 4.0)
+            .iter()
+            .map(|n| n.start_beat)
+            .collect();
+    assert_eq!(
+        shown,
+        vec![1.0, 2.0],
+        "the lane and the ghost notes show what is written"
+    );
+}

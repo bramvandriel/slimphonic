@@ -16,7 +16,7 @@ use crate::midi_generator::schrittmacher::{
 };
 use crate::midi_generator::{steps, Generator, Phase};
 use crate::midi_performance::{
-    self, Humanize, MidiEffects, Performance, Strum, StrumDirection, Velocity,
+    self, Flam, Humanize, MidiEffects, Performance, Strum, StrumDirection, Velocity,
 };
 
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -685,6 +685,8 @@ pub struct PerformanceData {
     #[serde(default)]
     pub strum: StrumData,
     #[serde(default)]
+    pub flam: FlamData,
+    #[serde(default)]
     pub humanize: HumanizeData,
     pub velocity: VelocityData,
 }
@@ -713,6 +715,36 @@ fn strum_to_data(s: Strum) -> StrumData {
         enabled,
         direction: direction.id().to_string(),
         speed: speed.into(),
+    }
+}
+
+/// Mirrors `midi_performance::Flam`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct FlamData {
+    pub enabled: bool,
+    pub time: i32,
+    pub level: i32,
+    pub above: i32,
+}
+
+impl Default for FlamData {
+    fn default() -> Self {
+        flam_to_data(Flam::default())
+    }
+}
+
+fn flam_to_data(f: Flam) -> FlamData {
+    let Flam {
+        enabled,
+        time,
+        level,
+        above,
+    } = f;
+    FlamData {
+        enabled,
+        time: time.into(),
+        level: level.into(),
+        above: above.into(),
     }
 }
 
@@ -1753,6 +1785,7 @@ pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
         seed: p.seed,
         vary_per_pass: p.vary_per_pass,
         strum: strum_to_data(p.strum),
+        flam: flam_to_data(p.flam),
         humanize: HumanizeData {
             enabled: humanize_on,
             timing: timing.into(),
@@ -1841,11 +1874,35 @@ pub(crate) fn performance_from_data(
             warnings,
         ),
     };
+    let flam_what = |value: &str| format!("MIDI clip {clip:?}: Flam {value}");
+    let f = d.flam;
+    let flam = Flam {
+        enabled: f.enabled,
+        time: int_in(
+            f.time,
+            midi_performance::FLAM_TIME,
+            &flam_what("time"),
+            warnings,
+        ),
+        level: int_in(
+            f.level,
+            midi_performance::FLAM_LEVEL,
+            &flam_what("level"),
+            warnings,
+        ),
+        above: int_in(
+            f.above,
+            midi_performance::FLAM_ABOVE,
+            &flam_what("above"),
+            warnings,
+        ),
+    };
     Performance {
         enabled: d.enabled,
         seed: d.seed,
         vary_per_pass: d.vary_per_pass,
         strum,
+        flam,
         humanize,
         velocity: Velocity {
             enabled: v.enabled,

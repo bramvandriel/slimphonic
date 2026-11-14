@@ -1,6 +1,7 @@
 //! The note grid's played view: with the performance panel changing a clip's notes, each
 //! note's outline stays where it is written and its fill moves to where it plays
-//! (`midi_performance::PlayedNote`, built by the caller). Hit-testing never reads it.
+//! (`midi_performance::PlayedNote`, built by the caller); a note the panel added is a fill
+//! alone, half transparent. Hit-testing never reads it.
 
 use crate::midi_clip::{ExpressionValues, MidiNote};
 use crate::midi_performance::PlayedNote;
@@ -30,6 +31,15 @@ pub(super) fn note_shapes(outline: egui::Rect, played: Option<(f32, f32)>) -> No
         [egui::pos2(outline.left(), y), egui::pos2(left, y)]
     });
     NoteShapes { fill, join }
+}
+
+/// How much of a written note's fill an added note's keeps.
+pub(super) const ADDED_OPACITY: f32 = 0.5;
+
+/// An added note at `rect`: `fill` at [`ADDED_OPACITY`], no outline (it has no written note
+/// to edit).
+pub(super) fn added_note_shape(rect: egui::Rect, fill: egui::Color32) -> egui::Shape {
+    egui::Shape::rect_filled(rect, 2.0, fill.gamma_multiply(ADDED_OPACITY))
 }
 
 /// The hover text of a note whose played pan or tuning differs from what is written.
