@@ -618,61 +618,126 @@ unsafe fn el_get_event_body(this: *mut c_void, index: i32, out: *mut Event) -> T
         return K_INVALID_ARGUMENT;
     }
     let obj = &*(this as *mut EventListObj);
-    let Some(&QueuedNote {
-        offset,
-        channel,
-        note,
-        velocity,
-        is_on,
-        live,
-        ..
-    }) = obj.notes.get(index as usize)
-    else {
+    let Some(note) = obj.notes.get(index as usize) else {
         return K_INVALID_ARGUMENT;
     };
-    let channel = (channel & 0x0F) as i16;
-    let velocity = velocity.min(127) as f32 / 127.0;
-    let (event_type, data) = if is_on {
-        (
-            K_NOTE_ON_EVENT,
-            EventData::note_on(NoteOnEvent {
-                channel,
-                pitch: note as i16,
-                tuning: 0.0,
-                velocity,
-                length: 0,
-                note_id: -1,
-            }),
-        )
-    } else {
-        (
-            K_NOTE_OFF_EVENT,
-            EventData::note_off(NoteOffEvent {
-                channel,
-                pitch: note as i16,
-                velocity,
-                note_id: -1,
-                tuning: 0.0,
-            }),
-        )
-    };
-    let event = Event {
-        bus_index: 0,
-        sample_offset: offset as i32,
-        ppq_position: 0.0,
-        flags: if live { EVENT_FLAG_IS_LIVE } else { 0 },
-        event_type,
-        data,
-    };
-    std::ptr::write(out, event);
+    std::ptr::write(out, note.to_event());
     K_RESULT_OK
 }
+/// An input list: the plugin's output events go to a `NoteOutListObj`, and only a MIDI
+/// effect's `process` gets one.
 unsafe extern "C" fn el_add_event(_this: *mut c_void, _event: *mut Event) -> TResult {
-    // Plugin -> host direction only; `render` passes `output_events: null`.
-    // Known, accepted (2026-11-13): no VST3 plugin's output events (note-out) are captured, in
-    // process or sandboxed; only CLAP note-out reaches the app (`out_events_try_push`). Fix
-    // when a VST3 plugin someone uses sends notes.
     K_NOT_IMPLEMENTED
+}
+
+/// The one mapping between this host's notes and VST3's, both ways: a `TapEvent` (velocity
+/// 0..=127, the session's) and a VST3 `Event` (velocity 0..=1) meet in a `QueuedNote`.
+impl QueuedNote {
+    /// A note-on or note-off of the session as a queued note; any other event is `None`.
+    /// `seq` keeps same-offset events in the order given.
+    pub(super) fn from_tap(event: &crate::note_log::TapEvent, seq: u32) -> Option<Self> {
+        use crate::note_log::TapKind;
+        let is_on = match event.kind {
+            TapKind::NoteOn => true,
+            TapKind::NoteOff => false,
+            _ => return None,
+        };
+        Some(QueuedNote {
+            offset: event.offset_frames,
+            seq,
+            channel: event.channel & 0x0F,
+            note: event.key,
+            velocity: event.a.clamp(0.0, 127.0) as u8,
+            is_on,
+            live: false,
+        })
+    }
+
+    /// The session's event for this note, at its offset.
+    pub(super) fn to_tap(self) -> crate::note_log::TapEvent {
+        use crate::note_log::{TapEvent, TapKind};
+        let kind = if self.is_on {
+            TapKind::NoteOn
+        } else {
+            TapKind::NoteOff
+        };
+        TapEvent::new(
+            kind,
+            self.note,
+            self.channel,
+            self.velocity as f32,
+            self.offset,
+        )
+    }
+
+    /// The VST3 event `getEvent` copies out.
+    fn to_event(self) -> Event {
+        let channel = (self.channel & 0x0F) as i16;
+        let velocity = self.velocity.min(127) as f32 / 127.0;
+        let (event_type, data) = if self.is_on {
+            (
+                K_NOTE_ON_EVENT,
+                EventData::note_on(NoteOnEvent {
+                    channel,
+                    pitch: self.note as i16,
+                    tuning: 0.0,
+                    velocity,
+                    length: 0,
+                    note_id: -1,
+                }),
+            )
+        } else {
+            (
+                K_NOTE_OFF_EVENT,
+                EventData::note_off(NoteOffEvent {
+                    channel,
+                    pitch: self.note as i16,
+                    velocity,
+                    note_id: -1,
+                    tuning: 0.0,
+                }),
+            )
+        };
+        Event {
+            bus_index: 0,
+            sample_offset: self.offset as i32,
+            ppq_position: 0.0,
+            flags: if self.live { EVENT_FLAG_IS_LIVE } else { 0 },
+            event_type,
+            data,
+        }
+    }
+
+    /// A note-on or note-off a plugin sent on event bus 0, read back as `to_event` writes
+    /// one; any other event is `None`. Its offset is clamped to `0..=last_frame`. Never
+    /// live: `kIsLive` from a plugin is ignored.
+    fn from_event(event: &Event, last_frame: u32) -> Option<Self> {
+        if event.bus_index != 0 {
+            return None;
+        }
+        let bytes = event.data.bytes.as_ptr();
+        // SAFETY: both note structs fit the 24-byte union and are plain data.
+        let (is_on, channel, pitch, velocity) = match event.event_type {
+            K_NOTE_ON_EVENT => {
+                let e = unsafe { std::ptr::read_unaligned(bytes as *const NoteOnEvent) };
+                (true, e.channel, e.pitch, e.velocity)
+            }
+            K_NOTE_OFF_EVENT => {
+                let e = unsafe { std::ptr::read_unaligned(bytes as *const NoteOffEvent) };
+                (false, e.channel, e.pitch, e.velocity)
+            }
+            _ => return None,
+        };
+        Some(QueuedNote {
+            offset: (event.sample_offset.max(0) as u32).min(last_frame),
+            seq: 0,
+            channel: channel.clamp(0, 15) as u8,
+            note: pitch.clamp(0, 127) as u8,
+            velocity: (velocity.clamp(0.0, 1.0) * 127.0).round() as u8,
+            is_on,
+            live: false,
+        })
+    }
 }
 
 pub(super) static EVENT_LIST_VTBL: IEventListVtbl = IEventListVtbl {
@@ -682,6 +747,64 @@ pub(super) static EVENT_LIST_VTBL: IEventListVtbl = IEventListVtbl {
     get_event_count: el_get_event_count,
     get_event: el_get_event,
     add_event: el_add_event,
+};
+
+/// Host-implemented output `IEventList` (`ProcessData::outputEvents`) of an effect loaded as
+/// a MIDI effect: every note-on and note-off the plugin adds on event bus 0 goes into
+/// `notes` as the session's event; other events are accepted and dropped. `notes` is
+/// preallocated (or `NoteList::default()`, which refuses everything), so `add_event` never
+/// allocates; a full list counts what it refuses. Owned by the audio half, boxed so the
+/// pointer `process` hands out stays put.
+#[repr(C)]
+pub(super) struct NoteOutListObj {
+    vtbl: *const IEventListVtbl,
+    pub(super) notes: crate::note_log::NoteList,
+    /// The block's last frame; a later offset is clamped to it.
+    pub(super) last_frame: u32,
+}
+
+impl NoteOutListObj {
+    pub(super) fn new(notes: crate::note_log::NoteList) -> Self {
+        NoteOutListObj {
+            vtbl: &NOTE_OUT_LIST_VTBL,
+            notes,
+            last_frame: 0,
+        }
+    }
+
+    /// The pointer `ProcessData::outputEvents` takes.
+    pub(super) fn as_ptr(&mut self) -> *mut c_void {
+        self as *mut Self as *mut c_void
+    }
+}
+
+/// The plugin writes, never reads, an output list.
+unsafe extern "C" fn note_out_get_event_count(_this: *mut c_void) -> i32 {
+    0
+}
+unsafe extern "C" fn note_out_get_event(_this: *mut c_void, _: i32, _: *mut Event) -> TResult {
+    K_INVALID_ARGUMENT
+}
+unsafe extern "C" fn note_out_add_event(this: *mut c_void, event: *mut Event) -> TResult {
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if this.is_null() || event.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        let obj = &mut *(this as *mut NoteOutListObj);
+        if let Some(note) = QueuedNote::from_event(&*event, obj.last_frame) {
+            obj.notes.push(note.to_tap());
+        }
+        K_RESULT_OK
+    })
+}
+
+static NOTE_OUT_LIST_VTBL: IEventListVtbl = IEventListVtbl {
+    query_interface: el_query_interface,
+    add_ref: el_add_ref,
+    release: el_release,
+    get_event_count: note_out_get_event_count,
+    get_event: note_out_get_event,
+    add_event: note_out_add_event,
 };
 
 /// One audio half's two parameter lists, both sized at load: the host's
@@ -900,6 +1023,14 @@ pub(super) fn flush_params(
             ..Default::default()
         };
         events.notes.clear();
+        // A MIDI effect's event output is on, so its list is never null; what a zero-sample
+        // call sends is nobody's block and is dropped (an empty list refuses, never allocates).
+        let mut discard = NoteOutListObj::new(crate::note_log::NoteList::default());
+        let output_events = if core.input == BusKind::MidiEffect {
+            discard.as_ptr()
+        } else {
+            std::ptr::null_mut()
+        };
         let mut data = ProcessData {
             process_mode: 0,
             symbolic_sample_size: SAMPLE_SIZE_32,
@@ -911,7 +1042,7 @@ pub(super) fn flush_params(
             input_parameter_changes: std::ptr::null_mut(),
             output_parameter_changes: std::ptr::null_mut(),
             input_events: events as *mut EventListObj as *mut c_void,
-            output_events: std::ptr::null_mut(),
+            output_events,
             process_context: &mut ctx,
         };
         lists.attach(&mut data);

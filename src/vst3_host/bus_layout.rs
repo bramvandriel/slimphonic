@@ -33,7 +33,8 @@ pub(super) struct BusPlan {
     pub(super) main_in: u32,
     /// Channels (1 or 2) of the active sidechain input (bus 1, aux), or 0.
     pub(super) sidechain: u32,
-    /// 1 or 2: a mono output is duplicated to both channels.
+    /// 1 or 2: a mono output is duplicated to both channels. 0 only for a
+    /// MIDI effect with no audio output (`BusKind::MidiEffect`).
     pub(super) main_out: u32,
     /// Declared event bus counts.
     pub(super) event_in: u32,
@@ -42,6 +43,8 @@ pub(super) struct BusPlan {
     pub(super) arrangement_accepted: bool,
     /// Event input 0 is switched on (`activate_buses`).
     pub(super) event_in_on: bool,
+    /// Event output 0 is switched on: a MIDI effect's only (`activate_buses`).
+    pub(super) event_out_on: bool,
 }
 
 impl BusPlan {
@@ -50,7 +53,7 @@ impl BusPlan {
     pub(super) fn has_input(&self, kind: BusKind) -> bool {
         match kind {
             BusKind::Audio => self.main_in > 0,
-            BusKind::Event => self.event_in_on,
+            BusKind::Event | BusKind::MidiEffect => self.event_in_on,
         }
     }
 
@@ -151,7 +154,7 @@ unsafe fn current_channels(
 /// plugin's answer decides, a refusal only means we work with what it
 /// has. Inactive plugin, main thread. `Err` for a plugin the host can't
 /// serve (too many buses or channels, a main output that is neither mono
-/// nor stereo).
+/// nor stereo, no audio output unless it is a MIDI effect).
 pub(super) unsafe fn negotiate(
     component_obj: *mut c_void,
     processor_obj: *mut c_void,
@@ -169,7 +172,7 @@ pub(super) unsafe fn negotiate(
 
     let mut want_in: Vec<u64> = Vec::with_capacity(ins.len() + 1);
     for (i, bus) in ins.iter().enumerate() {
-        let wanted = if i == 0 && input == BusKind::Audio {
+        let wanted = if i == 0 && input != BusKind::Event {
             if bus.channels == 1 {
                 SPEAKER_ARR_MONO
             } else {
@@ -237,14 +240,16 @@ pub(super) unsafe fn negotiate(
     }
 
     let main_out = out_channels.first().copied().unwrap_or(0);
-    if !(1..=2).contains(&main_out) {
+    // A MIDI effect's audio is discarded, so it needs none.
+    let no_audio_out_allowed = input == BusKind::MidiEffect && out_channels.is_empty();
+    if !(1..=2).contains(&main_out) && !no_audio_out_allowed {
         return Err(format!(
             "plugin's main output bus isn't mono or stereo (channel_count={main_out})"
         ));
     }
     let usable = |c: u32| (1..=2).contains(&c);
     let main_in = match (input, in_channels.first()) {
-        (BusKind::Audio, Some(&c)) if usable(c) => c,
+        (BusKind::Audio | BusKind::MidiEffect, Some(&c)) if usable(c) => c,
         _ => 0,
     };
     let sidechain = match (input, in_channels.get(1), ins.get(1)) {
@@ -261,22 +266,26 @@ pub(super) unsafe fn negotiate(
         event_out: event_out as u32,
         arrangement_accepted: accepted,
         event_in_on: false,
+        event_out_on: false,
     })
 }
 
 /// Switches the buses on and off (`setupProcessing` has run; `setActive`
 /// has not): the main output, the main input and sidechain the host can
-/// feed, event input 0; everything else off. A refused main output fails
-/// the load; a refused input just stays unfed (it gets silence). Returns
-/// whether the event input is on (also kept in `plan.event_in_on`).
+/// feed, event input 0, and for a MIDI effect event output 0; everything
+/// else off. A refused main output fails the load; a refused input just
+/// stays unfed (it gets silence), a refused event output sends nothing.
+/// What took is kept in `plan.event_in_on` and `plan.event_out_on`.
 ///
 /// Deliberate for now (Bram 2026-10-18, no such plugins in use): extra audio
-/// outputs (multi-out drum plugins) are not mixed and event output is off;
-/// both would need routing for extra outputs and MIDI between plugins.
+/// outputs (multi-out drum plugins) are not mixed. Event output is on only
+/// for a MIDI effect (`BusKind::MidiEffect`, plan 2026-11-13): an
+/// instrument's or audio effect's notes have nowhere to go.
 pub(super) unsafe fn activate_buses(
     component_obj: *mut c_void,
     plan: &mut BusPlan,
-) -> Result<bool, String> {
+    kind: BusKind,
+) -> Result<(), String> {
     let vtbl = &*(*(component_obj as *const *const IComponentVtbl));
     let set = |media: i32, direction: i32, index: usize, on: bool| {
         (vtbl.activate_bus)(component_obj, media, direction, index as i32, on as u8) == K_RESULT_OK
@@ -306,10 +315,16 @@ pub(super) unsafe fn activate_buses(
         }
     }
     plan.event_in_on = event_in_on;
+    let mut event_out_on = false;
     for index in 0..plan.event_out as usize {
-        set(MEDIA_TYPE_EVENT, BUS_DIRECTION_OUTPUT, index, false);
+        let want = index == 0 && kind == BusKind::MidiEffect;
+        let ok = set(MEDIA_TYPE_EVENT, BUS_DIRECTION_OUTPUT, index, want);
+        if want {
+            event_out_on = ok;
+        }
     }
-    Ok(event_in_on)
+    plan.event_out_on = event_out_on;
+    Ok(())
 }
 
 /// Every declared bus's audio memory, allocated once. `AudioBusBuffers`
@@ -449,6 +464,9 @@ impl BusBuffers {
     /// After `process`: a channel the plugin flagged silent reads as
     /// silence whatever it left in the buffer.
     pub(super) fn finish_block(&mut self, frames: usize) {
+        if self.plan.main_out == 0 {
+            return;
+        }
         let flags = self.out_buses[0].silence_flags;
         let first = self.out_first[0];
         for c in 0..self.plan.main_out as usize {
@@ -458,8 +476,12 @@ impl BusBuffers {
         }
     }
 
-    /// The main output's channels (one or two).
+    /// The main output's channels (one or two; none for a MIDI effect
+    /// without an audio output).
     pub(super) fn main_out(&self) -> &[Vec<f32>] {
+        if self.plan.main_out == 0 {
+            return &[];
+        }
         let first = self.out_first[0];
         &self.out_chans[first..first + self.plan.main_out as usize]
     }

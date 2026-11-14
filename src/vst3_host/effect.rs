@@ -2,17 +2,52 @@
 
 use super::*;
 
-/// Loads `info` as an effect (`load_vst3` with its audio input bus).
+/// What an effect slot loads a VST3 plugin as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Vst3EffectRole {
+    /// An audio effect: an audio output is required, event output stays off.
+    #[default]
+    Audio,
+    /// A MIDI effect (a slot in a track's MIDI chain): it may have no audio
+    /// output (the buffer is then left untouched), and its event output 0 is
+    /// switched on, its notes handed back by `Effect::take_notes`.
+    #[cfg_attr(not(test), allow(dead_code))] // set by the MIDI chain's load, still to come
+    Midi,
+}
+
+/// Loads `info` as an audio effect (`load_vst3` with its audio input bus).
 pub fn instantiate(
     info: &Vst3PluginInfo,
     sample_rate: u32,
     max_block: usize,
     saved_state: Option<&Vst3SavedState>,
 ) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
+    instantiate_as(
+        info,
+        sample_rate,
+        max_block,
+        saved_state,
+        Vst3EffectRole::Audio,
+    )
+}
+
+/// Loads `info` as an effect in `role`.
+#[cfg_attr(not(test), allow(dead_code))] // the MIDI chain's load passes `Midi`, still to come
+pub fn instantiate_as(
+    info: &Vst3PluginInfo,
+    sample_rate: u32,
+    max_block: usize,
+    saved_state: Option<&Vst3SavedState>,
+    role: Vst3EffectRole,
+) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
+    let buses = match role {
+        Vst3EffectRole::Audio => BusKind::Audio,
+        Vst3EffectRole::Midi => BusKind::MidiEffect,
+    };
     // Held for the whole load; see `lock_module_entry`.
     let _vst3_entry_guard = crate::plugin_library::lock_module_entry();
     unsafe {
-        let loaded = load_vst3(info, sample_rate, max_block, saved_state, BusKind::Audio)?;
+        let loaded = load_vst3(info, sample_rate, max_block, saved_state, buses)?;
         let parts = loaded.finish(sample_rate, max_block);
         let effect = Vst3Effect::assemble(
             parts.core,
@@ -57,6 +92,11 @@ pub struct Vst3Effect {
     /// instrument's event-list type; sent when the plugin has an event
     /// input, then cleared. Allocated once.
     events: Box<EventListObj>,
+    /// A MIDI effect's output event list: the notes the last `process`
+    /// collected, for `take_notes`. Preallocated for a MIDI effect only (the
+    /// role is fixed at load, so a restart keeps it); handed to the plugin
+    /// only while its event output is on.
+    notes_out: Box<NoteOutListObj>,
     /// The notes sent and not yet ended: a plugin holding one does not
     /// sleep on a quiet input.
     held: crate::plugin_sleep::HeldNotes,
@@ -88,7 +128,13 @@ impl Vst3Effect {
         params: ParamMirror,
     ) -> Self {
         let buses = BusBuffers::new(&core.plan(), max_block);
+        let notes_out = if core.input == BusKind::MidiEffect {
+            crate::note_log::NoteList::preallocated()
+        } else {
+            crate::note_log::NoteList::default()
+        };
         Vst3Effect {
+            notes_out: Box::new(NoteOutListObj::new(notes_out)),
             gui,
             core,
             sample_rate: sample_rate as f64,
@@ -181,6 +227,13 @@ impl Vst3Effect {
         self.buses.plan().event_in_on
     }
 
+    /// Whether the plugin's event output is on (a MIDI effect that declares
+    /// one), whose notes `take_notes` hands back.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the MIDI chain stage, still to come
+    pub fn has_note_output(&self) -> bool {
+        self.buses.plan().event_out_on
+    }
+
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
         self.gui.take()
     }
@@ -220,36 +273,28 @@ impl Effect for Vst3Effect {
     /// bend or note expressions (the instrument's table is for its own
     /// GUI-learnt mapping), so those are not sent.
     fn set_notes(&mut self, notes: &[crate::note_log::TapEvent]) {
-        use crate::note_log::TapKind;
         self.events.notes.clear();
         if !self.buses.plan().event_in_on {
             return;
         }
         for (seq, event) in notes.iter().enumerate() {
-            let is_on = match event.kind {
-                TapKind::NoteOn => true,
-                TapKind::NoteOff => false,
-                _ => continue,
+            let Some(note) = QueuedNote::from_tap(event, seq as u32) else {
+                continue;
             };
             if self.events.notes.len() == self.events.notes.capacity() {
                 break;
             }
-            let channel = event.channel & 0x0F;
-            if is_on {
-                self.held.note_on(channel, event.key);
+            if note.is_on {
+                self.held.note_on(note.channel, note.note);
             } else {
-                self.held.note_off(channel, event.key);
+                self.held.note_off(note.channel, note.note);
             }
-            self.events.notes.push(QueuedNote {
-                offset: event.offset_frames,
-                seq: seq as u32,
-                channel,
-                note: event.key,
-                velocity: event.a.clamp(0.0, 127.0) as u8,
-                is_on,
-                live: false,
-            });
+            self.events.notes.push(note);
         }
+    }
+
+    fn take_notes(&mut self, out: &mut crate::note_log::NoteList) {
+        out.append_from(&mut self.notes_out.notes);
     }
 
     fn deliver_pending_params(&mut self) {
@@ -276,6 +321,8 @@ impl Effect for Vst3Effect {
         channels: usize,
         sample_rate: u32,
     ) {
+        // Only this call's notes are handed back.
+        self.notes_out.notes.clear();
         if channels == 0 {
             return;
         }
@@ -333,6 +380,14 @@ impl Effect for Vst3Effect {
         self.buses.feed_sidechain(sidechain, channels, frame_count);
 
         self.ctx.sample_rate = self.sample_rate;
+        // Output events only from a MIDI effect: an instrument's or audio
+        // effect's event output is off, and its list stays null as before.
+        let output_events = if self.buses.plan().event_out_on {
+            self.notes_out.last_frame = last_frame;
+            self.notes_out.as_ptr()
+        } else {
+            std::ptr::null_mut()
+        };
 
         let mut data = ProcessData {
             process_mode: 0,
@@ -345,7 +400,7 @@ impl Effect for Vst3Effect {
             input_parameter_changes: std::ptr::null_mut(),
             output_parameter_changes: std::ptr::null_mut(),
             input_events: self.events.as_mut() as *mut EventListObj as *mut c_void,
-            output_events: std::ptr::null_mut(),
+            output_events,
             process_context: &mut self.ctx,
         };
 
@@ -381,6 +436,10 @@ impl Effect for Vst3Effect {
             },
         );
 
+        // A MIDI effect without an audio output leaves the buffer as it was.
+        if self.buses.plan().main_out == 0 {
+            return;
+        }
         crate::plugin_channels::port_to_stream(
             self.buses.main_out(),
             buffer,

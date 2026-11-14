@@ -343,6 +343,14 @@ impl Vst3Core {
             vtbl: &EVENT_LIST_VTBL,
             notes: Vec::new(),
         };
+        // A MIDI effect's event output is on: a list, never null; the warm-up's notes are
+        // nobody's and dropped (an empty list refuses them).
+        let mut notes_out = NoteOutListObj::new(crate::note_log::NoteList::default());
+        let output_events = if self.input == BusKind::MidiEffect {
+            notes_out.as_ptr()
+        } else {
+            std::ptr::null_mut()
+        };
         // The `BusBuffers` are never read: they stay alive because `ProcessData`
         // holds raw pointers into them.
         struct Data(ProcessData, #[allow(dead_code)] BusBuffers, ParamChangesObj);
@@ -359,7 +367,7 @@ impl Vst3Core {
             input_parameter_changes: &mut param_changes as *mut ParamChangesObj as *mut c_void,
             output_parameter_changes: &mut output_changes as *mut ParamChangesObj as *mut c_void,
             input_events: &mut events as *mut EventListObj as *mut c_void,
-            output_events: std::ptr::null_mut(),
+            output_events,
             process_context: &mut ctx,
         };
         buses.attach(&mut process_data);

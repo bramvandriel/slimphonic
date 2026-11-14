@@ -154,7 +154,7 @@ impl Vst3Core {
                     }
                     if io_changed {
                         if let Err(message) =
-                            bus_layout::activate_buses(self.component_obj, &mut plan)
+                            bus_layout::activate_buses(self.component_obj, &mut plan, self.input)
                         {
                             eprintln!("[vst3] after an I/O change: {message}");
                             return false;

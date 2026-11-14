@@ -15,8 +15,8 @@ shared run loop and fd waker are described with CLAP in
 | `vst3_host/bus_layout.rs` | The VST3 bus model: `BusPlan` (`negotiate`, `activate_buses`) and preallocated `BusBuffers` handed to every `process`; the samples cross by `plugin_channels.rs`'s rule. |
 | `vst3_host/bus_tests.rs` | Test-only: the bus model against the fake plugin with configurable buses. |
 | `vst3_host/editor_tests.rs` | Test-only: the editor view's size, display scale, focus and keys against the fake plugin's view. |
-| `vst3_host/effect_notes_tests.rs` | Test-only: notes into a VST3 effect with an event input, against the fake plugin. |
-| `vst3_host/effect.rs` | `Vst3Effect`, the audio half of a hosted VST3 effect, and `instantiate`. |
+| `vst3_host/effect_notes_tests.rs` | Test-only: notes into a VST3 effect with an event input and back out of one loaded as a MIDI effect, against the fake plugin; the ignored bus-layout printer for a real `.vst3`. |
+| `vst3_host/effect.rs` | `Vst3Effect`, the audio half of a hosted VST3 effect, and `instantiate` / `instantiate_as` (`Vst3EffectRole`: audio or MIDI effect). |
 | `vst3_host/fake_plugin.rs` | Test-only: a VST3 plugin written in the test (combined or split, call log, failure injection), loaded via `load_from_factory`. |
 | `vst3_host/gui.rs` | `Vst3Gui`, the main-thread half: controller, view, and VST3's param adoption rule (`reconcile_with_controller`). |
 | `vst3_host/host_object_tests.rs` | Test-only: every host-implemented COM object exercised through its real vtable, with no plugin installed. |
@@ -33,7 +33,7 @@ shared run loop and fd waker are described with CLAP in
 | `vst3_host/param_info.rs` | How a VST3 parameter is presented: `control_meta`, `UnitNames`, and value text both ways from the controller. |
 | `vst3_host/param_presentation_tests.rs` | Test-only: step counts, lists, units, program changes, value text and the slot's Bypass against the fake plugin. |
 | `vst3_host/plugin_core.rs` | `Vst3Core`, the instance both halves share, its saved state (`Vst3SavedState`) and the audio-role `setProcessing`. |
-| `vst3_host/process_objects.rs` | The host objects `process()` gets: parameter changes, the event list, the in-memory state stream, the `ProcessContext`. |
+| `vst3_host/process_objects.rs` | The host objects `process()` gets: parameter changes, the input event list and a MIDI effect's output one (`NoteOutListObj`), the note mapping both ways (`QueuedNote`), the in-memory state stream, the `ProcessContext`. |
 | `vst3_host/restart.rs` | `restartComponent`, every flag, on the shared suspend handshake (`Vst3RestartHandoff`, `CycleResult`). |
 | `vst3_host/restart_tests.rs` | Test-only: `restartComponent` against the fake plugin, with no stream and through the engine; live against Surge XT. |
 | `vst3_host/scan.rs` | Bundle search paths (`scan_roots`), the scan, `Vst3PluginInfo` and the instrument rule (`is_instrument_class`). |
@@ -45,7 +45,7 @@ shared run loop and fd waker are described with CLAP in
 - **VST3** (`vst3_host.rs`, split into `vst3_host/`: `scan`, `load`,
   `plugin_core`, `process_objects`, `host_objects`, `gui`, `effect`,
   `instrument`, `bus_layout`, `restart`, `midi_map`, `param_info`, `key_map`, `module`,
-  `module_info`, `sleep`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses, latency and tail, a one-shot voice played from each note-on's frame, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, value text both ways, and an editor view (`IPlugView` with content-scale support, resizable or not, size constraints, a `resizeView` from inside `onSize`, keys consumed or not), loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
+  `module_info`, `sleep`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses (an event output echoing its input notes, `echo_times`), latency and tail, a one-shot voice played from each note-on's frame, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, value text both ways, and an editor view (`IPlugView` with content-scale support, resizable or not, size constraints, a `resizeView` from inside `onSize`, keys consumed or not), loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
   wrapper from `clap_host.rs` (COM/vtable ABI has nothing in common
   with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
   trait line above it, the param delivery (`param_mirror.rs`, which walks
@@ -67,7 +67,7 @@ shared run loop and fd waker are described with CLAP in
   the shared channel rule (`plugin_channels.rs`; `docs/plugin-hosting.md`,
   "Audio ports and channels"), main in/out, an aux second input (fed from the slot's
   sidechain source like CLAP's port) and event input 0 are activated,
-  the rest switched off, and `process` gets a preallocated real buffer
+  event output 0 too for a MIDI effect only, the rest switched off, and `process` gets a preallocated real buffer
   for every declared bus (inactive inputs silent and flagged, outputs
   scratch). Scan (`vst3_host/scan.rs`): `$VST3_PATH` (colon-separated) before
   `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` and the multiarch folder; a
@@ -311,6 +311,18 @@ XT Effects).
   sent (no controller map). A note wakes a sleeping plugin and a held one
   keeps it awake. Format-neutral part: `docs/plugin-hosting.md`, "Notes
   into an effect".
+- **Notes out of a MIDI effect.** Loaded as a MIDI effect (`instantiate_as` with
+  `Vst3EffectRole::Midi`, `BusKind::MidiEffect`; the MIDI chain's load sets it), a plugin may
+  have no audio output (the buffer is then left as it was) and its event output 0 is
+  switched on (`BusPlan::event_out_on`, `has_note_output`); an instrument or audio effect
+  keeps event output off and `outputEvents` null. `process` hands such a plugin a
+  `NoteOutListObj` whose `add_event` turns bus-0 note-ons and note-offs into `TapEvent`s
+  (`QueuedNote::from_event`, `to_tap`: the input mapping's inverse, offsets clamped to the
+  block, never live) in a preallocated `NoteList`, cleared at each `process` and read by
+  `Effect::take_notes`; a full list counts what it drops. The list belongs to the role, fixed
+  at load, so a restart keeps it; the warm-up and the zero-sample flush pass a discarding
+  one. `prints_the_bus_layout_of_the_vst3_named_by_the_environment` (ignored) prints a real
+  plugin's buses: `SLIMPHONIC_VST3_LAYOUT=<.vst3> cargo test prints_the_bus_layout -- --ignored --nocapture`.
 
 ## Testing
 

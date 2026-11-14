@@ -179,6 +179,11 @@ pub(super) struct FakeState {
     /// Record each block's parameter points and events in `blocks_seen`.
     pub record_midi: AtomicBool,
     pub blocks_seen: Mutex<Vec<BlockSeen>>,
+    /// Every `process` copies each input event, `echo_times` times, to the
+    /// host's `outputEvents` (when non-null; quiet or not, allocating
+    /// nothing), as an arpeggiator with an event output bus
+    /// (`FakeLayout::event_out`) sends notes. 0: echoes nothing.
+    pub echo_times: AtomicUsize,
     /// Appended to every parameter title.
     pub title_suffix: Mutex<String>,
     /// A third parameter (id 300) appears in the list.
@@ -888,6 +893,7 @@ unsafe extern "C" fn proc_set_processing(this: *mut c_void, on: TBool) -> TResul
 unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> TResult {
     let state = &obj(this, PROCESSOR_OFFSET).state;
     write_output_changes(state, &*data);
+    echo_events(state, &*data);
     if state.quiet.load(Ordering::Relaxed) {
         return 0;
     }
@@ -963,6 +969,26 @@ unsafe fn write_output_changes(state: &FakeState, d: &ProcessData) {
         let mut point_index = 0;
         if (queue_vtbl.add_point)(queue, offset, value, &mut point_index) != K_RESULT_OK {
             state.out_refused.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// `FakeState::echo_times`: every input event added to the output list
+/// that many times, as `getEvent` gave it.
+unsafe fn echo_events(state: &FakeState, d: &ProcessData) {
+    let times = state.echo_times.load(Ordering::Relaxed);
+    if times == 0 || d.input_events.is_null() || d.output_events.is_null() {
+        return;
+    }
+    let input = &**(d.input_events as *const *const IEventListVtbl);
+    let output = &**(d.output_events as *const *const IEventListVtbl);
+    for i in 0..(input.get_event_count)(d.input_events) {
+        let mut event: Event = std::mem::zeroed();
+        if (input.get_event)(d.input_events, i, &mut event) != K_RESULT_OK {
+            continue;
+        }
+        for _ in 0..times {
+            (output.add_event)(d.output_events, &mut event);
         }
     }
 }

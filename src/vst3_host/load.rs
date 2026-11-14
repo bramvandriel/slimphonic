@@ -7,12 +7,16 @@ use super::*;
 // Instantiation
 // ============================================================
 
-/// The input bus a class is brought up with: an effect's audio input
-/// (used only if stereo) or an instrument's event input.
+/// The buses a class is brought up with: an effect's audio input (used only
+/// if stereo), an instrument's event input, or a MIDI effect's.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum BusKind {
     Audio,
     Event,
+    /// An effect in a MIDI chain: its audio input like `Audio` (no sidechain), event input 0,
+    /// and event output 0 switched on; it may have no audio output at all. Only this kind's
+    /// event output is ever on.
+    MidiEffect,
 }
 
 /// A class `load_vst3` brought up to processing, before its `Vst3Core`
@@ -326,14 +330,10 @@ pub(super) unsafe fn load_from_factory(
         );
     }
 
-    let event_in_on = match bus_layout::activate_buses(component_obj, &mut plan) {
-        Ok(on) => on,
-        Err(message) => return Err(b.fail(&message)),
-    };
-    let has_input = match input {
-        BusKind::Audio => plan.main_in > 0,
-        BusKind::Event => event_in_on,
-    };
+    if let Err(message) = bus_layout::activate_buses(component_obj, &mut plan, input) {
+        return Err(b.fail(&message));
+    }
+    let has_input = plan.has_input(input);
     if (component_vtbl.set_active)(component_obj, 1) != K_RESULT_OK {
         return Err(b.fail("IComponent::setActive refused"));
     }
