@@ -98,6 +98,40 @@ fn a_carried_midi_slot_lights_only_an_instrument_row() {
     }
 }
 
+/// A Group with an instrument below it (`accepts_midi`) takes MIDI effects: a dragged MIDI
+/// effect and a carried MIDI slot light its row on either side; a Group of only audio tracks
+/// lights for neither.
+#[test]
+fn a_midi_effect_and_a_carried_midi_slot_light_a_group_with_instruments_and_not_one_without() {
+    let midi_effect = clap_plugin(&["note-effect"]);
+    let carried = DragPayload::EffectSlot {
+        from: crate::EffectChainId::TrackMidi(9),
+        slot_id: 1,
+        name: "X".into(),
+    };
+    for has_instruments in [true, false] {
+        let expected = has_instruments.then_some(RowDropTarget::WholeRow);
+        for on_lane in [false, true] {
+            assert_eq!(
+                row_drop_target(
+                    TrackKind::Group,
+                    has_instruments,
+                    &midi_effect,
+                    kind_of_drag(&midi_effect),
+                    on_lane
+                ),
+                expected,
+                "a MIDI effect, instruments {has_instruments}, lane side {on_lane}"
+            );
+        }
+        assert_eq!(
+            row_drop_target(TrackKind::Group, has_instruments, &carried, None, false),
+            expected,
+            "a carried MIDI slot, instruments {has_instruments}"
+        );
+    }
+}
+
 /// The row asks the user's kind, not the scan's: an instrument filed as an Effect lights
 /// every row an effect does, filed as a MIDI effect only an Instrument row.
 #[test]

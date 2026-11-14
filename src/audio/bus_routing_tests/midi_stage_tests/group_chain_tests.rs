@@ -414,7 +414,8 @@ fn the_parallel_graph_matches_the_serial_mix_bit_for_bit_with_a_group_chain_feed
             (0..12)
                 .map(|n| {
                     let pitch = 50 + ((seed * 7 + n * 3) % 30) as u8;
-                    placed(pitch, (n * 97) as u32 % 600, 60 + (n * 13) as u32)
+                    // Long enough that the switch-off below force-ends held keys.
+                    placed(pitch, (n * 97) as u32 % 600, 200 + (n * 37) as u32 % 400)
                 })
                 .collect(),
         );
@@ -445,4 +446,388 @@ fn the_parallel_graph_matches_the_serial_mix_bit_for_bit_with_a_group_chain_feed
             assert_eq!(digest(&rig), serial, "seed {seed} k {k}");
         }
     }
+}
+
+// ---- Held notes: a Group's force-ends reach every member, once ----
+
+/// Two members (`a` with `a_chain` of its own) holding the Group's written 60 as 72 through
+/// its transposer (the second slot a pass-through, so removing the first leaves a running
+/// chain), one block in.
+struct Holding {
+    a: Arc<TrackHandle>,
+    heard_a: Heard,
+    b: Arc<TrackHandle>,
+    heard_b: Heard,
+    group: Arc<TrackHandle>,
+    harness: MixHarness,
+    slot: Arc<EffectSlot>,
+    state: Arc<FakeState>,
+}
+
+fn group_holding_72(a_chain: &[Arc<EffectSlot>]) -> Holding {
+    let (state, slot) = fake_midi_fx(12, true);
+    let (a, heard_a) = tracked_track(1);
+    let (b, heard_b) = tracked_track(2);
+    a.midi_effects.edit(|s| s.extend(a_chain.iter().cloned()));
+    let group = group_of(&[&a, &b]);
+    group.set_midi_notes(vec![placed(60, 100, 24_000)]);
+    let missing = slot_of("Missing", Box::new(NoopEffect), Vec::new());
+    group
+        .midi_effects
+        .edit(|s| s.extend([slot.clone(), missing]));
+    let harness = playing(vec![a.clone(), b.clone(), group.clone()]);
+    harness.render_block();
+    assert_eq!(heard(&heard_b), [(72, true, 100)]);
+    Holding {
+        a,
+        heard_a,
+        b,
+        heard_b,
+        group,
+        harness,
+        slot,
+        state,
+    }
+}
+
+/// The note-offs `heard` got for `key`.
+fn offs_of(heard_by: &Heard, key: u8) -> Vec<(u8, bool, u32)> {
+    heard(heard_by)
+        .into_iter()
+        .filter(|&(k, on, _)| k == key && !on)
+        .collect()
+}
+
+#[test]
+fn a_transposed_group_note_held_on_two_members_gets_its_off_on_the_transposed_key_on_both_exactly_once(
+) {
+    type Action = fn(&Holding);
+    let actions: [(&str, Action); 6] = [
+        ("chain switched off", |h| {
+            h.group.midi_effects.set_enabled(false)
+        }),
+        ("slot bypassed", |h| h.slot.set_bypassed(true)),
+        ("slot removed", |h| {
+            h.group
+                .midi_effects
+                .edit(|s| s.retain(|x| x.id != h.slot.id))
+        }),
+        ("plugin restarted", |h| {
+            h.state.request_restart();
+            assert!(h.slot.service_restart(None).is_some());
+        }),
+        ("Stop", |h| {
+            h.harness.playing.store(false, Ordering::Relaxed);
+            h.harness.reset_generation.fetch_add(1, Ordering::Release);
+        }),
+        ("panic", |h| {
+            h.harness.panic_generation.fetch_add(1, Ordering::Release);
+        }),
+    ];
+    for (what, action) in actions {
+        let h = group_holding_72(&[]);
+        action(&h);
+        h.harness.render_block();
+        h.harness.render_block();
+        // A panic leaves the transport playing: the Group chases its written note again.
+        let chased = what == "panic";
+        let expected: &[u8] = if chased { &[72] } else { &[] };
+        for (member, notes) in [(&h.a, &h.heard_a), (&h.b, &h.heard_b)] {
+            assert_eq!(
+                offs_of(notes, 72),
+                [(72, false, 0)],
+                "{what}: one off at frame 0"
+            );
+            assert_eq!(sounding(notes), expected, "{what}: nothing hangs");
+            assert_eq!(member.midi_held.group_holds(0, 72), chased, "{what}");
+        }
+        assert_eq!(h.group.midi_held.chain_holds(0, 72), chased, "{what}");
+    }
+}
+
+#[test]
+fn a_member_with_its_own_chain_sees_the_groups_forced_off_through_it_and_its_held_keys_end_clean() {
+    let h = group_holding_72(&[transposer(7)]);
+    assert_eq!(heard(&h.heard_a), [(79, true, 100)]);
+    assert!(h.a.midi_held.chain_holds(0, 79));
+    h.group.midi_effects.set_enabled(false);
+    h.harness.render_block();
+    h.harness.render_block();
+    assert_eq!(
+        offs_of(&h.heard_a, 79),
+        [(79, false, 0)],
+        "through its own chain"
+    );
+    assert!(sounding(&h.heard_a).is_empty());
+    assert!(!h.a.midi_held.chain_holds(0, 79));
+    assert!(!h.a.midi_held.group_holds(0, 72));
+    assert_eq!(offs_of(&h.heard_b, 72), [(72, false, 0)]);
+}
+
+#[test]
+fn a_force_end_due_while_the_group_pre_pass_cannot_run_is_sent_in_the_next_block_that_can() {
+    let h = group_holding_72(&[]);
+    h.group.midi_effects.set_enabled(false);
+    {
+        let _busy = h.group.instrument_mutex_for_test().lock_for_test();
+        h.harness.render_block();
+    }
+    for notes in [&h.heard_a, &h.heard_b] {
+        assert_eq!(
+            heard(notes),
+            [(72, true, 100)],
+            "nothing while the pass cannot run"
+        );
+    }
+    assert!(
+        h.group.midi_held.chain_holds(0, 72),
+        "the bit stays meanwhile"
+    );
+    h.harness.render_block();
+    for notes in [&h.heard_a, &h.heard_b] {
+        assert_eq!(heard(notes), [(72, true, 100), (72, false, 0)]);
+    }
+}
+
+#[test]
+fn a_member_moved_out_of_the_group_while_a_group_note_sounds_on_it_gets_that_notes_off_once() {
+    let h = group_holding_72(&[]);
+    h.a.set_note_group(None);
+    h.harness
+        .publish_tracks(vec![h.a.clone(), h.b.clone(), h.group.clone()]);
+    h.harness.render_block();
+    assert_eq!(heard(&h.heard_a), [(72, true, 100), (72, false, 0)]);
+    assert_eq!(
+        heard(&h.heard_b),
+        [(72, true, 100)],
+        "still held on the member"
+    );
+    h.group.midi_effects.set_enabled(false);
+    h.harness.render_block();
+    h.harness.render_block();
+    assert_eq!(offs_of(&h.heard_a, 72).len(), 1, "no second off");
+    assert_eq!(offs_of(&h.heard_b, 72), [(72, false, 0)]);
+}
+
+#[test]
+fn a_member_whose_instrument_is_swapped_gets_no_stale_off_from_the_group_later() {
+    let h = group_holding_72(&[]);
+    let new = Heard::default();
+    h.a.set_instrument(Some(Box::new(LiveTrackingInstrument {
+        heard: new.clone(),
+    })));
+    h.harness.render_block();
+    assert!(!h.a.midi_held.group_holds(0, 72), "forgotten");
+    h.group.midi_effects.set_enabled(false);
+    h.harness.render_block();
+    h.harness.render_block();
+    assert!(
+        heard(&new).is_empty(),
+        "the new instrument never had the note"
+    );
+    assert_eq!(offs_of(&h.heard_b, 72), [(72, false, 0)]);
+}
+
+#[test]
+fn a_muted_member_ends_the_groups_keys_it_holds_and_takes_no_later_off() {
+    let h = group_holding_72(&[]);
+    h.a.set_muted(true);
+    h.harness.render_block();
+    assert_eq!(heard(&h.heard_a), [(72, true, 100), (72, false, 0)]);
+    h.group.midi_effects.set_enabled(false);
+    h.a.set_muted(false);
+    h.harness.render_block();
+    h.harness.render_block();
+    assert_eq!(offs_of(&h.heard_a, 72).len(), 1);
+    assert_eq!(offs_of(&h.heard_b, 72), [(72, false, 0)]);
+}
+
+#[test]
+fn nothing_is_forced_on_the_members_at_a_loop_wrap_or_a_seek_while_a_group_key_is_held() {
+    let (a, notes) = tracked_track(1);
+    let group = group_of(&[&a]);
+    group.midi_effects.edit(|s| s.push(transposer(12)));
+    let harness = playing(vec![a.clone(), group.clone()]);
+    harness.song_end_beats.set(16.0);
+    harness.loop_range.store(0.0, 0.05);
+    group.note_on(64, 90);
+    let mut wrapped = false;
+    for _ in 0..12 {
+        let before = harness.playhead_samples.load(Ordering::Relaxed);
+        harness.render_block();
+        wrapped |= harness.playhead_samples.load(Ordering::Relaxed) < before + BLOCK as u64;
+    }
+    assert!(wrapped, "the loop wrapped");
+    harness.post_seek(0.02);
+    for _ in 0..3 {
+        harness.render_block();
+    }
+    assert_eq!(sounding(&notes), [76], "the key sounds on");
+    assert!(heard(&notes).iter().all(|&(_, on, _)| on), "no off at all");
+    assert!(a.midi_held.group_holds(0, 76));
+}
+
+// ---- Latency: the Group's chain counts as each member's ----
+
+#[test]
+fn the_groups_chain_of_64_samples_raises_each_members_own_latency_by_64_the_groups_by_none_and_a_frozen_members_by_none(
+) {
+    let (a, _) = tracked_track(1);
+    let (b, _) = tracked_track(2);
+    let (frozen, _) = tracked_track(3);
+    a.instrument_latency.store(10, Ordering::Relaxed);
+    let group = group_of(&[&a, &b, &frozen]);
+    let frames = 4 * BLOCK;
+    let buffer = Arc::new(AudioBuffer {
+        samples: vec![0.0; frames * 2],
+        frames,
+    });
+    frozen.set_frozen(Some(FrozenAudio::new(buffer, 0, TapPoint::Dry)));
+    let harness = playing(vec![a.clone(), b.clone(), frozen.clone(), group.clone()]);
+    harness.render_block();
+    assert_eq!((a.own_latency(), b.own_latency()), (10, 0));
+    group.midi_effects.edit(|s| s.push(note_delay_slot()));
+    harness.render_block();
+    assert_eq!(a.own_latency(), 10 + 64);
+    assert_eq!(b.own_latency(), 64);
+    assert_eq!(b.group_midi_latency(), 64, "what the member's cache shows");
+    assert_eq!(
+        group.own_latency(),
+        0,
+        "the Group's own audio is not delayed"
+    );
+    assert_eq!(frozen.own_latency(), 0, "the file holds it");
+}
+
+/// The Group's clip at frame 100 through a MIDI effect that delays it 64 frames and says so,
+/// and a track outside the Group with the same note: each, heard alone, starts at frame 164.
+#[test]
+fn two_members_behind_a_latent_group_chain_stay_sample_aligned_with_a_track_outside_the_group() {
+    let arrival = |audible: u64| {
+        let a = tone_track(1, Vec::new(), &[]);
+        let b = tone_track(2, Vec::new(), &[]);
+        let outside = tone_track(3, vec![placed(60, 100, 2000)], &[]);
+        let group = group_of(&[&a, &b]);
+        group.set_midi_notes(vec![placed(60, 100, 2000)]);
+        group.midi_effects.edit(|s| s.push(note_delay_slot()));
+        for track in [&a, &b, &outside] {
+            track.set_muted(track.id() != audible);
+        }
+        let harness = playing(vec![a, b, outside, group]);
+        onset(&harness.render_block())
+    };
+    assert_eq!(arrival(1), Some(100 + 64), "the first member");
+    assert_eq!(arrival(2), Some(100 + 64), "the second member");
+    assert_eq!(arrival(3), Some(100 + 64), "compensated to match");
+}
+
+// ---- A Group clip whose "MIDI effects" box is off ----
+
+#[test]
+fn a_group_clip_with_its_midi_effects_off_reaches_the_members_as_written_and_the_next_clip_goes_through_both_chains(
+) {
+    let (a, heard_a) = tracked_track(1);
+    let (b, heard_b) = tracked_track(2);
+    a.midi_effects.edit(|s| s.push(transposer(7)));
+    let group = group_of(&[&a, &b]);
+    group.set_midi_notes(vec![bypassing(60, 100, 80), placed(62, 200, 40)]);
+    group.midi_effects.edit(|s| s.push(transposer(12)));
+    playing(vec![a, b, group]).render_block();
+    assert_eq!(
+        heard(&heard_a),
+        [
+            (60, true, 100),
+            (60, false, 180),
+            (81, true, 200),
+            (81, false, 240)
+        ]
+    );
+    assert_eq!(
+        heard(&heard_b),
+        [
+            (60, true, 100),
+            (60, false, 180),
+            (74, true, 200),
+            (74, false, 240)
+        ]
+    );
+}
+
+// ---- Lit keys and a Groovebox Play ----
+
+#[test]
+fn a_groups_clip_lights_the_keys_its_members_play() {
+    let (a, _) = tracked_track(1);
+    let (b, _) = tracked_track(2);
+    let group = group_of(&[&a, &b]);
+    group.set_midi_notes(vec![placed(60, 100, 300)]);
+    group.midi_effects.edit(|s| s.push(transposer(12)));
+    let harness = playing(vec![a.clone(), b.clone(), group]);
+    harness.render_block();
+    for member in [&a, &b] {
+        assert!(member.is_note_active(72), "lit while it sounds");
+        assert!(!member.is_note_active(60));
+    }
+    harness.render_block();
+    for member in [&a, &b] {
+        assert!(!member.is_note_active(72), "dark after its off");
+    }
+}
+
+#[test]
+fn a_member_a_groovebox_play_has_taken_plays_none_of_the_groups_chain_output_and_the_other_does() {
+    let (a, heard_a) = tracked_track(1);
+    let (b, heard_b) = tracked_track(2);
+    let group = group_of(&[&a, &b]);
+    group.set_midi_notes(vec![placed(60, 100, 80)]);
+    group.midi_effects.edit(|s| s.push(transposer(12)));
+    a.set_group_notes_withheld(true);
+    playing(vec![a, b, group]).render_block();
+    assert!(heard(&heard_a).is_empty(), "taken by the Play");
+    assert_eq!(heard(&heard_b), [(72, true, 100), (72, false, 180)]);
+}
+
+#[test]
+fn the_group_pre_pass_allocates_nothing_while_it_force_ends_notes_on_its_members() {
+    // Long notes held through bypass toggles, chain switch-offs and a member's mute.
+    let notes = (0..40)
+        .map(|b| placed(40 + b as u8, (b * 5 * BLOCK + 10) as u32, 4 * BLOCK as u32))
+        .collect();
+    let slot = transposer(12);
+    let members: Vec<_> = (1..=2)
+        .map(|id| tone_track(id, Vec::new(), &[transposer(-5)]))
+        .collect();
+    let group = group_of(&members.iter().collect::<Vec<_>>());
+    group.set_midi_notes(notes);
+    group
+        .midi_effects
+        .edit(|s| s.extend([slot.clone(), transposer(1)]));
+    let mut tracks = members.clone();
+    tracks.push(group.clone());
+    let harness = playing(tracks);
+    let mut scratch = BlockScratch::new(BLOCK);
+    for _ in 0..8 {
+        harness.render_into(&mut scratch);
+    }
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for block in 0..150 {
+        match block % 30 {
+            3 => slot.set_bypassed(true),
+            9 => slot.set_bypassed(false),
+            15 => members[0].set_muted(true),
+            18 => members[0].set_muted(false),
+            21 => group.midi_effects.set_enabled(false),
+            27 => group.midi_effects.set_enabled(true),
+            _ => {}
+        }
+        harness.render_into(&mut scratch);
+    }
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after, "(allocations, frees) over 150 blocks");
 }

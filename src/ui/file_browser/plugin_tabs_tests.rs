@@ -405,6 +405,63 @@ fn a_double_click_on_a_midi_effect_appends_it_to_the_selected_tracks_midi_effect
     });
 }
 
+/// A double-click on a MIDI effect adds it to a selected Group's MIDI chain when the Group
+/// has an instrument below it; a Group of only audio tracks refuses it and says why.
+#[test]
+fn a_double_click_on_a_midi_effect_adds_it_to_the_selected_groups_midi_chain() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        // A real Delay, filed as a MIDI effect, so the load succeeds.
+        let path = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+        let mut info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled plugin scans")
+            .remove(0);
+        info.features.push("note-effect".into());
+        let arp = AnyPluginInfo::from_arc(Arc::new(info));
+        let name = arp.name().to_string();
+        app.available_plugins = vec![arp];
+        app.left_tab = LeftTab::Effects;
+        let group_of = |app: &mut SlimphonicApp, kind: Option<crate::InstrumentKind>| {
+            let idx = match kind {
+                Some(kind) => app.add_track(kind),
+                None => app.add_empty_instrument_track(),
+            };
+            let id = app.tracks[idx].id;
+            let group = app.group_tracks(&[id]).expect("grouped");
+            app.tracks.iter().position(|t| t.id == group).unwrap()
+        };
+
+        let with_instrument = group_of(&mut app, None);
+        app.select_track(with_instrument);
+        let track = app.tracks[with_instrument].track.clone();
+        let steps = app.undo.undo_stack.len();
+        double_click_row(&mut app, &ctx, &name);
+        assert_eq!(
+            track.midi_effects.snapshot().len(),
+            1,
+            "on the Group's MIDI chain"
+        );
+        assert!(
+            track.effects.snapshot().is_empty(),
+            "not on its audio chain"
+        );
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
+
+        let audio_only = group_of(&mut app, Some(crate::InstrumentKind::Sample));
+        app.select_track(audio_only);
+        let track = app.tracks[audio_only].track.clone();
+        let group_name = app.tracks[audio_only].name.clone();
+        double_click_row(&mut app, &ctx, &name);
+        assert!(track.midi_effects.snapshot().is_empty(), "nothing added");
+        let msg = app.status.text().unwrap_or_default().to_string();
+        assert_eq!(
+            msg,
+            format!("{group_name} has no instruments below it: it takes no MIDI effects")
+        );
+    });
+}
+
 /// The committed Arpeggiatore as the app's scan reports it.
 fn bundled_arpeggiatore() -> AnyPluginInfo {
     let path = crate::plugin_library::bundled_clap("slimphonic_arpeggiatore", "arpeggiatore.clap");

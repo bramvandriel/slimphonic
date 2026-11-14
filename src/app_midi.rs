@@ -333,6 +333,14 @@ impl SlimphonicApp {
     pub(crate) fn publish_midi_notes(&self, beats_per_bar: f32) {
         // The swing the notes get below, for a bundled note effect that swings its own.
         crate::clap_host::publish_song_swing(*self.swing);
+        // The instruments a Groovebox Play has taken play none of their Group's MIDI chain
+        // output either: the Group's clips are in it (`clip_destinations_left`).
+        let taken = self.pattern_taken_instruments();
+        for track in &self.tracks {
+            track
+                .track
+                .set_group_notes_withheld(taken.contains(&track.id));
+        }
         let mut play = self.groovebox_play_notes();
         let live = !self.takes.midi_takes.is_empty()
             || self.groovebox_play.is_some()

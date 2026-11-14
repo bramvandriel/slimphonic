@@ -176,6 +176,7 @@ fn the_missing_slot_and_track_name_show_the_warning_and_reason() {
                     false,
                     &[],
                     None,
+                    None,
                 );
             });
         });

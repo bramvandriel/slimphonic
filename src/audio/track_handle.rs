@@ -298,6 +298,15 @@ pub struct TrackHandle {
     /// the pre-pass before any track renders (`track_mix::run_group_chains`), read by each
     /// member instrument, which plays them as its own. Allocated once at `NOTE_LOG_ROOM`.
     pub(super) group_out: Stamped<crate::note_log::TapEvent>,
+    /// The latency of the MIDI chain of the Group whose output this instrument plays (0: none),
+    /// and whether this track is such a Group: written by `plan_routing` each block, read by
+    /// `instrument_latency_in_use` (the Group's chain delays its members' notes, not its own
+    /// audio).
+    group_midi_latency: AtomicU32,
+    feeds_note_members: AtomicBool,
+    /// Set by the GUI while a Groovebox Play has taken this instrument: it plays none of its
+    /// Group's chain output, as it plays none of the Group's clips without a chain.
+    group_notes_withheld: AtomicBool,
     /// How many effect slots take this track as their MIDI source, kept by
     /// the GUI (`SlimphonicApp::sync_midi_inputs`); the note log is written
     /// only while it is above zero.
@@ -527,6 +536,9 @@ impl TrackHandle {
             sidechain_tap: Stamped::new(crate::effects::MAX_BLOCK_FRAMES * 2),
             note_out: Stamped::new(crate::note_log::NOTE_LOG_ROOM),
             group_out: Stamped::new(crate::note_log::NOTE_LOG_ROOM),
+            group_midi_latency: AtomicU32::new(0),
+            feeds_note_members: AtomicBool::new(false),
+            group_notes_withheld: AtomicBool::new(false),
             note_listeners: AtomicU32::new(0),
             last_cost_ns: AtomicU32::new(0),
             process_on_caller: AtomicBool::new(false),
@@ -640,13 +652,57 @@ impl TrackHandle {
 
     /// The instrument's latency as compensation counts it, the MIDI effects' included (their
     /// notes reach the instrument that much later): a frozen track plays a file with none.
+    /// A member of a Group adds the Group's MIDI chain; the Group adds its own to nothing.
     pub(super) fn instrument_latency_in_use(&self) -> u32 {
-        match self.frozen_mode() {
-            FROZEN_NONE => self
-                .instrument_latency()
-                .saturating_add(self.midi_effects.total_latency_samples()),
-            _ => 0,
+        if self.frozen_mode() != FROZEN_NONE {
+            return 0;
         }
+        let own_midi = if self.feeds_note_members.load(Ordering::Relaxed) {
+            0
+        } else {
+            self.midi_effects.total_latency_samples()
+        };
+        self.instrument_latency()
+            .saturating_add(own_midi)
+            .saturating_add(self.group_midi_latency.load(Ordering::Relaxed))
+    }
+
+    /// `plan_routing`, each block: the latency of the MIDI chain of the Group whose output this
+    /// instrument plays (0: none), and whether this track is a Group some instrument plays.
+    pub(super) fn set_note_link(&self, group_midi_latency: u32, feeds_members: bool) {
+        self.group_midi_latency
+            .store(group_midi_latency, Ordering::Relaxed);
+        self.feeds_note_members
+            .store(feeds_members, Ordering::Relaxed);
+    }
+
+    /// Tests: the latency of the Group's MIDI chain this instrument plays behind, as the last
+    /// block found it (0: none): what its own latency includes for it.
+    #[cfg(test)]
+    pub(super) fn group_midi_latency(&self) -> u32 {
+        self.group_midi_latency.load(Ordering::Relaxed)
+    }
+
+    /// GUI: whether a Groovebox Play has taken this instrument, so it plays none of its Group's
+    /// MIDI chain output (`SlimphonicApp::publish_midi_notes`).
+    pub fn set_group_notes_withheld(&self, withheld: bool) {
+        self.group_notes_withheld.store(withheld, Ordering::Relaxed);
+    }
+
+    pub(crate) fn group_notes_withheld(&self) -> bool {
+        self.group_notes_withheld.load(Ordering::Relaxed)
+    }
+
+    /// Ends the keys this instrument holds from its Group's output: an off at frame 0 for
+    /// each into `instrument` (`None`: only forgotten, what reached it ends another way) and
+    /// its lit key cleared. The caller holds `instrument`.
+    pub(super) fn end_group_keys(&self, mut instrument: Option<&mut dyn Instrument>) {
+        self.midi_held.end_group_keys(|channel, key| {
+            if let Some(instrument) = instrument.as_deref_mut() {
+                crate::note_log::TapEvent::release(channel, key).replay(instrument, false);
+            }
+            self.mark_note_off(key);
+        });
     }
 
     /// What this track adds on its own to the latency of its path: the

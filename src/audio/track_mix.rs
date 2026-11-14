@@ -1,6 +1,7 @@
 //! Rendering the tracks and the master stage of one block.
 
 use super::*;
+use crate::note_log::{TapEvent, TapKind};
 
 /// Renders every track in `plan_routing`'s order, then does what needs the
 /// finished tracks: the sum into Master and the render's stems.
@@ -224,7 +225,7 @@ pub(super) struct GraphCtx<'a> {
 fn catch_up(
     track: &TrackHandle,
     clock: &BlockClock,
-    scratch_log: &mut Vec<crate::note_log::TapEvent>,
+    scratch_log: &mut Vec<TapEvent>,
     note_source: bool,
 ) {
     // A pending Stop/shutdown reset, acknowledged even by a muted
@@ -378,9 +379,12 @@ fn run_group_chain(g: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     track
         .midi_held
         .note_block(&track.midi_effects, runs, clock.transport.block_serial);
-    // The keys the chain's output holds are not ended on the members yet: the Group has no
-    // instrument of its own to send the offs to.
-    track.midi_held.service(None, None);
+    // A force-end due (this block's, or one held back by a block this pass could not run)
+    // goes to the members as ordinary offs at frame 0, ahead of the block's notes: each member
+    // plays `group_out` once, and passes an off only for a key it holds from the Group
+    // (`HeldNotes::admits_from_group`), so every member gets each off once.
+    let dropped = track.midi_held.service(None, Some(&mut out));
+    DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
     let mut feed = |sink: &mut dyn Instrument| {
         feed_track_notes(track, ctx, sink, true, clock.seeked, note_offs, note_ons);
     };
@@ -464,8 +468,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // A Group some instrument takes its notes from: they ran in the pre-pass, so nothing here
     // feeds them, runs its MIDI chain or drains its live keys again.
     let feeds = ctx.feeds_members[i];
-    // The Group whose chain output this instrument plays as its own.
-    let group = ctx.note_group[i];
+    // The Group whose chain output this instrument plays as its own; none while a Groovebox
+    // Play has taken it.
+    let group = ctx.note_group[i].filter(|_| !track.group_notes_withheld());
     catch_up(track, clock, note_scratch, feeds);
     if track.muted.load(Ordering::Relaxed)
         && !(rendering && shared.render.forces_unmuted(track.id()))
@@ -511,13 +516,22 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             track.midi_effects.idle_block(panic_generation);
             track.midi_stage_skipped();
         }
-        if !feeds && track.midi_held.needs_service() {
+        if !feeds && (track.midi_held.needs_service() || track.midi_held.holds_group_keys()) {
             if let Ok(mut slot) = track.instrument.try_lock_audio() {
                 let dropped = track.midi_held.service(
                     slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
                     None,
                 );
                 DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
+                // The keys its Group's output holds here end too, since a muted member takes
+                // none of the Group's offs: straight to the instrument, or, behind a chain of
+                // its own, through the force-end of that chain's keys just above.
+                let direct = !midi_stage::runs(&track.midi_effects);
+                track.end_group_keys(
+                    slot.as_mut()
+                        .filter(|_| direct)
+                        .map(|i| i.as_mut() as &mut dyn Instrument),
+                );
             }
         }
         // Its buffers keep last block's stamp, so no reader takes them.
@@ -601,17 +615,39 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         if feeds {
             return;
         }
+        // `live`: these notes reach the instrument (not only the log), which then holds the
+        // Group's keys. A link gone or changed ends what the old Group's output holds here, at
+        // frame 0 and through this track's own chain when it has one.
+        if live {
+            let link = group.map_or(0, |g| tracks[g].id());
+            track.midi_held.relink(link, |channel, key| {
+                TapEvent::release(channel, key).replay(instrument, false);
+                track.mark_note_off(key);
+            });
+        }
         // A freeze's way back chases the clips' sounding notes again.
         let rechase = is_playing && (seeked || resumed.take());
         feed_track_notes(track, ctx, instrument, live, rechase, note_offs, note_ons);
-        // Ordinary notes for this instrument, each with its own `LIVE` flag; a Group clip's
-        // `BYPASS` went around the Group's chain only.
+        // Ordinary notes for this instrument, each with its own `LIVE` flag and lit like its
+        // own; a Group clip's `BYPASS` goes around this track's chain too (as written).
         if let Some(g) = group {
             tracks[g]
                 .group_out
                 .read(ctx.block_serial, dropouts, |events| {
                     for event in events {
-                        event.replay(instrument, event.is_live());
+                        if live {
+                            if !track.midi_held.admits_from_group(event) {
+                                continue;
+                            }
+                            match event.kind {
+                                TapKind::NoteOn => track.mark_note_on(event.key),
+                                TapKind::NoteOff => track.mark_note_off(event.key),
+                                _ => {}
+                            }
+                        }
+                        note_log::send_bypassing(instrument, event.is_bypass(), |sink| {
+                            event.replay(sink, event.is_live())
+                        });
                     }
                 });
         }
@@ -630,11 +666,14 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 // Frozen with no listener, the stage does not run.
                 track.midi_stage_skipped();
             }
-            let dropped = track.midi_held.service(
-                slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
-                log.as_deref_mut(),
-            );
-            DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
+            // A Group's force-ends go to its members, in the pre-pass.
+            if !feeds {
+                let dropped = track.midi_held.service(
+                    slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
+                    log.as_deref_mut(),
+                );
+                DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
+            }
             if let (Some(log), true) = (log.as_deref_mut(), midi_chain) {
                 // The chain still runs into the log, so a listener hears the same notes frozen
                 // or not.
@@ -665,12 +704,15 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 }
                 resumed.set(true);
             }
-            // A force-end due (this block's or one a missed lock held back) goes first, at frame 0.
-            let dropped = track.midi_held.service(
-                slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
-                log.as_deref_mut(),
-            );
-            DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
+            // A force-end due (this block's or one a missed lock held back) goes first, at frame 0;
+            // a Group's goes to its members, in the pre-pass.
+            if !feeds {
+                let dropped = track.midi_held.service(
+                    slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
+                    log.as_deref_mut(),
+                );
+                DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
+            }
             match (slot.as_mut(), log.as_deref_mut()) {
                 (instrument, log) if midi_chain && (instrument.is_some() || log.is_some()) => {
                     midi_stage::run(

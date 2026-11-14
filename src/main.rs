@@ -840,10 +840,14 @@ impl TrackKind {
         matches!(self, TrackKind::Instrument | TrackKind::Midi)
     }
 
-    /// Whether the kind has a MIDI effects chain: it plays notes into an instrument that
-    /// makes audio (a Midi track plays notes but has no effects at all).
-    pub(crate) fn takes_midi_effects(self) -> bool {
-        self.plays_notes() && self.makes_audio()
+    /// Whether a track of this kind has a MIDI effects block: it plays notes into an instrument
+    /// that makes audio (a Midi track plays notes but has no effects at all), or it is a Group
+    /// with instruments below it (`has_midi_destination`, `track_hierarchy::accepts_midi_clips`),
+    /// whose chain acts on the notes it sends them. `track_hierarchy::takes_midi_effects` asks
+    /// it for a track in the list.
+    pub(crate) fn takes_midi_effects(self, has_midi_destination: bool) -> bool {
+        (self.plays_notes() && self.makes_audio())
+            || (self == TrackKind::Group && has_midi_destination)
     }
 
     /// Whether MIDI clips sit on this kind's lane with nothing loaded to play them.

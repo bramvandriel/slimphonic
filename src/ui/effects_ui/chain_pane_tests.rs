@@ -185,6 +185,7 @@ fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
                 false,
                 &[],
                 None,
+                None,
             );
         });
     });
@@ -252,6 +253,7 @@ fn the_effect_chain_pane_keeps_the_panels_tapers_under_automation() {
                     false,
                     &[],
                     None,
+                    None,
                 );
             });
         });
@@ -311,6 +313,7 @@ fn a_middle_drag_pans_the_effect_row_and_it_stays() {
                     None,
                     false,
                     &[],
+                    None,
                     None,
                 );
                 let id = ui.make_persistent_id(egui::Id::new((
@@ -460,6 +463,7 @@ mod mini_curve_slot {
                     false,
                     &[],
                     None,
+                    None,
                 );
                 height = ui.min_rect().bottom() - top;
             });
@@ -549,6 +553,7 @@ mod mini_curve_slot {
                     false,
                     &[],
                     None,
+                    None,
                 );
             });
         });
@@ -624,6 +629,7 @@ mod mini_curve_slot {
                     None,
                     false,
                     &[],
+                    None,
                     None,
                 );
             });

@@ -28,8 +28,8 @@ pub(crate) fn dragged_plugin_kind(
 /// side (`on_lane`) or its header side; `None` means the row neither lights
 /// up nor accepts it. An Automation track takes only automation clips: it
 /// has no instrument and no effect chain. Every other kind takes an effect
-/// anywhere on the row (a MIDI effect only a kind that takes MIDI effects,
-/// `TrackKind::takes_midi_effects`), and every kind but a Bus an instrument plugin (a
+/// anywhere on the row (a MIDI effect only a track that takes MIDI effects,
+/// `TrackKind::takes_midi_effects`: a Group with `accepts_midi`), and every kind but a Bus an instrument plugin (a
 /// Group gets a new Instrument track inside it for one,
 /// `add_instrument_into_group`); a Bus has no lane, so a
 /// sample never lands there, and a Group's lane takes MIDI clips only
@@ -52,13 +52,13 @@ pub(crate) fn row_drop_target(
             && match plugin_kind {
                 Some(crate::HostedKind::Instrument) => track_kind != crate::TrackKind::Bus,
                 Some(crate::HostedKind::Effect) => true,
-                Some(crate::HostedKind::MidiEffect) => track_kind.takes_midi_effects(),
+                Some(crate::HostedKind::MidiEffect) => track_kind.takes_midi_effects(accepts_midi),
                 None => false,
             })
         .then_some(RowDropTarget::WholeRow),
         DragPayload::EffectSlot { from, .. } => match from.role() {
             crate::effects::EffectRole::Audio => !automation,
-            crate::effects::EffectRole::Midi => track_kind.takes_midi_effects(),
+            crate::effects::EffectRole::Midi => track_kind.takes_midi_effects(accepts_midi),
         }
         .then_some(RowDropTarget::WholeRow),
         // A Browser sample lands only on a Samples or Recording track's

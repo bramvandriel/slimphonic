@@ -938,7 +938,7 @@ impl SlimphonicApp {
             match rows.iter().find(|(_, _, r)| r.contains(pos)) {
                 Some((id, kind, r)) => {
                     let takes = if midi {
-                        kind.takes_midi_effects()
+                        crate::track_hierarchy::takes_midi_effects(&self.tracks, *id)
                     } else {
                         kind.makes_audio()
                     };

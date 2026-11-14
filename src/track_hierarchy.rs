@@ -219,6 +219,15 @@ pub(crate) fn accepts_midi_clips<T: HierarchyNode>(nodes: &[T], id: u64) -> bool
     !midi_destination(nodes, id).is_empty()
 }
 
+/// Whether `id` has a MIDI effects block (`TrackKind::takes_midi_effects`): an Instrument
+/// track, or a Group with an instrument below it.
+pub(crate) fn takes_midi_effects<T: HierarchyNode>(nodes: &[T], id: u64) -> bool {
+    find(nodes, id).is_some_and(|n| {
+        n.node_kind()
+            .takes_midi_effects(accepts_midi_clips(nodes, id))
+    })
+}
+
 /// Every track id for which [`accepts_midi_clips`] holds.
 pub(crate) fn midi_lane_ids<T: HierarchyNode>(nodes: &[T]) -> std::collections::HashSet<u64> {
     nodes

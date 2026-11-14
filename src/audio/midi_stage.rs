@@ -67,6 +67,14 @@ pub(super) struct HeldNotes {
     forget: AtomicBool,
     /// `EffectChain::note_shape` as the last block that ran the stage found it.
     shape: AtomicU64,
+    /// On a member of a Group with a MIDI chain: the keys its instrument holds from the Group's
+    /// output (`group_out`), as fed to it. An off from the Group passes only for a key held so,
+    /// so an instrument that never got the on (linked late, swapped, reset) gets no stale off,
+    /// and the keys still held end when the link goes (`relink`) or the member is muted.
+    group: [AtomicU64; HELD_WORDS],
+    group_any: AtomicBool,
+    /// The Group (its id; 0: none) whose output the last block fed to the instrument came from.
+    group_link: AtomicU64,
 }
 
 /// Where a (channel, key) bit lives.
@@ -85,6 +93,9 @@ impl HeldNotes {
             force_due: AtomicBool::new(false),
             forget: AtomicBool::new(false),
             shape: AtomicU64::new(0),
+            group: std::array::from_fn(|_| AtomicU64::new(0)),
+            group_any: AtomicBool::new(false),
+            group_link: AtomicU64::new(0),
         }
     }
 
@@ -155,6 +166,7 @@ impl HeldNotes {
     /// next block that holds it (a reset alone did not silence every plugin).
     pub(super) fn instrument_reset(&self) {
         self.stage_stops();
+        self.clear_group_keys();
     }
 
     /// GUI: the instrument was replaced or restarted, so it holds nothing.
@@ -188,6 +200,7 @@ impl HeldNotes {
             self.chain_any.store(false, Ordering::Relaxed);
             self.bypass_any.store(false, Ordering::Relaxed);
             self.force_due.store(false, Ordering::Relaxed);
+            self.clear_group_keys();
         }
         if !self.force_due.swap(false, Ordering::Relaxed) {
             return 0;
@@ -211,6 +224,67 @@ impl HeldNotes {
             }
         }
         dropped
+    }
+
+    /// Notes `event`, from the Group's output, on its way to this member's instrument and says
+    /// whether it goes on: everything does but an off for a key the Group's output does not
+    /// hold here.
+    pub(super) fn admits_from_group(&self, event: &TapEvent) -> bool {
+        let (word, bit) = held_bit(event.channel, event.key);
+        let held = self.group[word].load(Ordering::Relaxed);
+        match event.kind {
+            TapKind::NoteOn => {
+                self.group[word].store(held | bit, Ordering::Relaxed);
+                self.group_any.store(true, Ordering::Relaxed);
+                true
+            }
+            TapKind::NoteOff => {
+                self.group[word].store(held & !bit, Ordering::Relaxed);
+                held & bit != 0
+            }
+            _ => true,
+        }
+    }
+
+    /// In a block that feeds the instrument: `link` is the Group whose output it plays now (its
+    /// id; 0: none). When that is another than last block's, each key held from the old one
+    /// ends through `off(channel, key)`, since the old Group's offs no longer come here.
+    pub(super) fn relink(&self, link: u64, off: impl FnMut(u8, u8)) {
+        if self.group_link.swap(link, Ordering::Relaxed) != link {
+            self.end_group_keys(off);
+        }
+    }
+
+    /// Whether some key may be held from the Group.
+    pub(super) fn holds_group_keys(&self) -> bool {
+        self.group_any.load(Ordering::Relaxed)
+    }
+
+    /// Ends every key held from the Group: `off(channel, key)` for each, and the set cleared.
+    pub(super) fn end_group_keys(&self, mut off: impl FnMut(u8, u8)) {
+        if !self.group_any.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        for (word, bits) in self.group.iter().enumerate() {
+            let mut keys = bits.swap(0, Ordering::Relaxed);
+            while keys != 0 {
+                let index = word * 64 + keys.trailing_zeros() as usize;
+                keys &= keys - 1;
+                off((index / 128) as u8, (index % 128) as u8);
+            }
+        }
+    }
+
+    /// The instrument holds nothing from the Group any more (reset, replaced, restarted).
+    fn clear_group_keys(&self) {
+        self.end_group_keys(|_, _| {});
+    }
+
+    /// Tests: whether the instrument holds `key` on `channel` from the Group's output.
+    #[cfg(test)]
+    pub(super) fn group_holds(&self, channel: u8, key: u8) -> bool {
+        let (word, bit) = held_bit(channel, key);
+        self.group[word].load(Ordering::Relaxed) & bit != 0
     }
 
     /// Tests: whether the chain's output holds `key` on `channel`.

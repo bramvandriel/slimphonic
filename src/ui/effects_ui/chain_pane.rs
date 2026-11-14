@@ -158,6 +158,10 @@ const ADD_SLOT_WIDTH: f32 = 48.0;
 /// What an empty MIDI block's "+" box says it is.
 const MIDI_BLOCK_CAPTION: &str = "MIDI";
 
+/// The hover of a Group's MIDI block "+" box (and the caption on it).
+pub(crate) const GROUP_MIDI_BLOCK_HOVER: &str =
+    "MIDI effects here act on the notes this Group sends to its instruments";
+
 /// The width of a chain of `slots` boxes drawn by `draw_effect_chain_ui`, its "+" box
 /// included while there is room for another: what the MIDI block is given, so it is as
 /// narrow as its contents.
@@ -266,6 +270,8 @@ pub(super) fn draw_effect_chain_ui(
     available_effects: &[AnyPluginInfo],
     // Where a missing plugin's Install looks for its entry; `None` offers none.
     catalog: Option<&Catalog>,
+    // What the "+" box says on hover, when it needs saying.
+    add_hover: Option<&str>,
 ) -> ChainEdits {
     let midi_chain = chain.role() == effects::EffectRole::Midi;
     let mut result = None;
@@ -771,6 +777,10 @@ pub(super) fn draw_effect_chain_ui(
                         "add_effect_popup",
                         chain as *const effects::EffectChain as usize,
                     ));
+                    let response = match add_hover {
+                        Some(text) => response.on_hover_text(text),
+                        None => response,
+                    };
                     if response.clicked() {
                         egui::Popup::toggle_id(ui.ctx(), popup_id);
                     }
@@ -983,11 +993,15 @@ impl SlimphonicApp {
         } else {
             shown_track_id.map(crate::EffectChainId::Track)
         };
-        // A track that plays notes into an instrument shows its MIDI effects at the left.
+        // A track that plays notes into an instrument, or a Group with instruments below it,
+        // shows its MIDI effects at the left.
+        let shown_is_group = shown_track
+            .and_then(|i| self.tracks.get(i))
+            .is_some_and(|t| t.kind == crate::TrackKind::Group);
         let shows_midi_block = shown_no_effects.is_none()
             && shown_track
                 .and_then(|i| self.tracks.get(i))
-                .is_some_and(|t| t.kind.takes_midi_effects());
+                .is_some_and(|t| crate::track_hierarchy::takes_midi_effects(&self.tracks, t.id));
         let in_hand_of = |chain: crate::EffectChainId| match &self.dragging {
             Some(DragPayload::EffectSlot { from, slot_id, .. }) if *from == chain => Some(*slot_id),
             _ => None,
@@ -1218,6 +1232,7 @@ impl SlimphonicApp {
                                 pointer_released,
                                 &available_effects,
                                 Some(&self.web_catalog.catalog),
+                                None,
                             );
                         }
                         None => {
@@ -1269,6 +1284,7 @@ impl SlimphonicApp {
                             pointer_released,
                             &available_midi_effects,
                             Some(&self.web_catalog.catalog),
+                            shown_is_group.then_some(GROUP_MIDI_BLOCK_HOVER),
                         );
                         edits = draw_effect_chain_ui(
                             &mut audio_ui,
@@ -1282,6 +1298,7 @@ impl SlimphonicApp {
                             pointer_released,
                             &available_effects,
                             Some(&self.web_catalog.catalog),
+                            None,
                         );
                         if let Some(id) = shown_track_id {
                             drop_zones = vec![
@@ -1303,6 +1320,7 @@ impl SlimphonicApp {
                             pointer_released,
                             &available_effects,
                             Some(&self.web_catalog.catalog),
+                            None,
                         );
                     }
                     None => {}

@@ -1432,3 +1432,93 @@ fn a_midi_effect_dropped_on_an_instrument_row_joins_its_midi_chain_and_a_bus_row
         assert!(r.names(1).is_empty(), "not on its audio chain");
     });
 }
+
+// ---- A Group's MIDI block: the notes it sends its instruments ----
+
+/// An app with a Group of one track (an Instrument track, or a Samples track when
+/// `audio_only`), the Group selected, then two idle frames of the pane. Returns the Group's
+/// index.
+fn group_app(audio_only: bool) -> (egui::Context, SlimphonicApp, usize) {
+    let ctx = crate::fonts::context();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    let member = if audio_only {
+        app.add_track(crate::InstrumentKind::Sample)
+    } else {
+        app.add_empty_instrument_track()
+    };
+    let id = app.tracks[member].id;
+    let group_id = app.group_tracks(&[id]).expect("grouped");
+    let group = app.tracks.iter().position(|t| t.id == group_id).unwrap();
+    app.select_track(group);
+    for _ in 0..2 {
+        frame(&mut app, &ctx, Vec::new());
+    }
+    (ctx, app, group)
+}
+
+#[test]
+fn the_pane_of_a_group_with_an_instrument_shows_the_midi_block_and_of_one_with_only_audio_tracks_none(
+) {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app, _) = group_app(false);
+        frame(&mut app, &ctx, Vec::new());
+        assert!(blocks(&ctx).is_some(), "a Group with an instrument");
+        let (ctx, mut app, _) = group_app(true);
+        forget_blocks(&ctx);
+        frame(&mut app, &ctx, Vec::new());
+        assert!(blocks(&ctx).is_none(), "a Group of audio tracks only");
+    });
+}
+
+#[test]
+fn a_midi_effect_dropped_on_a_groups_midi_block_joins_its_midi_chain_as_one_undo_step() {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app, group) = group_app(false);
+        let [midi, _, _] = blocks(&ctx).expect("a MIDI block");
+        let steps = app.undo.undo_stack.len();
+        app.dragging = Some(DragPayload::Plugin(midi_effect()));
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(midi.center())],
+        );
+        frame(&mut app, &ctx, vec![release(midi.center())]);
+        assert_eq!(midi_names(&app, group), ["Delay"]);
+        assert!(names(&app, group).is_empty(), "not on its audio chain");
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
+    });
+}
+
+#[test]
+fn a_midi_effect_dropped_on_a_groups_row_joins_its_midi_chain_as_one_undo_step() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);
+        let member = app.add_empty_instrument_track();
+        let id = app.tracks[member].id;
+        let group_id = app.group_tracks(&[id]).expect("grouped");
+        let group = app.tracks.iter().position(|t| t.id == group_id).unwrap();
+        app.select_track(group);
+        let mut r = Rig {
+            app,
+            ctx,
+            _driver: driver,
+        };
+        let none = egui::Modifiers::NONE;
+        for _ in 0..3 {
+            r.frame(Vec::new(), none);
+        }
+        let steps = r.app.undo.undo_stack.len();
+        r.app.dragging = Some(DragPayload::Plugin(midi_effect()));
+        let row = r.tracks_row(group);
+        r.frame(vec![egui::Event::PointerMoved(row)], none);
+        let hover = r.frame(Vec::new(), none);
+        assert!(highlights(&hover) > 0, "the Group's row lights up");
+        r.let_go(row, none);
+        assert_eq!(midi_names(&r.app, group), ["Delay"]);
+        assert!(r.names(group).is_empty(), "not on its audio chain");
+        assert_eq!(r.app.undo.undo_stack.len(), steps + 1, "one undo step");
+    });
+}

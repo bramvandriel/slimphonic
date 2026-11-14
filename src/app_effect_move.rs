@@ -101,11 +101,17 @@ impl SlimphonicApp {
             .track_id()
             .and_then(|id| self.tracks.iter().find(|t| t.id == id))
         {
-            Some(t) if t.kind.takes_midi_effects() => {
+            Some(t) if crate::track_hierarchy::takes_midi_effects(&self.tracks, t.id) => {
                 "A MIDI effect belongs in the MIDI block".to_string()
             }
             Some(t) => match t.no_effects_reason() {
                 Some(reason) => reason.to_string(),
+                None if t.kind == crate::TrackKind::Group => {
+                    format!(
+                        "{} has no instruments below it: it takes no MIDI effects",
+                        t.name
+                    )
+                }
                 None => format!("{} plays no notes: it takes no MIDI effects", t.name),
             },
             None => "Master takes no MIDI effects: they go on a track that plays notes".to_string(),
@@ -122,8 +128,7 @@ impl SlimphonicApp {
     ) -> bool {
         let midi_block = onto
             .track_id()
-            .and_then(|id| self.tracks.iter().find(|t| t.id == id))
-            .is_some_and(|t| t.kind.takes_midi_effects());
+            .is_some_and(|id| crate::track_hierarchy::takes_midi_effects(&self.tracks, id));
         let refused =
             dragged != onto.role() || (onto.role() == effects::EffectRole::Midi && !midi_block);
         if refused {

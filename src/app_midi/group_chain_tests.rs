@@ -156,3 +156,38 @@ fn only_a_groups_first_sixteen_instruments_are_linked_to_play_its_chain() {
     assert_eq!(linked[..16], vec![Some(group); 16]);
     assert_eq!(linked[16..], [None, None]);
 }
+
+#[test]
+fn a_groovebox_play_taking_one_of_two_members_withholds_the_groups_chain_output_from_that_member_only(
+) {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+    let beat = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
+    let other = app.add_empty_instrument_track();
+    let ids = [app.tracks[beat].id, app.tracks[other].id];
+    let group_id = app.group_tracks(&ids).expect("grouped");
+    let handle = |app: &SlimphonicApp, id: u64| {
+        app.tracks
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .track
+            .clone()
+    };
+    handle(&app, group_id)
+        .midi_effects
+        .edit(|s| s.push(midi_slot()));
+    let withheld = |app: &SlimphonicApp| ids.map(|id| handle(app, id).group_notes_withheld());
+    app.publish_midi_notes(4.0);
+    assert_eq!(withheld(&app), [false, false], "no Play");
+    app.toggle_groovebox_play(ids[0]);
+    app.publish_midi_notes(4.0);
+    assert_eq!(
+        withheld(&app),
+        [true, false],
+        "the Play takes the Groovebox's instrument"
+    );
+    app.toggle_groovebox_play(ids[0]);
+    app.publish_midi_notes(4.0);
+    assert_eq!(withheld(&app), [false, false], "stopped");
+}
