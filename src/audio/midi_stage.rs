@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::effects::ChainBlock;
-use crate::note_log::{NoteList, TapEvent};
+use crate::note_log::{NoteList, TapEvent, TapKind};
 
 /// The stage's lists and silent buffer, one per task scratch (so per
 /// thread slot, never per track), allocated once.
@@ -43,6 +43,184 @@ impl MidiStageScratch {
     }
 }
 
+/// 16 channels times 128 keys, one bit each.
+const HELD_WORDS: usize = 16 * 128 / 64;
+
+/// Per track, which (channel, key) the stage's output holds on the instrument, by path: the
+/// chain's output, or a note flagged `BYPASS` that went around it. An off from one path is
+/// swallowed while the other path holds the key, so the other note keeps sounding; the
+/// chain's keys are force-ended wherever the chain's plugins stop being called or are reset,
+/// since the off they would have sent never comes. Written by the audio thread that renders
+/// the track (and by `TrackHandle::reset_offline`, which holds the instrument as it does);
+/// the GUI only raises `forget`.
+pub(super) struct HeldNotes {
+    chain: [AtomicU64; HELD_WORDS],
+    bypass: [AtomicU64; HELD_WORDS],
+    /// Some bit of `chain` may be set (false: none is), so a track without a chain checks
+    /// one flag a block.
+    chain_any: AtomicBool,
+    bypass_any: AtomicBool,
+    /// The chain's keys are to be ended at the next block that holds the instrument.
+    force_due: AtomicBool,
+    /// Raised by the GUI when the instrument is replaced or restarts: it holds nothing now,
+    /// so both sets are cleared at the next block that holds the instrument.
+    forget: AtomicBool,
+    /// `EffectChain::note_shape` as the last block that ran the stage found it.
+    shape: AtomicU64,
+}
+
+/// Where a (channel, key) bit lives.
+fn held_bit(channel: u8, key: u8) -> (usize, u64) {
+    let index = usize::from(channel & 15) * 128 + usize::from(key & 127);
+    (index / 64, 1 << (index % 64))
+}
+
+impl HeldNotes {
+    pub(super) fn new() -> Self {
+        Self {
+            chain: std::array::from_fn(|_| AtomicU64::new(0)),
+            bypass: std::array::from_fn(|_| AtomicU64::new(0)),
+            chain_any: AtomicBool::new(false),
+            bypass_any: AtomicBool::new(false),
+            force_due: AtomicBool::new(false),
+            forget: AtomicBool::new(false),
+            shape: AtomicU64::new(0),
+        }
+    }
+
+    /// Notes `event` on its path and says whether it reaches the instrument and the log:
+    /// everything does but an off for a key the other path still holds.
+    fn passes(&self, event: &TapEvent) -> bool {
+        let (word, bit) = held_bit(event.channel, event.key);
+        let (mine, mine_any, other) = if event.is_bypass() {
+            (&self.bypass, &self.bypass_any, &self.chain)
+        } else {
+            (&self.chain, &self.chain_any, &self.bypass)
+        };
+        // One writer, so a load and a store, never a locked read-modify-write.
+        let held = mine[word].load(Ordering::Relaxed);
+        match event.kind {
+            TapKind::NoteOn => {
+                mine[word].store(held | bit, Ordering::Relaxed);
+                mine_any.store(true, Ordering::Relaxed);
+                true
+            }
+            TapKind::NoteOff => {
+                mine[word].store(held & !bit, Ordering::Relaxed);
+                other[word].load(Ordering::Relaxed) & bit == 0
+            }
+            _ => true,
+        }
+    }
+
+    /// Once a block, before the stage's site: the chain's keys are due to end when the stage
+    /// does not run (the chain is off or empty) or the chain's shape changed since the last
+    /// block that ran it (`EffectChain::note_shape`: a slot added, removed, moved, replaced,
+    /// bypassed or back, a plugin restarted). `serial`: the block's.
+    pub(super) fn note_block(&self, chain: &EffectChain, runs: bool, serial: u64) {
+        if !runs {
+            self.stage_stops();
+            return;
+        }
+        if let Some(shape) = chain.note_shape(serial) {
+            if self.shape.load(Ordering::Relaxed) != shape {
+                self.shape.store(shape, Ordering::Relaxed);
+                self.end_chain_keys();
+            }
+        }
+    }
+
+    /// The stage does not run this block (the chain is off or empty, the track muted or
+    /// frozen with no listener): the chain's keys are due to end, and the bypass path's are
+    /// forgotten, since their offs now reach the instrument without the stage.
+    pub(super) fn stage_stops(&self) {
+        self.end_chain_keys();
+        if self.bypass_any.load(Ordering::Relaxed) {
+            self.bypass_any.store(false, Ordering::Relaxed);
+            for word in &self.bypass {
+                word.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The chain's keys are due to end at the next block that holds the instrument.
+    fn end_chain_keys(&self) {
+        if self.chain_any.load(Ordering::Relaxed) {
+            self.force_due.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The instrument was reset (Stop, a panic, back from a freeze): its own reset silenced
+    /// it, the bypass path's keys are forgotten, and the chain's are ended explicitly at the
+    /// next block that holds it (a reset alone did not silence every plugin).
+    pub(super) fn instrument_reset(&self) {
+        self.stage_stops();
+    }
+
+    /// GUI: the instrument was replaced or restarted, so it holds nothing.
+    pub(super) fn request_forget(&self) {
+        self.forget.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether `service` has anything to do.
+    pub(super) fn needs_service(&self) -> bool {
+        self.force_due.load(Ordering::Relaxed) || self.forget.load(Ordering::Relaxed)
+    }
+
+    /// In a block that holds the instrument (`instrument` `None`: the track has none), before
+    /// its notes are fed: a requested forget clears both sets; a due force-end sends a
+    /// note-off at frame 0 for each key the chain's output holds (and the bypass path does
+    /// not) to the instrument and `log`, and clears the chain's set. Returns the offs the log
+    /// refused, for `midi_events_dropped`.
+    pub(super) fn service(
+        &self,
+        mut instrument: Option<&mut dyn Instrument>,
+        mut log: Option<&mut Vec<TapEvent>>,
+    ) -> u32 {
+        // Most blocks: two loads.
+        if !self.needs_service() {
+            return 0;
+        }
+        if self.forget.swap(false, Ordering::Relaxed) {
+            for word in self.chain.iter().chain(&self.bypass) {
+                word.store(0, Ordering::Relaxed);
+            }
+            self.chain_any.store(false, Ordering::Relaxed);
+            self.bypass_any.store(false, Ordering::Relaxed);
+            self.force_due.store(false, Ordering::Relaxed);
+        }
+        if !self.force_due.swap(false, Ordering::Relaxed) {
+            return 0;
+        }
+        self.chain_any.store(false, Ordering::Relaxed);
+        let mut dropped = 0;
+        for (word, (chain, bypass)) in self.chain.iter().zip(&self.bypass).enumerate() {
+            let mut keys = chain.swap(0, Ordering::Relaxed) & !bypass.load(Ordering::Relaxed);
+            while keys != 0 {
+                let index = word * 64 + keys.trailing_zeros() as usize;
+                keys &= keys - 1;
+                let off = TapEvent::release((index / 128) as u8, (index % 128) as u8);
+                if let Some(instrument) = instrument.as_deref_mut() {
+                    off.replay(instrument, false);
+                }
+                if let Some(log) = log.as_deref_mut() {
+                    if !note_log::push_admitted(log, off) {
+                        dropped += 1;
+                    }
+                }
+            }
+        }
+        dropped
+    }
+
+    /// Tests: whether the chain's output holds `key` on `channel`.
+    #[cfg(test)]
+    pub(super) fn chain_holds(&self, channel: u8, key: u8) -> bool {
+        let (word, bit) = held_bit(channel, key);
+        self.chain[word].load(Ordering::Relaxed) & bit != 0
+    }
+}
+
 /// Whether the stage runs for `chain` this block: it holds a slot and is on.
 /// For an empty chain this is one relaxed load and one branch.
 pub(super) fn runs(chain: &EffectChain) -> bool {
@@ -73,12 +251,15 @@ pub(super) struct StageBlock<'a> {
     pub(super) chain: ChainBlock<'a>,
     pub(super) channels: usize,
     pub(super) panic_generation: u64,
+    /// The track's held keys, which the replay keeps and consults.
+    pub(super) held: &'a HeldNotes,
 }
 
 /// `scratch.collected` (time order) split on `BYPASS`: the rest runs
 /// through `chain`, the two are merged in time order (at one frame the
 /// chain's output first), and each event is replayed into `instrument`
-/// with its own `LIVE` flag and written to `log`, when there are those.
+/// with its own `LIVE` flag and written to `log`, when there are those,
+/// unless it is an off `HeldNotes` swallows.
 pub(super) fn process_collected(
     chain: &EffectChain,
     scratch: &mut MidiStageScratch,
@@ -117,13 +298,15 @@ pub(super) fn process_collected(
         }
     }
     note_log::sort_by_offset(collected);
-    if let Some(instrument) = instrument {
-        for event in collected.iter() {
+    let (mut instrument, mut log) = (instrument, log);
+    for &event in collected.iter() {
+        if !block.held.passes(&event) {
+            continue;
+        }
+        if let Some(instrument) = instrument.as_deref_mut() {
             event.replay(instrument, event.is_live());
         }
-    }
-    if let Some(log) = log {
-        for &event in collected.iter() {
+        if let Some(log) = log.as_deref_mut() {
             if !note_log::push_admitted(log, event) {
                 dropped += 1;
             }

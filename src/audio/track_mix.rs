@@ -266,8 +266,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // never waits on them. A busy instrument retries next block.
     if track.reset_applied.load(Ordering::Relaxed) != reset_generation {
         if let Ok(mut slot) = track.instrument.try_lock_audio() {
-            if let Some(instrument) = slot.as_mut() {
-                track.apply_reset(instrument.as_mut());
+            match slot.as_mut() {
+                Some(instrument) => track.apply_reset(instrument.as_mut()),
+                None => track.reset_midi_stage(),
             }
             track
                 .reset_applied
@@ -278,8 +279,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // instrument or effect retries next block.
     if track.panic_applied.load(Ordering::Relaxed) != panic_generation {
         if let Ok(mut slot) = track.instrument.try_lock_audio() {
-            if let Some(instrument) = slot.as_mut() {
-                track.apply_panic(instrument.as_mut());
+            match slot.as_mut() {
+                Some(instrument) => track.apply_panic(instrument.as_mut()),
+                None => track.reset_midi_stage(),
             }
             track
                 .panic_applied
@@ -335,8 +337,19 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 }
             }
         }
-        // No MIDI effects stage on a muted track: its chain only keeps up.
+        // No MIDI effects stage on a muted track: its chain only keeps up, and the keys its
+        // output holds end now (or at the first block that gets the instrument).
         track.midi_effects.idle_block(panic_generation);
+        track.midi_held.stage_stops();
+        if track.midi_held.needs_service() {
+            if let Ok(mut slot) = track.instrument.try_lock_audio() {
+                let dropped = track.midi_held.service(
+                    slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
+                    None,
+                );
+                DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
+            }
+        }
         // Its buffers keep last block's stamp, so no reader takes them.
         return;
     }
@@ -397,6 +410,11 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // The track's MIDI effects, between the notes and everything that hears them; with the chain
     // empty or off, the sites below run as if it were not there.
     let midi_chain = midi_stage::runs(&track.midi_effects);
+    // A chain off or emptied, or changed since the last block, ends the keys its output
+    // holds: the offs its plugins would have sent never come.
+    track
+        .midi_held
+        .note_block(&track.midi_effects, midi_chain, transport.block_serial);
     let mut stage_ran = false;
     let stage_block = || midi_stage::StageBlock {
         chain: crate::effects::ChainBlock {
@@ -412,6 +430,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         },
         channels: out_channels,
         panic_generation,
+        held: &track.midi_held,
     };
     let mut feed_notes = |instrument: &mut dyn Instrument, live: bool| {
         // Live input first (a held key, the test-note
@@ -453,6 +472,15 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 instrument.deliver_pending_params();
             }
             track.instrument_skipped.store(true, Ordering::Relaxed);
+            if log.is_none() {
+                // Frozen with no listener, the stage does not run.
+                track.midi_held.stage_stops();
+            }
+            let dropped = track.midi_held.service(
+                slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
+                log.as_deref_mut(),
+            );
+            DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
             if let (Some(log), true) = (log.as_deref_mut(), midi_chain) {
                 // The chain still runs into the log, so a listener hears the same notes frozen
                 // or not.
@@ -483,6 +511,12 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 }
                 resumed.set(true);
             }
+            // A force-end due (this block's or one a missed lock held back) goes first, at frame 0.
+            let dropped = track.midi_held.service(
+                slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
+                log.as_deref_mut(),
+            );
+            DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
             match (slot.as_mut(), log.as_deref_mut()) {
                 (instrument, log) if midi_chain && (instrument.is_some() || log.is_some()) => {
                     midi_stage::run(

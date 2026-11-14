@@ -811,6 +811,9 @@ pub struct EffectSlot {
     /// notes to end, so a slot without a pick and without notes in flight
     /// is not even looked at.
     pub note_input_busy: AtomicBool,
+    /// Bumped by every restart cycle the plugin went through (and a re-activation): its
+    /// held notes are gone, which a MIDI effects stage reads in `EffectChain::note_shape`.
+    restarts: AtomicU32,
     /// Meter/recorder values the audio thread publishes after each
     /// `process()` — the GUI reads these instead of locking `processor`
     /// every frame (see `plugin_readouts`).
@@ -930,6 +933,7 @@ impl EffectSlot {
             midi_epoch: AtomicU32::new(0),
             note_input: Mutex::new(None),
             note_input_busy: AtomicBool::new(false),
+            restarts: AtomicU32::new(0),
             readouts: facts.readouts,
             has_sidechain_port: AtomicBool::new(facts.has_sidechain_port),
             has_note_port: AtomicBool::new(facts.has_note_port),
@@ -1059,6 +1063,9 @@ impl EffectSlot {
         &self,
         report: crate::plugin_gui::RestartReport,
     ) -> Option<crate::plugin_gui::RestartReport> {
+        if report != crate::plugin_gui::RestartReport::GaveUp {
+            self.restarts.fetch_add(1, Ordering::Relaxed);
+        }
         let Some((latency, has_sidechain)) = crate::plugin_host::settled(report) else {
             return Some(report);
         };
@@ -1925,6 +1932,32 @@ impl EffectChain {
         }
     }
 
+    /// Makes the audio thread reset every slot before its next `process`: a
+    /// track's MIDI effects at a Stop, whose input notes end without reaching
+    /// them, so a plugin holding keys (an arpeggiator) lets go.
+    pub fn reset_before_next_process(&self) {
+        self.reset_pending.store(true, Ordering::Relaxed);
+    }
+
+    /// Audio thread: a digest of what the chain's slots do with notes in block
+    /// `serial`: which slots, in which order, which are skipped or bypass
+    /// themselves, and how many restarts each went through. A MIDI effects
+    /// stage force-ends its held keys when it changes (`HeldNotes`). `None`
+    /// when `slots` is busy (an edit swapping it). Allocates nothing.
+    pub fn note_shape(&self, serial: u64) -> Option<u64> {
+        let slots = self.slots.try_lock_audio().ok()?;
+        // FNV-1a over the words: order-sensitive and cheap.
+        let mix = |hash: u64, word: u64| (hash ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+        let mut hash = 0xcbf2_9ce4_8422_2325;
+        for slot in slots.iter() {
+            let state = u64::from(self.skips(slot)) | u64::from(slot.is_bypassed_at(serial)) << 1;
+            hash = mix(hash, Arc::as_ptr(slot) as usize as u64);
+            hash = mix(hash, state);
+            hash = mix(hash, u64::from(slot.restarts.load(Ordering::Relaxed)));
+        }
+        Some(hash)
+    }
+
     /// Whether the chain passes `slot` dry: the chain is skipped or the
     /// slot is bypassed.
     fn skips(&self, slot: &EffectSlot) -> bool {
@@ -1995,6 +2028,7 @@ impl EffectChain {
                 Err(_) => false,
             });
             refused += usize::from(!ok);
+            slot.restarts.fetch_add(1, Ordering::Relaxed);
             if let Some(latency) = slot.with_native_gui_mut(|gui| gui.query_latency()) {
                 slot.latency.store(
                     crate::audio::clamp_plugin_latency(latency, &slot.display_name),

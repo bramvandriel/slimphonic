@@ -361,6 +361,7 @@ fn events_flagged_bypass_skip_the_chain_reach_the_instrument_and_merge_in_time_o
         },
         channels: 2,
         panic_generation: 0,
+        held: &midi_stage::HeldNotes::new(),
     };
     let dropouts = DropoutCounters::default();
     crate::lock::as_audio_thread(|| {
@@ -552,11 +553,17 @@ fn the_parallel_graph_matches_the_serial_mix_bit_for_bit_with_midi_chains_on_sev
             .collect();
         tracks[0].set_route_targets(vec![(tracks[3].clone(), 70.0)]);
         tracks[1].set_route_targets(vec![(tracks[3].clone(), 90.0)]);
-        playing(tracks)
+        (playing(tracks.clone()), tracks)
     };
-    let digest = |harness: &MixHarness| {
+    // Halfway, every chain is switched off with notes held: the force-ends land alike.
+    let digest = |(harness, tracks): &(MixHarness, Vec<Arc<TrackHandle>>)| {
         let mut out = Vec::new();
-        for _ in 0..10 {
+        for block in 0..10 {
+            if block == 5 {
+                tracks
+                    .iter()
+                    .for_each(|t| t.midi_effects.set_enabled(false));
+            }
             out.extend(harness.render_frames(64));
         }
         out.iter().map(|s| s.to_bits()).collect::<Vec<_>>()
@@ -566,9 +573,324 @@ fn the_parallel_graph_matches_the_serial_mix_bit_for_bit_with_midi_chains_on_sev
         let serial = digest(&build(seed));
         assert!(serial.iter().any(|&s| s != 0), "seed {seed} plays");
         for k in 0..=3 {
-            let harness = build(seed);
-            harness.enable_graph_for_test(pool.clone(), 3, Some(k));
-            assert_eq!(digest(&harness), serial, "seed {seed} k {k}");
+            let rig = build(seed);
+            rig.0.enable_graph_for_test(pool.clone(), 3, Some(k));
+            assert_eq!(digest(&rig), serial, "seed {seed} k {k}");
         }
     }
+}
+
+/// The keys the instrument still sounds after what it `heard`.
+fn sounding(heard: &Heard) -> Vec<u8> {
+    let mut keys = std::collections::BTreeSet::new();
+    for &(key, on, _, _) in heard.lock_ignore_poison().iter() {
+        if on {
+            keys.insert(key);
+        } else {
+            keys.remove(&key);
+        }
+    }
+    keys.into_iter().collect()
+}
+
+/// A track holding the written 60 as 72 through a transposer (the second
+/// slot a pass-through, so removing the first leaves a running chain), one
+/// block in, with the harness and the transposer's plugin.
+fn holding_72() -> (
+    Arc<TrackHandle>,
+    Heard,
+    MixHarness,
+    Arc<EffectSlot>,
+    Arc<FakeState>,
+) {
+    let (state, slot) = fake_midi_fx(12, true);
+    let (track, notes) = tracked_track(1);
+    track.set_midi_notes(vec![placed(60, 100, 24_000)]);
+    let missing = slot_of("Missing", Box::new(NoopEffect), Vec::new());
+    track
+        .midi_effects
+        .edit(|s| s.extend([slot.clone(), missing]));
+    let harness = playing(vec![track.clone()]);
+    harness.render_block();
+    assert_eq!(heard(&notes), [(72, true, 100)]);
+    (track, notes, harness, slot, state)
+}
+
+#[test]
+fn a_transposed_note_held_when_its_plugin_stops_being_called_or_is_reset_gets_its_off_on_the_transposed_key(
+) {
+    type Action = fn(&TrackHandle, &MixHarness, &EffectSlot, &FakeState);
+    let actions: [(&str, Action); 8] = [
+        ("chain switched off", |track, _, _, _| {
+            track.midi_effects.set_enabled(false)
+        }),
+        ("slot bypassed", |_, _, slot, _| slot.set_bypassed(true)),
+        ("slot removed", |track, _, slot, _| {
+            track.midi_effects.edit(|s| s.retain(|x| x.id != slot.id))
+        }),
+        ("plugin restarted", |_, _, slot, state| {
+            state.request_restart();
+            assert!(slot.service_restart(None).is_some());
+        }),
+        ("Stop", |_, harness, _, _| {
+            harness.playing.store(false, Ordering::Relaxed);
+            harness.reset_generation.fetch_add(1, Ordering::Release);
+        }),
+        ("mute", |track, _, _, _| track.set_muted(true)),
+        ("panic", |_, harness, _, _| {
+            harness.panic_generation.fetch_add(1, Ordering::Release);
+        }),
+        ("freeze", |track, _, _, _| {
+            let frames = 4 * BLOCK;
+            let buffer = Arc::new(AudioBuffer {
+                samples: vec![0.25; frames * 2],
+                frames,
+            });
+            track.set_frozen(Some(FrozenAudio::new(buffer, 0, TapPoint::Dry)));
+        }),
+    ];
+    for (what, action) in actions {
+        let (track, notes, harness, slot, state) = holding_72();
+        action(&track, &harness, &slot, &state);
+        harness.render_block();
+        harness.render_block();
+        let offs: Vec<_> = heard(&notes)
+            .into_iter()
+            .filter(|&(key, on, _)| key == 72 && !on)
+            .collect();
+        assert_eq!(offs, [(72, false, 0)], "{what}: one forced off at frame 0");
+        // A panic leaves the transport playing, so the scheduler chases the written note
+        // again: a new 72 the stage holds, and will end, like any other.
+        let chased = what == "panic";
+        let expected: &[u8] = if chased { &[72] } else { &[] };
+        assert_eq!(sounding(&notes), expected, "{what}: nothing hangs");
+        assert_eq!(track.midi_held.chain_holds(0, 72), chased, "{what}");
+    }
+}
+
+#[test]
+fn an_instrument_swap_forgets_the_held_keys_and_the_written_off_later_passes_to_the_new_one() {
+    let (track, old) = tracked_track(1);
+    track.set_midi_notes(vec![placed(60, 100, 2 * BLOCK as u32)]);
+    track.midi_effects.edit(|s| s.push(transposer(12)));
+    let harness = playing(vec![track.clone()]);
+    harness.render_block();
+    assert!(track.midi_held.chain_holds(0, 72));
+    let new = Heard::default();
+    track.set_instrument(Some(Box::new(LiveTrackingInstrument {
+        heard: new.clone(),
+    })));
+    harness.render_block();
+    assert!(
+        heard(&new).is_empty(),
+        "no forced off to an instrument that holds nothing"
+    );
+    assert!(!track.midi_held.chain_holds(0, 72));
+    harness.render_block();
+    assert_eq!(
+        heard(&new),
+        [(72, false, 100)],
+        "the written off, through the chain"
+    );
+    assert_eq!(heard(&old), [(72, true, 100)]);
+}
+
+/// Runs `events` through an empty MIDI chain (which passes them through)
+/// with `held`, and returns what the instrument heard.
+fn through_the_stage(held: &midi_stage::HeldNotes, events: &[TapEvent]) -> Vec<(u8, bool, u32)> {
+    let chain = EffectChain::with_role(crate::effects::EffectRole::Midi);
+    let mut scratch = midi_stage::MidiStageScratch::new();
+    scratch.collected_mut().extend_from_slice(events);
+    let heard_by = Heard::default();
+    let mut instrument = LiveTrackingInstrument {
+        heard: heard_by.clone(),
+    };
+    let transport = crate::instrument::TransportInfo::default();
+    let block = midi_stage::StageBlock {
+        chain: crate::effects::ChainBlock {
+            frames: BLOCK,
+            sample_rate: 48_000,
+            map: &FLAT_120,
+            transport: &transport,
+            playhead_samples: 0,
+            lateness: crate::effects::InputLateness::NONE,
+        },
+        channels: 2,
+        panic_generation: 0,
+        held,
+    };
+    crate::lock::as_audio_thread(|| {
+        midi_stage::process_collected(
+            &chain,
+            &mut scratch,
+            Some(&mut instrument),
+            None,
+            &block,
+            &DropoutCounters::default(),
+        )
+    });
+    heard(&heard_by)
+}
+
+fn note(kind: TapKind, offset: u32, bypass: bool) -> TapEvent {
+    let event = TapEvent::new(kind, 60, 0, 100.0, offset);
+    if bypass {
+        event.with_flag(TapEvent::BYPASS)
+    } else {
+        event
+    }
+}
+
+#[test]
+fn an_arpeggiator_like_on_on_off_on_one_key_reaches_the_instrument_as_sent() {
+    let held = midi_stage::HeldNotes::new();
+    let events = [
+        note(TapKind::NoteOn, 10, false),
+        note(TapKind::NoteOn, 20, false),
+        note(TapKind::NoteOff, 30, false),
+    ];
+    assert_eq!(
+        through_the_stage(&held, &events),
+        [(60, true, 10), (60, true, 20), (60, false, 30)]
+    );
+}
+
+#[test]
+fn a_chain_note_and_a_bypassing_note_on_one_key_end_at_the_second_off_in_either_order() {
+    for chain_off_first in [true, false] {
+        let held = midi_stage::HeldNotes::new();
+        let events = [
+            note(TapKind::NoteOn, 0, false),
+            note(TapKind::NoteOn, 5, true),
+            note(TapKind::NoteOff, 10, !chain_off_first),
+            note(TapKind::NoteOff, 20, chain_off_first),
+        ];
+        assert_eq!(
+            through_the_stage(&held, &events),
+            [(60, true, 0), (60, true, 5), (60, false, 20)],
+            "chain off first: {chain_off_first}"
+        );
+    }
+}
+
+#[test]
+fn an_off_for_a_key_nothing_holds_passes_on_either_path() {
+    let held = midi_stage::HeldNotes::new();
+    let events = [
+        note(TapKind::NoteOff, 10, false),
+        note(TapKind::NoteOff, 20, true),
+    ];
+    assert_eq!(
+        through_the_stage(&held, &events),
+        [(60, false, 10), (60, false, 20)]
+    );
+}
+
+#[test]
+fn a_forget_after_an_instrument_swap_keeps_a_stale_key_from_swallowing_a_later_off() {
+    let held = midi_stage::HeldNotes::new();
+    through_the_stage(
+        &held,
+        &[
+            note(TapKind::NoteOn, 0, false),
+            note(TapKind::NoteOn, 5, true),
+        ],
+    );
+    held.request_forget();
+    assert_eq!(held.service(None, None), 0);
+    assert_eq!(
+        through_the_stage(&held, &[note(TapKind::NoteOff, 10, true)]),
+        [(60, false, 10)]
+    );
+}
+
+#[test]
+fn nothing_is_forced_at_a_loop_wrap_or_a_seek_while_a_live_key_is_held_across_it() {
+    let (track, notes) = tracked_track(1);
+    track.midi_effects.edit(|s| s.push(transposer(12)));
+    let harness = playing(vec![track.clone()]);
+    harness.song_end_beats.set(16.0);
+    harness.loop_range.store(0.0, 0.05);
+    track.note_on(64, 90);
+    let start = harness.playhead_samples.load(Ordering::Relaxed);
+    let mut wrapped = false;
+    for _ in 0..12 {
+        let before = harness.playhead_samples.load(Ordering::Relaxed);
+        harness.render_block();
+        wrapped |= harness.playhead_samples.load(Ordering::Relaxed) < before + BLOCK as u64;
+    }
+    assert!(wrapped, "the loop wrapped (from {start})");
+    harness.post_seek(0.02);
+    for _ in 0..3 {
+        harness.render_block();
+    }
+    assert_eq!(sounding(&notes), [76], "the live key sounds on");
+    assert!(heard(&notes).iter().all(|&(_, on, _)| on), "no off at all");
+    assert!(track.midi_held.chain_holds(0, 76));
+}
+
+#[test]
+fn a_force_end_due_while_the_instrument_lock_is_missed_is_sent_in_the_next_block_that_has_it() {
+    let (track, notes, harness, _, _) = holding_72();
+    track.midi_effects.set_enabled(false);
+    {
+        let _busy = track.instrument_mutex_for_test().lock_for_test();
+        harness.render_block();
+    }
+    assert_eq!(
+        heard(&notes),
+        [(72, true, 100)],
+        "nothing while the lock is held"
+    );
+    assert!(
+        track.midi_held.chain_holds(0, 72),
+        "the bit stays meanwhile"
+    );
+    harness.render_block();
+    assert_eq!(heard(&notes), [(72, true, 100), (72, false, 0)]);
+}
+
+#[test]
+fn the_note_log_gets_the_forced_offs_when_a_listener_is_there() {
+    let (track, _, harness, slot, _) = holding_72();
+    track.set_note_listeners(1);
+    slot.set_bypassed(true);
+    harness.render_block();
+    assert_eq!(logged(&track), [(72, false, 0)]);
+}
+
+#[test]
+fn the_stage_allocates_nothing_while_it_holds_and_force_ends_notes() {
+    // Long notes held through bypass toggles, a mute and a chain switch-off.
+    let notes = (0..40)
+        .map(|b| placed(40 + b as u8, (b * 5 * BLOCK + 10) as u32, 4 * BLOCK as u32))
+        .collect();
+    let slot = transposer(12);
+    let track = tone_track(1, notes, &[slot.clone(), transposer(-5)]);
+    let harness = playing(vec![track.clone()]);
+    let mut scratch = BlockScratch::new(BLOCK);
+    for _ in 0..8 {
+        harness.render_into(&mut scratch);
+    }
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for block in 0..150 {
+        match block % 30 {
+            3 => slot.set_bypassed(true),
+            9 => slot.set_bypassed(false),
+            15 => track.set_muted(true),
+            18 => track.set_muted(false),
+            21 => track.midi_effects.set_enabled(false),
+            27 => track.midi_effects.set_enabled(true),
+            _ => {}
+        }
+        harness.render_into(&mut scratch);
+    }
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after, "(allocations, frees) over 150 blocks");
 }

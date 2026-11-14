@@ -267,6 +267,9 @@ pub struct TrackHandle {
     /// audio-specific paths (latency, the sidechain taps, an Output Bus's
     /// strip) name `effects` alone.
     pub midi_effects: EffectChain,
+    /// The keys the MIDI effects stage holds on the instrument, by path, and
+    /// the force-end due for them (`midi_stage::HeldNotes`).
+    pub(super) midi_held: super::midi_stage::HeldNotes,
     /// This track's outgoing connections as the GUI last set them; the
     /// audio thread never reads this, it reads the published
     /// `TrackGraph` built from it (`AudioEngine::commit_routes`).
@@ -506,6 +509,7 @@ impl TrackHandle {
             panic_applied: AtomicU64::new(0),
             effects: EffectChain::new(),
             midi_effects: EffectChain::with_role(crate::effects::EffectRole::Midi),
+            midi_held: super::midi_stage::HeldNotes::new(),
             staged_routes: Mutex::new(StagedRoutes::default()),
             // Stereo at `MAX_BLOCK_FRAMES`, so neither grows on the audio
             // thread; a device with more than two output channels grows
@@ -1022,6 +1026,8 @@ impl TrackHandle {
             // Under the lock, so no block sends to the new instrument
             // believing it already has the old one's controller values.
             self.forget_sent_controllers();
+            // Nor any key the MIDI effects stage held on the old one.
+            self.midi_held.request_forget();
             std::mem::replace(&mut *guard, instrument)
         };
         *self.readouts.lock_ignore_poison() = facts.readouts;
@@ -1133,6 +1139,10 @@ impl TrackHandle {
         &self,
         report: crate::plugin_gui::RestartReport,
     ) -> Option<crate::plugin_gui::RestartReport> {
+        // Restarted, it holds no key the MIDI effects stage sent it.
+        if report != crate::plugin_gui::RestartReport::GaveUp {
+            self.midi_held.request_forget();
+        }
         let Some((latency, _)) = crate::plugin_host::settled(report) else {
             return Some(report);
         };
@@ -1432,6 +1442,16 @@ impl TrackHandle {
         for cell in &self.scheduled_off_sample {
             cell.store(i64::MAX, Ordering::Relaxed);
         }
+        self.reset_midi_stage();
+    }
+
+    /// The MIDI effects stage's side of an instrument reset (Stop, a panic, back from a
+    /// freeze), also for a track without an instrument: the keys its chain's output holds are
+    /// ended at the next block that holds the instrument, and the chain's plugins are reset
+    /// before they next process, since the written notes' offs never reach them.
+    pub(super) fn reset_midi_stage(&self) {
+        self.midi_held.instrument_reset();
+        self.midi_effects.reset_before_next_process();
     }
 
     /// `apply_reset`, then CC 120 (All Sound Off) and CC 123 (All Notes
