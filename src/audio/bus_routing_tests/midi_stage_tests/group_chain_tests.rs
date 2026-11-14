@@ -1094,3 +1094,276 @@ fn the_parallel_graph_matches_the_serial_mix_bit_for_bit_with_latent_chains_bypa
         }
     }
 }
+
+// ---- A member back from a mute or a freeze chases the Group's sounding notes ----
+
+/// Members `a` and `b` of a Group transposing by 12 whose clip holds `note`; `a` logs its notes.
+fn chase_rig(note: PlacedMidiNote) -> (MixHarness, Arc<TrackHandle>, Heard, Heard) {
+    let (a, heard_a) = tracked_track(1);
+    let (b, heard_b) = tracked_track(2);
+    a.set_note_listeners(1);
+    let group = group_of(&[&a, &b]);
+    group.set_midi_notes(vec![note]);
+    group.midi_effects.edit(|s| s.push(transposer(12)));
+    let harness = playing(vec![a.clone(), b, group]);
+    (harness, a, heard_a, heard_b)
+}
+
+/// The velocity of each note-on in `track`'s log of the last block, by key.
+fn logged_velocities(track: &TrackHandle) -> Vec<(u8, u8)> {
+    track
+        .note_out
+        .contents()
+        .iter()
+        .filter(|e| e.kind == TapKind::NoteOn)
+        .map(|e| (e.key, e.a as u8))
+        .collect()
+}
+
+#[test]
+fn a_member_unmuted_while_a_group_clip_note_sounds_gets_it_at_frame_0_transposed_with_its_velocity_and_its_off_once_at_its_end(
+) {
+    let note = PlacedMidiNote {
+        velocity: 77,
+        ..placed(60, 100, 4 * BLOCK as u32)
+    };
+    let (harness, a, heard_a, heard_b) = chase_rig(note);
+    harness.render_block();
+    a.set_muted(true);
+    harness.render_block();
+    a.set_muted(false);
+    harness.render_block();
+    assert_eq!(
+        heard(&heard_a),
+        [(72, true, 100), (72, false, 0), (72, true, 0)]
+    );
+    assert_eq!(logged_velocities(&a), [(72, 77)], "the note's velocity");
+    assert!(a.midi_held.group_holds(0, 72));
+    for _ in 0..3 {
+        harness.render_block();
+    }
+    assert_eq!(
+        heard(&heard_a)[3..],
+        [(72, false, 100)],
+        "its off once, at the note's end"
+    );
+    assert_eq!(
+        heard(&heard_b),
+        [(72, true, 100), (72, false, 100)],
+        "the member never muted hears nothing extra"
+    );
+}
+
+#[test]
+fn a_group_note_that_began_during_the_mute_is_chased_too() {
+    let (harness, a, heard_a, _) = chase_rig(placed(60, BLOCK as u32 + 50, 2 * BLOCK as u32));
+    a.set_muted(true);
+    harness.render_block();
+    harness.render_block();
+    a.set_muted(false);
+    harness.render_block();
+    assert_eq!(heard(&heard_a), [(72, true, 0)]);
+    harness.render_block();
+    assert_eq!(heard(&heard_a), [(72, true, 0), (72, false, 50)]);
+}
+
+#[test]
+fn a_group_note_that_ended_during_the_mute_is_not_chased() {
+    let (harness, a, heard_a, heard_b) = chase_rig(placed(60, 100, BLOCK as u32));
+    harness.render_block();
+    a.set_muted(true);
+    harness.render_block();
+    a.set_muted(false);
+    harness.render_block();
+    harness.render_block();
+    assert_eq!(heard(&heard_a), [(72, true, 100), (72, false, 0)]);
+    assert_eq!(heard(&heard_b), [(72, true, 100), (72, false, 100)]);
+}
+
+#[test]
+fn a_member_soloed_away_and_back_chases_the_sounding_group_note_as_after_a_mute() {
+    let (harness, a, heard_a, heard_b) = chase_rig(placed(60, 100, 4 * BLOCK as u32));
+    harness.render_block();
+    // A solo on the other member reaches the engine as this one's mute flag, and ending it
+    // clears the flag again.
+    a.set_muted(true);
+    harness.render_block();
+    harness.render_block();
+    a.set_muted(false);
+    harness.render_block();
+    assert_eq!(
+        heard(&heard_a),
+        [(72, true, 100), (72, false, 0), (72, true, 0)]
+    );
+    harness.render_block();
+    assert_eq!(heard(&heard_a)[3..], [(72, false, 100)]);
+    assert_eq!(heard(&heard_b), [(72, true, 100), (72, false, 100)]);
+}
+
+#[test]
+fn an_unfrozen_member_chases_the_sounding_group_note_after_its_reset() {
+    let (harness, a, heard_a, _) = chase_rig(placed(60, 100, 4 * BLOCK as u32));
+    harness.render_block();
+    let frames = 8 * BLOCK;
+    let buffer = Arc::new(AudioBuffer {
+        samples: vec![0.0; frames * 2],
+        frames,
+    });
+    a.set_frozen(Some(FrozenAudio::new(buffer, 0, TapPoint::Dry)));
+    harness.render_block();
+    assert_eq!(heard(&heard_a), [(72, true, 100)], "nothing while frozen");
+    a.set_frozen(None);
+    harness.render_block();
+    assert_eq!(
+        heard(&heard_a),
+        [(72, true, 100), (72, false, 0), (72, true, 0)],
+        "the reset's off, then the chase"
+    );
+    harness.render_block();
+    harness.render_block();
+    assert_eq!(heard(&heard_a)[3..], [(72, false, 100)]);
+}
+
+#[test]
+fn a_group_note_from_a_live_key_is_not_chased_on_unmute() {
+    let (a, heard_a) = tracked_track(1);
+    let group = group_of(&[&a]);
+    group.midi_effects.edit(|s| s.push(transposer(12)));
+    let harness = playing(vec![a.clone(), group.clone()]);
+    group.note_on(64, 90);
+    harness.render_block();
+    assert_eq!(sounding(&heard_a), [76]);
+    a.set_muted(true);
+    harness.render_block();
+    a.set_muted(false);
+    harness.render_block();
+    harness.render_block();
+    assert!(sounding(&heard_a).is_empty(), "{:?}", heard(&heard_a));
+    assert_eq!(heard(&heard_a).len(), 2, "its on and the mute's off");
+}
+
+#[test]
+fn a_group_note_whose_on_falls_in_the_first_unmuted_block_is_heard_once_not_twice() {
+    let (harness, a, heard_a, _) = chase_rig(placed(60, BLOCK as u32 + 50, 80));
+    a.set_muted(true);
+    harness.render_block();
+    a.set_muted(false);
+    harness.render_block();
+    assert_eq!(heard(&heard_a), [(72, true, 50), (72, false, 130)]);
+}
+
+#[test]
+fn a_bypassing_group_note_is_chased_with_its_bypass_flag_around_the_members_chain() {
+    let (a, heard_a) = tracked_track(1);
+    a.midi_effects.edit(|s| s.push(transposer(7)));
+    let group = group_of(&[&a]);
+    group.set_midi_notes(vec![bypassing(60, 100, 4 * BLOCK as u32)]);
+    group.midi_effects.edit(|s| s.push(transposer(12)));
+    let harness = playing(vec![a.clone(), group]);
+    harness.render_block();
+    a.set_muted(true);
+    harness.render_block();
+    a.set_muted(false);
+    let before_unmute = heard(&heard_a).len();
+    harness.render_block();
+    assert_eq!(
+        heard(&heard_a)[before_unmute..],
+        [(60, true, 0)],
+        "as written, around both chains"
+    );
+    harness.render_block();
+    harness.render_block();
+    assert_eq!(heard(&heard_a)[before_unmute + 1..], [(60, false, 100)]);
+}
+
+#[test]
+fn the_chase_allocates_nothing_over_many_mutes_unmutes_freezes_and_thaws() {
+    let notes = (0..40)
+        .map(|b| placed(40 + b as u8, (b * 3 * BLOCK + 10) as u32, 4 * BLOCK as u32))
+        .collect();
+    let members: Vec<_> = (1..=2)
+        .map(|id| tone_track(id, Vec::new(), &[transposer(-5)]))
+        .collect();
+    let group = group_of(&members.iter().collect::<Vec<_>>());
+    group.set_midi_notes(notes);
+    group.midi_effects.edit(|s| s.push(transposer(12)));
+    let mut tracks = members.clone();
+    tracks.push(group);
+    let harness = playing(tracks);
+    let frames = 4 * BLOCK;
+    let buffer = Arc::new(AudioBuffer {
+        samples: vec![0.0; frames * 2],
+        frames,
+    });
+    let mut scratch = BlockScratch::new(BLOCK);
+    for _ in 0..8 {
+        harness.render_into(&mut scratch);
+    }
+    // Only the blocks are counted: publishing a freeze is the GUI's allocation.
+    let mut counted = (0, 0);
+    for block in 0..120 {
+        match block % 12 {
+            2 => members[0].set_muted(true),
+            5 => members[0].set_muted(false),
+            7 => members[1].set_frozen(Some(FrozenAudio::new(buffer.clone(), 0, TapPoint::Dry))),
+            10 => members[1].set_frozen(None),
+            _ => {}
+        }
+        let before = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        harness.render_into(&mut scratch);
+        counted.0 += alloc_counter::thread_alloc_count() - before.0;
+        counted.1 += alloc_counter::thread_free_count() - before.1;
+    }
+    assert_eq!(counted, (0, 0), "(allocations, frees) over 120 blocks");
+}
+
+#[test]
+fn the_parallel_graph_matches_the_serial_mix_bit_for_bit_with_members_chasing_after_mutes() {
+    let build = |seed: u64| {
+        let members: Vec<_> = (0..4u64)
+            .map(|i| {
+                let track = tone_track(i + 1, Vec::new(), &[]);
+                track.set_output_gain(40.0 + 10.0 * i as f32);
+                track
+            })
+            .collect();
+        let group = group_of(&members.iter().collect::<Vec<_>>());
+        group.set_midi_notes(
+            (0..12)
+                .map(|n| {
+                    let pitch = 50 + ((seed * 7 + n * 3) % 30) as u8;
+                    placed(pitch, (n * 97) as u32 % 600, 300 + (n * 37) as u32 % 400)
+                })
+                .collect(),
+        );
+        group
+            .midi_effects
+            .edit(|s| s.push(transposer((seed % 7) as i32 - 3)));
+        let mut tracks = members.clone();
+        tracks.push(group);
+        (playing(tracks), members)
+    };
+    let digest = |(harness, members): &(MixHarness, Vec<Arc<TrackHandle>>)| {
+        let mut out = Vec::new();
+        for block in 0..14usize {
+            for (i, member) in members.iter().enumerate() {
+                member.set_muted((block + i) % 4 == 1);
+            }
+            out.extend(harness.render_frames(64));
+        }
+        out.iter().map(|s| s.to_bits()).collect::<Vec<_>>()
+    };
+    let pool = Arc::new(crate::thread_pool::ThreadPool::with_workers(3));
+    for seed in 0..8 {
+        let serial = digest(&build(seed));
+        assert!(serial.iter().any(|&s| s != 0), "seed {seed} plays");
+        for k in 0..=3 {
+            let rig = build(seed);
+            rig.0.enable_graph_for_test(pool.clone(), 3, Some(k));
+            assert_eq!(digest(&rig), serial, "seed {seed} k {k}");
+        }
+    }
+}

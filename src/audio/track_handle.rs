@@ -402,6 +402,10 @@ pub struct TrackHandle {
     /// Audio thread: the instrument skipped blocks while frozen, so it is
     /// reset before its next render.
     pub(super) instrument_skipped: AtomicBool,
+    /// Audio thread: the track sat out blocks muted, so a Group member chases the Group's
+    /// sounding notes at the next block that feeds its instrument (`SoundingNotes::chase`).
+    /// Apart from `instrument_skipped`, which also resets the instrument: an unmute does not.
+    pub(super) group_chase_due: AtomicBool,
     /// The last clip-bound automation value sent to the instrument per MIDI
     /// controller (`controller_slot`), `CONTROLLER_UNSENT` when the next
     /// evaluation must send. Audio thread only, besides `set_instrument`
@@ -573,6 +577,7 @@ impl TrackHandle {
             frozen_mode: AtomicU8::new(FROZEN_NONE),
             frozen_blocks_played: AtomicU64::new(0),
             instrument_skipped: AtomicBool::new(false),
+            group_chase_due: AtomicBool::new(false),
             sent_controllers: std::array::from_fn(|_| AtomicU16::new(CONTROLLER_UNSENT)),
             controller_override: std::array::from_fn(|_| {
                 AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)

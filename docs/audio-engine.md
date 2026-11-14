@@ -205,6 +205,21 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
 - `midi_stage_tests.rs` and `midi_stage_tests/group_chain_tests.rs` hold the behaviour (no
   allocation, parallel equals serial); `bench_mix_callback` has an empty-chain and a one-slot case.
 
+**A Group's MIDI chain and its members.** A Group some instrument takes its notes from runs them
+through its MIDI chain once per block, in the pre-pass (`run_group_chains`), into `group_out`,
+which each member plays as its own notes (`feed_group` in `render_track`, each event admitted by
+`HeldNotes::admits_from_group`). The pre-pass also keeps `SoundingNotes` (`midi_stage.rs`, on the
+Group's `HeldNotes`): per channel and key whether the output holds the note sounding, its
+velocity and its `BYPASS` and `LIVE` flags, folded from `group_out` before its write guard goes
+and cleared by a reset of the Group; a track that feeds no member keeps none. A member that sat
+out blocks muted (`TrackHandle::group_chase_due`) or frozen (`resumed`) chases at its first
+block that feeds the instrument: each note that sounded before this block, is not a live key's
+and is not held from the Group gets a note-on at frame 0 through the same admission as a fresh
+Group note, and its off arrives as usual. A note whose on is in this block's `group_out` is fed
+from there, not chased; a block whose pre-pass did not fold postpones the chase. Mid-note
+expression values are not restored: the chased note starts plain and takes the next point the
+Group sends.
+
 **The engine follows the stream.** A server may grant another rate than the one asked
 (JACK's is its graph's), so the engine does not own the rate: `rebuild_stream` compares the
 granted rate with `plugin_rate`, the rate every plugin was last activated at, and when they

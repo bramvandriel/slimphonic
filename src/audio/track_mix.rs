@@ -406,6 +406,8 @@ fn run_group_chain(g: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         note_log::sort_by_offset(&mut out);
         track.midi_effects.idle_block(clock.panic_generation);
     }
+    // Before the guard goes, so a member that reads `group_out` sees the record of it too.
+    track.midi_held.sounding.fold(&out, ctx.block_serial);
     drop(out);
     track.group_out.mark(ctx.block_serial);
 }
@@ -473,9 +475,15 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // Play has taken it.
     let group = ctx.note_group[i].filter(|_| !track.group_notes_withheld());
     catch_up(track, clock, note_scratch, feeds);
+    if !feeds {
+        // A Group no member plays keeps no record, so none is stale when one links again.
+        track.midi_held.sounding.forget();
+    }
     if track.muted.load(Ordering::Relaxed)
         && !(rendering && shared.render.forces_unmuted(track.id()))
     {
+        // The Group's notes go on without it; it chases them when it plays again.
+        track.group_chase_due.store(true, Ordering::Relaxed);
         // Not processed, but its plugins still take pending params.
         track.deliver_pending_params();
         // A muted input's monitor is drained and dropped, not left to
@@ -642,9 +650,30 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
         // The Group's output: ordinary notes for this instrument, each with its own `LIVE` flag
         // and lit like its own; a Group clip's `BYPASS` goes around this track's chain too (as
-        // written, marked `GROUP`). `leading`: only the offs that open it at frame 0 (its
-        // force-ends), which go before this track's own notes, so a forced off never cuts an own
-        // note starting on that key at frame 0; otherwise the rest, after them.
+        // written, marked `GROUP`).
+        let feed_group_event = |instrument: &mut dyn Instrument, event: &TapEvent| {
+            if live {
+                if !track.midi_held.admits_from_group(event) {
+                    return;
+                }
+                match event.kind {
+                    TapKind::NoteOn => track.mark_note_on(event.key),
+                    TapKind::NoteOff => track.mark_note_off(event.key),
+                    _ => {}
+                }
+            }
+            let flags = if event.is_bypass() {
+                TapEvent::BYPASS | TapEvent::GROUP
+            } else {
+                0
+            };
+            note_log::send_flagged(instrument, flags, |sink| {
+                event.replay(sink, event.is_live())
+            });
+        };
+        // `leading`: only the offs that open the Group's output at frame 0 (its force-ends),
+        // which go before this track's own notes, so a forced off never cuts an own note
+        // starting on that key at frame 0; otherwise the rest, after them.
         let feed_group = |instrument: &mut dyn Instrument, leading: bool| {
             let Some(g) = group else {
                 return;
@@ -662,28 +691,28 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                         &events[lead..]
                     };
                     for event in part {
-                        if live {
-                            if !track.midi_held.admits_from_group(event) {
-                                continue;
-                            }
-                            match event.kind {
-                                TapKind::NoteOn => track.mark_note_on(event.key),
-                                TapKind::NoteOff => track.mark_note_off(event.key),
-                                _ => {}
-                            }
-                        }
-                        let flags = if event.is_bypass() {
-                            TapEvent::BYPASS | TapEvent::GROUP
-                        } else {
-                            0
-                        };
-                        note_log::send_flagged(instrument, flags, |sink| {
-                            event.replay(sink, event.is_live())
-                        });
+                        feed_group_event(instrument, event);
                     }
                 });
         };
         feed_group(instrument, true);
+        // Back from a mute or a freeze: the Group's notes still sounding start again here, at
+        // frame 0, as a fresh Group note would (the member's own clips are chased by the
+        // catch-up, `rechase` below). Not before a block that feeds the instrument, and not
+        // until the Group's record is this block's.
+        if live && (resumed.get() || track.group_chase_due.load(Ordering::Relaxed)) {
+            let chased = group.is_none_or(|g| {
+                tracks[g]
+                    .midi_held
+                    .sounding
+                    .chase(ctx.block_serial, |event| {
+                        if !track.midi_held.group_holds(event.channel, event.key) {
+                            feed_group_event(instrument, &event);
+                        }
+                    })
+            });
+            track.group_chase_due.store(!chased, Ordering::Relaxed);
+        }
         // A freeze's way back chases the clips' sounding notes again.
         let rechase = is_playing && (seeked || resumed.take());
         // Behind a Group's latent chain this track's own notes wait as long as the Group's

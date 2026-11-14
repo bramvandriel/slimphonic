@@ -356,12 +356,140 @@ pub(super) struct HeldNotes {
     /// The notes held back by a latency they go around, kept with the keys since every event
     /// that ends or forgets those (a reset, the stage stopping, a link gone) acts on them too.
     pub(super) delays: StageDelays,
+    /// On a Group whose output its members play: the notes that output holds sounding, for a
+    /// member that comes back to chase.
+    pub(super) sounding: SoundingNotes,
+}
+
+/// On a Group whose output its members play (`group_out`): the notes that output holds
+/// sounding after the last block the pre-pass ran, per (channel, key) in `held_bit`'s layout,
+/// with what a member needs to start one again: its velocity, whether it goes around the chains
+/// (`BYPASS`) and whether a person plays it (`LIVE`, never chased, as a member's own live keys
+/// are not re-fired on unmute). A member back from a mute or a freeze starts each such note it
+/// does not hold at frame 0 (`chase`), as `schedule_segment`'s catch-up restarts its own clips.
+///
+/// One writer, the Group's pre-pass (`fold`, and a reset of the Group, which `catch_up` applies
+/// there), before `group_out`'s write guard is released; a member reads it later in the same
+/// block, after reading `group_out` (that lock's acquire, and the graph's hand-out of the
+/// member's task, order the writes before the read). Atomics all the same, as `HeldNotes`'s
+/// are: a reset the pre-pass could not take is acknowledged by the Group's own task, which may
+/// run beside a member's.
+pub(super) struct SoundingNotes {
+    on: [AtomicU64; HELD_WORDS],
+    bypass: [AtomicU64; HELD_WORDS],
+    live: [AtomicU64; HELD_WORDS],
+    /// Keys whose note-on came in the block `serial` names: a member takes those from
+    /// `group_out` itself, so a chase never doubles one.
+    fresh: [AtomicU64; HELD_WORDS],
+    velocity: [AtomicU8; 16 * 128],
+    /// Some bit of `on` may be set.
+    any: AtomicBool,
+    /// Some bit of `fresh` may be set.
+    fresh_any: AtomicBool,
+    /// The block whose events were folded in last (0: none): a chase trusts only this block's.
+    serial: AtomicU64,
+}
+
+impl SoundingNotes {
+    fn new() -> Self {
+        Self {
+            on: std::array::from_fn(|_| AtomicU64::new(0)),
+            bypass: std::array::from_fn(|_| AtomicU64::new(0)),
+            live: std::array::from_fn(|_| AtomicU64::new(0)),
+            fresh: std::array::from_fn(|_| AtomicU64::new(0)),
+            velocity: std::array::from_fn(|_| AtomicU8::new(0)),
+            any: AtomicBool::new(false),
+            fresh_any: AtomicBool::new(false),
+            serial: AtomicU64::new(0),
+        }
+    }
+
+    /// The pre-pass, once per block it writes `group_out` (`serial`: the block's): that
+    /// block's events, in time order, update the record.
+    pub(super) fn fold(&self, events: &[TapEvent], serial: u64) {
+        if self.fresh_any.swap(false, Ordering::Relaxed) {
+            for word in &self.fresh {
+                word.store(0, Ordering::Relaxed);
+            }
+        }
+        // One writer, so a load and a store, never a locked read-modify-write.
+        let set = |words: &[AtomicU64; HELD_WORDS], word: usize, bit: u64, on: bool| {
+            let held = words[word].load(Ordering::Relaxed);
+            words[word].store(if on { held | bit } else { held & !bit }, Ordering::Relaxed);
+        };
+        for event in events {
+            let (word, bit) = held_bit(event.channel, event.key);
+            match event.kind {
+                TapKind::NoteOn => {
+                    set(&self.on, word, bit, true);
+                    set(&self.fresh, word, bit, true);
+                    set(&self.bypass, word, bit, event.is_bypass());
+                    set(&self.live, word, bit, event.is_live());
+                    self.velocity[held_index(event.channel, event.key)]
+                        .store(event.a as u8, Ordering::Relaxed);
+                    self.any.store(true, Ordering::Relaxed);
+                    self.fresh_any.store(true, Ordering::Relaxed);
+                }
+                TapKind::NoteOff => set(&self.on, word, bit, false),
+                _ => {}
+            }
+        }
+        self.serial.store(serial, Ordering::Relaxed);
+    }
+
+    /// Nothing sounds (the Group was reset, or feeds no member and so keeps no record).
+    pub(super) fn forget(&self) {
+        if self.any.swap(false, Ordering::Relaxed) {
+            for word in &self.on {
+                word.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// A member coming back, in block `serial`: `start(note_on)` at frame 0 for each note that
+    /// sounded before this block and still does, and no person plays, with its velocity and
+    /// `BYPASS` as the Group's output had it. `false`, starting nothing, when the pre-pass did
+    /// not fold this block (its lock missed): the record may be behind, so the member chases at
+    /// the next block instead.
+    pub(super) fn chase(&self, serial: u64, mut start: impl FnMut(TapEvent)) -> bool {
+        if self.serial.load(Ordering::Relaxed) != serial {
+            return false;
+        }
+        if !self.any.load(Ordering::Relaxed) {
+            return true;
+        }
+        for word in 0..HELD_WORDS {
+            let mut keys = self.on[word].load(Ordering::Relaxed)
+                & !self.live[word].load(Ordering::Relaxed)
+                & !self.fresh[word].load(Ordering::Relaxed);
+            let bypass = self.bypass[word].load(Ordering::Relaxed);
+            while keys != 0 {
+                let shift = keys.trailing_zeros();
+                keys &= keys - 1;
+                let index = word * 64 + shift as usize;
+                let velocity = self.velocity[index].load(Ordering::Relaxed);
+                let (channel, key) = ((index / 128) as u8, (index % 128) as u8);
+                let event = TapEvent::new(TapKind::NoteOn, key, channel, f32::from(velocity), 0);
+                start(if bypass & (1 << shift) != 0 {
+                    event.with_flag(TapEvent::BYPASS)
+                } else {
+                    event
+                });
+            }
+        }
+        true
+    }
 }
 
 /// Where a (channel, key) bit lives.
 fn held_bit(channel: u8, key: u8) -> (usize, u64) {
-    let index = usize::from(channel & 15) * 128 + usize::from(key & 127);
+    let index = held_index(channel, key);
     (index / 64, 1 << (index % 64))
+}
+
+/// The (channel, key) slot `held_bit` puts in its word.
+fn held_index(channel: u8, key: u8) -> usize {
+    usize::from(channel & 15) * 128 + usize::from(key & 127)
 }
 
 impl HeldNotes {
@@ -378,6 +506,7 @@ impl HeldNotes {
             group_any: AtomicBool::new(false),
             group_link: AtomicU64::new(0),
             delays: StageDelays::new(),
+            sounding: SoundingNotes::new(),
         }
     }
 
@@ -453,6 +582,8 @@ impl HeldNotes {
     pub(super) fn instrument_reset(&self) {
         self.stage_stops();
         self.clear_group_keys();
+        // On a Group, its output's notes end with the reset, unsent.
+        self.sounding.forget();
         self.delays.own.request_clear();
         self.delays.bypass.request_clear();
     }
@@ -596,8 +727,7 @@ impl HeldNotes {
         self.end_group_keys(|_, _| {});
     }
 
-    /// Tests: whether the instrument holds `key` on `channel` from the Group's output.
-    #[cfg(test)]
+    /// Whether the instrument holds `key` on `channel` from the Group's output.
     pub(super) fn group_holds(&self, channel: u8, key: u8) -> bool {
         let (word, bit) = held_bit(channel, key);
         self.group[word].load(Ordering::Relaxed) & bit != 0
