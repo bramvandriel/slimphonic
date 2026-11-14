@@ -246,6 +246,36 @@ pub(super) fn run(
     process_collected(chain, scratch, instrument, log, block, dropouts);
 }
 
+/// What a track without a running chain does with notes from two sources (its own and its
+/// Group's): `feed` collects them, they are put in time order (at one frame in the order
+/// fed) and replayed into `instrument` with their own `LIVE` flag and written to `log`. No
+/// chain, so `HeldNotes` is not consulted.
+pub(super) fn replay_in_order(
+    scratch: &mut MidiStageScratch,
+    feed: impl FnOnce(&mut dyn Instrument),
+    instrument: Option<&mut dyn Instrument>,
+    log: Option<&mut Vec<TapEvent>>,
+    dropouts: &DropoutCounters,
+) {
+    scratch.collected.clear();
+    let mut sink = RecordingSink::new(None, &mut scratch.collected);
+    feed(&mut sink);
+    let mut dropped = sink.dropped;
+    note_log::sort_by_offset(&mut scratch.collected);
+    let (mut instrument, mut log) = (instrument, log);
+    for &event in scratch.collected.iter() {
+        if let Some(instrument) = instrument.as_deref_mut() {
+            event.replay(instrument, event.is_live());
+        }
+        if let Some(log) = log.as_deref_mut() {
+            if !note_log::push_admitted(log, event) {
+                dropped += 1;
+            }
+        }
+    }
+    DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
+}
+
 /// One block as the stage sees it.
 pub(super) struct StageBlock<'a> {
     pub(super) chain: ChainBlock<'a>,

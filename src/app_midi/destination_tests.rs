@@ -131,7 +131,7 @@ fn a_destination_is_capped_at_sixteen_instruments() {
 #[test]
 fn the_app_hands_out_the_destinations_handles() {
     for case in both() {
-        let handles = case.app.midi_destination_handles(case.id(case.target));
+        let handles = case.app.note_sink_handles(case.id(case.target));
         let ptrs: Vec<_> = handles.iter().map(Arc::as_ptr).collect();
         assert_eq!(ptrs, case.handle_ptrs(&case.instruments));
     }

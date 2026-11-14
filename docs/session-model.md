@@ -80,6 +80,7 @@ Paths are relative to `src/`.
 | `app_midi/claim_tests.rs` | Test-only: devices, claims and pool routing through the real app (two devices, pads to a Drum Kit, reconnect, save/load, undo). |
 | `app_midi_links.rs` | Controller links on the session: the mailbox drained per frame into knob moves, the Latch automation recorder. |
 | `app_midi_record.rs` | MIDI recording, GUI side: captured events become per-track takes that Stop turns into clips in one undo step. |
+| `app_midi/group_chain_tests.rs` | Test-only: the note sink: a Group whose MIDI chain runs takes its clips' notes, live keys, clip play and the audition; an empty or switched-off chain publishes as before; the first sixteen instruments are linked. |
 | `app_midi/destination_tests.rs` | Test-only: the MIDI destination reaching the same instruments from every site, on a single track and a Group. |
 | `app_midi/publish_notes_tests.rs` | Test-only: `publish_midi_notes` builds only when an input changed (note edit, instance, loop, generator, tempo, swing, meter, group, library, new handle, take) and once for 64 tracks over many frames. |
 | `app_midi/print.rs` | Print (the performance pane's Print entries): `print_midi_clip` writes what the editor's placement plays (flat, every pass, no loop, trim 0) or the notes Chance keeps (Print without Arp: loop, trim and the later sections kept, Velocity's centre stored) into a new library clip "<name> printed", switches only that placement to it and moves the editor, one undo step; refuses past `PRINT_NOTE_LIMIT` notes with a Status bar line. |

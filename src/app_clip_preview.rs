@@ -230,7 +230,7 @@ impl SlimphonicApp {
         self.clip_preview = Some(ClipPreview {
             clip_id,
             track_id,
-            handles: self.midi_destination_handles(track_id),
+            handles: self.note_sink_handles(track_id),
             loop_start_time: self.ui_time,
             cursor_beat: -0.001,
             sounding: Vec::new(),

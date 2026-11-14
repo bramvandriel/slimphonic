@@ -1303,3 +1303,4 @@ fn the_committed_arpeggiatore_plays_swung_steps_with_the_songs_swing() {
         [(0, 60), (7_920, 64), (12_000, 67), (19_920, 60)]
     );
 }
+mod group_chain_tests;

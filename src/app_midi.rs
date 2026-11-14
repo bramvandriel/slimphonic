@@ -201,6 +201,32 @@ pub(crate) fn destination_handles(
         .collect()
 }
 
+/// Where notes aimed at track `id` are sent (clips, takes, patterns, live keys, clip play,
+/// the audition): a Group whose MIDI effects chain runs (`TrackHandle::midi_effects_run`, the
+/// audio thread's own rule) takes them itself, and the engine plays its chain's output on its
+/// instruments; otherwise its MIDI destination. `midi_destination` keeps naming the
+/// instruments, for what lights keys, names notes or carries a clip's CC lanes.
+pub(crate) fn note_sink(tracks: &[Track], id: u64) -> Vec<u64> {
+    let destination = crate::track_hierarchy::midi_destination(tracks, id);
+    let group_takes_them = tracks
+        .iter()
+        .any(|t| t.id == id && t.kind == crate::TrackKind::Group && t.track.midi_effects_run());
+    if group_takes_them && !destination.is_empty() {
+        vec![id]
+    } else {
+        destination
+    }
+}
+
+/// The live-event handles of `id`'s note sink (`note_sink`), top to bottom.
+pub(crate) fn sink_handles(tracks: &[Track], id: u64) -> Vec<Arc<crate::audio::TrackHandle>> {
+    note_sink(tracks, id)
+        .into_iter()
+        .filter_map(|d| tracks.iter().find(|t| t.id == d))
+        .map(|t| t.track.clone())
+        .collect()
+}
+
 /// The handles whose sounding notes light `clip_id`'s piano-roll keys:
 /// the MIDI destinations of every track placing it, each handle once.
 /// A Group's own handle never sounds, so its instruments are what light.
@@ -295,10 +321,10 @@ thread_local! {
 
 impl SlimphonicApp {
     /// Hands every instrument track its placed notes: each track's
-    /// placements go to its MIDI destination (`midi_destination`: itself,
-    /// or every instrument below a Group), in track order, so a frame with
-    /// nothing changed compares equal and publishes nothing. A track that
-    /// is no destination (a Group's own handle) gets none.
+    /// placements go to its note sink (`note_sink`: itself, every instrument
+    /// below a Group, or a Group whose MIDI chain runs), in track order, so a
+    /// frame with nothing changed compares equal and publishes nothing. A
+    /// track that is no sink (a Group's own handle, its chain off) gets none.
     ///
     /// While only placed clips sound, each destination's `placed_notes_key` names everything
     /// its notes are built from, and an unchanged key skips the expansion, the swing and the
@@ -357,7 +383,7 @@ impl SlimphonicApp {
             }
             let source = (track.id, source.finish());
             // No pattern has taken an instrument here (that is a live source).
-            for id in crate::track_hierarchy::midi_destination(&self.tracks, track.id) {
+            for id in note_sink(&self.tracks, track.id) {
                 if let Some(i) = self.tracks.iter().position(|t| t.id == id) {
                     source.hash(&mut hashers[i]);
                 }
@@ -416,7 +442,7 @@ impl SlimphonicApp {
             if notes.is_empty() {
                 continue;
             }
-            for id in crate::track_hierarchy::midi_destination(&self.tracks, track.id) {
+            for id in note_sink(&self.tracks, track.id) {
                 by_destination
                     .entry(id)
                     .or_default()
@@ -434,7 +460,7 @@ impl SlimphonicApp {
             }
         }
         if let Some((track_id, notes)) = play {
-            for id in crate::track_hierarchy::midi_destination(&self.tracks, track_id) {
+            for id in note_sink(&self.tracks, track_id) {
                 by_destination
                     .entry(id)
                     .or_default()
@@ -1057,6 +1083,8 @@ mod print_tests;
 
 #[cfg(test)]
 mod destination_tests;
+#[cfg(test)]
+mod group_chain_tests;
 #[cfg(test)]
 mod publish_notes_tests;
 
@@ -2174,7 +2202,7 @@ mod group_midi_tests {
         app.create_midi_instance(a, clip, 0.0);
         let target = app.resolved_preview_track_id(clip).unwrap();
         assert_eq!(target, app.tracks[a].id);
-        let handles = app.midi_destination_handles(target);
+        let handles = app.note_sink_handles(target);
         assert_eq!(handles.len(), 1);
         assert!(std::sync::Arc::ptr_eq(&handles[0], &app.tracks[a].track));
         assert!(!std::sync::Arc::ptr_eq(&handles[0], &app.tracks[b].track));
@@ -2220,7 +2248,7 @@ mod group_midi_tests {
     fn a_piano_roll_key_reaches_every_instrument_of_a_group() {
         use crate::live_events::LiveEvent::{NoteOff, NoteOn};
         let (app, group, a, b, _clip) = grouped_pair();
-        let handles = app.midi_destination_handles(app.tracks[group].id);
+        let handles = app.note_sink_handles(app.tracks[group].id);
         let mut held = None;
         crate::app_clip_preview::step_held_piano_key(
             &mut held,

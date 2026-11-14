@@ -35,6 +35,8 @@ pub(super) fn render_tracks(
         incoming_max_latency,
         effective_latency,
         master_gain_curve,
+        note_group,
+        feeds_members,
         ..
     } = &*routing_scratch;
     let rendering = clock.rendering;
@@ -53,6 +55,8 @@ pub(super) fn render_tracks(
         sidechain_wait,
         incoming_max_latency,
         effective_latency,
+        note_group,
+        feeds_members,
         // What a delivered live event needs to be dated on the song's timeline.
         capture: crate::live_events::BlockCapture {
             base_sample: clock.effective_base,
@@ -74,6 +78,9 @@ pub(super) fn render_tracks(
         rendering,
     };
     let track_work_start = phase_times.as_ref().map(|_| std::time::Instant::now());
+    // Before any track, on the caller, so the serial loop and the graph's tasks read the same
+    // Group output.
+    run_group_chains(&ctx, graph.caller());
     match graph.plan(shared, tracks, routing_scratch, &shape) {
         Some((pool, k)) => {
             shared
@@ -201,8 +208,201 @@ pub(super) struct GraphCtx<'a> {
     pub(super) sidechain_wait: &'a [u32],
     pub(super) incoming_max_latency: &'a [u32],
     pub(super) effective_latency: &'a [u32],
+    /// `RoutingScratch::note_group` and `feeds_members` of this block.
+    pub(super) note_group: &'a [Option<usize>],
+    pub(super) feeds_members: &'a [bool],
     /// What a delivered live event needs to be dated on the song's timeline.
     pub(super) capture: crate::live_events::BlockCapture<'a>,
+}
+
+/// What every track does first in a block, muted or not, and a Group's pre-pass before it
+/// schedules: a pending Stop reset and panic acknowledged, the audio chain's panic, the note-off
+/// deadlines put on a newly installed map. Each step is keyed by its generation, so a second
+/// call in the same block does nothing. `note_source`: a Group whose notes its instruments
+/// play, reset like an instrument track (its scheduled notes and live ring cleared) through a
+/// sink that writes into `scratch_log`.
+fn catch_up(
+    track: &TrackHandle,
+    clock: &BlockClock,
+    scratch_log: &mut Vec<crate::note_log::TapEvent>,
+    note_source: bool,
+) {
+    // A pending Stop/shutdown reset, acknowledged even by a muted
+    // track or one without an instrument, so `reset_all_and_wait`
+    // never waits on them. A busy instrument retries next block.
+    if track.reset_applied.load(Ordering::Relaxed) != clock.reset_generation {
+        if let Ok(mut slot) = track.instrument.try_lock_audio() {
+            match slot.as_mut() {
+                Some(instrument) => track.apply_reset(instrument.as_mut()),
+                None if note_source => {
+                    track.apply_reset(&mut RecordingSink::new(None, scratch_log));
+                    scratch_log.clear();
+                }
+                None => track.reset_midi_stage(),
+            }
+            track
+                .reset_applied
+                .store(clock.reset_generation, Ordering::Release);
+        }
+    }
+    // A pending panic, likewise for every track, muted or not; a busy
+    // instrument or effect retries next block.
+    if track.panic_applied.load(Ordering::Relaxed) != clock.panic_generation {
+        if let Ok(mut slot) = track.instrument.try_lock_audio() {
+            match slot.as_mut() {
+                Some(instrument) => track.apply_panic(instrument.as_mut()),
+                None if note_source => {
+                    track.apply_panic(&mut RecordingSink::new(None, scratch_log));
+                    scratch_log.clear();
+                }
+                None => track.reset_midi_stage(),
+            }
+            track
+                .panic_applied
+                .store(clock.panic_generation, Ordering::Release);
+        }
+    }
+    track.effects.apply_panic(clock.panic_generation);
+    // A map installed since this track last ran moves its frozen note-off deadlines onto the
+    // new map. Before the muted return, so a track skipped for any reason catches up.
+    let applied = track.map_generation_applied.load(Ordering::Relaxed);
+    if applied != clock.map_generation {
+        // A flat map over a flat map in the block it came in: today's ratio, for a track that
+        // saw the map before; every other case puts each deadline back on its beat.
+        match clock
+            .tempo_rescale
+            .filter(|_| applied == clock.prev_map_generation)
+        {
+            Some(ratio) => track.rescale_note_off_deadlines(ratio),
+            None => track.remap_note_off_deadlines(&clock.song),
+        }
+        track
+            .map_generation_applied
+            .store(clock.map_generation, Ordering::Relaxed);
+    }
+}
+
+/// A track's own notes of the block into `instrument`: live input first (a held key, the
+/// test-note button, a clip preview), regardless of transport, none in a render; then the
+/// clips', each onset and note-off at its own frame offset (`schedule_block`).
+fn feed_track_notes(
+    track: &TrackHandle,
+    ctx: &GraphCtx,
+    instrument: &mut dyn Instrument,
+    live: bool,
+    rechase: bool,
+    note_offs: &mut Vec<super::schedule::QueuedOff>,
+    note_ons: &mut Vec<Onset>,
+) {
+    let clock = ctx.clock;
+    if clock.rendering {
+        track.live_events.discard_all();
+    } else if live {
+        track.drain_live_events(instrument, &clock.live_timing, &ctx.capture);
+    }
+    if clock.is_playing {
+        schedule_block(
+            track,
+            instrument,
+            note_offs,
+            note_ons,
+            clock.effective_base as i64,
+            clock.frame_count,
+            clock.wrap_at,
+            clock.loop_start as i64,
+            rechase,
+            clock.stop_offset,
+            &clock.song,
+        );
+    }
+}
+
+/// The block as `track`'s MIDI effects stage sees it.
+fn stage_block<'a>(ctx: &'a GraphCtx, track: &'a TrackHandle) -> midi_stage::StageBlock<'a> {
+    let clock = ctx.clock;
+    midi_stage::StageBlock {
+        chain: crate::effects::ChainBlock {
+            frames: clock.frame_count,
+            sample_rate: ctx.sample_rate,
+            map: clock.song.map(),
+            transport: &clock.transport,
+            playhead_samples: clock.effective_base,
+            lateness: crate::effects::InputLateness {
+                frames: 0,
+                frames_since_wrap: clock.frames_since_wrap,
+            },
+        },
+        channels: ctx.out_channels,
+        panic_generation: clock.panic_generation,
+        held: &track.midi_held,
+    }
+}
+
+/// The pre-pass, on the caller before any track renders: every Group some instrument takes
+/// its notes from runs them (its clips, takes, patterns and live keys) through its MIDI chain
+/// once, into `group_out`, which each member then plays as its own notes. A Group whose chain
+/// does not run passes them through unchanged. A muted Group runs too: muting it mutes its
+/// members, which take nothing, as before.
+pub(super) fn run_group_chains(ctx: &GraphCtx, task: &mut TaskScratch) {
+    for (g, _) in ctx.feeds_members.iter().enumerate().filter(|(_, &f)| f) {
+        run_group_chain(g, ctx, task);
+    }
+}
+
+fn run_group_chain(g: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
+    let track = &ctx.tracks[g];
+    let clock = ctx.clock;
+    let dropouts = &ctx.shared.dropouts;
+    let TaskScratch {
+        note_offs,
+        note_ons,
+        note_scratch,
+        midi_stage: stage_scratch,
+        ..
+    } = task;
+    catch_up(track, clock, note_scratch, true);
+    // The Group's slot holds no instrument; holding its lock makes this the live ring's one
+    // consumer, as it is for any track. A miss leaves the keys queued and plays nothing of the
+    // Group this block.
+    let Ok(_slot) = track.instrument.try_lock_audio() else {
+        DropoutCounters::add(&dropouts.lost_instrument_lock, 1);
+        track.midi_effects.idle_block(clock.panic_generation);
+        return;
+    };
+    let Some(mut out) = track.group_out.try_open(dropouts) else {
+        track.midi_effects.idle_block(clock.panic_generation);
+        return;
+    };
+    out.clear();
+    let runs = midi_stage::runs(&track.midi_effects);
+    track
+        .midi_held
+        .note_block(&track.midi_effects, runs, clock.transport.block_serial);
+    // The keys the chain's output holds are not ended on the members yet: the Group has no
+    // instrument of its own to send the offs to.
+    track.midi_held.service(None, None);
+    let mut feed = |sink: &mut dyn Instrument| {
+        feed_track_notes(track, ctx, sink, true, clock.seeked, note_offs, note_ons);
+    };
+    if runs {
+        midi_stage::run(
+            &track.midi_effects,
+            stage_scratch,
+            feed,
+            None,
+            Some(&mut out),
+            &stage_block(ctx, track),
+            dropouts,
+        );
+    } else {
+        let mut sink = RecordingSink::new(None, &mut out);
+        feed(&mut sink);
+        DropoutCounters::add(&dropouts.midi_events_dropped, sink.dropped);
+        note_log::sort_by_offset(&mut out);
+        track.midi_effects.idle_block(clock.panic_generation);
+    }
+    drop(out);
+    track.group_out.mark(ctx.block_serial);
 }
 
 /// One track: instrument, live input, routed-in audio, inserts,
@@ -261,48 +461,12 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             dropouts,
         )
     };
-    // A pending Stop/shutdown reset, acknowledged even by a muted
-    // track or one without an instrument, so `reset_all_and_wait`
-    // never waits on them. A busy instrument retries next block.
-    if track.reset_applied.load(Ordering::Relaxed) != reset_generation {
-        if let Ok(mut slot) = track.instrument.try_lock_audio() {
-            match slot.as_mut() {
-                Some(instrument) => track.apply_reset(instrument.as_mut()),
-                None => track.reset_midi_stage(),
-            }
-            track
-                .reset_applied
-                .store(reset_generation, Ordering::Release);
-        }
-    }
-    // A pending panic, likewise for every track, muted or not; a busy
-    // instrument or effect retries next block.
-    if track.panic_applied.load(Ordering::Relaxed) != panic_generation {
-        if let Ok(mut slot) = track.instrument.try_lock_audio() {
-            match slot.as_mut() {
-                Some(instrument) => track.apply_panic(instrument.as_mut()),
-                None => track.reset_midi_stage(),
-            }
-            track
-                .panic_applied
-                .store(panic_generation, Ordering::Release);
-        }
-    }
-    track.effects.apply_panic(panic_generation);
-    // A map installed since this track last ran moves its frozen note-off deadlines onto the
-    // new map. Before the muted return, so a track skipped for any reason catches up.
-    let applied = track.map_generation_applied.load(Ordering::Relaxed);
-    if applied != clock.map_generation {
-        // A flat map over a flat map in the block it came in: today's ratio, for a track that
-        // saw the map before; every other case puts each deadline back on its beat.
-        match tempo_rescale.filter(|_| applied == clock.prev_map_generation) {
-            Some(ratio) => track.rescale_note_off_deadlines(ratio),
-            None => track.remap_note_off_deadlines(&song),
-        }
-        track
-            .map_generation_applied
-            .store(clock.map_generation, Ordering::Relaxed);
-    }
+    // A Group some instrument takes its notes from: they ran in the pre-pass, so nothing here
+    // feeds them, runs its MIDI chain or drains its live keys again.
+    let feeds = ctx.feeds_members[i];
+    // The Group whose chain output this instrument plays as its own.
+    let group = ctx.note_group[i];
+    catch_up(track, clock, note_scratch, feeds);
     if track.muted.load(Ordering::Relaxed)
         && !(rendering && shared.render.forces_unmuted(track.id()))
     {
@@ -319,7 +483,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         if !rendering {
             // A rope-fed Recording track keeps cutting its take while muted.
             hand_rope_to_input(ctx, i, transport.frame_clock, out_channels, block_len);
-            if track.drain_monitor.load(Ordering::Relaxed) {
+            if feeds {
+                // The pre-pass drained the ring.
+            } else if track.drain_monitor.load(Ordering::Relaxed) {
                 // A take track records the live events routed to it while muted, and plays none.
                 track.capture_live_events(&live_timing, capture);
             } else if let Ok(mut slot) = track.instrument.try_lock_audio() {
@@ -339,10 +505,13 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
         // No MIDI effects stage on a muted track: its chain only keeps up, the keys its output
         // holds end now (or at the first block that gets the instrument), and its plugins are
-        // reset before the unmute's first block.
-        track.midi_effects.idle_block(panic_generation);
-        track.midi_stage_skipped();
-        if track.midi_held.needs_service() {
+        // reset before the unmute's first block. A muted Group's chain runs on in the pre-pass:
+        // its muted members take nothing of it, as they took nothing of its notes before.
+        if !feeds {
+            track.midi_effects.idle_block(panic_generation);
+            track.midi_stage_skipped();
+        }
+        if !feeds && track.midi_held.needs_service() {
             if let Ok(mut slot) = track.instrument.try_lock_audio() {
                 let dropped = track.midi_held.service(
                     slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
@@ -410,57 +579,41 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     let resumed = std::cell::Cell::new(false);
     // The track's MIDI effects, between the notes and everything that hears them; with the chain
     // empty or off, the sites below run as if it were not there.
-    let midi_chain = midi_stage::runs(&track.midi_effects);
+    let midi_chain = !feeds && midi_stage::runs(&track.midi_effects);
     // A chain off or emptied, or changed since the last block, ends the keys its output
     // holds: the offs its plugins would have sent never come.
-    track
-        .midi_held
-        .note_block(&track.midi_effects, midi_chain, transport.block_serial);
+    if !feeds {
+        track
+            .midi_held
+            .note_block(&track.midi_effects, midi_chain, transport.block_serial);
+    }
     let mut stage_ran = false;
-    let stage_block = || midi_stage::StageBlock {
-        chain: crate::effects::ChainBlock {
-            frames: frame_count,
-            sample_rate,
-            map: song.map(),
-            transport: &transport,
-            playhead_samples: effective_base,
-            lateness: crate::effects::InputLateness {
-                frames: 0,
-                frames_since_wrap: ctx.clock.frames_since_wrap,
-            },
-        },
-        channels: out_channels,
-        panic_generation,
-        held: &track.midi_held,
-    };
+    let stage_block = || stage_block(ctx, track);
+    // The Group's chain output joins this instrument's notes: with no chain of its own they are
+    // collected and replayed in time order, as the stage replays its output.
+    let merges_group = group.is_some_and(|g| {
+        tracks[g]
+            .group_out
+            .read(ctx.block_serial, dropouts, |events| !events.is_empty())
+            == Read::Fresh(true)
+    });
     let mut feed_notes = |instrument: &mut dyn Instrument, live: bool| {
-        // Live input first (a held key, the test-note
-        // button, a clip preview), regardless of transport; none
-        // reaches a render.
-        if rendering {
-            track.live_events.discard_all();
-        } else if live {
-            track.drain_live_events(instrument, &live_timing, capture);
+        if feeds {
+            return;
         }
-        // Piano-roll playback, sample-accurate:
-        // every onset and note-off inside this block reaches
-        // the instrument with its own frame offset
-        // (`Instrument::note_on_at`/`note_off_at`).
-        if is_playing {
-            let rechase = seeked || resumed.take();
-            schedule_block(
-                track,
-                instrument,
-                note_offs,
-                note_ons,
-                effective_base as i64,
-                frame_count,
-                wrap_at,
-                loop_start as i64,
-                rechase,
-                stop_offset,
-                &song,
-            );
+        // A freeze's way back chases the clips' sounding notes again.
+        let rechase = is_playing && (seeked || resumed.take());
+        feed_track_notes(track, ctx, instrument, live, rechase, note_offs, note_ons);
+        // Ordinary notes for this instrument, each with its own `LIVE` flag; a Group clip's
+        // `BYPASS` went around the Group's chain only.
+        if let Some(g) = group {
+            tracks[g]
+                .group_out
+                .read(ctx.block_serial, dropouts, |events| {
+                    for event in events {
+                        event.replay(instrument, event.is_live());
+                    }
+                });
         }
     };
     let missed = match track.instrument.try_lock_audio() {
@@ -473,7 +626,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 instrument.deliver_pending_params();
             }
             track.instrument_skipped.store(true, Ordering::Relaxed);
-            if log.is_none() {
+            if log.is_none() && !feeds {
                 // Frozen with no listener, the stage does not run.
                 track.midi_stage_skipped();
             }
@@ -530,6 +683,15 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                         dropouts,
                     );
                     stage_ran = true;
+                }
+                (instrument, log) if merges_group && (instrument.is_some() || log.is_some()) => {
+                    midi_stage::replay_in_order(
+                        stage_scratch,
+                        |sink| feed_notes(sink, true),
+                        instrument.map(|i| i.as_mut() as &mut dyn Instrument),
+                        log,
+                        dropouts,
+                    );
                 }
                 (Some(instrument), None) => feed_notes(instrument.as_mut(), true),
                 (instrument, Some(log)) => {
@@ -597,7 +759,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         drop(log);
         track.note_out.mark(ctx.block_serial);
     }
-    if !stage_ran {
+    if !stage_ran && !feeds {
         track.midi_effects.idle_block(panic_generation);
     }
 

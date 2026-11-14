@@ -23,6 +23,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/graph_fixture.rs` | Test-only: a seeded random track graph (buses, cycles, sidechains, automation, MIDI route) for the golden digests of the mix. |
 | `audio/bus_routing_tests/graph_model.rs` | Test-only: a list-scheduling model of the track graph on several threads, fed with measured per-track costs. |
 | `audio/bus_routing_tests/midi_stage_tests.rs` | Test-only: a track's MIDI effects stage in the callback: transposed notes at their offsets, slot order, the pass-through slots, bypass-flagged events merged, live flags, missed locks, the log after the chain (no instrument, frozen), mute, no allocation, parallel equals serial. |
+| `audio/bus_routing_tests/midi_stage_tests/group_chain_tests.rs` | Test-only: a Group's MIDI chain in the pre-pass: its output on every member at the written offsets, once per block, before the member's own chain, live keys recorded once as played, the path switch, mute, freeze, missed locks, no allocation, parallel equals serial. |
 | `audio/bus_routing_tests/midi_capture_tests.rs` | Test-only: the audio-thread capture of live MIDI events for the recorder (lane and song beat). |
 | `audio/bus_routing_tests/note_expression_tests.rs` | Test-only: placed notes' expressions and release velocity on their way to the instrument. |
 | `audio/bus_routing_tests/automation_tests.rs` | Test-only: automation through the callback: clip-bound lanes, user overrides, plugin-parameter targets, knob tapers. |

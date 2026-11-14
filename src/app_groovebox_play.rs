@@ -167,13 +167,20 @@ impl SlimphonicApp {
         crate::track_hierarchy::midi_destination(&self.tracks, play.track_id)
     }
 
-    /// The instruments track `track_id`'s placed MIDI clips still sound on while `taken` plays
-    /// a pattern: its MIDI destination less `taken`. The one rule playback and the lane's
-    /// dimming share.
+    /// Where track `track_id`'s placed MIDI clips still sound while `taken` plays a pattern:
+    /// its note sink less `taken`. A Group whose MIDI chain takes its notes is one sink for
+    /// all its instruments, so it is left out only once the pattern takes every one of them.
+    /// The one rule playback and the lane's dimming share.
     pub(crate) fn clip_destinations_left(&self, track_id: u64, taken: &[u64]) -> Vec<u64> {
-        let mut destination = crate::track_hierarchy::midi_destination(&self.tracks, track_id);
-        destination.retain(|id| !taken.contains(id));
-        destination
+        let mut sink = crate::app_midi::note_sink(&self.tracks, track_id);
+        if sink == [track_id] {
+            let instruments = crate::track_hierarchy::midi_destination(&self.tracks, track_id);
+            if !instruments.contains(&track_id) && instruments.iter().all(|id| taken.contains(id)) {
+                sink.clear();
+            }
+        }
+        sink.retain(|id| !taken.contains(id));
+        sink
     }
 
     /// Whether the running pattern silences every placed MIDI clip on track `track_id`'s lane:

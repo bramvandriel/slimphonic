@@ -24,6 +24,8 @@ pub(super) struct StagedRoutes {
     pub(super) master_gain: f32,
     /// The Input Bus an Output Bus returns to through the hardware (latency only).
     pub(super) returns_to: Option<u64>,
+    /// The Group whose MIDI chain output this instrument plays (`set_note_group`).
+    pub(super) note_group: Option<Weak<TrackHandle>>,
 }
 
 impl Default for StagedRoutes {
@@ -34,6 +36,7 @@ impl Default for StagedRoutes {
             to_master: true,
             master_gain: 100.0,
             returns_to: None,
+            note_group: None,
         }
     }
 }
@@ -48,6 +51,9 @@ pub struct GraphRoutes {
     /// The Input Bus (by id) this Output Bus returns to through the hardware: an edge for
     /// plugin-delay compensation only, never for audio.
     pub returns_to: Option<u64>,
+    /// Index of the Group whose notes, after the Group's MIDI chain, this instrument plays:
+    /// an order-free link, since the Group's chain runs before any track renders.
+    pub note_group: Option<usize>,
 }
 
 /// The track list, in mixer order, and `routes[i]` for `tracks[i]`.
@@ -78,6 +84,7 @@ impl TrackGraph {
                         .collect(),
                     to_master: staged.to_master.then_some(staged.master_gain),
                     returns_to: staged.returns_to,
+                    note_group: staged.note_group.as_ref().and_then(index_of),
                 }
             })
             .collect();

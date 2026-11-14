@@ -525,11 +525,11 @@ impl SlimphonicApp {
         self.tracks.iter().position(|t| t.id == id)
     }
 
-    /// The live-event handles of track `id`'s MIDI destination
-    /// (`track_hierarchy::midi_destination`): itself for an Instrument
-    /// track, every instrument below a Group (at most 16), none otherwise.
-    pub(crate) fn midi_destination_handles(&self, id: u64) -> Vec<Arc<crate::audio::TrackHandle>> {
-        crate::app_midi::destination_handles(&self.tracks, id)
+    /// The live-event handles notes aimed at track `id` go to (`app_midi::note_sink`): itself
+    /// for an Instrument track, every instrument below a Group (at most 16), the Group itself
+    /// while its MIDI chain runs, none otherwise.
+    pub(crate) fn note_sink_handles(&self, id: u64) -> Vec<Arc<crate::audio::TrackHandle>> {
+        crate::app_midi::sink_handles(&self.tracks, id)
     }
 
     /// The table live notes are routed by (a MIDI keyboard, the computer
@@ -556,7 +556,7 @@ impl SlimphonicApp {
                 .tracks
                 .iter()
                 .any(|t| t.id == lane && t.kind == TrackKind::Group);
-            let ids: Vec<u64> = crate::track_hierarchy::midi_destination(&self.tracks, lane)
+            let ids: Vec<u64> = crate::app_midi::note_sink(&self.tracks, lane)
                 .into_iter()
                 .filter(|&id| !claiming(id))
                 .collect();
@@ -2498,6 +2498,19 @@ impl SlimphonicApp {
     /// Copies every track's `route_targets` onto its handle's staged
     /// routes, without publishing them.
     pub(crate) fn stage_routes(&self) {
+        // Each Group's first instruments (`midi_destination`) play its MIDI chain's output,
+        // whether or not the chain runs now.
+        let note_groups: Vec<(u64, &Arc<audio::TrackHandle>)> = self
+            .tracks
+            .iter()
+            .filter(|g| g.kind == TrackKind::Group)
+            .flat_map(|g| {
+                crate::track_hierarchy::midi_destination(&self.tracks, g.id)
+                    .into_iter()
+                    .filter(move |&id| id != g.id)
+                    .map(move |id| (id, &g.track))
+            })
+            .collect();
         for track in &self.tracks {
             // An Output Bus sends to its hardware ports and nowhere else (`hardware_bus.rs`).
             let sends_to_hardware = track.sends_to_hardware();
@@ -2526,6 +2539,10 @@ impl SlimphonicApp {
                 .track
                 .set_master_gain(master_edge.map(|e| e.gain).unwrap_or(100.0));
             track.track.set_route_targets(to_tracks);
+            let note_group = note_groups.iter().find(|(id, _)| *id == track.id);
+            track
+                .track
+                .set_note_group(note_group.map(|(_, group)| *group));
         }
         self.sync_midi_inputs();
     }

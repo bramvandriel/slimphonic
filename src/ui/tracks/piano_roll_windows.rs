@@ -259,10 +259,10 @@ impl SlimphonicApp {
             let ghosts = ghost_map.get(&midi_id).cloned().unwrap_or_default();
             let placements = placements_map.get(&midi_id).cloned().unwrap_or_default();
             let resolved_id = resolved_map.get(&midi_id).copied().flatten();
-            // What this editor plays through: the resolved track's MIDI
-            // destination (every instrument below a Group).
+            // What this editor plays through: the resolved track's note sink
+            // (every instrument below a Group, or the Group while its MIDI chain runs).
             let preview_tracks: Vec<std::sync::Arc<crate::audio::TrackHandle>> = resolved_id
-                .map(|id| crate::app_midi::destination_handles(tracks, id))
+                .map(|id| crate::app_midi::sink_handles(tracks, id))
                 .unwrap_or_default();
             // Whose sounding notes light the keys: every placing track's
             // destination, so a Group's clip lights from its instruments.
@@ -342,9 +342,13 @@ impl SlimphonicApp {
                     let preview_tracks_off = preview_tracks.clone();
                     // `clap.note-name` labels (a drum kit's "Kick"/"Snare"),
                     // from whichever track this clip previews through; empty
-                    // means the default pitch labels.
-                    let note_name_overrides = preview_tracks
-                        .first()
+                    // means the default pitch labels. An instrument's, never a Group's.
+                    let note_name_overrides = resolved_id
+                        .and_then(|id| {
+                            crate::app_midi::destination_handles(tracks, id)
+                                .into_iter()
+                                .next()
+                        })
                         .map(|t| t.note_names_cached())
                         .unwrap_or_default();
                     let panel_result = piano_roll::draw_panel(

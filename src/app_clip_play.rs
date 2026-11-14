@@ -127,7 +127,7 @@ impl SlimphonicApp {
             start_cursor: cursor,
             span,
             stop_at_end,
-            handles: self.midi_destination_handles(track_id),
+            handles: self.note_sink_handles(track_id),
             sounding: Vec::new(),
             last_time: self.ui_time,
             fired_to: cursor - EPS,

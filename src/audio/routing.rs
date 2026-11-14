@@ -27,6 +27,8 @@ pub(super) fn plan_routing(
         direct_to_master,
         direct_to_master_gain,
         returns_to,
+        note_group,
+        feeds_members,
         sidechain_order_edges,
         combined_edges,
         in_edges,
@@ -60,6 +62,10 @@ pub(super) fn plan_routing(
         returns_to[i] = track_routes
             .returns_to
             .and_then(|id| tracks.iter().position(|t| t.id() == id));
+        note_group[i] = track_routes.note_group.filter(|&g| g < n && g != i);
+        if let Some(g) = note_group[i] {
+            feeds_members[g] = true;
+        }
     }
 
     // A sidechain tap needs the same "source before consumer" ordering

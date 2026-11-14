@@ -294,6 +294,10 @@ pub struct TrackHandle {
     /// Allocated once at `NOTE_LOG_ROOM`. Written by this track's task,
     /// read by tasks that start after it.
     pub(super) note_out: Stamped<crate::note_log::TapEvent>,
+    /// A Group's notes of this block after its MIDI effects chain, in time order: written by
+    /// the pre-pass before any track renders (`track_mix::run_group_chains`), read by each
+    /// member instrument, which plays them as its own. Allocated once at `NOTE_LOG_ROOM`.
+    pub(super) group_out: Stamped<crate::note_log::TapEvent>,
     /// How many effect slots take this track as their MIDI source, kept by
     /// the GUI (`SlimphonicApp::sync_midi_inputs`); the note log is written
     /// only while it is above zero.
@@ -522,6 +526,7 @@ impl TrackHandle {
             output: Stamped::new(crate::effects::MAX_BLOCK_FRAMES * 2),
             sidechain_tap: Stamped::new(crate::effects::MAX_BLOCK_FRAMES * 2),
             note_out: Stamped::new(crate::note_log::NOTE_LOG_ROOM),
+            group_out: Stamped::new(crate::note_log::NOTE_LOG_ROOM),
             note_listeners: AtomicU32::new(0),
             last_cost_ns: AtomicU32::new(0),
             process_on_caller: AtomicBool::new(false),
@@ -921,6 +926,27 @@ impl TrackHandle {
 
     pub fn process_on_caller(&self) -> bool {
         self.process_on_caller.load(Ordering::Acquire)
+    }
+
+    /// Stages the Group whose notes this instrument plays after the Group's MIDI chain (one of
+    /// the Group's first `MAX_MIDI_DESTINATION` instruments), or none; it reaches the audio
+    /// thread with the next `commit_routes`.
+    pub fn set_note_group(&self, group: Option<&Arc<TrackHandle>>) {
+        self.staged_routes.lock_ignore_poison().note_group = group.map(Arc::downgrade);
+    }
+
+    /// Tests: the id of the Group whose notes this track is staged to play.
+    #[cfg(test)]
+    pub(crate) fn staged_note_group(&self) -> Option<u64> {
+        let staged = self.staged_routes.lock_ignore_poison();
+        staged.note_group.as_ref()?.upgrade().map(|g| g.id)
+    }
+
+    /// Whether this track's MIDI effects chain takes its notes: it holds a slot and is on.
+    /// The one rule both threads use (`midi_stage::runs`), so the session sends a Group's
+    /// notes to the Group exactly when the audio thread runs its chain.
+    pub fn midi_effects_run(&self) -> bool {
+        super::midi_stage::runs(&self.midi_effects)
     }
 
     /// Stages whether this track also goes straight to Master.
