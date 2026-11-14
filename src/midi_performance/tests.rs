@@ -1543,3 +1543,165 @@ fn a_note_without_the_arp_draws_with_step_0_as_before() {
     let expected = (100.0 + (value * 30.0).round()).clamp(1.0, 127.0) as u8;
     assert_eq!(out[0].velocity, expected);
 }
+
+/// The chord change under a held note: C4, E4 and G4 from beat 0, C and G half the bar long,
+/// E the whole bar, C#4 and G#4 from mid-bar to the bar's end.
+fn chord_change_under_a_held_e() -> Vec<MidiNote> {
+    vec![
+        pitched(60, 0.0, 2.0),
+        pitched(64, 0.0, 4.0),
+        pitched(67, 0.0, 2.0),
+        pitched(61, 2.0, 2.0),
+        pitched(68, 2.0, 2.0),
+    ]
+}
+
+/// The played notes as (pitch, start, step), in start order (equal starts low to high).
+fn steps_in_order(out: &[ExpandedNote]) -> Vec<(u8, f32, u32)> {
+    let mut sorted: Vec<&ExpandedNote> = out.iter().collect();
+    sorted.sort_by(|a, b| a.offset.total_cmp(&b.offset).then(a.note.cmp(&b.note)));
+    sorted.iter().map(|n| (n.note, n.offset, n.step)).collect()
+}
+
+/// `pitches` as one step each, a quarter beat apart from `start`, the counter from 0.
+fn quarter_steps(start: f32, pitches: &[u8]) -> Vec<(u8, f32, u32)> {
+    pitches
+        .iter()
+        .enumerate()
+        .map(|(k, &p)| (p, start + k as f32 * 0.25, k as u32))
+        .collect()
+}
+
+#[test]
+fn a_new_chord_under_a_held_note_restarts_one_arpeggio_over_every_held_note() {
+    let notes = chord_change_under_a_held_e();
+    let out = played(&notes, 8.0, None, &arp_on(arp_patterns::Pattern::Up, 4, 1));
+    let mut expected = quarter_steps(0.0, &[60, 64, 67, 60, 64, 67, 60, 64]);
+    // The counter restarts at the chord change: the lowest held tone, then up through the E.
+    expected.extend(quarter_steps(2.0, &[61, 64, 68, 61, 64, 68, 61, 64]));
+    assert_eq!(steps_in_order(&out), expected);
+    // One arpeggio at a time: no step time carries two notes, and no step outlasts its step.
+    let mut starts: Vec<f32> = out.iter().map(|n| n.offset).collect();
+    starts.sort_by(f32::total_cmp);
+    starts.dedup();
+    assert_eq!(starts.len(), out.len());
+    assert!(out.iter().all(|n| (n.length_beats - 0.25).abs() < 1e-6));
+    // The E's first step is its occurrence; every later one, in either chord, is added.
+    let e: Vec<(f32, bool)> = out
+        .iter()
+        .filter(|n| n.note == 64)
+        .map(|n| (n.offset, n.added))
+        .collect();
+    assert_eq!(e[0], (0.25, false));
+    assert!(e[1..].iter().all(|&(_, added)| added), "{e:?}");
+    assert_eq!(e.len(), 6);
+}
+
+#[test]
+fn a_held_note_joins_a_later_chord_in_pitch_order() {
+    // B4 held from beat 0; C4 and E4 come in under it at beat 1.
+    let notes = vec![
+        pitched(71, 0.0, 2.0),
+        pitched(60, 1.0, 1.0),
+        pitched(64, 1.0, 1.0),
+    ];
+    let out = played(&notes, 4.0, None, &arp_on(arp_patterns::Pattern::Up, 4, 1));
+    let mut expected = quarter_steps(0.0, &[71, 71, 71, 71]);
+    expected.extend(quarter_steps(1.0, &[60, 64, 71, 60]));
+    assert_eq!(steps_in_order(&out), expected);
+}
+
+#[test]
+fn a_single_note_starting_under_held_notes_restarts_the_counter() {
+    let mut notes = c_e_g(0.0, 2.0);
+    notes.push(pitched(62, 0.5, 1.5));
+    let out = played(&notes, 4.0, None, &arp_on(arp_patterns::Pattern::Up, 4, 1));
+    let mut expected = quarter_steps(0.0, &[60, 64]);
+    expected.extend(quarter_steps(0.5, &[60, 62, 64, 67, 60, 62]));
+    assert_eq!(steps_in_order(&out), expected);
+}
+
+#[test]
+fn when_every_note_has_ended_nothing_sounds_until_the_next_chord() {
+    let notes = vec![pitched(60, 0.0, 0.5), pitched(62, 2.0, 0.5)];
+    let out = played(&notes, 4.0, None, &arp_on(arp_patterns::Pattern::Up, 4, 1));
+    let mut expected = quarter_steps(0.0, &[60, 60]);
+    expected.extend(quarter_steps(2.0, &[62, 62]));
+    assert_eq!(steps_in_order(&out), expected);
+}
+
+#[test]
+fn two_chords_that_do_not_overlap_each_play_their_own_pattern_from_step_0() {
+    use arp_patterns::{Pattern, Tone, MAX_STEP_TONES};
+    let chord_tones: [[u8; 3]; 2] = [[60, 64, 67], [62, 65, 69]];
+    let mut notes = c_e_g(0.0, 1.0);
+    notes.extend(chord_tones[1].iter().map(|&p| pitched(p, 2.0, 1.0)));
+    // Random keys on the seed; every other pattern is written out from the crate.
+    for pattern in Pattern::ALL.into_iter().filter(|&p| p != Pattern::Random) {
+        let out = played(&notes, 4.0, None, &arp_on(pattern, 4, 2));
+        let mut expected = Vec::new();
+        for (chord, start) in chord_tones.iter().zip([0.0f32, 2.0]) {
+            for step in 0..4u32 {
+                let mut tones = [Tone::default(); MAX_STEP_TONES];
+                let count = arp_patterns::step(pattern, step, 3, 2, 0, &mut tones);
+                for tone in &tones[..count] {
+                    let pitch = chord[tone.index] + 12 * tone.octave;
+                    expected.push((pitch, start + step as f32 * 0.25, step));
+                }
+            }
+        }
+        expected.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        assert_eq!(steps_in_order(&out), expected, "{pattern:?}");
+    }
+}
+
+#[test]
+fn a_chord_written_slightly_spread_is_one_chord_start() {
+    let notes = vec![
+        pitched(60, 0.0, 1.0),
+        pitched(64, 0.03, 0.97),
+        pitched(67, 0.06, 0.94),
+    ];
+    let out = played(&notes, 4.0, None, &arp_on(arp_patterns::Pattern::Up, 4, 1));
+    assert_eq!(steps_in_order(&out), quarter_steps(0.0, &[60, 64, 67, 60]));
+}
+
+#[test]
+fn a_hundred_builds_of_a_chord_change_under_a_held_note_are_equal() {
+    let notes = chord_change_under_a_held_e();
+    for pattern in [arp_patterns::Pattern::Random, arp_patterns::Pattern::Waltz] {
+        let p = arp_on(pattern, 8, 2);
+        let first = played(&notes, 8.0, None, &p);
+        assert!(!first.is_empty());
+        for _ in 0..100 {
+            assert_eq!(played(&notes, 8.0, None, &p), first, "{pattern:?}");
+        }
+    }
+}
+
+#[test]
+fn the_played_view_of_a_chord_change_lists_each_notes_first_step_and_the_rest_as_added() {
+    let mut clip = crate::midi_clip::MidiClip::new(9, "Arp".to_string());
+    clip.notes = chord_change_under_a_held_e().into();
+    clip.loop_end = 0.0;
+    clip.performance = arp_on(arp_patterns::Pattern::Up, 4, 1);
+    let played = crate::played_notes(&clip, 8.0, 0, DEFAULT_KEY);
+    let starts: Vec<(u8, f32)> = clip
+        .notes
+        .iter()
+        .map(|n| (n.note, played.written[&n.id].start))
+        .collect();
+    assert_eq!(
+        starts,
+        [(60, 0.0), (64, 0.25), (67, 0.5), (61, 2.0), (68, 2.5)]
+    );
+    assert_eq!(played.added.len(), 16 - 5);
+    let later_es: Vec<f32> = played
+        .added
+        .iter()
+        .filter(|a| a.pitch == 64)
+        .map(|a| a.start)
+        .collect();
+    assert_eq!(later_es, [1.0, 1.75, 2.25, 3.0, 3.75]);
+    assert!(played.skipped.is_empty());
+}

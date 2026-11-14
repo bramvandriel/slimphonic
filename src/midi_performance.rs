@@ -528,7 +528,8 @@ impl Dice {
         (self.bits(n, kind, n.step) >> 40) as f32 / (1u64 << 23) as f32 - 1.0
     }
 
-    /// The Arp's Random pick for step `step` of the chord whose lowest tone is `lowest`.
+    /// The Arp's Random pick for step `step` of the arpeggio whose lowest tone held at its
+    /// chord start is `lowest`.
     fn arp_random(&self, lowest: &ExpandedNote, step: u32) -> u32 {
         (self.bits(lowest, Draw::Arp, step) >> 32) as u32
     }
@@ -795,14 +796,18 @@ impl RootCache {
     }
 }
 
-/// Arp: each chord (a single note included) of each pass played as steps of the pattern: a
-/// step every `1/rate` beat from the chord's first start until its longest tone ends, each
-/// drawing among the tones still held at its start (a tone whose end is after it), low to
-/// high. A step's notes are a step long, cut at the chord's end and by the edges, with the
-/// velocities and start expressions of the tone they play and no curves; a note an octave
-/// offset pushes out of the piano roll's range is dropped. Random draws per step, keyed on
-/// the chord's lowest tone. Each tone's first step at its own octave is that written note's
-/// occurrence; every other step note is `added`, and a tone no step plays that way has none.
+/// Arp: one arpeggio per pass, restarted at every chord start (a group of [`chords`], a
+/// single note included). From a chord start a step every `1/rate` beat, its counter from 0,
+/// until the next chord start of the pass or until no written note is held, whichever comes
+/// first; so a note held over a chord change joins the new chord rather than keeping an
+/// arpeggio of its own going. Each step draws among every note of the pass held at its time
+/// (started in this or an earlier chord, its end after the step), low to high. A step's notes
+/// are a step long, cut where the arpeggio stops and by the edges, with the velocities and
+/// start expressions of the tone they play and no curves; a note an octave offset pushes out
+/// of the piano roll's range is dropped. Random draws per step, keyed on the lowest tone held
+/// at the chord start. Each written note's first step at its own octave in the pass is that
+/// note's occurrence; every other step note is `added`, and a note no step plays that way has
+/// none.
 fn arp(
     expanded: Vec<ExpandedNote>,
     dice: &Dice,
@@ -817,30 +822,53 @@ fn arp(
     }
     let step_len = 1.0 / section.rate.max(1) as f32;
     let range = u16::from(crate::piano_roll::LOW_NOTE)..=u16::from(crate::piano_roll::HIGH_NOTE);
-    let mut out = Vec::with_capacity(expanded.len() * 4);
-    // Per step: the held tones, as ranks among the chord's tones.
-    let mut held = Vec::new();
-    let mut step_tones = [Tone::default(); MAX_STEP_TONES];
-    for tones in chords(&expanded).iter() {
-        let end_of = |k: usize| expanded[tones[k]].offset + expanded[tones[k]].length_beats;
-        let start = tones
+    let end_of = |i: usize| expanded[i].offset + expanded[i].length_beats;
+    let chords = chords(&expanded);
+    let groups: Vec<&[usize]> = chords.iter().collect();
+    let start_of = |tones: &[usize]| {
+        tones
             .iter()
             .map(|&i| expanded[i].offset)
-            .fold(f32::INFINITY, f32::min);
-        let end = (0..tones.len())
-            .map(end_of)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let lowest = &expanded[tones[0]];
-        // Which tones a step has already played at their own octave.
-        let mut sounded = vec![false; tones.len()];
+            .fold(f32::INFINITY, f32::min)
+    };
+    let mut out = Vec::with_capacity(expanded.len() * 4);
+    // The pass's notes that may still be held, by pitch (equal pitches in start order).
+    let mut live: Vec<usize> = Vec::new();
+    // Per step: the held notes, as indices into `expanded`, low to high.
+    let mut held = Vec::new();
+    let mut step_tones = [Tone::default(); MAX_STEP_TONES];
+    // Which written notes a step has already played at their own octave.
+    let mut sounded = vec![false; expanded.len()];
+    for (g, tones) in groups.iter().enumerate() {
+        let pass = expanded[tones[0]].pass;
+        let start = start_of(tones);
+        if g > 0 && expanded[groups[g - 1][0]].pass != pass {
+            live.clear();
+        }
+        live.retain(|&i| end_of(i) > start + ROUNDING);
+        live.extend_from_slice(tones);
+        // Stable: equal pitches keep their start order.
+        live.sort_by_key(|&i| expanded[i].note);
+        let next = groups
+            .get(g + 1)
+            .filter(|t| expanded[t[0]].pass == pass)
+            .map_or(f32::INFINITY, |t| start_of(t));
+        let stop = live
+            .iter()
+            .map(|&i| end_of(i))
+            .fold(f32::NEG_INFINITY, f32::max)
+            .min(next);
+        // Random's key: the lowest tone held at the chord start.
+        let mut key_tone = None;
         for step in 0u32.. {
             let at = start + step as f32 * step_len;
-            if at >= end - ROUNDING {
+            if at >= stop - ROUNDING {
                 break;
             }
             held.clear();
-            held.extend((0..tones.len()).filter(|&k| end_of(k) > at + ROUNDING));
-            let random = dice.arp_random(lowest, step);
+            held.extend(live.iter().copied().filter(|&i| end_of(i) > at + ROUNDING));
+            let key = *key_tone.get_or_insert(held[0]);
+            let random = dice.arp_random(&expanded[key], step);
             let count = arp_patterns::step(
                 section.pattern,
                 step,
@@ -850,18 +878,18 @@ fn arp(
                 &mut step_tones,
             );
             for tone in &step_tones[..count] {
-                let k = held[tone.index];
-                let n = &expanded[tones[k]];
+                let i = held[tone.index];
+                let n = &expanded[i];
                 let pitch = u16::from(n.note) + 12 * u16::from(tone.octave);
                 if tone.octave > 0 && !range.contains(&pitch) {
                     continue;
                 }
-                let first = tone.octave == 0 && !sounded[k];
-                sounded[k] |= first;
+                let first = tone.octave == 0 && !sounded[i];
+                sounded[i] |= first;
                 let mut note = ExpandedNote {
                     note: pitch as u8,
                     offset: at,
-                    length_beats: step_len.min(end - at),
+                    length_beats: step_len.min(stop - at),
                     velocity: n.velocity,
                     release_velocity: n.release_velocity,
                     expressions: n.expressions,
