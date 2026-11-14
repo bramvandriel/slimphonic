@@ -3,7 +3,7 @@
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 35 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 39 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -20,6 +20,7 @@ look, not one large file.
 | `crates/audio_decode/` | Audio file decoding through `symphonia` (`AudioFileDecoder`, `decode_audio_file`) for the app, Sampler and Drum Kit. `symphonia` is MPL-2.0, the one non-permissive dependency of a building block: GPL-compatible, per file, used unmodified. |
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
+| `crates/chords/` | Chord identification: `identify` names the chord sounding notes form (a jazz table of kinds, alterations on top, a scored reading, key-aware ties, `fallback`), and the inverse (`Chord::pitch_classes`, `role_of`, `notes_in`, `canonical`, `all_chords`). |
 | `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |
 | `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread, and `SegmentWalker`, which cuts a block at those events so each value lands on its own frame; `note_events.rs`, a block's note events decoded once (`NoteEvent`: on, off, choke, expression, MIDI notes folded in, `-1` wildcards as `NoteMatch` `None`s). |
 | `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
@@ -82,6 +83,16 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   slop would bring its own numbers.
 - `chaos_osc` — the Triadic Synth's chaos oscillators and the one
   waveform list; see `crates/chaos_osc/CLAUDE.md`.
+- `chords` — `identify(notes, key, opts)` reads simultaneously sounding notes as one
+  `Chord { root, kind, alterations, omissions, bass }`. Each `Kind`'s row (`Kind::shape`)
+  lists its tones, the optional ones (dropped free), the omittable ones (dropped at a
+  cost) and its family and prior; b5 #5 b9 #9 #11 b13 are read on top of a kind, never
+  rows. Every sounding pitch class is tried as the root and the `Score` decides, field by
+  field: unexplained notes, missing root, the bass's role (so the bass decides C6 against
+  Am7), omissions, alterations, prior, then the key, then a fixed order. A chord is
+  canonical (`Chord::canonical`): an alteration giving another kind's set is that kind.
+  Nothing explained, or one pitch class: the bass is the root, `fallback` set. The
+  catalogue of readings is the test files (`ambiguity_tests.rs`, `INVERSION_HOMONYMS`).
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
   both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
   CLAP plugin build against — one shared, byte-for-byte-correct
