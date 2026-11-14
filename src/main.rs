@@ -271,6 +271,8 @@ struct ClipPreview {
     cursor_beat: f32,
     /// Pitches sounding because of this preview, with their release beat.
     sounding: Vec<(u8, f32, u8)>,
+    /// The clip's performed, swung notes, on the preview's content axis.
+    notes: app_clip_preview::AloneNotes,
 }
 
 /// One placement of a library MIDI clip on a track's lane. Its position
@@ -2372,7 +2374,7 @@ fn instance_curved_notes(
 ) -> Vec<audio::CurvedNote> {
     instance_expanded_notes(instance, midi_library, beats_per_bar)
         .map_or_else(Vec::new, |(_, expanded)| {
-            placed_curved_notes(instance, expanded)
+            placed_curved_notes(instance.start_beat, expanded)
         })
 }
 
@@ -2387,12 +2389,23 @@ fn instance_performed_notes(
     else {
         return Vec::new();
     };
+    performed_curved_notes(clip, expanded, instance.start_beat)
+}
+
+/// `expanded` (an [`crate::midi_clip::expand_notes`] of `clip`'s written notes) through the
+/// clip's performance settings, each offset placed from song beat `start_beat`. Shared by the
+/// song and the clips played alone (`SlimphonicApp::clip_alone_notes`).
+fn performed_curved_notes(
+    clip: &crate::midi_clip::MidiClip,
+    expanded: Vec<crate::midi_clip::ExpandedNote>,
+    start_beat: f32,
+) -> Vec<audio::CurvedNote> {
     let expanded = if clip.performance.is_neutral() {
         expanded
     } else {
         crate::midi_performance::perform(expanded, &clip.notes, &clip.performance)
     };
-    placed_curved_notes(instance, expanded)
+    placed_curved_notes(start_beat, expanded)
 }
 
 /// `instance`'s clip and its written notes over the placement's trimmed window, loop included.
@@ -2413,7 +2426,7 @@ fn instance_expanded_notes<'a>(
 
 /// The one mapper from a placement's expanded notes to the engine's notes in song beats.
 fn placed_curved_notes(
-    instance: &MidiClipInstance,
+    start_beat: f32,
     expanded: Vec<crate::midi_clip::ExpandedNote>,
 ) -> Vec<audio::CurvedNote> {
     expanded
@@ -2421,7 +2434,7 @@ fn placed_curved_notes(
         .map(|n| audio::CurvedNote {
             note: audio::PlacedMidiNote {
                 note: n.note,
-                start_beat: instance.start_beat + n.offset,
+                start_beat: start_beat + n.offset,
                 length_beats: n.length_beats,
                 velocity: n.velocity,
                 release_velocity: n.release_velocity,

@@ -397,7 +397,10 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   from the loop range's start when there is one, else from the clip's
   first placement (the song start for an unplaced automation clip).
   Ctrl+Space is the clip audition. Its `start_notes`, `release_ended` and
-  `release_all` are shared with `app_clip_play.rs`.
+  `release_all` are shared with `app_clip_play.rs`, and so are the notes both play:
+  `refresh_alone_notes` builds the clip's notes as the song plays them (expanded,
+  performed, swung from content beat 0 at the start tempo) into an `AloneNotes` cache
+  on `ClipPreview` / `ClipPlay`, rebuilt only when its key changes.
 - `app_clip_play.rs` — clip play, Space in a focused piano roll: see "Piano roll play range" below.
 - `app_smoke.rs` — `SLIMPHONIC_SMOKE` mode: builds a tiny song in
   memory, plays it, reports the dropout counters and closes (the

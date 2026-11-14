@@ -38,6 +38,8 @@ pub(crate) struct ClipTime {
     /// when the placement reads up to it (the content after it is never
     /// played), else the natural length.
     first_pass_limit: f32,
+    /// The placement repeats its content by nature: the axis is the placement itself.
+    repeats: bool,
 }
 
 impl ClipTime {
@@ -55,6 +57,7 @@ impl ClipTime {
                 placement: None,
                 natural_length: 0.0,
                 first_pass_limit: 0.0,
+                repeats: false,
             };
         };
         let natural = clip.length_beats(beats_per_bar);
@@ -99,6 +102,7 @@ impl ClipTime {
                 }),
                 natural_length: p.effective_length,
                 first_pass_limit: p.effective_length,
+                repeats: true,
             };
         }
         let limit = match (placement, clip.loop_region()) {
@@ -109,7 +113,14 @@ impl ClipTime {
             placement,
             natural_length: natural,
             first_pass_limit: limit,
+            repeats: false,
         }
+    }
+
+    /// Whether the content axis is the unrolled placement (a generator, or a looped clip
+    /// read past its loop end) rather than the clip's own beats.
+    pub(crate) fn repeats(&self) -> bool {
+        self.repeats
     }
 
     /// The clip beats the placement plays in its first pass, `None` for an

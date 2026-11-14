@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::app_clip_preview::{release_all, release_ended, start_notes};
+use crate::app_clip_preview::{release_all, release_ended, start_notes, AloneNotes, AloneWindow};
 use crate::clip_time::ClipTime;
 use crate::{audio, SlimphonicApp};
 
@@ -51,6 +51,8 @@ pub(crate) struct ClipPlay {
     last_time: f64,
     /// Clip notes starting at or before this beat were already fired.
     fired_to: f32,
+    /// The clip's performed, swung notes on `time`'s content axis, for the MIDI-only stretch.
+    notes: AloneNotes,
 }
 
 impl ClipPlay {
@@ -129,6 +131,7 @@ impl SlimphonicApp {
             sounding: Vec::new(),
             last_time: self.ui_time,
             fired_to: cursor - EPS,
+            notes: AloneNotes::default(),
         };
         self.clip_play_parked = None;
         self.clip_play = Some(play);
@@ -286,9 +289,24 @@ impl SlimphonicApp {
         else {
             return;
         };
-        let Some(play) = &mut self.clip_play else {
+        let Some(mut play) = self.clip_play.take() else {
             return;
         };
+        // A repeating placement plays its unrolled loop; otherwise every written note
+        // sounds once at its content beat, past a loop end too.
+        let axis = if play.time.repeats() {
+            AloneWindow {
+                window: play.time.natural_length,
+                region: clip.loop_region(),
+            }
+        } else {
+            AloneWindow {
+                window: play.time.natural_length.max(play.range.1),
+                region: None,
+            }
+        };
+        self.refresh_alone_notes(&mut play.notes, clip, axis);
+        let notes = &play.notes.notes;
         let dt = (now - play.last_time).clamp(0.0, MAX_STEP_SECS) as f32;
         play.last_time = now;
         let old = play.cursor;
@@ -307,7 +325,7 @@ impl SlimphonicApp {
         };
         release_ended(&play.handles, &mut play.sounding, fire_to);
         let from = play.fired_to;
-        start_notes(&play.handles, &mut play.sounding, &clip.notes, |s| {
+        start_notes(&play.handles, &mut play.sounding, notes, |s| {
             s > from && s <= fire_to
         });
         play.fired_to = fire_to;
@@ -319,7 +337,7 @@ impl SlimphonicApp {
             if song.is_none() {
                 // The pass restarts with the notes at the range start.
                 let from = new - EPS;
-                start_notes(&play.handles, &mut play.sounding, &clip.notes, |s| {
+                start_notes(&play.handles, &mut play.sounding, notes, |s| {
                     s > from && s <= new
                 });
                 play.fired_to = new;
@@ -332,6 +350,7 @@ impl SlimphonicApp {
             None
         };
         play.cursor = new;
+        self.clip_play = Some(play);
         if let Some(song_beat) = resume {
             self.enter_song_driven(song_beat);
         }
@@ -569,6 +588,83 @@ mod tests {
         assert_eq!(app.open_play_range_band(), Some((40.0, 48.0)));
         app.midi_library[0].show_piano_roll = false;
         assert_eq!(app.open_play_range_band(), None, "the editor is closed");
+    }
+
+    /// The note-ons clip play has sent since the last call, as (pitch, velocity).
+    fn note_ons(app: &SlimphonicApp) -> Vec<(u8, u8)> {
+        let handle = &app.clip_play.as_ref().unwrap().handles[0];
+        std::iter::from_fn(|| handle.pop_live_event())
+            .filter_map(|e| match e {
+                crate::live_events::LiveEvent::NoteOn { note, velocity, .. } => {
+                    Some((note, velocity))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn clip_mut(app: &mut SlimphonicApp, clip: u64) -> &mut crate::midi_clip::MidiClip {
+        app.midi_library.iter_mut().find(|c| c.id == clip).unwrap()
+    }
+
+    #[test]
+    fn clip_play_outside_the_placement_plays_the_performed_velocity_and_the_written_one_with_the_master_switch_off(
+    ) {
+        let (mut app, _driver, ctx) = app_on_fake();
+        let clip = placed_clip(&mut app, &[8.0, 12.0], 0.0, PlacementLength::Pinned(4.0));
+        set_range(&mut app, clip, Some((8.0, 16.0)));
+        let performance = &mut clip_mut(&mut app, clip).performance;
+        performance.enabled = true;
+        performance.velocity.enabled = true;
+        performance.velocity.offset = 10;
+        app.ui_time = 100.0;
+
+        app.toggle_clip_play(clip);
+        app.step_clip_play(&ctx);
+        assert_eq!(note_ons(&app), vec![(60, 110)], "written 100, offset +10");
+
+        clip_mut(&mut app, clip).performance.enabled = false;
+        advance(&mut app, &ctx, 2.0);
+        assert_eq!(note_ons(&app), vec![(61, 100)], "as written");
+    }
+
+    #[test]
+    fn a_swung_song_swings_clip_play_outside_the_placement() {
+        let (mut app, _driver, ctx) = app_on_fake();
+        // An off-sixteenth: at 75 % swing it plays an eighth of a beat late, at 8.375.
+        let clip = placed_clip(&mut app, &[8.25], 0.0, PlacementLength::Pinned(4.0));
+        set_range(&mut app, clip, Some((8.0, 16.0)));
+        app.swing = crate::swing::Swing::STRAIGHT.with_amount(75.0).unwrap();
+        app.ui_time = 100.0;
+
+        app.toggle_clip_play(clip);
+        app.step_clip_play(&ctx);
+        // 0.15 s is 0.3 beats at 120 BPM: past the written start, before the swung one.
+        app.ui_time += 0.15;
+        app.step_clip_play(&ctx);
+        assert!(sounding(&app).is_empty(), "not yet at 8.3");
+        app.ui_time += 0.05;
+        app.step_clip_play(&ctx);
+        assert_eq!(sounding(&app), vec![60], "sounding at 8.4");
+    }
+
+    /// A clip looping its first bar, placed over that bar only: a range past the loop end
+    /// plays the notes written there, as clip play always has.
+    #[test]
+    fn clip_play_of_a_range_past_the_loop_end_of_a_non_repeating_placement_still_sounds_the_content_there(
+    ) {
+        let (mut app, _driver, ctx) = app_on_fake();
+        let clip = placed_clip(&mut app, &[0.0, 8.0], 0.0, PlacementLength::Pinned(4.0));
+        let c = clip_mut(&mut app, clip);
+        (c.loop_start, c.loop_end) = (0.0, 4.0);
+        set_range(&mut app, clip, Some((8.0, 12.0)));
+        app.ui_time = 100.0;
+
+        app.toggle_clip_play(clip);
+        assert!(!app.clip_play.as_ref().unwrap().time.repeats());
+        assert_eq!(app.clip_play.as_ref().unwrap().mode, ClipPlayMode::MidiOnly);
+        app.step_clip_play(&ctx);
+        assert_eq!(sounding(&app), vec![61], "the note written at beat 8");
     }
 
     /// A one-bar generator clip placed over eight bars from `at`, its phase
