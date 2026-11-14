@@ -249,6 +249,8 @@ pub(super) struct RoutingScratch {
     /// Frames since the loop last wrapped, as of the end of the previous
     /// block; `u64::MAX` after a seek or start and while stopped.
     pub(super) frames_since_wrap: u64,
+    /// Frames played since the latest Play, as of the end of the previous block.
+    pub(super) frames_since_play: u64,
     /// `in_edges[j]`: every `(source, gain)` routed into `j`, in `order` of
     /// the source (then edge order), so a pulled sum adds in the order the
     /// old push did.
@@ -334,6 +336,7 @@ impl RoutingScratch {
             compensation: Vec::with_capacity(tracks),
             sidechain_wait: Vec::with_capacity(tracks),
             frames_since_wrap: u64::MAX,
+            frames_since_play: 0,
             in_edges: (0..tracks)
                 .map(|_| Vec::with_capacity(ROUTING_EDGES_RESERVED))
                 .collect(),

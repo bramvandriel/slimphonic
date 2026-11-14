@@ -54,6 +54,9 @@ pub(super) struct BlockClock<'a> {
     /// Frames from the loop's last wrap to the start of this block, or
     /// `u64::MAX` (see `TransportInfo::delayed`).
     pub(super) frames_since_wrap: u64,
+    /// Frames played from the latest Play to the start of this block, loop wraps and seeks
+    /// included, or `u64::MAX` while stopped (the smoke run's measuring span).
+    pub(super) frames_since_play: u64,
 }
 
 /// How many output frames after a block's first frame its audio is heard:
@@ -253,6 +256,18 @@ pub(super) fn begin_block<'a>(
     } else {
         routing_scratch.frames_since_wrap
     };
+    let frames_since_play = if !is_playing {
+        u64::MAX
+    } else if started {
+        0
+    } else {
+        routing_scratch.frames_since_play
+    };
+    routing_scratch.frames_since_play = if is_playing {
+        frames_since_play.saturating_add(frame_count as u64)
+    } else {
+        0
+    };
     routing_scratch.frames_since_wrap = match wrap_at {
         _ if !is_playing => u64::MAX,
         Some(w) if w > 0 => (frame_count as u64).saturating_sub(w as u64),
@@ -346,6 +361,7 @@ pub(super) fn begin_block<'a>(
         prev_map_generation,
         playhead_remapped,
         frames_since_wrap,
+        frames_since_play,
         frame_count,
         live_timing,
         seeked,

@@ -1184,6 +1184,7 @@ pub(super) fn render_master(
         oversampling_factor,
         master_level_dbfs,
         master_peak_hold,
+        master_peak_span,
         master_level_l_dbfs,
         master_level_r_dbfs,
         master_level_lufs,
@@ -1208,6 +1209,7 @@ pub(super) fn render_master(
         effective_base,
         transport,
         panic_generation,
+        frames_since_play,
         ..
     } = *clock;
     master_effects.apply_panic(panic_generation);
@@ -1302,7 +1304,13 @@ pub(super) fn render_master(
     // One pass gives the block meter and the smoke run's hold.
     let peak = crate::metering::linear_peak(output);
     master_level_dbfs.set(decibel::gain_to_db(peak));
-    master_peak_hold.fetch_max(peak);
+    let [span_from, span_until] = master_peak_span;
+    let span_until = span_until.load(Ordering::Relaxed);
+    if span_until == 0
+        || (span_from.load(Ordering::Relaxed)..span_until).contains(&frames_since_play)
+    {
+        master_peak_hold.fetch_max(peak);
+    }
     if out_channels >= 2 {
         master_level_l_dbfs.set(crate::metering::dbfs_peak_channel(output, 0, out_channels));
         master_level_r_dbfs.set(crate::metering::dbfs_peak_channel(output, 1, out_channels));

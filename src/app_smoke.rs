@@ -25,6 +25,9 @@ fn bundled_transient_shaper_path() -> std::path::PathBuf {
 /// hiccups (plugin loads, the first frames) don't count.
 const SETTLE: Duration = Duration::from_millis(500);
 const DEFAULT_SECS: f64 = 15.0;
+/// The smoke track's volume (unity is 100): at unity the song peaked at -0.89 dBFS on the
+/// devices, so 78 (-2.2 dB) puts it near -3 dBFS (-4.4 on the fake backend).
+const SMOKE_TRACK_VOLUME: f32 = 78.0;
 /// How long past the run's end the process waits for the frame that closes it.
 pub(crate) const FRAME_GRACE: Duration = Duration::from_secs(8);
 
@@ -56,17 +59,43 @@ pub(crate) enum SmokeRun {
     /// (`publish_midi_notes`, the routes, the loop range) reaches the engine first and no
     /// block plays the song before its notes are there.
     Built { secs: f64 },
-    /// Playing since `started`; counters reset after `SETTLE`.
+    /// Playing since `started`. With an engine the run is measured in played audio: the
+    /// counters reset `SETTLE` into the song and the run ends `secs` of audio later, at any
+    /// frame rate; without one, on the wall clock.
     Playing {
         secs: f64,
         started: Instant,
+        /// The engine's play-start count before this run's Play, to tell its start apart.
+        play_starts_before: u64,
         counters_reset: bool,
-        /// The loudest master peak played since the reset, so the summary
-        /// shows the song was actually audible.
+        /// The loudest master peak over the measured span, so the summary shows the song was
+        /// actually audible.
         peak_dbfs: f32,
     },
+    /// The span is played and metered; the next frame prints the `[smoke]` line with this
+    /// peak and closes.
+    Measured { secs: f64, peak_dbfs: f32 },
     /// The `[smoke]` line is out and the window was asked to close.
     Closing,
+}
+
+/// The measured span in frames since Play, `[from, until)`: from the settle to `secs` of
+/// audio later.
+fn measured_span(sample_rate: u32, secs: f64) -> (u64, u64) {
+    let frames = |s: f64| (s * f64::from(sample_rate)).round() as u64;
+    let from = frames(SETTLE.as_secs_f64());
+    (from, from + frames(secs))
+}
+
+/// Frames the engine has played since this run's Play, up to the start of its latest block
+/// (every block before that one has been metered); 0 until the Play reached it.
+fn frames_played(audio: &crate::audio::AudioEngine, play_starts_before: u64) -> u64 {
+    let stamps = audio.transport_stamps();
+    if stamps.play_starts > play_starts_before && stamps.latest_playing {
+        stamps.latest_frame.saturating_sub(stamps.play_start_frame)
+    } else {
+        0
+    }
 }
 
 impl SmokeRun {
@@ -148,6 +177,15 @@ impl SlimphonicApp {
         if handle.effects.snapshot().is_empty() {
             return Err(format!("Reverb didn't load: {:?}", self.status.text()));
         }
+        // The Reverb's modulation runs from activation, not from Play, so with any depth the
+        // peak would depend on how many idle blocks came before the downbeat.
+        let reverb_slot = handle.effects.snapshot();
+        let mod_depth = reverb_slot[0]
+            .controls
+            .iter()
+            .find(|c| c.has_name("Mod Depth"))
+            .ok_or_else(|| "the Reverb has no Mod Depth control".to_string())?;
+        mod_depth.value.set(0.0);
         // Behind the Reverb, with its lookahead delay and Transient gain up, so the run covers a
         // latency-reporting effect on the chain.
         let shaper_path = bundled_transient_shaper_path();
@@ -164,6 +202,8 @@ impl SlimphonicApp {
             .find(|c| c.has_name("Transient gain") && c.max() > 50.0 && c.min() < -50.0)
             .ok_or_else(|| format!("Transient Shaper didn't load: {:?}", self.status.text()))?;
         attack.value.set(50.0);
+        // Headroom: the song peaks near -3 dBFS, clear of the master hard clip.
+        handle.set_output_gain(SMOKE_TRACK_VOLUME);
         let clip_id = self.ids.fresh_midi_clip();
         self.midi_library.push(smoke_clip(clip_id));
         self.create_midi_instance(idx, clip_id, 0.0);
@@ -192,11 +232,18 @@ impl SlimphonicApp {
                 }
             },
             SmokeRun::Built { secs } => {
+                let mut play_starts_before = 0;
+                if let Some(audio) = &self.audio {
+                    let (from, until) = measured_span(audio.sample_rate, secs);
+                    audio.set_master_peak_span(from, until);
+                    play_starts_before = audio.transport_stamps().play_starts;
+                }
                 self.toggle_playback();
                 eprintln!("[smoke] song built; playing {secs} s");
                 SmokeRun::Playing {
                     secs,
                     started: Instant::now(),
+                    play_starts_before,
                     counters_reset: false,
                     peak_dbfs: f32::NEG_INFINITY,
                 }
@@ -204,34 +251,44 @@ impl SlimphonicApp {
             SmokeRun::Playing {
                 secs,
                 started,
+                play_starts_before,
                 mut counters_reset,
                 mut peak_dbfs,
             } => {
-                let elapsed = started.elapsed().as_secs_f64();
-                if let Some(audio) = &self.audio {
-                    if !counters_reset && elapsed >= SETTLE.as_secs_f64() {
-                        audio.dropouts().reset();
-                        audio.take_master_peak_hold_dbfs();
-                        counters_reset = true;
+                let done = match &self.audio {
+                    Some(audio) => {
+                        // The hold counts only the measured span's blocks, whenever it is read.
+                        peak_dbfs = peak_dbfs.max(audio.take_master_peak_hold_dbfs());
+                        let (from, until) = measured_span(audio.sample_rate, secs);
+                        let played = frames_played(audio, play_starts_before);
+                        if !counters_reset && played >= from {
+                            audio.dropouts().reset();
+                            counters_reset = true;
+                        }
+                        played >= until
                     }
-                    if counters_reset {
-                        // The hold, not the latest block's meter: every block since the
-                        // last frame counts, at any frame rate.
+                    None => started.elapsed() >= SETTLE + Duration::from_secs_f64(secs),
+                };
+                if done {
+                    // Blocks metered after the last read but inside the span.
+                    if let Some(audio) = &self.audio {
                         peak_dbfs = peak_dbfs.max(audio.take_master_peak_hold_dbfs());
                     }
-                }
-                if elapsed >= SETTLE.as_secs_f64() + secs {
-                    eprintln!("{}", self.smoke_summary(secs, peak_dbfs));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    SmokeRun::Closing
+                    SmokeRun::Measured { secs, peak_dbfs }
                 } else {
                     SmokeRun::Playing {
                         secs,
                         started,
+                        play_starts_before,
                         counters_reset,
                         peak_dbfs,
                     }
                 }
+            }
+            SmokeRun::Measured { secs, peak_dbfs } => {
+                eprintln!("{}", self.smoke_summary(secs, peak_dbfs));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                SmokeRun::Closing
             }
             SmokeRun::Closing => SmokeRun::Closing,
         };
@@ -332,9 +389,9 @@ mod tests {
     }
 
     /// Headless, no audio device: the song builds from bundled plugins
-    /// alone, and loops over its two bars.
+    /// alone, loops over its two bars, and its Reverb does not modulate.
     #[test]
-    fn the_smoke_song_builds_a_synth_track_with_reverb_shaper_and_a_placed_clip() {
+    fn the_smoke_song_builds_a_synth_track_with_a_still_reverb_a_shaper_and_a_placed_clip() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.build_smoke_song().expect("smoke song builds");
         assert_eq!(app.tracks.len(), 1);
@@ -352,6 +409,9 @@ mod tests {
             .iter()
             .find(|c| c.has_name("Transient gain"));
         assert_eq!(attack.map(|c| c.value.get()), Some(50.0));
+        let mod_depth = effects[0].controls.iter().find(|c| c.has_name("Mod Depth"));
+        assert_eq!(mod_depth.map(|c| c.value.get()), Some(0.0));
+        assert_eq!(track.track.output_gain(), SMOKE_TRACK_VOLUME);
         assert_eq!(track.midi_instances.len(), 2, "the song and a generator");
         let clip_id = track.midi_instances[0].midi_id;
         assert!(app.midi_library.iter().any(|c| c.id == clip_id));
@@ -377,56 +437,73 @@ mod tests {
         )
     }
 
-    /// Plays the smoke song on the fake backend for three seconds past the settle, one GUI
-    /// frame every `blocks_per_frame` blocks; returns the run's peak and the true peak of
-    /// every block played after the settle.
-    fn smoke_peak(blocks_per_frame: usize) -> (f32, f32) {
+    /// Long enough to hold the first loop pass and two whole ones after the settle.
+    const TEST_SECS: f64 = 8.5;
+
+    /// A smoke run on the fake backend from the built song: `idle_blocks` audio blocks before
+    /// the frame that presses Play, then one GUI frame every `blocks_per_frame` blocks until
+    /// the run closes. Returns the reported peak and the true peak of the blocks that start
+    /// inside the measured span.
+    fn smoke_run(idle_blocks: usize, blocks_per_frame: usize) -> (f32, f32) {
         let (mut app, driver) = app_on_fake();
         let ctx = egui::Context::default();
         app.build_smoke_song().expect("smoke song builds");
         app.publish_midi_notes(app.bar_beats());
-        app.toggle_playback();
-        // Already past the settle: the first frame resets the counters and empties the hold,
-        // so the chord's attack played before it does not count.
-        app.smoke = Some(SmokeRun::Playing {
-            secs: 3600.0,
-            started: Instant::now() - SETTLE,
-            counters_reset: false,
-            peak_dbfs: f32::NEG_INFINITY,
-        });
-        driver.pump_blocks(10, BLOCK);
+        app.smoke = Some(SmokeRun::Built { secs: TEST_SECS });
+        driver.pump_blocks(idle_blocks, BLOCK);
         app.drive_smoke_run(&ctx);
-        let mut truth = 0.0f32;
-        for block in 1..=282 {
+        assert!(app.playing);
+        let (from, until) = measured_span(48_000, TEST_SECS);
+        let (mut played, mut truth, mut blocks) = (0u64, 0.0f32, 0usize);
+        while !matches!(app.smoke, Some(SmokeRun::Measured { .. })) {
             assert!(driver.pump(BLOCK));
-            truth = truth.max(crate::metering::linear_peak(&driver.output()));
-            if block % blocks_per_frame == 0 {
+            if (from..until).contains(&played) {
+                truth = truth.max(crate::metering::linear_peak(&driver.output()));
+            }
+            played += BLOCK as u64;
+            blocks += 1;
+            if blocks % blocks_per_frame == 0 {
                 app.drive_smoke_run(&ctx);
             }
+            assert!(played < until + 200 * BLOCK as u64, "the run never ended");
         }
-        let Some(SmokeRun::Playing {
-            counters_reset: true,
-            peak_dbfs,
-            ..
-        }) = app.smoke
-        else {
-            panic!("still playing, past the settle: {:?}", app.smoke);
+        let Some(SmokeRun::Measured { peak_dbfs, .. }) = app.smoke else {
+            panic!("not measured: {:?}", app.smoke);
         };
+        app.drive_smoke_run(&ctx);
+        assert!(
+            matches!(app.smoke, Some(SmokeRun::Closing)),
+            "printed and closing"
+        );
         assert!(peak_dbfs > -40.0, "the song is audible: {peak_dbfs}");
         (peak_dbfs, decibel::gain_to_db(truth))
     }
 
     #[test]
-    fn a_smoke_run_with_one_frame_a_second_reports_the_same_peak_as_one_with_a_frame_per_block() {
+    fn a_smoke_run_with_one_frame_a_second_measures_the_same_audio_as_one_with_a_frame_per_block() {
         // 94 blocks of 512 frames at 48 kHz: one frame a second.
-        let (sparse, sparse_truth) = smoke_peak(94);
-        let (dense, dense_truth) = smoke_peak(1);
-        assert_eq!(
-            sparse, sparse_truth,
-            "one frame a second sees every block's peak"
-        );
+        let (sparse, sparse_truth) = smoke_run(0, 94);
+        let (dense, dense_truth) = smoke_run(0, 1);
+        assert_eq!(sparse, sparse_truth, "the span's blocks, no more, no fewer");
         assert_eq!(dense, dense_truth);
         assert_eq!(sparse, dense);
+    }
+
+    #[test]
+    fn the_smoke_peak_does_not_depend_on_how_many_idle_blocks_came_before_play() {
+        // Other free-running state still moves the peak by about 0.0005 dB, far under the
+        // line's 0.1 dB; a modulating Reverb moved it by 0.2 dB here and 1.5 dB on a device.
+        let peaks: Vec<f32> = [0, 3, 7].iter().map(|&idle| smoke_run(idle, 1).0).collect();
+        assert!(
+            peaks.iter().all(|&p| (p - peaks[0]).abs() < 0.01),
+            "{peaks:?}"
+        );
+    }
+
+    #[test]
+    fn the_smoke_song_peaks_clear_of_the_master_clip() {
+        let (peak, _) = smoke_run(0, 1);
+        assert!(peak < -2.0, "{peak} dBFS");
     }
 
     /// One audio block; the first one after Play must already sound the beat-0 chord.

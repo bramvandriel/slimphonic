@@ -215,6 +215,10 @@ pub(crate) struct EngineShared {
     /// it (`take_master_peak_hold_dbfs`): `master_level_dbfs` holds only the latest block, so
     /// a reader with fewer frames than blocks would miss the loud ones.
     master_peak_hold: AtomicF32,
+    /// Which blocks the hold counts: `[from, until)` in frames played since the latest Play
+    /// (`set_master_peak_span`), so a reader measures a span of audio, not of its own frames.
+    /// `until == 0` counts every block, playing or not.
+    master_peak_span: [AtomicU64; 2],
     /// Master peak level in dBFS, post hard-clip, split by channel --
     /// feeds the Mixer's Master Pan (left) and Gain (right) VU discs, the
     /// same treatment `TrackHandle::level_l_dbfs_bits` gives every track.
@@ -397,6 +401,7 @@ impl EngineShared {
             master_pan: AtomicF32::new(50.0),
             master_level_dbfs: AtomicF32::new(f32::NEG_INFINITY),
             master_peak_hold: AtomicF32::new(0.0),
+            master_peak_span: [AtomicU64::new(0), AtomicU64::new(0)],
             master_level_l_dbfs: AtomicF32::new(f32::NEG_INFINITY),
             master_level_r_dbfs: AtomicF32::new(f32::NEG_INFINITY),
             master_level_lufs: AtomicF32::new(f32::NEG_INFINITY),
@@ -1287,6 +1292,15 @@ impl AudioEngine {
     /// (`-inf` when none was louder than silence); the call empties the hold.
     pub fn take_master_peak_hold_dbfs(&self) -> f32 {
         self.shared.take_master_peak_hold_dbfs()
+    }
+
+    /// From now on the hold counts only the blocks that start `from..until` frames after the
+    /// latest Play; the hold is emptied after the change, so nothing outside the span stays.
+    pub(crate) fn set_master_peak_span(&self, from: u64, until: u64) {
+        let [span_from, span_until] = &self.shared.master_peak_span;
+        span_from.store(from, Ordering::Relaxed);
+        span_until.store(until, Ordering::Relaxed);
+        self.shared.take_master_peak_hold_dbfs();
     }
 
     /// Master left-channel peak, dBFS, post hard-clip.

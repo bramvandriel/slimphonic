@@ -240,12 +240,18 @@ pub(super) fn search_for(
 ) -> Vec<(String, egui::Rect)> {
     *app.browser_filters.get_mut(LeftTab::Samples) = query.to_string();
     app.browser_filters.settle_samples(ctx, 0.0, true);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    // Generous: a large library on a busy disk can take many seconds to index, and a timeout
+    // fails here rather than handing the caller a half-built list.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         let texts = frame(app, ctx, Vec::new());
-        if !lists(&texts, "Indexing") || std::time::Instant::now() > deadline {
+        if !lists(&texts, "Indexing") && !app.sample_dir_cache.search.is_indexing() {
             return texts;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the sample index did not finish"
+        );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
