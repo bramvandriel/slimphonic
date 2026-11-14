@@ -25,6 +25,8 @@ current binding, this file the Slimphonic defaults.
 | 1 | Edit: a drag on empty space box-selects |
 | 2 | Paint: a drag on empty space lays notes back to back, each with the length and velocity of the last clicked or edited note, on the row the drag began on; a note of that pitch in the way is skipped, never removed |
 | Paint follow modifier while painting (Shift by default) | Paint each new note on the row under the pointer |
+| 3 | Cut: a click on a note splits it at the pointer (every selected note there, when it is selected); a right-click also deletes the shorter part; a drag up or down draws a line that splits every note it crosses (the right button drops each shorter part) |
+| Cut repeat modifier + click (Alt; Ctrl where Alt is reserved) | In Cut: split the note on every grid line from the click to its end |
 
 ## Selecting notes
 

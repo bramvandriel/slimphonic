@@ -146,7 +146,7 @@ Paths are relative to `src/`.
 | `clip_placement.rs` | The one shape every placed clip shares: `Placement`, the `PlacedClip` trait, snapping and length rules. |
 | `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup (`KeyboardLayout`: root, scale and the octave the Z row starts in, default 4, and `spelling`: Plain sharps by default or ByKey, all set in the picker; root and scale are the project's key, octave and spelling saved in settings, composed by `SlimphonicApp::keyboard_layout()`; `note_key()` is the one place note names read it) and held-key tracking. |
 | `keyboard_chord_tests.rs` | Test-only: the computer keyboard's chord path end to end, egui key events in, live events on the target track out. |
-| `controls.rs` | The control scheme (see "Controls"): seven choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
+| `controls.rs` | The control scheme (see "Controls"): eight choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
 | `clip_mix.rs` | `resolve_clips`: the one rule for what each Sample or Recording clip plays (audible span, fades, crossfade law, declick, covered clips); the Tracks lane and the engine both read it. |
 | `decoded_audio.rs` | `DecodedAudioCache` (device-rate buffers shared by freeze and the clip player) and `ClipDecodeWorker`. |
 | `edit_history.rs` | A per-editor undo/redo over whole-state snapshots, shared by the piano roll and the automation editor. |
@@ -1307,13 +1307,17 @@ Ctrl+R rename in every scheme, as does an item's menu) and *double-click a note*
 `list_click` so both clicks hit the same note, and only a note that existed before
 the first press) and the *paint follow* modifier (Shift in every preset; held during a piano
 roll Paint drag, each new note lands on the pointer's row instead of the row the drag began
-on, `paint_follows`, read every frame). Presets spell the
+on, `paint_follows`, read every frame) and the *cut repeat* modifier (Alt in every preset, held on a
+piano roll Cut click to cut on every grid line to the note's end, `cut_repeats`; never the
+precision modifier: picking its key swaps the two, and where Alt is reserved or precision is Alt it
+falls to the first of Ctrl, Shift precision leaves free, Ctrl in the default scheme on Linux; a cut's
+snap leaves it out, `cut_snap`). Presets spell the
 habits of Slimphonic (the default: Shift, Ctrl, Ctrl, delete, Shift+click),
 Ableton, FL Studio, Bitwig and Cubase; any edited row is Custom. The setters
 keep the rules: precision and copy differ (picking a taken key swaps), Shift
 never both renames and toggles (Shift+click rename gives way to double-click
-while Shift selects), and on Linux Alt stays off all four
-modifier rows (precision, copy, select, paint follow; a preset's Alt precision gets the
+while Shift selects), and on Linux Alt stays off all five
+modifier rows (precision, copy, select, paint follow, cut repeat; a preset's Alt precision gets the
 permutation substitute) until the user ticks "Alt with the mouse works on this
 desktop", because the desktop's window-move grab eats Alt+press. The
 precision modifier also picks the fine nudge: Left/Right move selected

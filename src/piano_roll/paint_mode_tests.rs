@@ -22,7 +22,7 @@ fn clip_with_a_short_quiet_note(h: &mut Harness) -> MidiClip {
 }
 
 /// Where `beat` on `pitch`'s row is drawn: a little inside the beat, mid-row.
-fn at(h: &Harness, clip: &MidiClip, beat: f32, pitch: u8) -> egui::Pos2 {
+pub(super) fn at(h: &Harness, clip: &MidiClip, beat: f32, pitch: u8) -> egui::Pos2 {
     let grid = test_geometry::get(&h.ctx, "note_grid");
     let view = TimelineView::new(clip.visible_bars, clip.scroll_beats, 4.0);
     egui::pos2(
@@ -32,7 +32,7 @@ fn at(h: &Harness, clip: &MidiClip, beat: f32, pitch: u8) -> egui::Pos2 {
 }
 
 /// Presses at the first point, moves through the rest a frame each, releases at the last.
-fn drag_through(h: &mut Harness, clip: &mut MidiClip, path: &[egui::Pos2]) {
+pub(super) fn drag_through(h: &mut Harness, clip: &mut MidiClip, path: &[egui::Pos2]) {
     let first = path[0];
     h.frame(
         clip,
@@ -45,13 +45,13 @@ fn drag_through(h: &mut Harness, clip: &mut MidiClip, path: &[egui::Pos2]) {
     h.frame(clip, vec![button(false, last)]);
 }
 
-fn click(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
+pub(super) fn click(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
     h.frame(clip, vec![egui::Event::PointerMoved(at), button(true, at)]);
     h.frame(clip, vec![button(false, at)]);
 }
 
 /// The notes of `pitch` as `(start, length, velocity)`, by start.
-fn row(clip: &MidiClip, pitch: u8) -> Vec<(f32, f32, u8)> {
+pub(super) fn row(clip: &MidiClip, pitch: u8) -> Vec<(f32, f32, u8)> {
     let mut out: Vec<(f32, f32, u8)> = clip
         .notes
         .iter()
@@ -88,6 +88,15 @@ fn the_piano_roll_opens_in_edit_and_two_switches_to_paint_and_one_back() {
 }
 
 #[test]
+fn three_switches_to_cut() {
+    let mut h = Harness::new();
+    let mut clip = MidiClip::new(1, "Keys".to_string());
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, vec![key(egui::Key::Num3)]);
+    assert_eq!(h.mode, PianoRollMode::Cut);
+}
+
+#[test]
 fn the_number_keys_leave_the_mode_alone_while_the_name_field_has_the_keyboard() {
     let mut h = Harness::new();
     let mut clip = MidiClip::new(1, "Keys".to_string());
@@ -104,6 +113,7 @@ fn clicking_each_mode_pill_switches_to_its_mode() {
     h.frame(&mut clip, Vec::new());
     for (pill, mode) in [
         ("mode_Paint", PianoRollMode::Paint),
+        ("mode_Cut", PianoRollMode::Cut),
         ("mode_Edit", PianoRollMode::Edit),
     ] {
         let at = test_geometry::get(&h.ctx, pill).center();
@@ -113,15 +123,16 @@ fn clicking_each_mode_pill_switches_to_its_mode() {
 }
 
 #[test]
-fn the_mode_pills_sit_after_snap_and_fit_the_window_with_performance_at_its_right_edge() {
+fn the_three_mode_pills_sit_after_snap_and_fit_the_window_with_performance_at_its_right_edge() {
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let mut clip = MidiClip::new(1, "Pills".to_string());
     h.frame(&mut clip, Vec::new());
     let get = |k: &str| test_geometry::get(&h.ctx, k);
-    let (edit, paint) = (get("mode_Edit"), get("mode_Paint"));
+    let (edit, paint, cut) = (get("mode_Edit"), get("mode_Paint"), get("mode_Cut"));
     let (ghost, performance) = (get("ghost_notes"), get("performance_toggle"));
     assert!(edit.right() < paint.left(), "{edit:?} then {paint:?}");
-    assert!(paint.right() < ghost.left(), "{paint:?} before {ghost:?}");
+    assert!(paint.right() < cut.left(), "{paint:?} then {cut:?}");
+    assert!(cut.right() < ghost.left(), "{cut:?} before {ghost:?}");
     assert!(ghost.right() < performance.left());
     assert!(performance.right() <= WINDOW_SIZE.x);
 }
@@ -148,6 +159,40 @@ fn in_paint_a_click_on_empty_space_places_one_note() {
     let p = at(&h, &clip, 2.05, 66);
     click(&mut h, &mut clip, p);
     assert_eq!(row(&clip, 66), vec![(2.0, 0.5, 70)]);
+}
+
+#[test]
+fn a_paint_click_and_a_paint_drag_place_the_first_note_on_the_same_beat_with_snap_off() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    h.snap_enabled = false;
+    let p = at(&h, &clip, 2.05, 66);
+    click(&mut h, &mut clip, p);
+    let path = [at(&h, &clip, 2.05, 69), at(&h, &clip, 2.3, 69)];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(starts(&clip, 66), vec![2.0], "a click places on the grid");
+    assert_eq!(
+        starts(&clip, 69),
+        vec![2.0],
+        "and so does a drag's first note"
+    );
+}
+
+#[test]
+fn the_precision_modifier_at_a_paint_press_keeps_the_first_note_snapped() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let precision = crate::controls::current().precision();
+    h.modifiers = egui::Modifiers {
+        shift: precision == crate::controls::Modifier::Shift,
+        ctrl: precision == crate::controls::Modifier::Ctrl,
+        command: precision == crate::controls::Modifier::Ctrl,
+        alt: precision == crate::controls::Modifier::Alt,
+        ..Default::default()
+    };
+    let path = [at(&h, &clip, 2.05, 66), at(&h, &clip, 2.3, 66)];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(starts(&clip, 66), vec![2.0]);
 }
 
 #[test]

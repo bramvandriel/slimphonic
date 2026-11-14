@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use super::{HIGH_NOTE, LOW_NOTE};
-use crate::midi_clip::MidiNote;
+use crate::midi_clip::{ExpressionPoint, MidiNote, NoteExpression};
 use crate::span_edit::{self, SnapGrid};
 
 /// `beat` on the grid, never before the clip's start.
@@ -216,8 +216,156 @@ pub(super) fn legato_notes(notes: &mut [MidiNote], selected: &HashSet<u64>) {
     }
 }
 
-/// Ctrl+U: splits each selected note into grid-length pieces, the last
-/// absorbing the remainder. New pieces become the selection.
+/// The shortest part a cut leaves on either side of it.
+pub(super) const MIN_CUT_PART: f32 = span_edit::MIN_UNSNAPPED_SPAN;
+
+/// Whether a cut at `beat` falls inside `n`, at least `MIN_CUT_PART` from either end.
+pub(super) fn cuts_inside(n: &MidiNote, beat: f32) -> bool {
+    beat >= n.start_beat + MIN_CUT_PART && beat <= n.start_beat + n.length_beats - MIN_CUT_PART
+}
+
+/// `n` cut in two at `beat`, so both parts sound as the whole did: the left keeps the id, the
+/// start, the velocity and the curve points before the cut, with the default release
+/// velocity; the right (id `right_id`) starts at the cut with the same pitch, velocity and
+/// release velocity, each curve opening with the value in force at the cut and going on with
+/// the later points. `None` when the cut is not inside the note (`cuts_inside`).
+pub(super) fn split_note(n: &MidiNote, beat: f32, right_id: u64) -> Option<(MidiNote, MidiNote)> {
+    if !cuts_inside(n, beat) {
+        return None;
+    }
+    let offset = beat - n.start_beat;
+    let mut left = n.clone();
+    left.set_length(offset);
+    left.release_velocity = crate::midi_clip::DEFAULT_RELEASE_VELOCITY;
+    let expressions = n
+        .expressions
+        .iter()
+        .map(|e| {
+            let at_cut = ExpressionPoint {
+                offset_beats: 0.0,
+                value: e.value_at(offset),
+            };
+            let later = e
+                .points
+                .iter()
+                .filter(|p| p.offset_beats > offset)
+                .map(|p| ExpressionPoint {
+                    offset_beats: p.offset_beats - offset,
+                    value: p.value,
+                });
+            NoteExpression {
+                kind: e.kind,
+                points: std::iter::once(at_cut).chain(later).collect(),
+            }
+        })
+        .collect();
+    let right = MidiNote {
+        id: right_id,
+        start_beat: beat,
+        length_beats: n.length_beats - offset,
+        expressions,
+        ..n.clone()
+    };
+    Some((left, right))
+}
+
+/// Cuts each note of `cuts` at its beats (ascending), each cut splitting the part on its
+/// right (`split_note`). With `drop_shorter` a note cut once loses its shorter part (of two
+/// equal ones, the right). A cut note that was selected leaves every part it kept selected.
+/// Whether any note was cut.
+pub(super) fn cut_notes(
+    notes: &mut Vec<MidiNote>,
+    selected: &mut HashSet<u64>,
+    cuts: &[(u64, Vec<f32>)],
+    drop_shorter: bool,
+    next_note_id: &mut u64,
+) -> bool {
+    let mut changed = false;
+    for (id, beats) in cuts {
+        let Some(idx) = notes.iter().position(|n| n.id == *id) else {
+            continue;
+        };
+        let mut parts = vec![notes[idx].clone()];
+        for &beat in beats {
+            let last = parts.last().expect("never empty");
+            if let Some((left, right)) = split_note(last, beat, *next_note_id) {
+                *next_note_id += 1;
+                parts.pop();
+                parts.push(left);
+                parts.push(right);
+            }
+        }
+        if parts.len() == 1 {
+            continue;
+        }
+        changed = true;
+        if drop_shorter && parts.len() == 2 {
+            let left_shorter = parts[0].length_beats < parts[1].length_beats - 1e-6;
+            parts.remove(if left_shorter { 0 } else { 1 });
+        }
+        if selected.remove(id) {
+            selected.extend(parts.iter().map(|p| p.id));
+        }
+        notes.splice(idx..=idx, parts);
+    }
+    changed
+}
+
+/// The notes a Cut click on `hit` at `beat` cuts: every selected note the beat falls inside
+/// when `hit` is selected, else `hit` alone (when the beat falls inside it).
+pub(super) fn click_cut_targets(
+    notes: &[MidiNote],
+    selected: &HashSet<u64>,
+    hit: u64,
+    beat: f32,
+) -> Vec<u64> {
+    let reached = |n: &&MidiNote| cuts_inside(n, beat);
+    if selected.contains(&hit) {
+        notes
+            .iter()
+            .filter(|n| selected.contains(&n.id))
+            .filter(reached)
+            .map(|n| n.id)
+            .collect()
+    } else {
+        notes
+            .iter()
+            .filter(|n| n.id == hit)
+            .filter(reached)
+            .map(|n| n.id)
+            .collect()
+    }
+}
+
+/// The notes a cut line at `beat` crosses: those on a row in `rows` the beat falls inside.
+pub(super) fn line_cut_targets(
+    notes: &[MidiNote],
+    beat: f32,
+    rows: std::ops::RangeInclusive<u8>,
+) -> Vec<u64> {
+    notes
+        .iter()
+        .filter(|n| rows.contains(&n.note) && cuts_inside(n, beat))
+        .map(|n| n.id)
+        .collect()
+}
+
+/// Where a repeating cut at `beat` cuts `n`: there and on every grid line after it before the
+/// note's end.
+pub(super) fn repeat_cut_beats(n: &MidiNote, beat: f32, grid: SnapGrid) -> Vec<f32> {
+    let end = n.start_beat + n.length_beats - MIN_CUT_PART;
+    let mut beats = vec![beat];
+    let mut at = grid.next_point_after(beat);
+    while at <= end {
+        beats.push(at);
+        at = grid.next_point_after(at);
+    }
+    beats
+}
+
+/// Ctrl+U: splits each selected note into grid-length pieces (`split_note`, so each piece
+/// carries its own part of the curves), the last absorbing the remainder. New pieces become
+/// the selection.
 pub(super) fn chop_notes(
     notes: &mut Vec<MidiNote>,
     selected: &mut HashSet<u64>,
@@ -225,40 +373,18 @@ pub(super) fn chop_notes(
     next_note_id: &mut u64,
 ) {
     let step = 1.0 / grid_division as f32;
-    let mut kept: Vec<MidiNote> = Vec::new();
-    let mut new_selected = HashSet::new();
-    for n in notes.drain(..) {
-        if !selected.contains(&n.id) {
-            kept.push(n);
-            continue;
-        }
-        let pieces = ((n.length_beats / step).round() as i32).max(1);
-        if pieces <= 1 {
-            new_selected.insert(n.id);
-            kept.push(n);
-            continue;
-        }
-        let end = n.start_beat + n.length_beats;
-        let mut start = n.start_beat;
-        for i in 0..pieces {
-            let length = if i == pieces - 1 { end - start } else { step };
-            let id = *next_note_id;
-            *next_note_id += 1;
-            new_selected.insert(id);
-            kept.push(MidiNote {
-                id,
-                note: n.note,
-                start_beat: start,
-                length_beats: length.max(1e-3),
-                velocity: n.velocity,
-                release_velocity: n.release_velocity,
-                expressions: n.expressions.clone(),
-            });
-            start += step;
-        }
-    }
-    *notes = kept;
-    *selected = new_selected;
+    let cuts: Vec<(u64, Vec<f32>)> = notes
+        .iter()
+        .filter(|n| selected.contains(&n.id))
+        .map(|n| {
+            let pieces = ((n.length_beats / step).round() as i32).max(1);
+            let beats = (1..pieces)
+                .map(|i| n.start_beat + i as f32 * step)
+                .collect();
+            (n.id, beats)
+        })
+        .collect();
+    cut_notes(notes, selected, &cuts, false, next_note_id);
 }
 
 /// Ctrl+V: appends `clipboard` one grid step right of where it was
@@ -868,6 +994,152 @@ pub(super) mod tests {
         chop_notes(&mut notes, &mut selected, 2, &mut next_id);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].id, 1); // id preserved — nothing was actually split
+    }
+
+    /// A note from beat 1 to 3 with a pressure curve: 0.2 at its start, 0.6 at offset 0.5,
+    /// 0.9 at offset 1.5, and a release velocity of 20.
+    fn curved_note() -> MidiNote {
+        use crate::midi_clip::NoteExpressionKind;
+        let mut n = note(1, 60, 1.0, 2.0);
+        n.velocity = 90;
+        n.release_velocity = 20;
+        n.expressions = vec![NoteExpression {
+            kind: NoteExpressionKind::Pressure,
+            points: [(0.0, 0.2), (0.5, 0.6), (1.5, 0.9)]
+                .into_iter()
+                .map(|(offset_beats, value)| ExpressionPoint {
+                    offset_beats,
+                    value,
+                })
+                .collect(),
+        }];
+        n
+    }
+
+    fn points(n: &MidiNote) -> Vec<(f32, f32)> {
+        n.expressions[0]
+            .points
+            .iter()
+            .map(|p| (p.offset_beats, p.value))
+            .collect()
+    }
+
+    #[test]
+    fn a_split_keeps_pitch_velocity_and_total_length() {
+        let n = curved_note();
+        let (left, right) = split_note(&n, 2.25, 7).unwrap();
+        assert_eq!(
+            (left.id, left.start_beat, left.length_beats),
+            (1, 1.0, 1.25)
+        );
+        assert_eq!(
+            (right.id, right.start_beat, right.length_beats),
+            (7, 2.25, 0.75)
+        );
+        assert_eq!((left.note, right.note), (60, 60));
+        assert_eq!((left.velocity, right.velocity), (90, 90));
+        assert_eq!(
+            (left.release_velocity, right.release_velocity),
+            (crate::midi_clip::DEFAULT_RELEASE_VELOCITY, 20),
+            "the right part ends the note"
+        );
+    }
+
+    #[test]
+    fn the_right_parts_curve_starts_with_the_value_in_force_at_the_cut_and_the_later_points_are_rebased(
+    ) {
+        let (_, right) = split_note(&curved_note(), 2.25, 7).unwrap();
+        assert_eq!(points(&right), vec![(0.0, 0.6), (0.25, 0.9)]);
+        let (_, on_a_point) = split_note(&curved_note(), 1.5, 7).unwrap();
+        assert_eq!(
+            points(&on_a_point),
+            vec![(0.0, 0.6), (1.0, 0.9)],
+            "a cut on a point opens with it, once"
+        );
+    }
+
+    #[test]
+    fn the_left_part_keeps_only_the_points_before_the_cut() {
+        let (left, _) = split_note(&curved_note(), 2.25, 7).unwrap();
+        assert_eq!(points(&left), vec![(0.0, 0.2), (0.5, 0.6)]);
+        let (early, _) = split_note(&curved_note(), 1.25, 7).unwrap();
+        assert_eq!(points(&early), vec![(0.0, 0.2)]);
+    }
+
+    #[test]
+    fn a_cut_at_or_too_near_an_end_does_nothing() {
+        let n = curved_note();
+        for beat in [
+            0.5,
+            1.0,
+            1.0 + MIN_CUT_PART / 2.0,
+            3.0 - MIN_CUT_PART / 2.0,
+            3.0,
+            4.0,
+        ] {
+            assert!(split_note(&n, beat, 7).is_none(), "{beat}");
+        }
+        let mut notes = vec![n];
+        let mut selected = HashSet::new();
+        let mut next_id = 7;
+        assert!(!cut_notes(
+            &mut notes,
+            &mut selected,
+            &[(1, vec![3.0])],
+            false,
+            &mut next_id
+        ));
+        assert_eq!((notes.len(), next_id), (1, 7));
+    }
+
+    #[test]
+    fn chops_pieces_carry_their_own_part_of_the_curve() {
+        let mut notes = vec![curved_note()];
+        let mut selected: HashSet<u64> = [1].into_iter().collect();
+        let mut next_id = 2;
+        chop_notes(&mut notes, &mut selected, 2, &mut next_id);
+        assert_eq!(notes.len(), 4);
+        let curves: Vec<Vec<(f32, f32)>> = notes.iter().map(points).collect();
+        assert_eq!(
+            curves,
+            vec![
+                vec![(0.0, 0.2)],
+                vec![(0.0, 0.6)],
+                vec![(0.0, 0.6)],
+                vec![(0.0, 0.9)]
+            ]
+        );
+        assert_eq!(notes[3].release_velocity, 20);
+        assert_eq!(
+            notes[0].release_velocity,
+            crate::midi_clip::DEFAULT_RELEASE_VELOCITY
+        );
+    }
+
+    #[test]
+    fn dropping_the_shorter_part_keeps_the_longer_and_of_equal_halves_the_left() {
+        for (beat, kept) in [(1.5, (1.5, 1.5)), (2.5, (1.0, 1.5)), (2.0, (1.0, 1.0))] {
+            let mut notes = vec![curved_note()];
+            let mut selected: HashSet<u64> = [1].into_iter().collect();
+            let mut next_id = 7;
+            assert!(cut_notes(
+                &mut notes,
+                &mut selected,
+                &[(1, vec![beat])],
+                true,
+                &mut next_id
+            ));
+            assert_eq!(notes.len(), 1, "{beat}");
+            assert_eq!((notes[0].start_beat, notes[0].length_beats), kept, "{beat}");
+            assert_eq!(selected, [notes[0].id].into_iter().collect(), "{beat}");
+        }
+    }
+
+    #[test]
+    fn a_repeating_cut_falls_on_every_grid_line_before_the_notes_end() {
+        let n = note(1, 60, 0.0, 2.0);
+        assert_eq!(repeat_cut_beats(&n, 0.75, g(2)), vec![0.75, 1.0, 1.5]);
+        assert_eq!(repeat_cut_beats(&n, 1.5, g(2)), vec![1.5]);
     }
 
     #[test]

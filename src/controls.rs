@@ -1,8 +1,9 @@
 //! The control scheme (`plans/20261019.ControlSchemes.md`): which modifier
 //! bypasses snap, which one copies on a drag, which one adds to the
 //! selection, what a right-click on a placed item does, and how a name is
-//! renamed with the mouse, whether a double-click deletes a note, and which modifier lets a
-//! piano roll paint drag follow the pointer's row. Seven choices; everything else a pane needs is a
+//! renamed with the mouse, whether a double-click deletes a note, which modifier lets a
+//! piano roll paint drag follow the pointer's row and which one repeats a piano roll cut on
+//! the grid. Eight choices; everything else a pane needs is a
 //! query on them (`snap`, `copy_drag`, `click_mods`, `rmb_on_item`, ...), so
 //! no call site reads `modifiers.alt` itself and a preset changes every
 //! gesture at once. Read everywhere through [`current`], the way the theme's
@@ -10,7 +11,8 @@
 //!
 //! The model keeps itself valid: the precision and copy modifiers both act
 //! during a drag, so they differ; Shift+click can rename or toggle a
-//! selection, never both; on Linux the desktop reserves Alt with the mouse,
+//! selection, never both; the cut-repeat modifier is never the precision one, which unsnaps
+//! the same cut; on Linux the desktop reserves Alt with the mouse,
 //! so Alt is not offered for any role (precision, copy, select) until the
 //! user says it works here. A setter that would break a rule repairs the
 //! other side instead of refusing, so a dialog never shows an invalid state.
@@ -194,9 +196,10 @@ pub(crate) enum Intention {
     ValueDrag,
     NoteDoubleClick,
     PaintFollow,
+    CutRepeat,
 }
 
-/// The seven choices. Always valid: see the module doc for the rules the
+/// The eight choices. Always valid: see the module doc for the rules the
 /// setters keep.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Controls {
@@ -209,6 +212,9 @@ pub(crate) struct Controls {
     /// Held during a piano roll paint drag, each new note lands on the pointer's row instead
     /// of the row the drag began on.
     paint_follow: Modifier,
+    /// Held on a piano roll Cut click, the note is cut on every grid line from the click to its
+    /// end. Never the precision modifier.
+    cut_repeat: Modifier,
     /// The user confirmed Alt+mouse reaches the app (the desktop's
     /// window-move binding was changed); only read on Linux.
     alt_mouse_ok: bool,
@@ -303,6 +309,8 @@ impl Controls {
             note_double_click,
             // No DAW we model binds it: Shift in every column.
             paint_follow: Modifier::Shift,
+            // Alt in every column, where the desktop lets Alt through (`repair`).
+            cut_repeat: Modifier::Alt,
             alt_mouse_ok: false,
             picked: preset,
         }
@@ -365,6 +373,9 @@ impl Controls {
     }
     pub(crate) fn paint_follow(&self) -> Modifier {
         self.paint_follow
+    }
+    pub(crate) fn cut_repeat(&self) -> Modifier {
+        self.cut_repeat
     }
     pub(crate) fn alt_mouse_ok(&self) -> bool {
         self.alt_mouse_ok
@@ -451,6 +462,20 @@ impl Controls {
         self.edited(|c| c.paint_follow = m);
     }
 
+    /// The cut-repeat modifier. Picking the precision modifier's key swaps the two.
+    pub(crate) fn set_cut_repeat(&mut self, m: Modifier) {
+        if !self.press_modifier_available(m) {
+            return;
+        }
+        self.edited(|c| {
+            if c.precision == m {
+                c.precision = c.cut_repeat;
+            }
+            c.cut_repeat = m;
+            c.repair();
+        });
+    }
+
     /// Ticking or unticking re-repairs a lit preset from its own column, so
     /// it gets its Alt back (or loses it again); other schemes are repaired
     /// where they stand.
@@ -484,6 +509,7 @@ impl Controls {
         RenameGesture,
         NoteDoubleClick,
         Modifier,
+        Modifier,
     ) {
         (
             self.precision,
@@ -493,10 +519,12 @@ impl Controls {
             self.rename,
             self.note_double_click,
             self.paint_follow,
+            self.cut_repeat,
         )
     }
 
-    /// Re-establishes every rule after a change: precision and copy differ;
+    /// Re-establishes every rule after a change: precision and copy differ, as do precision and
+    /// cut repeat;
     /// Alt leaves every role on a reserving desktop; Shift+click
     /// cannot both rename and toggle.
     fn repair(&mut self) {
@@ -520,6 +548,13 @@ impl Controls {
                 self.paint_follow = Modifier::Shift;
             }
         }
+        // After the Alt rule, so a reserved Alt lands on the first key precision leaves free.
+        if self.cut_repeat == self.precision || !self.press_modifier_available(self.cut_repeat) {
+            self.cut_repeat = [Modifier::Alt, Modifier::Ctrl, Modifier::Shift]
+                .into_iter()
+                .find(|m| *m != self.precision && self.press_modifier_available(*m))
+                .unwrap_or(Modifier::Ctrl);
+        }
         if self.copy == self.precision {
             self.copy = Modifier::ALL
                 .iter()
@@ -540,6 +575,22 @@ impl Controls {
     /// reaches the app), so a user who kept the old habit is not surprised.
     pub(crate) fn snap(&self, snap_on: bool, mods: &egui::Modifiers) -> bool {
         snap_on && !self.precision.held(mods) && !(ALT_MOUSE_RESERVED_HERE && mods.alt)
+    }
+
+    /// Whether a piano roll cut snaps: as `snap`, with the cut-repeat modifier left out, so
+    /// holding it (Alt bypasses snap on a reserving desktop) never unsnaps the cut.
+    pub(crate) fn cut_snap(&self, snap_on: bool, mods: &egui::Modifiers) -> bool {
+        let mut rest = *mods;
+        match self.cut_repeat {
+            Modifier::Shift => rest.shift = false,
+            Modifier::Ctrl => {
+                rest.ctrl = false;
+                rest.command = false;
+                rest.mac_cmd = false;
+            }
+            Modifier::Alt => rest.alt = false,
+        }
+        self.snap(snap_on, &rest)
     }
 
     /// A knob or slider in fine steps.
@@ -654,6 +705,11 @@ impl Controls {
         self.paint_follow.held(mods)
     }
 
+    /// A piano roll Cut click cuts on every grid line to the note's end.
+    pub(crate) fn cut_repeats(&self, mods: &egui::Modifiers) -> bool {
+        self.cut_repeat.held(mods)
+    }
+
     /// What a right-click on a placed item does now: the chosen action, or
     /// the other one with Shift held.
     pub(crate) fn rmb_on_item(&self, mods: &egui::Modifiers) -> RmbAction {
@@ -711,6 +767,7 @@ impl Controls {
             Intention::PaintFollow => {
                 format!("hold {} while painting", self.paint_follow.label())
             }
+            Intention::CutRepeat => format!("{}+click", self.cut_repeat.label()),
             Intention::Eraser => match self.rmb {
                 RmbAction::Delete => "right-drag".to_string(),
                 RmbAction::Menu => "Shift+right-drag".to_string(),
@@ -739,6 +796,7 @@ pub(crate) fn shortcut_keys(keys: &str) -> String {
         ),
         "{menu}" => capitalized(&scheme.describe(Intention::ItemMenu)),
         "{paint_follow}" => capitalized(&scheme.describe(Intention::PaintFollow)),
+        "{cut_repeat}" => capitalized(&scheme.describe(Intention::CutRepeat)),
         "{fine_nudge}" => format!("{} + Left / Right", scheme.precision().label()),
         other => other.to_string(),
     }
@@ -762,6 +820,11 @@ static CURRENT: RwLock<Controls> = RwLock::new(Controls {
     rename: RenameGesture::ShiftClick,
     note_double_click: NoteDoubleClick::Nothing,
     paint_follow: Modifier::Shift,
+    cut_repeat: if ALT_MOUSE_RESERVED_HERE {
+        Modifier::Ctrl
+    } else {
+        Modifier::Alt
+    },
     alt_mouse_ok: false,
     picked: Preset::Slimphonic,
 });
@@ -812,6 +875,9 @@ pub(crate) struct ControlsSetting {
     /// Absent in a file from before the row existed: Shift then.
     #[serde(default)]
     pub paint_follow: Option<String>,
+    /// Absent in a file from before the row existed: the saved preset's own value then.
+    #[serde(default)]
+    pub cut_repeat: Option<String>,
     #[serde(default)]
     pub alt_mouse_ok: bool,
 }
@@ -827,6 +893,7 @@ impl Controls {
             rename: self.rename.id().to_string(),
             note_double_click: Some(self.note_double_click.id().to_string()),
             paint_follow: Some(self.paint_follow.id().to_string()),
+            cut_repeat: Some(self.cut_repeat.id().to_string()),
             alt_mouse_ok: self.alt_mouse_ok,
         }
     }
@@ -853,6 +920,11 @@ impl Controls {
                 s.paint_follow.as_deref(),
                 base.paint_follow,
             ),
+            cut_repeat: stored_choice(
+                "controls.cut_repeat",
+                s.cut_repeat.as_deref(),
+                Controls::preset_unrepaired(picked).cut_repeat,
+            ),
             alt_mouse_ok: s.alt_mouse_ok,
             picked,
         };
@@ -875,6 +947,14 @@ mod tests {
         }
     }
 
+    fn holding(m: Modifier) -> egui::Modifiers {
+        mods(
+            m == Modifier::Shift,
+            m == Modifier::Ctrl,
+            m == Modifier::Alt,
+        )
+    }
+
     fn valid(c: &Controls) -> Result<(), String> {
         if c.precision == c.copy {
             return Err(format!("precision and copy share {:?}", c.copy));
@@ -886,9 +966,13 @@ mod tests {
             && (c.precision == Modifier::Alt
                 || c.copy == Modifier::Alt
                 || c.select == Modifier::Alt
-                || c.paint_follow == Modifier::Alt)
+                || c.paint_follow == Modifier::Alt
+                || c.cut_repeat == Modifier::Alt)
         {
             return Err("Alt offered for a role on a reserving desktop".to_string());
+        }
+        if c.cut_repeat == c.precision {
+            return Err(format!("precision and cut repeat share {:?}", c.precision));
         }
         Ok(())
     }
@@ -1279,6 +1363,7 @@ mod tests {
             rename: "shift-click".into(),
             note_double_click: None,
             paint_follow: Some("nope".into()),
+            cut_repeat: Some("ctrl".into()),
             alt_mouse_ok: false,
         };
         let c = Controls::from_setting(&bad);
@@ -1328,6 +1413,68 @@ mod tests {
             Controls::from_setting(&parsed).paint_follow(),
             Modifier::Shift
         );
+    }
+
+    #[test]
+    fn cut_repeat_is_alt_where_alt_works_never_the_precision_key_and_round_trips() {
+        let c = Controls::default();
+        let expected = if ALT_MOUSE_RESERVED_HERE {
+            Modifier::Ctrl
+        } else {
+            Modifier::Alt
+        };
+        assert_eq!(
+            c.cut_repeat(),
+            expected,
+            "the first key precision leaves free"
+        );
+        assert_eq!(
+            Controls::preset_with(Preset::Slimphonic, true).cut_repeat(),
+            Modifier::Alt
+        );
+        assert_eq!(
+            Controls::preset_with(Preset::Ableton, true).cut_repeat(),
+            Modifier::Ctrl,
+            "Ableton's precision is Alt"
+        );
+        for p in Preset::NAMED {
+            for alt_ok in [false, true] {
+                valid(&Controls::preset_with(p, alt_ok)).unwrap();
+            }
+        }
+        let mut c = Controls::default();
+        assert!(c.cut_repeats(&holding(c.cut_repeat())));
+        assert_eq!(
+            c.describe(Intention::CutRepeat),
+            format!("{}+click", c.cut_repeat().label())
+        );
+        // Picking the precision key swaps the two.
+        let old = c.cut_repeat();
+        c.set_cut_repeat(Modifier::Shift);
+        assert_eq!((c.cut_repeat(), c.precision()), (Modifier::Shift, old));
+        valid(&c).unwrap();
+        assert_eq!(c.preset_of(), Preset::Custom, "a hand edit");
+        assert_eq!(Controls::from_setting(&c.to_setting()), c);
+        // Moving precision onto it moves cut repeat away.
+        c.set_precision(Modifier::Shift);
+        assert_ne!(c.cut_repeat(), Modifier::Shift);
+        valid(&c).unwrap();
+        // A file from before the row: the preset's own value.
+        let json = r#"{"preset":"slimphonic","precision":"shift","copy":"ctrl","select":"ctrl",
+            "rmb":"delete","rename":"shift-click"}"#;
+        let parsed: ControlsSetting = serde_json::from_str(json).unwrap();
+        assert_eq!(Controls::from_setting(&parsed), Controls::default());
+    }
+
+    #[test]
+    fn holding_the_cut_repeat_key_never_unsnaps_a_cut() {
+        for alt_ok in [false, true] {
+            let c = Controls::preset_with(Preset::Slimphonic, alt_ok);
+            let repeat = holding(c.cut_repeat());
+            assert!(c.cut_snap(true, &repeat), "alt_ok {alt_ok}");
+            assert!(!c.cut_snap(true, &holding(c.precision())));
+            assert!(!c.cut_snap(false, &egui::Modifiers::NONE));
+        }
     }
 
     #[test]

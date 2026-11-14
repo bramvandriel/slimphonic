@@ -142,7 +142,7 @@ impl SnapGrid {
 
     /// The first snap point strictly after `beat` (more than
     /// `MIN_UNSNAPPED_SPAN` later, so float noise on a line isn't "after").
-    fn next_point_after(self, beat: f32) -> f32 {
+    pub(crate) fn next_point_after(self, beat: f32) -> f32 {
         if !self.unscaled() {
             return self.in_quarters().next_point_after(beat * self.scale) / self.scale;
         }

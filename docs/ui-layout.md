@@ -257,20 +257,37 @@ conversation, not ad hoc descriptions like "the left panel":
   "Per-note expressions".
   The piano roll's Performance toggle, its pane and the played view: "The piano roll's performance
   panel" below.
-  **Piano roll modes.** The toolbar's **Edit** and **Paint** pills, right after Grid/Snap
-  (`piano_roll::PianoRollMode`; keys **1** and **2**, not while the Name field has the keyboard;
-  3 is kept for a third mode). The mode is per open window (`app_state::PianoRollWindows`), not
-  saved: every piano roll opens in Edit. It changes only what a primary drag on empty space does:
-  in Edit it draws a selection box; in Paint it lays notes back to back on the row the drag began
-  on, the first on the snapped press beat (unsnapped with Snap off or the precision modifier held
-  at the press), slot k at `first + k * length` on either side once the pointer reaches it
+  **Piano roll modes.** The toolbar's **Edit**, **Paint** and **Cut** pills, right after Grid/Snap
+  (`piano_roll::PianoRollMode`; keys **1**, **2** and **3**, not while the Name field has the
+  keyboard; the Name field is 80 px so the three fit the 820 px window). The mode is per open window
+  (`app_state::PianoRollWindows`), not saved: every piano roll opens in Edit. In Edit and Paint it
+  changes only what a primary drag on empty space does: in Edit it draws a selection box; in Paint it
+  lays notes back to back on the row the drag began on, the first where a click would place it
+  (`snap_place`, whatever Snap or the precision modifier say), slot k at `first + k * length` on either side once the pointer reaches it
   (`edit_ops::paint_slots`). A slot a note of that pitch overlaps at all is skipped, never shortened
   or removed, and stays visited; dragging back removes nothing; no slot starts before beat 0 or past
   the grid's end. While the control scheme's paint-follow modifier is held (Shift by default), each
   new slot lands on the row under the pointer and rings. The whole drag is one undo step and drops
   the selection, as a click's placement does; a click on empty space places one note in either
   mode. A press on a note, the right button, the wheel, a middle drag and the key column behave the
-  same in both modes. Every placed or painted note takes the length and velocity of the last
+  same in both modes. In **Cut** a click on a note splits it at the pointer's beat (nearest grid
+  line while snapping, unsnapped with the precision modifier) through `edit_ops::split_note`: the
+  left part keeps the id, start, velocity and the curve points before the cut, with the default
+  release velocity; the right part gets a new id, the note's release velocity and each curve opening
+  with the value in force at the cut, the later points rebased, so both sound as the whole did; a cut
+  within `MIN_CUT_PART` of an end does nothing. Ctrl+U's chop is built on the same split. A click on a
+  selected note cuts every selected note the beat falls inside; the parts of selected notes stay
+  selected, an unselected note's cut leaves the selection alone. A right-click also deletes each
+  cut note's shorter part (of equal halves, the right). With the control scheme's cut-repeat
+  modifier held (Alt, or Ctrl where Alt is reserved) the note is cut there and on every grid line
+  after it to its end, with either button, nothing deleted. A drag with either button, from a note
+  or empty space, draws a vertical cut line at the press's snapped beat over the rows between press
+  and pointer; on release every note on those rows the beat falls inside is cut, the right button
+  dropping each shorter part (`edit_ops::line_cut_targets`); Escape drops the line. Every Cut
+  gesture is one undo step, none when nothing was cut, and rings nothing. Hovering a note shows the
+  cut it would take; both lines are 1 px in the palette's `selection_stroke`. In Cut a press never
+  moves, resizes or value-drags a note, a click on empty space does nothing, and there is no box
+  select, eraser or note menu; the wheel, a middle drag, the key column and the keys are unchanged. Every placed or painted note takes the length and velocity of the last
   clicked or edited note: a click on a note sets both, a resize sets the length, a velocity value
   drag, the velocity wheel on a note and the Velocity lane set the velocity
   (`MidiClip::default_length`, `default_velocity`).

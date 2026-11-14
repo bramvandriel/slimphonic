@@ -120,6 +120,7 @@ Paths are relative to `src/`.
 | `piano_roll/edit_ops.rs` | The piano roll's pure note operations (quantize, glue, legato, chop, paste, duplicate, shift, resize, placing a note, the paint drag's slots). |
 | `piano_roll/tests.rs` | Test-only: the piano roll's core helpers and editing behaviour. |
 | `piano_roll/pointer_and_key_tests.rs` | Test-only: piano roll pointer and key handling through a real frame, including the editor and loop rulers. |
+| `piano_roll/cut_mode_tests.rs` | Test-only: the piano roll's Cut mode through real frames: a click splits a note at the snapped beat, a right-click drops the shorter part, a selected note takes the selection along, the cut-repeat modifier, the cut line (both buttons), one undo step each, no menu or eraser, the hover line. |
 | `piano_roll/paint_mode_tests.rs` | Test-only: the piano roll's modes through real frames: the mode pills and number keys, Paint's drag on empty space (back to back, skip occupied, follow modifier, one undo step), and what sets the length and velocity a placed note gets. |
 | `piano_roll/vertical_middle_drag_scroll_id_tests.rs` | Test-only: the middle-drag vertical scroll area id stays stable. |
 | `piano_roll/note_value_lane_tests.rs` | Test-only: the note-value lane (pressure and other readouts) and the `WINDOW_SIZE` source scan. |
