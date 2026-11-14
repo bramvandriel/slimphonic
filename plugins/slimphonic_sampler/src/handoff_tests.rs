@@ -735,11 +735,11 @@ fn start_delay_plays_the_same_note_later() {
 }
 
 #[test]
-fn the_envelope_falls_exponentially_by_default() {
+fn the_envelope_falls_linearly_by_default() {
     let params = Params::new();
-    assert_eq!(params.envelope_params().fall, resampling::Fall::Exponential);
-    params.set_value(PARAM_ENVELOPE_CURVE, 0.0);
     assert_eq!(params.envelope_params().fall, resampling::Fall::Linear);
+    params.set_value(PARAM_ENVELOPE_CURVE, 1.0);
+    assert_eq!(params.envelope_params().fall, resampling::Fall::Exponential);
 }
 
 /// A version 4 state (no Envelope Curve or Start Delay) still loads,
@@ -748,7 +748,7 @@ fn the_envelope_falls_exponentially_by_default() {
 fn a_version_4_state_loads_with_the_new_params_at_their_defaults() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
-    plugin.flush_values(&[(PARAM_START_DELAY, 300.0), (PARAM_ENVELOPE_CURVE, 0.0)]);
+    plugin.flush_values(&[(PARAM_START_DELAY, 300.0), (PARAM_ENVELOPE_CURVE, 1.0)]);
     let params = Params::new();
     let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
     bytes.extend_from_slice(&STATE_VERSION_BEFORE_DELAY.to_le_bytes());
@@ -764,7 +764,7 @@ fn a_version_4_state_loads_with_the_new_params_at_their_defaults() {
     assert!(plugin.load(&bytes));
     assert_eq!(plugin.get_value(PARAM_ATTACK), Some(9.0));
     assert_eq!(plugin.get_value(PARAM_START_DELAY), Some(0.0));
-    assert_eq!(plugin.get_value(PARAM_ENVELOPE_CURVE), Some(1.0));
+    assert_eq!(plugin.get_value(PARAM_ENVELOPE_CURVE), Some(0.0));
 }
 
 /// Silence for the first half of a 2000-frame sample, sound after: a

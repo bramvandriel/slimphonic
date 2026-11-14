@@ -175,8 +175,8 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Keep Onsets", 0.0, 1.0, 1.0).stepped(),
     // With Stretch on, every key plays at the song tempo at its own pitch (adds latency).
     ParamSpec::new("Keys Keep Tempo", 0.0, 1.0, 0.0).stepped(),
-    // Exponential by default: how sampled sounds die away.
-    ParamSpec::new("Envelope Curve", 0.0, 1.0, 1.0).stepped(),
+    // 0=Lin, 1=Exp (how Decay and Release fall); Lin by default, set on the Generic tab.
+    ParamSpec::new("Envelope Curve", 0.0, 1.0, 0.0).stepped(),
     // Hold's knob curve over a 1 s ceiling.
     ParamSpec::new("Start Delay", 0.0, 1_000.0, 0.0),
 ];

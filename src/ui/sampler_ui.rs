@@ -22,13 +22,13 @@ use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_S
 use super::widgets::{
     adsr_indices, button_pill, compute_waveform_peaks_rms_with, compute_waveform_peaks_with,
     control_drag_value, control_pills, db_format, draw_adsr_knob_cluster,
-    envelope_curve_overlay_ui, envelope_curve_points, inactive_look, indexed_pills, knob_column,
-    labeled_knob_control_sized, pan_knob_control_ui, percent_of_control, piano_strip,
-    pill_width_for, pill_width_tight, push_to_floor, stretch_last, text_width, titled_pane,
-    titled_pane_with_switch, toggle_pill, waveform_peaks_ui, waveform_playhead_ui,
+    envelope_curve_overlay_ui, envelope_curve_points, inactive_look, indexed_pills,
+    label_knob_row_width, label_knob_row_with, labeled_knob_control_sized, percent_of_control,
+    piano_strip, pill_width_for, pill_width_tight, push_to_floor, stretch_last, text_width,
+    titled_pane, titled_pane_with_switch, toggle_pill, waveform_peaks_ui, waveform_playhead_ui,
     waveform_region_ui, waveform_rms_ui, waveform_scrollbar, widget_state_scope, AdsrLabels,
     BrowseDialog, KnobFormat, KnobSize, MarkerBand, WaveView, WidgetState, ADSR_KNOB_SPACING,
-    FINE_FORMAT, PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
+    FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 
@@ -105,15 +105,19 @@ const FLOOR_PROBE_SALT: usize = 0x0f10_0e00;
 const EMPTY_TEXT: &str = "No sample \u{2014} browse or drop one on the track";
 
 /// The loop modes' pill labels, in param value order (0..=3).
-const LOOP_MODE_LABELS: [&str; 4] = ["Off", "Forward", "Ping-Pong", "Until rel."];
-/// The Envelope Curve param's values, in order.
-const CURVE_LABELS: [&str; 2] = ["Lin", "Exp"];
+const LOOP_MODE_LABELS: [&str; 4] = ["Off", "Forward", "Ping-Pong", "Fwd + release"];
+/// The last mode's hover: its label is short for it.
+const UNTIL_RELEASE_HINT: &str =
+    "Fwd + release: loop forward while the key is held; on release play on past the loop to \
+     the end";
+/// The space between a pane's columns (Pitch, Loop), on top of the item spacing.
+const COLUMN_GAP: f32 = 12.0;
 /// The Sample pane's toggles: (param, pill label, hover), two per row.
 const SAMPLE_TOGGLES: [(&str, &str, &str); 4] = [
     ("Reverse", "Reverse", "Play the sample backwards"),
     (
         "Swap Stereo",
-        "Swap",
+        "Swap L/R",
         "Swap Stereo: the left and right channels trade places",
     ),
     (
@@ -687,8 +691,7 @@ fn knob_width(ui: &egui::Ui, label: &str, size: KnobSize) -> f32 {
         .ceil()
 }
 
-/// A labelled knob over `ctrl`, the bipolar (centre-origin) one with
-/// `bipolar`: Coarse and Fine read as untouched at 0 the way Pan does.
+/// A labelled knob over `ctrl`, its column `knob_width` wide.
 fn knob(
     ui: &mut egui::Ui,
     label: &str,
@@ -696,16 +699,9 @@ fn knob(
     ctrl: &effects::EffectControl,
     size: KnobSize,
     format: KnobFormat,
-    bipolar: bool,
 ) {
     let width = knob_width(ui, label, size);
-    if bipolar {
-        knob_column(ui, label, width, |ui| {
-            pan_knob_control_ui(ui, egui::Id::new(salt), ctrl, size, format)
-        });
-    } else {
-        labeled_knob_control_sized(ui, label, salt, ctrl, size, format, width / size.px());
-    }
+    labeled_knob_control_sized(ui, label, salt, ctrl, size, format, width / size.px());
 }
 
 /// Each pane below is `height` tall (`0.0`: its content's height) and
@@ -718,30 +714,16 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
             let Some(indices) = adsr_indices(&p.handle.controls) else {
                 return;
             };
-            ui.vertical(|ui| {
-                if let Some(curve) = p.control("Envelope Curve") {
-                    let row = ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = PILL_SPACING;
-                        let w = pill_width_tight(ui, &CURVE_LABELS);
-                        control_pills(ui, curve, &indexed_pills(&CURVE_LABELS), w);
-                    });
-                    row.response.on_hover_text(
-                        "How Decay and Release fall: Lin in a straight line, Exp by the same \
-                         number of dB every moment, as acoustic sounds die away. The Attack \
-                         rises linearly either way.",
-                    );
-                }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
-                    draw_adsr_knob_cluster(
-                        ui,
-                        p.handle,
-                        &indices,
-                        salt,
-                        AdsrLabels::Full,
-                        SAMPLER_KNOB_WIDTH_FACTOR,
-                    );
-                });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
+                draw_adsr_knob_cluster(
+                    ui,
+                    p.handle,
+                    &indices,
+                    salt,
+                    AdsrLabels::Full,
+                    SAMPLER_KNOB_WIDTH_FACTOR,
+                );
             });
         });
     };
@@ -760,82 +742,71 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
     rect
 }
 
+/// Two columns on the floor: Key track, Root and Detect stacked, the two pills as wide as
+/// the Root row; then Step (the Coarse Tune) and Fine, label-left rows of the small knob,
+/// their bottom level with Detect's.
 fn pitch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Pitch", height, width, |ui| {
         on_floor(ui, p, |ui, salt, p| {
-            ui.horizontal(|ui| {
-                if let Some(root) = p.control("Root Key") {
-                    // The plugin ignores Root while Key track is off.
-                    let tracking =
-                        p.control("Keyboard Tracking").is_none() || p.is_on("Keyboard Tracking");
-                    level_with_knobs(ui, ui.spacing().interact_size.y, |ui| {
-                        root_readout(ui, root, tracking);
-                    });
-                    level_with_knobs(ui, PILL_HEIGHT, |ui| {
-                        let state = WidgetState::active_if(p.has_sample);
-                        widget_state_scope(ui, state, |ui| {
-                            let width = pill_width_for(ui, &[DETECT_LABEL]);
-                            let response = button_pill(ui, DETECT_LABEL, p.detecting, width)
-                                .on_hover_text(
-                                    "Detect: estimate the sample's pitch and set Root and Fine \
-                                     so it plays in tune",
-                                );
-                            if response.clicked() && p.has_sample && !p.detecting {
-                                p.detect_clicked.set(true);
-                            }
-                        });
-                    });
-                }
-                if let Some(tracking) = p.control("Keyboard Tracking") {
-                    level_with_knobs(ui, PILL_HEIGHT, |ui| {
-                        toggle_pill(
-                            ui,
-                            tracking,
-                            "Key track",
-                            pill_width_for(ui, &["Key track"]),
-                        )
-                        .on_hover_text(
-                            "Keyboard Tracking: each key plays the sample transposed from Root; \
-                             off, every key plays it at its own pitch",
-                        );
-                    });
-                }
-                if let Some(c) = p.control("Coarse Tune") {
-                    knob(
-                        ui,
-                        "Coarse",
-                        (salt, "coarse"),
-                        c,
-                        KnobSize::M,
-                        STEP_FORMAT,
-                        true,
-                    );
-                }
-                if let Some(c) = p.control("Fine Tune") {
-                    knob(
-                        ui,
-                        "Fine",
-                        (salt, "fine"),
-                        c,
-                        KnobSize::M,
-                        FINE_FORMAT,
-                        true,
-                    );
-                }
+            ui.horizontal_top(|ui| {
+                let keys = ui
+                    .vertical(|ui| pitch_key_column(ui, salt, p))
+                    .response
+                    .rect;
+                ui.add_space(COLUMN_GAP);
+                ui.vertical(|ui| {
+                    let size = KnobSize::S;
+                    let rows = 2.0 * size.px() + ui.spacing().item_spacing.y;
+                    ui.add_space((keys.height() - rows).max(0.0));
+                    let w = label_knob_row_width(ui, &["Step", "Fine"], size);
+                    for (name, label, key, format) in [
+                        ("Coarse Tune", "Step", "coarse", STEP_FORMAT),
+                        ("Fine Tune", "Fine", "fine", FINE_FORMAT),
+                    ] {
+                        if let Some(c) = p.control(name) {
+                            // Bipolar: untouched reads as no arc at 0, the way Pan does.
+                            label_knob_row_with(ui, label, (salt, key), c, size, format, w, true);
+                        }
+                    }
+                });
             });
         });
     })
     .0
 }
 
-/// `add`, `own_height` tall, centred on the knobs beside it: a knob column
-/// is a label row over the knob, so the knob's centre sits below the row's.
-fn level_with_knobs(ui: &mut egui::Ui, own_height: f32, add: impl FnOnce(&mut egui::Ui)) {
-    let label = ui.text_style_height(&egui::TextStyle::Body);
-    let knob_centre = label + ui.spacing().item_spacing.y + KnobSize::M.px() / 2.0;
-    ui.vertical(|ui| {
-        ui.add_space((knob_centre - own_height / 2.0).max(0.0));
-        add(ui);
+/// Key track, Root and Detect stacked; the pills take the Root row's width, measured on an
+/// invisible copy of the row.
+fn pitch_key_column(ui: &mut egui::Ui, salt: usize, p: &Panes) {
+    let tracking_ctrl = p.control("Keyboard Tracking");
+    // The plugin ignores Root while Key track is off.
+    let tracking = tracking_ctrl.is_none_or(|c| c.value.get() >= 0.5);
+    let root = p.control("Root Key");
+    let row_w = match root {
+        Some(root) => {
+            let mut probe = invisible_probe(ui, ("sampler_root_row", salt));
+            root_readout(&mut probe, root, tracking);
+            probe.min_rect().width()
+        }
+        None => pill_width_for(ui, &["Key track", DETECT_LABEL]),
+    };
+    if let Some(c) = tracking_ctrl {
+        toggle_pill(ui, c, "Key track", row_w).on_hover_text(
+            "Keyboard Tracking: each key plays the sample transposed from Root; off, every key \
+             plays it at its own pitch",
+        );
+    }
+    let Some(root) = root else {
+        return;
+    };
+    root_readout(ui, root, tracking);
+    widget_state_scope(ui, WidgetState::active_if(p.has_sample), |ui| {
+        let response = button_pill(ui, DETECT_LABEL, p.detecting, row_w).on_hover_text(
+            "Detect: estimate the sample's pitch and set Root and Fine so it plays in tune",
+        );
+        if response.clicked() && p.has_sample && !p.detecting {
+            p.detect_clicked.set(true);
+        }
     });
 }
 
@@ -915,25 +886,16 @@ fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) ->
                         delay,
                         KnobSize::L,
                         KnobFormat::SecondsFromMs,
-                        false,
                     );
                 }
-                knob(
-                    ui,
-                    "Gain",
-                    (salt, "gain"),
-                    gain,
-                    KnobSize::L,
-                    db_format(1),
-                    false,
-                );
+                knob(ui, "Gain", (salt, "gain"), gain, KnobSize::L, db_format(1));
             });
         });
     })
     .0
 }
 
-/// Reverse, Swap, Remove DC and Normalize: one column.
+/// Reverse, Swap L/R, Remove DC and Normalize: one column.
 fn sample_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Sample", height, width, |ui| {
         let labels = SAMPLE_TOGGLES.map(|(_, label, _)| label);
@@ -955,9 +917,9 @@ struct LoopClicks {
     end_to_zero: bool,
 }
 
-/// The loop mode as a 2x2 pill grid; Grid, Start→0 and End→0; Xfade on
-/// the floor. With Loop Off everything but the mode is inactive, and
-/// Start/End→0 without a sample too.
+/// Three columns: Grid, Start→0 and End→0 stacked; the four modes stacked; Xfade on the
+/// floor. With Loop Off everything but the modes is inactive, and Start/End→0 without a
+/// sample too.
 fn loop_pane(
     ui: &mut egui::Ui,
     p: &Panes,
@@ -969,42 +931,20 @@ fn loop_pane(
     let snaps_on = WidgetState::active_if(p.loop_on() && p.has_sample);
     let (rect, clicks) = titled_pane(ui, "Loop", height, width, |ui| {
         let mut clicks = LoopClicks::default();
-        // The button row spans the 2x2 mode grid exactly; the mode pills widen
-        // when the buttons' labels need more than their third of it.
-        let button_labels = [GRID_LABEL, START_ZERO_LABEL, END_ZERO_LABEL];
-        let button_need = pill_width_for(ui, &button_labels);
-        let mode_w = pill_width_for(ui, &LOOP_MODE_LABELS)
-            .max((3.0 * button_need + 2.0 * PILL_SPACING - PILL_SPACING) / 2.0);
-        let grid_w = 2.0 * mode_w + PILL_SPACING;
-        let button_w = (grid_w - 2.0 * PILL_SPACING) / 3.0;
-        if let Some(mode) = p.control("Loop Mode") {
-            let w = mode_w;
-            let pills = indexed_pills(&LOOP_MODE_LABELS);
-            let was_on = p.loop_on();
-            for pair in pills.chunks(2) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = PILL_SPACING;
-                    control_pills(ui, mode, pair, w);
+        // Every column runs down to the pane's floor, so Xfade's can stand on it.
+        let floor = ui.available_height().max(0.0);
+        ui.horizontal_top(|ui| {
+            let w = pill_width_for(ui, &[GRID_LABEL, START_ZERO_LABEL, END_ZERO_LABEL]);
+            column(ui, w, floor, |ui| {
+                widget_state_scope(ui, loop_on, |ui| {
+                    clicks.grid = button_pill(ui, GRID_LABEL, snap_to_grid, w)
+                        .on_hover_text(
+                            "Snap dragged loop markers to the nearest beat of the tempo grid \
+                             (independent of the main window's Snap to Grid)",
+                        )
+                        .clicked();
                 });
-            }
-            if !was_on && p.loop_on() {
-                loop_takes_play_region(p);
-            }
-        }
-        let w = button_w;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = PILL_SPACING;
-            widget_state_scope(ui, loop_on, |ui| {
-                clicks.grid = button_pill(ui, GRID_LABEL, snap_to_grid, w)
-                    .on_hover_text(
-                        "Snap dragged loop markers to the nearest beat of the tempo grid \
-                         (independent of the main window's Snap to Grid)",
-                    )
-                    .clicked();
-            });
-            widget_state_scope(ui, snaps_on, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = PILL_SPACING;
+                widget_state_scope(ui, snaps_on, |ui| {
                     clicks.start_to_zero = button_pill(ui, START_ZERO_LABEL, false, w)
                         .on_hover_text("Move Loop Start to the nearest zero crossing")
                         .clicked();
@@ -1013,28 +953,52 @@ fn loop_pane(
                         .clicked();
                 });
             });
+            ui.add_space(COLUMN_GAP);
+            if let Some(mode) = p.control("Loop Mode") {
+                let w = pill_width_for(ui, &LOOP_MODE_LABELS);
+                column(ui, w, floor, |ui| {
+                    let mut pills = indexed_pills(&LOOP_MODE_LABELS);
+                    pills[3].hover = Some(UNTIL_RELEASE_HINT);
+                    let was_on = p.loop_on();
+                    control_pills(ui, mode, &pills, w);
+                    if !was_on && p.loop_on() {
+                        loop_takes_play_region(p);
+                    }
+                });
+            }
+            if p.control("Loop Crossfade").is_some() {
+                column(ui, knob_width(ui, "Xfade", KnobSize::M), floor, |ui| {
+                    on_floor(ui, p, |ui, salt, p| {
+                        let Some(xfade) = p.control("Loop Crossfade") else {
+                            return;
+                        };
+                        widget_state_scope(ui, loop_on, |ui| {
+                            knob(
+                                ui,
+                                "Xfade",
+                                (salt, "xfade"),
+                                xfade,
+                                KnobSize::M,
+                                percent_of_control(xfade),
+                            );
+                        })
+                    });
+                });
+            }
         });
-        if p.control("Loop Crossfade").is_some() {
-            on_floor(ui, p, |ui, salt, p| {
-                let Some(xfade) = p.control("Loop Crossfade") else {
-                    return;
-                };
-                widget_state_scope(ui, loop_on, |ui| {
-                    knob(
-                        ui,
-                        "Xfade",
-                        (salt, "xfade"),
-                        xfade,
-                        KnobSize::M,
-                        percent_of_control(xfade),
-                        false,
-                    );
-                })
-            });
-        }
         clicks
     });
     (rect, clicks)
+}
+
+/// A top-down column `width` wide and `height` tall (`0.0`: its content's height), for a
+/// pane laid out in columns.
+fn column(ui: &mut egui::Ui, width: f32, height: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::top_down(egui::Align::Min),
+        add,
+    );
 }
 
 /// The Stretch pane: the switch in the heading, the sample's own tempo
@@ -1743,7 +1707,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Sample Tempo", 40.0, 300.0, 120.0),
         ("Keep Onsets", 0.0, 1.0, 1.0),
         ("Keys Keep Tempo", 0.0, 1.0, 0.0),
-        ("Envelope Curve", 0.0, 1.0, 1.0),
+        ("Envelope Curve", 0.0, 1.0, 0.0),
         ("Start Delay", 0.0, 1_000.0, 0.0),
     ])
 }
@@ -1804,8 +1768,8 @@ fn read_adsr_params(handle: &InstrumentHandle) -> Option<resampling::AdsrParams>
 #[cfg(test)]
 mod panel_tests {
     use super::*;
-    use crate::ui::panel_probe::{find_text, walk};
-    use crate::ui::widgets::{PANE_MARGIN, PANE_RIGHT_MARGIN, WAVEFORM_EDITOR_HEIGHT};
+    use crate::ui::panel_probe::{find_text, knob_beside, walk};
+    use crate::ui::widgets::{PANE_MARGIN, PANE_RIGHT_MARGIN, PILL_HEIGHT, WAVEFORM_EDITOR_HEIGHT};
 
     /// The Stretch pane says what Stretch does: the length factor, or that a
     /// sample at the song's tempo has nothing to stretch.
@@ -2081,6 +2045,40 @@ mod panel_tests {
         egui::Rect::from_center_size(face.center(), egui::Vec2::splat(size.px()))
     }
 
+    /// The smallest painted rect holding `at` that `keep` accepts.
+    fn smallest_rect_at(
+        shapes: &[egui::epaint::ClippedShape],
+        at: egui::Pos2,
+        keep: impl Fn(egui::Rect) -> bool,
+    ) -> egui::Rect {
+        let mut best: Option<egui::Rect> = None;
+        for s in shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    if r.rect.contains(at)
+                        && keep(r.rect)
+                        && best.is_none_or(|b| r.rect.area() < b.area())
+                    {
+                        best = Some(r.rect);
+                    }
+                }
+            });
+        }
+        best.unwrap_or_else(|| panic!("no rect at {at:?}"))
+    }
+
+    /// The face of the pill labelled `label`.
+    fn pill(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Rect {
+        smallest_rect_at(shapes, text(shapes, label).center(), |r| {
+            r.height() == PILL_HEIGHT
+        })
+    }
+
+    /// The floor of `pane`: where a row pushed down onto it ends.
+    fn floor(pane: egui::Rect) -> f32 {
+        pane.bottom() - PANE_MARGIN - PUSH_TO_FLOOR_SLACK
+    }
+
     #[test]
     fn the_headings_read_envelope_pitch_output_then_sample_loop_stretch() {
         let shapes = Harness::new().shapes();
@@ -2179,7 +2177,7 @@ mod panel_tests {
     #[test]
     fn the_sample_toggles_stack_in_one_column() {
         let shapes = Harness::new().shapes();
-        let rects = ["Reverse", "Swap", "Remove DC", "Normalize"].map(|t| text(&shapes, t));
+        let rects = ["Reverse", "Swap L/R", "Remove DC", "Normalize"].map(|t| text(&shapes, t));
         for pair in rects.windows(2) {
             assert!(
                 (pair[0].center().x - pair[1].center().x).abs() < 0.5,
@@ -2189,18 +2187,67 @@ mod panel_tests {
         }
     }
 
+    /// Loop's columns: Grid, Start→0 and End→0 stacked at one width; past a gap the
+    /// four modes stacked at one width, in param order; Xfade right of the modes.
     #[test]
-    fn the_loop_buttons_span_the_mode_grid_exactly() {
+    fn the_loop_pane_stacks_its_buttons_and_modes_with_xfade_right_of_them() {
         let shapes = Harness::new().shapes();
-        let centre = |t: &str| text(&shapes, t).center().x;
-        // Mode pills: Off and Until rel. are the grid's top-left and
-        // bottom-right corners' columns.
-        let m = centre("Until rel.") - centre("Off") - PILL_SPACING;
-        let left = centre("Off") - m / 2.0;
-        let grid_w = 2.0 * m + PILL_SPACING;
-        let b = (grid_w - 2.0 * PILL_SPACING) / 3.0;
-        assert!((centre(GRID_LABEL) - (left + b / 2.0)).abs() < 0.5);
-        assert!((centre(END_ZERO_LABEL) - (left + grid_w - b / 2.0)).abs() < 0.5);
+        let pane = plates(&shapes)[4];
+        let buttons = [GRID_LABEL, START_ZERO_LABEL, END_ZERO_LABEL].map(|t| pill(&shapes, t));
+        let modes = ["Off", "Forward", "Ping-Pong", "Fwd + release"].map(|t| pill(&shapes, t));
+        for column in [&buttons[..], &modes[..]] {
+            for pair in column.windows(2) {
+                assert!((pair[0].left() - pair[1].left()).abs() < 0.5, "{column:?}");
+                assert!(
+                    (pair[0].width() - pair[1].width()).abs() < 0.5,
+                    "{column:?}"
+                );
+                assert!(pair[0].bottom() < pair[1].top(), "{column:?}");
+            }
+            assert!(column.iter().all(|r| pane.contains_rect(*r)), "{column:?}");
+        }
+        assert!(
+            (buttons[0].top() - modes[0].top()).abs() < 0.5,
+            "both start under the title"
+        );
+        assert!(
+            modes[0].left() - buttons[0].right() >= COLUMN_GAP,
+            "{buttons:?} {modes:?}"
+        );
+        let xfade = knob_under(&shapes, text(&shapes, "Xfade"));
+        assert!(
+            text(&shapes, "Xfade").left() > modes[0].right(),
+            "{xfade:?}"
+        );
+        assert!(pane.contains(xfade.center()));
+    }
+
+    /// A click on each mode pill sets Loop Mode to that mode's value.
+    #[test]
+    fn each_loop_mode_pill_sets_its_mode() {
+        let mut h = Harness::loaded();
+        for (value, label) in LOOP_MODE_LABELS.iter().enumerate().rev() {
+            click_text(&mut h, label);
+            assert_eq!(h.get("Loop Mode"), value as f32, "{label}");
+        }
+    }
+
+    /// With Loop Off, Grid and Start→0 do nothing; with a loop they work.
+    #[test]
+    fn with_loop_off_grid_and_the_zero_buttons_are_inert() {
+        for (mode, live) in [(0.0, false), (1.0, true)] {
+            let mut h = Harness::loaded();
+            h.set("Loop Mode", mode);
+            h.set("Loop Start", 0.3);
+            click_text(&mut h, GRID_LABEL);
+            assert_eq!(h.cache.snap_to_grid, live, "Grid, mode {mode}");
+            click_text(&mut h, START_ZERO_LABEL);
+            assert_eq!(
+                h.get("Loop Start") != 0.3,
+                live,
+                "Start to zero, mode {mode}"
+            );
+        }
     }
 
     #[test]
@@ -2237,8 +2284,8 @@ mod panel_tests {
             faces.iter().all(|x| *x <= gain.center().x + 0.5),
             "{faces:?}"
         );
-        let coarse = knob_under(&shapes, text(&shapes, "Coarse"));
-        assert!(gain.width() > coarse.width(), "{gain:?} vs {coarse:?}");
+        let step = knob_beside(&shapes, text(&shapes, "Step")).expect("the Step knob");
+        assert!(gain.width() > step.width(), "{gain:?} vs {step:?}");
         // At the pane's right edge: it is stretched or not, Gain ends there.
         let gap = output.right() - PANE_RIGHT_MARGIN - knob_rect(gain, KnobSize::L).right();
         assert!((0.0..=12.0).contains(&gap), "{gap}");
@@ -2249,9 +2296,9 @@ mod panel_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let mut cache = WaveformCache::default();
-        // Browse, Key track, 4 sample, 4 loop modes, Grid, Start→0, End→0
+        // Browse, Key track, Detect, 4 sample, 4 loop modes, Grid, Start→0, End→0
         // (the Envelope power switch is not a pill).
-        crate::ui::panel_probe::assert_pills_are_borderless(13, |ui| {
+        crate::ui::panel_probe::assert_pills_are_borderless(14, |ui| {
             draw_panel(
                 ui,
                 &handle,
@@ -2264,7 +2311,7 @@ mod panel_tests {
         });
     }
 
-    /// The top row's knobs share one floor, and Xfade sits on the Loop
+    /// The top row's big knobs share one floor, and Xfade sits on the Loop
     /// pane's.
     #[test]
     fn the_knobs_sit_on_their_panes_floors() {
@@ -2273,16 +2320,10 @@ mod panel_tests {
             knob_rect(knob_under(&shapes, text(&shapes, label)), size).bottom()
         };
         let hold = bottom("Hold", KnobSize::L);
-        for (label, size) in [
-            ("Gain", KnobSize::L),
-            ("Delay", KnobSize::L),
-            ("Coarse", KnobSize::M),
-            ("Fine", KnobSize::M),
-        ] {
+        for (label, size) in [("Gain", KnobSize::L), ("Delay", KnobSize::L)] {
             assert!((bottom(label, size) - hold).abs() <= 0.5, "{label} vs Hold");
         }
         let plates = plates(&shapes);
-        let floor = |pane: egui::Rect| pane.bottom() - PANE_MARGIN - PUSH_TO_FLOOR_SLACK;
         assert!(
             (hold - floor(plates[0])).abs() <= 0.5,
             "{hold} vs {plates:?}"
@@ -2582,13 +2623,16 @@ mod panel_tests {
         assert_ne!(h.get("Hold"), 0.0, "live again");
     }
 
-    /// The Envelope pane has the Lin | Exp pills (Exp lit by default); the
-    /// Delay knob, which drags like Hold, sits in Output left of Gain.
+    /// The Envelope pane shows no Lin | Exp pills (the curve, Lin by default, is on the
+    /// Generic tab); the Delay knob, which drags like Hold, sits in Output left of Gain.
     #[test]
-    fn the_envelope_has_curve_pills_and_output_has_a_delay_knob() {
+    fn the_envelope_has_no_curve_pills_and_output_has_a_delay_knob() {
         let mut h = Harness::new();
         let shapes = h.shapes();
-        let (lin, exp) = (text(&shapes, "Lin"), text(&shapes, "Exp"));
+        for t in ["Lin", "Exp"] {
+            assert!(find_text(&shapes, t).is_none(), "{t}");
+        }
+        assert_eq!(h.get("Envelope Curve"), 0.0, "Lin by default");
         let delay = text(&shapes, "Delay");
         let output = plates(&shapes)[2];
         assert!(output.contains(delay.center()), "Delay is in Output");
@@ -2596,14 +2640,26 @@ mod panel_tests {
             delay.center().x < text(&shapes, "Gain").center().x,
             "left of Gain"
         );
-        assert!(lin.center().x < exp.center().x);
-        assert_eq!(h.get("Envelope Curve"), 1.0, "Exp by default");
-        h.click(lin.center());
-        assert_eq!(h.get("Envelope Curve"), 0.0);
         let knob = knob_under(&shapes, delay).center();
         h.drag(knob, egui::vec2(0.0, -40.0));
         let moved = h.get("Start Delay");
         assert!(moved > 0.0 && moved < 1_000.0, "{moved}");
+    }
+
+    /// A fresh bundled Sampler's envelope falls linearly: its Envelope Curve reads Lin.
+    #[test]
+    fn a_fresh_bundled_sampler_falls_linearly() {
+        let Some(info) = crate::clap_host::scan_plugins()
+            .into_iter()
+            .find(|p| p.name == "Slim Sampler")
+        else {
+            eprintln!("skipping: Slim Sampler not found by scan_plugins");
+            return;
+        };
+        let (_effect, controls) =
+            crate::clap_host::instantiate(&info, 48_000, 512).expect("hosting the Sampler");
+        let curve = find_control(&controls, "Envelope Curve").expect("the Envelope Curve");
+        assert_eq!(curve.value.get(), 0.0);
     }
 
     /// With Key track off Root is inert (the plugin ignores it then).
@@ -2659,21 +2715,63 @@ mod panel_tests {
         assert_eq!(h.get("Root Key"), 67.0);
     }
 
+    /// Pitch's left column stacks Key track, Root and Detect on one left edge, the two pills
+    /// as wide as the Root row; right of it past a gap, Step (the Coarse Tune) over Fine,
+    /// label-left rows of the small knob, each centred on its line, Fine and Detect on the
+    /// pane's floor.
     #[test]
-    fn the_pitch_pane_is_one_row() {
+    fn the_pitch_pane_stacks_key_track_root_and_detect_beside_step_and_fine() {
         let shapes = Harness::new().shapes();
-        let centre = |label: &str, size: KnobSize| {
-            knob_rect(knob_under(&shapes, text(&shapes, label)), size)
-                .center()
-                .y
-        };
-        let coarse = centre("Coarse", KnobSize::M);
-        let fine = centre("Fine", KnobSize::M);
-        let root = text(&shapes, "Root").center().y;
-        let key_track = text(&shapes, "Key track").center().y;
-        for (name, y) in [("Fine", fine), ("Root", root), ("Key track", key_track)] {
-            assert!((y - coarse).abs() <= 2.0, "{name} {y} vs Coarse {coarse}");
+        let pane = plates(&shapes)[1];
+        let (key_track, detect) = (pill(&shapes, "Key track"), pill(&shapes, DETECT_LABEL));
+        let root_label = text(&shapes, "Root");
+        let readout = c4_readout_and_strip(&shapes).0;
+        let root_box = smallest_rect_at(&shapes, readout, |r| r.height() < 40.0);
+        let root_w = root_box.right() - root_label.left();
+        for pill in [key_track, detect] {
+            assert!(
+                (pill.left() - root_label.left()).abs() < 0.5,
+                "{pill:?} {root_label:?}"
+            );
+            assert!(
+                (pill.width() - root_w).abs() < 0.5,
+                "{pill:?} vs Root row {root_w}"
+            );
         }
+        assert!(key_track.bottom() < root_box.top() && root_box.bottom() < detect.top());
+        assert!((root_label.center().y - root_box.center().y).abs() < 0.5);
+        let (step, fine) = (text(&shapes, "Step"), text(&shapes, "Fine"));
+        let step_knob = knob_beside(&shapes, step).expect("the Step knob");
+        let fine_knob = knob_beside(&shapes, fine).expect("the Fine knob");
+        for (label, knob) in [(step, step_knob), (fine, fine_knob)] {
+            assert!(
+                (label.center().y - knob.center().y).abs() < 0.5,
+                "{label:?} {knob:?}"
+            );
+            assert!(
+                label.left() >= detect.right() + COLUMN_GAP,
+                "{label:?} {detect:?}"
+            );
+            assert!(pane.contains(knob.center()));
+        }
+        assert!((step.left() - fine.left()).abs() < 0.5);
+        assert!((step_knob.center().x - fine_knob.center().x).abs() < 0.5);
+        let xfade = knob_under(&shapes, text(&shapes, "Xfade"));
+        assert!(
+            step_knob.width() < xfade.width(),
+            "the small knob: {step_knob:?}"
+        );
+        assert!(step_knob.bottom() < fine_knob.top());
+        let fine_bottom = knob_rect(fine_knob, KnobSize::S).bottom();
+        assert!(
+            (fine_bottom - floor(pane)).abs() <= 0.5,
+            "{fine_bottom} vs {pane:?}"
+        );
+        assert!(
+            (detect.bottom() - floor(pane)).abs() <= 0.5,
+            "{detect:?} vs {pane:?}"
+        );
+        assert!(find_text(&shapes, "Coarse").is_none());
     }
 
     /// A click on "Browse for Sample" opens the dialog, and the file

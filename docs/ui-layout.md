@@ -710,7 +710,12 @@ dropdowns in the clip Arp's words and Range and Gate knobs, no spectrum or sidec
 `gate_ui.rs`, `limiter_ui.rs`, `luthier_ui.rs` (with `luthier_ui/`: the
 top-view `canvas.rs`, its gestures in `top_view.rs`, the string
 `ruler.rs`), `parametric_eq_ui.rs`,
-`reverb_ui.rs`, `sampler_ui.rs`, `saturation_ui.rs`,
+`reverb_ui.rs`, `sampler_ui.rs` (Envelope, Pitch and Output over the waveform, Sample, Loop
+and Stretch under it, every pane of a row one height; Pitch in two columns, Key track, Root
+and Detect stacked as wide as the Root row, then Step and Fine as label-left rows of the small
+knob on the floor; Loop in three, Grid, Start→0 and End→0, then the modes Off, Forward,
+Ping-Pong and Fwd + release, then Xfade on the floor; the Envelope Curve, Lin by default, is
+on the Generic tab only), `saturation_ui.rs`,
 `transient_shaper_ui.rs` (a scrolling scope over four panes: Shape, Release,
 Bands, Out; the scope is `widgets::dynamics::dynamics_scroll_scope`, which
 draws the audio tap's pre/post peaks over two seconds and the plugin's own
