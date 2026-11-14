@@ -218,8 +218,8 @@ fn one_click_on_empty_space_deselects_and_places_a_note() {
         modifiers: egui::Modifiers::NONE,
     };
     frame(Vec::new(), &mut clip);
-    // Far right of the grid: well past the one short note at beat 0.
-    let pos = egui::pos2(800.0, 200.0);
+    // Right in the grid, left of the performance pane: well past the one short note at beat 0.
+    let pos = egui::pos2(550.0, 200.0);
     frame(
         vec![egui::Event::PointerMoved(pos), button(true, pos)],
         &mut clip,

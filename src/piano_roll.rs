@@ -4,6 +4,7 @@ use crate::ui::icons;
 use std::collections::HashSet;
 
 mod edit_ops;
+mod performance_pane;
 
 use crate::midi_clip::{
     note_name_in_key, note_name_override, pitch_class_name_in_key, LowerLane, MidiAutomationLane,
@@ -106,8 +107,12 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
     crate::ui::shortcuts_window(ctx, "piano_roll", "Piano Roll Shortcuts", open, SHORTCUTS);
 }
 
-/// The piano roll window's inner size, when it opens and when a generator bakes into it.
-pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(700.0, 560.0);
+/// The piano roll window's inner size, when it opens and when a generator bakes into it:
+/// 700 px for the grid and its key column, plus the performance pane and its line.
+pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(
+    700.0 + performance_pane::PANE_WIDTH + performance_pane::SEPARATOR_WIDTH,
+    560.0,
+);
 
 const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;
@@ -2720,6 +2725,25 @@ pub fn draw_panel(
         }
     }
     draw_toolbar(ui, clip, snap_enabled, &mut result);
+    let pane_view = clip
+        .generator
+        .is_none()
+        .then_some(performance_pane::PaneView {
+            performance: &clip.performance,
+            midi_effects: clip.midi_effects,
+        });
+    let (mut body, pane_edit) = performance_pane::split(ui, pane_view);
+    if let Some(edit) = pane_edit {
+        // One undo step per gesture, opened at its start.
+        if edit.edge != crate::edit_history::GestureEdge::Continue {
+            let before = clip.history_entry();
+            clip.history.push(before);
+        }
+        clip.performance = edit.performance;
+        clip.midi_effects = edit.midi_effects;
+    }
+    // The grid, its rulers and lanes draw left of the pane.
+    let ui = &mut body;
     let beats_per_bar_f = meter.bar_beats();
     let natural_length = clip.length_beats(beats_per_bar_f);
     handle_edit_shortcuts(
@@ -3032,3 +3056,6 @@ mod vertical_middle_drag_scroll_id_tests;
 
 #[cfg(test)]
 mod note_value_lane_tests;
+
+#[cfg(test)]
+mod performance_pane_tests;

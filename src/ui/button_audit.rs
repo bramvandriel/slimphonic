@@ -24,7 +24,12 @@ const PLUGIN_PANEL_FILES: &[&str] = &[
     "src/ui/widgets/knob.rs",
 ];
 
-const OUTSIDE_UI: &[&str] = &["src/piano_roll.rs", "src/app_bake.rs", "src/app_freeze.rs"];
+const OUTSIDE_UI: &[&str] = &[
+    "src/piano_roll.rs",
+    "src/piano_roll/performance_pane.rs",
+    "src/app_bake.rs",
+    "src/app_freeze.rs",
+];
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap().flatten() {

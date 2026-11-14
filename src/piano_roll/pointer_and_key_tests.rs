@@ -4,35 +4,41 @@ use std::cell::RefCell;
 
 /// Drives `draw_panel` through real `ctx.run` frames, recording every
 /// preview note-on it sends.
-struct Harness {
-    ctx: egui::Context,
+pub(super) struct Harness {
+    pub(super) ctx: egui::Context,
     time: f64,
     snap_enabled: bool,
     modifiers: egui::Modifiers,
     ons: RefCell<Vec<u8>>,
     /// Whether an editor window reporting Escape after the panel drew would have seen one.
     escape_reported: bool,
+    /// The window's inner size.
+    screen: egui::Vec2,
 }
 
 impl Harness {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
+        Self::with(egui::Context::default(), egui::vec2(900.0, 700.0))
+    }
+
+    /// A harness on `ctx` (`fonts::context()` to measure as the window does) in a window
+    /// `screen` large.
+    pub(super) fn with(ctx: egui::Context, screen: egui::Vec2) -> Self {
         Self {
-            ctx: egui::Context::default(),
+            ctx,
             time: 0.0,
             snap_enabled: true,
             modifiers: egui::Modifiers::NONE,
             ons: RefCell::new(Vec::new()),
             escape_reported: false,
+            screen,
         }
     }
 
-    fn frame(&mut self, clip: &mut MidiClip, events: Vec<egui::Event>) -> PanelResult {
+    pub(super) fn frame(&mut self, clip: &mut MidiClip, events: Vec<egui::Event>) -> PanelResult {
         self.time += 0.05;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(900.0, 700.0),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
             time: Some(self.time),
             events,
             modifiers: self.modifiers,
@@ -219,7 +225,7 @@ fn a_note_name_needs_room_in_its_rect() {
     assert!(!note_label_fits(egui::vec2(12.0, 14.0), text));
 }
 
-fn button(pressed: bool, pos: egui::Pos2) -> egui::Event {
+pub(super) fn button(pressed: bool, pos: egui::Pos2) -> egui::Event {
     egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -239,7 +245,7 @@ fn holding(m: crate::controls::Modifier) -> egui::Modifiers {
     }
 }
 
-fn key(key: egui::Key) -> egui::Event {
+pub(super) fn key(key: egui::Key) -> egui::Event {
     egui::Event::Key {
         key,
         physical_key: None,

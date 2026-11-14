@@ -121,6 +121,8 @@ Paths are relative to `src/`.
 | `piano_roll/pointer_and_key_tests.rs` | Test-only: piano roll pointer and key handling through a real frame, including the editor and loop rulers. |
 | `piano_roll/vertical_middle_drag_scroll_id_tests.rs` | Test-only: the middle-drag vertical scroll area id stays stable. |
 | `piano_roll/note_value_lane_tests.rs` | Test-only: the note-value lane (pressure and other readouts) and the `WINDOW_SIZE` source scan. |
+| `piano_roll/performance_pane.rs` | The performance panel: the fixed pane right of the note grid (master switch, one row per section, the MIDI effects checkbox); a read-only view in, one `PaneEdit` out, applied as one clip-history step by `draw_panel`. |
+| `piano_roll/performance_pane_tests.rs` | Test-only: the performance panel through real frames: one undo step per gesture, inactive controls, its fit in the window. |
 | `ui/quiet_frame_tests.rs` | Test-only: a frame with no input leaves every clip's notes generation alone, per view (generator editor, automation editors, clip-bound lane, clip preview, Tracks lanes and Clips tab) and for the whole app. |
 | `ui/effect_drop_tests.rs` | Test-only: where an effect dropped on the MIDI and audio effects pane lands, rule and real pane. |
 | `ui/file_browser/navigation_tests.rs` | Test-only: the Browser's list navigation: filter and rank, Enter and arrows, file stepping, a search through collapsed libraries. |

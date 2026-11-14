@@ -193,7 +193,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `midi/` | The MIDI device registry (inputs and outputs, one id rule), `note_sender.rs` (MIDI out: notes, CCs and program changes to a port by stable id), held-note table and live-event routing (`midi.rs`). | `docs/session-model.md` |
 | `midi_generator/` | The Schrittmacher step-sequencer generator. | `src/midi_generator/CLAUDE.md` |
 | `midi_sync/` | MIDI clock tempo measurement, follow, send and clock-out (`midi_sync.rs`). | `docs/session-model.md` |
-| `piano_roll/` | Piano-roll note edit operations (`piano_roll.rs`). | `src/ui/CLAUDE.md` |
+| `piano_roll/` | Piano-roll note edit operations and the performance panel (`piano_roll.rs`). | `src/ui/CLAUDE.md` |
 | `presets/` | The Triadic synth's factory presets (`presets.rs`). | `docs/plugin-hosting.md` |
 | `take_drift/` | Tests for take drift correction (`take_drift.rs`). | `src/audio_input/CLAUDE.md` |
 | `take_writer/` | Take comparison helpers (`take_writer.rs`). | `src/audio_input/CLAUDE.md` |
