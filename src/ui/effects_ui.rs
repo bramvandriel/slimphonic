@@ -1,4 +1,4 @@
-//! The Filters & Effects pane (the selected track's or Master's chain
+//! The MIDI and audio effects pane (the selected track's or Master's chain
 //! plus a read-only routing summary; routing management is the Mixer's
 //! job), the effect-chain widget, and every instrument/effect editor
 //! pop-out window. The knob-cluster helpers live in `ui/widgets/`.
@@ -78,7 +78,7 @@ pub(crate) fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
 }
 
-/// The empty Filters & Effects pane's hint while an Automation track,
+/// The empty MIDI and audio effects pane's hint while an Automation track,
 /// which holds no effects, is selected.
 const AUTOMATION_SELECTED_HINT: &str = "Automation tracks hold no effects: select another track.";
 

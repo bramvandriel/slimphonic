@@ -298,7 +298,7 @@ impl Rig {
         self.app.service_plugin_callbacks();
     }
 
-    /// One frame drawing the Filters & Effects pane, or the effect windows.
+    /// One frame drawing the MIDI and audio effects pane, or the effect windows.
     pub(super) fn frame(&mut self, windows: bool, events: Vec<egui::Event>) -> egui::FullOutput {
         let time = self.ctx.input(|i| i.time) + 0.01;
         let input = egui::RawInput {

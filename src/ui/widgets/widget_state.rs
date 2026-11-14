@@ -1,6 +1,6 @@
 //! The two states every standard plugin-panel widget has: active (the
 //! default) and inactive. Inactive looks exactly like a bypassed effect
-//! slot in the Filters & Effects pane (`effects_ui::slot_look` builds its
+//! slot in the MIDI and audio effects pane (`effects_ui::slot_look` builds its
 //! bypassed colours from [`inactive_look`], so the two cannot drift), not
 //! like egui's disabled fade, and takes no input.
 

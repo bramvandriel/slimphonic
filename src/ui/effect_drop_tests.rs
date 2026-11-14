@@ -1,4 +1,4 @@
-//! Where an effect dropped on the Filters & Effects pane lands: the pure
+//! Where an effect dropped on the MIDI and audio effects pane lands: the pure
 //! landing rule, and a drop through the real pane.
 
 use std::sync::atomic::Ordering;
@@ -902,7 +902,7 @@ fn panel_rect(ctx: &egui::Context, id: &str) -> egui::Rect {
         .rect
 }
 
-/// Three idle frames, then the Filters & Effects pane's rect, after checking that no
+/// Three idle frames, then the MIDI and audio effects pane's rect, after checking that no
 /// root pane reaches below the window.
 fn settled_pane(app: &mut SlimphonicApp, ctx: &egui::Context) -> egui::Rect {
     for _ in 0..3 {

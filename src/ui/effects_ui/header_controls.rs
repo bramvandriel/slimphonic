@@ -96,7 +96,7 @@ pub(crate) struct HeaderRects {
     pub bypass_was: Option<bool>,
 }
 
-/// The right end of an effect slot's header in the Filters & Effects pane, for a
+/// The right end of an effect slot's header in the MIDI and audio effects pane, for a
 /// right-to-left layout: the promoted knob (`draw_header_knob`) flush right and the Bypass
 /// switch (the power symbol) directly left of it.
 pub(super) fn draw_header_controls(

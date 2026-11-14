@@ -10,7 +10,7 @@ fn a_click_on_the_power_toggle_turns_the_chain_off_and_back_on() {
     let frame = |ui: &mut egui::Ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.strong("Filters & Effects");
+                ui.strong("MIDI and Audio Effects");
                 chain_power_toggle(ui, &chain, false, None);
             });
         });
@@ -58,7 +58,7 @@ fn toggle_texts(
     let output = crate::headless_frame::run_frame(ctx, Default::default(), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.strong("Filters & Effects");
+                ui.strong("MIDI and Audio Effects");
                 chain_power_toggle(ui, chain, frozen_wet, None);
             });
         });

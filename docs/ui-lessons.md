@@ -63,7 +63,7 @@ surrounding pane balloons to fill the row.
 - **Latest instance (2026-09-19):** wrapping an effect slot's parameter
   `ScrollArea` in a `ui.horizontal` (to put a hand-drawn scroll bar in a
   gutter on its left) handed the list an unbounded width, and every
-  label-plus-knob row spread across the whole Filters & Effects pane.
+  label-plus-knob row spread across the whole MIDI and audio effects pane.
   Reverted to the plain `ScrollArea` with egui's own bar on the right; a
   left-hand bar needs a bounded column (`allocate_ui_with_layout` with
   an explicit width), not a bare `horizontal`.
@@ -394,7 +394,7 @@ the panel's own knobs were tuned narrower). Instead:
   way, since a widget's *primary*-button behavior is usually the only
   thing exercised during development. This produced four independent,
   live-reported bugs in one session, once the pattern was recognized it
-  kept turning up: a Filters & Effects slot picked up and reordered on
+  kept turning up: a MIDI and audio effects slot picked up and reordered on
   a *middle*-mouse pan gesture, a Tracks-pane clip did the same, then
   the track reorder handle, then the name-button long-press-to-rename
   check (which needed the primary button's own global down-state as a

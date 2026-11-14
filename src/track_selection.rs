@@ -24,7 +24,7 @@ pub(crate) struct TrackSelection {
     ids: Vec<u64>,
     /// Where a Shift-click range starts: the last plain or Ctrl/Cmd click.
     anchor: u64,
-    /// The last-clicked track: the one the Filters & Effects pane, the
+    /// The last-clicked track: the one the MIDI and audio effects pane, the
     /// MIDI input and the computer keyboard follow.
     focus: u64,
 }

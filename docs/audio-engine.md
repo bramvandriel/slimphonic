@@ -196,7 +196,7 @@ ports, or one slot for mono): in `render_tracks`' sum, its post-fader output (th
 is added to the backend's extra-output buffers for those slots (`DuplexBlock.extra_outputs`, handed whole to
 the callback's single chunk) and **not** to Master; the GUI stages no Master edge and no track edge for an
 Output Bus (`stage_routes`), and a render has no hardware to feed. It plays no effects: the Bus window
-refuses to make a Bus with effects an Output Bus, and refuses effects dropped on one (the Filters & Effects
+refuses to make a Bus with effects an Output Bus, and refuses effects dropped on one (the MIDI and audio effects
 pane shows a line instead of the chain), so the engine has no special case. A **MIDI Output Bus** has
 `TrackHandle::midi_out` (a `NoteOutQueue` and the wire channel): `render_track` copies the note log of every
 track roped into it that rendered earlier this block (`copy_note_log`; the GUI keeps those tracks' `note_listeners`

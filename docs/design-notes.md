@@ -981,7 +981,7 @@ Letters are chronological. **Done** (`plans/done/`):
   gain_trace`, already filled for every tapped slot with a meter) in the
   accent, 0 dB at the top edge to -24 dB at the bottom. The transfer curve
   is also a `clap.mini-curve-display/3` transfer curve (input -60..0 dB
-  across, output -60..0 dB up, no makeup), so the Filters & Effects slot
+  across, output -60..0 dB up, no makeup), so the MIDI and audio effects slot
   draws it with no app change. Not done: a sidechain listen.
   Makeup that follows the knobs (Bram, 2026-10-18: turning Thres down
   or Amount up left the track ~16 dB quieter, still 6.6 dB short after
@@ -1969,7 +1969,7 @@ Added the same evening: a `manual-link` entry
   to take a heavy track out of the callback for good, and a log to choose among
   the rest. Built in Bram's order (C0, S0, S2), one unit per commit:
   - **C0** (`c221c57a`, `6b1607e1`, power symbol `fe55d475`): a power toggle in
-    the Filters & Effects heading switches the whole chain off and on, saved with
+    the MIDI and audio effects heading switches the whole chain off and on, saved with
     the project, kept by undo checkpoints, not an undo step itself (like a slot's
     Bypass). The gate is per slot (off slots still get parameters and note
     suspends) and `EffectChain::skip_block()` is shared with the frozen player;

@@ -30,7 +30,7 @@ Paths are relative to `src/`.
 | `ui/groovebox_ui/tests.rs` | Test-only: the Groovebox panel through real pointer input and app undo. |
 | `ui/editor_profile.rs` | The automation editor's value axis chosen by the clip's domain and mode (`EditorProfile`: knob percent, Add (-50..+50 %) and factor views, tempo BPM on 40..300 snapping to 1 BPM or 0.1 without snap, adjustment factor on its log2 axis in 5 % steps with x1 on the grid): grid labels and lines, the `ValueAxis` the point menu types and the lanes and the editor snap through; no other file switches on the domain and mode for values. |
 | `ui/editor_profile/tests.rs` | Test-only: the three profiles' labels, snap and typed text, and the row lane snapping through the profile. |
-| `ui/effects_ui.rs` | The Filters & Effects pane and the plugin wrapper windows: the shared pieces (viewport ids, owner accent, undo events, `AppDrag`, the preset host, `draw_plugin_error`) and the module declarations; the rest is in `ui/effects_ui/`. |
+| `ui/effects_ui.rs` | The MIDI and audio effects pane and the plugin wrapper windows: the shared pieces (viewport ids, owner accent, undo events, `AppDrag`, the preset host, `draw_plugin_error`) and the module declarations; the rest is in `ui/effects_ui/`. |
 | `ui/export_ui.rs` | The Export dialog: Render (range, tail, master/stems and the stem checklist), Format, Quality (with "External hardware: record in real time first" when an Input Bus is live) and Output panes, the progress footer (the real-time pass first, then the render) and the done report; `ExportSettings` in `settings.rs`. |
 | `ui/file_browser.rs` | The Browser: `draw_file_browser`, heading and tab strip, filter box, `LeftTab`, `BrowserFilters`, `FileBrowser`, `truncating_label`, the file-kind predicates and the module declarations; everything else is in `ui/file_browser/`. |
 | `ui/library_dialog.rs` | The shared libraries dialog (tabs "Add library" and "Manage libraries": folder browser, rename, remove) for the Samples tab and every preset Load dialog; it holds no list, the caller passes rows in and applies the `LibraryEdit`s it gets back. |
@@ -122,7 +122,7 @@ Paths are relative to `src/`.
 | `piano_roll/vertical_middle_drag_scroll_id_tests.rs` | Test-only: the middle-drag vertical scroll area id stays stable. |
 | `piano_roll/note_value_lane_tests.rs` | Test-only: the note-value lane (pressure and other readouts) and the `WINDOW_SIZE` source scan. |
 | `ui/quiet_frame_tests.rs` | Test-only: a frame with no input leaves every clip's notes generation alone, per view (generator editor, automation editors, clip-bound lane, clip preview, Tracks lanes and Clips tab) and for the whole app. |
-| `ui/effect_drop_tests.rs` | Test-only: where an effect dropped on the Filters & Effects pane lands, rule and real pane. |
+| `ui/effect_drop_tests.rs` | Test-only: where an effect dropped on the MIDI and audio effects pane lands, rule and real pane. |
 | `ui/file_browser/navigation_tests.rs` | Test-only: the Browser's list navigation: filter and rank, Enter and arrows, file stepping, a search through collapsed libraries. |
 | `ui/file_browser/file_browser_tests.rs` | Test-only: the Browser frame: per-tab filters, heading and tab strip, truncating labels, the rename shortcut. |
 | `ui/file_browser/plugin_tabs_tests.rs` | Test-only: the Instruments and Effects tabs through the real Browser: visibility tiers, category grouping, From web, selection. |
@@ -208,7 +208,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/instrument_panels.rs` | `BundledInstrumentKind`, `panel_knob_formats`, `seed_control_tapers`, `draw_instrument_panel` (the bundled instruments' own panels). |
 | `ui/effects_ui/effect_window.rs` | An effect's editor window: `draw_effect_editor_window` and `SlimphonicApp::draw_effect_windows`, with the effect wrapper's key playing. |
 | `ui/effects_ui/source_pickers.rs` | The wrapper bar's slot source pickers: sidechain and MIDI-in sources, the MIDI input claim picker. |
-| `ui/effects_ui/chain_pane.rs` | The Filters & Effects pane: `draw_effect_chain_ui`, slot look, drop index and line, slot editor request, `draw_bottom_panel`, `instrument_editor_view`. |
+| `ui/effects_ui/chain_pane.rs` | The MIDI and audio effects pane: `draw_effect_chain_ui`, slot look, drop index and line, slot editor request, `draw_bottom_panel`, `instrument_editor_view`. |
 | `ui/effects_ui/instrument_window.rs` | The instrument editor windows: `draw_instrument_windows`, `draw_instrument_window`. |
 | `ui/triadic_synth_ui/display_tests.rs` | Test-only: the oscillator display blocks' geometry, scrollbar edits and scope ring. |
 | `ui/triadic_synth_ui/lfo_pane.rs` | The Triadic Synth's LFO→Osc pane left of the Osc rows, one narrow column (Bram's layout, 2026-11-04): the SIN TRI SQR / SAW RND1 RND2 matrix (the Mod section's small pills); Free / Sync left, Retrig right; rate (`rate_control`, no value line), phase and jitter, fade in and fade out under rate and phase (`knob_column`); "Targets" with a row per oscillator (name, a lit `dropdown`, a bipolar depth knob, evenly apart, centred on one line: lesson 26); a level line per heard row across the gap to its Osc row's middle (`ropes`). |

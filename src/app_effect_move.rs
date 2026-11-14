@@ -1,5 +1,5 @@
-//! Copying or moving a configured effect to another chain (the drag in
-//! Filters & Effects, `plans/20261028.EffectDragDrop.md`): the session-model
+//! Copying or moving a configured effect to another chain (the drag in the
+//! MIDI and audio effects pane, `plans/20261028.EffectDragDrop.md`): the session-model
 //! side. Each call is one app undo step; the copy goes through the same
 //! rebuild undo uses (`rebuild_effect_slot`), so it has the exact plugin
 //! state, a new slot id and the usual load path.

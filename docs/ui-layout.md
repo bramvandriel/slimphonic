@@ -165,7 +165,7 @@ conversation, not ad hoc descriptions like "the left panel":
   (the tempo menu's "Show tempo row"), empty or not; hidden, it is no drop target and takes part in
   nothing. Its header has only the word "Tempo" (`header::draw_tempo_label`: an inert name
   pill, so it sits where an Instrument track's name does); a click on the header selects the row
-  (`Selection::TempoRow`, which lights only the row and empties the Filters & Effects pane), and a selected
+  (`Selection::TempoRow`, which lights only the row and empties the MIDI and audio effects pane), and a selected
   row shows the standard height buttons (`header::draw_height_buttons`, keyed by `header::RowId`),
   which step only the row. Collapsed, the shared click band (`row::collapsed_row_clicks`) selects it, and
   a plain click while selected expands it, as for tracks. Its height and the ruler's come from
@@ -275,7 +275,7 @@ conversation, not ad hoc descriptions like "the left panel":
   its IN, and its outgoing ropes with a 30 % thicker base (`RopeTaper`).
   A knob currently targeted by an Automation track has a ring around it
   (`plans/D.Automation.md` section 5).
-- **Filters & Effects** (`TopBottomPanel::bottom`, id `"bottom_panel"`,
+- **MIDI and audio effects** (`TopBottomPanel::bottom`, id `"bottom_panel"`,
   `ui/effects_ui.rs`) — a plain click on its bare background switches the
   Browser to Effects (as an empty lane click goes to Clips and the empty
   header area below the last track to Instruments; selection never does).
@@ -394,7 +394,7 @@ conversation, not ad hoc descriptions like "the left panel":
   "Native" (the plugin's own GUI) or "Slimphonic" (a bundled plugin's
   panel), then "Generic"; Generic alone for a plugin with neither. A plugin whose GUI is a window of its own that can't be embedded (`NativeGui::external_window`: CLAP `clap.gui` floating-only on X11; an LV2 external UI next) gets a "❐ Plugin window" button on the bar instead (`external_window_button`): it opens and closes that window and shows it open while it is, the plugin closing it itself (CLAP `gui.closed`; `was_destroyed` is destroyed by the host) turning it off; while open the window comes and goes with its wrapper (`hide_editor` hides it, reopening the editor shows it) and is serviced like an embedded GUI. None of the CLAPs installed here (2026-10-16) is floating-only (`live_gui_apis_of_installed_plugins` lists them); the fake plugin's `clap.gui` is. The
   effect wrapper's bar has the promoted Mix knob but no Bypass (that is
-  the slot's, in the Filters & Effects pane). Every Generic tab is one
+  the slot's, in the MIDI and audio effects pane). Every Generic tab is one
   `draw_generic_panel`: the facts line (`ui/plugin_facts.rs`: format,
   version, licence; vendor and path on hover; bundled ids are MIT OR Apache-2.0, the
   rest from the catalogue entry whose ids include the plugin; the loaded
@@ -554,7 +554,7 @@ row shows the same arm back). A MIDI Output Bus with a port has the mirror image
 and opens no picker, and a MIDI clip may be placed on it with no instrument; its clips and keys are
 the notes sent to the port.
 
-**An Output Bus in the Filters & Effects pane** shows the line "An Output Bus sends straight to its
+**An Output Bus in the MIDI and audio effects pane** shows the line "An Output Bus sends straight to its
 port" instead of a chain (`OUTPUT_BUS_TAKES_NO_EFFECTS`); a drop of an effect onto it is refused.
 
 **The Export dialog's row.** In the Quality pane, only while an Input Bus has live external audio, a

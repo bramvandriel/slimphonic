@@ -2,7 +2,7 @@
 //! window keeps its own history of the edits made in the panel it draws (a
 //! bundled plugin's panel or the generic sliders), so Ctrl+Z there never
 //! reaches anything outside that window. A control drawn in the main window
-//! (the Filters & Effects pane) is a step of the app-wide undo instead
+//! (the MIDI and audio effects pane) is a step of the app-wide undo instead
 //! (`app_undo.rs`, `with_main_window_edits`).
 //!
 //! Undo comes with the control, like automation: every user edit goes

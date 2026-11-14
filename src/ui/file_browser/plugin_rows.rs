@@ -16,7 +16,7 @@ pub(in crate::ui) fn open_url(ctx: &egui::Context, url: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// Starts the plugin drag (onto a track, the Filters & Effects pane or the track area) when
+/// Starts the plugin drag (onto a track, the MIDI and audio effects pane or the track area) when
 /// `response` begins one; shared by the Instruments/Effects rows and the web catalogue's.
 pub(in crate::ui) fn begin_plugin_drag(
     response: &egui::Response,

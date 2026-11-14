@@ -520,7 +520,7 @@ enum DragPayload {
     /// Automation lane makes a fresh generated clip and places it.
     NewLfoMacher,
     Plugin(AnyPluginInfo),
-    /// A configured effect carried out of the Filters & Effects pane
+    /// A configured effect carried out of the MIDI and audio effects pane
     /// (`app_effect_move.rs`): dropping it on another track's row, strip or
     /// Master's pane moves it there, or copies it while the copy modifier is held.
     EffectSlot {
@@ -1386,12 +1386,12 @@ struct SlimphonicApp {
     sample_library: Vec<SampleLibraryClip>,
     /// What is selected: a track, Master, or nothing.
     selection: Selection,
-    /// What the Filters & Effects pane shows: follows the selection except
+    /// What the MIDI and audio effects pane shows: follows the selection except
     /// onto an Automation track, which has no chain (see
     /// `draw_bottom_panel`).
     effects_pane_master: bool,
     effects_pane_track_id: Option<u64>,
-    /// Which effect slot is selected in the Filters & Effects pane
+    /// Which effect slot is selected in the MIDI and audio effects pane
     /// (`EffectSlot::id`, globally unique — see `effects.rs`'s
     /// `NEXT_EFFECT_ID`). Single click selects, double click opens the
     /// editor; kept as real app state, not `ui.memory()`, so a future

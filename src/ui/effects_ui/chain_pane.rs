@@ -1,4 +1,5 @@
-//! The Filters & Effects pane: the effect-chain widget, the slot look, drop index and line, the slot editor request and the bottom panel.
+//! The MIDI and audio effects pane: the effect-chain widget, the slot look, drop index and
+//! line, the slot editor request and the bottom panel.
 
 use super::*;
 use crate::ui::widgets::MenuUntilClosedExt;
@@ -17,7 +18,7 @@ fn open_slot_editor(ui: &egui::Ui, slot: &effects::EffectSlot) {
 const SLOT_EDITOR_REQUEST: &str = "slot_editor_request";
 
 impl crate::SlimphonicApp {
-    /// Opens the effect editor a Filters & Effects slot asked for this
+    /// Opens the effect editor a MIDI and audio effects slot asked for this
     /// frame, through the one policy (`open_editor`).
     pub(crate) fn take_slot_editor_request(&mut self, ctx: &egui::Context) {
         let id = ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::new(SLOT_EDITOR_REQUEST)));
@@ -27,14 +28,14 @@ impl crate::SlimphonicApp {
     }
 }
 
-/// One row of an effect slot's parameter list in the Filters & Effects pane
+/// One row of an effect slot's parameter list in the MIDI and audio effects pane
 /// (`right_aligned_knob`: a label beside a small knob), for `show_rows`.
 fn slot_param_row_height(ui: &egui::Ui) -> f32 {
     ui.text_style_height(&egui::TextStyle::Body)
         .max(KnobSize::S.px())
 }
 
-/// How an effect slot in the Filters & Effects pane colours itself, so an active effect
+/// How an effect slot in the MIDI and audio effects pane colours itself, so an active effect
 /// stands out from a bypassed one. Active: the header's underline and the mini curve in the
 /// track's accent (the colour of its selected name pill; Master's selection accent), and so
 /// are the knobs' value arcs. Bypassed: the underline as plain as the slot's border, and the curve, the knobs'
@@ -771,14 +772,14 @@ pub(super) fn draw_effect_chain_ui(
 }
 
 impl SlimphonicApp {
-    /// The Filters & Effects pane: the selected track's (or Master's)
+    /// The MIDI and audio effects pane: the selected track's (or Master's)
     /// chain plus a read-only routing summary.
     pub(crate) fn draw_bottom_panel(&mut self, ui: &mut egui::Ui) {
         self.draw_bottom_panel_inner(ui);
     }
 }
 
-/// The Filters & Effects header's height, shared by its tint rect and
+/// The MIDI and audio effects header's height, shared by its tint rect and
 /// `effects_pane_height`.
 const EFFECTS_PANE_HEADER_HEIGHT: f32 = 4.0 + 18.0 + 14.0;
 /// Room for the row's horizontal scrollbar, which floats over the row's
@@ -792,7 +793,7 @@ const HEADER_TINT_TRIM_PX: f32 = 4.0;
 /// The gap between the header band and the slot row.
 const HEADER_TO_SLOTS_GAP: f32 = 6.0;
 
-/// The Filters & Effects pane's full height: its frame margins (omitting
+/// The MIDI and audio effects pane's full height: its frame margins (omitting
 /// those clipped the boxes), header, one row of fixed-size slots and the
 /// scrollbar room. Also the Mixer's Master pane's height, so the two
 /// stay level whatever the slot height becomes.
@@ -1004,7 +1005,7 @@ impl SlimphonicApp {
                         inputs.join(", ")
                     };
                     ui.horizontal(|ui| {
-                        ui.strong("Filters & Effects");
+                        ui.strong("MIDI and Audio Effects");
                         ui.separator();
                         ui.label("Master");
                         ui.separator();
@@ -1075,7 +1076,7 @@ impl SlimphonicApp {
                                 .then(|| track.freeze_hover())
                                 .flatten();
                             ui.horizontal(|ui| {
-                                ui.strong("Filters & Effects");
+                                ui.strong("MIDI and Audio Effects");
                                 ui.separator();
                                 ui.label(name);
                                 ui.separator();
@@ -1099,7 +1100,7 @@ impl SlimphonicApp {
                             ui.weak(AUTOMATION_SELECTED_HINT);
                         }
                         None => {
-                            ui.weak("Select a track to view its filters and effects.");
+                            ui.weak("Select a track to view its MIDI and audio effects.");
                         }
                     }
                 }

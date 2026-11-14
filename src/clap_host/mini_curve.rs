@@ -6,7 +6,7 @@
 //! `[main-thread]` and only record (an atomic, an attention bit), so a
 //! misplaced call from `process()` can do no harm. Plugin side:
 //! `MiniCurve`, kept in `ClapMainThread`, owns the value buffers and calls
-//! `set_observed`/`render`. The Filters & Effects pane asks for the curve
+//! `set_observed`/`render`. The MIDI and audio effects pane asks for the curve
 //! each frame it draws a visible slot (`ClapMainThread::mini_curve`, which
 //! stamps the pass); the per-frame service unobserves any curve not
 //! stamped in the previous pass (`retire_unseen_mini_curve`), so a slot

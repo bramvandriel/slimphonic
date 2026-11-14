@@ -224,7 +224,7 @@ pub(super) fn draw_effect_editor_window(
                     );
                 }
                 // Flush right, level with the tabs; the strip above sets the row's height.
-                // No Bypass here: that stays on the slot in the Filters & Effects pane.
+                // No Bypass here: that stays on the slot in the MIDI and audio effects pane.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     draw_header_knob(ui, slot, Some(accent), layer);
                 });

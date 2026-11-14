@@ -64,7 +64,7 @@ pub struct ProjectFile {
     /// The tempo row's placements and height, absent while it is hidden and empty (`TempoRowData`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tempo_row: Option<TempoRowData>,
-    /// The Master bus's own Filters & Effects chain — see
+    /// The Master bus's own MIDI and audio effects chain — see
     /// `TrackData::effects` for the per-track equivalent.
     pub master_effects: Vec<EffectSlotData>,
     /// Master's whole chain switched off (absent: on).
@@ -176,7 +176,7 @@ pub struct TrackData {
     /// Only non-empty for an `"automation"` track.
     pub automation_instances: Vec<AutomationInstanceData>,
     pub instrument: InstrumentData,
-    /// This track's own Filters & Effects chain, in processing order —
+    /// This track's own MIDI and audio effects chain, in processing order —
     /// see `EffectSlotData`.
     pub effects: Vec<EffectSlotData>,
     /// The whole chain switched off (absent: on).

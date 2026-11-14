@@ -32,10 +32,10 @@ fn a_cancelled_pair_leaves_no_entry() {
     assert_eq!(undo_depth_after(vec![CancelChange]), 0, "nothing to pop");
 }
 
-/// A Reverb's Mix knob in the Filters & Effects pane, dragged through real frames: the pane is
+/// A Reverb's Mix knob in the MIDI and audio effects pane, dragged through real frames: the pane is
 /// the main window, so the drag is one app undo step (the main window's edit scope).
 #[test]
-fn a_drag_on_a_filters_and_effects_knob_is_one_main_window_undo_step() {
+fn a_drag_on_a_midi_and_audio_effects_knob_is_one_main_window_undo_step() {
     crate::settings::with_temp_config_home(|| {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);

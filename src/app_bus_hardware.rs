@@ -25,7 +25,7 @@ fn foreign_inputs_text(cut: usize, bus: &str) -> String {
     format!("{cut} {ropes} into {bus} removed: an Input Bus's IN takes only the hardware rope")
 }
 
-/// Said in the Filters & Effects pane and when an effect is dropped on an Output Bus.
+/// Said in the MIDI and audio effects pane and when an effect is dropped on an Output Bus.
 pub(crate) const OUTPUT_BUS_TAKES_NO_EFFECTS: &str = "An Output Bus sends straight to its port";
 
 /// Said for a track that makes no audio (a MIDI track): an effect would hear nothing.

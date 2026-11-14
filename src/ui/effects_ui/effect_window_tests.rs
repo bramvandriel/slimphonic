@@ -562,7 +562,7 @@ mod wrapper_consistency {
         );
     }
 
-    /// One header row of the Filters & Effects pane over a few frames, clicking at `click`
+    /// One header row of the MIDI and audio effects pane over a few frames, clicking at `click`
     /// (press and release on frames of their own); returns the bypass radio's rect.
     fn header_frames(slot: &effects::EffectSlot, click: Option<egui::Pos2>) -> egui::Rect {
         let ctx = crate::fonts::context();

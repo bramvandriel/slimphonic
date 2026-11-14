@@ -132,7 +132,7 @@ fn the_adsr_cluster_tapers_its_time_knobs_on_any_instrument() {
     );
 }
 
-/// Every bundled effect in the Filters & Effects pane: its knobs keep
+/// Every bundled effect in the MIDI and audio effects pane: its knobs keep
 /// the tapers the plugin's panel declared at load.
 #[test]
 fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
@@ -189,7 +189,7 @@ fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
     assert_eq!(tapers(), seeded);
 }
 
-/// The Filters & Effects pane draws every parameter of a slot as a
+/// The MIDI and audio effects pane draws every parameter of a slot as a
 /// small knob while the slot's editor window draws the plugin's panel.
 /// Both declare the knob's taper as they draw, so a pane knob in a
 /// format of its own flipped the Freq knob's taper twice a frame, and

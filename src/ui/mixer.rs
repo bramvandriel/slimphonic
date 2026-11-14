@@ -731,7 +731,7 @@ impl SlimphonicApp {
             .frame(side_panel_frame)
             .show_inside(ui, |ui| {
                 // Master in its own frameless bottom pane: level with the
-                // Filters & Effects pane (same height, same bottom edge),
+                // MIDI and audio effects pane (same height, same bottom edge),
                 // yet still part of the Mixer to the eye -- no box, only
                 // the pane's own separator line above it.
                 egui::Panel::bottom("mixer_master_pane")
@@ -1772,7 +1772,7 @@ impl MasterChartReadings {
 
 /// The chart's minimum height; it grows to fill the Master pane.
 const MASTER_CHART_HEIGHT: f32 = 40.0;
-/// How much taller the Master pane is than the Filters & Effects pane:
+/// How much taller the Master pane is than the MIDI and audio effects pane:
 /// its inner margin (8) plus half a `ui.separator()`'s spacing (3), so
 /// the inset separator line lands level with the effects pane's top
 /// line, which egui draws at that pane's very top edge.

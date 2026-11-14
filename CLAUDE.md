@@ -219,7 +219,7 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   its timeline lane. Deliberately not called "Sequencer."
 - **Mixer** (`ui/mixer.rs`) — right: one row per track, aligned with the
   Tracks rows; knobs and the routing cables.
-- **Filters & Effects** (`ui/effects_ui.rs`) — bottom: the selected track's
+- **MIDI and audio effects** (`ui/effects_ui.rs`) — bottom: the selected track's
   or Master's effect chain.
 - **Plugin wrapper window** (`ui/effects_ui.rs`) — the instrument and
   effect editor windows.

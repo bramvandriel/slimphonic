@@ -60,7 +60,7 @@ Paths are relative to `src/`.
 | `export_pipeline/tests.rs` | Test-only: the export post stage, the temporary float master turned into the chosen files. |
 | `docs_map_tests.rs` | Test-only: the Map tables of the area documents name every `.rs` under `src/` and only real files; every `crates/` and `plugins/` directory has a row. |
 | `source_audit.rs` | Test-only: what the source-text audits count as production code (`is_test_module_file`, `production_lines`), and the growth guards: `SlimphonicApp`'s field ceiling and the 7,000-line file hard stop. |
-| `app_effect_move.rs` | Copying or moving a configured effect to another chain (the Filters & Effects drag), each call one undo step. |
+| `app_effect_move.rs` | Copying or moving a configured effect to another chain (the MIDI and audio effects drag), each call one undo step. |
 | `app_groovebox_song.rs` | The Groovebox song pattern: a Groovebox track with no MIDI (own lane or a Group above) plays its selected slot looped from beat 0 to the end of the song's last bar, as a pseudo clip and instance the playback and the lane both read; `publish_midi_notes` hands it over, export and freeze read the same published notes. |
 | `app_groovebox_play.rs` | Groovebox Play: Space in a Groovebox window loops the song over one pattern from the bar under the playhead, the pattern sounding there as temporary MIDI while the track's placed clips fall silent; a slot picked while playing waits for the wrap. |
 | `app_groovebox.rs` | The Slim Groovebox pattern on its track: kept in step with the instrument, edits as undo steps, rows added and removed (the last one empties its pad, undone with the plugin state), rows grown to filled pads each frame. |

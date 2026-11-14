@@ -506,7 +506,7 @@ impl SlimphonicApp {
     }
 
     /// The focus track's index: the last-clicked selected track, the one
-    /// the Filters & Effects pane and live MIDI input follow.
+    /// the MIDI and audio effects pane and live MIDI input follow.
     pub(crate) fn focus_track_idx(&self) -> Option<usize> {
         let id = self.selection.focus()?;
         self.tracks.iter().position(|t| t.id == id)
@@ -892,7 +892,7 @@ impl SlimphonicApp {
     }
 
     /// The one way an editor window opens (Browser pick, track name button,
-    /// Filters & Effects slot, clip menu, double-click on a lane, ...): every
+    /// MIDI and audio effects slot, clip menu, double-click on a lane, ...): every
     /// other editor of any kind is closed first, and the one open stays open
     /// until another opens, Escape, or the user closes it. A plugin editor is
     /// only hidden, so it reopens as it was until `destroy_long_hidden_editors`

@@ -40,7 +40,7 @@ pub(crate) fn only_an_empty_click_steers_the_browser_tab() {
     // Selection never moves the tab (above); the empty-space clicks that
     // do are tested through the real panes in `ui/tracks.rs` (lanes and
     // the headers below the last track) and `ui/effect_drop_tests.rs`
-    // (the Filters & Effects background).
+    // (the MIDI and audio effects background).
     let ctx = egui::Context::default();
     let mut app = SlimphonicApp::new(ctx, None, None);
     let idx = app.add_track(InstrumentKind::Sampler);
