@@ -1,8 +1,10 @@
 //! The computer keyboard played as a MIDI keyboard: its on/off switch, layout, the
 //! held keys and the tracks they sounded on, plus the same for an effect wrapper's
-//! grab. Written by the per-frame keyboard pass in `main.rs` and the wrapper paths.
+//! grab, and the text field that had the keyboard when the frame began. Written by the
+//! per-frame keyboard pass in `main.rs` and the wrapper paths.
 
 use crate::{audio, computer_keyboard};
+use eframe::egui;
 use std::sync::Arc;
 
 pub(crate) struct ComputerKeys {
@@ -35,6 +37,10 @@ pub(crate) struct ComputerKeys {
     pub(crate) effect_wrapper_held_notes: computer_keyboard::HeldKeys,
     /// The tracks `effect_wrapper_held_notes` were sent to.
     pub(crate) effect_wrapper_note_targets: Vec<Arc<audio::TrackHandle>>,
+    /// The text field that had the keyboard when this frame began (`note_text_field`). A
+    /// single-line field lets go of the focus on the Enter that confirms it, so a pane
+    /// drawn after it would read that Enter as its own; this stays set for the whole frame.
+    pub(crate) text_field_at_frame_start: Option<egui::Id>,
 }
 
 impl ComputerKeys {
@@ -48,6 +54,14 @@ impl ComputerKeys {
             effect_wrapper_held_notes: Default::default(),
             effect_wrapper_note_targets: Vec::new(),
             keyboard_target_tracks: Vec::new(),
+            text_field_at_frame_start: None,
         }
+    }
+
+    /// Notes which text field has the keyboard; called once per frame before any widget draws.
+    pub(crate) fn note_text_field(&mut self, ctx: &egui::Context) {
+        let focused = ctx.memory(|m| m.focused());
+        self.text_field_at_frame_start =
+            focused.filter(|&id| egui::text_edit::TextEditState::load(ctx, id).is_some());
     }
 }

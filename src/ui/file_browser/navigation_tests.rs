@@ -110,7 +110,7 @@ fn inactive_ignores_enter_and_arrows_and_leaves_selection_untouched() {
     let mut result = (false, false);
     let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
         let ctx = &ui.ctx().clone();
-        result = handle_list_navigation(ctx, &order, &mut selected, false);
+        result = handle_list_navigation(ctx, &order, &mut selected, BrowserKeys::NONE);
     });
     assert_eq!(result, (false, false), "an inactive Browser must report neither Enter nor a move, regardless of what was actually pressed");
     assert_eq!(
@@ -120,7 +120,7 @@ fn inactive_ignores_enter_and_arrows_and_leaves_selection_untouched() {
     );
 }
 
-/// The same key event with `active: true` behaves normally.
+/// The same key event with every key allowed behaves normally.
 #[test]
 fn active_still_reports_enter_and_moves_the_selection() {
     let ctx = crate::fonts::context();
@@ -144,10 +144,77 @@ fn active_still_reports_enter_and_moves_the_selection() {
     let mut result = (false, false);
     let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
         let ctx = &ui.ctx().clone();
-        result = handle_list_navigation(ctx, &order, &mut selected, true);
+        result = handle_list_navigation(ctx, &order, &mut selected, BrowserKeys::ALL);
     });
     assert_eq!(result, (true, true));
     assert_eq!(selected, Some(PathBuf::from("b")));
+}
+
+/// Enter and Down in one frame, through `handle_list_navigation` with `keys`.
+fn enter_and_down(keys: BrowserKeys) -> ((bool, bool), Option<PathBuf>) {
+    let ctx = crate::fonts::context();
+    let order = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
+    let mut selected = Some(PathBuf::from("a"));
+    let mut raw = egui::RawInput::default();
+    for key in [egui::Key::Enter, egui::Key::ArrowDown] {
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    let mut result = (false, false);
+    let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+        let ctx = &ui.ctx().clone();
+        result = handle_list_navigation(ctx, &order, &mut selected, keys);
+    });
+    (result, selected)
+}
+
+#[test]
+fn the_browser_keys_follow_the_text_field_that_had_the_keyboard_when_the_frame_began() {
+    let filter_box = egui::Id::new("filter box");
+    let elsewhere = Some(egui::Id::new("a rename field"));
+    assert_eq!(
+        BrowserKeys::for_frame(true, None, filter_box, false),
+        BrowserKeys::ALL,
+        "no field: every key"
+    );
+    for chosen in [false, true] {
+        assert_eq!(
+            BrowserKeys::for_frame(false, None, filter_box, chosen),
+            BrowserKeys::NONE,
+            "an inactive Browser reads nothing"
+        );
+        assert_eq!(
+            BrowserKeys::for_frame(true, elsewhere, filter_box, chosen),
+            BrowserKeys::NONE,
+            "a key typed into another field is that field's"
+        );
+        assert_eq!(
+            BrowserKeys::for_frame(true, Some(filter_box), filter_box, chosen),
+            BrowserKeys {
+                arrows: true,
+                enter: chosen,
+                sideways: false,
+            },
+            "the Filter box keeps the arrows; Enter only on a row chosen from it"
+        );
+    }
+}
+
+#[test]
+fn in_the_filter_box_the_arrows_step_but_enter_waits_for_a_row_chosen_there() {
+    let filter_box = egui::Id::new("filter box");
+    let keys = BrowserKeys::for_frame(true, Some(filter_box), filter_box, false);
+    let (result, selected) = enter_and_down(keys);
+    assert_eq!(result, (false, true), "the move, not the Enter");
+    assert_eq!(selected, Some(PathBuf::from("b")));
+
+    let keys = BrowserKeys::for_frame(true, Some(filter_box), filter_box, true);
+    assert_eq!(enter_and_down(keys).0, (true, true));
 }
 
 fn files() -> Vec<PathBuf> {

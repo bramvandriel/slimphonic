@@ -198,7 +198,7 @@ impl SlimphonicApp {
     /// The Clips tab: the project's MIDI and automation clips, the generator
     /// templates, then MIDI's "Browse for more", with one keyboard pass over all of them. The project's
     /// sample clips live on the Samples tab, next to the files they came from.
-    pub(super) fn draw_clips_tab(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn draw_clips_tab(&mut self, ui: &mut egui::Ui, keys: BrowserKeys) {
         // Grouped: Project MIDI (configured Schrittmacher clips too, marked with
         // the ▦ glyph), Project automation, Generators (the templates), then
         // "Browse for more" (MIDI only).
@@ -425,9 +425,8 @@ impl SlimphonicApp {
                     .automation_clip
                     .map(ClipsNavItem::Automation)
             });
-        let (enter_pressed, _moved) =
-            handle_list_navigation(ui.ctx(), &order, &mut combined, self.browser_active);
-        let (left_pressed, right_pressed) = if self.browser_active {
+        let (enter_pressed, _moved) = handle_list_navigation(ui.ctx(), &order, &mut combined, keys);
+        let (left_pressed, right_pressed) = if keys.sideways {
             ui.ctx().input(|i| {
                 (
                     i.key_pressed(egui::Key::ArrowLeft),

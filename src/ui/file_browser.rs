@@ -212,6 +212,10 @@ pub(crate) struct BrowserFilters {
     instruments: String,
     effects: String,
     clips: String,
+    /// The selected row was stepped to by an arrow key in the Filter box since its text last
+    /// changed and since it gained focus: only then does Enter in the box act on the row
+    /// (`BrowserKeys::for_frame`). Cleared on a text change, on focus gained, on a tab switch.
+    chosen_from_box: bool,
 }
 
 impl BrowserFilters {
@@ -366,22 +370,48 @@ impl SlimphonicApp {
                 if tab_just_switched {
                     filter_response.request_focus();
                 }
+                let (now, enter, step) = ui.input(|i| {
+                    (
+                        i.time,
+                        i.key_pressed(egui::Key::Enter),
+                        i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::ArrowDown),
+                    )
+                });
                 if self.left_tab == LeftTab::Samples {
-                    let (now, at_once) = ui.input(|i| {
-                        (
-                            i.time,
-                            [egui::Key::Enter, egui::Key::ArrowUp, egui::Key::ArrowDown]
-                                .iter()
-                                .any(|k| i.key_pressed(*k)),
-                        )
-                    });
-                    self.browser_filters.settle_samples(ui.ctx(), now, at_once);
+                    self.browser_filters
+                        .settle_samples(ui.ctx(), now, enter || step);
                 }
                 // A leading Space in an empty filter box is dropped and falls
                 // through to the global Play/Stop; only the very first keystroke.
-                if filter_was_empty && self.browser_filters.get(self.left_tab) == " " {
+                let space_to_play =
+                    filter_was_empty && self.browser_filters.get(self.left_tab) == " ";
+                if space_to_play {
                     self.browser_filters.get_mut(self.left_tab).clear();
                     self.toggle_playback();
+                }
+                // A selection made before the query changed is stale: Enter must never add it.
+                if filter_response.changed() && !space_to_play {
+                    self.clear_browser_selection(self.left_tab);
+                    self.browser_filters.chosen_from_box = false;
+                }
+                if tab_just_switched || filter_response.gained_focus() {
+                    self.browser_filters.chosen_from_box = false;
+                }
+                let in_filter_box =
+                    self.computer_keys.text_field_at_frame_start == Some(filter_response.id);
+                let keys = BrowserKeys::for_frame(
+                    self.browser_active,
+                    self.computer_keys.text_field_at_frame_start,
+                    filter_response.id,
+                    self.browser_filters.chosen_from_box,
+                );
+                if in_filter_box && keys.arrows && step {
+                    self.browser_filters.chosen_from_box = true;
+                }
+                // Enter that adds nothing leaves the user typing in the box, which egui's
+                // single-line field let go of on Enter.
+                if in_filter_box && enter && !keys.enter {
+                    filter_response.request_focus();
                 }
 
                 // The tab draws in an unallocated child pinned to the rest of the panel: a
@@ -392,13 +422,13 @@ impl SlimphonicApp {
                 let body = ui.available_rect_before_wrap();
                 let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(body));
                 match self.left_tab {
-                    LeftTab::Samples => self.draw_samples_tab(ui),
+                    LeftTab::Samples => self.draw_samples_tab(ui, keys),
 
-                    LeftTab::Instruments => self.draw_instruments_tab(ui),
+                    LeftTab::Instruments => self.draw_instruments_tab(ui, keys),
 
-                    LeftTab::Effects => self.draw_effects_tab(ui),
+                    LeftTab::Effects => self.draw_effects_tab(ui, keys),
 
-                    LeftTab::Clips => self.draw_clips_tab(ui),
+                    LeftTab::Clips => self.draw_clips_tab(ui, keys),
                 }
             });
 
@@ -415,6 +445,22 @@ impl SlimphonicApp {
         // this fixes.
         if ctx.input(|i| i.pointer.any_click()) {
             self.browser_active = browser_panel_response.response.contains_pointer();
+        }
+    }
+
+    /// Drops `tab`'s Browser selection (every kind of row it lists).
+    fn clear_browser_selection(&mut self, tab: LeftTab) {
+        let selection = &mut self.browser_selection;
+        match tab {
+            LeftTab::Samples => selection.sample = None,
+            LeftTab::Instruments => selection.instrument = None,
+            LeftTab::Effects => selection.effect = None,
+            LeftTab::Clips => {
+                selection.midi_clip = None;
+                selection.automation_clip = None;
+                selection.midi_browse = None;
+                selection.generator_template = None;
+            }
         }
     }
 
@@ -470,6 +516,9 @@ fn rename_hint() -> String {
 
 #[cfg(test)]
 mod clips_tab_tests;
+
+#[cfg(test)]
+mod enter_in_fields_tests;
 
 #[cfg(test)]
 mod file_browser_tests;

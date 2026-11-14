@@ -13,7 +13,12 @@ impl SlimphonicApp {
     /// activated (the selection is then cleared, so the Enter doesn't
     /// stay pending and re-add on the next press); adding it is the
     /// caller's.
-    fn draw_plugin_tab(&mut self, ui: &mut egui::Ui, instruments: bool) -> Option<AnyPluginInfo> {
+    fn draw_plugin_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        instruments: bool,
+        keys: BrowserKeys,
+    ) -> Option<AnyPluginInfo> {
         let mut selection = std::mem::take(if instruments {
             &mut self.browser_selection.instrument
         } else {
@@ -178,7 +183,7 @@ impl SlimphonicApp {
         }
 
         let (enter_pressed, _moved) =
-            handle_list_navigation(ui.ctx(), &order, &mut selection, self.browser_active);
+            handle_list_navigation(ui.ctx(), &order, &mut selection, keys);
         match selection.clone() {
             Some(NavItem::Item(plugin)) if enter_pressed => activate = Some(plugin),
             Some(NavItem::Web(id)) if enter_pressed => {
@@ -272,11 +277,11 @@ impl SlimphonicApp {
 
     /// The Instruments tab: `draw_plugin_tab` for instruments; activating one adds
     /// a track with it.
-    pub(super) fn draw_instruments_tab(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn draw_instruments_tab(&mut self, ui: &mut egui::Ui, keys: BrowserKeys) {
         // Instruments only (Bus/Sample quick-adds live in the
         // track menus). A click selects; double-click or Enter adds
         // a track. Up/Down walk "Native" + "Discovered".
-        if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, true) {
+        if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, true, keys) {
             if self.web_catalog.prefs.kind_of(&plugin) == crate::HostedKind::Instrument {
                 self.add_track_with_plugin(&plugin.source(), plugin.name());
             }
@@ -285,8 +290,8 @@ impl SlimphonicApp {
 
     /// The Effects tab: `draw_plugin_tab` for effects; activating one adds it to the
     /// current selection's chain of its kind (a MIDI effect to the track's MIDI effects).
-    pub(super) fn draw_effects_tab(&mut self, ui: &mut egui::Ui) {
-        if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, false) {
+    pub(super) fn draw_effects_tab(&mut self, ui: &mut egui::Ui, keys: BrowserKeys) {
+        if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, false, keys) {
             self.add_effect_to_current_chain(&plugin);
         }
     }
@@ -297,6 +302,7 @@ impl SlimphonicApp {
         &mut self,
         ui: &mut egui::Ui,
         instruments: bool,
+        keys: BrowserKeys,
     ) -> Option<AnyPluginInfo> {
         if crate::web_catalog::available_here() {
             egui::Panel::bottom(egui::Id::new(("manage_plugins_button", instruments)))
@@ -317,7 +323,7 @@ impl SlimphonicApp {
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
-            .show_inside(ui, |ui| self.draw_plugin_tab(ui, instruments))
+            .show_inside(ui, |ui| self.draw_plugin_tab(ui, instruments, keys))
             .inner
     }
 }

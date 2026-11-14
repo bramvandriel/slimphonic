@@ -35,27 +35,73 @@ pub(crate) struct BrowserSelection {
     pub(crate) scroll_to_selection: bool,
 }
 
+/// Which keys the Browser's lists read this frame: worked out once per frame by
+/// `BrowserKeys::for_frame` and handed to every key reader of the tab body.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct BrowserKeys {
+    /// Up/Down step through the rows.
+    pub(crate) arrows: bool,
+    /// Enter acts on the selected row (as a double-click does).
+    pub(crate) enter: bool,
+    /// Left/Right fold and unfold a folder row.
+    pub(crate) sideways: bool,
+}
+
+impl BrowserKeys {
+    pub(crate) const ALL: Self = Self {
+        arrows: true,
+        enter: true,
+        sideways: true,
+    };
+    pub(crate) const NONE: Self = Self {
+        arrows: false,
+        enter: false,
+        sideways: false,
+    };
+
+    /// `active`: the Browser has the keyboard (`browser_active`). `text_field`: the text field
+    /// that had the keyboard when this frame began (`ComputerKeys::text_field_at_frame_start`),
+    /// `filter_box` the Browser's own Filter box. A key typed into a field belongs to it, even
+    /// when the field lets go of the focus on Enter before the Browser reads the keys. The
+    /// Filter box alone keeps the arrows, and its Enter acts only on a row `chosen_from_box`
+    /// (stepped to by an arrow since its text last changed and since it gained focus).
+    pub(crate) fn for_frame(
+        active: bool,
+        text_field: Option<egui::Id>,
+        filter_box: egui::Id,
+        chosen_from_box: bool,
+    ) -> Self {
+        match text_field {
+            _ if !active => Self::NONE,
+            None => Self::ALL,
+            Some(id) if id == filter_box => Self {
+                arrows: true,
+                enter: chosen_from_box,
+                sideways: false,
+            },
+            Some(_) => Self::NONE,
+        }
+    }
+}
+
 /// Up/Down moves `*selected` through `order` (rebuilt every frame),
 /// clamped at the ends; no valid selection picks the first item.
 /// Returns `(enter_pressed, moved)`: Enter means "activate the
 /// selection" (same as double-click); `moved` can only be acted on next
-/// frame, see `BrowserSelection::scroll_to_selection`. `active == false` is a
-/// complete no-op, so a stray Enter (confirming a rename elsewhere) can
-/// never activate a stale Browser selection.
+/// frame, see `BrowserSelection::scroll_to_selection`. A key `keys` leaves out
+/// is not read, so a stray Enter (confirming a rename elsewhere, a search in a
+/// text field) can never activate a stale Browser selection.
 pub(super) fn handle_list_navigation<T: PartialEq + Clone>(
     ctx: &egui::Context,
     order: &[T],
     selected: &mut Option<T>,
-    active: bool,
+    keys: BrowserKeys,
 ) -> (bool, bool) {
-    if !active {
-        return (false, false);
-    }
     let (up, down, enter) = ctx.input(|i| {
         (
-            i.key_pressed(egui::Key::ArrowUp),
-            i.key_pressed(egui::Key::ArrowDown),
-            i.key_pressed(egui::Key::Enter),
+            keys.arrows && i.key_pressed(egui::Key::ArrowUp),
+            keys.arrows && i.key_pressed(egui::Key::ArrowDown),
+            keys.enter && i.key_pressed(egui::Key::Enter),
         )
     });
     let mut moved = false;

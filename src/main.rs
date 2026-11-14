@@ -2049,6 +2049,8 @@ impl SlimphonicApp {
 impl eframe::App for SlimphonicApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        // Before anything draws: a field that lets go of the focus on Enter still owns it.
+        self.computer_keys.note_text_field(ctx);
         let (now, gap) = ctx.input(|i| (i.time, i.unstable_dt));
         self.perf
             .frame_times

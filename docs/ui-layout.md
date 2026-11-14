@@ -91,6 +91,13 @@ conversation, not ad hoc descriptions like "the left panel":
   Nothing in the Browser sorts per frame: project clips list in library (creation) order, and a
   `Sort` press reorders the libraries themselves by name in natural order (`sort_sample_library`,
   `sort_clip_libraries`; one undo step, saved with the project). A typed filter still ranks.
+  Keys typed into a text field are that field's: the field that had the keyboard when the frame
+  began (`ComputerKeys::text_field_at_frame_start`, noted before anything draws) turns the Browser's
+  Enter, arrows and Left/Right off (`BrowserKeys::for_frame`), so an Enter confirming a search, a
+  rename or a dialog field never adds the selected row. The Browser's own Filter box keeps Up/Down,
+  and its Enter adds a row only when an arrow chose it since the text last changed and since the box
+  gained focus (`BrowserFilters::chosen_from_box`); otherwise Enter applies the query at once and the
+  box keeps the keyboard. Editing a Filter box's text clears that tab's selection.
   A From web row whose plugin is installed (an update waiting) drags onto a track like
   Instruments/Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,
   plugins, grouped }` per section, `Grouping { labels, group_of }` per tab (Effects: CLAP

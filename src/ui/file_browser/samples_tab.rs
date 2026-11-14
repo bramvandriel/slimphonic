@@ -16,7 +16,7 @@ impl SlimphonicApp {
     /// `draw_file_browser`): every configured library as a collapsible tree (a plain
     /// heading while searching), keyboard navigation with previews, and the
     /// "Add sample libraries" button.
-    pub(super) fn draw_samples_tab(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn draw_samples_tab(&mut self, ui: &mut egui::Ui, keys: BrowserKeys) {
         // Consumed one frame after `handle_list_navigation` set
         // it; see `BrowserSelection::scroll_to_selection`.
         let scroll_to_selection = std::mem::take(&mut self.browser_selection.scroll_to_selection);
@@ -162,13 +162,13 @@ impl SlimphonicApp {
                     ui.ctx(),
                     &order,
                     &mut self.browser_selection.sample,
-                    self.browser_active,
+                    keys,
                 );
                 if moved {
                     self.browser_selection.scroll_to_selection = true;
                 }
-                // Gated on `browser_active` like `handle_list_navigation`.
-                let (left_pressed, right_pressed) = if self.browser_active {
+                // Gated by `keys` like `handle_list_navigation`.
+                let (left_pressed, right_pressed) = if keys.sideways {
                     ui.ctx().input(|i| {
                         (
                             i.key_pressed(egui::Key::ArrowLeft),
