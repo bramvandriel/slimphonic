@@ -131,7 +131,8 @@ pub(super) fn plan_routing(
         // A Group's MIDI chain delays the notes its members play, so it counts as theirs.
         let group_latency =
             note_group[i].map_or(0, |g| tracks[g].midi_effects.total_latency_samples());
-        track.set_note_link(group_latency, feeds_members[i]);
+        let is_group = feeds_members[i] || routes.get(i).is_some_and(|r| r.is_group);
+        track.set_note_link(group_latency, is_group);
         own_latency[i] = track.own_latency();
     }
     // A track whose effect keys on a slower track waits for it: the tap

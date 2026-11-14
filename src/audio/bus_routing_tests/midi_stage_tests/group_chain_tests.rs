@@ -14,6 +14,7 @@ fn group_of(members: &[&Arc<TrackHandle>]) -> Arc<TrackHandle> {
     group.set_input_gain(100.0);
     group.set_output_gain(100.0);
     group.set_routes_to_master(true);
+    group.set_is_group(true);
     for member in members {
         member.set_routes_to_master(false);
         member.set_route_targets(vec![(group.clone(), 100.0)]);
@@ -830,4 +831,215 @@ fn the_group_pre_pass_allocates_nothing_while_it_force_ends_notes_on_its_members
         alloc_counter::thread_free_count(),
     );
     assert_eq!(before, after, "(allocations, frees) over 150 blocks");
+}
+
+// ---- Notes around a latent Group chain wait as long as its output ----
+
+#[test]
+fn a_members_own_clip_behind_a_group_chain_of_64_frames_is_aligned_with_the_groups_clip_on_it_and_with_a_track_outside(
+) {
+    let arrival = |audible: u64, on_the_group: bool| {
+        let own = if on_the_group {
+            Vec::new()
+        } else {
+            vec![placed(60, 100, 2000)]
+        };
+        let a = tone_track(1, own, &[]);
+        let outside = tone_track(3, vec![placed(60, 100, 2000)], &[]);
+        let group = group_of(&[&a]);
+        if on_the_group {
+            group.set_midi_notes(vec![placed(60, 100, 2000)]);
+        }
+        group.midi_effects.edit(|s| s.push(note_delay_slot()));
+        for track in [&a, &outside] {
+            track.set_muted(track.id() != audible);
+        }
+        let harness = playing(vec![a, outside, group]);
+        onset(&harness.render_block())
+    };
+    assert_eq!(arrival(1, false), Some(100 + 64), "the member's own clip");
+    assert_eq!(arrival(1, true), Some(100 + 64), "the Group's clip on it");
+    assert_eq!(arrival(3, false), Some(100 + 64), "compensated to match");
+}
+
+#[test]
+fn a_bypassing_group_clip_waits_for_the_group_chain_and_the_members_own_and_is_aligned_with_the_rest(
+) {
+    // 0: a bypassing Group clip; 1: a Group clip through both chains; 2: the member's own clip;
+    // 3: a track outside the Group.
+    let arrival = |case: u32| {
+        let note = || placed(60, 100, 2000);
+        let a = tone_track(
+            1,
+            if case == 2 { vec![note()] } else { Vec::new() },
+            &[note_delay_slot()],
+        );
+        let outside = tone_track(3, vec![note()], &[]);
+        let group = group_of(&[&a]);
+        match case {
+            0 => group.set_midi_notes(vec![bypassing(60, 100, 2000)]),
+            1 => group.set_midi_notes(vec![note()]),
+            _ => {}
+        }
+        group.midi_effects.edit(|s| s.push(note_delay_slot()));
+        a.set_muted(case == 3);
+        outside.set_muted(case != 3);
+        let harness = playing(vec![a, outside, group]);
+        onset(&harness.render_block())
+    };
+    for case in 0..4 {
+        assert_eq!(arrival(case), Some(100 + 64 + 64), "case {case}");
+    }
+}
+
+#[test]
+fn a_link_gone_while_a_group_note_on_is_held_back_on_a_member_never_lets_it_sound() {
+    let (a, heard_a) = tracked_track(1);
+    a.midi_effects.edit(|s| s.push(note_delay_slot()));
+    let group = group_of(&[&a]);
+    // Around the member's chain: its on at 240 is held back to 304.
+    group.set_midi_notes(vec![bypassing(60, 240, 100)]);
+    let harness = playing(vec![a.clone(), group.clone()]);
+    harness.render_block();
+    assert!(heard(&heard_a).is_empty());
+    assert!(a.midi_held.delays.bypass.is_queued());
+    a.set_note_group(None);
+    harness.publish_tracks(vec![a.clone(), group.clone()]);
+    for _ in 0..3 {
+        harness.render_block();
+    }
+    assert!(
+        !heard(&heard_a).iter().any(|&(_, on, _)| on),
+        "{:?}",
+        heard(&heard_a)
+    );
+    assert!(sounding(&heard_a).is_empty());
+    assert!(!a.midi_held.delays.is_queued());
+}
+
+#[test]
+fn a_group_with_a_midi_chain_and_no_members_reports_none_of_that_chains_latency() {
+    let group = group_of(&[]);
+    group.midi_effects.edit(|s| s.push(note_delay_slot()));
+    let harness = playing(vec![group.clone()]);
+    harness.render_block();
+    assert_eq!(group.own_latency(), 0);
+}
+
+#[test]
+fn a_groups_forced_off_at_frame_0_does_not_cut_a_members_own_note_starting_on_that_key_there() {
+    let h = group_holding_72(&[]);
+    // The member's own 72 from the second block's first frame.
+    h.a.set_midi_notes(vec![placed(72, BLOCK as u32, 100)]);
+    h.group.midi_effects.set_enabled(false);
+    h.harness.render_block();
+    assert_eq!(
+        heard(&h.heard_a),
+        [
+            (72, true, 100),
+            (72, false, 0),
+            (72, true, 0),
+            (72, false, 100)
+        ]
+    );
+}
+
+/// Members with latent chains of their own under a latent Group chain, bypassing notes on
+/// both, and a track outside with a latent chain: each slot reports a latency and delays
+/// nothing, so no plugin allocates.
+fn latent_group_rig(seed: u64) -> (MixHarness, Vec<Arc<EffectSlot>>) {
+    let mut slots = Vec::new();
+    let mut latent = |semitones: i32, latency: u32| {
+        let slot = latent_transposer(semitones, latency);
+        slots.push(slot.clone());
+        slot
+    };
+    let notes = |base: u8, i: u64| {
+        (0..6)
+            .map(|n| PlacedMidiNote {
+                bypass: (seed + i + n).is_multiple_of(2),
+                ..placed(
+                    base + ((seed + i * 5 + n * 3) % 24) as u8,
+                    (n * 113 + i * 29) as u32 % 700,
+                    50 + (n * 41) as u32 % 300,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let members: Vec<_> = (0..3u64)
+        .map(|i| {
+            let chain = [latent(i as i32 - 1, 40 + 70 * ((seed + i) % 3) as u32)];
+            let chain = if i == 2 { &chain[..0] } else { &chain[..] };
+            let track = tone_track(i + 1, notes(40, i), chain);
+            track.set_output_gain(40.0 + 10.0 * i as f32);
+            track
+        })
+        .collect();
+    let group = group_of(&members.iter().collect::<Vec<_>>());
+    group.set_midi_notes(notes(55, 7));
+    group
+        .midi_effects
+        .edit(|s| s.push(latent(12, 100 + 50 * (seed % 3) as u32)));
+    let outside = tone_track(9, notes(48, 9), &[latent(5, 64)]);
+    let mut tracks = members;
+    tracks.extend([group, outside]);
+    (playing(tracks), slots)
+}
+
+#[test]
+fn the_stage_with_its_delay_lines_allocates_nothing_over_many_blocks_with_bypassing_notes_and_group_members(
+) {
+    let (harness, slots) = latent_group_rig(1);
+    let mut scratch = BlockScratch::new(BLOCK);
+    for _ in 0..8 {
+        harness.render_into(&mut scratch);
+    }
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for block in 0..200usize {
+        if block % 50 == 0 {
+            harness.panic_generation.fetch_add(1, Ordering::Release);
+        }
+        if block % 7 == 0 {
+            for (i, slot) in slots.iter().enumerate() {
+                slot.latency
+                    .store(((block + 31 * i) % 300) as u32, Ordering::Relaxed);
+            }
+        }
+        harness.render_into(&mut scratch);
+    }
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after, "(allocations, frees) over 200 blocks");
+}
+
+#[test]
+fn the_parallel_graph_matches_the_serial_mix_bit_for_bit_with_latent_chains_bypassing_notes_and_group_members(
+) {
+    let digest = |(harness, slots): &(MixHarness, Vec<Arc<EffectSlot>>)| {
+        let mut out = Vec::new();
+        for block in 0..16 {
+            if block == 6 {
+                // The latency falls with notes held back, then rises again.
+                slots[0].latency.store(0, Ordering::Relaxed);
+                slots[2].latency.store(280, Ordering::Relaxed);
+            }
+            out.extend(harness.render_frames(64));
+        }
+        out.iter().map(|s| s.to_bits()).collect::<Vec<_>>()
+    };
+    let pool = Arc::new(crate::thread_pool::ThreadPool::with_workers(3));
+    for seed in 0..8 {
+        let serial = digest(&latent_group_rig(seed));
+        assert!(serial.iter().any(|&s| s != 0), "seed {seed} plays");
+        for k in 0..=3 {
+            let rig = latent_group_rig(seed);
+            rig.0.enable_graph_for_test(pool.clone(), 3, Some(k));
+            assert_eq!(digest(&rig), serial, "seed {seed} k {k}");
+        }
+    }
 }

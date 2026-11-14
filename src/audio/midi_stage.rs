@@ -46,6 +46,284 @@ impl MidiStageScratch {
 /// 16 channels times 128 keys, one bit each.
 const HELD_WORDS: usize = 16 * 128 / 64;
 
+/// Events a `NoteDelayLine` holds, allocated once. A release is taken while fewer are queued,
+/// a note-on below `DELAY_NOTE_ROOM`, an expression or controller below
+/// `DELAY_EXPRESSION_ROOM`; a refused event is counted in `midi_events_dropped`. The line holds
+/// one latency's worth of notes, a few thousand frames at most.
+pub(super) const NOTE_DELAY_ROOM: usize = 1024;
+const DELAY_NOTE_ROOM: usize = NOTE_DELAY_ROOM - 256;
+const DELAY_EXPRESSION_ROOM: usize = DELAY_NOTE_ROOM - crate::note_input::NOTE_RESERVE;
+
+/// Pending work a line does at its next use (`NoteDelayLine::actions`).
+const CLEAR: u8 = 1;
+const FLUSH: u8 = 2;
+const DROP_GROUP_ONS: u8 = 4;
+
+/// The block a `NoteDelayLine::pass` runs in.
+pub(super) struct LineBlock {
+    /// The block's first output frame (`TransportInfo::frame_clock`).
+    pub(super) start: u64,
+    pub(super) frames: usize,
+    /// A seek was applied at the block's start.
+    pub(super) seeked: bool,
+}
+
+/// One queued event and the output frame it is due at.
+#[derive(Clone, Copy)]
+struct Delayed {
+    due: u64,
+    event: TapEvent,
+}
+
+/// Notes held back by a latency they go around, so they reach the instrument when the notes
+/// through the latent path do: a cross-block queue on the engine's output frame clock
+/// (`TransportInfo::frame_clock`), in due order, stable at one frame. A note never passes a
+/// queued event of its own key, so when the latency falls the new notes wait behind the old
+/// ones and an off never overtakes its on. Overdue events (blocks the line missed) land on the
+/// next block's first frame.
+pub(super) struct NoteDelayLine {
+    /// Audio-thread only: the thread that renders the track (the pre-pass for a Group). The
+    /// GUI never takes it; a reset asks through `actions`.
+    queue: Mutex<Vec<Delayed>>,
+    /// Some event is queued (false: none), so a track without latency checks one flag a block.
+    queued: AtomicBool,
+    /// `CLEAR`, `FLUSH`, `DROP_GROUP_ONS`, done at the line's next use.
+    actions: AtomicU8,
+}
+
+/// The key a note event belongs to: notes, their offs and their expressions keep their order.
+fn note_key(event: &TapEvent) -> Option<(u8, u8)> {
+    match event.kind {
+        TapKind::NoteOn | TapKind::NoteOff | TapKind::Expression(_) => {
+            Some((event.channel & 15, event.key & 127))
+        }
+        TapKind::ControlChange | TapKind::PitchBend => None,
+    }
+}
+
+impl NoteDelayLine {
+    pub(super) fn new() -> Self {
+        Self {
+            queue: Mutex::new(Vec::with_capacity(NOTE_DELAY_ROOM)),
+            queued: AtomicBool::new(false),
+            actions: AtomicU8::new(0),
+        }
+    }
+
+    /// Whether some event is queued.
+    pub(super) fn is_queued(&self) -> bool {
+        self.queued.load(Ordering::Relaxed)
+    }
+
+    /// Whether a block with `delay` must go through the line: a delay, or events still queued.
+    pub(super) fn engaged(&self, delay: u32) -> bool {
+        delay > 0 || self.is_queued()
+    }
+
+    /// Any thread: everything queued is dropped at the line's next use (Stop, a panic, back from
+    /// a freeze: the instrument was reset, so nothing queued may sound).
+    pub(super) fn request_clear(&self) {
+        self.actions.fetch_or(CLEAR, Ordering::Relaxed);
+    }
+
+    /// Everything queued goes out at frame 0 of the next `flush` (the stage stopped running,
+    /// so its path holds nothing back any more).
+    fn request_flush(&self) {
+        if self.is_queued() {
+            self.actions.fetch_or(FLUSH, Ordering::Relaxed);
+        }
+    }
+
+    /// The queued note-ons and expressions that came from a Group's output are dropped at the
+    /// line's next use: the link went, and the keys it held were ended at once.
+    fn request_drop_group_ons(&self) {
+        if self.is_queued() {
+            self.actions.fetch_or(DROP_GROUP_ONS, Ordering::Relaxed);
+        }
+    }
+
+    fn flush_requested(&self) -> bool {
+        self.actions.load(Ordering::Relaxed) & FLUSH != 0
+    }
+
+    /// The pending `CLEAR` and `DROP_GROUP_ONS`, under the lock.
+    fn apply_actions(&self, queue: &mut Vec<Delayed>) {
+        let actions = self.actions.swap(0, Ordering::Relaxed);
+        if actions & CLEAR != 0 {
+            queue.clear();
+        }
+        if actions & DROP_GROUP_ONS != 0 {
+            queue.retain(|d| d.event.flags & TapEvent::GROUP == 0 || ends_sound(&d.event));
+        }
+        // A flush asked for is done by `flush`, which every block that holds the instrument
+        // runs before the line is passed.
+        if actions & FLUSH != 0 && !queue.is_empty() {
+            self.actions.fetch_or(FLUSH, Ordering::Relaxed);
+        }
+    }
+
+    /// One block: `events` (time order, offsets into the block) go in `delay` frames late, and
+    /// what falls due in this block comes out through `out`, in due order with offsets into it.
+    /// After a seek (`LineBlock::seeked`) the queued note-ons of the song before it are dropped (their offs still come;
+    /// a held live key is no song time and keeps its on). A busy queue (a scheduling bug) passes
+    /// `events` undelayed and counts `graph_buffer_miss`.
+    pub(super) fn pass(
+        &self,
+        events: impl Iterator<Item = TapEvent>,
+        delay: u32,
+        block: &LineBlock,
+        dropouts: &DropoutCounters,
+        mut out: impl FnMut(TapEvent),
+    ) {
+        let Ok(mut queue) = self.queue.try_lock_ignore_poison() else {
+            DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
+            events.for_each(out);
+            return;
+        };
+        self.apply_actions(&mut queue);
+        let LineBlock {
+            start,
+            frames,
+            seeked,
+        } = *block;
+        if seeked {
+            queue.retain(|d| d.event.kind != TapKind::NoteOn || d.event.is_live());
+        }
+        let mut dropped = 0;
+        for event in events {
+            let due = start + u64::from(event.offset_frames) + u64::from(delay);
+            if !insert(&mut queue, Delayed { due, event }) {
+                dropped += 1;
+            }
+        }
+        let end = start + frames as u64;
+        let ready = queue.iter().take_while(|d| d.due < end).count();
+        for d in queue.drain(..ready) {
+            // Overdue (the line was not passed in a block) lands on the first frame.
+            let offset = d.due.saturating_sub(start) as u32;
+            out(TapEvent {
+                offset_frames: offset,
+                ..d.event
+            });
+        }
+        self.queued.store(!queue.is_empty(), Ordering::Relaxed);
+        DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
+    }
+
+    /// When a flush was asked for (`request_flush`): everything queued out through `out` at
+    /// frame 0, in queue order. A busy queue keeps the request for the next block.
+    fn flush(&self, mut out: impl FnMut(TapEvent)) {
+        if !self.flush_requested() {
+            return;
+        }
+        let Ok(mut queue) = self.queue.try_lock_ignore_poison() else {
+            return;
+        };
+        self.apply_actions(&mut queue);
+        self.actions.fetch_and(!FLUSH, Ordering::Relaxed);
+        for d in queue.drain(..) {
+            out(TapEvent {
+                offset_frames: 0,
+                ..d.event
+            });
+        }
+        self.queued.store(false, Ordering::Relaxed);
+    }
+
+    /// What ends sound goes out through `out` at frame 0, the rest is dropped, as the chain's
+    /// own notes end and its plugins are reset (`StageDelays::release_into`).
+    fn release(&self, mut out: impl FnMut(TapEvent)) {
+        if !self.is_queued() {
+            self.actions.store(0, Ordering::Relaxed);
+            return;
+        }
+        let Ok(mut queue) = self.queue.try_lock_ignore_poison() else {
+            return;
+        };
+        self.actions.store(0, Ordering::Relaxed);
+        for d in queue.drain(..) {
+            if ends_sound(&d.event) {
+                out(TapEvent {
+                    offset_frames: 0,
+                    ..d.event
+                });
+            }
+        }
+        self.queued.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Whether `event` ends sound: a note-off, a sustain release, all sound or notes off.
+fn ends_sound(event: &TapEvent) -> bool {
+    crate::note_input::class_of_tap(event) == crate::note_input::EventClass::Release
+}
+
+/// Puts `d` into `queue` (due order) after every event due at or before it, never before a
+/// queued event of its own key (it is then due with that one); `false` when the room for its
+/// class is gone.
+fn insert(queue: &mut Vec<Delayed>, mut d: Delayed) -> bool {
+    let room = match crate::note_input::class_of_tap(&d.event) {
+        crate::note_input::EventClass::Release => NOTE_DELAY_ROOM,
+        crate::note_input::EventClass::Note => DELAY_NOTE_ROOM,
+        crate::note_input::EventClass::Expression => DELAY_EXPRESSION_ROOM,
+    };
+    if queue.len() >= room.min(queue.capacity()) {
+        return false;
+    }
+    let key = note_key(&d.event);
+    let mut at = queue.len();
+    // With a steady latency the loop ends at once: blocks and offsets only grow.
+    while at > 0 && queue[at - 1].due > d.due {
+        if key.is_some() && note_key(&queue[at - 1].event) == key {
+            d.due = queue[at - 1].due;
+            break;
+        }
+        at -= 1;
+    }
+    while at < queue.len() && queue[at].due <= d.due {
+        at += 1;
+    }
+    queue.insert(at, d);
+    true
+}
+
+/// A track's two delay lines (`NoteDelayLine`).
+pub(super) struct StageDelays {
+    /// A Group member's own notes (its clips and keys), by the Group chain's latency, before
+    /// they meet the Group's output, which that chain delayed as much.
+    pub(super) own: NoteDelayLine,
+    /// The notes that go around this track's MIDI chain (`BYPASS`), by the chain's latency,
+    /// before they merge with its output.
+    pub(super) bypass: NoteDelayLine,
+}
+
+impl StageDelays {
+    fn new() -> Self {
+        Self {
+            own: NoteDelayLine::new(),
+            bypass: NoteDelayLine::new(),
+        }
+    }
+
+    /// Whether either line holds something.
+    pub(super) fn is_queued(&self) -> bool {
+        self.own.is_queued() || self.bypass.is_queued()
+    }
+
+    /// A muted, frozen or reset track, holding `instrument`: each line's releases to it at
+    /// frame 0, the rest dropped (`NoteDelayLine::release`). A busy line is left to the next
+    /// block (muted, frozen) or to the `CLEAR` a reset also asks for.
+    pub(super) fn release_into(&self, mut instrument: Option<&mut dyn Instrument>) {
+        for line in [&self.own, &self.bypass] {
+            line.release(|event| {
+                if let Some(instrument) = instrument.as_deref_mut() {
+                    event.replay(instrument, event.is_live());
+                }
+            });
+        }
+    }
+}
+
 /// Per track, which (channel, key) the stage's output holds on the instrument, by path: the
 /// chain's output, or a note flagged `BYPASS` that went around it. An off from one path is
 /// swallowed while the other path holds the key, so the other note keeps sounding; the
@@ -75,6 +353,9 @@ pub(super) struct HeldNotes {
     group_any: AtomicBool,
     /// The Group (its id; 0: none) whose output the last block fed to the instrument came from.
     group_link: AtomicU64,
+    /// The notes held back by a latency they go around, kept with the keys since every event
+    /// that ends or forgets those (a reset, the stage stopping, a link gone) acts on them too.
+    pub(super) delays: StageDelays,
 }
 
 /// Where a (channel, key) bit lives.
@@ -96,6 +377,7 @@ impl HeldNotes {
             group: std::array::from_fn(|_| AtomicU64::new(0)),
             group_any: AtomicBool::new(false),
             group_link: AtomicU64::new(0),
+            delays: StageDelays::new(),
         }
     }
 
@@ -143,9 +425,12 @@ impl HeldNotes {
 
     /// The stage does not run this block (the chain is off or empty, the track muted or
     /// frozen with no listener): the chain's keys are due to end, and the bypass path's are
-    /// forgotten, since their offs now reach the instrument without the stage.
+    /// forgotten, since their offs now reach the instrument without the stage. The notes the
+    /// bypass path still holds back go out at frame 0 with the next `service`, ons and offs in
+    /// order, so none is lost (a muted track releases them first: `StageDelays::release_into`).
     pub(super) fn stage_stops(&self) {
         self.end_chain_keys();
+        self.delays.bypass.request_flush();
         if self.bypass_any.load(Ordering::Relaxed) {
             self.bypass_any.store(false, Ordering::Relaxed);
             for word in &self.bypass {
@@ -163,10 +448,13 @@ impl HeldNotes {
 
     /// The instrument was reset (Stop, a panic, back from a freeze): its own reset silenced
     /// it, the bypass path's keys are forgotten, and the chain's are ended explicitly at the
-    /// next block that holds it (a reset alone did not silence every plugin).
+    /// next block that holds it (a reset alone did not silence every plugin). Nothing held back
+    /// may sound after it: both delay lines are emptied.
     pub(super) fn instrument_reset(&self) {
         self.stage_stops();
         self.clear_group_keys();
+        self.delays.own.request_clear();
+        self.delays.bypass.request_clear();
     }
 
     /// GUI: the instrument was replaced or restarted, so it holds nothing.
@@ -176,13 +464,16 @@ impl HeldNotes {
 
     /// Whether `service` has anything to do.
     pub(super) fn needs_service(&self) -> bool {
-        self.force_due.load(Ordering::Relaxed) || self.forget.load(Ordering::Relaxed)
+        self.force_due.load(Ordering::Relaxed)
+            || self.forget.load(Ordering::Relaxed)
+            || self.delays.bypass.flush_requested()
     }
 
     /// In a block that holds the instrument (`instrument` `None`: the track has none), before
     /// its notes are fed: a requested forget clears both sets; a due force-end sends a
     /// note-off at frame 0 for each key the chain's output holds (and the bypass path does
-    /// not) to the instrument and `log`, and clears the chain's set. Returns the offs the log
+    /// not) to the instrument and `log`, and clears the chain's set; then a flush of the bypass
+    /// line (`stage_stops`) sends what it held back, at frame 0. Returns the events the log
     /// refused, for `midi_events_dropped`.
     pub(super) fn service(
         &self,
@@ -202,11 +493,12 @@ impl HeldNotes {
             self.force_due.store(false, Ordering::Relaxed);
             self.clear_group_keys();
         }
+        let mut dropped = 0;
         if !self.force_due.swap(false, Ordering::Relaxed) {
-            return 0;
+            self.flush_bypass_line(instrument, log, &mut dropped);
+            return dropped;
         }
         self.chain_any.store(false, Ordering::Relaxed);
-        let mut dropped = 0;
         for (word, (chain, bypass)) in self.chain.iter().zip(&self.bypass).enumerate() {
             let mut keys = chain.swap(0, Ordering::Relaxed) & !bypass.load(Ordering::Relaxed);
             while keys != 0 {
@@ -223,7 +515,28 @@ impl HeldNotes {
                 }
             }
         }
+        self.flush_bypass_line(instrument, log, &mut dropped);
         dropped
+    }
+
+    /// `service`'s flush of the bypass line: each event to `instrument` and `log` as the stage
+    /// would replay it, with its own flags.
+    fn flush_bypass_line(
+        &self,
+        mut instrument: Option<&mut dyn Instrument>,
+        mut log: Option<&mut Vec<TapEvent>>,
+        dropped: &mut u32,
+    ) {
+        self.delays.bypass.flush(|event| {
+            if let Some(instrument) = instrument.as_deref_mut() {
+                event.replay(instrument, event.is_live());
+            }
+            if let Some(log) = log.as_deref_mut() {
+                if !note_log::push_admitted(log, event) {
+                    *dropped += 1;
+                }
+            }
+        });
     }
 
     /// Notes `event`, from the Group's output, on its way to this member's instrument and says
@@ -248,10 +561,13 @@ impl HeldNotes {
 
     /// In a block that feeds the instrument: `link` is the Group whose output it plays now (its
     /// id; 0: none). When that is another than last block's, each key held from the old one
-    /// ends through `off(channel, key)`, since the old Group's offs no longer come here.
+    /// ends through `off(channel, key)`, since the old Group's offs no longer come here, and the
+    /// old Group's note-ons the bypass line still holds back are dropped, so none sounds after
+    /// its off.
     pub(super) fn relink(&self, link: u64, off: impl FnMut(u8, u8)) {
         if self.group_link.swap(link, Ordering::Relaxed) != link {
             self.end_group_keys(off);
+            self.delays.bypass.request_drop_group_ons();
         }
     }
 
@@ -355,12 +671,16 @@ pub(super) struct StageBlock<'a> {
     pub(super) chain: ChainBlock<'a>,
     pub(super) channels: usize,
     pub(super) panic_generation: u64,
-    /// The track's held keys, which the replay keeps and consults.
+    /// The track's held keys, which the replay keeps and consults, and its delay lines.
     pub(super) held: &'a HeldNotes,
+    /// A seek was applied at this block's start (`NoteDelayLine::pass`).
+    pub(super) seeked: bool,
 }
 
 /// `scratch.collected` (time order) split on `BYPASS`: the rest runs
-/// through `chain`, the two are merged in time order (at one frame the
+/// through `chain`, the bypassing notes are held back by the chain's latency
+/// (`StageDelays::bypass`; with none and nothing queued they go as they are),
+/// the two are merged in time order (at one frame the
 /// chain's output first), and each event is replayed into `instrument`
 /// with its own `LIVE` flag and written to `log`, when there are those,
 /// unless it is an off `HeldNotes` swallows.
@@ -395,13 +715,35 @@ pub(super) fn process_collected(
     DropoutCounters::add(&dropouts.lost_effect_lock, missed);
 
     let mut dropped = notes.take_dropped() + spare.take_dropped() + bypassed.take_dropped();
-    // The bypassing notes are not yet delayed by the chain's latency (unit 9b), so behind a
-    // latent MIDI effect they play that much early.
     collected.clear();
-    for &event in notes.events().iter().chain(bypassed.events()) {
+    for &event in notes.events() {
         if !note_log::push_admitted(collected, event) {
             dropped += 1;
         }
+    }
+    // The chain's slots delayed its notes by their latency (the number compensation counts),
+    // so the notes around it wait as long.
+    let line = &block.held.delays.bypass;
+    let delay = chain.total_latency_samples();
+    let mut merge = |event| {
+        if !note_log::push_admitted(collected, event) {
+            dropped += 1;
+        }
+    };
+    if line.engaged(delay) {
+        line.pass(
+            bypassed.events().iter().copied(),
+            delay,
+            &LineBlock {
+                start: block.chain.transport.frame_clock,
+                frames: block.chain.frames,
+                seeked: block.seeked,
+            },
+            dropouts,
+            &mut merge,
+        );
+    } else {
+        bypassed.events().iter().copied().for_each(&mut merge);
     }
     note_log::sort_by_offset(collected);
     let (mut instrument, mut log) = (instrument, log);

@@ -299,11 +299,11 @@ pub struct TrackHandle {
     /// member instrument, which plays them as its own. Allocated once at `NOTE_LOG_ROOM`.
     pub(super) group_out: Stamped<crate::note_log::TapEvent>,
     /// The latency of the MIDI chain of the Group whose output this instrument plays (0: none),
-    /// and whether this track is such a Group: written by `plan_routing` each block, read by
-    /// `instrument_latency_in_use` (the Group's chain delays its members' notes, not its own
-    /// audio).
+    /// and whether this track is a Group (linked members or not): written by `plan_routing`
+    /// each block, read by `instrument_latency_in_use` (a Group's chain delays its members'
+    /// notes, never its own audio).
     group_midi_latency: AtomicU32,
-    feeds_note_members: AtomicBool,
+    is_note_group: AtomicBool,
     /// Set by the GUI while a Groovebox Play has taken this instrument: it plays none of its
     /// Group's chain output, as it plays none of the Group's clips without a chain.
     group_notes_withheld: AtomicBool,
@@ -537,7 +537,7 @@ impl TrackHandle {
             note_out: Stamped::new(crate::note_log::NOTE_LOG_ROOM),
             group_out: Stamped::new(crate::note_log::NOTE_LOG_ROOM),
             group_midi_latency: AtomicU32::new(0),
-            feeds_note_members: AtomicBool::new(false),
+            is_note_group: AtomicBool::new(false),
             group_notes_withheld: AtomicBool::new(false),
             note_listeners: AtomicU32::new(0),
             last_cost_ns: AtomicU32::new(0),
@@ -657,7 +657,7 @@ impl TrackHandle {
         if self.frozen_mode() != FROZEN_NONE {
             return 0;
         }
-        let own_midi = if self.feeds_note_members.load(Ordering::Relaxed) {
+        let own_midi = if self.is_note_group.load(Ordering::Relaxed) {
             0
         } else {
             self.midi_effects.total_latency_samples()
@@ -668,17 +668,15 @@ impl TrackHandle {
     }
 
     /// `plan_routing`, each block: the latency of the MIDI chain of the Group whose output this
-    /// instrument plays (0: none), and whether this track is a Group some instrument plays.
-    pub(super) fn set_note_link(&self, group_midi_latency: u32, feeds_members: bool) {
+    /// instrument plays (0: none), and whether this track is a Group.
+    pub(super) fn set_note_link(&self, group_midi_latency: u32, is_group: bool) {
         self.group_midi_latency
             .store(group_midi_latency, Ordering::Relaxed);
-        self.feeds_note_members
-            .store(feeds_members, Ordering::Relaxed);
+        self.is_note_group.store(is_group, Ordering::Relaxed);
     }
 
-    /// Tests: the latency of the Group's MIDI chain this instrument plays behind, as the last
-    /// block found it (0: none): what its own latency includes for it.
-    #[cfg(test)]
+    /// The latency of the Group's MIDI chain this instrument plays behind, as the last block
+    /// found it (0: none): what its own latency includes for it, and what its own notes wait.
     pub(super) fn group_midi_latency(&self) -> u32 {
         self.group_midi_latency.load(Ordering::Relaxed)
     }
@@ -989,6 +987,12 @@ impl TrackHandle {
     /// thread with the next `commit_routes`.
     pub fn set_note_group(&self, group: Option<&Arc<TrackHandle>>) {
         self.staged_routes.lock_ignore_poison().note_group = group.map(Arc::downgrade);
+    }
+
+    /// Stages whether this track is a Group: its MIDI chain shapes the notes its members play,
+    /// so its latency never counts toward the Group's own audio, with or without members.
+    pub fn set_is_group(&self, is_group: bool) {
+        self.staged_routes.lock_ignore_poison().is_group = is_group;
     }
 
     /// Tests: the id of the Group whose notes this track is staged to play.
@@ -1556,6 +1560,8 @@ impl TrackHandle {
         for cell in &self.scheduled_off_sample {
             cell.store(i64::MAX, Ordering::Relaxed);
         }
+        // What the MIDI stage still holds back of the song ends now; its note-ons never sound.
+        self.midi_held.delays.release_into(Some(instrument));
         self.reset_midi_stage();
     }
 

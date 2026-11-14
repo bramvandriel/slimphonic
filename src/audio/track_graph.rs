@@ -26,6 +26,8 @@ pub(super) struct StagedRoutes {
     pub(super) returns_to: Option<u64>,
     /// The Group whose MIDI chain output this instrument plays (`set_note_group`).
     pub(super) note_group: Option<Weak<TrackHandle>>,
+    /// This track is a Group (`set_is_group`).
+    pub(super) is_group: bool,
 }
 
 impl Default for StagedRoutes {
@@ -37,6 +39,7 @@ impl Default for StagedRoutes {
             master_gain: 100.0,
             returns_to: None,
             note_group: None,
+            is_group: false,
         }
     }
 }
@@ -54,6 +57,8 @@ pub struct GraphRoutes {
     /// Index of the Group whose notes, after the Group's MIDI chain, this instrument plays:
     /// an order-free link, since the Group's chain runs before any track renders.
     pub note_group: Option<usize>,
+    /// A Group: its MIDI chain's latency is its members', never its own.
+    pub is_group: bool,
 }
 
 /// The track list, in mixer order, and `routes[i]` for `tracks[i]`.
@@ -85,6 +90,7 @@ impl TrackGraph {
                     to_master: staged.to_master.then_some(staged.master_gain),
                     returns_to: staged.returns_to,
                     note_group: staged.note_group.as_ref().and_then(index_of),
+                    is_group: staged.is_group,
                 }
             })
             .collect();

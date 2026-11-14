@@ -336,6 +336,7 @@ fn stage_block<'a>(ctx: &'a GraphCtx, track: &'a TrackHandle) -> midi_stage::Sta
         channels: ctx.out_channels,
         panic_generation: clock.panic_generation,
         held: &track.midi_held,
+        seeked: clock.seeked,
     }
 }
 
@@ -516,8 +517,18 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             track.midi_effects.idle_block(panic_generation);
             track.midi_stage_skipped();
         }
-        if !feeds && (track.midi_held.needs_service() || track.midi_held.holds_group_keys()) {
+        if !feeds
+            && (track.midi_held.needs_service()
+                || track.midi_held.holds_group_keys()
+                || track.midi_held.delays.is_queued())
+        {
             if let Ok(mut slot) = track.instrument.try_lock_audio() {
+                // What the delay lines hold back ends as the chain's notes do: its releases go
+                // to the instrument now, its note-ons never sound.
+                track
+                    .midi_held
+                    .delays
+                    .release_into(slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument));
                 let dropped = track.midi_held.service(
                     slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
                     None,
@@ -580,6 +591,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // to the scheduler and writes the log on the way through. Without
     // an instrument, or with its lock missed, the clips' notes still
     // reach the log, so a receiver follows the song.
+    // Behind a latent MIDI chain the log's notes are that much late for a receiver (unit 9c).
     let mut log = if track.note_listeners() > 0 {
         let mut log = track.note_out.try_open(dropouts);
         if let Some(log) = log.as_mut() {
@@ -625,16 +637,28 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 track.mark_note_off(key);
             });
         }
-        // A freeze's way back chases the clips' sounding notes again.
-        let rechase = is_playing && (seeked || resumed.take());
-        feed_track_notes(track, ctx, instrument, live, rechase, note_offs, note_ons);
-        // Ordinary notes for this instrument, each with its own `LIVE` flag and lit like its
-        // own; a Group clip's `BYPASS` goes around this track's chain too (as written).
-        if let Some(g) = group {
+        // The Group's output: ordinary notes for this instrument, each with its own `LIVE` flag
+        // and lit like its own; a Group clip's `BYPASS` goes around this track's chain too (as
+        // written, marked `GROUP`). `leading`: only the offs that open it at frame 0 (its
+        // force-ends), which go before this track's own notes, so a forced off never cuts an own
+        // note starting on that key at frame 0; otherwise the rest, after them.
+        let feed_group = |instrument: &mut dyn Instrument, leading: bool| {
+            let Some(g) = group else {
+                return;
+            };
             tracks[g]
                 .group_out
                 .read(ctx.block_serial, dropouts, |events| {
-                    for event in events {
+                    let lead = events
+                        .iter()
+                        .take_while(|e| e.offset_frames == 0 && e.kind == TapKind::NoteOff)
+                        .count();
+                    let part = if leading {
+                        &events[..lead]
+                    } else {
+                        &events[lead..]
+                    };
+                    for event in part {
                         if live {
                             if !track.midi_held.admits_from_group(event) {
                                 continue;
@@ -645,12 +669,50 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                                 _ => {}
                             }
                         }
-                        note_log::send_bypassing(instrument, event.is_bypass(), |sink| {
+                        let flags = if event.is_bypass() {
+                            TapEvent::BYPASS | TapEvent::GROUP
+                        } else {
+                            0
+                        };
+                        note_log::send_flagged(instrument, flags, |sink| {
                             event.replay(sink, event.is_live())
                         });
                     }
                 });
+        };
+        feed_group(instrument, true);
+        // A freeze's way back chases the clips' sounding notes again.
+        let rechase = is_playing && (seeked || resumed.take());
+        // Behind a Group's latent chain this track's own notes wait as long as the Group's
+        // output did (`StageDelays::own`), so both reach this track's chain and instrument
+        // together; with no latency and nothing queued they go straight on.
+        let own_delay = group.map_or(0, |_| track.group_midi_latency());
+        let line = &track.midi_held.delays.own;
+        if line.engaged(own_delay) {
+            note_scratch.clear();
+            let mut sink = RecordingSink::new(None, note_scratch);
+            feed_track_notes(track, ctx, &mut sink, live, rechase, note_offs, note_ons);
+            DropoutCounters::add(&dropouts.midi_events_dropped, sink.dropped);
+            note_log::sort_by_offset(note_scratch);
+            line.pass(
+                note_scratch.iter().copied(),
+                own_delay,
+                &midi_stage::LineBlock {
+                    start: transport.frame_clock,
+                    frames: frame_count,
+                    seeked,
+                },
+                dropouts,
+                |event| {
+                    note_log::send_flagged(instrument, event.flags & !TapEvent::LIVE, |sink| {
+                        event.replay(sink, event.is_live())
+                    })
+                },
+            );
+        } else {
+            feed_track_notes(track, ctx, instrument, live, rechase, note_offs, note_ons);
         }
+        feed_group(instrument, false);
     };
     let missed = match track.instrument.try_lock_audio() {
         Ok(mut slot) if frozen_mode != FROZEN_NONE => {
@@ -663,8 +725,13 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             }
             track.instrument_skipped.store(true, Ordering::Relaxed);
             if log.is_none() && !feeds {
-                // Frozen with no listener, the stage does not run.
+                // Frozen with no listener, the stage does not run, and what the delay lines
+                // hold back ends as on a muted track: the way back resets the instrument.
                 track.midi_stage_skipped();
+                track
+                    .midi_held
+                    .delays
+                    .release_into(slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument));
             }
             // A Group's force-ends go to its members, in the pre-pass.
             if !feeds {

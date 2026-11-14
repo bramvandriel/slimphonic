@@ -2543,6 +2543,7 @@ impl SlimphonicApp {
             track
                 .track
                 .set_note_group(note_group.map(|(_, group)| *group));
+            track.track.set_is_group(track.kind == TrackKind::Group);
         }
         self.sync_midi_inputs();
     }

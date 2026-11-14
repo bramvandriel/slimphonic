@@ -371,6 +371,7 @@ fn events_flagged_bypass_skip_the_chain_reach_the_instrument_and_merge_in_time_o
         channels: 2,
         panic_generation: 0,
         held: &midi_stage::HeldNotes::new(),
+        seeked: false,
     };
     let dropouts = DropoutCounters::default();
     crate::lock::as_audio_thread(|| {
@@ -734,6 +735,7 @@ fn through_the_stage(held: &midi_stage::HeldNotes, events: &[TapEvent]) -> Vec<(
         channels: 2,
         panic_generation: 0,
         held,
+        seeked: false,
     };
     crate::lock::as_audio_thread(|| {
         midi_stage::process_collected(
@@ -1230,6 +1232,304 @@ fn a_live_note_of_a_clip_played_alone_that_bypasses_skips_the_chain_while_a_key_
         "each off on its own key: {:?}",
         heard(&notes)
     );
+}
+
+// ---- Notes around a latent MIDI chain wait as long as the notes through it ----
+
+/// A transposing slot that reports `latency` frames but delays nothing: the chain's latency
+/// without a plugin that allocates.
+fn latent_transposer(semitones: i32, latency: u32) -> Arc<EffectSlot> {
+    let slot = transposer(semitones);
+    slot.latency.store(latency, Ordering::Relaxed);
+    slot
+}
+
+/// Every note `heard` got since the last call, `(key, on, song frame)`, given the block it was
+/// rendered in; empties it.
+fn take_heard(heard: &Heard, block: usize) -> Vec<(u8, bool, usize)> {
+    heard
+        .lock_ignore_poison()
+        .drain(..)
+        .map(|(key, on, offset, _)| (key, on, block * BLOCK + offset as usize))
+        .collect()
+}
+
+#[test]
+fn a_bypassing_clip_behind_a_chain_delaying_64_frames_starts_with_a_clip_through_it_and_with_a_track_without_a_chain(
+) {
+    let arrival = |audible: u64| {
+        let bypassed = tone_track(1, vec![bypassing(60, 100, 2000)], &[note_delay_slot()]);
+        let through = tone_track(2, vec![placed(60, 100, 2000)], &[note_delay_slot()]);
+        let plain = tone_track(3, vec![placed(60, 100, 2000)], &[]);
+        for track in [&bypassed, &through, &plain] {
+            track.set_muted(track.id() != audible);
+        }
+        let harness = playing(vec![bypassed, through, plain]);
+        onset(&harness.render_block())
+    };
+    assert_eq!(arrival(1), Some(100 + 64), "around the MIDI effect");
+    assert_eq!(arrival(2), Some(100 + 64), "through the MIDI effect");
+    assert_eq!(arrival(3), Some(100 + 64), "compensated to match");
+}
+
+#[test]
+fn a_bypassing_notes_off_behind_a_latent_chain_is_delayed_alike_so_its_length_is_kept() {
+    let (track, notes) = tracked_track(1);
+    track.set_midi_notes(vec![bypassing(60, 100, 50), placed(62, 100, 50)]);
+    track.midi_effects.edit(|s| s.push(note_delay_slot()));
+    playing(vec![track]).render_block();
+    // At one frame the chain's output comes first.
+    assert_eq!(
+        heard(&notes),
+        [
+            (62, true, 164),
+            (60, true, 164),
+            (62, false, 214),
+            (60, false, 214)
+        ]
+    );
+}
+
+#[test]
+fn with_a_chain_latency_of_0_a_bypassing_note_renders_bit_identically_to_one_on_a_track_without_a_chain(
+) {
+    let render = |chain: &[Arc<EffectSlot>]| {
+        let notes = vec![
+            bypassing(60, 100, 300),
+            bypassing(67, 200, 500),
+            bypassing(60, 600, 40),
+        ];
+        let track = tone_track(1, notes, chain);
+        let harness = playing(vec![track.clone()]);
+        (0..5)
+            .map(|_| {
+                let out = harness.render_block();
+                assert!(!track.midi_held.delays.bypass.is_queued(), "never queued");
+                (out, logged(&track))
+            })
+            .collect::<Vec<_>>()
+    };
+    let without = render(&[]);
+    assert!(without.iter().any(|(out, _)| out.iter().any(|s| *s != 0.0)));
+    assert_eq!(render(&[transposer(12)]), without);
+}
+
+#[test]
+fn the_latency_rising_and_falling_while_bypassing_notes_are_held_back_loses_doubles_and_reorders_nothing(
+) {
+    let (track, notes) = tracked_track(1);
+    // 20 notes on each of two keys, 30 frames long, one every 70 frames.
+    track.set_midi_notes(
+        (0..40u32)
+            .map(|n| bypassing(60 + 2 * (n % 2) as u8, 20 + 70 * n, 30))
+            .collect(),
+    );
+    let slot = latent_transposer(12, 64);
+    track.midi_effects.edit(|s| s.push(slot.clone()));
+    let harness = playing(vec![track.clone()]);
+    let latencies = [64, 64, 200, 200, 0, 0, 120, 10, 300, 0, 0, 64, 0, 0, 0, 0];
+    let mut timeline = Vec::new();
+    for (block, latency) in latencies.into_iter().enumerate() {
+        slot.latency.store(latency, Ordering::Relaxed);
+        harness.render_block();
+        timeline.extend(take_heard(&notes, block));
+    }
+    assert!(!track.midi_held.delays.bypass.is_queued(), "all out");
+    for key in [60, 62] {
+        let of_key: Vec<_> = timeline.iter().filter(|e| e.0 == key).collect();
+        assert_eq!(
+            of_key.len(),
+            40,
+            "key {key}: every on and off once: {of_key:?}"
+        );
+        for (i, event) in of_key.iter().enumerate() {
+            assert_eq!(
+                event.1,
+                i % 2 == 0,
+                "key {key}: on, off, on ...: {of_key:?}"
+            );
+        }
+        assert!(
+            of_key.windows(2).all(|w| w[0].2 <= w[1].2),
+            "key {key}: in time order: {of_key:?}"
+        );
+    }
+}
+
+/// A track playing, around a chain delaying 64 frames, a bypassing 60 from frame 100 to 250
+/// (its on heard at 164, its off held back to 314) and a bypassing 62 from frame 240 (its on
+/// held back to 304), one block in.
+fn holding_back_an_off_and_an_on() -> (Arc<TrackHandle>, Heard, MixHarness) {
+    let (track, notes) = tracked_track(1);
+    track.set_midi_notes(vec![bypassing(60, 100, 150), bypassing(62, 240, 100)]);
+    track.midi_effects.edit(|s| s.push(note_delay_slot()));
+    let harness = playing(vec![track.clone()]);
+    harness.render_block();
+    assert_eq!(heard(&notes), [(60, true, 164)]);
+    assert!(track.midi_held.delays.bypass.is_queued());
+    (track, notes, harness)
+}
+
+#[test]
+fn stop_and_panic_empty_the_held_back_notes_and_nothing_hangs() {
+    type Action = fn(&MixHarness);
+    let actions: [(&str, Action); 2] = [
+        ("Stop", |harness| {
+            harness.playing.store(false, Ordering::Relaxed);
+            harness.reset_generation.fetch_add(1, Ordering::Release);
+        }),
+        ("panic", |harness| {
+            harness.panic_generation.fetch_add(1, Ordering::Release);
+        }),
+    ];
+    for (what, action) in actions {
+        let (track, notes, harness) = holding_back_an_off_and_an_on();
+        action(&harness);
+        harness.render_block();
+        assert!(
+            !heard(&notes).contains(&(62, true, 304 - BLOCK as u32)),
+            "{what}: the held-back on never sounds: {:?}",
+            heard(&notes)
+        );
+        harness.render_block();
+        harness.render_block();
+        assert!(!track.midi_held.delays.is_queued(), "{what}");
+        assert!(sounding(&notes).is_empty(), "{what}: {:?}", heard(&notes));
+    }
+}
+
+#[test]
+fn a_seek_delivers_the_held_back_offs_and_drops_the_held_back_ons() {
+    let (track, notes, harness) = holding_back_an_off_and_an_on();
+    harness.post_seek(2.0);
+    harness.render_block();
+    let heard = heard(&notes);
+    assert!(
+        heard.contains(&(60, false, 314 - BLOCK as u32)),
+        "the off: {heard:?}"
+    );
+    assert!(
+        !heard.iter().any(|&(key, on, _)| key == 62 && on),
+        "the on of the song before the seek: {heard:?}"
+    );
+    assert!(sounding(&notes).is_empty());
+    assert!(!track.midi_held.delays.is_queued());
+}
+
+/// Notes held back across a loop wrap are of the song before it, as the notes inside the chain
+/// are: they sound and end as through the chain, each pass of the loop.
+#[test]
+fn a_loop_wrap_lets_the_held_back_notes_sound_and_end_each_pass_and_nothing_hangs() {
+    let (track, notes) = tracked_track(1);
+    // The loop is frames 0..1200; the note from 1150 to 1190 is heard from 1214 to 1254.
+    track.set_midi_notes(vec![bypassing(60, 1150, 40)]);
+    track.midi_effects.edit(|s| s.push(note_delay_slot()));
+    let harness = playing(vec![track]);
+    harness.song_end_beats.set(16.0);
+    harness.loop_range.store(0.0, 0.05);
+    let mut timeline = Vec::new();
+    for block in 0..10 {
+        harness.render_block();
+        timeline.extend(take_heard(&notes, block));
+    }
+    let pairs: Vec<_> = timeline.chunks(2).map(|p| (p[0].2, p[1].2)).collect();
+    assert_eq!(pairs.len(), 2, "two passes: {timeline:?}");
+    for (on, off) in pairs {
+        assert_eq!(off - on, 40, "its length: {timeline:?}");
+    }
+    assert_eq!(timeline[0].2, 1214);
+    assert!(timeline.chunks(2).all(|p| p[0].1 && !p[1].1));
+}
+
+#[test]
+fn a_mute_sends_the_held_back_offs_at_frame_0_and_drops_the_held_back_ons() {
+    let (track, notes, harness) = holding_back_an_off_and_an_on();
+    track.set_muted(true);
+    harness.render_block();
+    assert_eq!(heard(&notes), [(60, true, 164), (60, false, 0)]);
+    assert!(!track.midi_held.delays.is_queued());
+    track.set_muted(false);
+    harness.render_block();
+    harness.render_block();
+    assert!(
+        !heard(&notes).iter().any(|&(key, on, _)| key == 62 && on),
+        "{:?}",
+        heard(&notes)
+    );
+    assert!(sounding(&notes).is_empty());
+}
+
+#[test]
+fn a_freeze_sends_the_held_back_offs_and_drops_the_ons_and_the_way_back_starts_empty() {
+    let (track, notes, harness) = holding_back_an_off_and_an_on();
+    let frames = 4 * BLOCK;
+    let buffer = Arc::new(AudioBuffer {
+        samples: vec![0.0; frames * 2],
+        frames,
+    });
+    track.set_frozen(Some(FrozenAudio::new(buffer, 0, TapPoint::Dry)));
+    harness.render_block();
+    assert_eq!(heard(&notes), [(60, true, 164), (60, false, 0)]);
+    harness.render_block();
+    track.set_frozen(None);
+    harness.render_block();
+    harness.render_block();
+    assert!(!heard(&notes).iter().any(|&(key, on, _)| key == 62 && on));
+    assert!(!track.midi_held.delays.is_queued());
+    assert!(sounding(&notes).is_empty());
+}
+
+#[test]
+fn a_full_delay_line_drops_and_counts_and_allocates_nothing() {
+    let line = midi_stage::NoteDelayLine::new();
+    let dropouts = DropoutCounters::default();
+    let event = |kind, i: usize| {
+        TapEvent::new(
+            kind,
+            (i % 128) as u8,
+            (i / 128 % 16) as u8,
+            90.0,
+            (i / 8) as u32,
+        )
+    };
+    let block = midi_stage::LineBlock {
+        start: 0,
+        frames: BLOCK,
+        seeked: false,
+    };
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    line.pass(
+        (0..2000).map(|i| event(TapKind::NoteOn, i)),
+        10_000,
+        &block,
+        &dropouts,
+        |_| {},
+    );
+    let ons_dropped = dropouts.midi_events_dropped.load(Ordering::Relaxed);
+    // Releases still find room after the note-ons are refused.
+    line.pass(
+        (0..300).map(|i| event(TapKind::NoteOff, i)),
+        10_000,
+        &block,
+        &dropouts,
+        |_| {},
+    );
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after, "(allocations, frees)");
+    let note_room = midi_stage::NOTE_DELAY_ROOM - 256;
+    assert_eq!(ons_dropped, (2000 - note_room) as u64);
+    assert_eq!(
+        dropouts.midi_events_dropped.load(Ordering::Relaxed),
+        ons_dropped + (300 - 256) as u64,
+        "256 releases taken past the note-ons"
+    );
+    assert_eq!(dropouts.graph_buffer_miss.load(Ordering::Relaxed), 0);
 }
 
 // ---- The committed Arpeggiatore on a MIDI chain ----

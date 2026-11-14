@@ -43,8 +43,8 @@ pub struct TapEvent {
     pub a: f32,
     pub b: f32,
     pub offset_frames: u32,
-    /// `LIVE` and `BYPASS`, read by a track's MIDI effects stage; never
-    /// across the sandbox wire.
+    /// `LIVE`, `BYPASS` and `GROUP`, read by a track's MIDI effects stage;
+    /// never across the sandbox wire.
     pub flags: u8,
 }
 
@@ -53,6 +53,9 @@ impl TapEvent {
     pub const LIVE: u8 = 1;
     /// Goes around the track's MIDI effects chain, straight to the instrument.
     pub const BYPASS: u8 = 2;
+    /// Came from the Group's output on a member (set with `BYPASS`), so the member's stage
+    /// can drop what it still holds back of it when the link goes.
+    pub const GROUP: u8 = 4;
 
     /// An event with no note id and no flags.
     pub fn new(kind: TapKind, key: u8, channel: u8, a: f32, offset_frames: u32) -> Self {
@@ -221,8 +224,18 @@ pub fn send_bypassing(
     bypass: bool,
     send: impl FnOnce(&mut dyn Instrument),
 ) {
-    if bypass {
-        instrument.set_event_flags(TapEvent::BYPASS);
+    send_flagged(instrument, if bypass { TapEvent::BYPASS } else { 0 }, send);
+}
+
+/// Sends what `send` sends to `instrument` with `flags` (`TapEvent::BYPASS`, `GROUP`), recorded
+/// by a `RecordingSink`; with none, `instrument` is called unchanged.
+pub fn send_flagged(
+    instrument: &mut dyn Instrument,
+    flags: u8,
+    send: impl FnOnce(&mut dyn Instrument),
+) {
+    if flags != 0 {
+        instrument.set_event_flags(flags);
         send(instrument);
         instrument.set_event_flags(0);
     } else {
