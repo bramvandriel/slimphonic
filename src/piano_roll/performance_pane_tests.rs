@@ -162,17 +162,18 @@ fn a_section_row_of_three_knobs_fits_the_pane() {
     );
 }
 
-/// Six section rows (Humanize on two lines), a foot and the MIDI effects checkbox fit the
-/// pane at the window's size, with room for the Instrument row above the toolbar.
+/// Six section rows (Humanize on two lines, Arp's line free between Chance and Strum), a foot
+/// and the MIDI effects checkbox fit the pane at the window's size, with room for the
+/// Instrument row above the toolbar.
 #[test]
 fn six_section_rows_a_foot_and_the_checkbox_fit_the_pane_height() {
     let mut clip = MidiClip::new(1, "P".to_string());
     let h = rig(&mut clip);
     let pane = rect(&h, "pane");
-    // The last row noted is Velocity's; the first line is Strum's, Speed a knob on it.
+    // The last row noted is Velocity's; the first line is Chance's, Chance a knob on it.
     let row = rect(&h, "row");
     let checkbox = rect(&h, "midi_effects");
-    let header = rect(&h, "strum_speed").top() - pane.top();
+    let header = rect(&h, "chance").top() - pane.top();
     let lines = 7.0 * (row.height() + KNOB_SPACING);
     let checkbox_room = pane.bottom() - checkbox.top();
     // The rows drawn so far end above the foot (two lines), the foot above the checkbox.
@@ -303,7 +304,7 @@ fn the_timing_hover_names_milliseconds_at_the_given_tempo() {
 fn expansion_key(clip: &MidiClip) -> u64 {
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    clip.expansion_key(&mut hasher);
+    clip.expansion_key(crate::computer_keyboard::DEFAULT_KEY, &mut hasher);
     hasher.finish()
 }
 
@@ -362,7 +363,7 @@ fn with_the_played_view_on_a_click_selects_a_moved_note_by_its_outline_only() {
     };
     h.played = Some(crate::midi_performance::PlayedNotes {
         written: [(1u64, played)].into_iter().collect(),
-        added: Vec::new(),
+        ..Default::default()
     });
     h.frame(&mut clip, Vec::new());
     let on_fill = grid_point(&h, &clip, 3.5, 60);
@@ -576,6 +577,7 @@ fn with_an_added_note(clip: &mut MidiClip) -> Harness {
     };
     h.played = Some(PlayedNotes {
         written: [(1u64, written)].into_iter().collect(),
+        skipped: Default::default(),
         added: vec![AddedNote {
             start: 0.5,
             length: 0.5,
@@ -641,4 +643,132 @@ fn a_click_on_an_added_notes_fill_selects_nothing_and_acts_as_on_the_empty_grid(
         clip.notes.to_vec()
     };
     assert_eq!(click_on_the_fill(true), click_on_the_fill(false));
+}
+
+fn chancing(clip: &mut MidiClip) {
+    clip.performance.enabled = true;
+    clip.performance.chance.enabled = true;
+}
+
+#[test]
+fn a_drag_on_the_chance_or_the_skew_knob_is_one_undo_step() {
+    for part in ["chance", "chance_skew"] {
+        let mut clip = MidiClip::new(1, "P".to_string());
+        chancing(&mut clip);
+        // Below its top, so a drag up moves Chance too.
+        clip.performance.chance.chance = 50;
+        let mut h = rig(&mut clip);
+        let before = clip.performance.chance;
+        drag_up(&mut h, &mut clip, part);
+        assert_ne!(
+            clip.performance.chance, before,
+            "the drag on {part} moved it"
+        );
+        undo(&mut clip);
+        assert_eq!(clip.performance.chance, before, "{part}");
+        assert!(
+            !clip.history.can_undo(),
+            "the whole drag on {part} was one step"
+        );
+    }
+}
+
+#[test]
+fn the_protect_root_checkbox_is_one_undo_step() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    chancing(&mut clip);
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "chance_protect_root");
+    assert!(clip.performance.chance.protect_root);
+    undo(&mut clip);
+    assert!(!clip.performance.chance.protect_root);
+    assert!(!clip.history.can_undo(), "the click was one step");
+}
+
+#[test]
+fn the_chance_row_sits_above_strum_fits_the_pane_and_its_elements_share_one_vertical_centre() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    chancing(&mut clip);
+    let h = rig(&mut clip);
+    let pane = rect(&h, "pane");
+    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
+    let centre = rect(&h, "Chance title").center().y;
+    for part in [
+        "Chance switch",
+        "chance",
+        "chance_skew",
+        "chance_protect_root",
+    ] {
+        let r = rect(&h, part);
+        assert!(
+            content.contains_rect(r),
+            "{part} at {r:?}, the pane's content {content:?}"
+        );
+        let y = r.center().y;
+        assert!(
+            (y - centre).abs() <= 0.5,
+            "{part} at {y}, the title at {centre}"
+        );
+    }
+    // The checkbox's caption stays inside its cell, so clear of Skew's and inside the pane.
+    let caption = rect(&h, "Root caption");
+    let cell = rect(&h, "chance_protect_root").center().x;
+    assert!(caption.width() <= CELL_WIDTH, "{caption:?}");
+    assert!(
+        (caption.center().x - cell).abs() <= 0.5,
+        "{caption:?} under {cell}"
+    );
+    assert!(
+        caption.right() <= content.right(),
+        "{caption:?} past {content:?}"
+    );
+    assert!(rect(&h, "Skew caption").right() < caption.left());
+    assert!(rect(&h, "chance").bottom() < rect(&h, "strum_speed").top());
+    // One knob per Humanize column.
+    for (chance, humanize) in [
+        ("chance", "humanize_timing"),
+        ("chance_skew", "humanize_length"),
+        ("chance_protect_root", "humanize_velocity"),
+    ] {
+        assert_eq!(rect(&h, chance).center().x, rect(&h, humanize).center().x);
+    }
+}
+
+/// Two notes, a beat apart: the played view lists the first as skipped and says nothing of
+/// the second (outside the window).
+fn with_a_skipped_note(clip: &mut MidiClip) -> Harness {
+    use crate::midi_performance::PlayedNotes;
+    *clip.notes = vec![note(1, 60, 1.0, 1.0), note(2, 60, 3.0, 1.0)];
+    chancing(clip);
+    // Below 100 %, so the panel changes notes and the played view is drawn.
+    clip.performance.chance.chance = 50;
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    h.played = Some(PlayedNotes {
+        skipped: [1u64].into_iter().collect(),
+        ..Default::default()
+    });
+    h.frame(clip, Vec::new());
+    h
+}
+
+#[test]
+fn a_skipped_note_is_drawn_as_its_outline_alone_and_a_note_outside_the_window_as_written() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    let h = with_a_skipped_note(&mut clip);
+    let centre = |start: f32| {
+        grid_point(&h, &clip, start, 60).lerp(grid_point(&h, &clip, start + 1.0, 60), 0.5)
+    };
+    let skipped = rects_at(&h, centre(1.0));
+    assert!(!skipped.is_empty(), "the outline is drawn");
+    assert!(
+        skipped
+            .iter()
+            .all(|r| r.fill == egui::Color32::TRANSPARENT && r.stroke.width > 0.0),
+        "{skipped:?}"
+    );
+    let outside = rects_at(&h, centre(3.0));
+    assert!(
+        outside.iter().any(|r| r.fill != egui::Color32::TRANSPARENT),
+        "{outside:?}"
+    );
 }

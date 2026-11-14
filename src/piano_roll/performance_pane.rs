@@ -5,10 +5,10 @@
 
 use crate::edit_history::GestureEdge;
 use crate::midi_performance::{
-    MidiEffects, Performance, StrumDirection, FLAM_ABOVE, FLAM_LEVEL, FLAM_LEVEL_DEFAULT,
-    FLAM_TIME, FLAM_TIME_DEFAULT, HUMANIZE_LENGTH, HUMANIZE_PAN, HUMANIZE_RELEASE_VELOCITY,
-    HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY, QUARTER_STEP, STRUM_SPEED,
-    STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
+    MidiEffects, Performance, StrumDirection, CHANCE, CHANCE_DEFAULT, CHANCE_SKEW, FLAM_ABOVE,
+    FLAM_LEVEL, FLAM_LEVEL_DEFAULT, FLAM_TIME, FLAM_TIME_DEFAULT, HUMANIZE_LENGTH, HUMANIZE_PAN,
+    HUMANIZE_RELEASE_VELOCITY, HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY, QUARTER_STEP,
+    STRUM_SPEED, STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
 };
 use crate::ui::widgets::{
     checkbox_ui, dropdown, knob_gesture_edge, knob_ui_face, pill_button, pill_toggle, power_toggle,
@@ -148,6 +148,7 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
         pane_height,
         Some(PANE_WIDTH),
         |ui| {
+            chance_row(ui, &mut editor);
             strum_row(ui, &mut editor, view.tempo_bpm);
             flam_row(ui, &mut editor, view.tempo_bpm);
             humanize_row(ui, &mut editor, view.tempo_bpm);
@@ -324,6 +325,71 @@ fn quarter_step_share(percent: u8, tempo_bpm: f32) -> String {
     format!("{percent}% of a 1/4 step (= {ms:.0} ms at {tempo_bpm:.0} BPM)")
 }
 
+/// Chance: the Chance and Skew knobs and the Protect root checkbox (captioned "Root"), one
+/// line.
+fn chance_row(ui: &mut egui::Ui, editor: &mut Editor) {
+    let section = editor.performance.chance;
+    let chance = Amount {
+        key: "chance",
+        caption: "Chance",
+        range: CHANCE,
+        default: CHANCE_DEFAULT,
+        suffix: "%",
+        hover: "Chance: how likely each note is to play (100%: every note plays)",
+        field: |p| &mut p.chance.chance,
+    };
+    let switch = section_row(ui, "Chance", section.enabled, |ui| {
+        chance.show(ui, editor);
+
+        let skew = IntKnob {
+            id: ui.id().with("chance_skew"),
+            min: i32::from(*CHANCE_SKEW.start()),
+            max: i32::from(*CHANCE_SKEW.end()),
+            default: 0,
+            suffix: "",
+            signed: true,
+            hover: "Skew: which tones of a chord drop out first; above 0 the high ones, below \
+                    0 the low ones",
+            accent: ui.visuals().selection.bg_fill,
+            size: KNOB_SIZE,
+            value_in_centre: true,
+        };
+        let (changed, _rect) = knob_cell(ui, "Skew", |ui| skew.show(ui, i32::from(section.skew)));
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "chance_skew", _rect);
+        if let Some((value, edge)) = changed {
+            // `IntKnob` keeps the value within the constant's bounds, which fit an `i8`.
+            editor.change(edge, |p, _| p.chance.skew = value as i8);
+        }
+
+        let mut protect = section.protect_root;
+        // A checkbox without a label is at least this wide (egui's `Checkbox`).
+        let box_width = ui.spacing().interact_size.y;
+        // "Protect root" is wider than a cell; the hover names it in full.
+        let toggle = cell(ui, CELL_WIDTH, box_width, "Root", |ui| {
+            checkbox_ui(ui, &mut protect, "").on_hover_text(
+                "Protect root: never skip the root of a chord (named in the project's key)",
+            )
+        });
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "chance_protect_root", toggle.rect);
+        if toggle.changed() {
+            editor.change(GestureEdge::Instant, |p, _| p.chance.protect_root = protect);
+        }
+    });
+    if switch
+        .on_hover_text(
+            "Chance: each note plays only with the chance set here, the same on every playback; \
+             the dice below rolls new ones",
+        )
+        .clicked()
+    {
+        editor.change(GestureEdge::Instant, |p, _| {
+            p.chance.enabled = !section.enabled
+        });
+    }
+}
+
 /// Strum: the Direction dropdown and the Speed knob, one line.
 fn strum_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
     let section = editor.performance.strum;
@@ -442,7 +508,7 @@ fn flam_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
     }
 }
 
-/// One of a section's whole-number values (Flam's, Humanize's): a knob over `field`.
+/// One of a section's whole-number values (Chance's, Flam's, Humanize's): a knob over `field`.
 struct Amount<'a> {
     /// Its key in the tests' geometry and its knob's id.
     key: &'static str,
@@ -731,13 +797,15 @@ fn cell<R>(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let ret = control(&mut control_ui);
-    ui.painter().text(
+    let _caption = ui.painter().text(
         egui::pos2(cell.center().x, cell.bottom()),
         egui::Align2::CENTER_TOP,
         caption,
         egui::TextStyle::Small.resolve(ui.style()),
         ui.visuals().weak_text_color(),
     );
+    #[cfg(test)]
+    test_geometry::note(ui.ctx(), &format!("{caption} caption"), _caption);
     ret
 }
 

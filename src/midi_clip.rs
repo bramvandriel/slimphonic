@@ -393,6 +393,8 @@ pub struct MidiClip {
     pub(crate) performance: Performance,
     /// Whether the notes go through the track's MIDI effects.
     pub(crate) midi_effects: MidiEffects,
+    /// Which written notes are the root of their chord, for Protect root ([`Self::root_flags`]).
+    pub(crate) root_cache: crate::midi_performance::RootCache,
 }
 
 /// Which MIDI concept a clip-bound lane drives; deliberately not a
@@ -576,6 +578,7 @@ impl MidiClip {
             generator_history: crate::edit_history::EditHistory::new(),
             performance: self.performance.clone(),
             midi_effects: self.midi_effects,
+            root_cache: self.root_cache.clone(),
         }
     }
 
@@ -618,6 +621,7 @@ impl MidiClip {
             generator_history: crate::edit_history::EditHistory::new(),
             performance: Performance::new(id),
             midi_effects: MidiEffects::Follow,
+            root_cache: Default::default(),
         }
     }
 
@@ -680,7 +684,8 @@ impl MidiClip {
     /// Everything `instance_curved_notes` reads from this clip, and how its notes are played
     /// (the performance settings, the MIDI effects choice), as one number: equal keys mean
     /// the clip plays the same notes for the same placement. A new field it reads joins here.
-    pub(crate) fn expansion_key(&self, hasher: &mut impl std::hash::Hasher) {
+    /// The project's `key` joins only while the clip reads it (`Performance::reads_key`).
+    pub(crate) fn expansion_key(&self, key: NoteKey, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         self.notes.generation().hash(hasher);
         self.loop_start.to_bits().hash(hasher);
@@ -688,7 +693,24 @@ impl MidiClip {
         self.generator_meter.hash(hasher);
         self.generator.as_ref().map(|g| g.phase()).hash(hasher);
         self.performance.hash_into(hasher);
+        self.performance.hash_key_into(key, hasher);
         self.midi_effects.hash(hasher);
+    }
+
+    /// Whether each written note is the root of its chord in `key`
+    /// (`midi_performance::root_flags`), named once per change of the notes, the loop
+    /// markers or the key.
+    pub(crate) fn root_flags(&self, key: NoteKey) -> std::sync::Arc<[bool]> {
+        let key = crate::midi_performance::chord_key(key);
+        let cache_key = (
+            self.notes.generation(),
+            self.loop_start.to_bits(),
+            self.loop_end.to_bits(),
+            key,
+        );
+        self.root_cache.get(cache_key, || {
+            crate::midi_performance::root_flags(&self.notes, self.loop_region(), key)
+        })
     }
 
     /// The piano roll's state as a history entry: what an undo or redo step leaves behind.
@@ -1203,7 +1225,7 @@ mod tests {
     fn key_of(clip: &MidiClip) -> u64 {
         use std::hash::Hasher;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        clip.expansion_key(&mut hasher);
+        clip.expansion_key(crate::computer_keyboard::DEFAULT_KEY, &mut hasher);
         hasher.finish()
     }
 

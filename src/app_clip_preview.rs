@@ -135,6 +135,7 @@ impl SlimphonicApp {
             axis.region,
             axis.first_pass,
             0.0,
+            self.key,
         );
         let map = crate::tempo_map::TempoMap::flat(f64::from(self.tempo_bpm));
         self.swing.apply(&mut notes, self.time_sig(), &map);
@@ -152,7 +153,7 @@ impl SlimphonicApp {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         clip.id.hash(&mut hasher);
-        clip.expansion_key(&mut hasher);
+        clip.expansion_key(self.key, &mut hasher);
         (self.swing.amount.to_bits(), self.swing.feel_ms.to_bits()).hash(&mut hasher);
         (self.time_sig(), self.tempo_bpm.to_bits()).hash(&mut hasher);
         axis.window.to_bits().hash(&mut hasher);

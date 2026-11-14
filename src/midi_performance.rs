@@ -5,12 +5,22 @@
 //! clip snapshot, the piano roll's `UndoSnapshot`, `clone_midi_clip_with`) takes it whole,
 //! so a new section touches only this file and the project mapping.
 
-use crate::midi_clip::{ContentSegment, ExpandedNote, MidiNote, NoteExpressionKind};
+use crate::lock::LockIgnorePoison;
+use crate::midi_clip::{
+    ContentSegment, ExpandedNote, LoopRegion, MidiNote, NoteExpressionKind, NoteKey,
+};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
+use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
 mod tests;
+
+/// Chance: the % chance each note plays.
+pub(crate) const CHANCE: RangeInclusive<u8> = 0..=100;
+pub(crate) const CHANCE_DEFAULT: u8 = 100;
+/// Chance's Skew: positive skips a chord's high tones first, negative its low ones.
+pub(crate) const CHANCE_SKEW: RangeInclusive<i8> = -100..=100;
 
 /// Velocity's Range: the factor on a note's distance from the centre (0 equalises, 2 doubles).
 pub(crate) const VELOCITY_RANGE: RangeInclusive<f32> = 0.0..=2.0;
@@ -62,10 +72,50 @@ pub(crate) struct Performance {
     pub(crate) seed: u64,
     /// Each loop pass draws anew instead of repeating the first.
     pub(crate) vary_per_pass: bool,
+    pub(crate) chance: Chance,
     pub(crate) strum: Strum,
     pub(crate) flam: Flam,
     pub(crate) humanize: Humanize,
     pub(crate) velocity: Velocity,
+}
+
+/// Chance: each note plays with a chance, a chord's high or low tones first by the Skew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Chance {
+    pub(crate) enabled: bool,
+    /// Within [`CHANCE`].
+    pub(crate) chance: u8,
+    /// Within [`CHANCE_SKEW`].
+    pub(crate) skew: i8,
+    /// A chord's root always plays (named in the project's key).
+    pub(crate) protect_root: bool,
+}
+
+impl Default for Chance {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            chance: CHANCE_DEFAULT,
+            skew: 0,
+            protect_root: false,
+        }
+    }
+}
+
+impl Chance {
+    /// Every note would play: at 100 % no Skew lowers a tone's chance.
+    fn is_neutral(&self) -> bool {
+        !self.enabled || self.chance == 100
+    }
+
+    /// The chance a tone at `t` in its chord (0 the lowest, 1 the highest, 0.5 a single
+    /// note) plays: C - S x (2t - 1) x min(C, 1 - C), within [0, 1], so the mean over a
+    /// chord stays C while the Skew moves the chance from one end to the other.
+    pub(crate) fn probability(&self, t: f32) -> f32 {
+        let c = f32::from(self.chance) / 100.0;
+        let s = f32::from(self.skew) / 100.0;
+        (c - s * (2.0 * t - 1.0) * c.min(1.0 - c)).clamp(0.0, 1.0)
+    }
 }
 
 /// Strum: the tones of each chord start one after the other.
@@ -220,6 +270,7 @@ impl Performance {
             enabled: false,
             seed: xorshift::mix(clip_id),
             vary_per_pass: false,
+            chance: Chance::default(),
             strum: Strum::default(),
             flam: Flam::default(),
             humanize: Humanize::default(),
@@ -230,7 +281,8 @@ impl Performance {
     /// No note would change: the master switch is off, or every section is.
     pub(crate) fn is_neutral(&self) -> bool {
         !self.enabled
-            || (!self.strum.enabled
+            || (self.chance.is_neutral()
+                && !self.strum.enabled
                 && !self.flam.enabled
                 && !self.velocity.enabled
                 && self.humanize.is_neutral())
@@ -243,26 +295,45 @@ impl Performance {
             enabled,
             seed,
             vary_per_pass,
+            chance,
             strum,
             flam,
             humanize,
             velocity,
         } = self;
-        (enabled, seed, vary_per_pass, strum, flam, humanize).hash(hasher);
+        (enabled, seed, vary_per_pass, chance, strum, flam, humanize).hash(hasher);
         velocity.hash_into(hasher);
+    }
+
+    /// What the clip plays depends on the project's key: Protect root names chords in it.
+    /// The one rule for every cache and digest the key joins ([`Self::hash_key_into`]).
+    pub(crate) fn reads_key(&self) -> bool {
+        self.enabled && self.chance.enabled && self.chance.protect_root
+    }
+
+    /// Streams `key` into `hasher` when [`Self::reads_key`], nothing otherwise: a key change
+    /// rebuilds (or marks stale) only what plays a clip that reads it.
+    pub(crate) fn hash_key_into(&self, key: NoteKey, hasher: &mut impl Hasher) {
+        if self.reads_key() {
+            // As the chords read it: the tonic and the scale's pitch classes.
+            chord_key(key).hash(hasher);
+        }
     }
 }
 
 /// The notes `expanded` (one placement's [`crate::midi_clip::expand_notes`] of `written`
 /// over `segments`, its [`crate::midi_clip::content_segments`], in a window of `window_len`
 /// beats) play under `performance`: each section in the plan's fixed order, a section
-/// switched off passing its input through. Pure, so a clip placed twice performs alike.
+/// switched off passing its input through. `roots` marks each written note that is the root of
+/// its chord ([`root_flags`]); Protect root needs it, so `None` protects nothing. Pure, so a
+/// clip placed twice performs alike.
 pub(crate) fn perform(
     expanded: Vec<ExpandedNote>,
     written: &[MidiNote],
     segments: &[ContentSegment],
     window_len: f32,
     performance: &Performance,
+    roots: Option<&[bool]>,
 ) -> Vec<ExpandedNote> {
     if !performance.enabled {
         return expanded;
@@ -272,6 +343,7 @@ pub(crate) fn perform(
         segments,
         window_len,
     };
+    let expanded = chance(expanded, &dice, roots, &performance.chance);
     let expanded = strum(expanded, &edges, &performance.strum);
     let expanded = flam(expanded, &performance.flam);
     let expanded = humanize(expanded, &dice, &edges, &performance.humanize);
@@ -291,12 +363,15 @@ pub(crate) struct PlayedNote {
     pub(crate) tuning: Option<f32>,
 }
 
-/// What the piano roll's played view draws: each written note's [`PlayedNote`] and the notes
-/// the panel added.
+/// What the piano roll's played view draws: each written note's [`PlayedNote`], the notes
+/// Chance skipped and the notes the panel added.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PlayedNotes {
     /// By note id; a note that does not play has none.
     pub(crate) written: std::collections::HashMap<u64, PlayedNote>,
+    /// The ids of the notes in the window that Chance skipped; a note outside the window is
+    /// neither here nor in `written`.
+    pub(crate) skipped: std::collections::HashSet<u64>,
     pub(crate) added: Vec<AddedNote>,
 }
 
@@ -304,6 +379,11 @@ impl PlayedNotes {
     /// How the written note `id` first plays.
     pub(crate) fn get(&self, id: &u64) -> Option<&PlayedNote> {
         self.written.get(id)
+    }
+
+    /// Whether Chance skipped the written note `id` in the shown pass.
+    pub(crate) fn is_skipped(&self, id: &u64) -> bool {
+        self.skipped.contains(id)
     }
 }
 
@@ -326,6 +406,8 @@ enum Draw {
     ReleaseVelocity,
     Pan,
     Tuning,
+    /// Last, so the kinds before it keep their draws.
+    Chance,
 }
 
 /// The clip's seeded randomness. A note's draws key on its content, not its id (ids are
@@ -387,6 +469,11 @@ impl Dice {
         ]);
         // The top 24 bits, exact in an f32: [0, 2) less 1.
         (bits >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+    }
+
+    /// [`Self::value`] mapped to [0, 1) (exactly: both steps are exact in an f32).
+    fn unit(&self, n: &ExpandedNote, kind: Draw, step: u32) -> f32 {
+        (self.value(n, kind, step) + 1.0) * 0.5
     }
 }
 
@@ -464,6 +551,133 @@ pub(crate) fn chords(notes: &[ExpandedNote]) -> Chords {
         order[w[0]..w[1]].sort_by_key(|&i| notes[i].note);
     }
     Chords { order, bounds }
+}
+
+/// Chance: each tone plays when its draw is under its [`Chance::probability`], `t` its place
+/// among its chord's tones low to high; a skipped note is removed. With Protect root on, a
+/// note `roots` marks always plays.
+fn chance(
+    expanded: Vec<ExpandedNote>,
+    dice: &Dice,
+    roots: Option<&[bool]>,
+    section: &Chance,
+) -> Vec<ExpandedNote> {
+    if section.is_neutral() {
+        return expanded;
+    }
+    let mut plays = vec![false; expanded.len()];
+    for tones in chords(&expanded).iter() {
+        let last = tones.len().saturating_sub(1);
+        for (k, &i) in tones.iter().enumerate() {
+            let n = &expanded[i];
+            let t = if last == 0 {
+                0.5
+            } else {
+                k as f32 / last as f32
+            };
+            let protected = section.protect_root
+                && roots.is_some_and(|r| r.get(n.source).copied().unwrap_or(false));
+            plays[i] = protected || dice.unit(n, Draw::Chance, 0) < section.probability(t);
+        }
+    }
+    expanded
+        .into_iter()
+        .zip(plays)
+        .filter_map(|(n, plays)| plays.then_some(n))
+        .collect()
+}
+
+/// The project's key as `crates/chords` reads one: its tonic and its scale's pitch classes.
+pub(crate) fn chord_key((root, scale): NoteKey) -> ::chords::Key {
+    let degrees = scale.intervals().iter().fold(0, |mask, &i| {
+        mask | 1 << (i32::from(root) + i).rem_euclid(12)
+    });
+    ::chords::Key::new(root, degrees)
+}
+
+// Tests: how many chords this thread named for Protect root.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHORDS_NAMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether each written note (indexed as `written`) is the root of its chord: the notes
+/// grouped by [`chords`]'s rule over their written starts (a group never crossing a loop
+/// marker, as a pass never does), each group of two or more named by `identify` in `key`,
+/// its notes whose `role_of` is the root marked. A single note is its own root.
+pub(crate) fn root_flags(
+    written: &[MidiNote],
+    region: Option<LoopRegion>,
+    key: ::chords::Key,
+) -> Vec<bool> {
+    // Which stretch of the clip a start lies in: the intro, the loop, after the loop.
+    let zone = |start: f32| match region {
+        Some(r) if start >= r.end => 2,
+        Some(r) if start >= r.start => 1,
+        _ => 0,
+    };
+    let as_expanded: Vec<ExpandedNote> = written
+        .iter()
+        .enumerate()
+        .map(|(i, n)| ExpandedNote {
+            note: n.note,
+            offset: n.start_beat,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+            release_velocity: n.release_velocity,
+            expressions: Default::default(),
+            curves: Default::default(),
+            source: i,
+            pass: zone(n.start_beat),
+            added: false,
+        })
+        .collect();
+    let mut flags = vec![true; written.len()];
+    let mut pitches = Vec::new();
+    for tones in chords(&as_expanded).iter().filter(|t| t.len() > 1) {
+        pitches.clear();
+        pitches.extend(tones.iter().map(|&i| written[i].note));
+        #[cfg(test)]
+        CHORDS_NAMED.with(|c| c.set(c.get() + 1));
+        let reading = ::chords::identify(&pitches, Some(key), ::chords::Options::default());
+        for &i in tones {
+            flags[i] =
+                reading.is_some_and(|r| r.chord.role_of(written[i].note) == ::chords::Role::Root);
+        }
+    }
+    flags
+}
+
+/// A clip's [`root_flags`], kept between builds (`MidiClip::root_flags`) so a chord is named
+/// once however many passes and placements play it, and named again only when the notes,
+/// the loop markers or the key change. Behind a `Mutex` because every reader of a clip holds
+/// it by shared reference; only the GUI thread takes it.
+#[derive(Default)]
+pub(crate) struct RootCache(Mutex<Option<(RootKey, Arc<[bool]>)>>);
+
+/// What [`root_flags`] are built from: the notes' generation, both loop markers' bits and
+/// the key.
+pub(crate) type RootKey = (u64, u32, u32, ::chords::Key);
+
+impl Clone for RootCache {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(self.0.lock_ignore_poison().clone()))
+    }
+}
+
+impl RootCache {
+    /// The flags for `key`, built by `build` only when the kept ones are for another key.
+    pub(crate) fn get(&self, key: RootKey, build: impl FnOnce() -> Vec<bool>) -> Arc<[bool]> {
+        let mut kept = self.0.lock_ignore_poison();
+        match &*kept {
+            Some((k, flags)) if *k == key => flags.clone(),
+            _ => {
+                let flags: Arc<[bool]> = build().into();
+                *kept = Some((key, flags.clone()));
+                flags
+            }
+        }
+    }
 }
 
 /// Strum: in each chord of two or more tones, the k-th tone in strum order (from 0) starts

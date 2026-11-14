@@ -1004,7 +1004,13 @@ pub(crate) fn pill_row(
 /// borders, so an ordinary `ui.checkbox` picked up the accent on its
 /// text as an unwanted side effect. Reported live, not specific to one
 /// panel -- every checkbox in every plugin panel goes through this now.
+///
+/// An empty `label` is the box alone (its caption drawn elsewhere): egui's empty-text
+/// checkbox would still lay out an empty galley.
 pub(crate) fn checkbox_ui(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Response {
+    if label.is_empty() {
+        return ui.add(egui::Checkbox::without_text(checked)); // not a pill: the house neutral checkbox itself
+    }
     let neutral = ui.visuals().widgets.noninteractive.fg_stroke.color;
     ui.checkbox(checked, egui::RichText::new(label).color(neutral)) // not a pill: the house neutral checkbox itself
 }

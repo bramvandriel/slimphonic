@@ -3,7 +3,7 @@
 //! which also rebuilds while a take, a Groovebox Play or a song pattern runs).
 
 use crate::audio::CurvedNote;
-use crate::midi_clip::MidiClip;
+use crate::midi_clip::{MidiClip, NoteKey};
 use crate::midi_performance::PlayedNotes;
 use crate::MidiClipInstance;
 use std::cell::RefCell;
@@ -29,7 +29,8 @@ pub(crate) struct PerformedNotes {
 }
 
 struct PlayedView {
-    /// The clip's `expansion_key`, the pass and the bar length it was built for.
+    /// The clip's `expansion_key` (the project's key in it while the clip reads it), the pass
+    /// and the bar length it was built for.
     key: u64,
     notes: PlayedNotes,
 }
@@ -46,21 +47,22 @@ impl PerformedNotes {
         &mut self,
         shown: impl Iterator<Item = (&'a MidiClip, u32)>,
         beats_per_bar: f32,
+        key: NoteKey,
     ) {
         let mut kept = HashMap::new();
         for (clip, pass) in shown {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            clip.expansion_key(&mut hasher);
+            clip.expansion_key(key, &mut hasher);
             (pass, beats_per_bar.to_bits()).hash(&mut hasher);
-            let key = hasher.finish();
+            let view_key = hasher.finish();
             let view = match self.played_views.remove(&clip.id) {
-                Some(view) if view.key == key => view,
+                Some(view) if view.key == view_key => view,
                 _ => {
                     #[cfg(test)]
                     PLAYED_VIEW_BUILDS.with(|b| b.set(b.get() + 1));
                     PlayedView {
-                        key,
-                        notes: crate::played_notes(clip, beats_per_bar, pass),
+                        key: view_key,
+                        notes: crate::played_notes(clip, beats_per_bar, pass, key),
                     }
                 }
             };
@@ -103,17 +105,18 @@ impl PlacementBuild<'_> {
         instance: &MidiClipInstance,
         midi_library: &[MidiClip],
         beats_per_bar: f32,
+        note_key: NoteKey,
     ) -> &[CurvedNote] {
         let key = (
             instance.id,
-            placement_key(instance, midi_library, beats_per_bar),
+            placement_key(instance, midi_library, beats_per_bar, note_key),
         );
         let memo = self.memo;
         self.used.entry(key).or_insert_with(|| {
             memo.borrow_mut().remove(&key).unwrap_or_else(|| {
                 #[cfg(test)]
                 PLACEMENT_PERFORMS.with(|b| b.set(b.get() + 1));
-                crate::instance_performed_notes(instance, midi_library, beats_per_bar)
+                crate::instance_performed_notes(instance, midi_library, beats_per_bar, note_key)
             })
         })
     }
@@ -124,18 +127,20 @@ impl PlacementBuild<'_> {
 }
 
 /// Everything a placement's performed notes are built from besides its id: the clip it
-/// places, its start, trim and length, the bar length, and the clip's `expansion_key`.
+/// places, its start, trim and length, the bar length, and the clip's `expansion_key` (with
+/// the project's `key` while the clip reads it).
 fn placement_key(
     instance: &MidiClipInstance,
     midi_library: &[MidiClip],
     beats_per_bar: f32,
+    key: NoteKey,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     instance.midi_id.hash(&mut hasher);
     instance.placement.hash_into(&mut hasher);
     beats_per_bar.to_bits().hash(&mut hasher);
     match midi_library.iter().find(|c| c.id == instance.midi_id) {
-        Some(clip) => clip.expansion_key(&mut hasher),
+        Some(clip) => clip.expansion_key(key, &mut hasher),
         None => u8::MAX.hash(&mut hasher),
     }
     hasher.finish()

@@ -196,6 +196,7 @@ impl SlimphonicApp {
                 })
                 .map(|c| (c, pass_of(c))),
             meter.bar_beats(),
+            self.key,
         );
         let performed = &self.performed;
 

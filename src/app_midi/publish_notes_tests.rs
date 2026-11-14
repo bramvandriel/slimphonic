@@ -308,7 +308,7 @@ fn a_neutral_clip_publishes_the_written_notes_bit_for_bit() {
         app.midi_library[0].performance.velocity.enabled = velocity;
         app.midi_library[0].performance.velocity.range = 0.0;
         let inst = &app.tracks[idx].midi_instances[0];
-        let performed = crate::instance_performed_notes(inst, &app.midi_library, 4.0);
+        let performed = crate::instance_performed_notes(inst, &app.midi_library, 4.0, app.key);
         assert_eq!(
             performed,
             crate::instance_curved_notes(inst, &app.midi_library, 4.0),
@@ -546,4 +546,27 @@ fn the_song_build_holds_the_grace_notes_and_the_views_do_not() {
         vec![1.0, 2.0],
         "the lane and the ghost notes show what is written"
     );
+}
+
+#[test]
+fn a_key_change_republishes_a_clip_that_protects_roots_and_no_other() {
+    for protects in [true, false] {
+        let (mut app, _) = one_track(&[0.0, 0.0, 0.0]);
+        let chance = &mut app.midi_library[0].performance;
+        chance.enabled = true;
+        chance.chance.enabled = true;
+        chance.chance.chance = 50;
+        chance.chance.protect_root = protects;
+        app.publish_midi_notes(4.0);
+        let (first, performs) = (builds(), placement_performs());
+        app.key = (0, crate::computer_keyboard::KeyboardScale::Major);
+        app.publish_midi_notes(4.0);
+        let rebuilt = usize::from(protects);
+        assert_eq!(builds() - first, rebuilt, "protects roots: {protects}");
+        assert_eq!(
+            placement_performs() - performs,
+            rebuilt,
+            "protects roots: {protects}"
+        );
+    }
 }

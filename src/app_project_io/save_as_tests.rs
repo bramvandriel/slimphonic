@@ -879,8 +879,12 @@ fn a_clip_whose_notes_were_drawn_out_of_order_performs_bit_identically_after_sav
         let played = |app: &SlimphonicApp| {
             let track = app.tracks.iter().find(|t| !t.midi_instances.is_empty());
             let instance = &track.unwrap().midi_instances[0];
-            let mut notes =
-                crate::instance_performed_notes(instance, &app.midi_library, app.bar_beats());
+            let mut notes = crate::instance_performed_notes(
+                instance,
+                &app.midi_library,
+                app.bar_beats(),
+                app.key,
+            );
             // The loader stores the notes in the file's order; the set is what plays.
             notes.sort_by(|a, b| a.note.start_beat.total_cmp(&b.note.start_beat));
             notes
@@ -1010,5 +1014,38 @@ fn flam_values_survive_save_and_reopen_and_out_of_range_ones_warn_and_clamp() {
         }
         let f = back.midi_library[0].performance.flam;
         assert_eq!((f.enabled, f.time, f.level, f.above), (true, 4, 90, 127));
+    });
+}
+
+#[test]
+fn chance_values_survive_save_and_reopen_and_out_of_range_ones_warn_and_clamp() {
+    crate::settings::with_temp_config_home(|| {
+        let (app, dir) = saved_with_performance("performance_chance", |clip| {
+            let c = &mut clip.performance.chance;
+            (c.enabled, c.chance, c.skew, c.protect_root) = (true, 35, -40, true);
+        });
+        let (back, msg) = reopened(&dir);
+        assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+        assert_eq!(
+            back.midi_library[0].performance,
+            app.midi_library[0].performance
+        );
+
+        let mut file = project::read(&dir.0).unwrap();
+        let chance = &mut file.midi_library[0].performance.as_mut().unwrap().chance;
+        (chance.chance, chance.skew) = (150, -300);
+        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
+        let (back, msg) = reopened(&dir);
+        for needle in [
+            "Chance chance 150 clamped to 100",
+            "Chance skew -300 clamped to -100",
+        ] {
+            assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
+        }
+        let c = back.midi_library[0].performance.chance;
+        assert_eq!(
+            (c.enabled, c.chance, c.skew, c.protect_root),
+            (true, 100, -100, true)
+        );
     });
 }

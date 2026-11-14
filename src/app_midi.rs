@@ -349,7 +349,7 @@ impl SlimphonicApp {
                 (inst.id, inst.midi_id).hash(&mut source);
                 inst.placement.hash_into(&mut source);
                 match self.midi_library.iter().find(|c| c.id == inst.midi_id) {
-                    Some(clip) => clip.expansion_key(&mut source),
+                    Some(clip) => clip.expansion_key(self.key, &mut source),
                     None => u8::MAX.hash(&mut source),
                 }
             }
@@ -387,7 +387,12 @@ impl SlimphonicApp {
             }
             let mut notes = Vec::new();
             for inst in &track.midi_instances {
-                notes.extend_from_slice(placements.notes(inst, &self.midi_library, beats_per_bar));
+                notes.extend_from_slice(placements.notes(
+                    inst,
+                    &self.midi_library,
+                    beats_per_bar,
+                    self.key,
+                ));
             }
             for id in destination {
                 by_destination

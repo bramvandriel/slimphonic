@@ -3,6 +3,7 @@
 //! (the grace notes, their edges, how Humanize moves them).
 
 use super::*;
+use crate::computer_keyboard::DEFAULT_KEY;
 use crate::midi_clip::{
     content_segments, expand_notes, ExpressionPoint, LoopRegion, NoteExpression,
     DEFAULT_RELEASE_VELOCITY,
@@ -17,7 +18,7 @@ fn perform_over(
     performance: &Performance,
 ) -> Vec<ExpandedNote> {
     let segments = content_segments(0.0, window, None);
-    perform(expanded, written, &segments, window, performance)
+    perform(expanded, written, &segments, window, performance, None)
 }
 
 /// `written` expanded and performed as a placement from content beat 0 over `window` beats
@@ -30,7 +31,7 @@ fn played(
 ) -> Vec<ExpandedNote> {
     let expanded = expand_notes(written, 0.0, window, region);
     let segments = content_segments(0.0, window, region);
-    perform(expanded, written, &segments, window, performance)
+    perform(expanded, written, &segments, window, performance, None)
 }
 
 fn note(start_beat: f32, velocity: u8) -> MidiNote {
@@ -395,7 +396,7 @@ fn the_played_notes_of_a_neutral_clip_are_the_written_ones() {
     master_on.enabled = true;
     for performance in [Performance::new(9), master_on] {
         let clip = phrase_clip(performance);
-        let played = crate::played_notes(&clip, 4.0, 0);
+        let played = crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY);
         assert_eq!(played.written.len(), clip.notes.len());
         assert!(played.added.is_empty());
         for n in clip.notes.iter() {
@@ -417,7 +418,7 @@ fn the_played_notes_of_a_neutral_clip_are_the_written_ones() {
 fn with_humanize_timing_on_a_notes_played_start_moves_and_stays_its_written_notes() {
     let timing = *HUMANIZE_TIMING.end();
     let clip = phrase_clip(humanize_on(3, [timing, 0, 0, 0, 0, 0]));
-    let played = crate::played_notes(&clip, 4.0, 0);
+    let played = crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY);
     let most = f32::from(timing) / 100.0 * QUARTER_STEP;
     let mut moved = 0;
     for n in clip.notes.iter() {
@@ -434,15 +435,15 @@ fn with_vary_per_pass_on_pass_one_plays_differently_from_pass_zero() {
     let mut performance = every_amount_at_its_maximum(5);
     let clip = phrase_clip(performance.clone());
     assert_eq!(
-        crate::played_notes(&clip, 4.0, 0),
-        crate::played_notes(&clip, 4.0, 1),
+        crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY),
+        crate::played_notes(&clip, 4.0, 1, DEFAULT_KEY),
         "with Vary per pass off every pass plays as the first"
     );
     performance.vary_per_pass = true;
     let clip = phrase_clip(performance);
     assert_ne!(
-        crate::played_notes(&clip, 4.0, 0),
-        crate::played_notes(&clip, 4.0, 1)
+        crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY),
+        crate::played_notes(&clip, 4.0, 1, DEFAULT_KEY)
     );
 }
 
@@ -450,7 +451,7 @@ fn with_vary_per_pass_on_pass_one_plays_differently_from_pass_zero() {
 fn a_note_after_the_loop_end_has_no_played_note() {
     let mut clip = phrase_clip(every_amount_at_its_maximum(7));
     clip.loop_end = 4.0;
-    let played = crate::played_notes(&clip, 4.0, 0);
+    let played = crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY);
     for n in clip.notes.iter() {
         assert_eq!(
             played.written.contains_key(&n.id),
@@ -471,7 +472,7 @@ fn a_played_view_is_built_once_until_its_clip_or_its_pass_changes() {
     let mut clip = phrase_clip(every_amount_at_its_maximum(11));
     let first = played_view_builds();
     for _ in 0..5 {
-        cache.refresh_played_views([(&clip, 0)].into_iter(), 4.0);
+        cache.refresh_played_views([(&clip, 0)].into_iter(), 4.0, DEFAULT_KEY);
     }
     assert_eq!(
         played_view_builds() - first,
@@ -480,15 +481,15 @@ fn a_played_view_is_built_once_until_its_clip_or_its_pass_changes() {
     );
     assert_eq!(
         cache.played_view(clip.id),
-        Some(&crate::played_notes(&clip, 4.0, 0))
+        Some(&crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY))
     );
-    cache.refresh_played_views([(&clip, 1)].into_iter(), 4.0);
+    cache.refresh_played_views([(&clip, 1)].into_iter(), 4.0, DEFAULT_KEY);
     assert_eq!(played_view_builds() - first, 2, "a new pass builds");
     clip.performance.seed = 12;
-    cache.refresh_played_views([(&clip, 1)].into_iter(), 4.0);
-    cache.refresh_played_views([(&clip, 1)].into_iter(), 4.0);
+    cache.refresh_played_views([(&clip, 1)].into_iter(), 4.0, DEFAULT_KEY);
+    cache.refresh_played_views([(&clip, 1)].into_iter(), 4.0, DEFAULT_KEY);
     assert_eq!(played_view_builds() - first, 3, "a new seed builds once");
-    cache.refresh_played_views(std::iter::empty(), 4.0);
+    cache.refresh_played_views(std::iter::empty(), 4.0, DEFAULT_KEY);
     assert_eq!(cache.played_view(clip.id), None, "a closed view is dropped");
 }
 
@@ -700,7 +701,7 @@ fn the_played_view_shows_a_strummed_tone_where_it_plays() {
         n.id = i as u64 + 1;
     }
     clip.performance = strum_on(StrumDirection::Down, 20);
-    let played = crate::played_notes(&clip, 4.0, 0);
+    let played = crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY);
     let step = 0.2 * QUARTER_STEP;
     // Down: 67 first, 60 last.
     assert_starts(
@@ -892,7 +893,7 @@ fn the_velocity_section_moves_grace_notes_around_the_written_notes_mean() {
 fn the_played_notes_list_the_grace_notes_as_added() {
     let mut clip = phrase_clip(flam_on(12, 50, 0));
     clip.loop_end = 0.0;
-    let played = crate::played_notes(&clip, 4.0, 0);
+    let played = crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY);
     // Every note but the one at beat 0, each before its written note's played start.
     assert_eq!(played.added.len(), clip.notes.len() - 1);
     for a in &played.added {
@@ -923,5 +924,306 @@ fn flam_and_humanize_over_5000_notes_and_8_passes_keep_each_grace_note_directly_
         assert!(!n.added && (n.source, n.pass) == (g.source, g.pass));
         // f32 rounding at offsets near 5,000 beats is under 1e-3.
         assert!(g.offset + g.length_beats <= n.offset + 1e-3);
+    }
+}
+
+/// Chance on at `chance` % and `skew`, Protect root as given, every other section off.
+fn chance_on(chance: u8, skew: i8, protect_root: bool) -> Performance {
+    let mut p = Performance::new(21);
+    p.enabled = true;
+    p.chance = Chance {
+        enabled: true,
+        chance,
+        skew,
+        protect_root,
+    };
+    p
+}
+
+/// `written` performed as [`played`] does, with each note's root flag in the default key.
+fn played_with_roots(
+    written: &[MidiNote],
+    window: f32,
+    region: Option<LoopRegion>,
+    performance: &Performance,
+) -> Vec<ExpandedNote> {
+    let roots = root_flags(written, region, chord_key(DEFAULT_KEY));
+    let expanded = expand_notes(written, 0.0, window, region);
+    let segments = content_segments(0.0, window, region);
+    perform(
+        expanded,
+        written,
+        &segments,
+        window,
+        performance,
+        Some(&roots),
+    )
+}
+
+/// `count` chords of `pitches`, one a beat apart, each tone half a beat long.
+fn repeated_chord(pitches: &[u8], count: usize) -> Vec<MidiNote> {
+    (0..count)
+        .flat_map(|i| pitches.iter().map(move |&p| pitched(p, i as f32, 0.5)))
+        .collect()
+}
+
+/// The pitches that play, chord by chord (by written start), lowest first.
+fn playing_pitches(out: &[ExpandedNote], count: usize) -> Vec<Vec<u8>> {
+    (0..count)
+        .map(|i| {
+            let mut pitches: Vec<u8> = out
+                .iter()
+                .filter(|n| !n.added && (n.offset - i as f32).abs() < 0.2)
+                .map(|n| n.note)
+                .collect();
+            pitches.sort_unstable();
+            pitches
+        })
+        .collect()
+}
+
+#[test]
+fn at_chance_100_every_note_plays_and_at_0_none_at_skew_minus_100_0_and_plus_100() {
+    let notes = repeated_chord(&[48, 60, 64, 67], 32);
+    for skew in [-100, 0, 100] {
+        let all = played(&notes, 32.0, None, &chance_on(100, skew, false));
+        assert_eq!(all.len(), notes.len(), "Skew {skew}");
+        let none = played(&notes, 32.0, None, &chance_on(0, skew, false));
+        assert!(none.is_empty(), "Skew {skew}");
+    }
+}
+
+#[test]
+fn at_chance_50_and_skew_plus_100_the_lowest_tone_plays_and_the_highest_never_and_minus_100_the_reverse(
+) {
+    let count = 64;
+    let notes = repeated_chord(&[48, 60, 64, 67], count);
+    for (skew, kept, dropped) in [(100, 48, 67), (-100, 67, 48)] {
+        let out = played(&notes, count as f32, None, &chance_on(50, skew, false));
+        for (i, chord) in playing_pitches(&out, count).iter().enumerate() {
+            assert!(chord.contains(&kept), "Skew {skew}, chord {i}: {chord:?}");
+            assert!(
+                !chord.contains(&dropped),
+                "Skew {skew}, chord {i}: {chord:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn at_chance_50_and_skew_0_about_half_of_2000_single_notes_play_and_the_same_on_every_build() {
+    let notes: Vec<MidiNote> = (0..2000).map(|i| pitched(60, i as f32, 0.5)).collect();
+    let p = chance_on(50, 0, false);
+    let first = played(&notes, 2000.0, None, &p);
+    assert!(
+        (900..=1100).contains(&first.len()),
+        "{} of 2000 played",
+        first.len()
+    );
+    for _ in 0..5 {
+        assert_eq!(played(&notes, 2000.0, None, &p), first);
+    }
+}
+
+#[test]
+fn the_mean_chance_over_a_three_tone_chord_stays_the_chance_at_skew_50() {
+    for c in 0..=100u8 {
+        let section = Chance {
+            enabled: true,
+            chance: c,
+            skew: 50,
+            protect_root: false,
+        };
+        let mean = [0.0, 0.5, 1.0]
+            .iter()
+            .map(|&t| section.probability(t))
+            .sum::<f32>()
+            / 3.0;
+        assert!((mean - f32::from(c) / 100.0).abs() < 1e-6, "{c}: {mean}");
+    }
+}
+
+#[test]
+fn with_protect_root_on_the_root_of_c_e_g_always_plays_at_chance_0_and_the_other_tones_never() {
+    let notes = repeated_chord(&[60, 64, 67], 16);
+    let out = played_with_roots(&notes, 16.0, None, &chance_on(0, 0, true));
+    assert!(playing_pitches(&out, 16).iter().all(|c| c == &[60]));
+}
+
+#[test]
+fn an_inversions_root_is_the_protected_tone() {
+    // E-G-C: a C major chord over E.
+    let notes = repeated_chord(&[64, 67, 72], 16);
+    let out = played_with_roots(&notes, 16.0, None, &chance_on(0, 0, true));
+    assert!(playing_pitches(&out, 16).iter().all(|c| c == &[72]));
+}
+
+#[test]
+fn with_vary_per_pass_on_two_passes_skip_differently_and_with_it_off_alike() {
+    let notes = phrase();
+    let region = LoopRegion::new(0.0, 8.0);
+    let sources_in_pass = |out: &[ExpandedNote], pass: u32| -> Vec<usize> {
+        out.iter()
+            .filter(|n| n.pass == pass)
+            .map(|n| n.source)
+            .collect()
+    };
+    let mut p = chance_on(50, 0, false);
+    let out = played(&notes, 16.0, region, &p);
+    assert_eq!(sources_in_pass(&out, 0), sources_in_pass(&out, 1));
+    p.vary_per_pass = true;
+    let out = played(&notes, 16.0, region, &p);
+    assert_ne!(sources_in_pass(&out, 0), sources_in_pass(&out, 1));
+}
+
+#[test]
+fn strum_after_chance_strums_only_the_surviving_tones() {
+    let count = 32;
+    let notes = repeated_chord(&[48, 60, 64, 67, 72], count);
+    let mut p = chance_on(50, 0, false);
+    p.strum = Strum {
+        enabled: true,
+        direction: StrumDirection::Up,
+        speed: 10,
+    };
+    let step = 0.1 * QUARTER_STEP;
+    let out = played(&notes, count as f32, None, &p);
+    let mut gaps = 0;
+    for i in 0..count {
+        let mut tones: Vec<&ExpandedNote> = out
+            .iter()
+            .filter(|n| (n.offset - i as f32).abs() < 0.2)
+            .collect();
+        tones.sort_by_key(|n| n.note);
+        gaps += usize::from(tones.len() < 5);
+        // The k-th survivor, not the k-th written tone, starts k steps late.
+        for (k, n) in tones.iter().enumerate() {
+            let expected = i as f32 + k as f32 * step;
+            assert!((n.offset - expected).abs() < 1e-5, "chord {i}: {tones:?}");
+        }
+    }
+    assert!(gaps > 0, "Chance skipped some tones");
+}
+
+#[test]
+fn velocitys_centre_ignores_what_chance_skipped() {
+    // Loud low tones, soft high ones: Skew +100 keeps the loud ones, raising their mean.
+    let mut notes = repeated_chord(&[48, 72], 16);
+    for n in &mut notes {
+        n.velocity = if n.note == 48 { 120 } else { 20 };
+    }
+    let mut p = chance_on(50, 100, false);
+    p.velocity = Velocity {
+        enabled: true,
+        range: 0.0,
+        offset: 0,
+        centre: None,
+    };
+    let out = played(&notes, 16.0, None, &p);
+    assert_eq!(out.len(), 16, "only the low tones play");
+    assert!(
+        out.iter().all(|n| n.velocity == 70),
+        "the mean of all written notes"
+    );
+}
+
+#[test]
+fn a_skipped_notes_grace_note_is_not_added() {
+    let notes: Vec<MidiNote> = (1..=200).map(|i| pitched(60, i as f32, 0.5)).collect();
+    let mut p = chance_on(50, 0, false);
+    p.flam = flam_on(20, 50, 0).flam;
+    let out = played(&notes, 201.0, None, &p);
+    let (graces, playing): (Vec<&ExpandedNote>, Vec<&ExpandedNote>) =
+        out.iter().partition(|n| n.added);
+    assert!(playing.len() < notes.len(), "Chance skipped some notes");
+    assert_eq!(
+        graces.len(),
+        playing.len(),
+        "one grace note per note that plays"
+    );
+    for g in graces {
+        assert!(playing.iter().any(|n| n.source == g.source));
+    }
+}
+
+#[test]
+fn a_note_chance_skipped_is_listed_as_skipped_and_one_after_the_loop_end_is_neither() {
+    let mut clip = phrase_clip(chance_on(0, 0, false));
+    clip.loop_end = 4.0;
+    let played = crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY);
+    assert!(played.written.is_empty());
+    for n in clip.notes.iter() {
+        assert_eq!(
+            played.is_skipped(&n.id),
+            n.start_beat < 4.0,
+            "the note at {}",
+            n.start_beat
+        );
+    }
+}
+
+fn chords_named() -> usize {
+    CHORDS_NAMED.with(|c| c.get())
+}
+
+#[test]
+fn chords_over_5000_notes_and_64_passes_are_named_once_each_until_a_note_edit_or_a_key_change() {
+    const CHORDS: usize = 1250;
+    let mut clip = crate::midi_clip::MidiClip::new(5, "Chords".to_string());
+    // 1,250 four-tone chords, half a beat apart, ids unique.
+    clip.notes = (0..CHORDS)
+        .flat_map(|i| {
+            [60u8, 64, 67, 70].map(|p| MidiNote {
+                id: (i * 4) as u64 + u64::from(p),
+                ..pitched(p, i as f32 * 0.5, 0.25)
+            })
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let period = CHORDS as f32 * 0.5;
+    clip.loop_end = period;
+    clip.performance = chance_on(50, 0, true);
+    clip.performance.vary_per_pass = true;
+    let build = |clip: &crate::midi_clip::MidiClip, key| {
+        crate::performed_curved_notes(clip, 0.0, 64.0 * period, clip.loop_region(), 0, 0.0, key);
+        for pass in 0..3 {
+            crate::played_notes(clip, 4.0, pass, key);
+        }
+    };
+    let first = chords_named();
+    build(&clip, DEFAULT_KEY);
+    build(&clip, DEFAULT_KEY);
+    assert_eq!(chords_named() - first, CHORDS, "each chord once");
+    clip.notes[0].velocity = 90;
+    build(&clip, DEFAULT_KEY);
+    assert_eq!(
+        chords_named() - first,
+        2 * CHORDS,
+        "again after a note edit"
+    );
+    let c_major = (0, crate::computer_keyboard::KeyboardScale::Major);
+    build(&clip, c_major);
+    build(&clip, c_major);
+    assert_eq!(
+        chords_named() - first,
+        3 * CHORDS,
+        "again after a key change"
+    );
+}
+
+#[test]
+fn a_played_view_is_rebuilt_for_a_key_change_only_while_its_clip_protects_roots() {
+    let c_major = (0, crate::computer_keyboard::KeyboardScale::Major);
+    for protects in [true, false] {
+        let mut cache = crate::app_state::PerformedNotes::new();
+        let clip = phrase_clip(chance_on(50, 0, protects));
+        cache.refresh_played_views([(&clip, 0)].into_iter(), 4.0, DEFAULT_KEY);
+        let first = played_view_builds();
+        cache.refresh_played_views([(&clip, 0)].into_iter(), 4.0, c_major);
+        assert_eq!(
+            played_view_builds() - first,
+            usize::from(protects),
+            "protects roots: {protects}"
+        );
     }
 }

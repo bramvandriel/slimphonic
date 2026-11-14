@@ -66,6 +66,8 @@ physmod_core = { path = "crates/physmod_core" }
 # The Triadic Synth's chaos generators: the panel's XY scopes animate the
 # same generators the plugin plays, at a reference note.
 chaos_osc = { path = "crates/chaos_osc" }
+# The performance panel's Protect root names chords (midi_performance.rs).
+chords = { path = "crates/chords" }
 
 # Linux only: x11rb embeds a CLAP plugin's native GUI (src/embedded_gui.rs);
 # libc (direct SCHED_FIFO) and zbus (RealtimeKit over D-Bus) raise the

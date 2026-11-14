@@ -1149,7 +1149,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         }
         let velocity = played_note.map_or(n.velocity, |p| p.velocity);
         let selected = selected_notes.contains(&n.id);
-        grid_painter.rect_filled(shapes.fill, 2.0, note_fill(n.note, velocity));
+        // A note Chance skipped is its outline alone: it does not play.
+        if !played.is_some_and(|p| p.is_skipped(&n.id)) {
+            grid_painter.rect_filled(shapes.fill, 2.0, note_fill(n.note, velocity));
+        }
         let stroke_color = if selected {
             crate::theme::palette().selection_stroke
         } else {

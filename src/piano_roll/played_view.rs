@@ -1,7 +1,8 @@
 //! The note grid's played view: with the performance panel changing a clip's notes, each
 //! note's outline stays where it is written and its fill moves to where it plays
-//! (`midi_performance::PlayedNote`, built by the caller); a note the panel added is a fill
-//! alone, half transparent. Hit-testing never reads it.
+//! (`midi_performance::PlayedNote`, built by the caller); a note Chance skipped is its outline
+//! alone; a note the panel added is a fill alone, half transparent. Hit-testing never reads
+//! it.
 
 use crate::midi_clip::{ExpressionValues, MidiNote};
 use crate::midi_performance::PlayedNote;

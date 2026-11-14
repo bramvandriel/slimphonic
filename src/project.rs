@@ -16,7 +16,7 @@ use crate::midi_generator::schrittmacher::{
 };
 use crate::midi_generator::{steps, Generator, Phase};
 use crate::midi_performance::{
-    self, Flam, Humanize, MidiEffects, Performance, Strum, StrumDirection, Velocity,
+    self, Chance, Flam, Humanize, MidiEffects, Performance, Strum, StrumDirection, Velocity,
 };
 
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -683,12 +683,44 @@ pub struct PerformanceData {
     pub seed: u64,
     pub vary_per_pass: bool,
     #[serde(default)]
+    pub chance: ChanceData,
+    #[serde(default)]
     pub strum: StrumData,
     #[serde(default)]
     pub flam: FlamData,
     #[serde(default)]
     pub humanize: HumanizeData,
     pub velocity: VelocityData,
+}
+
+/// Mirrors `midi_performance::Chance`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct ChanceData {
+    pub enabled: bool,
+    pub chance: i32,
+    pub skew: i32,
+    pub protect_root: bool,
+}
+
+impl Default for ChanceData {
+    fn default() -> Self {
+        chance_to_data(Chance::default())
+    }
+}
+
+fn chance_to_data(c: Chance) -> ChanceData {
+    let Chance {
+        enabled,
+        chance,
+        skew,
+        protect_root,
+    } = c;
+    ChanceData {
+        enabled,
+        chance: chance.into(),
+        skew: skew.into(),
+        protect_root,
+    }
 }
 
 /// Mirrors `midi_performance::Strum`; the direction by its `StrumDirection::id`.
@@ -1784,6 +1816,7 @@ pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
         enabled: p.enabled,
         seed: p.seed,
         vary_per_pass: p.vary_per_pass,
+        chance: chance_to_data(p.chance),
         strum: strum_to_data(p.strum),
         flam: flam_to_data(p.flam),
         humanize: HumanizeData {
@@ -1855,6 +1888,24 @@ pub(crate) fn performance_from_data(
             warnings,
         ),
     };
+    let chance_what = |value: &str| format!("MIDI clip {clip:?}: Chance {value}");
+    let c = d.chance;
+    let chance = Chance {
+        enabled: c.enabled,
+        chance: int_in(
+            c.chance,
+            midi_performance::CHANCE,
+            &chance_what("chance"),
+            warnings,
+        ),
+        skew: int_in(
+            c.skew,
+            midi_performance::CHANCE_SKEW,
+            &chance_what("skew"),
+            warnings,
+        ),
+        protect_root: c.protect_root,
+    };
     let strum_what = |value: &str| format!("MIDI clip {clip:?}: Strum {value}");
     let direction = StrumDirection::from_id(&d.strum.direction).unwrap_or_else(|| {
         warnings.push(format!(
@@ -1901,6 +1952,7 @@ pub(crate) fn performance_from_data(
         enabled: d.enabled,
         seed: d.seed,
         vary_per_pass: d.vary_per_pass,
+        chance,
         strum,
         flam,
         humanize,

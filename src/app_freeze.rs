@@ -1445,6 +1445,8 @@ impl SlimphonicApp {
                 continue;
             };
             hash_midi_clip(h, clip);
+            // Changing the key makes stale only a track whose clip reads it.
+            clip.performance.hash_key_into(self.key, h);
             for lane in &clip.automation_lanes {
                 for lane_inst in &lane.instances {
                     self.hash_automation_instance(lane_inst.clip_id, h);
@@ -2599,6 +2601,27 @@ mod tests {
         let mut r = frozen_rig(TapPoint::Dry);
         r.app.midi_library[0].performance.velocity.offset = 10;
         assert!(goes_stale(&mut r.app, r.id));
+    }
+
+    #[test]
+    fn a_key_change_marks_a_frozen_track_stale_only_when_its_clip_protects_roots() {
+        for protects in [true, false] {
+            let mut r = rig();
+            let chance = &mut r.app.midi_library[0].performance;
+            chance.enabled = true;
+            chance.chance.enabled = true;
+            chance.chance.chance = 50;
+            chance.chance.protect_root = protects;
+            r.freeze(TapPoint::Dry);
+            let id = r.id;
+            assert!(!goes_stale(&mut r.app, id), "stale right after the freeze");
+            r.app.key = (0, crate::computer_keyboard::KeyboardScale::Major);
+            assert_eq!(
+                goes_stale(&mut r.app, id),
+                protects,
+                "protects roots: {protects}"
+            );
+        }
     }
 
     #[test]

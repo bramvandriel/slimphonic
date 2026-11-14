@@ -2423,11 +2423,13 @@ fn instance_curved_notes(
 }
 
 /// The notes `instance` plays in the song: as written, then through the clip's performance
-/// settings (`midi_performance::perform`). The views keep `instance_notes`.
+/// settings (`midi_performance::perform`) in the project's `key`. The views keep
+/// `instance_notes`.
 fn instance_performed_notes(
     instance: &MidiClipInstance,
     midi_library: &[crate::midi_clip::MidiClip],
     beats_per_bar: f32,
+    key: crate::midi_clip::NoteKey,
 ) -> Vec<audio::CurvedNote> {
     let Some((clip, trim, length)) = instance_window(instance, midi_library, beats_per_bar) else {
         return Vec::new();
@@ -2439,6 +2441,7 @@ fn instance_performed_notes(
         clip.loop_region(),
         0,
         instance.start_beat,
+        key,
     )
 }
 
@@ -2446,7 +2449,8 @@ fn instance_performed_notes(
 /// `region` (`midi_clip::expand_notes`), through the clip's performance settings, each
 /// offset placed from song beat `start_beat`. `first_pass` is added to every note's pass
 /// before it performs (a clip played alone counts its wraps there; the song passes 0).
-/// Shared by the song and the clips played alone (`SlimphonicApp::clip_alone_notes`).
+/// `key` is the project's. Shared by the song and the clips played alone
+/// (`SlimphonicApp::clip_alone_notes`).
 fn performed_curved_notes(
     clip: &crate::midi_clip::MidiClip,
     trim: f32,
@@ -2454,21 +2458,24 @@ fn performed_curved_notes(
     region: Option<crate::midi_clip::LoopRegion>,
     first_pass: u32,
     start_beat: f32,
+    key: crate::midi_clip::NoteKey,
 ) -> Vec<audio::CurvedNote> {
     placed_curved_notes(
         start_beat,
-        performed_expanded(clip, trim, window_len, region, first_pass),
+        performed_expanded(clip, trim, window_len, region, first_pass, key),
     )
 }
 
 /// `performed_curved_notes` before placing: offsets from the window's start, each note still
-/// naming its written note (`ExpandedNote::source`).
+/// naming its written note (`ExpandedNote::source`). The key reaches the performance only as
+/// the clip's root flags, and only when it reads them.
 fn performed_expanded(
     clip: &crate::midi_clip::MidiClip,
     trim: f32,
     window_len: f32,
     region: Option<crate::midi_clip::LoopRegion>,
     first_pass: u32,
+    key: crate::midi_clip::NoteKey,
 ) -> Vec<crate::midi_clip::ExpandedNote> {
     let mut expanded = crate::midi_clip::expand_notes(&clip.notes, trim, window_len, region);
     if !clip.performance.is_neutral() {
@@ -2476,12 +2483,14 @@ fn performed_expanded(
             n.pass += first_pass;
         }
         let segments = crate::midi_clip::content_segments(trim, window_len, region);
+        let roots = clip.performance.reads_key().then(|| clip.root_flags(key));
         expanded = crate::midi_performance::perform(
             expanded,
             &clip.notes,
             &segments,
             window_len,
             &clip.performance,
+            roots.as_deref(),
         );
     }
     expanded
@@ -2490,16 +2499,18 @@ fn performed_expanded(
 /// How `clip`'s written notes play on pass `pass`, for the piano roll's played view: a window
 /// from content beat 0 to the loop end (the whole clip without a loop), performed as that
 /// pass, each written note's first occurrence by its id. A note the window does not play
-/// (one after the loop end) has none. Every note the panel added in the window is listed too.
+/// (one after the loop end) has none; one in the window that Chance skipped is listed as
+/// skipped. Every note the panel added in the window is listed too. `key` is the project's.
 fn played_notes(
     clip: &crate::midi_clip::MidiClip,
     beats_per_bar: f32,
     pass: u32,
+    key: crate::midi_clip::NoteKey,
 ) -> crate::midi_performance::PlayedNotes {
     let region = clip.loop_region();
     let window = region.map_or_else(|| clip.length_beats(beats_per_bar), |r| r.end);
     let mut played = crate::midi_performance::PlayedNotes::default();
-    for n in performed_expanded(clip, 0.0, window, region, pass) {
+    for n in performed_expanded(clip, 0.0, window, region, pass, key) {
         if n.added {
             played.added.push(crate::midi_performance::AddedNote {
                 start: n.offset,
@@ -2523,6 +2534,12 @@ fn played_notes(
                 tuning: n.expressions.tuning,
             });
     }
+    // Only Chance removes a written note, so one in the window that did not play was skipped.
+    played.skipped = crate::midi_clip::expand_notes(&clip.notes, 0.0, window, region)
+        .iter()
+        .filter_map(|n| clip.notes.get(n.source).map(|w| w.id))
+        .filter(|id| !played.written.contains_key(id))
+        .collect();
     played
 }
 

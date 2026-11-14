@@ -404,6 +404,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "chords"
+version = "0.1.0"
+
+[[package]]
 name = "clap_abi"
 version = "0.1.0"
 
@@ -2969,6 +2973,7 @@ dependencies = [
  "audio_decode",
  "biquad",
  "chaos_osc",
+ "chords",
  "clap_abi",
  "clap_test_host",
  "cpal",
