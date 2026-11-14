@@ -224,7 +224,8 @@ fn plugin(features: &[&str]) -> DragPayload {
     )))
 }
 
-/// Every payload on each side below the last track (Q2/Q3).
+/// Every payload on each side below the last track: a Browser payload
+/// makes its track, a placed clip none.
 #[test]
 fn each_payload_creates_its_track_on_each_side_below_the_tracks() {
     use NewTrackDrop as N;
@@ -255,19 +256,10 @@ fn each_payload_creates_its_track_on_each_side_below_the_tracks() {
         ),
         (&midi, None, Some(N::EmptyInstrumentWithClip)),
         (&automation, None, Some(N::AutomationWithClip)),
-        // A placed clip only lands on the empty lanes.
-        (
-            &placed(ClipKind::Midi),
-            None,
-            Some(N::EmptyInstrumentWithClip),
-        ),
-        // A placed sample clip makes no track: only a Browser sample does.
+        // A clip already placed on a track never makes one, of any kind.
+        (&placed(ClipKind::Midi), None, None),
         (&placed(ClipKind::Sample), None, None),
-        (
-            &placed(ClipKind::Automation),
-            None,
-            Some(N::AutomationWithClip),
-        ),
+        (&placed(ClipKind::Automation), None, None),
     ];
     for (i, (payload, on_header, on_lanes)) in cases.into_iter().enumerate() {
         assert_eq!(

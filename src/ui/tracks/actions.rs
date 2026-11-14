@@ -1113,9 +1113,9 @@ impl SlimphonicApp {
 
     /// A drop released below the last track: creates the track `drop`
     /// names, as one undo step, then lands `payload` on it exactly as a
-    /// drop on that track's own lane would at `beat` (a clip already
-    /// placed moves there; a Ctrl+drag's copy joins its press's undo
-    /// step). A sample that fails to load takes its new track away again.
+    /// drop on that track's own lane would at `beat`. Only Browser and OS
+    /// payloads reach here ([`below_tracks_drop`]). A sample that fails to
+    /// load takes its new track away again.
     pub(crate) fn drop_below_tracks(
         &mut self,
         drop: NewTrackDrop,
@@ -1128,35 +1128,6 @@ impl SlimphonicApp {
             if !self.clip_fits(ClipRef::Automation(*id), &LaneOwner::Track(0)) {
                 return;
             }
-        }
-        let mut continues_duplicate = false;
-        if let DragPayload::Instance {
-            kind,
-            source,
-            instance_id,
-            ..
-        } = payload
-        {
-            let Some(source_track_idx) = source.track_idx() else {
-                return;
-            };
-            // Never a new track without a clip to move onto it.
-            let exists = self
-                .tracks
-                .get(source_track_idx)
-                .and_then(|t| t.clip_instance_copy(kind, instance_id))
-                .is_some();
-            if !exists {
-                return;
-            }
-            // A set moves in time only: a drop below the tracks cancels it.
-            if self
-                .dragged_clip_set(kind, &source, instance_id, 0.0)
-                .is_some()
-            {
-                return;
-            }
-            continues_duplicate = self.duplicating_instance == Some((kind, instance_id));
         }
         let undo_depth = self.undo.undo_stack.len();
         let create_and_drop = |app: &mut Self| {
@@ -1171,32 +1142,18 @@ impl SlimphonicApp {
                     app.add_instrument_track_with_sample(path);
                     return true;
                 }
-                (
-                    NewTrackDrop::SamplesTrackWithClip,
-                    DragPayload::Wav(_)
-                    | DragPayload::Instance {
-                        kind: ClipKind::Sample,
-                        ..
-                    },
-                ) => app.add_track(InstrumentKind::Sample),
+                (NewTrackDrop::SamplesTrackWithClip, DragPayload::Wav(_)) => {
+                    app.add_track(InstrumentKind::Sample)
+                }
                 (
                     NewTrackDrop::EmptyInstrumentWithClip,
                     DragPayload::MidiFromLibrary(_)
                     | DragPayload::MidiFile(_)
-                    | DragPayload::NewGenerator(_)
-                    | DragPayload::Instance {
-                        kind: ClipKind::Midi,
-                        ..
-                    },
+                    | DragPayload::NewGenerator(_),
                 ) => app.add_empty_instrument_track(),
                 (
                     NewTrackDrop::AutomationWithClip,
-                    DragPayload::AutomationFromLibrary(_)
-                    | DragPayload::NewLfoMacher
-                    | DragPayload::Instance {
-                        kind: ClipKind::Automation,
-                        ..
-                    },
+                    DragPayload::AutomationFromLibrary(_) | DragPayload::NewLfoMacher,
                 ) => app.add_automation_track(),
                 // `below_tracks_drop` never pairs anything else.
                 _ => return false,
@@ -1208,11 +1165,7 @@ impl SlimphonicApp {
                     && t.automation_instances.is_empty())
             })
         };
-        let placed = if continues_duplicate {
-            self.within_last_undo_step(create_and_drop)
-        } else {
-            self.as_one_undo_step(create_and_drop)
-        };
+        let placed = self.as_one_undo_step(create_and_drop);
         // Nothing placed: undo the new track too, keeping the reason.
         if !placed && self.undo.undo_stack.len() > undo_depth {
             self.undo();
@@ -1735,134 +1688,6 @@ pub(super) mod drop_below_tracks_tests {
         t.midi_instances.len() + t.sample_instances.len() + t.automation_instances.len()
     }
 
-    const KINDS: [(ClipKind, TrackKind, NewTrackDrop); 3] = [
-        (
-            ClipKind::Midi,
-            TrackKind::Instrument,
-            NewTrackDrop::EmptyInstrumentWithClip,
-        ),
-        (
-            ClipKind::Sample,
-            TrackKind::Sample,
-            NewTrackDrop::SamplesTrackWithClip,
-        ),
-        (
-            ClipKind::Automation,
-            TrackKind::Automation,
-            NewTrackDrop::AutomationWithClip,
-        ),
-    ];
-
-    /// A placed clip dragged onto the empty lanes moves to a new track of
-    /// its kind at the snapped beat (grab offset kept), trim and length
-    /// unchanged, as one undo step that puts it back.
-    #[test]
-    fn a_placed_clip_on_the_empty_lanes_moves_to_a_new_track_of_its_kind() {
-        for (kind, track_kind, drop) in KINDS {
-            let mut app = app();
-            let (source, id) = placed_clip(&mut app, kind, "below_tracks_move");
-            let before = placement_of(&app, source, kind, id).unwrap();
-            let payload = DragPayload::Instance {
-                kind,
-                source: LaneOwner::Track(source),
-                instance_id: id,
-                grab_offset_beats: 0.5,
-            };
-            let idx = drop_as_one_step(&mut app, drop, payload, 6.8, true);
-            assert_eq!(app.tracks[idx].kind, track_kind, "{kind:?}");
-            if kind == ClipKind::Midi {
-                assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
-            }
-            if kind == ClipKind::Automation {
-                assert!(app.tracks[idx].automation_targets.is_empty());
-            }
-            assert_eq!(instance_count(&app, source), 0, "{kind:?}: moved away");
-            assert_eq!(instance_count(&app, idx), 1, "{kind:?}");
-            let moved = placement_of(&app, idx, kind, id).expect("same instance");
-            // 6.8 - 0.5 = 6.3, snapped to the quarter grid.
-            assert_eq!(moved.start_beat, 6.25, "{kind:?}");
-            assert_eq!(moved.trim_start, before.trim_start, "{kind:?}");
-            assert_eq!(moved.length, before.length, "{kind:?}");
-
-            undo_removes_it(&mut app, idx);
-            assert_eq!(
-                placement_of(&app, source, kind, id),
-                Some(before),
-                "{kind:?}"
-            );
-        }
-    }
-
-    /// Alt (snap off) lands it on the exact beat.
-    #[test]
-    fn a_placed_clip_on_the_empty_lanes_unsnapped_keeps_the_exact_beat() {
-        let mut app = app();
-        let (source, id) = placed_clip(&mut app, ClipKind::Midi, "below_tracks_alt");
-        let payload = DragPayload::Instance {
-            kind: ClipKind::Midi,
-            source: LaneOwner::Track(source),
-            instance_id: id,
-            grab_offset_beats: 0.5,
-        };
-        let idx = drop_as_one_step(
-            &mut app,
-            NewTrackDrop::EmptyInstrumentWithClip,
-            payload,
-            6.8,
-            false,
-        );
-        let moved = placement_of(&app, idx, ClipKind::Midi, id).unwrap();
-        assert!((moved.start_beat - 6.3).abs() < 1e-5);
-    }
-
-    /// Ctrl+drag: the copy made at the press goes to the new track, the
-    /// original stays, and press plus drop are one undo step.
-    #[test]
-    fn a_ctrl_dragged_copy_on_the_empty_lanes_leaves_the_original_in_one_undo_step() {
-        for (kind, track_kind, drop) in KINDS {
-            let mut app = app();
-            let (source, id) = placed_clip(&mut app, kind, "below_tracks_dup");
-            let original = placement_of(&app, source, kind, id).unwrap();
-            let tracks = app.tracks.len();
-            let undo_depth = app.undo.undo_stack.len();
-            let copy_id = match kind {
-                ClipKind::Midi => app.ids.next_midi_instance_id,
-                ClipKind::Sample => app.ids.next_sample_instance_id,
-                ClipKind::Automation => app.ids.next_automation_instance_id,
-            };
-            let copy = app.tracks[source].clip_instance_copy(kind, id).unwrap();
-            app.finish_duplicate_clip_instance(&LaneOwner::Track(source), copy_id, copy);
-            app.drop_below_tracks(
-                drop,
-                DragPayload::Instance {
-                    kind,
-                    source: LaneOwner::Track(source),
-                    instance_id: copy_id,
-                    grab_offset_beats: 0.0,
-                },
-                8.1,
-                true,
-            );
-            assert_eq!(app.tracks.len(), tracks + 1, "{kind:?}");
-            assert_eq!(
-                app.undo.undo_stack.len(),
-                undo_depth + 1,
-                "{kind:?}: one step"
-            );
-            let idx = tracks;
-            assert_eq!(app.tracks[idx].kind, track_kind);
-            assert_eq!(placement_of(&app, source, kind, id), Some(original));
-            assert_eq!(instance_count(&app, source), 1, "{kind:?}: original stays");
-            let moved = placement_of(&app, idx, kind, copy_id).expect("the copy moved");
-            assert_eq!(moved.start_beat, 8.0);
-            assert_eq!(moved.length, original.length);
-
-            app.undo();
-            assert_eq!(app.tracks.len(), tracks, "{kind:?}");
-            assert_eq!(instance_count(&app, source), 1, "{kind:?}: no copy left");
-        }
-    }
-
     /// The same press-then-drop on an existing lane is one step too; a
     /// later plain move of the copy is its own step again.
     #[test]
@@ -1888,24 +1713,28 @@ pub(super) mod drop_below_tracks_tests {
         assert_eq!(app.undo.undo_stack.len(), undo_depth + 2);
     }
 
-    /// A placed clip that no longer exists creates no track.
+    /// A clip already placed on a track, of any kind, makes no track and
+    /// no undo step even if handed here, and stays where it was.
     #[test]
-    fn a_missing_placed_clip_creates_nothing() {
-        let mut app = app();
-        let undo_depth = app.undo.undo_stack.len();
-        app.drop_below_tracks(
+    fn a_placed_clip_handed_to_the_below_tracks_drop_creates_nothing() {
+        let drops = [
             NewTrackDrop::EmptyInstrumentWithClip,
-            DragPayload::Instance {
-                kind: ClipKind::Midi,
-                source: LaneOwner::Track(0),
-                instance_id: 42,
-                grab_offset_beats: 0.0,
-            },
-            0.0,
-            true,
-        );
-        assert!(app.tracks.is_empty());
-        assert_eq!(app.undo.undo_stack.len(), undo_depth);
+            NewTrackDrop::SamplesTrackWithClip,
+            NewTrackDrop::AutomationWithClip,
+        ];
+        for kind in [ClipKind::Midi, ClipKind::Sample, ClipKind::Automation] {
+            for drop in drops {
+                let mut app = app();
+                let (source, id) = placed_clip(&mut app, kind, "below_tracks_placed");
+                let before = placement_of(&app, source, kind, id);
+                let tracks = app.tracks.len();
+                let undo_depth = app.undo.undo_stack.len();
+                app.drop_below_tracks(drop, instance_payload(source, kind, id), 6.0, true);
+                assert_eq!(app.tracks.len(), tracks, "{kind:?} {drop:?}");
+                assert_eq!(app.undo.undo_stack.len(), undo_depth, "{kind:?} {drop:?}");
+                assert_eq!(placement_of(&app, source, kind, id), before, "{kind:?}");
+            }
+        }
     }
 
     /// A sample that can't be read leaves no empty track and no undo step
@@ -2009,19 +1838,6 @@ pub(super) mod drop_below_tracks_tests {
             let copy_id = press_ctrl_drag(&mut app, source, kind, id);
             app.drop_on_track(other, instance_payload(source, kind, copy_id), 9.0, true);
             assert_exact_copy(&app, kind, (source, id, original), (other, copy_id, 9.0));
-        }
-    }
-
-    #[test]
-    fn ctrl_drag_copy_keeps_trim_and_pinned_length_dropped_below_the_tracks() {
-        for (kind, _, drop) in KINDS {
-            let (mut app, source, id, original, _) =
-                trimmed_with_second_track(kind, "ctrl_drag_exact_below");
-            let tracks = app.tracks.len();
-            let copy_id = press_ctrl_drag(&mut app, source, kind, id);
-            app.drop_below_tracks(drop, instance_payload(source, kind, copy_id), 9.0, true);
-            assert_eq!(app.tracks.len(), tracks + 1);
-            assert_exact_copy(&app, kind, (source, id, original), (tracks, copy_id, 9.0));
         }
     }
 }

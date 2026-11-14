@@ -189,15 +189,14 @@ pub(crate) enum NewTrackDrop {
 }
 
 /// What dropping `payload` on one of the two zones below the last track
-/// does; `None` means the zone neither lights up nor accepts it. The
-/// empty headers take only what loads onto a new track (an instrument,
-/// a sample for a Sampler); the empty lanes also take a library clip,
-/// placed on a new track of its kind, and a MIDI or automation clip
-/// already placed on a track, moved (or, Ctrl-dragged, copied) onto one;
-/// a placed sample clip stays on its track (Bram, 2026-10-30: only a new
-/// sample from the Browser makes a Samples track there). An effect needs an
+/// does; `None` means the zone neither lights up nor accepts it. Only
+/// what comes from the Browser makes a track: the empty headers take what
+/// loads onto a new track (an instrument, a sample for a Sampler), the
+/// empty lanes also a library clip, placed on a new track of its kind. A
+/// clip already placed on a track never makes one, so a drag that
+/// overshoots the last track ends where it started. An effect needs an
 /// existing track's chain and a reorder only moves tracks around, so
-/// neither creates a track.
+/// neither creates a track either.
 pub(crate) fn below_tracks_drop(
     zone: TracksDropZone,
     payload: &DragPayload,
@@ -220,11 +219,6 @@ pub(crate) fn below_tracks_drop(
         DragPayload::AutomationFromLibrary(_) | DragPayload::NewLfoMacher if lanes => {
             Some(NewTrackDrop::AutomationWithClip)
         }
-        DragPayload::Instance { kind, .. } if lanes => match kind {
-            ClipKind::Midi => Some(NewTrackDrop::EmptyInstrumentWithClip),
-            ClipKind::Sample => None,
-            ClipKind::Automation => Some(NewTrackDrop::AutomationWithClip),
-        },
         _ => None,
     }
 }

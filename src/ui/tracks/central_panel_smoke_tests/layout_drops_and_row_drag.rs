@@ -1,5 +1,4 @@
 use super::*;
-use crate::lane_owner::LaneOwner;
 
 /// Unscrolled, the separator's right edge is beat 0 of every lane and
 /// of the ruler, at any pane width and zoom, and it spans the pane
@@ -399,51 +398,228 @@ fn a_sample_released_below_the_add_button_makes_a_sampler_track() {
     let _ = std::fs::remove_file(path);
 }
 
-/// Through the real layout: a placed MIDI clip released on the "+ Add
-/// track" side (on its row or below it) stays where it was; released in the empty lanes it
-/// moves to a new, empty Instrument track at the snapped beat, as one
-/// undo step.
-#[test]
-fn a_placed_clip_released_in_the_empty_lanes_moves_to_a_new_track() {
-    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
-    let source = app.add_empty_instrument_track();
-    app.grid_division = 1;
-    app.snap_enabled = true;
-    let midi_id = app.create_midi_clip(Some(source));
-    app.create_midi_instance(source, midi_id, 0.0);
-    let instance_id = app.tracks[source].midi_instances[0].id;
-    let payload = DragPayload::Instance {
-        kind: ClipKind::Midi,
-        source: LaneOwner::Track(source),
-        instance_id,
-        grab_offset_beats: 0.0,
-    };
-    let ctx = crate::fonts::context();
-    let probe = layout_at(&mut app, &ctx, 1200.0);
-    let view = view_of(&app);
-    let undo_depth = app.undo.undo_stack.len();
+/// One track per clip kind, each holding one clip from beat 1 (a temp wav
+/// for the sample, removed on drop).
+struct PlacedClipsRig {
+    app: SlimphonicApp,
+    ctx: egui::Context,
+    wav: std::path::PathBuf,
+}
 
-    let header = egui::pos2(probe.add_slot.left() + 5.0, probe.add_slot.center().y);
-    let below_header = egui::pos2(header.x, probe.add_slot.bottom() + 100.0);
-    for pos in [header, below_header] {
-        release_drag_at(&mut app, &ctx, payload.clone(), pos);
+impl PlacedClipsRig {
+    fn new() -> Self {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        app.grid_division = 1;
+        app.snap_enabled = true;
+        let midi = app.add_empty_instrument_track();
+        place_closed_clip(&mut app, midi);
+        let inst = &mut app.tracks[midi].midi_instances[0].placement;
+        inst.start_beat = 1.0;
+        inst.length = crate::clip_placement::PlacementLength::Pinned(2.0);
+        let samples = app.add_track(InstrumentKind::Sample);
+        // One file per rig: tests run in parallel and each deletes its own.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let wav = temp_wav(&format!("placed_clip_below_tracks_{n}"), 44100, 44100);
+        app.create_sample_instance(samples, &wav, 1.0);
+        let automation = app.add_automation_track();
+        let clip = app.create_automation_clip(4.0);
+        app.create_automation_instance(automation, clip, 1.0);
+        app.selection = crate::Selection::None;
+        Self {
+            app,
+            ctx: crate::fonts::context(),
+            wav,
+        }
     }
-    assert_eq!(app.tracks.len(), 1, "the header side takes no clip");
-    assert_eq!(app.tracks[source].midi_instances.len(), 1);
-    assert_eq!(app.undo.undo_stack.len(), undo_depth);
 
-    let x = view.beat_to_x(probe.ruler, 4.3);
-    let below = egui::pos2(x, probe.add_slot.bottom() + 100.0);
-    release_drag_at(&mut app, &ctx, payload, below);
-    assert_eq!(app.tracks.len(), 2);
-    assert!(app.tracks[source].midi_instances.is_empty());
-    let track = &app.tracks[1];
-    assert_eq!(track.kind, crate::TrackKind::Instrument);
+    /// Every clip on every track: `(track, kind, id, start beat)`.
+    fn clips(&self) -> Vec<(usize, ClipKind, u64, f32)> {
+        let mut out = Vec::new();
+        for (i, t) in self.app.tracks.iter().enumerate() {
+            out.extend(
+                t.midi_instances
+                    .iter()
+                    .map(|c| (i, ClipKind::Midi, c.id, c.start_beat)),
+            );
+            out.extend(
+                t.sample_instances
+                    .iter()
+                    .map(|c| (i, ClipKind::Sample, c.id, c.start_beat)),
+            );
+            out.extend(
+                t.automation_instances
+                    .iter()
+                    .map(|c| (i, ClipKind::Automation, c.id, c.start_beat)),
+            );
+        }
+        out
+    }
+
+    /// A drag from the middle of row `row`'s clip to `end` in the empty
+    /// lanes with `mods` held: whether the empty lanes lit up while it
+    /// hovered there.
+    fn drag_below(&mut self, row: usize, mods: egui::Modifiers) -> bool {
+        let probe = layout_at(&mut self.app, &self.ctx, 1200.0);
+        let view = view_of(&self.app);
+        let start = lane_point(&view, &probe, row, 2.0);
+        let end = self.empty_lanes_point();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: mods,
+        };
+        let t0 = self.ctx.input(|i| i.time) + 1.0;
+        self.run(
+            t0,
+            mods,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        let mut lit = false;
+        for step in 1..=20 {
+            let pos = start + (end - start) * (step as f32 / 20.0);
+            let out = self.run(
+                t0 + step as f64 * 0.05,
+                mods,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+            lit = lights_up_at(&out, end);
+        }
+        self.run(t0 + 1.1, mods, vec![button(end, false)]);
+        self.run(t0 + 1.2, mods, Vec::new());
+        lit
+    }
+
+    /// Well below the "+ Add" row, right of the separator, at beat 6.
+    fn empty_lanes_point(&mut self) -> egui::Pos2 {
+        let probe = layout_at(&mut self.app, &self.ctx, 1200.0);
+        let x = view_of(&self.app).beat_to_x(probe.ruler, 6.0);
+        let pos = egui::pos2(x, probe.add_slot.bottom() + 100.0);
+        assert!(pos.y < probe.footer.top(), "room below the tracks");
+        pos
+    }
+
+    fn run(
+        &mut self,
+        time: f64,
+        mods: egui::Modifiers,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            time: Some(time),
+            modifiers: mods,
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        crate::headless_frame::run_frame(&self.ctx, input, |ui| app.draw_central_panel(ui))
+    }
+
+    /// The release's catch-all in `SlimphonicApp::update`, which these
+    /// frames do not run.
+    fn end_gesture(&mut self) {
+        self.app.dragging = None;
+        self.app.duplicating_instance = None;
+    }
+}
+
+impl Drop for PlacedClipsRig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.wav);
+    }
+}
+
+/// Whether one frame drew the drop highlight around `pos`.
+fn lights_up_at(out: &egui::FullOutput, pos: egui::Pos2) -> bool {
+    let highlight = theme::palette().drag_drop_highlight;
+    flat_shapes(&out.shapes).iter().any(|s| match s {
+        egui::Shape::Rect(r) => r.stroke.color == highlight && r.rect.contains(pos),
+        _ => false,
+    })
+}
+
+/// Through the real layout: a placed clip of each kind dragged into the
+/// empty lanes below the last track never lights them up and, released
+/// there, stays where it was: no new track, no undo step.
+#[test]
+fn a_placed_clip_released_in_the_empty_lanes_stays_on_its_track() {
+    for row in 0..3 {
+        let mut rig = PlacedClipsRig::new();
+        let before = rig.clips();
+        let tracks = rig.app.tracks.len();
+        let undo_depth = rig.app.undo.undo_stack.len();
+        let lit = rig.drag_below(row, egui::Modifiers::NONE);
+        let kind = before[row].1;
+        assert!(!lit, "{kind:?}: the empty lanes stay unlit");
+        assert_eq!(rig.app.tracks.len(), tracks, "{kind:?}: no new track");
+        assert_eq!(rig.clips(), before, "{kind:?}: every clip where it was");
+        assert_eq!(rig.app.undo.undo_stack.len(), undo_depth, "{kind:?}");
+        rig.end_gesture();
+    }
+}
+
+/// A Browser MIDI clip hovering at the same spot lights the empty lanes up
+/// (the highlight check above sees it) and, released, lands on a new empty
+/// Instrument track at the snapped beat.
+#[test]
+fn a_browser_midi_clip_lights_the_empty_lanes_and_lands_on_a_new_track() {
+    let mut rig = PlacedClipsRig::new();
+    let clip = rig.app.create_midi_clip(None);
+    let tracks = rig.app.tracks.len();
+    let pos = rig.empty_lanes_point();
+    rig.app.dragging = Some(DragPayload::MidiFromLibrary(clip));
+    let t = rig.ctx.input(|i| i.time) + 1.0;
+    let none = egui::Modifiers::NONE;
+    let out = rig.run(t, none, vec![egui::Event::PointerMoved(pos)]);
+    assert!(lights_up_at(&out, pos));
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: none,
+    };
+    rig.run(t + 0.1, none, vec![button(true)]);
+    rig.run(t + 0.2, none, vec![button(false)]);
+    assert_eq!(rig.app.tracks.len(), tracks + 1);
+    let track = &rig.app.tracks[tracks];
     assert!(matches!(track.slot, crate::InstrumentSlot::Empty));
     assert_eq!(track.midi_instances.len(), 1);
-    assert_eq!(track.midi_instances[0].id, instance_id);
-    assert_eq!(track.midi_instances[0].start_beat, 4.0);
-    assert_eq!(app.undo.undo_stack.len(), undo_depth + 1, "one undo step");
+    assert_eq!(track.midi_instances[0].start_beat, 6.0);
+}
+
+/// A Ctrl+drag of a placed clip released in the empty lanes ends the same
+/// for every kind: no new track, the original where it was, and the copy
+/// made at the press left on the source track at the original's beat, its
+/// own one undo step.
+#[test]
+fn a_ctrl_dragged_placed_clip_released_in_the_empty_lanes_makes_no_track() {
+    for row in 0..3 {
+        let mut rig = PlacedClipsRig::new();
+        let before = rig.clips();
+        let tracks = rig.app.tracks.len();
+        let undo_depth = rig.app.undo.undo_stack.len();
+        let lit = rig.drag_below(row, egui::Modifiers::COMMAND);
+        let kind = before[row].1;
+        assert!(!lit, "{kind:?}");
+        assert_eq!(rig.app.tracks.len(), tracks, "{kind:?}: no new track");
+        let after = rig.clips();
+        for clip in &before {
+            assert!(after.contains(clip), "{kind:?}: {clip:?} stays");
+        }
+        let added: Vec<_> = after
+            .iter()
+            .filter(|c| !before.contains(c))
+            .map(|c| (c.0, c.1, c.3))
+            .collect();
+        assert_eq!(added, [(row, kind, 1.0)], "{kind:?}: the press's copy");
+        assert_eq!(rig.app.undo.undo_stack.len(), undo_depth + 1, "{kind:?}");
+        rig.end_gesture();
+    }
 }
 
 /// The two input knobs sit side by side inside the row, Pan first then
