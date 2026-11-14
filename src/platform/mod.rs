@@ -1,6 +1,6 @@
 //! The one place operating-system calls live. Real-time scheduling is
 //! behind `rt`: Linux today, a stub elsewhere, so the audio and pool code
-//! name no OS API.
+//! name no OS API. Keeping the system from suspending is `suspend`.
 
 pub(crate) mod channel;
 pub(crate) mod clock;
@@ -18,6 +18,7 @@ pub(crate) mod shm;
 pub(crate) mod signals;
 pub(crate) mod sleep;
 pub(crate) mod stdout;
+pub(crate) mod suspend;
 #[cfg(all(test, target_os = "linux"))]
 mod test_tmp;
 

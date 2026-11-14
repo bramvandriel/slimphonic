@@ -1,6 +1,7 @@
 //! The performance readouts: the audio watchdog's heartbeat, the output-link check, the
 //! real-time warnings, the Audio popup's worker count and the CPU dropdown's averages. Written by the per-frame
-//! passes in `app_transport.rs`, `app_plugin_host.rs` and the top bar's CPU light.
+//! passes in `app_transport.rs`, `app_plugin_host.rs` and the top bar's CPU light. Also the
+//! suspend inhibitor `app_transport.rs`'s per-frame pass holds while the app plays.
 
 use crate::{app_transport, metering};
 
@@ -42,6 +43,9 @@ pub(crate) struct PerfReadouts {
     pub(crate) memory_reading: Option<(Option<f64>, std::time::Instant)>,
     /// How often the GUI draws and how long its worst frame took, per second.
     pub(crate) frame_times: FrameTimes,
+    /// Held while the transport plays, a take records or an export runs
+    /// (`keep_system_awake`), so the system does not suspend under them.
+    pub(crate) keep_awake: crate::platform::suspend::SuspendInhibitor,
 }
 
 /// What the GUI's frames did over the last whole second, for the CPU dropdown's "GUI" row.
@@ -113,6 +117,7 @@ impl PerfReadouts {
             cpu_total_average: metering::WindowedAverage::new(metering::CPU_AVERAGE_WINDOW_SECONDS),
             memory_reading: None,
             frame_times: FrameTimes::default(),
+            keep_awake: crate::platform::suspend::SuspendInhibitor::for_this_run(),
         }
     }
 }

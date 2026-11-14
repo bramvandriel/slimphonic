@@ -92,6 +92,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | LADSPA (`plugin_format::formats`) | `[LADSPA, CLAP, VST3]` | `[CLAP, VST3]`: LADSPA stays absent (decision 3); a LADSPA key in a loaded project is an unlisted prefix | `the_registry_lists_ladspa_on_linux_only`, `a_ladspa_key_off_linux_is_an_error_naming_the_format` |
 | Web plugin catalogue (`web_catalog::available_on`) | `catalog/linux.json`, the "From web" rows, the Manage plugins button | absent until a `windows.json` exists (decision 5) | `the_catalogue_is_available_on_linux_only`, `no_from_web_section_and_no_manage_button_off_linux` |
 | `web_catalog/tools.rs` | `curl`, `tar`, `unzip`, `ar`, `7z` by argv, found on `PATH` through the per-OS `candidate_names` | `.exe` and `PATHEXT`; Windows 10+ ships `curl` and `tar` only | `tools::candidate_names` test |
+| `platform::suspend` | `org.gnome.SessionManager.Inhibit` (flag 4, suspend only), logind's `sleep` lock as the fallback, on the inhibitor's worker thread | `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED)` on that worker thread while held; the stub has no lock, so nothing is held | `platform::suspend` tests (fake lock), `keep_awake_tests` |
 | `platform::sleep` | `clock_nanosleep` + `prctl` | high-resolution waitable timer + `timeBeginPeriod` | `platform::sleep` tests, `midi_sync` timing tests |
 
 ## Every `// WINDOWS:` marker
@@ -103,6 +104,7 @@ first day:
 
 | File | Item | What to do |
 |---|---|---|
+| `platform/suspend.rs` | `system_locks` (non-Linux arm) | a lock calling `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED)` to take, `ES_CONTINUOUS` to release |
 | `platform/sleep.rs` | `set_timer_slack_ns` | `timeBeginPeriod(1)` for the process-wide timer resolution |
 | `platform/sleep.rs` | `until_monotonic_ns` | `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` with `SetWaitableTimerEx` and `WaitForSingleObject` |
 | `platform/fd.rs` | `poll_ready` | nothing: no fd support; CLAP `posix_fd_support` and VST3 `IRunLoop` are not offered |

@@ -576,6 +576,29 @@ impl SlimphonicApp {
         }
     }
 
+    /// Why the system must not suspend now, if it must not: a take records, an export runs or
+    /// the transport plays (in that order). A clip preview or audition does not count, and the
+    /// smoke run never holds the system awake.
+    pub(crate) fn keep_awake_reason(&self) -> Option<&'static str> {
+        if self.smoke.is_some() {
+            return None;
+        }
+        let exporting = self
+            .export_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.is_running());
+        keep_awake_reason(self.playing, self.takes.take_running(), exporting)
+    }
+
+    /// Once a frame: holds the system awake while `keep_awake_reason` says so. The inhibitor's
+    /// own thread makes the bus calls; this only tells it when the answer changes.
+    pub(crate) fn keep_system_awake(&mut self) {
+        let reason = self.keep_awake_reason();
+        self.perf
+            .keep_awake
+            .set(reason.is_some(), reason.unwrap_or_default());
+    }
+
     /// The Audio popup's "Reconnect audio": relinks the outputs (JACK) or recreates the stream
     /// (cpal; the popup refuses that while a take records), and reports the result in the
     /// Status bar and the log.
@@ -604,6 +627,24 @@ impl SlimphonicApp {
                     .error(format!("Could not reconnect the audio output: {e}."));
             }
         }
+    }
+}
+
+/// The reason the desktop is given for holding off suspend; recording wins over exporting
+/// (an export's real-time pass records) and both over playing.
+pub(crate) fn keep_awake_reason(
+    playing: bool,
+    recording: bool,
+    exporting: bool,
+) -> Option<&'static str> {
+    if recording {
+        Some("Recording")
+    } else if exporting {
+        Some("Exporting")
+    } else if playing {
+        Some("Playing")
+    } else {
+        None
     }
 }
 
@@ -734,6 +775,9 @@ mod realtime_status_message_tests {
 
 #[cfg(test)]
 mod output_links_tests;
+
+#[cfg(test)]
+mod keep_awake_tests;
 
 #[cfg(test)]
 mod watchdog_wait_tests {

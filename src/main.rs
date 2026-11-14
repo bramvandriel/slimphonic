@@ -2156,6 +2156,7 @@ impl eframe::App for SlimphonicApp {
         self.sync_automation_indications();
         self.check_audio_watchdog();
         self.check_output_links();
+        self.keep_system_awake();
         self.check_realtime_status();
         if self.playing {
             ctx.request_repaint();
