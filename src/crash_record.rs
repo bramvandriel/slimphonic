@@ -8,11 +8,15 @@
 //! instruction pointer is where it died, unless that is a system library (libc, libstdc++,
 //! libGL ...): then the first stack word inside code of a non-system file names it, as
 //! "probably". The offset is file-relative, for `addr2line -e <file> -f 0x<offset>`.
+//!
+//! An exit record (`install_exit_recorder`: something called `exit` while the app ran) has no
+//! instruction; its stack starts in our own hook and libc's exit path, so the scan skips to the
+//! first system-library word and names the first suspect after it as the caller of `exit`.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::platform::signals::{RecordHeader, HEADER_BYTES, MAX_STACK_WORDS};
+use crate::platform::signals::{RecordHeader, EXIT_RECORD_SIGNAL, HEADER_BYTES, MAX_STACK_WORDS};
 use crate::plugin_format::AnyPluginInfo;
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::PluginPrefs;
@@ -38,6 +42,10 @@ pub(crate) fn install_for_gui_run() {
         crate::platform::signals::install_crash_recorder(
             &dir.join(format!("{}.crash", std::process::id())),
         );
+        let marker = crate::settings::sessions_dir().map(|sessions| {
+            crate::app_state::session_marker::file_for(&sessions, std::process::id())
+        });
+        crate::platform::signals::install_exit_recorder(marker.as_deref());
     }
 }
 
@@ -219,10 +227,7 @@ impl Record {
                 third_party = Some(plugin.path.clone());
                 plugin.name.clone()
             }
-        } else if SYSTEM_DIRS
-            .iter()
-            .any(|d| path.to_string_lossy().starts_with(d))
-        {
+        } else if under_system_dirs(path) {
             return None;
         } else {
             file.clone()
@@ -235,6 +240,31 @@ impl Record {
         })
     }
 
+    fn is_exit(&self) -> bool {
+        self.header.signal == EXIT_RECORD_SIGNAL
+    }
+
+    /// Whether `word` is in the code of a system library (no plugin, not our own file).
+    fn in_system_code(&self, word: u64, known: &[KnownPlugin], own_executable: &Path) -> bool {
+        self.mapping_at(word, true)
+            .and_then(|m| m.path.as_deref())
+            .is_some_and(|p| under_system_dirs(Path::new(p)))
+            && self.suspect(word, true, known, own_executable).is_none()
+    }
+
+    /// The stack words the attribution scans: all of a crash's; of an exit record only those
+    /// after the first system-library word, since the words below it are our own exit hook's
+    /// frames and the first suspect after libc's exit path is whoever called `exit`.
+    fn scanned_stack(&self, known: &[KnownPlugin], own_executable: &Path) -> &[u64] {
+        if !self.is_exit() {
+            return &self.stack;
+        }
+        self.stack
+            .iter()
+            .position(|w| self.in_system_code(*w, known, own_executable))
+            .map_or(&[], |libc| &self.stack[libc + 1..])
+    }
+
     fn attribute(&self, known: &[KnownPlugin], own_executable: &Path) -> Verdict {
         let header = &self.header;
         let instruction_file = self
@@ -245,7 +275,7 @@ impl Record {
             .mapping_at(header.instruction, false)
             .map(|m| m.file_offset(header.instruction));
         let mut frames: Vec<Suspect> = Vec::new();
-        for word in &self.stack {
+        for word in self.scanned_stack(known, own_executable) {
             if frames.len() == MAX_REPORTED_FRAMES {
                 break;
             }
@@ -254,9 +284,11 @@ impl Record {
             }
         }
         let at_instruction = self.suspect(header.instruction, false, known, own_executable);
+        // An exit record has no instruction: its first frame past libc's exit path is the
+        // caller itself, not a guess.
         let (culprit, probably) = match at_instruction {
             Some(s) => (Some(s), false),
-            None => (frames.first().cloned(), true),
+            None => (frames.first().cloned(), !self.is_exit()),
         };
         Verdict {
             signal: header.signal,
@@ -271,6 +303,13 @@ impl Record {
             frames,
         }
     }
+}
+
+/// Files under `SYSTEM_DIRS`, the libraries the scan looks past.
+fn under_system_dirs(path: &Path) -> bool {
+    SYSTEM_DIRS
+        .iter()
+        .any(|d| path.to_string_lossy().starts_with(d))
 }
 
 fn thread_name(raw: &[u8]) -> String {
@@ -322,12 +361,21 @@ fn signal_name(signal: i32) -> String {
 }
 
 impl Verdict {
-    /// "Slimphonic crashed last time (SIGSEGV) in Vital (Vital.clap +0x3a1f20), thread x".
+    fn is_exit(&self) -> bool {
+        self.signal == EXIT_RECORD_SIGNAL
+    }
+
+    /// "Slimphonic crashed last time (SIGSEGV) in Vital (Vital.clap +0x3a1f20), thread x", or
+    /// for an exit record "Slimphonic was closed last time by an exit call in Vital (...)".
     fn status_line(&self) -> String {
-        let head = format!(
-            "Slimphonic crashed last time ({})",
-            signal_name(self.signal)
-        );
+        let head = if self.is_exit() {
+            "Slimphonic was closed last time by an exit call".to_string()
+        } else {
+            format!(
+                "Slimphonic crashed last time ({})",
+                signal_name(self.signal)
+            )
+        };
         let thread = if self.thread.is_empty() {
             String::new()
         } else {
@@ -348,24 +396,42 @@ impl Verdict {
 
     /// The fuller block for the log.
     fn block(&self) -> String {
-        let mut text = format!(
-            "[slimphonic] crash record from an earlier run: {} (code {}) at address {:#x}\n  thread: {}\n",
-            signal_name(self.signal),
-            self.code,
-            self.fault_address,
-            if self.thread.is_empty() { "?" } else { &self.thread },
-        );
-        let place = match (&self.instruction_file, self.instruction_offset) {
-            (Some(file), Some(offset)) => format!("{file} +{offset:#x}"),
-            _ => "in no mapped file".to_string(),
+        let thread = if self.thread.is_empty() {
+            "?"
+        } else {
+            &self.thread
         };
-        text += &format!("  instruction {:#x}: {place}\n", self.instruction);
+        let mut text = if self.is_exit() {
+            format!(
+                "[slimphonic] exit record from an earlier run: exit status {}\n  thread: {thread}\n",
+                self.code,
+            )
+        } else {
+            format!(
+                "[slimphonic] crash record from an earlier run: {} (code {}) at address {:#x}\n  thread: {thread}\n",
+                signal_name(self.signal),
+                self.code,
+                self.fault_address,
+            )
+        };
+        if !self.is_exit() {
+            let place = match (&self.instruction_file, self.instruction_offset) {
+                (Some(file), Some(offset)) => format!("{file} +{offset:#x}"),
+                _ => "in no mapped file".to_string(),
+            };
+            text += &format!("  instruction {:#x}: {place}\n", self.instruction);
+        }
         if self.frames.is_empty() {
             text += "  stack: no frames outside the system libraries\n";
         } else {
             let frames: Vec<String> = self.frames.iter().map(Suspect::at).collect();
+            let past_exit = if self.is_exit() {
+                " past libc's exit path"
+            } else {
+                ""
+            };
             text += &format!(
-                "  stack, outside the system libraries: {}\n",
+                "  stack{past_exit}, outside the system libraries: {}\n",
                 frames.join(", ")
             );
         }

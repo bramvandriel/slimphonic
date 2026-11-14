@@ -57,11 +57,16 @@ pub(crate) fn request_terminate(
     );
 }
 
+/// The code `exit_without_a_frame` ends with (128 + SIGTERM, as a kill would): the supervisor
+/// reads it as a deliberate end, not a crash to restart.
+pub(crate) const EXIT_WITHOUT_A_FRAME: i32 = 143;
+
 /// Ends the process as a kill would: the session marker stays, so the next start offers the
 /// recovery, and the continuous save already holds the project.
 pub(crate) fn exit_without_a_frame() {
     eprintln!("Terminate: no frame came to save in; leaving the session marker for recovery.");
-    std::process::exit(143);
+    crate::platform::signals::mark_run_ended();
+    std::process::exit(EXIT_WITHOUT_A_FRAME);
 }
 
 impl SlimphonicApp {

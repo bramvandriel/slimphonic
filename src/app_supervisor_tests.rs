@@ -119,8 +119,50 @@ fn child_crash_without_marker() {
 fn child_clean_exit() {
     let rig = child_rig("child_clean_exit");
     note_run(&rig);
+    std::process::exit(0);
+}
+
+/// Exit code 0 with the marker left, as a plugin's `exit` or `_exit` leaves it, then a clean
+/// quit.
+#[test]
+#[ignore = "run as a child process by the supervisor tests"]
+fn child_exit_zero_once() {
+    let rig = child_rig("child_exit_zero_once");
+    note_run(&rig);
+    if rig.runs() == 1 {
+        std::fs::write(rig.marker(std::process::id()), "{}").unwrap();
+    }
+    std::process::exit(0);
+}
+
+#[test]
+#[ignore = "run as a child process by the supervisor tests"]
+fn child_exit_zero_always() {
+    let rig = child_rig("child_exit_zero_always");
+    note_run(&rig);
     std::fs::write(rig.marker(std::process::id()), "{}").unwrap();
     std::process::exit(0);
+}
+
+#[test]
+#[ignore = "run as a child process by the supervisor tests"]
+fn child_behind_our_back_once() {
+    let rig = child_rig("child_behind_our_back_once");
+    note_run(&rig);
+    if rig.runs() == 1 {
+        std::fs::write(rig.marker(std::process::id()), "{}").unwrap();
+        std::process::exit(crate::platform::signals::EXIT_BEHIND_OUR_BACK);
+    }
+    std::process::exit(0);
+}
+
+#[test]
+#[ignore = "run as a child process by the supervisor tests"]
+fn child_exit_without_a_frame() {
+    let rig = child_rig("child_exit_without_a_frame");
+    note_run(&rig);
+    std::fs::write(rig.marker(std::process::id()), "{}").unwrap();
+    std::process::exit(crate::app_session_marker::EXIT_WITHOUT_A_FRAME);
 }
 
 #[test]
@@ -156,6 +198,18 @@ fn supervisor_waiting_for_a_terminate() {
     std::process::exit(code);
 }
 
+/// A real supervisor process over `child_exit_zero_once`, so its restart line can be read from
+/// its stderr; it prints how many runs there were.
+#[test]
+#[ignore = "run as a child process by exit_code_0_with_a_marker_is_respawned_once_and_the_line_is_printed"]
+fn supervisor_of_an_exit_zero_with_a_marker() {
+    let rig = Rig::new(std::process::id(), "child_exit_zero_once");
+    let code = supervise_role("child_exit_zero_once", &rig);
+    eprintln!("[runs] {}", rig.runs());
+    drop(rig);
+    std::process::exit(code);
+}
+
 #[test]
 fn a_child_that_crashes_with_a_marker_is_respawned_once() {
     let rig = Rig::new(std::process::id(), "child_crash_once");
@@ -171,9 +225,56 @@ fn a_child_killed_by_sigterm_is_not_respawned() {
 }
 
 #[test]
-fn a_clean_exit_is_not_respawned() {
+fn exit_code_0_without_a_marker_is_not_respawned() {
     let rig = Rig::new(std::process::id(), "child_clean_exit");
     assert_eq!(supervise_role("child_clean_exit", &rig), 0);
+    assert_eq!(rig.runs(), 1);
+}
+
+#[test]
+fn exit_code_0_with_a_marker_is_respawned_once_and_the_line_is_printed() {
+    use crate::web_catalog::tools::{run_raw, Invocation};
+    let args = [
+        "--exact",
+        "app_supervisor_tests::supervisor_of_an_exit_zero_with_a_marker",
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ];
+    let out = run_raw(
+        Invocation::for_program(std::env::current_exe().unwrap(), args)
+            .env("TMPDIR", std::env::temp_dir())
+            .with_timeout(Duration::from_secs(60)),
+    )
+    .expect("the supervisor runs");
+    assert_eq!(out.status.code(), Some(0), "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("Slimphonic stopped (exit code 0 with a project open); restarting"),
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("[runs] 2"), "{}", out.stderr);
+}
+
+#[test]
+fn two_exits_with_code_0_and_a_marker_within_the_crash_window_are_respawned_only_once() {
+    let rig = Rig::new(std::process::id(), "child_exit_zero_always");
+    assert_eq!(supervise_role("child_exit_zero_always", &rig), 0);
+    assert_eq!(rig.runs(), 2);
+}
+
+#[test]
+fn the_behind_our_back_code_with_a_marker_is_respawned() {
+    let rig = Rig::new(std::process::id(), "child_behind_our_back_once");
+    assert_eq!(supervise_role("child_behind_our_back_once", &rig), 0);
+    assert_eq!(rig.runs(), 2);
+}
+
+#[test]
+fn code_143_with_a_marker_is_not_respawned() {
+    let rig = Rig::new(std::process::id(), "child_exit_without_a_frame");
+    assert_eq!(supervise_role("child_exit_without_a_frame", &rig), 143);
     assert_eq!(rig.runs(), 1);
 }
 

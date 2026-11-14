@@ -2387,6 +2387,8 @@ impl eframe::App for SlimphonicApp {
     /// Silences every track before plugins are dropped: a plugin torn down
     /// mid-voice segfaulted on exit (Vital).
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // A plugin calling `exit` from here on ends the user's quit, not a crash to restart.
+        platform::signals::mark_run_closing();
         if let Some(audio) = &self.audio {
             audio.stop_at(self.transport_start.start_beat);
         }
@@ -2975,6 +2977,7 @@ fn main() -> eframe::Result<()> {
     }
     app_log::redirect_for_gui_run();
     crash_record::install_for_gui_run();
+    let _panic_is_no_exit_call = platform::signals::RunEndsOnUnwind;
     platform::signals::on_terminate(|| {
         app_session_marker::request_terminate(
             app_session_marker::TERMINATE_GRACE,
@@ -3031,7 +3034,9 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     );
-    // The window closed on purpose: the next start has nothing to recover.
+    // The window closed on purpose: the next start has nothing to recover, and the coming
+    // `exit` is the app's own.
+    platform::signals::mark_run_ended();
     app_session_marker::remove_own_marker();
     result
 }

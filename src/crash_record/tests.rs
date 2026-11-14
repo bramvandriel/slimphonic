@@ -77,15 +77,27 @@ fn known() -> Vec<KnownPlugin> {
     ]
 }
 
-/// A record file's bytes: the header, the stack words and the maps text.
+/// A SIGSEGV record file's bytes: the header, the stack words and the maps text.
 pub(super) fn record_bytes(instruction: u64, stack: &[u64], maps: &str) -> Vec<u8> {
+    signal_record_bytes(SEGV, 1, instruction, stack, maps)
+}
+
+/// `record_bytes` with the header's `signal` and `code` (an exit record: `EXIT_RECORD_SIGNAL`
+/// and the exit status).
+pub(super) fn signal_record_bytes(
+    signal: i32,
+    code: i32,
+    instruction: u64,
+    stack: &[u64],
+    maps: &str,
+) -> Vec<u8> {
     let mut thread = [0u8; 16];
     thread[..15].copy_from_slice(b"sandbox-audio\n\0");
     let header = RecordHeader {
         magic: RECORD_MAGIC,
         version: RECORD_VERSION,
-        signal: SEGV,
-        code: 1,
+        signal,
+        code,
         stack_words: stack.len() as u32,
         fault_address: 0x10,
         instruction,
@@ -229,13 +241,24 @@ pub(super) fn prefs() -> PluginPrefs {
 /// fresh prefs under a temp settings folder: the Status line and the keys that came out
 /// sandboxed (in memory and in the saved file).
 fn report(instruction: u64, stack: &[u64]) -> (String, Vec<String>) {
+    report_bytes(
+        &format!("auto_on_{instruction:x}"),
+        record_bytes(instruction, stack, MAPS),
+    )
+}
+
+/// `report` of an exit record with status 0 and `stack`.
+fn report_exit(tag: &str, stack: &[u64]) -> (String, Vec<String>) {
+    report_bytes(
+        tag,
+        signal_record_bytes(EXIT_RECORD_SIGNAL, 0, 0, stack, MAPS),
+    )
+}
+
+fn report_bytes(tag: &str, bytes: Vec<u8>) -> (String, Vec<String>) {
     crate::settings::with_temp_config_home(|| {
-        let dir = Scratch::new(&format!("auto_on_{instruction:x}"));
-        std::fs::write(
-            dir.0.join("1.crash"),
-            record_bytes(instruction, stack, MAPS),
-        )
-        .unwrap();
+        let dir = Scratch::new(tag);
+        std::fs::write(dir.0.join("1.crash"), bytes).unwrap();
         let mut prefs = prefs();
         let known = known();
         let mut lines = report_directory(&dir.0, &known, Path::new(OWN), &mut prefs);
@@ -316,6 +339,96 @@ fn a_crash_in_a_ladspa_plugin_changes_no_pref_and_says_protection_is_not_availab
         line,
         "Slimphonic crashed last time (SIGSEGV) in CMT (cmt.so +0x8), thread sandbox-audio. \
          Crash protection (sandbox) cannot be turned on for a LADSPA plugin."
+    );
+}
+
+// Stack words for the exit records below: our own hook, libc's exit path, the caller.
+const OWN_HOOK: u64 = 0x55a000000040;
+const LIBC: u64 = 0x7f0000300010;
+const FOO: u64 = 0x7f0000500040;
+const OWN_CALLER: u64 = 0x55a000000080;
+
+#[test]
+fn an_exit_record_names_the_plugin_that_called_exit_and_turns_its_crash_protection_on() {
+    let (line, on) = report_exit("exit_plugin", &[OWN_HOOK, LIBC, FOO, OWN_CALLER]);
+    assert_eq!(on, ["vst3:f00a", "vst3:f00b"]);
+    assert_eq!(
+        line,
+        "Slimphonic was closed last time by an exit call in Foo (Foo.so +0x40), thread \
+         sandbox-audio. It and the other plugin in its file now run with Crash protection \
+         (sandbox); untick it on their Generic tabs."
+    );
+}
+
+#[test]
+fn an_exit_record_called_from_our_own_code_is_own_code_and_protects_nothing() {
+    let (line, on) = report_exit("exit_own", &[OWN_HOOK, LIBC, OWN_CALLER]);
+    assert!(on.is_empty(), "{line}");
+    assert_eq!(
+        line,
+        "Slimphonic was closed last time by an exit call in Slimphonic's own code \
+         (slimphonic +0x80), thread sandbox-audio"
+    );
+}
+
+#[test]
+fn an_exit_record_with_only_system_code_past_libc_is_code_it_could_not_place() {
+    let (line, on) = report_exit("exit_system", &[OWN_HOOK, LIBC, LIBC + 8]);
+    assert!(on.is_empty(), "{line}");
+    assert_eq!(
+        line,
+        "Slimphonic was closed last time by an exit call, in code it could not place, thread \
+         sandbox-audio"
+    );
+}
+
+#[test]
+fn a_plugin_installed_under_usr_lib_is_not_taken_for_libcs_exit_path() {
+    // Vital lives under /usr/lib/clap: a known plugin, so the skip runs on to the real libc.
+    let (line, _) = report_exit(
+        "exit_vital",
+        &[OWN_HOOK, 0x7f0000100020, OWN_CALLER, LIBC, FOO],
+    );
+    assert!(
+        line.contains("by an exit call in Foo (Foo.so +0x40)"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_crash_record_with_an_exit_records_stack_is_attributed_as_before() {
+    let v = verdict(0x10, &[OWN_HOOK, LIBC, FOO, OWN_CALLER]);
+    assert_eq!(
+        v.status_line(),
+        "Slimphonic crashed last time (SIGSEGV) probably in Slimphonic's own code (slimphonic \
+         +0x40), thread sandbox-audio"
+    );
+}
+
+#[test]
+fn the_log_block_of_an_exit_record_says_exit_record_and_gives_the_status() {
+    let v = Record::parse(&signal_record_bytes(
+        EXIT_RECORD_SIGNAL,
+        3,
+        0,
+        &[OWN_HOOK, LIBC, FOO],
+        MAPS,
+    ))
+    .expect("a valid record")
+    .attribute(&known(), Path::new(OWN));
+    let block = v.block();
+    assert!(
+        block.starts_with("[slimphonic] exit record from an earlier run: exit status 3\n"),
+        "{block}"
+    );
+    assert!(!block.contains("instruction"), "{block}");
+    assert!(
+        block.contains("stack past libc's exit path, outside the system libraries: Foo.so +0x40"),
+        "{block}"
+    );
+    assert!(
+        block.contains("verdict: Slimphonic was closed last time by an exit call in Foo"),
+        "{block}"
     );
 }
 

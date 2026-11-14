@@ -76,9 +76,11 @@ fn describe(status: &ExitStatus) -> (String, i32) {
 }
 
 /// Runs children from `spawn` until one ends for good and returns the code to exit with.
-/// A crash (any end that is neither exit code 0 nor a deliberate signal) respawns once after
-/// `delay`, when `has_marker(child pid)` says the child had a project open and no earlier
-/// crash is within `CRASH_WINDOW`.
+/// A crash respawns once after `delay`, when `has_marker(child pid)` says the child had a
+/// project open and no earlier crash is within `CRASH_WINDOW`. A crash is any end with the
+/// marker left that is neither a deliberate signal nor `EXIT_WITHOUT_A_FRAME`: a clean quit
+/// removes the marker before its exit, so code 0 with the marker still there is an `exit` or
+/// `_exit` behind the app's back (a plugin), as is `EXIT_BEHIND_OUR_BACK`.
 pub(crate) fn run(
     mut spawn: impl FnMut() -> std::io::Result<Child>,
     has_marker: impl Fn(u32) -> bool,
@@ -101,12 +103,18 @@ pub(crate) fn run(
             return 1;
         };
         let (what, code) = describe(&status);
-        let deliberate = status.success()
-            || platform::process::exit_signal(&status)
-                .is_some_and(platform::process::is_deliberate_signal);
+        let deliberate = match platform::process::exit_signal(&status) {
+            Some(signal) => platform::process::is_deliberate_signal(signal),
+            None => code == crate::app_session_marker::EXIT_WITHOUT_A_FRAME,
+        };
         if deliberate || !has_marker(pid) {
             return code;
         }
+        let what = if status.success() {
+            format!("{what} with a project open")
+        } else {
+            what
+        };
         if last_crash.is_some_and(|at| at.elapsed() < CRASH_WINDOW) {
             return code;
         }

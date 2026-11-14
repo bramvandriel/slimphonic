@@ -34,8 +34,8 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `app_log.rs` | In the normal GUI run, stderr (kept on the terminal too: status lines, plugin failures, a panic's message with file and line) and stdout (plugins' chatter from their C code, inherited by child processes) go to `~/.cache/slimphonic/slimphonic.log` through pipes and two drain threads. `RotatingLog` caps a file at 2 MB and moves it to `slimphonic.log.1` before a write would pass it (4 MB at most); a start appends under a session header. The smoke run keeps both streams on the terminal, `SLIMPHONIC_PLUGIN_DEBUG=1` keeps stdout there. |
 | `app_log/tests.rs` | Test-only: the cap and rotation, the terminal copy, and the redirect and a caught panic reaching the file, in a child process. |
 | `crash_record.rs` | The crash record's reader: at start-up each `~/.cache/slimphonic/crashes/<pid>.crash` left by `platform::signals::install_crash_recorder` is parsed (untrusted: sizes clamped), attributed from its copy of `/proc/self/maps` (own code, a bundled or scanned plugin, or another file; the instruction pointer first, else the first non-system code word on the stack as "probably"), reported in the Status line and on stderr (the log), and deleted. A third-party culprit ("probably" included) gets Crash protection (sandbox) for every keyed plugin in its file (`Verdict::protect`, before the session's plugins load); LADSPA has no key and is only reported. |
-| `crash_record/tests.rs` | Test-only: attribution on synthetic records, the Status wording, truncated or garbage files, and which verdicts turn the sandbox pref on (one plugin, a file of several, "probably", none for bundled, own, unknown or LADSPA; in the app rig the next load of the crashed plugin is sandboxed). |
-| `crash_record/child_tests.rs` | Test-only: the recorder in real crashing child processes (null write, abort, a fault inside the bundled Gate and inside a third-party copy of it, whose record turns the copy's sandbox pref on, SIGKILL) and the handler's zero-allocation proof. |
+| `crash_record/tests.rs` | Test-only: attribution on synthetic records (exit records' skip past libc's exit path included), the Status wording, truncated or garbage files, and which verdicts turn the sandbox pref on (one plugin, a file of several, "probably", none for bundled, own, unknown or LADSPA; in the app rig the next load of the crashed plugin is sandboxed). |
+| `crash_record/child_tests.rs` | Test-only: the recorder in real crashing child processes (null write, abort, a fault inside the bundled Gate and inside a third-party copy of it, whose record turns the copy's sandbox pref on, SIGKILL), the exit hook in each run state (`exit` mid-run, its status, from a second thread under a held lock, while closing, after the end) and the handler's and exit hook's zero-allocation proofs. |
 | `plugin_prefs.rs` | `PluginPrefs`, `HiddenBy`: per-plugin hide and category preferences, looked up across format aliases. |
 | `plugin_readouts.rs` | `PluginReadouts`: lock-free readouts a plugin publishes for the GUI (also listed in `src/audio/CLAUDE.md`). |
 | `plugin_restart.rs` | Format-neutral plugin restart: suspend handshake, main-thread driver, restart-loop limiter. |
@@ -876,7 +876,16 @@ captured and inspected.
   +0x3a1f20), thread x") and a block in the log, then deletes the record. A fault inside libc is
   named "probably", after the first plugin or own-code word on the stack. The offset is
   file-relative: `addr2line -f -e <the .clap or .so> 0x3a1f20`. The supervisor, the smoke run,
-  child modes and tests leave no record, and neither does a SIGKILL.
+  child modes and tests leave no record, and neither does a SIGKILL. An `exit` called while the
+  app runs (a plugin quitting the process) is recorded too: `install_exit_recorder` registers a
+  glibc `on_exit` hook that, in the run state `Running` (set at install; `Closing` from
+  `on_exit`, `Ended` once `run_native` returned or in `exit_without_a_frame`), writes an exit
+  record (`signal` 0, `code` the exit status, the stack from the hook up) through the same
+  one-writer, no-allocation path and ends with `_exit(70)`, which the supervisor restarts like a
+  crash; in `Closing` it also removes the session marker and ends with `_exit(0)`, so the quit
+  stays a quit. The reader skips the stack to the first system-library word (libc's exit path)
+  and names the first suspect after it: "Slimphonic was closed last time by an exit call in X
+  (file +0x..)", with Crash protection turned on as for a crash.
 - **A crash turns Crash protection on** (Bram, 2026-11-12: off by default, on only after a
   plugin took the app down). `new_with` reads the records before `recover_crashed_session` (or
   safe mode) loads any plugin, and the Status line goes up after the recovery notice as before.
