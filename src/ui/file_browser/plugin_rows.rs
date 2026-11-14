@@ -87,10 +87,9 @@ pub(super) fn plugin_row_ui(
     env: &mut PluginRowEnv<'_>,
 ) -> egui::Response {
     let hidden_by = env.catalog.prefs.hidden_by(plugin);
-    let icon = if plugin.is_instrument() {
-        icons::INSTRUMENT
-    } else {
-        icons::EFFECT
+    let icon = match plugin.kind() {
+        crate::HostedKind::Instrument => icons::INSTRUMENT,
+        crate::HostedKind::Effect | crate::HostedKind::MidiEffect => icons::EFFECT,
     };
     let response = selectable_row(ui, selected, active, |ui| {
         truncating_label(
@@ -108,7 +107,7 @@ pub(super) fn plugin_row_ui(
             env.actions.hide = Some((plugin.key(), hide));
             ui.close();
         }
-        if plugin.is_instrument() && !is_native(plugin) {
+        if plugin.kind() == crate::HostedKind::Instrument && !is_native(plugin) {
             category_menu(ui, plugin, env);
         }
         // A plugin the project uses is not offered for removal (Bram, 2026-10-10).

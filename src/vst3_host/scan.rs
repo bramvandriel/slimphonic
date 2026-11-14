@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::platform::os::Os;
-use crate::plugin_format::{InFileId, PluginFormat, ScannedPlugin};
+use crate::plugin_format::{HostedKind, InFileId, PluginFormat, ScannedPlugin};
 use crate::plugin_library::{LibraryScan, ScanCache, ScanSafety};
 use crate::plugin_source::PluginSource;
 use std::borrow::Cow;
@@ -111,8 +111,13 @@ impl ScannedPlugin for Vst3PluginInfo {
     fn name(&self) -> &str {
         &self.name
     }
-    fn is_instrument(&self) -> bool {
-        self.is_instrument
+    // A VST3 MIDI effect is named by the catalogue or the user's override, not the scan.
+    fn kind(&self) -> HostedKind {
+        if self.is_instrument {
+            HostedKind::Instrument
+        } else {
+            HostedKind::Effect
+        }
     }
     fn source(&self) -> PluginSource {
         PluginSource::Vst3 {

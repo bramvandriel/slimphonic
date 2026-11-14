@@ -135,9 +135,9 @@ impl crate::plugin_format::ScannedPlugin for LadspaPluginInfo {
     fn vendor(&self) -> &str {
         &self.maker
     }
-    /// LADSPA has no instruments.
-    fn is_instrument(&self) -> bool {
-        false
+    /// LADSPA has no instruments and no notes: always an audio effect.
+    fn kind(&self) -> crate::plugin_format::HostedKind {
+        crate::plugin_format::HostedKind::Effect
     }
     fn source(&self) -> crate::plugin_source::PluginSource {
         crate::plugin_source::PluginSource::Ladspa {
@@ -615,6 +615,24 @@ mod tests {
         );
         assert!(search_paths_for(Os::Windows, Some("/a")).is_empty());
         assert!(search_paths_for(Os::MacOs, None).is_empty());
+    }
+
+    #[test]
+    fn a_ladspa_plugin_is_always_an_effect() {
+        use crate::plugin_format::{HostedKind, ScannedPlugin};
+        // A synth-shaped one too: no inputs, one output.
+        let info = LadspaPluginInfo {
+            path: PathBuf::from("/x/synth.so"),
+            index: 0,
+            unique_id: 1,
+            label: "synth".into(),
+            name: "Synth".into(),
+            maker: String::new(),
+            audio_in_count: 0,
+            audio_out_count: 1,
+            control_count: 0,
+        };
+        assert_eq!(info.kind(), HostedKind::Effect);
     }
 
     const CUTOFF: RawPortRangeHint = RawPortRangeHint {

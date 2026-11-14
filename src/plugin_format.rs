@@ -218,6 +218,35 @@ pub(crate) enum InFileId<'a> {
     Bytes(&'a [u8]),
 }
 
+/// What a scanned plugin is for: where the Browser lists it and which slot accepts it. A
+/// MIDI effect (an arpeggiator, a chorder) is neither an instrument nor an audio effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostedKind {
+    /// Droppable on a track as its instrument.
+    Instrument,
+    /// An audio effect, for an effect chain.
+    Effect,
+    /// Notes in, notes out: neither a track's instrument nor an audio chain's effect.
+    MidiEffect,
+}
+
+impl HostedKind {
+    /// Its name in the probe child's report, as the manifest spells kinds.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            HostedKind::Instrument => "instrument",
+            HostedKind::Effect => "effect",
+            HostedKind::MidiEffect => "midi-effect",
+        }
+    }
+
+    pub(crate) fn from_label(label: &str) -> Option<HostedKind> {
+        [Self::Instrument, Self::Effect, Self::MidiEffect]
+            .into_iter()
+            .find(|k| k.label() == label)
+    }
+}
+
 /// A plugin a format's scan found: what the Browser, the keys, the catalogue and the probe
 /// child ask of it.
 pub(crate) trait ScannedPlugin: Send + Sync + 'static {
@@ -235,8 +264,8 @@ pub(crate) trait ScannedPlugin: Send + Sync + 'static {
     fn version(&self) -> &str {
         ""
     }
-    /// An instrument (droppable on a track) rather than an effect.
-    fn is_instrument(&self) -> bool;
+    /// Instrument, audio effect or MIDI effect.
+    fn kind(&self) -> HostedKind;
     /// One of Slimphonic's own bundled plugins ("Slim <Name>"), known by where its binary is.
     fn is_bundled(&self) -> bool {
         false

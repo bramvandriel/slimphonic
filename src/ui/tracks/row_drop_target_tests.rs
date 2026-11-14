@@ -10,17 +10,39 @@ const EVERY_KIND: [TrackKind; 5] = [
     TrackKind::Automation,
 ];
 
-fn effect() -> DragPayload {
+fn clap_plugin(features: &[&str]) -> DragPayload {
     DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
         crate::clap_host::ClapPluginInfo {
             path: "x.clap".into(),
             plugin_id: "x".into(),
             name: "X".into(),
             vendor: String::new(),
-            features: vec!["audio-effect".into()],
+            features: features.iter().map(|f| f.to_string()).collect(),
             ..Default::default()
         },
     )))
+}
+
+fn effect() -> DragPayload {
+    clap_plugin(&["audio-effect"])
+}
+
+/// A MIDI effect has no chain to land on yet, and is never a track's instrument, even
+/// when it also lists "instrument".
+#[test]
+fn a_midi_effect_lights_no_track_row() {
+    for features in [&["note-effect"][..], &["instrument", "note-effect"]] {
+        let midi_effect = clap_plugin(features);
+        for kind in EVERY_KIND.into_iter().chain([TrackKind::Group]) {
+            for on_lane in [false, true] {
+                assert_eq!(
+                    row_drop_target(kind, false, &midi_effect, on_lane),
+                    None,
+                    "{features:?} on {kind:?}, lane side {on_lane}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -38,6 +60,7 @@ fn the_instrument_picker_lists_only_the_instrument_plugins() {
     let plugins = vec![
         plugin("Synth A", "instrument"),
         plugin("Reverb", "audio-effect"),
+        plugin("Arp", "note-effect"),
     ];
     let ctx = crate::fonts::context();
     let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {

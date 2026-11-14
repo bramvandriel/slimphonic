@@ -98,6 +98,8 @@ pub(crate) enum PluginKind {
     Instrument,
     Effect,
     Both,
+    /// `"midi-effect"`: notes in, notes out; in neither the Instruments nor the audio effects.
+    MidiEffect,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1912,6 +1914,14 @@ mod tests {
             aliases.clap_id_for("abcdef019182faeb566d624153465854"),
             Some("org.surge-synth-team.surge-xt-fx")
         );
+    }
+
+    #[test]
+    fn the_manifest_parses_a_midi_effect_entry_and_keeps_it() {
+        let catalog = check(|e| e["kind"] = json!("midi-effect")).unwrap();
+        assert_eq!(catalog.plugins.len(), 1);
+        assert_eq!(catalog.plugins[0].kind, PluginKind::MidiEffect);
+        assert!(check(|e| e["kind"] = json!("midi_effect")).is_err());
     }
 
     #[test]

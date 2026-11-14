@@ -10,7 +10,7 @@ fn luthier_is_listed_loads_and_plays_a_note() {
         .into_iter()
         .find(|p| p.plugin_id == crate::BUNDLED_LUTHIER_ID)
         .expect("the scan lists the bundled Luthier");
-    assert!(listed.is_instrument());
+    assert_eq!(listed.kind(), crate::HostedKind::Instrument);
     assert_eq!(listed.name, "Slim Luthier");
 
     let ctx = egui::Context::default();

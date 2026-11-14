@@ -470,7 +470,7 @@ impl AutomationClipInstance {
     }
 }
 
-pub(crate) use plugin_format::{scan_all_plugins, AnyPluginInfo};
+pub(crate) use plugin_format::{scan_all_plugins, AnyPluginInfo, HostedKind};
 pub(crate) use track_selection::Selection;
 
 /// A library clip: what a placed instance's rename targets (renaming is
@@ -2232,7 +2232,7 @@ impl eframe::App for SlimphonicApp {
                     icon = Some(icons::PaintedIcon::Link);
                     self.dragged_automation_name(payload)
                 }
-                DragPayload::Plugin(plugin) if plugin.is_instrument() => {
+                DragPayload::Plugin(plugin) if plugin.kind() == HostedKind::Instrument => {
                     format!("{} {}", icons::INSTRUMENT, plugin.name())
                 }
                 DragPayload::Plugin(plugin) => format!("{} {}", icons::EFFECT, plugin.name()),

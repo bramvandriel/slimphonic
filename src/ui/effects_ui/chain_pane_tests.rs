@@ -138,7 +138,9 @@ fn the_adsr_cluster_tapers_its_time_knobs_on_any_instrument() {
 fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
     let effects: Vec<_> = crate::clap_host::scan_plugins()
         .into_iter()
-        .filter(|p| !p.is_instrument() && p.plugin_id.starts_with("com.slimphonic."))
+        .filter(|p| {
+            p.kind() == crate::HostedKind::Effect && p.plugin_id.starts_with("com.slimphonic.")
+        })
         .collect();
     let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
     let idx = app.add_track(crate::InstrumentKind::Bus);
@@ -268,7 +270,9 @@ fn the_effect_chain_pane_keeps_the_panels_tapers_under_automation() {
 fn a_middle_drag_pans_the_effect_row_and_it_stays() {
     let effects: Vec<_> = crate::clap_host::scan_plugins()
         .into_iter()
-        .filter(|p| !p.is_instrument() && p.plugin_id.starts_with("com.slimphonic."))
+        .filter(|p| {
+            p.kind() == crate::HostedKind::Effect && p.plugin_id.starts_with("com.slimphonic.")
+        })
         .take(8)
         .collect();
     assert!(effects.len() >= 6, "needs 6 bundled effects");

@@ -529,7 +529,7 @@ impl SlimphonicApp {
                                     DragPayload::TrackReorder { .. } => "track".to_string(),
                                 };
                                 let hint = match payload {
-                            DragPayload::Plugin(p) if !p.is_instrument() => {
+                            DragPayload::Plugin(p) if p.kind() == crate::HostedKind::Effect => {
                                 "drop on the selected track or Master's effect chain"
                             }
                             DragPayload::EffectSlot { .. } => {

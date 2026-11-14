@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::tools::{self, Invocation, ToolError};
-use crate::plugin_format::{extensions_in_prose, PluginFormat};
+use crate::plugin_format::{extensions_in_prose, HostedKind, PluginFormat};
 use crate::AnyPluginInfo;
 
 /// The environment variable that turns the process into a probe child.
@@ -35,7 +35,7 @@ pub(crate) struct ProbedPlugin {
     pub name: String,
     pub vendor: String,
     pub features: Vec<String>,
-    pub is_instrument: bool,
+    pub kind: HostedKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,7 +123,7 @@ fn probed_json(plugin: &AnyPluginInfo) -> Value {
         "id": plugin.key_id(),
         "name": plugin.name(),
         "vendor": plugin.vendor(),
-        "is_instrument": plugin.is_instrument(),
+        "kind": plugin.kind().label(),
         "features": plugin.features(),
     });
     if let Some(sub_categories) = plugin.sub_categories() {
@@ -204,7 +204,10 @@ fn parse_child_output(stdout: &str) -> ProbeResult {
                             .collect()
                     })
                     .unwrap_or_default(),
-                is_instrument: p["is_instrument"].as_bool().unwrap_or(false),
+                kind: p["kind"]
+                    .as_str()
+                    .and_then(HostedKind::from_label)
+                    .unwrap_or(HostedKind::Effect),
             })
             .collect(),
     )
@@ -459,7 +462,7 @@ mod probed_json_tests {
         }));
         assert_eq!(
             probed_json(&clap),
-            json!({"id": "org.a.b", "name": "B", "vendor": "A", "is_instrument": true,
+            json!({"id": "org.a.b", "name": "B", "vendor": "A", "kind": "instrument",
                    "features": ["instrument"]})
         );
         let mut class_id = [0u8; 16];
@@ -475,8 +478,28 @@ mod probed_json_tests {
         assert_eq!(
             probed_json(&vst3),
             json!({"id": "0000000000000000000000000000000f", "name": "V", "vendor": "",
-                   "is_instrument": false, "features": [], "sub_categories": "Fx|Delay"})
+                   "kind": "effect", "features": [], "sub_categories": "Fx|Delay"})
         );
+    }
+
+    #[test]
+    fn the_parent_reads_back_each_kind_the_child_reports() {
+        for (features, kind) in [
+            (&["instrument"][..], HostedKind::Instrument),
+            (&["audio-effect"], HostedKind::Effect),
+            (&["instrument", "note-effect"], HostedKind::MidiEffect),
+        ] {
+            let plugin = AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
+                plugin_id: "org.a.b".into(),
+                features: features.iter().map(|f| f.to_string()).collect(),
+                ..Default::default()
+            }));
+            let doc = json!({ "ok": true, "plugins": [probed_json(&plugin)] });
+            let ProbeResult::Ok(read) = parse_child_output(&format!("{RESULT_MARKER}{doc}")) else {
+                panic!("{features:?} did not parse");
+            };
+            assert_eq!(read[0].kind, kind, "{features:?}");
+        }
     }
 
     #[test]

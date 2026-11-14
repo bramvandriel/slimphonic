@@ -192,6 +192,41 @@ fn a_dropped_effect_lands_where_the_line_shows() {
     });
 }
 
+/// A MIDI effect dragged over a track's audio chain shows no line and is refused on
+/// release; the plugin underneath is a real Delay, so an accepted drop would show.
+#[test]
+fn a_midi_effect_is_refused_by_the_audio_effect_chain() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_empty_instrument_track();
+        let chain = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
+        app.select_track(idx);
+        let path = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+        let mut info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled plugin scans")
+            .remove(0);
+        info.features.push("note-effect".into());
+        let midi_effect = AnyPluginInfo::from_arc(Arc::new(info));
+        assert_eq!(midi_effect.kind(), crate::HostedKind::MidiEffect);
+
+        for _ in 0..2 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let rects = slot_rects(&ctx);
+        let pos = egui::pos2(
+            rects[0].left() + rects[0].width() * 0.7,
+            rects[0].center().y,
+        );
+        app.dragging = Some(DragPayload::Plugin(midi_effect));
+        let hover = frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        assert!(drop_lines(&hover).is_empty(), "no insertion line");
+        frame(&mut app, &ctx, vec![release(pos)]);
+        assert_eq!(names(&app, idx), ["Gate"]);
+    });
+}
+
 /// A drop opens the new slot's editor (the one-editor policy closes any
 /// other); an add that names no position, as the "+" picker's does, does not.
 #[test]

@@ -1743,7 +1743,7 @@ fn live_firefly_synth_2_installs_and_plays_from_the_embedded_catalogue() {
         .iter()
         .find(|p| p.plugin_id == "754068B351A04DB4813B58D562BDFC1F")
         .expect("the scan finds Firefly Synth 2");
-    assert!(info.is_instrument());
+    assert_eq!(info.kind(), crate::HostedKind::Instrument);
     let (mut synth, _) = crate::clap_host::instantiate_instrument(info, 48_000, 512).unwrap();
     let transport = crate::instrument::TransportInfo {
         tempo_bpm: 120.0,

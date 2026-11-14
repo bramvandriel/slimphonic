@@ -492,9 +492,9 @@ mod thread_pool_hosting_tests {
     /// eager, off-audio-thread pool init must not panic or hang, and
     /// output must stay finite. Skips if Vital isn't installed.
     fn find_vital() -> Option<ClapPluginInfo> {
-        scan_plugins()
-            .into_iter()
-            .find(|p| p.is_instrument() && p.name.to_lowercase().contains("vital"))
+        scan_plugins().into_iter().find(|p| {
+            p.kind() == crate::HostedKind::Instrument && p.name.to_lowercase().contains("vital")
+        })
     }
 
     #[test]

@@ -17,7 +17,7 @@ use super::web_tab::{
 use crate::app_web_catalog::{EntryStatus, WebCatalog};
 use crate::plugin_key::PluginKey;
 use crate::web_catalog::manifest::PluginKind;
-use crate::{AnyPluginInfo, SlimphonicApp};
+use crate::{AnyPluginInfo, HostedKind, SlimphonicApp};
 
 /// The tabs' button that opens the dialog.
 pub(crate) const MANAGE_PLUGINS_BUTTON: &str = "Manage plugins";
@@ -166,11 +166,13 @@ pub(super) fn entry_place(status: &EntryStatus, recorded: bool) -> Place {
     }
 }
 
-fn entry_kind(kind: PluginKind) -> Kind {
+/// The tree's branch for an entry's kind; a MIDI effect has no branch yet.
+fn entry_kind(kind: PluginKind) -> Option<Kind> {
     match kind {
-        PluginKind::Instrument => Kind::Instruments,
-        PluginKind::Effect => Kind::Effects,
-        PluginKind::Both => Kind::Both,
+        PluginKind::Instrument => Some(Kind::Instruments),
+        PluginKind::Effect => Some(Kind::Effects),
+        PluginKind::Both => Some(Kind::Both),
+        PluginKind::MidiEffect => None,
     }
 }
 
@@ -181,17 +183,18 @@ pub(super) fn tree_items(catalog: &WebCatalog, plugins: &[AnyPluginInfo]) -> Vec
         .catalog
         .plugins
         .iter()
-        .map(|entry| {
+        .filter_map(|entry| {
+            let kind = entry_kind(entry.kind)?;
             let status = row_status(catalog, &entry.catalog_id);
-            TreeItem {
+            Some(TreeItem {
                 item: ManagedItem::Entry(entry.catalog_id.clone()),
                 name: entry.name.clone(),
                 note: state_label(&status).0,
                 vendor: entry.vendor.clone(),
-                kind: entry_kind(entry.kind),
+                kind,
                 place: entry_place(&status, catalog.is_recorded(&entry.catalog_id)),
                 pick: entry.score.editors_pick,
-            }
+            })
         })
         .collect();
     let mut seen = std::collections::HashSet::new();
@@ -199,6 +202,11 @@ pub(super) fn tree_items(catalog: &WebCatalog, plugins: &[AnyPluginInfo]) -> Vec
         if plugin.is_bundled() || catalogue_id_of(&catalog.catalog, &plugin.source()).is_some() {
             continue;
         }
+        let kind = match plugin.kind() {
+            HostedKind::Instrument => Kind::Instruments,
+            HostedKind::Effect => Kind::Effects,
+            HostedKind::MidiEffect => continue,
+        };
         let key = plugin.key();
         if !seen.insert(key.clone()) {
             continue;
@@ -208,11 +216,7 @@ pub(super) fn tree_items(catalog: &WebCatalog, plugins: &[AnyPluginInfo]) -> Vec
             name: plugin.name().to_string(),
             note: key.format.spec().label.to_string(),
             vendor: plugin.vendor().to_string(),
-            kind: if plugin.is_instrument() {
-                Kind::Instruments
-            } else {
-                Kind::Effects
-            },
+            kind,
             place: Place::System,
             pick: false,
         });
@@ -326,13 +330,18 @@ fn field(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
 }
 
 /// A plugin the catalogue does not list: what the scan knows of it.
-fn draw_scanned(ui: &mut egui::Ui, facts: &PluginFacts, instrument: bool) {
+fn draw_scanned(ui: &mut egui::Ui, facts: &PluginFacts, kind: HostedKind) {
     ui.heading(facts.name.as_deref().unwrap_or("Plugin"));
     if let Some(vendor) = &facts.vendor {
         ui.weak(vendor);
     }
     ui.add_space(6.0);
-    field(ui, "Kind", if instrument { "Instrument" } else { "Effect" });
+    let kind = match kind {
+        HostedKind::Instrument => "Instrument",
+        HostedKind::Effect => "Effect",
+        HostedKind::MidiEffect => "MIDI effect",
+    };
+    field(ui, "Kind", kind);
     field(ui, "Format", facts.format);
     if let Some(version) = &facts.version {
         field(ui, "Version", version.clone());
@@ -362,7 +371,7 @@ enum Detail<'a> {
     },
     Scanned {
         facts: PluginFacts,
-        instrument: bool,
+        kind: HostedKind,
     },
 }
 
@@ -423,7 +432,7 @@ impl SlimphonicApp {
                             &self.available_plugins,
                             &self.web_catalog.catalog,
                         ),
-                        instrument: plugin.is_instrument(),
+                        kind: plugin.kind(),
                     },
                     None => Detail::Nothing,
                 }
@@ -539,9 +548,7 @@ impl SlimphonicApp {
                             extras,
                             ..
                         } => clicks = draw_content(ui, entry, status, extras),
-                        Detail::Scanned { facts, instrument } => {
-                            draw_scanned(ui, facts, *instrument)
-                        }
+                        Detail::Scanned { facts, kind } => draw_scanned(ui, facts, *kind),
                     });
             });
             if let Some(question) = &question {

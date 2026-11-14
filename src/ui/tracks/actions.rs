@@ -15,8 +15,8 @@ use crate::audio_input::{InputChannels, InputSource};
 use crate::ui::widgets::menu_dismissed;
 use crate::ui::TimelineView;
 use crate::{
-    ArmState, ClipKind, ClipRef, DragPayload, InstrumentKind, InstrumentSlot, SampleClipInstance,
-    SlimphonicApp,
+    ArmState, ClipKind, ClipRef, DragPayload, HostedKind, InstrumentKind, InstrumentSlot,
+    SampleClipInstance, SlimphonicApp,
 };
 
 /// A placed clip's right-click menu (where right-click means the menu):
@@ -1068,16 +1068,18 @@ impl SlimphonicApp {
             DragPayload::Plugin(plugin) => match &plugin {
                 // On a Group: a new Instrument track inside it plays it.
                 plugin
-                    if plugin.is_instrument()
+                    if plugin.kind() == HostedKind::Instrument
                         && self.tracks.get(idx).map(|t| t.kind)
                             == Some(crate::TrackKind::Group) =>
                 {
                     let group = self.tracks[idx].id;
                     self.add_instrument_into_group(group, &plugin.source(), plugin.name());
                 }
-                plugin if plugin.is_instrument() => {
+                plugin if plugin.kind() == HostedKind::Instrument => {
                     self.change_instrument_to_plugin(idx, &plugin.source(), plugin.name());
                 }
+                // No MIDI effects chain to take it yet.
+                plugin if plugin.kind() == HostedKind::MidiEffect => {}
                 _ => {
                     self.select_track(idx);
                     if let Some(track) = self.tracks.get(idx).map(|c| c.track.clone()) {
@@ -1156,7 +1158,7 @@ impl SlimphonicApp {
         let create_and_drop = |app: &mut Self| {
             let idx = match (drop, &payload) {
                 (NewTrackDrop::Instrument, DragPayload::Plugin(plugin))
-                    if plugin.is_instrument() =>
+                    if plugin.kind() == HostedKind::Instrument =>
                 {
                     app.add_track_with_plugin(&plugin.source(), plugin.name());
                     return true;

@@ -118,7 +118,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   libraries, staging a data folder's `.so`). A scanned plugin is
   `AnyPluginInfo`, an `Arc<dyn ScannedPlugin>` each host module
   implements for its scan record (path, in-file id, key id, name, vendor,
-  version, instrument, bundled, `PluginSource`, hover, features or
+  version, `HostedKind` (instrument, effect or MIDI effect), bundled, `PluginSource`, hover, features or
   sub-categories, Effects-tab group). `PluginKey`, the scan, the Browser,
   `plugin_facts`, the instrument categories, the catalogue
   (`web_catalog/format.rs`), the archive's plugin names and the probe

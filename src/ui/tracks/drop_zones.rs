@@ -31,9 +31,14 @@ pub(crate) fn row_drop_target(
         return (on_lane && accepted).then_some(RowDropTarget::Lane);
     }
     match payload {
+        // A MIDI effect has no chain to land on yet.
         DragPayload::Plugin(plugin) => (!automation
-            && !(plugin.is_instrument() && track_kind == crate::TrackKind::Bus))
-            .then_some(RowDropTarget::WholeRow),
+            && match plugin.kind() {
+                crate::HostedKind::Instrument => track_kind != crate::TrackKind::Bus,
+                crate::HostedKind::Effect => true,
+                crate::HostedKind::MidiEffect => false,
+            })
+        .then_some(RowDropTarget::WholeRow),
         DragPayload::EffectSlot { .. } => (!automation).then_some(RowDropTarget::WholeRow),
         // A Browser sample lands only on a Samples or Recording track's
         // lane (Bram 2026-10-10): never on an Instrument, Automation, Bus or
@@ -182,7 +187,9 @@ pub(crate) fn below_tracks_drop(
         TracksDropZone::Header { .. } | TracksDropZone::Lane { .. } => return None,
     };
     match payload {
-        DragPayload::Plugin(plugin) if plugin.is_instrument() => Some(NewTrackDrop::Instrument),
+        DragPayload::Plugin(plugin) if plugin.kind() == crate::HostedKind::Instrument => {
+            Some(NewTrackDrop::Instrument)
+        }
         DragPayload::Wav(_) if lanes => Some(NewTrackDrop::SamplesTrackWithClip),
         DragPayload::Wav(_) => Some(NewTrackDrop::SamplerWithSample),
         DragPayload::MidiFromLibrary(_) | DragPayload::NewGenerator(_) if lanes => {

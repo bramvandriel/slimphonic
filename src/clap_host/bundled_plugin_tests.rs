@@ -135,7 +135,12 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         ),
     ];
     for (info, count, expected) in cases {
-        assert!(!info.is_instrument(), "{} is an effect", info.name);
+        assert_eq!(
+            info.kind(),
+            crate::HostedKind::Effect,
+            "{} is an effect",
+            info.name
+        );
         let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let names: Vec<Arc<str>> = controls.iter().map(|c| c.name()).collect();
@@ -782,8 +787,9 @@ mod drumkit_hosting_tests {
     #[test]
     fn discovers_and_hosts_the_real_drum_kit() {
         let info = find_drum_kit();
-        assert!(
-            info.is_instrument(),
+        assert_eq!(
+            info.kind(),
+            crate::HostedKind::Instrument,
             "a drum kit is an instrument — it must offer to load onto a track's instrument slot"
         );
 

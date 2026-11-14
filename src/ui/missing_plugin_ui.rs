@@ -263,13 +263,17 @@ impl SlimphonicApp {
         let mut picked = None;
         match &chosen {
             None => {
-                let instrument = matches!(target, MissingTarget::Instrument(_));
+                // A missing effect slot sits in an audio chain: only audio effects replace it.
+                let wanted = match target {
+                    MissingTarget::Instrument(_) => crate::HostedKind::Instrument,
+                    _ => crate::HostedKind::Effect,
+                };
                 let plugins: Vec<_> = self
                     .web_catalog
                     .prefs
                     .visible_plugins(&self.available_plugins)
                     .into_iter()
-                    .filter(|p| p.is_instrument() == instrument)
+                    .filter(|p| p.kind() == wanted)
                     .collect();
                 egui::Window::new(format!("Replace {} with…", missing.display_name))
                     .id(egui::Id::new("replace_missing_plugin_pick"))

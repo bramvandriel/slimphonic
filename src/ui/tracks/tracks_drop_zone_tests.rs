@@ -210,18 +210,14 @@ fn the_headers_hint_wraps_to_the_header_column() {
     assert!(drop_hint_rect(zone, galley.size()).is_some());
 }
 
-fn plugin(is_instrument: bool) -> DragPayload {
+fn plugin(features: &[&str]) -> DragPayload {
     DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
         crate::clap_host::ClapPluginInfo {
             path: "x.clap".into(),
             plugin_id: "x".into(),
             name: "X".into(),
             vendor: String::new(),
-            features: if is_instrument {
-                vec!["instrument".into()]
-            } else {
-                Vec::new()
-            },
+            features: features.iter().map(|f| f.to_string()).collect(),
             ..Default::default()
         },
     )))
@@ -242,9 +238,15 @@ fn each_payload_creates_its_track_on_each_side_below_the_tracks() {
         instance_id: 1,
         grab_offset_beats: 0.0,
     };
-    let cases: [(&DragPayload, Option<N>, Option<N>); 8] = [
-        (&plugin(true), Some(N::Instrument), Some(N::Instrument)),
-        (&plugin(false), None, None),
+    let cases: [(&DragPayload, Option<N>, Option<N>); 9] = [
+        (
+            &plugin(&["instrument"]),
+            Some(N::Instrument),
+            Some(N::Instrument),
+        ),
+        (&plugin(&[]), None, None),
+        // A MIDI effect is never a new track's instrument.
+        (&plugin(&["instrument", "note-effect"]), None, None),
         (
             &wav,
             Some(N::SamplerWithSample),
@@ -279,7 +281,7 @@ fn each_payload_creates_its_track_on_each_side_below_the_tracks() {
         track_idx: 0,
         beat: 0.0,
     };
-    assert_eq!(below_tracks_drop(row, &plugin(true)), None);
+    assert_eq!(below_tracks_drop(row, &plugin(&["instrument"])), None);
 }
 
 #[test]

@@ -549,7 +549,7 @@ fn instrument_swap_live_gives_each_plugin_its_own_view() {
             let info = plugins_in_file(path)
                 .unwrap_or_default()
                 .into_iter()
-                .find(|i| i.is_instrument())
+                .find(|i| i.kind() == crate::HostedKind::Instrument)
                 .expect("an instrument");
             eprintln!("[live] frame {}: swap to {}", self.frame, info.name);
             app.change_instrument_to_clap_plugin(0, &info.path, &info.plugin_id, &info.name);
@@ -785,7 +785,7 @@ fn hidden_editor_live_reopens_the_same_gui() {
             plugins_in_file(path)
                 .unwrap_or_default()
                 .into_iter()
-                .find(|i| i.is_instrument())
+                .find(|i| i.kind() == crate::HostedKind::Instrument)
                 .expect("an instrument")
         }
         /// The plugin's own window inside the companion: its first
@@ -1286,7 +1286,7 @@ fn native_gui_idle_cost_live() {
     let Some(info) = plugins_in_file(&path)
         .unwrap_or_default()
         .into_iter()
-        .find(|i| i.is_instrument())
+        .find(|i| i.kind() == crate::HostedKind::Instrument)
     else {
         eprintln!("skipping: no instrument in {}", path.display());
         return;
@@ -1750,7 +1750,7 @@ fn destroyed_editor_live_recreates() {
         plugins_in_file(&path)
             .unwrap_or_default()
             .into_iter()
-            .find(|i| i.is_instrument())
+            .find(|i| i.kind() == crate::HostedKind::Instrument)
             .map(|i| (i.source(), format!("{} (CLAP)", i.name)))
     };
     let mut plugins = Vec::new();

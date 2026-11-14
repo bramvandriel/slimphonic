@@ -483,7 +483,7 @@ fn live_gui_apis_of_installed_plugins() {
     for info in scan_plugins() {
         let answer =
             |main: &mut ClapMainThread| (main.gui_supported(), main.gui_is_external_window());
-        let apis = if info.is_instrument() {
+        let apis = if info.kind() == crate::HostedKind::Instrument {
             instantiate_instrument(&info, 48_000, 512)
                 .ok()
                 .map(|(mut instrument, _)| answer(main_half(&mut instrument)))

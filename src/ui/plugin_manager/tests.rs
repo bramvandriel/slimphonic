@@ -134,7 +134,7 @@ fn each_entry_and_plugin_sits_under_its_kind_and_who_installed_it() {
         let items = tree_items(&f.app.web_catalog, &f.app.available_plugins);
         let managed = find(&items, &ManagedItem::Entry(f.managed.catalog_id.clone()));
         assert_eq!(managed.place, Place::Managed);
-        assert_eq!(managed.kind, entry_kind(f.managed.kind));
+        assert_eq!(Some(managed.kind), entry_kind(f.managed.kind));
         let system = find(&items, &ManagedItem::Entry(f.system.catalog_id.clone()));
         assert_eq!(system.place, Place::System);
         // Every other entry is not installed.

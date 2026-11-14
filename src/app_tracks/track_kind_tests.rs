@@ -504,7 +504,7 @@ pub(crate) fn adding_a_bundled_instrument_track_by_discovery_names_it_without_th
 ) {
     let Some(info) = clap_host::scan_plugins()
         .into_iter()
-        .find(|p| p.is_instrument() && p.name == "Slim Drum Kit")
+        .find(|p| p.kind() == crate::HostedKind::Instrument && p.name == "Slim Drum Kit")
     else {
         eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
         return;

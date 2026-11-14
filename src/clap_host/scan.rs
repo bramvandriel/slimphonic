@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::platform::os::Os;
-use crate::plugin_format::{InFileId, PluginFormat, ScannedPlugin};
+use crate::plugin_format::{HostedKind, InFileId, PluginFormat, ScannedPlugin};
 use crate::plugin_library::{LibraryScan, ScanCache, ScanSafety};
 use crate::plugin_source::PluginSource;
 use std::borrow::Cow;
@@ -120,10 +120,18 @@ pub struct ClapPluginInfo {
 }
 
 impl ClapPluginInfo {
-    /// `features` contains "instrument": droppable on a track, never on
-    /// an effect chain.
-    pub fn is_instrument(&self) -> bool {
-        self.features.iter().any(|f| f == "instrument")
+    /// `features` contains "note-effect": a MIDI effect, even when it also lists "instrument"
+    /// (a note effect may say both); else "instrument": droppable on a track, never on an
+    /// effect chain; else an audio effect.
+    pub fn kind(&self) -> HostedKind {
+        let has = |feature: &str| self.features.iter().any(|f| f == feature);
+        if has("note-effect") {
+            HostedKind::MidiEffect
+        } else if has("instrument") {
+            HostedKind::Instrument
+        } else {
+            HostedKind::Effect
+        }
     }
 
     /// Browser hover: name, vendor and version, what it does (the category
@@ -137,10 +145,10 @@ impl ClapPluginInfo {
         if !who.is_empty() {
             text.push_str(&format!("\n{}", who.join(" ")));
         }
-        let kind = if self.is_instrument() {
-            "CLAP instrument"
-        } else {
-            "CLAP"
+        let kind = match self.kind() {
+            HostedKind::Instrument => "CLAP instrument",
+            HostedKind::Effect => "CLAP",
+            HostedKind::MidiEffect => "CLAP MIDI effect",
         };
         let categories: Vec<String> = self
             .features
@@ -156,10 +164,10 @@ impl ClapPluginInfo {
         if !self.description.is_empty() {
             text.push_str(&format!("\n{}", self.description));
         }
-        text.push_str(if self.is_instrument() {
-            "\nClick: add as a new track. Drag onto a track: change its instrument. Drag onto the + slot: add a new track."
-        } else {
-            "\nDrag onto a track or Master's chain."
+        text.push_str(match self.kind() {
+            HostedKind::Instrument => "\nClick: add as a new track. Drag onto a track: change its instrument. Drag onto the + slot: add a new track.",
+            HostedKind::Effect => "\nDrag onto a track or Master's chain.",
+            HostedKind::MidiEffect => "",
         });
         text
     }
@@ -196,8 +204,8 @@ impl ScannedPlugin for ClapPluginInfo {
     fn version(&self) -> &str {
         &self.version
     }
-    fn is_instrument(&self) -> bool {
-        ClapPluginInfo::is_instrument(self)
+    fn kind(&self) -> HostedKind {
+        ClapPluginInfo::kind(self)
     }
     fn is_bundled(&self) -> bool {
         is_bundled_plugin_path(&self.path)
@@ -494,12 +502,40 @@ mod tests {
             assert!(!info.features.is_empty(), "{name} lists no features");
             assert_eq!(info.category(), category, "{name}");
             assert_eq!(
-                info.is_instrument(),
+                info.kind() == HostedKind::Instrument,
                 info.features.contains(&"instrument".into())
             );
         }
-        assert!(bundled("Slim Luthier").is_instrument());
-        assert!(!bundled("Slim Reverb").is_instrument());
+        assert_eq!(bundled("Slim Luthier").kind(), HostedKind::Instrument);
+        assert_eq!(bundled("Slim Reverb").kind(), HostedKind::Effect);
+    }
+
+    fn with_features(features: &[&str]) -> ClapPluginInfo {
+        ClapPluginInfo {
+            features: features.iter().map(|f| f.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_note_effect_scans_as_a_midi_effect_even_when_it_also_lists_instrument() {
+        for features in [
+            &["note-effect"][..],
+            &["instrument", "note-effect"],
+            &["note-effect", "instrument", "synthesizer"],
+        ] {
+            assert_eq!(
+                with_features(features).kind(),
+                HostedKind::MidiEffect,
+                "{features:?}"
+            );
+        }
+        assert_eq!(
+            with_features(&["instrument"]).kind(),
+            HostedKind::Instrument
+        );
+        assert_eq!(with_features(&["audio-effect"]).kind(), HostedKind::Effect);
+        assert_eq!(with_features(&[]).kind(), HostedKind::Effect);
     }
 
     #[test]

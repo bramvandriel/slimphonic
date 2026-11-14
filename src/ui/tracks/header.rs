@@ -114,7 +114,10 @@ pub(super) fn instrument_picker_ui(
     mut on_pick: impl FnMut(PickedInstrument),
 ) {
     ui.set_min_width(160.0);
-    for plugin in available_plugins.iter().filter(|p| p.is_instrument()) {
+    for plugin in available_plugins
+        .iter()
+        .filter(|p| p.kind() == crate::HostedKind::Instrument)
+    {
         // not a pill: menu entry
         if ui.button(plugin.name()).clicked() {
             on_pick(PickedInstrument::Plugin {

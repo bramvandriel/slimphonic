@@ -913,7 +913,9 @@ impl SlimphonicApp {
             _ => None,
         };
         let dragging_effect = match &self.dragging {
-            Some(DragPayload::Plugin(p)) if !p.is_instrument() => Some(p.clone()),
+            Some(DragPayload::Plugin(p)) if p.kind() == crate::HostedKind::Effect => {
+                Some(p.clone())
+            }
             _ => None,
         };
         let available_effects: Vec<AnyPluginInfo> = self
@@ -921,7 +923,7 @@ impl SlimphonicApp {
             .prefs
             .visible_plugins(&self.available_plugins)
             .iter()
-            .filter(|p| !p.is_instrument())
+            .filter(|p| p.kind() == crate::HostedKind::Effect)
             .cloned()
             .collect();
         let mut edits = ChainEdits::default();

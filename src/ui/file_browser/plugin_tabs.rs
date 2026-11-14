@@ -26,19 +26,25 @@ impl SlimphonicApp {
 
         // "Native": every bundled "Slim <Name>" plugin ahead of the
         // alphabetical "Discovered" list (`is_native`).
+        // A MIDI effect is listed in neither tab yet.
+        let kind = if instruments {
+            crate::HostedKind::Instrument
+        } else {
+            crate::HostedKind::Effect
+        };
         let (listed, hidden) = self
             .web_catalog
             .prefs
             .partition_hidden(&self.available_plugins);
         let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) = listed
             .iter()
-            .filter(|p| p.is_instrument() == instruments)
+            .filter(|p| p.kind() == kind)
             .cloned()
             .partition(is_native);
         let hidden: Vec<AnyPluginInfo> = hidden
             .into_iter()
             .map(|(p, _)| p)
-            .filter(|p| p.is_instrument() == instruments)
+            .filter(|p| p.kind() == kind)
             .collect();
         // The daily catalogue check, as the web catalogue's first draw does; cheap when not due.
         let filter = self.browser_filters.get(self.left_tab).to_string();
@@ -253,7 +259,7 @@ impl SlimphonicApp {
         // track menus). A click selects; double-click or Enter adds
         // a track. Up/Down walk "Native" + "Discovered".
         if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, true) {
-            if plugin.is_instrument() {
+            if plugin.kind() == crate::HostedKind::Instrument {
                 self.add_track_with_plugin(&plugin.source(), plugin.name());
             }
         }
@@ -263,7 +269,9 @@ impl SlimphonicApp {
     /// to the current chain.
     pub(super) fn draw_effects_tab(&mut self, ui: &mut egui::Ui) {
         if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, false) {
-            self.add_effect_to_current_chain(&plugin);
+            if plugin.kind() == crate::HostedKind::Effect {
+                self.add_effect_to_current_chain(&plugin);
+            }
         }
     }
 

@@ -14,7 +14,7 @@ fn swap_to_clap(app: &mut SlimphonicApp, idx: usize, path: &Path) {
     let info = crate::clap_host::plugins_in_file(path)
         .unwrap_or_default()
         .into_iter()
-        .find(|i| i.is_instrument())
+        .find(|i| i.kind() == crate::HostedKind::Instrument)
         .expect("an instrument in the file");
     app.change_instrument_to_clap_plugin(idx, &info.path, &info.plugin_id, &info.name);
 }

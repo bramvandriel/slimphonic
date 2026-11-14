@@ -194,6 +194,7 @@ fn kind_label(kind: PluginKind) -> &'static str {
         PluginKind::Instrument => "Instrument",
         PluginKind::Effect => "Effect",
         PluginKind::Both => "Instrument + effect",
+        PluginKind::MidiEffect => "MIDI effect",
     }
 }
 

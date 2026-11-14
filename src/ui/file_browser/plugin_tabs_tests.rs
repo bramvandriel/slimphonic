@@ -674,7 +674,7 @@ mod effects_grouping {
         app.left_tab = LeftTab::Effects;
         // Only the bundled plugins, so the Native section is the whole list.
         app.available_plugins
-            .retain(|p| is_native(p) && !p.is_instrument());
+            .retain(|p| is_native(p) && p.kind() == crate::HostedKind::Effect);
         let texts = frame(&mut app, &ctx, Vec::new());
         let header_y = |label: &str| {
             texts
@@ -1197,6 +1197,7 @@ mod from_web {
                     PluginKind::Instrument => assert!(in_i && !in_e, "{}", e.name),
                     PluginKind::Effect => assert!(!in_i && in_e, "{}", e.name),
                     PluginKind::Both => assert!(in_i && in_e, "{}", e.name),
+                    PluginKind::MidiEffect => assert!(!in_i && !in_e, "{}", e.name),
                 }
             }
             // Picks and the rest are split on the editor's pick.
@@ -1211,6 +1212,43 @@ mod from_web {
             };
             assert!(!picks.is_empty() && !others.is_empty());
             assert!(picks.iter().all(|r| by_id(&r.id)) && others.iter().all(|r| !by_id(&r.id)));
+        });
+    }
+
+    /// A MIDI effect entry has no "From web" group yet: it is listed in neither tab.
+    #[test]
+    fn a_midi_effect_entry_is_in_neither_from_web_list() {
+        with_temp_config_home(|| {
+            let mut doc: serde_json::Value =
+                serde_json::from_str(include_str!("../../../catalog/linux.json")).unwrap();
+            let listed = |doc: &serde_json::Value| {
+                let catalog = crate::web_catalog::manifest::validate(&doc.to_string()).unwrap();
+                let mut app = catalog_app(Vec::new(), Vec::new());
+                app.web_catalog = WebCatalog::with_parts(
+                    catalog,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Box::new(|| Err(Refusal::UnknownEntry)),
+                );
+                (in_section(&app, true), in_section(&app, false))
+            };
+            let (instruments, effects) = listed(&doc);
+            let id = instruments
+                .iter()
+                .find(|id| effects.contains(id))
+                .expect("an entry of kind both is listed in both tabs")
+                .clone();
+            let entry = doc["plugins"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|e| e["catalog_id"] == id.as_str())
+                .unwrap();
+            entry["kind"] = serde_json::json!("midi-effect");
+            let (instruments, effects) = listed(&doc);
+            assert!(!instruments.contains(&id), "{id} is under Instruments");
+            assert!(!effects.contains(&id), "{id} is under Effects");
         });
     }
 
@@ -1470,7 +1508,12 @@ mod plugin_tab {
         };
         frame(&mut app, &ctx, vec![down]);
         match &app.browser_selection.effect {
-            Some(NavItem::Item(p)) => assert!(!p.is_instrument(), "{} is an instrument", p.name()),
+            Some(NavItem::Item(p)) => assert_eq!(
+                p.kind(),
+                crate::HostedKind::Effect,
+                "{} is not an effect",
+                p.name()
+            ),
             Some(NavItem::Web(_)) => {}
             None => panic!("ArrowDown selects the first row"),
         }
