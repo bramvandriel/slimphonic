@@ -153,6 +153,58 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   blocking lock; `logging_a_block_allocates_nothing` and
   `delivering_notes_to_a_slot_allocates_nothing` hold it.
 
+**The MIDI effects stage** (`audio/midi_stage.rs`). A track's MIDI effects chain
+(`TrackHandle::midi_effects`, an `EffectChain` with `EffectRole::Midi`) runs on its notes before
+the instrument hears them; `midi_stage::runs` (a slot, and the chain on) decides it, one relaxed
+load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_effects_run`).
+- **Where.** At the sites where `render_track` feeds notes (under the instrument lock, in a frozen
+  block, in a block whose lock was missed), never before the lock: the live-key ring has one
+  consumer, whoever holds that lock, so on a missed lock live keys stay queued as before. The
+  block's notes go into a collecting `RecordingSink`, are split on `TapEvent::BYPASS` (a clip
+  whose MIDI effects box is off; the scheduler keeps the bit per pitch beside the note-off
+  deadline, so the off carries it too), the rest run slot by slot (`EffectChain::process_notes`:
+  `set_notes`, `process` on a silent buffer whose audio is discarded, `take_notes`), and the two
+  are merged in time order (at one frame the chain's output first) and replayed into the
+  instrument and the note log with each event's own `LIVE` flag. A slot that is bypassed,
+  missing, without a note output or whose lock is missed passes its input through (a missed
+  lock counts in `lost_effect_lock`). The lists and the silent buffer are `MidiStageScratch`, one
+  per `TaskScratch`, allocated once.
+- **Held notes** (`HeldNotes`, per track). Two bits per (channel, key): held by the chain's
+  output, held by a bypassing note. An off from one path is swallowed while the other holds the
+  key; the chain's own ons and offs otherwise go as the plugin sent them. The chain's keys are
+  force-ended at the next block that holds the instrument wherever its plugins stop being called
+  or are reset: the chain empty or off, a slot added, removed, moved, bypassed or restarted
+  (`EffectChain::note_shape`), Stop, panic, mute, freeze. At a loop wrap or a seek nothing is
+  forced: the input's offs reach the plugin and it ends its own notes. An instrument replaced or
+  restarted clears both sets (`forget`).
+- **Latency.** A chain's slots delay its notes by their latency, so `instrument_latency_in_use`
+  adds `midi_effects.total_latency_samples()` (0 while frozen: the file holds it) and delay
+  compensation lines the track up. Notes that go around the chain are held back as long by a
+  `NoteDelayLine` (`StageDelays::bypass`; 1024 events, due on the output frame clock, never
+  passing a queued event of its own key), so a bypassing clip stays in time behind a sandboxed or
+  otherwise latent MIDI effect. Stop, panic, mute and freeze send what a line holds that ends
+  sound and drop its note-ons; a seek drops held-back ons of the song before it; a chain that
+  stops running flushes its line at frame 0. The note log is written after the chain and carries
+  its lateness (above).
+- **A Group's chain: the pre-pass.** A Group with instruments below it has a MIDI chain too.
+  While it runs, `app_midi::note_sink` sends the Group's notes (its clips, takes, patterns, Play,
+  live keys, clip play, the audition) to the Group itself; while it is empty or off, straight to
+  the members (`track_hierarchy::midi_destination`), as before: two paths, kept on purpose
+  (`docs/design-notes.md`, 20261113 MIDI effects). On the caller, before the graph runs,
+  `track_mix::run_group_chains` runs each such Group's notes through its chain once per block
+  into `TrackHandle::group_out`, and each linked member (the first 16 of its destination, staged
+  as `GraphRoutes::note_group`) plays that output, flagged `BYPASS | GROUP`, before its own chain,
+  merged with its own notes in time order. The member's own notes wait in `StageDelays::own` by
+  the Group chain's latency, which counts as each member's (`group_midi_latency`) and never as
+  the Group's. A Group's force-ends go into `group_out` as offs at frame 0; a member passes a
+  Group off only for a key it holds from the Group (`HeldNotes::group`), so each gets it once,
+  and an unlink, a mute or a Groovebox Play that takes the instrument ends what it holds.
+- **Sleep.** A MIDI-chain slot loads kept awake (`PluginReadouts::keep_awake`): a MIDI effect's
+  audio is silent by nature, so the quiet-output rule would put it to sleep between notes. Its
+  own sleep request is not honoured either; the wrapper has no sleep checkbox for it.
+- `midi_stage_tests.rs` and `midi_stage_tests/group_chain_tests.rs` hold the behaviour (no
+  allocation, parallel equals serial); `bench_mix_callback` has an empty-chain and a one-slot case.
+
 **The engine follows the stream.** A server may grant another rate than the one asked
 (JACK's is its graph's), so the engine does not own the rate: `rebuild_stream` compares the
 granted rate with `plugin_rate`, the rate every plugin was last activated at, and when they

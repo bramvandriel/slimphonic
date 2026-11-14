@@ -2453,4 +2453,68 @@ Added the same evening: a `manual-link` entry
   protects the root of the whole written chord; exact duplicate notes (same pitch and tick) may
   draw anew after Print without Arp; a flat Print leaves clip-bound automation lanes as they are
   although the trim and the loop change. Left: chord names in the piano roll and a chord track
-  (the rest of `crates/chords`), the MIDI effects chain itself (plan 2).
+  (the rest of `crates/chords`). The MIDI effects chain itself (plan 2) is the next entry.
+- **20261113. MIDI effects, Arpeggiatore and LibreArp** (`plans/20261113.MidiEffects.md` v04, plan
+  2 of 3; reviewed twice; built 2026-11-14). The ask: plugins that take notes and give notes,
+  stacked before the instrument, ours (Arpeggiatore) and third-party alike. Decided (Bram): the
+  Filters & Effects pane becomes **MIDI and audio effects**, a narrow MIDI block at its left, a
+  1 px separator, then the audio chain; one model for every MIDI effect; written notes go clip
+  performance, swing, the track's MIDI effects in their order, the instrument; live keys enter at
+  the MIDI effects; a recording holds the notes as played; a clip can bypass the track's MIDI
+  effects (its checkbox); a MIDI chain's latency is compensated like any plugin latency, a
+  sandboxed slot's pipeline delay included; labels in the grid's vocabulary (1/1 .. 1/12 of a
+  beat). Mechanism as built: a track's MIDI chain is the existing `EffectChain` with
+  `EffectRole::Midi` (`TrackHandle::midi_effects`, `EffectChainId::TrackMidi`,
+  `TrackData::midi_effects`/`midi_effects_off`), so load, save, undo, missing plugins, automation
+  and wrapper windows are the audio chain's code; Master has none. A plugin's kind is
+  `HostedKind` (Instrument, Effect, MidiEffect) in place of `is_instrument`, resolved by
+  `PluginPrefs::kind_of` (the user's Kind menu, then the catalogue's `midi-effect` entries, then
+  the scan: CLAP `note-effect` wins over `instrument`; a VST3 has no MIDI effect class). Notes come
+  back through `Effect::take_notes` (CLAP: a per-call `OutputContext` and `clap.note-ports`
+  outputs; VST3: event output 0 switched on for the Midi role only, `NoteOutListObj`; the sandbox:
+  the child's `take_notes` over the wire, `D` late like the audio). `TapEvent` carries flags
+  (`LIVE`, `BYPASS`, `GROUP`). The engine's stage (`audio/midi_stage.rs`) runs where the notes were
+  fed before, under the instrument lock (the live ring keeps one consumer), with its lists in the
+  per-thread `TaskScratch`; two held bits per (channel, key) and force-ends wherever the chain's
+  plugins stop being called; `NoteDelayLine` holds notes that go around a latent chain back by its
+  latency; the note log is written after the chain and carries its lateness to listening slots
+  and MIDI Output Buses. A Group with instruments below it has a MIDI chain too: "one chain, run
+  first", a pre-pass before the track graph runs the Group's notes through it into `group_out`,
+  which each member plays before its own chain. Swing became `crates/swing`, offered to bundled
+  plugins in the app's process as the host extension `com.slimphonic.swing`;
+  `clap_plugin_support` gained note-port tables and note output. Shipped (master hashes): U1
+  `7fac2d09` (the rename), U2a `5db233db` (`HostedKind`), U2b `6b5b1170` (`kind_of`, the Browser
+  group, Manage plugins' branch, the Kind menu), U3 `baa037a9` (CLAP note output), U4 `16a158d4`
+  (VST3 note output), U5 `bea7a8dd` (the session's chain), U6a `6bfbeee4` (the stage), U6b
+  `8634ce02` (held bits, force-ends), U6c `19c8b765` (sleep, latency, bench), U7 `e37608f1` (the
+  clip bypass bit), U8 `65efe5c2` (the pane's MIDI block), U10 `fc8697b9` (`crates/swing`, the
+  extension, the plugin helpers), U11a `19d4be2d` and U11b `b57ea275` (Arpeggiatore and its
+  `.clap`), U12 `0009ee8e` (its panel), U12b `e76287b9` and U12c `8d45650c` (a Group's chain), U9
+  `c80011bf` (MIDI effects in the sandbox), U9b `8e5ef655` (`NoteDelayLine`), `0f092b8c` (the note
+  log's lateness), U13 `ff05fb7f` (TeAr in the catalogue), U13b `e405042e` (GitLab as a trusted
+  source, LibreArp), U14 (these docs). Built otherwise than the plan says: the stage runs inside
+  the instrument lock, not before it (on a missed lock live keys stay queued, as before); a
+  MIDI-chain slot is always kept awake, so a plugin's own sleep request is not honoured either
+  (Bram: good enough); a wrongly listed plugin moves with a Kind menu of its own, not the Category
+  menu; a Group adds none of its MIDI chain's latency to its own audio; the test plugin first
+  became TeAr (LGPL-3.0, a CLAP from a GitHub release), since LibreArp's only Linux binary is on
+  GitLab, which Bram then made a trusted host like GitHub (`gitlab-asset`, open source only), and
+  LibreArp (VST3, its kind forced by the catalogue) followed. Benchmark (`bench_mix_callback`, 8
+  Triadic Synth tracks + 1 Reverb, power-saver): old 455.6 µs, new 460.7 µs mean, inside the run
+  spread; about 1.4 µs per MIDI slot per block. Decided against: **one signal path for a Group**
+  (the Group always the sender): it would give every Group the pre-pass's edge behaviour (a member
+  muted or soloed away mid-note loses the note until the next onset, unfreezing does not re-chase,
+  one pitch on a member's clip and the Group's arrives as on, on, off, off, a member claiming a
+  device also gets the Group's keys). Bram: "Keep two paths": `app_midi::note_sink` sends a Group's
+  notes to the Group only while its chain runs (`TrackHandle::midi_effects_run`, the audio
+  thread's own rule), else straight to the members. Not in the plan: MPE through third-party MIDI
+  effects beyond what `TapEvent` carries, MIDI effects on Master, "Print through MIDI effects", a
+  humanize MIDI effect. Account: `docs/audio-engine.md`, "The MIDI effects stage";
+  `docs/plugin-hosting.md`, "Kinds" and "Notes out of an effect"; `docs/ui-layout.md`, the MIDI
+  and audio effects pane and the Browser; `src/web_catalog/CLAUDE.md`; `plugins/CLAUDE.md`
+  (`slimphonic_arpeggiatore`); `crates/CLAUDE.md` (`swing`). Left: the unit **"Group path:
+  chase"** (bring a member muted or soloed away mid-note, and an unfrozen member, up to the direct
+  path's chase while the Group's chain runs); Arpeggiatore's Windows `.clap`
+  (`x86_64-pc-windows-msvc`, as its neighbours have); the catalogue's `linux.json` signature for
+  the TeAr and LibreArp regeneration (the catalogue repo's two commits wait for Bram's minisign
+  key before they are pushed).

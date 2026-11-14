@@ -200,6 +200,37 @@ notes go through the instrument's `EventListObj`; CC, pitch bend and
 expressions are not sent to a VST3 effect (it has no controller map).
 LADSPA: nothing.
 
+### Kinds
+
+A plugin is an instrument, an audio effect or a MIDI effect (`plugin_format::HostedKind`; the
+manifest's `PluginKind` and the sandbox link's are other enums). The scan gives
+`ScannedPlugin::kind`: CLAP `note-effect` wins over `instrument`; a VST3 is an instrument by
+its sub-categories, else an effect (it has no MIDI effect class); LADSPA is always an effect.
+Everything that lists, drags, drops, picks or replaces a plugin asks
+`PluginPrefs::kind_of` instead: the user's choice (the Browser row's Kind menu, saved as
+`plugin_kinds` in `settings.json`), then the catalogue's curated kind (a `midi-effect` entry's
+ids, `curated_kinds`), then the scan's. A MIDI effect is never accepted as an instrument or an
+audio effect, nor the other way round.
+
+### Notes out of an effect (MIDI effects)
+
+A track's MIDI effects chain (`TrackHandle::midi_effects`, the engine side in
+`docs/audio-engine.md`, "The MIDI effects stage") is an ordinary `EffectChain` whose role is
+`effects::EffectRole::Midi`; the role is the chain's, handed to the format's load. Its slots have
+no sidechain and no MIDI source, may have no audio output (the buffer is left as it was), and
+load kept awake. After each `process` the stage calls `Effect::take_notes(&mut NoteList)`: the
+notes that call sent, with their offsets, into a preallocated list; `has_note_output` says
+whether there can be any, and a slot without one passes its input through.
+- **CLAP:** `clap.note-ports` is asked for outputs too; `out_events_try_push` reads a per-call
+  `OutputContext` (readouts plus the slot's list), and an `IS_LIVE` flag on an out event keeps
+  the note live (`src/clap_host/CLAUDE.md`, "Notes out of an effect").
+- **VST3:** for the Midi role only, event output bus 0 is switched on and `outputEvents` is a
+  `NoteOutListObj`; its notes are never live. An instrument or audio effect keeps event output
+  off (`src/vst3_host/CLAUDE.md`).
+- **Sandbox:** the load request carries the `EffectRole` and the child sends `take_notes` back
+  over the wire, `D` late with the audio ("Sandbox", "Notes out", below).
+- **LADSPA:** no notes.
+
 ## Restarts
 
 - **`PluginHost` (`plugin_host.rs`) is the GUI-side host an effect slot and an
@@ -344,8 +375,8 @@ VST3 (`vst3_host/sleep.rs`) has no process status, so the hint comes from
 JUCE answers `kNoTail` for its default tail of 0 seconds, synths with a
 release included, and never sets output silence flags, so the measured
 quiet decides; the output `silenceFlags` stay unread. A held note and a
-declared event output bus (its events would stop too; the host keeps event
-outputs off today) keep it `Continue`. Sleeping is only skipping
+declared event output bus (its events would stop too; the host switches event
+output on only for a MIDI effects chain's slot, which is kept awake anyway) keep it `Continue`. Sleeping is only skipping
 `process`: never `setProcessing(false)`, which JUCE answers with a
 `reset()`, so the lifecycle's `asleep` flag is CLAP's alone and the audio
 half keeps its own. It wakes for a note or a CC/pitch-bend point, a param

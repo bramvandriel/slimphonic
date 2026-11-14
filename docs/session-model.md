@@ -796,6 +796,22 @@ and none checks `TrackKind::Group` itself:
 `SlimphonicApp::midi_destination_handles(id)` (`app_midi::
 destination_handles`) gives the live-event handles.
 
+**Where notes are sent** is `app_midi::note_sink`, which differs from the destination for one
+case: a Group whose MIDI effects chain runs (`TrackHandle::midi_effects_run`, the rule the audio
+thread uses) takes its clips, takes, patterns, Play, live keys, clip play and the audition
+itself, and the engine plays its chain's output on its instruments (`docs/audio-engine.md`,
+"The MIDI effects stage"); otherwise the sink is the destination. `midi_destination` keeps
+naming the instruments for what lights keys, names notes or carries CC lanes.
+
+**A track's MIDI effects chain** is `TrackHandle::midi_effects`, the audio chain's own
+`EffectChain` and `EffectSlot` types with `EffectRole::Midi`, reached through the same
+`effect_chains`/`effect_slots`/`find_effect_slot` walks, so load, save, undo, missing plugins,
+restarts and automation targets are the audio chain's code. Its id is
+`EffectChainId::TrackMidi(id)`; it is saved as `TrackData::midi_effects` and
+`midi_effects_off`, both left out when empty or on. `track_hierarchy::takes_midi_effects`
+says who has one: a track that plays notes into an instrument, or a Group with an instrument
+below it; Master never.
+
 ### The project's key
 
 The root and scale are part of the project: `SlimphonicApp::key` (a `midi_clip::NoteKey`, root

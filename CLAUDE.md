@@ -60,19 +60,19 @@ one area file your files belong to; do not read the rest of `docs/`.
 
 | Area | Read |
 |---|---|
-| Audio engine and its real-time rules: `audio.rs`, `audio/`, `audio_backend/` (cpal, `jack/`, `auto.rs`), `lock.rs`, `published.rs`, `live_events.rs`, `plugin_readouts.rs`, `metering.rs`, `rt_priority.rs`, `atomic_value.rs` | `src/audio/CLAUDE.md` |
+| Audio engine and its real-time rules: `audio.rs`, `audio/`, `audio_backend/` (cpal, `jack/`, `auto.rs`), `lock.rs`, `published.rs`, `live_events.rs`, `plugin_readouts.rs`, `metering.rs`, `rt_priority.rs`, `atomic_value.rs`, the MIDI effects stage (`audio/midi_stage.rs`) | `src/audio/CLAUDE.md` |
 | Recording and external input: `audio_input*`, `take_writer*`, `take_timing.rs`, `clock_drift*`, `take_drift*` | `src/audio_input/CLAUDE.md` |
-| Plugin hosting, format-neutral: `effects.rs`, `instrument.rs`, `ladspa.rs`, `plugin_*.rs`, `param_mirror.rs`, restarts, parameter sync, `thread_pool.rs`, `audio_role.rs` | `docs/plugin-hosting.md` |
+| Plugin hosting, format-neutral: `effects.rs`, `instrument.rs`, `ladspa.rs`, `plugin_*.rs`, `param_mirror.rs`, restarts, parameter sync, `thread_pool.rs`, `audio_role.rs`, plugin kinds and MIDI effects | `docs/plugin-hosting.md` |
 | Plugin sandbox (crash-isolated hosting): `plugin_sandbox/` | `src/plugin_sandbox/CLAUDE.md` |
 | CLAP host: `clap_host.rs`, `clap_host/`, `embedded_gui.rs`, `crates/clap_abi` | `src/clap_host/CLAUDE.md` |
 | VST3 host: `vst3_host.rs`, `vst3_host/`, `crates/vst3_abi` | `src/vst3_host/CLAUDE.md` |
-| Session model: `main.rs` types, every `app_*.rs`, automation, project file, undo, track hierarchy, time signature, loop range, MIDI I/O and clock sync, settings, the control scheme (`controls.rs`), untrusted-input loading | `docs/session-model.md` |
+| Session model: `main.rs` types, every `app_*.rs`, automation, project file, undo, track hierarchy, time signature, loop range, MIDI I/O and clock sync, settings, the control scheme (`controls.rs`), untrusted-input loading, MIDI clip performance (`midi_performance.rs`) | `docs/session-model.md` |
 | MIDI generators (Schrittmacher) | `src/midi_generator/CLAUDE.md` |
 | GUI: `ui/`, fonts, theme, widgets, every plugin panel, the egui lessons (one line each; full text in `docs/ui-lessons.md`) | `src/ui/CLAUDE.md` |
 | Web plugin catalogue: `web_catalog/`, `app_web_catalog.rs`, `catalog/linux.json` | `src/web_catalog/CLAUDE.md` |
 | Online libraries (Splice, BandLab, Freesound in a web window): `online_libraries/`, `app_online_libraries.rs`, `ui/online_libraries_ui.rs` | `src/online_libraries/CLAUDE.md` |
-| DSP and plumbing crates | `crates/CLAUDE.md` (`crates/chaos_osc/CLAUDE.md`, `crates/physmod_core/CLAUDE.md`) |
-| Bundled CLAP plugins | `plugins/CLAUDE.md` (`plugins/slimphonic_triadic_synth/CLAUDE.md`) |
+| DSP, music and plumbing crates (`swing`, `arp_patterns`, `chords` ...) | `crates/CLAUDE.md` (`crates/chaos_osc/CLAUDE.md`, `crates/physmod_core/CLAUDE.md`) |
+| Bundled CLAP plugins, the Arpeggiatore MIDI effect among them | `plugins/CLAUDE.md` (`plugins/slimphonic_triadic_synth/CLAUDE.md`) |
 | Any file directly in `src/`: its concept and its area document, one row per file | `docs/code-map.md` |
 | The before-commit ritual, `.clap` rebuilds | `scripts/ritual.sh --help` |
 | Delegating to agents, worktrees, merging | `.claude/skills/subagents-manager/SKILL.md` |
@@ -109,7 +109,8 @@ one area file your files belong to; do not read the rest of `docs/`.
   dependency tree minimal. CLAP is the primary format, and every bundled
   instrument is an ordinary CLAP plugin, not special-cased Rust DSP; LADSPA
   is effects only; VST3 hosts effects and instruments with native GUI and
-  state. One format-neutral layer above all three (`plugin_source.rs`) and
+  state. A plugin is an instrument, an audio effect or a MIDI effect (notes in,
+  notes out, before the instrument; `HostedKind`), in CLAP and VST3 alike. One format-neutral layer above all three (`plugin_source.rs`) and
   one format registry below the session (`plugin_format.rs`): the app's
   load, save and undo paths never branch on the format.
 - **Realtime scheduling:** `libc` (direct `SCHED_FIFO` attempt) + `zbus`
@@ -222,7 +223,7 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
 - **Mixer** (`ui/mixer.rs`) — right: one row per track, aligned with the
   Tracks rows; knobs and the routing cables.
 - **MIDI and audio effects** (`ui/effects_ui.rs`) — bottom: the selected track's
-  or Master's effect chain.
+  or Master's effect chain, a track's MIDI effects in a narrow block at its left.
 - **Plugin wrapper window** (`ui/effects_ui.rs`) — the instrument and
   effect editor windows.
 - **Export dialog** (`ui/export_ui.rs`) — File > Export… (Ctrl+Shift+E):

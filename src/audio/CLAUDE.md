@@ -313,6 +313,15 @@ graph" below):
 
 In full: `docs/audio-engine.md`. Read it before changing how the engine renders a block.
 
+A track's notes pass its MIDI effects chain before the instrument (`audio/midi_stage.rs`;
+`docs/audio-engine.md`, "The MIDI effects stage"): the stage runs under the instrument lock,
+since the live-key ring has one consumer; `HeldNotes` keeps two bits per key (the chain's
+output, a `BYPASS` note) and force-ends the chain's keys wherever its plugins stop being called;
+`NoteDelayLine` holds notes that go around a latent chain back by its latency. A Group's chain
+runs once per block in the pre-pass before the graph (`track_mix::run_group_chains`, into
+`group_out`), and `app_midi::note_sink` has two answers: the Group while its chain runs
+(`TrackHandle::midi_effects_run`, the audio thread's own `midi_stage::runs`), else the members.
+
 The Backend choice (Audio popup: Auto · JACK · ALSA) is the `backend` key of `settings.json`
 (`settings::BackendSetting`, `load_backend`/`save_backend`), read by `default_backend` at
 start-up; `SLIMPHONIC_BACKEND` wins over it. A change in the popup rebuilds at once

@@ -72,8 +72,10 @@ conversation, not ad hoc descriptions like "the left panel":
   (no separator) over four tabs on `widgets::tab_strip` (touching, one
   shared border between neighbours; the top of the strip level with the
   Tracks pane's separator line): Samples, Instruments (its "Discovered" grouped by
-  `PluginCategory`, "Native" flat), Effects (grouped by CLAP category; a filter flattens
-  both), Clips (every droppable library
+  `PluginCategory`, "Native" flat), Effects (grouped by CLAP category, after a flat "MIDI
+  effects" section ahead of Native: every installed plugin `PluginPrefs::kind_of` calls a MIDI
+  effect, the bundled Arpeggiatore and third-party alike; its From web lists `midi-effect`
+  entries too; a filter flattens both), Clips (every droppable library
   clip, grouped `Project MIDI` (a configured Schrittmacher lists here with the ▦ glyph),
   `Project automation` (a configured LFO-macher lists here with the ▦ glyph),
   `Generators` (the two templates, "Schrittmacher (for MIDI)" and
@@ -123,7 +125,10 @@ conversation, not ad hoc descriptions like "the left panel":
   "⚠ <file name>", never selectable, draggable or in the keyboard order, the format and
   the reason on hover (`draw_unloadable_rows`; a quarantined library too, a web install beside its
   status, with the start-up re-check's reason when it stayed out).
-  Every plugin row there has a right-click menu: Hide (Unhide on a hidden one), a Category
+  Every plugin row there has a right-click menu: Hide (Unhide on a hidden one), a Kind
+  submenu on a non-bundled plugin (Instrument, Audio effect, MIDI effect, the current one
+  checked, and "Use default (<label>)" while the user's own choice is set: for a plugin the
+  scan files under the wrong kind, as a VST3 MIDI effect), a Category
   submenu on a non-bundled instrument (every category, the current one checked, and "Use
   default (<label>)" while the user's own choice is set; a deferred `PluginRowActions`
   action like Hide), plus Uninstall when Slimphonic installed it (`WebCatalog::record_for_path`); the Manual/Website/Support
@@ -329,7 +334,17 @@ conversation, not ad hoc descriptions like "the left panel":
   selected, shows its effect chain (LADSPA/CLAP slots, either format
   through the same `EffectChain`) plus a read-only summary of its
   current routing. Routing *management* (pulling/dropping cables) lives
-  entirely in the Mixer pane; this pane only displays the result. An
+  entirely in the Mixer pane; this pane only displays the result.
+  A track that plays notes into an instrument, or a Group with an instrument below it
+  (`track_hierarchy::takes_midi_effects`), shows its **MIDI effects** first: a block at the
+  left as narrow as its slots and "+" box (at most half the row; an empty one is only the "+"
+  box, captioned "MIDI"; a Group's says in its hover that its effects act on the notes it sends
+  its instruments), a 1 px separator, then the audio chain. Both blocks are the same
+  `draw_effect_chain_ui`. Each takes drops, its "+" picker's entries, and a Browser
+  double-click or row drop only of its own kind (`PluginPrefs::kind_of`); a plugin or slot let
+  go on the other kind's block is refused with a Status bar line, and a carried MIDI slot moves
+  only to another MIDI chain. Master and a Midi track have no MIDI block. A MIDI-chain slot's
+  wrapper has no sleep checkbox (it is always kept awake). An
   effect dragged onto the row lands where a vertical line in the
   drop-highlight colour shows (`effect_drop_index`): in a gap or the left
   40 % of a slot, before it; over the rest of a slot, after it; past the
@@ -679,7 +694,9 @@ the written notes.
 ## `src/ui/` beyond the five regions
 
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
-own GUI panel — `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs`,
+own GUI panel — `arpeggiatore_ui.rs` (a MIDI effect's: one Arp pane with Pattern and Rate
+dropdowns in the clip Arp's words and Range and Gate knobs, no spectrum or sidechain tap),
+`compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs`,
 `gate_ui.rs`, `limiter_ui.rs`, `luthier_ui.rs` (with `luthier_ui/`: the
 top-view `canvas.rs`, its gestures in `top_view.rs`, the string
 `ruler.rs`), `parametric_eq_ui.rs`,

@@ -57,6 +57,10 @@ checks it; no egui anywhere in it, each file one concern:
   `DataInstall` (`install.data`: a vendor data folder, `InstallTo::UHeData` or, with
   its `under` folder, `InstallTo::XdgData`; the library `.so` inside the folder takes the
   folder's name, one beside it its own, `DataInstall::library_product`);
+  an entry's `kind` (`PluginKind`: `instrument`, `effect`, `both`, `midi-effect`) picks the
+  tab whose From web lists it (a `midi-effect` the Effects tab's), and a `midi-effect` entry's
+  plugin and class ids become `PluginPrefs`'s curated kinds, so a VST3 (which has no MIDI
+  effect class: LibreArp scans as an instrument) lists and drops as a MIDI effect;
   embeds `catalog/linux.json` through `include_str!`.
 - `tools` — the only spawner of external programs, plus the pure
   listing parsers; `MAX_LIST_ENTRIES` is 100 000 (Cardinal lists 57 220). A zip made on
