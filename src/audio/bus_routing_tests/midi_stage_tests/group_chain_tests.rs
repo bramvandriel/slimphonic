@@ -917,6 +917,57 @@ fn a_link_gone_while_a_group_note_on_is_held_back_on_a_member_never_lets_it_soun
     assert!(!a.midi_held.delays.is_queued());
 }
 
+/// A member's log is one lateness throughout: the Group chain's 64 (its output and the member's
+/// own notes held back as long), plus the member's own chain's 64 when it has one; a member a
+/// Groovebox Play has taken plays none of the Group's output and logs its own chain's only.
+/// Every logged note less that lateness is on its written frame.
+#[test]
+fn a_group_members_log_is_late_by_the_groups_chain_plus_its_own_and_every_note_in_it_alike() {
+    let (a, _) = tracked_track(1);
+    let (b, _) = tracked_track(2);
+    let (c, _) = tracked_track(3);
+    b.midi_effects.edit(|s| s.push(note_delay_slot()));
+    c.midi_effects.edit(|s| s.push(note_delay_slot()));
+    c.set_group_notes_withheld(true);
+    for member in [&a, &b, &c] {
+        member.set_note_listeners(1);
+        member.set_midi_notes(vec![placed(60, 60, 30)]);
+    }
+    let group = group_of(&[&a, &b, &c]);
+    group.set_midi_notes(vec![placed(67, 20, 30)]);
+    group.midi_effects.edit(|s| s.push(note_delay_slot()));
+    let harness = playing(vec![a.clone(), b.clone(), c.clone(), group]);
+    harness.render_block();
+    let mut copy = Vec::with_capacity(crate::note_log::NOTE_LOG_ROOM);
+    let mut log = |track: &TrackHandle| {
+        let late = track
+            .copy_note_log(
+                harness.last_serial(),
+                &mut copy,
+                &DropoutCounters::default(),
+            )
+            .expect("the member logged this block");
+        let on_song: Vec<_> = copy
+            .iter()
+            .map(|e| (e.key, e.kind == TapKind::NoteOn, e.offset_frames - late))
+            .collect();
+        (late, on_song)
+    };
+    let written = vec![
+        (67, true, 20),
+        (67, false, 50),
+        (60, true, 60),
+        (60, false, 90),
+    ];
+    assert_eq!(log(&a), (64, written.clone()), "the Group's chain");
+    assert_eq!(log(&b), (128, written), "the Group's chain and its own");
+    assert_eq!(
+        log(&c),
+        (64, vec![(60, true, 60), (60, false, 90)]),
+        "its own chain only"
+    );
+}
+
 #[test]
 fn a_group_with_a_midi_chain_and_no_members_reports_none_of_that_chains_latency() {
     let group = group_of(&[]);

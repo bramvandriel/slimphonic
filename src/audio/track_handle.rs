@@ -294,6 +294,9 @@ pub struct TrackHandle {
     /// Allocated once at `NOTE_LOG_ROOM`. Written by this track's task,
     /// read by tasks that start after it.
     pub(super) note_out: Stamped<crate::note_log::TapEvent>,
+    /// How late every note in `note_out` is against the song: the MIDI chain latency it went
+    /// through (`note_log_lateness`), stored by the writer before it marks the log.
+    note_out_late: AtomicU32,
     /// A Group's notes of this block after its MIDI effects chain, in time order: written by
     /// the pre-pass before any track renders (`track_mix::run_group_chains`), read by each
     /// member instrument, which plays them as its own. Allocated once at `NOTE_LOG_ROOM`.
@@ -535,6 +538,7 @@ impl TrackHandle {
             output: Stamped::new(crate::effects::MAX_BLOCK_FRAMES * 2),
             sidechain_tap: Stamped::new(crate::effects::MAX_BLOCK_FRAMES * 2),
             note_out: Stamped::new(crate::note_log::NOTE_LOG_ROOM),
+            note_out_late: AtomicU32::new(0),
             group_out: Stamped::new(crate::note_log::NOTE_LOG_ROOM),
             group_midi_latency: AtomicU32::new(0),
             is_note_group: AtomicBool::new(false),
@@ -948,7 +952,8 @@ impl TrackHandle {
     }
 
     /// Copies this block's log into `scratch` (cleared first; no
-    /// allocation once `scratch` has `NOTE_LOG_ROOM`). `false` when the
+    /// allocation once `scratch` has `NOTE_LOG_ROOM`) and returns how late
+    /// its notes are against the song (`note_log_lateness`). `None` when the
     /// track did not write its log this block (muted, unlistened, skipped or
     /// busy): the receiver gets no notes, and a note it began must end.
     pub(super) fn copy_note_log(
@@ -956,12 +961,41 @@ impl TrackHandle {
         serial: u64,
         scratch: &mut Vec<crate::note_log::TapEvent>,
         counters: &DropoutCounters,
-    ) -> bool {
+    ) -> Option<u32> {
         let copied = self.note_out.read(serial, counters, |log| {
             scratch.clear();
             scratch.extend_from_slice(log);
+            self.note_out_late.load(Ordering::Relaxed)
         });
-        matches!(copied, Read::Fresh(()))
+        match copied {
+            Read::Fresh(late) => Some(late),
+            _ => None,
+        }
+    }
+
+    /// How late this block's logged notes are against the song, the one number true for every
+    /// note in the log: the MIDI chain each went through. `own_chain`: this track's runs (its
+    /// chain output and the notes going around it, held back as long, `StageDelays::bypass`);
+    /// `in_group`: it plays its Group's chain output (that output and its own notes, held back
+    /// as long, `StageDelays::own`). Force-ends at frame 0 end sound and carry no time. Unlike
+    /// `instrument_latency_in_use`, frozen or not: a listener's notes run through the chain.
+    pub(super) fn note_log_lateness(&self, own_chain: bool, in_group: bool) -> u32 {
+        let own = if own_chain {
+            self.midi_effects.total_latency_samples()
+        } else {
+            0
+        };
+        let group = if in_group {
+            self.group_midi_latency()
+        } else {
+            0
+        };
+        own.saturating_add(group)
+    }
+
+    /// Stores the log's lateness for this block, before the log is marked.
+    pub(super) fn set_note_log_lateness(&self, late: u32) {
+        self.note_out_late.store(late, Ordering::Relaxed);
     }
 
     /// How many effect slots take this track's notes (GUI-maintained).

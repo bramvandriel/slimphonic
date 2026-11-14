@@ -164,6 +164,11 @@ fn stamp_ping(ping: &Ping, i: usize, frame: u64, ns: u64) {
 /// Copies the notes of every track roped into MIDI Output Bus `i` that rendered before it
 /// this block into `target`'s queue, on the Bus's channel. Expression events have no 3-byte
 /// form and are dropped.
+///
+/// A note is due when the block frame of its song frame is heard: its offset less the source's
+/// note lateness (the MIDI chains it went through, `TrackHandle::copy_note_log`), so a latent
+/// chain's notes leave when its source's audio for them does, as they would without it. One
+/// whose time already passed (a lateness past the output latency) the sender sends at once.
 pub(super) fn forward_roped_notes(
     i: usize,
     ctx: &GraphCtx,
@@ -171,18 +176,27 @@ pub(super) fn forward_roped_notes(
     scratch: &mut Vec<TapEvent>,
 ) {
     for &(src, _) in ctx.in_edges[i].iter() {
-        if ctx.pos[src] >= ctx.pos[i]
-            || !ctx.tracks[src].copy_note_log(ctx.block_serial, scratch, &ctx.shared.dropouts)
-        {
+        if ctx.pos[src] >= ctx.pos[i] {
             continue;
         }
+        let Some(late) =
+            ctx.tracks[src].copy_note_log(ctx.block_serial, scratch, &ctx.shared.dropouts)
+        else {
+            continue;
+        };
         for event in scratch.iter() {
             let Some(message) = note_message(event, target.channel) else {
                 continue;
             };
-            let due = ctx.heard_ns.saturating_add(
-                frames_to_ns(u64::from(event.offset_frames), ctx.sample_rate).max(0) as u64,
-            );
+            let frames = i64::from(event.offset_frames) - i64::from(late);
+            let due = if frames >= 0 {
+                ctx.heard_ns
+                    .saturating_add(frames_to_ns(frames as u64, ctx.sample_rate).max(0) as u64)
+            } else {
+                ctx.heard_ns.saturating_sub(
+                    frames_to_ns(frames.unsigned_abs(), ctx.sample_rate).max(0) as u64,
+                )
+            };
             target.queue.push(due, message);
         }
     }

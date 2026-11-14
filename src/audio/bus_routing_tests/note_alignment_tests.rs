@@ -137,7 +137,19 @@ struct Rig {
 /// effect of `before_latency` frames and then the vocoder; the vocoder
 /// takes the source as its sidechain and its MIDI.
 fn rig(before_latency: u32, notes: Vec<PlacedMidiNote>) -> Rig {
+    rig_behind(before_latency, notes, &[])
+}
+
+/// `rig` with `midi_chain` on the source's MIDI effects.
+fn rig_behind(
+    before_latency: u32,
+    notes: Vec<PlacedMidiNote>,
+    midi_chain: &[Arc<EffectSlot>],
+) -> Rig {
     let source = chain_track(1, vec![latency_slot(SOURCE_LATENCY)]);
+    source
+        .midi_effects
+        .edit(|slots| slots.extend(midi_chain.iter().cloned()));
     source.set_instrument(Some(Box::new(NoteImpulse {
         on_frames: Vec::with_capacity(16),
     })));
@@ -423,9 +435,10 @@ fn a_full_delay_queue_drops_and_counts() {
             &mut |_, scratch| {
                 scratch.clear();
                 scratch.extend((0..count).map(|i| event(i as u32 % 256)));
-                true
+                Some(0)
             },
             &dropped,
+            &AtomicU64::new(0),
         );
     };
     fill(2000);
@@ -474,9 +487,10 @@ fn a_delay_queue_full_of_expressions_still_takes_note_ons_and_every_note_off() {
             &mut |_, scratch| {
                 scratch.clear();
                 scratch.extend(events.iter().copied());
-                true
+                Some(0)
             },
             &dropped,
+            &AtomicU64::new(0),
         );
         dropped.load(Ordering::Relaxed)
     };
@@ -499,4 +513,180 @@ fn a_delay_queue_full_of_expressions_still_takes_note_ons_and_every_note_off() {
         .map(|i| event(TapKind::NoteOff, (i % 128) as u8, 0))
         .collect();
     assert_eq!(feed(offs), refused + 1, "every note-off fit");
+}
+
+// ---- A source behind a latent MIDI chain: its log is that late, the slot allows for it ----
+
+/// A source whose MIDI chain delays its notes 64 frames logs them 64 frames late, and says so:
+/// the slot takes them with the source's audio and sidechain (before the allowance, 64 frames
+/// after them).
+#[test]
+fn a_slot_taking_notes_from_a_track_whose_midi_chain_delays_64_frames_gets_each_with_that_tracks_audio(
+) {
+    use super::midi_stage_tests::{note_delay_slot, NOTE_DELAY};
+    let rig = rig_behind(1024, vec![placed(FIRST, 6000)], &[note_delay_slot()]);
+    rig.run(60);
+    let seen = rig.seen.lock_ignore_poison();
+    // The MIDI chain's 64 (the instrument plays its output), the source's 256, the receiver's 1024.
+    let late = (NOTE_DELAY + SOURCE_LATENCY + 1024) as u64;
+    assert_eq!(seen.audio_onset, Some(FIRST + late), "the audio");
+    assert_eq!(seen.sidechain_onset, seen.audio_onset, "the sidechain");
+    assert_eq!(
+        seen.ons,
+        vec![FIRST + late],
+        "the note-on, not 64 frames after"
+    );
+    assert_eq!(seen.offs, vec![FIRST + 6000 + late], "the note-off");
+}
+
+/// A MIDI chain of no latency changes nothing a listening slot gets: the same frames as from a
+/// source without one.
+#[test]
+fn with_a_source_midi_chain_latency_of_0_the_slot_gets_its_notes_exactly_as_from_a_track_without_one(
+) {
+    use super::midi_stage_tests::transposer;
+    let notes = || vec![placed(FIRST, 6000), placed(12_000, 3000)];
+    let seen = |rig: Rig| {
+        rig.run(80);
+        let seen = rig.seen.lock_ignore_poison();
+        (seen.ons.clone(), seen.offs.clone(), seen.audio_onset)
+    };
+    let plain = seen(rig(1024, notes()));
+    assert_eq!(plain.0, vec![FIRST + 1280, 12_000 + 1280]);
+    assert_eq!(seen(rig_behind(1024, notes(), &[transposer(0)])), plain);
+}
+
+/// A source later than the slot (a frozen source still logging through its chain can be) is
+/// the late sidechain's case: its notes wait nothing, so each arrives on its logged frame, and
+/// every such block counts one misaligned block.
+#[test]
+fn a_source_later_than_the_slot_hands_its_notes_on_unshifted_and_counts_a_misaligned_block() {
+    use crate::note_input::{NoteBlock, NoteInput};
+    let mut input = NoteInput::new();
+    let (dropped, misaligned) = (AtomicU64::new(0), AtomicU64::new(0));
+    let on = TapEvent {
+        kind: TapKind::NoteOn,
+        key: 60,
+        channel: 0,
+        note_id: -1,
+        a: 100.0,
+        b: 0.0,
+        offset_frames: 10,
+        flags: 0,
+    };
+    let block = |frame_clock, slot_late| NoteBlock {
+        source: Some(1),
+        pick_epoch: 0,
+        slot_late,
+        frame_clock,
+        frames: 256,
+        playing: true,
+        epoch: 0,
+        seeked: false,
+        bypassed: false,
+    };
+    let mut offsets = |b: &NoteBlock, late: u32| -> Vec<u32> {
+        input
+            .block(
+                b,
+                &mut |_, scratch| {
+                    scratch.clear();
+                    scratch.push(on);
+                    Some(late)
+                },
+                &dropped,
+                &misaligned,
+            )
+            .iter()
+            .map(|e| e.offset_frames)
+            .collect()
+    };
+    assert_eq!(offsets(&block(0, 100), 300), [10], "on its logged frame");
+    assert_eq!(misaligned.load(Ordering::Relaxed), 1);
+    assert_eq!(offsets(&block(256, 100), 300), [10]);
+    assert_eq!(misaligned.load(Ordering::Relaxed), 2, "every such block");
+    // The source no later than the slot waits the difference, and counts nothing.
+    let mut input = NoteInput::new();
+    let due = input.block(
+        &block(0, 400),
+        &mut |_, scratch| {
+            scratch.clear();
+            scratch.push(on);
+            Some(300)
+        },
+        &dropped,
+        &misaligned,
+    );
+    assert_eq!(
+        due.iter().map(|e| e.offset_frames).collect::<Vec<_>>(),
+        [110]
+    );
+    assert_eq!(misaligned.load(Ordering::Relaxed), 2);
+}
+
+/// Taking notes from a source behind a latent MIDI chain allocates and frees nothing.
+#[test]
+fn delivering_notes_from_a_source_behind_a_latent_midi_chain_allocates_nothing() {
+    use super::midi_stage_tests::transposer;
+    let latent = transposer(0);
+    latent.latency.store(64, Ordering::Relaxed);
+    let rig = rig_behind(
+        1024,
+        vec![placed(FIRST, 6000), placed(12_000, 3000)],
+        &[latent],
+    );
+    {
+        let mut seen = rig.seen.lock_ignore_poison();
+        seen.ons.reserve(16);
+        seen.offs.reserve(16);
+    }
+    let mut scratch = BlockScratch::new(BLOCK);
+    for _ in 0..4 {
+        rig.harness.render_into(&mut scratch);
+    }
+    let counts = || {
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        )
+    };
+    let before = counts();
+    for _ in 0..60 {
+        rig.harness.render_into(&mut scratch);
+    }
+    assert_eq!(counts(), before, "(allocations, frees) over 60 blocks");
+    assert_eq!(
+        rig.seen.lock_ignore_poison().ons.len(),
+        2,
+        "both notes arrived"
+    );
+}
+
+/// The parallel graph hands a listening slot the notes of a latent source on the same frames
+/// as the serial mix, and the mix is the same bit for bit.
+#[test]
+fn the_parallel_graph_matches_the_serial_mix_with_a_latent_source_and_a_listening_slot() {
+    use super::midi_stage_tests::note_delay_slot;
+    let run = |k: Option<usize>| {
+        let rig = rig_behind(
+            512,
+            vec![placed(FIRST, 2000), placed(7_000, 3000)],
+            &[note_delay_slot()],
+        );
+        if let Some(k) = k {
+            let pool = Arc::new(crate::thread_pool::ThreadPool::with_workers(3));
+            rig.harness.enable_graph_for_test(pool, 3, Some(k));
+        }
+        let mut out = Vec::new();
+        for _ in 0..60 {
+            out.extend(rig.harness.render_frames(BLOCK).iter().map(|s| s.to_bits()));
+        }
+        let seen = rig.seen.lock_ignore_poison();
+        (out, seen.ons.clone(), seen.offs.clone(), seen.audio_onset)
+    };
+    let serial = run(None);
+    assert_eq!(serial.1.len(), 2, "both notes arrived");
+    for k in 0..=3 {
+        assert_eq!(run(Some(k)), serial, "k {k}");
+    }
 }

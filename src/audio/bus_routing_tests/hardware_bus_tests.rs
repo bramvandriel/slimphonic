@@ -206,6 +206,62 @@ fn an_output_bus_forwards_roped_midi() {
     assert!(sent.iter().all(|(due, _)| *due >= heard_ns));
 }
 
+/// A source whose MIDI chain delays its notes 64 frames logs them that late; the Bus sends each
+/// when its song frame is heard, as for a source without the chain, even one the chain carried
+/// into the next block (due before that block is heard).
+#[test]
+fn a_midi_output_bus_sends_a_note_from_behind_a_64_frame_midi_chain_when_its_song_frame_is_heard() {
+    use super::midi_stage_tests::{note_delay_slot, NOTE_DELAY};
+    let queue = Arc::new(NoteOutQueue::new());
+    let bus = TrackHandle::new(2);
+    bus.set_routes_to_master(false);
+    bus.set_midi_out(Some(Arc::new(MidiOutTarget {
+        queue: queue.clone(),
+        channel: 0,
+    })));
+    let source = source_into(1, 0.0, &bus);
+    source.set_note_listeners(1);
+    source.set_midi_notes(vec![placed(60, 100, 80, None), placed(64, 230, 20, None)]);
+    source
+        .midi_effects
+        .edit(|slots| slots.push(note_delay_slot()));
+    let harness = MixHarness::new(vec![source, bus]);
+    harness.playing.store(true, Ordering::Relaxed);
+    let heard_ns = 5_000_000_000;
+    let at = |frames: u64| heard_ns + frames_to_ns(frames, 48_000) as u64;
+    let mut scratch = BlockScratch::new(256);
+    let mut out = vec![0.0f32; 512];
+    for block in 0..2 {
+        let mut hardware = HardwareBlock::none();
+        hardware.heard_ns = at(256 * block);
+        harness.mix_with_hardware(&mut out, &mut scratch, &mut hardware);
+    }
+    // The frame each is due on: the block's heard time is whole nanoseconds, so a due computed
+    // from the next block's may differ from `at` by one.
+    let frame = |due: u64| ((due - heard_ns) as f64 * 48_000.0 / 1e9).round() as u64;
+    let mut sent = Vec::new();
+    while let Some((due, message)) = queue.pop() {
+        if let NoteMessage::NoteOn { key, .. } | NoteMessage::NoteOff { key, .. } = message {
+            sent.push((
+                frame(due),
+                key,
+                matches!(message, NoteMessage::NoteOn { .. }),
+            ));
+        }
+    }
+    sent.sort();
+    assert_eq!(
+        sent,
+        [
+            (100, 60, true),
+            (180, 60, false),
+            (230, 64, true),
+            (250, 64, false)
+        ],
+        "on the song's frames, not {NOTE_DELAY} frames after"
+    );
+}
+
 #[test]
 fn an_unlistened_source_forwards_nothing() {
     let queue = Arc::new(NoteOutQueue::new());

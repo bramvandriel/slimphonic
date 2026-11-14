@@ -1,16 +1,22 @@
 //! A slot's incoming notes, on the slot's own clock. The notes another
-//! track sends are scheduled at song time; the audio the slot processes at
-//! that point of its chain is `slot_late` frames behind the song (the same
+//! track sends are logged after its MIDI effects, `source_late` frames
+//! behind the song (the latency of the MIDI chains they went through,
+//! `TrackHandle::copy_note_log`); the audio the slot processes at that
+//! point of its chain is `slot_late` frames behind the song (the same
 //! number `Effect::set_transport` is shifted by and the sidechain tap is
-//! aligned to), so each note waits `slot_late` frames in a preallocated
-//! queue that spans blocks and is handed to the plugin when its frame
-//! comes. Audio, sidechain and notes then coincide however long the
-//! chains are.
+//! aligned to). So each note waits `slot_late - source_late` frames in a
+//! preallocated queue that spans blocks and is handed to the plugin when
+//! its frame comes: a note the source plays at song frame F reaches the
+//! slot with the slot's audio of F, as its sidechain does. Audio, sidechain
+//! and notes then coincide however long the chains are. A source later than
+//! the slot is the sidechain's case (`EffectChain::align_sidechain`): the
+//! notes wait nothing, arrive as late as they are, and the block counts in
+//! `sidechain_misaligned_blocks`.
 //!
 //! Anything that breaks the line between the song and the slot's clock
-//! (stop, seek, panic, a source change, a latency change, a bypass or a
-//! route going away) empties the queue and ends the notes the plugin
-//! holds, so none is stuck and none arrives out of place.
+//! (stop, seek, panic, a source change, a latency change on either side, a
+//! bypass or a route going away) empties the queue and ends the notes the
+//! plugin holds, so none is stuck and none arrives out of place.
 
 use crate::note_log::{TapEvent, TapKind, NOTE_LOG_ROOM};
 use crate::plugin_sleep::HeldNotes;
@@ -136,6 +142,8 @@ pub struct NoteInput {
     /// The next block ends every held note first.
     release_pending: bool,
     last: Option<Seen>,
+    /// The source's lateness in the last block it was read.
+    source_late: u32,
 }
 
 /// What the previous block looked like, to notice a break.
@@ -156,6 +164,7 @@ impl NoteInput {
             due: Vec::with_capacity(NOTE_EVENT_ROOM),
             release_pending: false,
             last: None,
+            source_late: 0,
         }
     }
 
@@ -172,15 +181,23 @@ impl NoteInput {
     }
 
     /// One block: reads the source through `lookup` (fills the scratch it
-    /// is given with the source's block and says whether it could),
-    /// queues it on the slot's clock and returns what falls due in this
-    /// block, offsets relative to its start, in time order.
+    /// is given with the source's block and returns how late its notes are
+    /// against the song, `None` when it could not), queues it on the slot's
+    /// clock and returns what falls due in this block, offsets relative to
+    /// its start, in time order. A source later than the slot counts one in
+    /// `misaligned`.
     pub fn block(
         &mut self,
         b: &NoteBlock,
-        lookup: &mut dyn FnMut(u64, &mut Vec<TapEvent>) -> bool,
+        lookup: &mut dyn FnMut(u64, &mut Vec<TapEvent>) -> Option<u32>,
         dropped: &AtomicU64,
+        misaligned: &AtomicU64,
     ) -> &[TapEvent] {
+        let mut read = None;
+        if let (Some(source), false) = (b.source, b.bypassed) {
+            self.scratch.clear();
+            read = lookup(source, &mut self.scratch);
+        }
         let broke = self.last.as_ref().is_some_and(|last| {
             b.seeked
                 || last.epoch != b.epoch
@@ -188,6 +205,7 @@ impl NoteInput {
                 || last.slot_late != b.slot_late
                 || last.source != b.source
                 || (last.playing && !b.playing)
+                || read.is_some_and(|late| late != self.source_late)
         });
         self.last = Some(Seen {
             source: b.source,
@@ -200,15 +218,12 @@ impl NoteInput {
             self.flush();
         }
 
-        let mut live = false;
-        if let (Some(source), false) = (b.source, b.bypassed) {
-            self.scratch.clear();
-            if lookup(source, &mut self.scratch) {
-                live = true;
+        if let Some(source_late) = read {
+            self.source_late = source_late;
+            if source_late > b.slot_late {
+                misaligned.fetch_add(1, Ordering::Relaxed);
             }
-        }
-        if live {
-            let shift = b.frame_clock + b.slot_late as u64;
+            let shift = b.frame_clock + b.slot_late.saturating_sub(source_late) as u64;
             for event in &self.scratch {
                 if admit(self.queue.len(), NOTE_DELAY_CAPACITY, class_of_tap(event)) {
                     self.queue

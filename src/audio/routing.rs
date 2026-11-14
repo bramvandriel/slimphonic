@@ -214,7 +214,8 @@ pub(super) fn copy_sidechain_tap(
 }
 
 /// Copies the source track's block of notes into the caller-owned
-/// scratch for a slot that takes them (no allocation once sized). `false`
+/// scratch for a slot that takes them (no allocation once sized) and returns
+/// how late they are against the song (`TrackHandle::copy_note_log`). `None`
 /// when the track wrote no log this block (muted, unlistened, skipped or
 /// busy): a note it began must end.
 pub(super) fn copy_note_log(
@@ -222,6 +223,6 @@ pub(super) fn copy_note_log(
     serial: u64,
     scratch: &mut Vec<crate::note_log::TapEvent>,
     counters: &DropoutCounters,
-) -> bool {
+) -> Option<u32> {
     source.copy_note_log(serial, scratch, counters)
 }

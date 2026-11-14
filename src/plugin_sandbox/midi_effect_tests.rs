@@ -598,6 +598,95 @@ fn a_track_behind_a_sandboxed_effect_without_a_note_output_hears_its_notes_untra
     assert_eq!(peak(0), peak(1), "the same keys, untransposed");
 }
 
+/// What a listening slot saw, on the engine's output frames: the first frame its audio sounds
+/// and every note-on `(key, frame)` it was handed.
+#[derive(Default)]
+struct Heard {
+    audio_onset: Option<u64>,
+    ons: Vec<(u8, u64)>,
+}
+
+/// An audio effect that takes a track's notes and watches its own input.
+struct Listener {
+    heard: Arc<Mutex<Heard>>,
+    block_start: u64,
+    notes: Vec<TapEvent>,
+}
+
+impl Effect for Listener {
+    fn set_transport(&mut self, transport: &TransportInfo, _: u64) {
+        self.block_start = transport.frame_clock;
+    }
+    fn set_notes(&mut self, notes: &[TapEvent]) {
+        self.notes.clear();
+        self.notes.extend_from_slice(notes);
+    }
+    fn process(&mut self, buffer: &mut [f32], channels: usize, _: u32) {
+        let mut heard = self.heard.lock_ignore_poison();
+        if heard.audio_onset.is_none() {
+            let first = buffer.chunks(channels).position(|f| f[0].abs() > 1e-6);
+            heard.audio_onset = first.map(|f| self.block_start + f as u64);
+        }
+        for note in self.notes.iter().filter(|n| n.kind == TapKind::NoteOn) {
+            let at = self.block_start + u64::from(note.offset_frames);
+            heard.ons.push((note.key, at));
+        }
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// A sandboxed MIDI effect's latency (the pipeline delay included) is the number the source's
+/// log is late by: a slot on the track it feeds gets the transposed note on the frame the
+/// source's audio for it reaches the slot.
+#[test]
+fn a_slot_taking_notes_from_a_track_behind_a_sandboxed_midi_effect_gets_each_with_that_tracks_audio(
+) {
+    let (engine, driver) = fake_engine();
+    let heard = Arc::new(Mutex::new(Heard::default()));
+    let listener = EffectSlot::new(
+        "Listener".to_string(),
+        fake("/nowhere/listener.clap"),
+        Vec::new(),
+        Box::new(Listener {
+            heard: heard.clone(),
+            block_start: 0,
+            notes: Vec::with_capacity(64),
+        }),
+        None,
+    );
+    listener.set_midi_source(Some(1));
+    let receiver = engine.add_track(2);
+    receiver.set_output_gain(100.0);
+    receiver.set_pan(50.0);
+    receiver.set_routes_to_master(true);
+    receiver.effects.edit(|slots| slots.push(listener));
+    let source = track_with(
+        &engine,
+        1,
+        Box::new(KeyLevel::new(0)),
+        vec![placed(60, 1_000, 3_000)],
+        Some(midi_slot(&fake(TRANSPOSER), Hosting::Sandboxed)),
+    );
+    source.set_routes_to_master(false);
+    source.set_route_targets(vec![(receiver.clone(), 100.0)]);
+    source.set_note_listeners(1);
+    engine.commit_routes();
+    engine.set_playing(true);
+    driver.set_freewheeling(true);
+    for _ in 0..(12_000 / 64) {
+        assert!(driver.pump(64));
+    }
+    let heard = heard.lock_ignore_poison();
+    let onset = heard.audio_onset.expect("the source sounds in the slot");
+    assert_eq!(
+        heard.ons,
+        [(72, onset)],
+        "the note with its audio, not {DELAY} after"
+    );
+}
+
 /// Every note the instrument gets: `(key, on)`.
 struct Recording(Arc<Mutex<Vec<(u8, bool)>>>);
 

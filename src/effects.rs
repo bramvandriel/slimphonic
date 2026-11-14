@@ -986,11 +986,14 @@ impl EffectSlot {
 
     /// Audio thread, with the processor locked: hands the plugin the notes
     /// that fall due in this block (`Effect::set_notes`).
+    /// A source later than the slot counts in `misaligned`, the chain's
+    /// `sidechain_misaligned_blocks`.
     fn feed_notes(
         &self,
         processor: &mut dyn Effect,
         block: &crate::note_input::NoteBlock,
         taps: &mut NoteTaps,
+        misaligned: &AtomicU64,
     ) {
         let Ok(mut guard) = self.note_input.try_lock_ignore_poison() else {
             return;
@@ -998,7 +1001,7 @@ impl EffectSlot {
         let Some(input) = guard.as_mut() else {
             return;
         };
-        let due = input.block(block, &mut *taps.lookup, taps.dropped);
+        let due = input.block(block, &mut *taps.lookup, taps.dropped, misaligned);
         processor.set_notes(due);
         self.note_input_busy.store(input.busy(), Ordering::Relaxed);
     }
@@ -1766,7 +1769,8 @@ pub struct EffectChain {
     reset_pending: AtomicBool,
     /// Blocks in which a slot's sidechain source was later than the slot's
     /// own audio (or than `MAX_ALIGN_FRAMES` could hold), so the tap could
-    /// not be lined up and the slot took it as it was.
+    /// not be lined up and the slot took it as it was; likewise its MIDI
+    /// source's notes (`note_input`).
     pub sidechain_misaligned_blocks: AtomicU64,
 }
 
@@ -1784,9 +1788,11 @@ pub struct InputLateness {
 /// (`EffectChain::process_with_notes`).
 pub struct NoteTaps<'a> {
     /// Fills the scratch with the block's notes of the track with that id
-    /// and says so; `false` when the track is gone, muted, not routed to
+    /// and returns how late they are against the song (the MIDI chains they
+    /// went through, `TrackHandle::copy_note_log`), as `sidechain_lookup`
+    /// returns a tap's; `None` when the track is gone, muted, not routed to
     /// the chain's owner or its log was busy.
-    pub lookup: &'a mut dyn FnMut(u64, &mut Vec<crate::note_log::TapEvent>) -> bool,
+    pub lookup: &'a mut dyn FnMut(u64, &mut Vec<crate::note_log::TapEvent>) -> Option<u32>,
     /// `DropoutCounters::midi_events_dropped`.
     pub dropped: &'a AtomicU64,
     /// Changes on a Stop or a panic (`reset_generation + panic_generation`).
@@ -2175,7 +2181,7 @@ impl EffectChain {
             sidechain_scratch,
             sidechain_lookup,
             &mut NoteTaps {
-                lookup: &mut |_, _| false,
+                lookup: &mut |_, _| None,
                 dropped: &UNCOUNTED_DROPS,
                 epoch: 0,
                 seeked: false,
@@ -2203,8 +2209,9 @@ impl EffectChain {
     /// shared counter.
     ///
     /// A slot with a MIDI source gets that track's notes (`NoteTaps`),
-    /// delayed by its own `slot_late` like the transport and the sidechain
-    /// (`note_input`).
+    /// delayed by its own `slot_late` less the notes' own lateness, as the
+    /// sidechain is (`note_input`); a source later than the slot counts in
+    /// `sidechain_misaligned_blocks` too.
     #[allow(clippy::too_many_arguments)]
     pub fn process_with_notes(
         &self,
@@ -2247,7 +2254,12 @@ impl EffectChain {
                             seeked: taps.seeked,
                             bypassed: slot.is_bypassed_at(transport.block_serial),
                         };
-                        slot.feed_notes(run.processor, &block, taps);
+                        slot.feed_notes(
+                            run.processor,
+                            &block,
+                            taps,
+                            &self.sidechain_misaligned_blocks,
+                        );
                     }
                     let source_late = slot
                         .sidechain_source()

@@ -582,6 +582,11 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
     }
 
+    // Set when the instrument comes back from a freeze: its sounding notes are chased again.
+    let resumed = std::cell::Cell::new(false);
+    // The track's MIDI effects, between the notes and everything that hears them; with the chain
+    // empty or off, the sites below run as if it were not there.
+    let midi_chain = !feeds && midi_stage::runs(&track.midi_effects);
     // Instruments render regardless of transport so live input can be
     // monitored while stopped. Pan and fader apply further down, once.
     //
@@ -590,22 +595,20 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // this track as its MIDI source; `RecordingSink` is the instrument
     // to the scheduler and writes the log on the way through. Without
     // an instrument, or with its lock missed, the clips' notes still
-    // reach the log, so a receiver follows the song.
-    // Behind a latent MIDI chain the log's notes are that much late for a receiver (unit 9c).
+    // reach the log, so a receiver follows the song. The log holds the
+    // notes after the MIDI chains, as late as those are; a receiver takes
+    // that number with them and puts each note back on its song frame
+    // (`copy_note_log`).
     let mut log = if track.note_listeners() > 0 {
         let mut log = track.note_out.try_open(dropouts);
         if let Some(log) = log.as_mut() {
             log.clear();
+            track.set_note_log_lateness(track.note_log_lateness(midi_chain, group.is_some()));
         }
         log
     } else {
         None
     };
-    // Set when the instrument comes back from a freeze: its sounding notes are chased again.
-    let resumed = std::cell::Cell::new(false);
-    // The track's MIDI effects, between the notes and everything that hears them; with the chain
-    // empty or off, the sites below run as if it were not there.
-    let midi_chain = !feeds && midi_stage::runs(&track.midi_effects);
     // A chain off or emptied, or changed since the last block, ends the keys its output
     // holds: the offs its plugins would have sent never come.
     if !feeds {
@@ -1029,11 +1032,11 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         // and is listened to.
         let routed_here = ctx.out_edges;
         let mut note_lookup = |source_id: u64, scratch: &mut Vec<crate::note_log::TapEvent>| {
-            let Some(src) = tracks.iter().position(|t| t.id() == source_id) else {
-                return false;
-            };
-            routed_here[src].contains(&i)
-                && copy_note_log(&tracks[src], ctx.block_serial, scratch, dropouts)
+            let src = tracks.iter().position(|t| t.id() == source_id)?;
+            if !routed_here[src].contains(&i) {
+                return None;
+            }
+            copy_note_log(&tracks[src], ctx.block_serial, scratch, dropouts)
         };
         let missed = track.effects.process_with_notes(
             track_scratch,
@@ -1222,16 +1225,16 @@ pub(super) fn render_master(
     let to_master = &routing_scratch.direct_to_master;
     let block_len = output.len();
     let mut note_lookup = |source_id: u64, scratch: &mut Vec<crate::note_log::TapEvent>| {
-        let Some(src) = tracks.iter().position(|t| t.id() == source_id) else {
-            return false;
-        };
-        to_master.get(src).copied().unwrap_or(false)
-            && copy_note_log(
-                &tracks[src],
-                routing_scratch.block_serial,
-                scratch,
-                dropouts,
-            )
+        let src = tracks.iter().position(|t| t.id() == source_id)?;
+        if !to_master.get(src).copied().unwrap_or(false) {
+            return None;
+        }
+        copy_note_log(
+            &tracks[src],
+            routing_scratch.block_serial,
+            scratch,
+            dropouts,
+        )
     };
     let missed = master_effects.process_with_notes(
         output,

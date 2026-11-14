@@ -914,7 +914,7 @@ fn the_stage_allocates_nothing_while_it_holds_and_force_ends_notes() {
 }
 
 /// How late `NoteDelay` sends what it is handed.
-const NOTE_DELAY: u32 = 64;
+pub(super) const NOTE_DELAY: u32 = 64;
 
 /// A MIDI effect that sends each note it is handed `NOTE_DELAY` frames later, across blocks:
 /// a look-ahead arpeggiator's shape. Its slot reports that as latency (`note_delay_slot`).
@@ -957,7 +957,7 @@ impl crate::effects::Effect for NoteDelay {
     }
 }
 
-fn note_delay_slot() -> Arc<EffectSlot> {
+pub(super) fn note_delay_slot() -> Arc<EffectSlot> {
     let slot = slot_of("Note delay", Box::new(NoteDelay::default()), Vec::new());
     slot.latency.store(NOTE_DELAY, Ordering::Relaxed);
     slot

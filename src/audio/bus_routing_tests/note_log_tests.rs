@@ -152,11 +152,13 @@ fn a_muted_track_sends_no_notes() {
     harness.render_block();
     let mut copy = Vec::new();
     assert!(
-        !track.copy_note_log(
-            harness.last_serial(),
-            &mut copy,
-            &DropoutCounters::default()
-        ),
+        track
+            .copy_note_log(
+                harness.last_serial(),
+                &mut copy,
+                &DropoutCounters::default()
+            )
+            .is_none(),
         "a muted track writes no log this block"
     );
 }
@@ -242,7 +244,9 @@ fn an_instrument_track_fed_from_another_tracks_log_plays_its_notes() {
         events: receiver_events.clone(),
     };
     let mut copy = Vec::with_capacity(NOTE_LOG_ROOM);
-    assert!(source.copy_note_log(source_serial, &mut copy, &DropoutCounters::default()));
+    assert!(source
+        .copy_note_log(source_serial, &mut copy, &DropoutCounters::default())
+        .is_some());
     for event in &copy {
         event.replay(&mut receiver, false);
     }
@@ -295,14 +299,20 @@ fn a_track_skipped_for_one_core_sends_no_stale_notes() {
     let misses = DropoutCounters::default();
     let mut copy = Vec::with_capacity(NOTE_LOG_ROOM);
     harness.render_block();
-    assert!(track.copy_note_log(harness.last_serial(), &mut copy, &misses));
+    assert!(track
+        .copy_note_log(harness.last_serial(), &mut copy, &misses)
+        .is_some());
     assert_eq!(notes(&copy), [(true, 60, 100)]);
     render_with_busy_log(&track, &harness);
     copy.clear();
-    assert!(!track.copy_note_log(harness.last_serial(), &mut copy, &misses));
+    assert!(track
+        .copy_note_log(harness.last_serial(), &mut copy, &misses)
+        .is_none());
     assert!(copy.is_empty(), "last block's notes are not handed over");
     harness.render_block();
-    assert!(track.copy_note_log(harness.last_serial(), &mut copy, &misses));
+    assert!(track
+        .copy_note_log(harness.last_serial(), &mut copy, &misses)
+        .is_some());
 }
 
 /// A note the receiver began ends once when the source skips a block, not
@@ -334,6 +344,7 @@ fn a_skipped_block_ends_held_notes_once() {
             &block,
             &mut |_, scratch| track.copy_note_log(serial, scratch, &misses),
             &dropped,
+            &AtomicU64::new(0),
         );
         notes(due)
     };
@@ -361,7 +372,7 @@ fn a_stale_note_log_read_allocates_nothing() {
         alloc_counter::thread_alloc_count(),
         alloc_counter::thread_free_count(),
     );
-    assert!(!track.copy_note_log(serial, &mut copy, &misses));
+    assert!(track.copy_note_log(serial, &mut copy, &misses).is_none());
     let after = (
         alloc_counter::thread_alloc_count(),
         alloc_counter::thread_free_count(),

@@ -133,7 +133,13 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   unlistened track writes nothing. A receiving slot copies the log
   (`copy_note_log`, `try_lock`, only from a track that routes to the slot's
   owner, is not muted and is listened to) into its `NoteInput`, which
-  delays it by `slot_late`; a full log or queue drops and counts
+  delays it by `slot_late` less the log's lateness. The log holds the notes
+  after the MIDI chains, so it is late by their latency, one number per
+  track and block (`TrackHandle::note_log_lateness`: its own chain when it
+  runs, plus its Group's when it plays the Group's output, which holds its
+  own notes back as long; frozen or not), stored beside the log and returned
+  by `copy_note_log`; a source later than the slot waits nothing and counts
+  in `sidechain_misaligned_blocks`, as a late sidechain does. A full log or queue drops and counts
   `midi_events_dropped` (also on the `[smoke]` line). **One admission rule
   for every queue that carries notes** (`note_input::admit`; the live ring,
   a CLAP/VST3 instrument's pending list, the log, the delay queue): an event
@@ -201,7 +207,8 @@ pane shows a line instead of the chain), so the engine has no special case. A **
 `TrackHandle::midi_out` (a `NoteOutQueue` and the wire channel): `render_track` copies the note log of every
 track roped into it that rendered earlier this block (`copy_note_log`; the GUI keeps those tracks' `note_listeners`
 above zero, `sync_midi_inputs`) and pushes each note, controller and pitch bend, on the Bus's channel, due at
-`callback_ns + output_latency_ns + offset` (never early); expressions have no 3-byte form and are dropped. An
+`callback_ns + output_latency_ns + offset - note lateness` (the log's, above: when its song frame is
+heard, never before; one already past goes at once); expressions have no 3-byte form and are dropped. An
 **Input Bus** is a Bus with an `AudioInputBinding` (`Track::accepts_audio_input`): the existing input stage
 monitors the port through the chain and fader. The GUI publishes all of it in `sync_hardware_buses` (once a
 frame, when any Bus's hardware changed): the extra-output list to the stream (`Err("needs JACK")` on cpal; the
