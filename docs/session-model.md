@@ -131,6 +131,7 @@ Paths are relative to `src/`.
 | `app_transport.rs` | The song transport: play/pause, stop, the audio-callback watchdog, the output-link check and Reconnect audio, song and loop-length helpers. |
 | `app_transport/keep_awake_tests.rs` | Test-only: the per-frame suspend hold (`keep_system_awake`): playing, recording and an export ask once with their reason and release when they end. |
 | `app_transport/output_links_tests.rs` | Test-only: the once-a-second output-link check and Reconnect audio on the fake backend scripted to lose its links. |
+| `app_transport/device_lost_tests.rs` | Test-only: the watchdog's rebuild after a backend reports its output device gone, on the fake backend. |
 | `app_undo.rs` | App-level undo/redo: the snapshot types and the snapshot, push and restore machinery. |
 | `app_undo/effect_chain_undo_tests.rs` | Test-only: effect-chain add, remove and reorder as undo steps, on a track and on Master. |
 | `app_undo/clip_history_tests.rs` | Test-only: an undo checkpoint holds clip content without the editor histories, and a restore gives untouched clips their history back. |

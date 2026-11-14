@@ -562,6 +562,11 @@ impl AudioEngine {
         self.backend.name().to_string()
     }
 
+    /// The output device the backend opens now (the first it lists), for the Status bar.
+    pub fn output_device_name(&self) -> Option<String> {
+        Some(self.backend.devices().ok()?.into_iter().next()?.name)
+    }
+
     pub fn backend_policy(&self) -> crate::audio_backend::auto::BackendPolicy {
         self.backend.policy()
     }

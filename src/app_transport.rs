@@ -2,7 +2,7 @@
 //! check, song/loop-length helpers. (`app_clip_preview` is the separate
 //! clip-audition transport.)
 
-use crate::audio_backend::{OutputLinks, Relink};
+use crate::audio_backend::{OutputLinks, Relink, OUTPUT_DEVICE_LOST};
 use crate::time_signature::TimeSignature;
 use crate::{audio, timestamp_str, SlimphonicApp, TrackKind};
 
@@ -429,11 +429,13 @@ impl SlimphonicApp {
 
     /// Rebuilds the stream if the callback's heartbeat hasn't moved for
     /// `WATCHDOG_TIMEOUT_SECS`; nothing else could notice a dead stream.
-    /// Only the device connection is recreated.
+    /// A backend's own request (a lost output device, a server gone) is
+    /// rebuilt at once. Only the device connection is recreated.
     pub(crate) fn check_audio_watchdog(&mut self) {
         const WATCHDOG_TIMEOUT_SECS: f64 = 2.0;
         let Some(audio) = &mut self.audio else { return };
-        // A render's thread may block on the disk; rebuilding would end it.
+        // A render's thread may block on the disk; rebuilding would end it. A request
+        // stays pending until the render is over.
         if audio.is_rendering() {
             return;
         }
@@ -447,6 +449,8 @@ impl SlimphonicApp {
                 self.perf.audio_last_heartbeat = hb;
                 self.perf.audio_last_heartbeat_seen_at = self.ui_time;
                 self.perf.watchdog_failures = 0;
+                // Another path (Reconnect audio, a buffer change) brought a stream back.
+                self.perf.output_device_lost = false;
                 return;
             }
             let wait = watchdog_wait_secs(WATCHDOG_TIMEOUT_SECS, self.perf.watchdog_failures);
@@ -454,6 +458,8 @@ impl SlimphonicApp {
                 return;
             }
         }
+        let device_lost =
+            self.perf.output_device_lost || backend_reason.as_deref() == Some(OUTPUT_DEVICE_LOST);
         // Loud on purpose: a recovery from a real failure, not housekeeping.
         let frames = audio.buffer_size_frames;
         let sample_rate = audio.sample_rate;
@@ -461,6 +467,8 @@ impl SlimphonicApp {
             reason.clone()
         } else if internal_error {
             "callback kept panicking".to_string()
+        } else if device_lost {
+            OUTPUT_DEVICE_LOST.to_string()
         } else {
             let stalled_secs = self.ui_time - self.perf.audio_last_heartbeat_seen_at;
             format!("callback stalled for {stalled_secs:.2}s (heartbeat stuck at {hb})")
@@ -480,13 +488,21 @@ impl SlimphonicApp {
             let reason = report.attempts.last().map_or("", |(_, e)| e.as_str());
             format!("Fell back to {}: {reason}", report.backend)
         });
+        // A lost device that is still missing is said once; its retries stay quiet.
+        let mut said = true;
         match rebuilt {
             Ok(()) => {
                 eprintln!(
                     "[{}] AUDIO WATCHDOG: stream rebuilt successfully",
                     timestamp_str()
                 );
-                self.status.warn(if let Some(reason) = &backend_reason {
+                self.status.warn(if device_lost {
+                    self.perf.output_device_lost = false;
+                    let device = audio
+                        .output_device_name()
+                        .unwrap_or_else(|| "the default output".to_string());
+                    format!("Audio output device was lost; reconnected to {device}.")
+                } else if let Some(reason) = &backend_reason {
                     format!("Audio stream was reset: {reason} (see terminal)")
                 } else if internal_error {
                     "Audio engine hit an internal error and was restarted (see terminal)."
@@ -500,24 +516,39 @@ impl SlimphonicApp {
                     "[{}] AUDIO WATCHDOG: stream rebuild FAILED: {e}",
                     timestamp_str()
                 );
-                self.status
-                    .error(format!("Audio stream stalled and could not reconnect: {e}"));
+                if !device_lost {
+                    self.status
+                        .error(format!("Audio stream stalled and could not reconnect: {e}"));
+                } else if !std::mem::replace(&mut self.perf.output_device_lost, true) {
+                    self.status
+                        .warn("Audio output device was lost; no output device found.");
+                } else {
+                    said = false;
+                }
             }
         }
-        if let Some(fell_back) = fell_back {
-            self.status.amend(|status| format!("{status} {fell_back}"));
-        }
-        if let Some(note) = recording_note {
-            self.status.amend(|status| format!("{note} {status}"));
+        if said {
+            if let Some(fell_back) = fell_back {
+                self.status.amend(|status| format!("{status} {fell_back}"));
+            }
+            if let Some(note) = recording_note {
+                self.status.amend(|status| format!("{note} {status}"));
+            }
         }
         // Fresh window either way, so a failed rebuild retries after a full
         // timeout, not every frame.
         self.perf.audio_last_heartbeat = audio.heartbeat();
         self.perf.audio_last_heartbeat_seen_at = self.ui_time;
-        // A stream that never got going (the device itself stopped clocking: a USB
-        // interface that dropped and came back) is retried less and less often, and
-        // the Status bar says where to look.
-        if !internal_error && hb == 0 {
+        if self.perf.output_device_lost {
+            // No device to open yet: each failed retry doubles the wait before the next.
+            self.perf.watchdog_failures = self.perf.watchdog_failures.saturating_add(1);
+        } else if device_lost {
+            // A device opened again: a stall of the new stream gets the first timeout.
+            self.perf.watchdog_failures = 0;
+        } else if !internal_error && hb == 0 {
+            // A stream that never got going (the device itself stopped clocking: a USB
+            // interface that dropped and came back) is retried less and less often, and
+            // the Status bar says where to look.
             self.perf.watchdog_failures = self.perf.watchdog_failures.saturating_add(1);
             if self.perf.watchdog_failures >= 2 {
                 let next = watchdog_wait_secs(WATCHDOG_TIMEOUT_SECS, self.perf.watchdog_failures);
@@ -775,6 +806,9 @@ mod realtime_status_message_tests {
 
 #[cfg(test)]
 mod output_links_tests;
+
+#[cfg(test)]
+mod device_lost_tests;
 
 #[cfg(test)]
 mod keep_awake_tests;

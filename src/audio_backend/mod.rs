@@ -198,6 +198,10 @@ pub trait StreamEvents: Send + Sync + 'static {
     fn input_feed_missed(&self) {}
 }
 
+/// The `reset_requested` reason a backend gives when its output device is gone for good; the
+/// watchdog words its Status line for it and keeps retrying on the current default device.
+pub const OUTPUT_DEVICE_LOST: &str = "output device not available";
+
 /// The rates of [`crate::audio::KNOWN_SAMPLE_RATES`] inside `min..=max`,
 /// ascending; `[min]` when none is, so a device always offers something.
 pub fn known_rates_in(min: u32, max: u32) -> Vec<u32> {

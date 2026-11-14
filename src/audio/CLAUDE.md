@@ -268,7 +268,10 @@ graph" below):
   thread was otherwise invisible from the GUI). A separate heartbeat counter
   plus GUI-side watchdog (`SlimphonicApp::check_audio_watchdog`) detects a
   *stalled-but-not-panicked* callback (observed live: an ALSA underrun the
-  driver didn't cleanly recover from) and rebuilds the stream.
+  driver didn't cleanly recover from) and rebuilds the stream. A backend's own request
+  (`StreamEvents::shutdown`/`reset_requested`) skips the heartbeat timeout: the next pass
+  rebuilds. A render postpones every rebuild (the request stays pending until it ends); a
+  running take is finished first, keeping what it recorded.
 - `playhead_samples` has exactly one writer: the callback itself. A GUI-side
   `stop()`/`seek()` posts a request (`pending_seek`) instead of writing the
   atomic directly; two direct writers used to race, with visibly
@@ -362,6 +365,15 @@ and recording robustness"); none of JACK's own claims about real time is trusted
   (a rate change), `latency_changed` (the timing fit must not read it as drift), `freewheel` (the
   wall clock then says nothing about frames: the fit pauses and a take is refused), `xrun`, and
   `input_feed_missed`.
+- **Lost output device (cpal).** cpal's error callback runs on its ALSA worker thread (the
+  callback's own, between periods). `cpal::error_needs_rebuild` sorts the error kinds:
+  `DeviceNotAvailable` (the device vanished; ALSA's worker then ends, so no block comes again),
+  `StreamInvalidated` and `HostUnavailable` call `reset_requested(OUTPUT_DEVICE_LOST)` besides the
+  count and the log; every other kind is counted and logged only. The rebuild re-queries the
+  current default device (`CpalBackend::open` never remembers one). The Status bar says "Audio
+  output device was lost; reconnected to <device>." or, when nothing opens, "Audio output device
+  was lost; no output device found." once (`PerfReadouts::output_device_lost`); the retries
+  follow the watchdog's back-off (`watchdog_wait_secs`, doubling to 30 s) without repeating it.
 - **Inputs.** A Recording track's source is a group of capture ports of one client
   (`jack/input.rs`; `src/audio_input/CLAUDE.md`). Each open
   device is a `DeviceFeed` that `feed_cycle` fills before `process`, so the monitor adds no

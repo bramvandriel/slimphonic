@@ -18,6 +18,9 @@ pub(crate) struct PerfReadouts {
     /// The Status bar already said the outputs are disconnected and could not be relinked;
     /// cleared once they are linked again.
     pub(crate) output_loss_reported: bool,
+    /// The output device went away and the watchdog's rebuild found none: the Status bar
+    /// said so once, and later retries stay quiet until one opens a device.
+    pub(crate) output_device_lost: bool,
     /// What the real-time warnings already told the user this run.
     pub(crate) rt_warnings: app_transport::RtWarningState,
     /// `ui_time` of the last CPU pressure reading handed to the engine
@@ -104,6 +107,7 @@ impl PerfReadouts {
             watchdog_failures: 0,
             output_links_checked_at: f64::NEG_INFINITY,
             output_loss_reported: false,
+            output_device_lost: false,
             rt_warnings: Default::default(),
             cpu_pressure_read_at: std::cell::Cell::new(f64::NEG_INFINITY),
             graph_workers_shown: (0, std::time::Instant::now()),

@@ -179,7 +179,14 @@ impl AudioBackend for CpalBackend {
                         events.shutdown("cpal callback panicked");
                     }
                 },
-                move |err| error_events.stream_error(&err.to_string()),
+                // cpal's ALSA host calls this on the stream's own worker thread (the one that
+                // runs the callback above), between periods; `reset_requested` only stores atomics.
+                move |err: cpal::Error| {
+                    error_events.stream_error(&err.to_string());
+                    if error_needs_rebuild(err.kind()) {
+                        error_events.reset_requested(super::OUTPUT_DEVICE_LOST);
+                    }
+                },
                 None,
             )
             .map_err(|e| e.to_string())?;
@@ -238,6 +245,20 @@ fn default_output_device() -> Result<cpal::Device, String> {
     cpal::default_host()
         .default_output_device()
         .ok_or_else(|| "no default output device".to_string())
+}
+
+/// Whether a stream error means the output is gone for good, so the stream must be rebuilt
+/// (on whatever the default device is now). `DeviceNotAvailable`: the device was unplugged
+/// or vanished, and ALSA's worker thread ends after reporting it, so no block comes again.
+/// `StreamInvalidated`: cpal says the stream must be rebuilt. `HostUnavailable`: the sound
+/// server under the stream is gone. Every other kind (an xrun, a busy device, a rerouted
+/// default, a backend error the worker carries on after) is counted and logged only.
+fn error_needs_rebuild(kind: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind as Kind;
+    matches!(
+        kind,
+        Kind::DeviceNotAvailable | Kind::StreamInvalidated | Kind::HostUnavailable
+    )
 }
 
 /// Picks a well-known rate inside `[min_rate, max_rate]`, preferring
@@ -374,6 +395,29 @@ mod tests {
             (block_ns..=4 * block_ns).contains(&latency_ns),
             "latency {latency_ns}"
         );
+    }
+
+    #[test]
+    fn a_device_that_is_gone_rebuilds_the_stream_and_other_errors_do_not() {
+        use cpal::ErrorKind as Kind;
+        for kind in [
+            Kind::DeviceNotAvailable,
+            Kind::StreamInvalidated,
+            Kind::HostUnavailable,
+        ] {
+            assert!(error_needs_rebuild(kind), "{kind:?}");
+        }
+        for kind in [
+            Kind::Xrun,
+            Kind::DeviceBusy,
+            Kind::DeviceChanged,
+            Kind::BackendError,
+            Kind::Other,
+            Kind::RealtimeDenied,
+            Kind::ResourceExhausted,
+        ] {
+            assert!(!error_needs_rebuild(kind), "{kind:?}");
+        }
     }
 
     #[test]
