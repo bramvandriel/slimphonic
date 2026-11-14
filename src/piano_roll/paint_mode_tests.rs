@@ -133,8 +133,128 @@ fn the_three_mode_pills_sit_after_snap_and_fit_the_window_with_performance_at_it
     assert!(edit.right() < paint.left(), "{edit:?} then {paint:?}");
     assert!(paint.right() < cut.left(), "{paint:?} then {cut:?}");
     assert!(cut.right() < ghost.left(), "{cut:?} before {ghost:?}");
-    assert!(ghost.right() < performance.left());
+    // At least the toolbar's own gap: the Name field's width is measured against this.
+    let gap = performance.left() - ghost.right();
+    assert!(gap >= h.ctx.global_style().spacing.item_spacing.x, "{gap}");
     assert!(performance.right() <= WINDOW_SIZE.x);
+}
+
+/// Every shape painted inside `rect` this frame, `Shape::Vec`s opened.
+fn shapes_in(h: &Harness, rect: egui::Rect) -> Vec<egui::Shape> {
+    fn walk(shape: &egui::Shape, rect: egui::Rect, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, rect, out)),
+            s if rect.expand(0.5).contains_rect(s.visual_bounding_rect()) => out.push(s.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.shapes.iter().for_each(|c| walk(&c.shape, rect, &mut out));
+    out
+}
+
+/// Every text painted this frame.
+fn texts(h: &Harness) -> Vec<String> {
+    shapes_in(h, egui::Rect::EVERYTHING)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A pill's glyph as its points relative to the pill, rounded to a tenth of a pixel: the face
+/// (a `Shape::Rect`) left out.
+fn glyph_points(h: &Harness, pill: egui::Rect) -> Vec<(i32, i32)> {
+    let mut points = Vec::new();
+    for shape in shapes_in(h, pill) {
+        let shape_points = match shape {
+            egui::Shape::Path(p) => p.points,
+            egui::Shape::LineSegment { points, .. } => points.to_vec(),
+            egui::Shape::Rect(_) => continue,
+            other => panic!("a pill glyph is lines and fills, not {other:?}"),
+        };
+        points.extend(shape_points.iter().map(|p| {
+            let at = *p - pill.min;
+            ((at.x * 10.0).round() as i32, (at.y * 10.0).round() as i32)
+        }));
+    }
+    points
+}
+
+#[test]
+fn each_mode_pill_paints_its_own_glyph_and_no_text() {
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    let mut clip = MidiClip::new(1, "Pills".to_string());
+    h.frame(&mut clip, Vec::new());
+    let glyphs: Vec<_> = PianoRollMode::ALL
+        .iter()
+        .map(|m| {
+            let pill = test_geometry::get(&h.ctx, &format!("mode_{m:?}"));
+            let points = glyph_points(&h, pill);
+            assert!(points.len() >= 4, "{m:?} paints a glyph: {points:?}");
+            points
+        })
+        .collect();
+    assert_ne!(glyphs[0], glyphs[1], "the pen is not the brush");
+    assert_ne!(glyphs[1], glyphs[2], "the brush is not the knife");
+    assert_ne!(glyphs[0], glyphs[2], "the pen is not the knife");
+    let texts = texts(&h);
+    for word in ["Edit", "Paint", "Cut"] {
+        assert!(
+            !texts.iter().any(|t| t == word),
+            "no pill says {word}: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_selected_modes_pill_is_lit_and_the_others_are_not() {
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    let mut clip = MidiClip::new(1, "Pills".to_string());
+    let accent = crate::theme::palette().daw_accent;
+    for selected in PianoRollMode::ALL {
+        h.mode = selected;
+        h.frame(&mut clip, Vec::new());
+        for m in PianoRollMode::ALL {
+            let pill = test_geometry::get(&h.ctx, &format!("mode_{m:?}"));
+            let face = shapes_in(&h, pill)
+                .into_iter()
+                .find_map(|s| match s {
+                    egui::Shape::Rect(r) if (r.rect.size() - pill.size()).length() < 0.5 => {
+                        Some(r.fill)
+                    }
+                    _ => None,
+                })
+                .expect("the pill's face");
+            assert_eq!(
+                face == accent,
+                m == selected,
+                "{m:?} with {selected:?} selected"
+            );
+        }
+    }
+}
+
+#[test]
+fn hovering_a_mode_pill_names_the_mode_and_its_key() {
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    let mut clip = MidiClip::new(1, "Pills".to_string());
+    h.frame(&mut clip, Vec::new());
+    for (m, name) in PianoRollMode::ALL
+        .into_iter()
+        .zip(["Edit (1)", "Paint (2)", "Cut (3)"])
+    {
+        let at = test_geometry::get(&h.ctx, &format!("mode_{m:?}")).center();
+        h.frame(&mut clip, vec![egui::Event::PointerMoved(at)]);
+        // A tooltip waits for the pointer to rest.
+        let shown = (0..40).any(|_| {
+            h.frame(&mut clip, Vec::new());
+            texts(&h).iter().any(|t| t.starts_with(name))
+        });
+        assert!(shown, "{m:?}'s hover text starts with {name}");
+    }
 }
 
 #[test]

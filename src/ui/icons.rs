@@ -100,7 +100,8 @@ fn power_shapes(rect: egui::Rect, stroke: egui::Stroke) -> Vec<egui::Shape> {
 
 /// A drawn icon. The fonts have no Pause, Stop or Record glyph, so the transport faces are
 /// drawn (which also gives them one visual weight); `Plug`, `Link` and `Folder` are Bram's own
-/// drawings for rows of text ([`RowIcon`]).
+/// drawings for rows of text ([`RowIcon`]); `Pen`, `Brush` and `Knife` face the piano roll's
+/// Edit, Paint and Cut pills.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PaintedIcon {
     Play,
@@ -113,6 +114,12 @@ pub(crate) enum PaintedIcon {
     Link,
     /// A folder: an open folder, outlined in one stroke.
     Folder,
+    /// A pencil, tip at the lower left: the piano roll's Edit mode.
+    Pen,
+    /// A paint brush, its bristles filled so it never reads as the pencil: Paint mode.
+    Brush,
+    /// A kitchen knife, blade to the upper left, its handle filled: Cut mode.
+    Knife,
 }
 
 /// What leads a row of text: a font glyph, or a drawn icon laid out by `widgets::icon_label`.
@@ -173,9 +180,12 @@ fn icon_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> Vec
             color,
         )],
         PaintedIcon::Record => vec![Shape::circle_filled(c, side * 0.5, color)],
-        PaintedIcon::Plug | PaintedIcon::Link | PaintedIcon::Folder => {
-            drawing_shapes(rect, icon, color)
-        }
+        PaintedIcon::Plug
+        | PaintedIcon::Link
+        | PaintedIcon::Folder
+        | PaintedIcon::Pen
+        | PaintedIcon::Brush
+        | PaintedIcon::Knife => drawing_shapes(rect, icon, color),
     }
 }
 
@@ -275,6 +285,70 @@ fn folder_parts() -> (Vec<Part>, f32) {
     )
 }
 
+/// Line segments, each its own `Part::Line`.
+fn segments(points: &[[(f32, f32); 2]]) -> Vec<Part> {
+    points
+        .iter()
+        .map(|ends| Part::Line(ends.map(|(x, y)| egui::pos2(x, y)).to_vec()))
+        .collect()
+}
+
+fn pen_parts() -> (Vec<Part>, f32) {
+    // Upright, tip down: the body's two sides and its end, the band of the eraser, the collar
+    // where the sharpened cone starts, and the cone to the tip; leaned 45 degrees clockwise,
+    // which takes the tip to the lower left.
+    let parts = segments(&[
+        [(0.38, 0.0), (0.62, 0.0)],
+        [(0.38, 0.0), (0.38, 0.72)],
+        [(0.62, 0.0), (0.62, 0.72)],
+        [(0.38, 0.14), (0.62, 0.14)],
+        [(0.38, 0.72), (0.62, 0.72)],
+        [(0.38, 0.72), (0.5, 1.0)],
+        [(0.62, 0.72), (0.5, 1.0)],
+    ]);
+    (parts, 45f32.to_radians())
+}
+
+fn brush_parts() -> (Vec<Part>, f32) {
+    use egui::pos2;
+    // Upright, bristles down: a thin handle, the ferrule as a small box, then the bristles as
+    // one filled flame; leaned as the pen is, so the two differ in their ends, not their angle.
+    let mut parts = segments(&[
+        [(0.5, 0.0), (0.5, 0.48)],
+        [(0.41, 0.48), (0.59, 0.48)],
+        [(0.41, 0.48), (0.41, 0.64)],
+        [(0.59, 0.48), (0.59, 0.64)],
+    ]);
+    parts.push(Part::Fill(vec![
+        pos2(0.41, 0.64),
+        pos2(0.59, 0.64),
+        pos2(0.65, 0.8),
+        pos2(0.5, 1.0),
+        pos2(0.35, 0.8),
+    ]));
+    (parts, 45f32.to_radians())
+}
+
+fn knife_parts() -> (Vec<Part>, f32) {
+    use egui::pos2;
+    // Lying flat, point to the left: the straight spine, the bolster, the edge rising in one
+    // long bevel to a sharp point, and the filled handle; turned 35 degrees clockwise, which
+    // lifts the point to the upper left, away from the pen's lower-left tip.
+    let blade = [(0.0, 0.4), (0.6, 0.4), (0.6, 0.62), (0.4, 0.62), (0.0, 0.4)];
+    (
+        vec![
+            Part::Line(blade.map(|(x, y)| pos2(x, y)).to_vec()),
+            Part::Fill(vec![
+                pos2(0.64, 0.43),
+                pos2(1.0, 0.43),
+                pos2(1.0, 0.59),
+                pos2(0.64, 0.59),
+            ]),
+        ],
+        35f32.to_radians(),
+    )
+}
+
 /// A drawing turned, then scaled to fill the largest square that fits `rect` less one stroke,
 /// and centred. The drawing's own units never leave this function.
 fn drawing_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> Vec<egui::Shape> {
@@ -282,6 +356,9 @@ fn drawing_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> 
     let (parts, turn) = match icon {
         PaintedIcon::Plug => plug_parts(),
         PaintedIcon::Link => link_parts(),
+        PaintedIcon::Pen => pen_parts(),
+        PaintedIcon::Brush => brush_parts(),
+        PaintedIcon::Knife => knife_parts(),
         _ => folder_parts(),
     };
     let (sin, cos) = turn.sin_cos();
@@ -492,8 +569,8 @@ mod tests {
         }
     }
 
-    /// Every painted icon stays inside the rect it is given, whatever its size, and the three
-    /// drawn for rows of text fill most of it.
+    /// Every painted icon stays inside the rect it is given, whatever its size, and the
+    /// drawings (the row icons and the piano roll's mode glyphs) fill most of it.
     #[test]
     fn every_painted_icon_stays_inside_its_rect() {
         use PaintedIcon::*;
@@ -503,7 +580,9 @@ mod tests {
             egui::vec2(16.0, 16.0),
         ] {
             let rect = egui::Rect::from_min_size(egui::pos2(5.0, 7.0), size);
-            for icon in [Play, Pause, Stop, Record, Plug, Link, Folder] {
+            for icon in [
+                Play, Pause, Stop, Record, Plug, Link, Folder, Pen, Brush, Knife,
+            ] {
                 let bounds = icon_shapes(rect, icon, egui::Color32::WHITE)
                     .iter()
                     .fold(egui::Rect::NOTHING, |acc, s| {
@@ -513,7 +592,7 @@ mod tests {
                     rect.expand(0.01).contains_rect(bounds),
                     "{icon:?} {size:?}: {bounds:?}"
                 );
-                if matches!(icon, Plug | Link | Folder) {
+                if matches!(icon, Plug | Link | Folder | Pen | Brush | Knife) {
                     let side = size.x.min(size.y);
                     assert!(
                         bounds.width().max(bounds.height()) > side * 0.9,

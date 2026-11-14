@@ -133,11 +133,13 @@ impl PianoRollMode {
         PianoRollMode::Cut,
     ];
 
-    fn label(self) -> &'static str {
+    /// The glyph on the mode's pill (Bram, 2026-11-14: a pen, a brush, a knife); the hover
+    /// text names the mode.
+    fn icon(self) -> icons::PaintedIcon {
         match self {
-            PianoRollMode::Edit => "Edit",
-            PianoRollMode::Paint => "Paint",
-            PianoRollMode::Cut => "Cut",
+            PianoRollMode::Edit => icons::PaintedIcon::Pen,
+            PianoRollMode::Paint => icons::PaintedIcon::Brush,
+            PianoRollMode::Cut => icons::PaintedIcon::Knife,
         }
     }
 
@@ -171,9 +173,9 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 }
 
 /// The piano roll window's inner size, whether or not the performance pane shows (it lies over
-/// the grid): 820 px for the grid and its key column, as wide as the toolbar needs with its
-/// mode pills.
-pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(820.0, 560.0);
+/// the grid): 760 px for the grid and its key column (Bram, 2026-11-14), which the toolbar
+/// fits with its glyph mode pills.
+pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(760.0, 560.0);
 
 const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;
@@ -529,10 +531,11 @@ fn draw_toolbar(
         ui.label("Name");
         let mut output = None;
         crate::ui::flat_field(ui, |ui| {
-            // Narrow enough that the toolbar, its three mode pills and Performance at its
-            // right end, fits the `WINDOW_SIZE` window without the pane.
+            // As wide as the toolbar, its three mode pills and Performance at its right end,
+            // leave in the `WINDOW_SIZE` window: measured 13.4 px spare at 80, 1.4 at 92
+            // (`the_three_mode_pills_sit_after_snap_..._at_its_right_edge`).
             let shown = egui::TextEdit::singleline(&mut *name_edit)
-                .desired_width(80.0)
+                .desired_width(92.0)
                 .show(ui);
             let response = shown.response.response.clone();
             output = Some(shown);
@@ -571,14 +574,15 @@ fn draw_toolbar(
         draw_mode_pills(ui, mode);
         history_step = undo_redo_request(ui, history.can_undo(), history.can_redo(), true);
         ui.separator();
-        let ghost = crate::ui::pill_toggle(ui, "Ghost notes", *show_ghost_notes);
+        let ghost = crate::ui::pill_toggle(ui, "Ghost", *show_ghost_notes);
         #[cfg(test)]
         performance_pane::test_geometry::note(ui.ctx(), "ghost_notes", ghost.rect);
         if ghost.clicked() {
             *show_ghost_notes = !*show_ghost_notes;
         }
         ghost.on_hover_text(
-            "Show other tracks' MIDI clips that play at the same time, for reference",
+            "Ghost notes: show other tracks' MIDI clips that play at the same time, for \
+             reference",
         );
         // At the window's right edge, above the pane it shows.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -607,18 +611,34 @@ fn draw_toolbar(
     }
 }
 
-/// One pill per mode, the current one lit, side by side as one group.
+/// One glyph pill per mode, the current one lit, side by side as one group. Each is as wide
+/// as the Top menu's keyboard toggle, the other glyph pill of the chrome.
 fn draw_mode_pills(ui: &mut egui::Ui, mode: &mut PianoRollMode) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
+        let height = ui.spacing().interact_size.y;
+        let size = egui::vec2(
+            crate::ui::widgets::pill_width(ui, icons::KEYBOARD_SLOT),
+            height,
+        );
+        let accent = crate::theme::palette().daw_accent;
         for m in PianoRollMode::ALL {
-            let pill = crate::ui::pill_toggle(ui, m.label(), *mode == m);
-            #[cfg(test)]
-            performance_pane::test_geometry::note(
-                ui.ctx(),
-                &format!("mode_{}", m.label()),
-                pill.rect,
+            let pill = crate::ui::widgets::pill_painted(
+                ui,
+                size,
+                *mode == m,
+                accent,
+                true,
+                |painter, rect, color| {
+                    let glyph = egui::Rect::from_center_size(
+                        rect.center(),
+                        egui::Vec2::splat(height - 4.0),
+                    );
+                    icons::paint_icon(painter, glyph, m.icon(), color);
+                },
             );
+            #[cfg(test)]
+            performance_pane::test_geometry::note(ui.ctx(), &format!("mode_{m:?}"), pill.rect);
             if pill.on_hover_text(m.hover_text()).clicked() {
                 *mode = m;
             }

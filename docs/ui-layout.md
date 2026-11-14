@@ -262,9 +262,12 @@ conversation, not ad hoc descriptions like "the left panel":
   "Per-note expressions".
   The piano roll's Performance toggle, its pane and the played view: "The piano roll's performance
   panel" below.
-  **Piano roll modes.** The toolbar's **Edit**, **Paint** and **Cut** pills, right after Grid/Snap
-  (`piano_roll::PianoRollMode`; keys **1**, **2** and **3**, not while the Name field has the
-  keyboard; the Name field is 80 px so the three fit the 820 px window). The mode is per open window
+  **Piano roll modes.** The toolbar's **Edit**, **Paint** and **Cut** pills, right after Grid/Snap,
+  each a glyph, not a word: a pen, a brush, a knife (`icons::PaintedIcon::Pen`/`Brush`/`Knife`
+  through `widgets::pill_painted`, as wide as the Top menu's keyboard toggle; the hover names the
+  mode and its key) (`piano_roll::PianoRollMode`; keys **1**, **2** and **3**, not while the Name
+  field has the keyboard). The Name field is 92 px, as wide as the 760 px window leaves with the
+  mode pills, the **Ghost** toggle (ghost notes) and Performance at the right edge. The mode is per open window
   (`app_state::PianoRollWindows`), not saved: every piano roll opens in Edit. In Edit and Paint it
   changes only what a primary drag on empty space does: in Edit it draws a selection box; in Paint it
   lays notes back to back on the row the drag began on, the first where a click would place it
@@ -633,7 +636,7 @@ clip performance". This is what the user sees.
 clip's master switch (`Performance::enabled`), one step in the clip's own history. Off, the clip
 plays as written and the pane is hidden; on, the pane lies over the right 264 px of the note grid
 (from below the toolbar to the window's foot, the lower lanes included) behind a 1 px line on its
-left edge. The window keeps one size, `piano_roll::WINDOW_SIZE` (820 x 560), with the pane on or
+left edge. The window keeps one size, `piano_roll::WINDOW_SIZE` (760 x 560), with the pane on or
 off: the grid, its rulers, lanes and key column always span the whole width, and notes under the
 pane are reached by scrolling. The pane is opaque, on its own `Order::Middle` area
 (`performance_pane::overlay`), so it hides the notes, the playhead and the lanes under it and

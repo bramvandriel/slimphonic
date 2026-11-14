@@ -1179,7 +1179,7 @@ fn the_window_keeps_its_size_when_the_pane_slides_in_and_out_also_after_undo() {
 
 #[test]
 fn a_window_opens_at_one_size_whether_its_clips_performance_is_on_or_off() {
-    assert_eq!(WINDOW_SIZE, egui::vec2(820.0, 560.0));
+    assert_eq!(WINDOW_SIZE, egui::vec2(760.0, 560.0));
     for on in [false, true] {
         let mut clip = MidiClip::new(1, "P".to_string());
         clip.performance.enabled = on;
