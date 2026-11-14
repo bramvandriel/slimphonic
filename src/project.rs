@@ -3,6 +3,7 @@
 //! you have a portable project; samples and MIDI open anywhere.
 
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ use crate::midi_generator::schrittmacher::{
     Mode, Rate, Row, Schrittmacher, NOTE_RANGE, ROWS, STEPS,
 };
 use crate::midi_generator::{steps, Generator, Phase};
+use crate::midi_performance::{self, MidiEffects, Performance, Velocity};
 
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -657,6 +659,31 @@ pub struct MidiLibraryData {
     /// without the field reads as none.
     #[serde(default)]
     pub note_expressions: Vec<NoteExpressionData>,
+    /// The clip's performance settings, absent while they are a new clip's
+    /// (`Performance::new` of its id); never on a generator clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performance: Option<PerformanceData>,
+    /// `"bypass"`; absent means the clip follows the track's MIDI effects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_effects: Option<String>,
+}
+
+/// Mirrors `midi_performance::Performance`; every value is checked on load.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PerformanceData {
+    pub enabled: bool,
+    pub seed: u64,
+    pub vary_per_pass: bool,
+    pub velocity: VelocityData,
+}
+
+/// Mirrors `midi_performance::Velocity`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct VelocityData {
+    pub enabled: bool,
+    pub range: f32,
+    pub offset: i32,
+    pub centre: Option<i32>,
 }
 
 /// One expression of one note; see `midi_clip::NoteExpression`. `note_id`
@@ -1649,6 +1676,101 @@ fn clamp_warn(value: i32, min: i32, max: i32, what: &str, warnings: &mut LoadWar
     clamped
 }
 
+pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
+    let Velocity {
+        enabled,
+        range,
+        offset,
+        centre,
+    } = p.velocity;
+    PerformanceData {
+        enabled: p.enabled,
+        seed: p.seed,
+        vary_per_pass: p.vary_per_pass,
+        velocity: VelocityData {
+            enabled,
+            range,
+            offset: offset.into(),
+            centre: centre.map(i32::from),
+        },
+    }
+}
+
+/// A file's performance settings, each value clamped into its range with one warning
+/// naming `clip`.
+pub(crate) fn performance_from_data(
+    d: PerformanceData,
+    clip: &str,
+    warnings: &mut LoadWarnings,
+) -> Performance {
+    let what = |value: &str| format!("MIDI clip {clip:?}: Velocity {value}");
+    let v = d.velocity;
+    let range = &midi_performance::VELOCITY_RANGE;
+    let offset = &midi_performance::VELOCITY_OFFSET;
+    let centre = &midi_performance::VELOCITY_CENTRE;
+    Performance {
+        enabled: d.enabled,
+        seed: d.seed,
+        vary_per_pass: d.vary_per_pass,
+        velocity: Velocity {
+            enabled: v.enabled,
+            range: lfo_number(
+                v.range,
+                (*range.start(), *range.end()),
+                midi_performance::VELOCITY_RANGE_DEFAULT,
+                &what("range"),
+                warnings,
+            ),
+            offset: int_in(v.offset, offset.clone(), &what("offset"), warnings),
+            centre: v
+                .centre
+                .map(|c| int_in(c, centre.clone(), &what("centre"), warnings)),
+        },
+    }
+}
+
+const MIDI_EFFECTS_BYPASS: &str = "bypass";
+
+pub(crate) fn midi_effects_to_data(m: MidiEffects) -> Option<String> {
+    match m {
+        MidiEffects::Follow => None,
+        MidiEffects::Bypass => Some(MIDI_EFFECTS_BYPASS.to_string()),
+    }
+}
+
+/// A file's MIDI effects choice; an unknown one follows, with a warning naming `clip`.
+pub(crate) fn midi_effects_from_data(
+    d: Option<&str>,
+    clip: &str,
+    warnings: &mut LoadWarnings,
+) -> MidiEffects {
+    match d {
+        None => MidiEffects::Follow,
+        Some(MIDI_EFFECTS_BYPASS) => MidiEffects::Bypass,
+        Some(other) => {
+            warnings.push(format!(
+                "MIDI clip {clip:?}: unknown MIDI effects choice \"{other}\", following the track's"
+            ));
+            MidiEffects::Follow
+        }
+    }
+}
+
+/// `value` clamped into `range` as a `T`, with one warning when it was outside.
+fn int_in<T: Copy + Into<i32> + TryFrom<i32>>(
+    value: i32,
+    range: RangeInclusive<T>,
+    what: &str,
+    warnings: &mut LoadWarnings,
+) -> T {
+    let clamped = value.clamp((*range.start()).into(), (*range.end()).into());
+    if clamped != value {
+        warnings.push(format!("{what} {value} clamped to {clamped}"));
+    }
+    // Within `range` now, so the conversion holds.
+    T::try_from(clamped).unwrap_or(*range.start())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1706,6 +1828,8 @@ mod tests {
                 midi_file: "midi/Bass Loop.mid".to_string(),
                 generator: None,
                 note_expressions: Vec::new(),
+                performance: None,
+                midi_effects: None,
                 automation_lanes: vec![MidiAutomationLaneData {
                     target: MidiAutomationTargetData::Cc { number: 74 },
                     instances: vec![AutomationInstanceData {

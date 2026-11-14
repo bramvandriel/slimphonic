@@ -22,6 +22,7 @@ fn step(notes: usize) -> UndoSnapshot {
         notes: (0..notes as u64).map(note).collect(),
         selected: HashSet::new(),
         loop_markers: None,
+        performance: None,
     }
 }
 

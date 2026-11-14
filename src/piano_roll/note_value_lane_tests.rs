@@ -117,6 +117,7 @@ impl Lane {
                 notes: Default::default(),
                 selected: HashSet::new(),
                 loop_markers: None,
+                performance: None,
             })
             .is_some()
         {
@@ -404,6 +405,7 @@ fn undo_restores_a_dragged_curve() {
         notes: Vec::clone(&l.notes),
         selected: HashSet::new(),
         loop_markers: None,
+        performance: None,
     });
     assert_eq!(snap.unwrap().notes, before);
 }

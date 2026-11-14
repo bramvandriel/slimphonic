@@ -6,6 +6,7 @@ use crate::app_undo::RemovedEffect;
 use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
+use crate::midi_performance::Performance;
 use crate::missing_plugin::MissingPlugin;
 use crate::platform::fs::Durability;
 use crate::plugin_files::ProjectFiles;
@@ -960,6 +961,7 @@ impl SlimphonicApp {
             let abs = dir.join(&mld.midi_file);
             let automation_lanes_data = mld.automation_lanes;
             let note_expressions_data = mld.note_expressions;
+            let (performance_data, midi_effects_data) = (mld.performance, mld.midi_effects);
             let meter = self.time_sig();
             let smf = midi_file::read_smf(&abs);
             let mut clip = match (mld.generator, smf) {
@@ -1049,6 +1051,22 @@ impl SlimphonicApp {
                     midi_clip::MidiAutomationLane { target, instances }
                 })
                 .collect();
+            clip.midi_effects = project::midi_effects_from_data(
+                midi_effects_data.as_deref(),
+                &clip.name,
+                &mut warnings,
+            );
+            match performance_data {
+                Some(_) if clip.generator.is_some() => warnings.push(format!(
+                    "MIDI clip {:?}: a generator clip has no performance settings; dropped",
+                    clip.name
+                )),
+                Some(data) => {
+                    clip.performance =
+                        project::performance_from_data(data, &clip.name, &mut warnings)
+                }
+                None => {}
+            }
             self.midi_library.push(clip);
         }
 
@@ -2358,6 +2376,11 @@ impl SlimphonicApp {
                 } else {
                     project::note_expressions_to_data(&clip.notes, |n| loaded_id[&n.id])
                 },
+                // A generator clip has none (the loader drops one).
+                performance: (clip.generator.is_none()
+                    && clip.performance != Performance::new(clip.id))
+                .then(|| project::performance_to_data(&clip.performance)),
+                midi_effects: project::midi_effects_to_data(clip.midi_effects),
             });
         }
         let sample_library_data: Vec<project::SampleLibraryData> = self

@@ -14,7 +14,7 @@ use edit_ops::*;
 use eframe::egui;
 
 use crate::ui::tracks::{edge_grab_inside, EdgeGrab};
-use crate::ui::undo_redo_controls;
+use crate::ui::widgets::undo_redo_request;
 use crate::ui::widgets::{pick_drag_axis, DragAxis, PIXELS_PER_PAN_STEP};
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
@@ -221,6 +221,7 @@ fn push_undo(
         notes: notes.to_vec(),
         selected: selected_notes.clone(),
         loop_markers: None,
+        performance: None,
     });
 }
 
@@ -352,18 +353,15 @@ fn draw_toolbar(
     result: &mut PanelResult,
 ) {
     let MidiClip {
-        notes,
         grid_division,
         history,
-        selected_notes,
         show_ghost_notes,
         show_shortcuts_help,
         name_edit,
         name_needs_focus,
-        loop_start,
-        loop_end,
         ..
     } = clip;
+    let mut history_step = None;
     ui.horizontal(|ui| {
         ui.label("Name");
         let mut output = None;
@@ -400,21 +398,11 @@ fn draw_toolbar(
         }
         ui.separator();
         // The same Grid/Snap and undo/redo controls as the automation
-        // editor (`grid_snap_controls`, `undo_redo_controls`); the latter
-        // also handles Ctrl+Z / Ctrl+Y for this window.
+        // editor (`grid_snap_controls`, `undo_redo_request`); the latter
+        // also handles Ctrl+Z / Ctrl+Y for this window. The step is taken
+        // once the toolbar lets go of the clip (`MidiClip::step_history`).
         grid_snap_controls(ui, "piano_roll_grid", grid_division, snap_enabled);
-        if let Some(prev) = undo_redo_controls(ui, history, || UndoSnapshot {
-            notes: Vec::clone(notes),
-            selected: selected_notes.clone(),
-            loop_markers: Some((*loop_start, *loop_end)),
-        }) {
-            **notes = prev.notes;
-            *selected_notes = prev.selected;
-            if let Some((start, end)) = prev.loop_markers {
-                *loop_start = start;
-                *loop_end = end;
-            }
-        }
+        history_step = undo_redo_request(ui, history.can_undo(), history.can_redo(), true);
         ui.separator();
         let ghost = crate::ui::pill_toggle(ui, "Ghost notes", *show_ghost_notes);
         if ghost.clicked() {
@@ -430,6 +418,9 @@ fn draw_toolbar(
         *show_shortcuts_help = !*show_shortcuts_help;
     }
     draw_shortcuts_help(ui.ctx(), show_shortcuts_help);
+    if let Some(step) = history_step {
+        clip.step_history(step);
+    }
 }
 
 /// The editing shortcuts that act on the selection without the mouse:
@@ -1579,6 +1570,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                         notes: before,
                         selected: selected_notes.clone(),
                         loop_markers: None,
+                        performance: None,
                     });
                 }
                 ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
@@ -2829,6 +2821,7 @@ pub fn draw_panel(
             notes: Vec::clone(notes),
             selected: selected_notes.clone(),
             loop_markers: Some(markers),
+            performance: None,
         });
     }
     let loop_color = crate::theme::palette().loop_point;

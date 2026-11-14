@@ -2582,6 +2582,20 @@ mod tests {
     }
 
     #[test]
+    fn a_performance_change_on_a_frozen_tracks_clip_marks_it_stale() {
+        let mut r = frozen_rig(TapPoint::Dry);
+        r.app.midi_library[0].performance.velocity.offset = 10;
+        assert!(goes_stale(&mut r.app, r.id));
+    }
+
+    #[test]
+    fn a_midi_effects_change_on_a_frozen_tracks_clip_marks_it_stale() {
+        let mut r = frozen_rig(TapPoint::Dry);
+        r.app.midi_library[0].midi_effects = crate::midi_performance::MidiEffects::Bypass;
+        assert!(goes_stale(&mut r.app, r.id));
+    }
+
+    #[test]
     fn a_meter_change_makes_a_frozen_track_stale() {
         let mut r = frozen_rig(TapPoint::Dry);
         r.app.time_sig_num = 3;

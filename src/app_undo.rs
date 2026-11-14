@@ -47,6 +47,9 @@ struct MidiClipSnapshot {
     lanes: Vec<(String, Vec<PlacementKey>)>,
     /// A parameter edit that changes no note (a muted row's Note) is still an edit.
     generator: Option<crate::project::GeneratorData>,
+    /// How the notes are played: a change is an edit, and moves a freeze's digest.
+    performance: crate::project::PerformanceData,
+    midi_effects: Option<String>,
 }
 
 type NoteSnapshot = (u8, f32, f32, u8, u8, Vec<(String, Vec<(f32, f32)>)>);
@@ -94,10 +97,12 @@ fn midi_clip_snapshot(c: &midi_clip::MidiClip) -> MidiClipSnapshot {
             })
             .collect(),
         generator: c.generator.as_ref().map(crate::project::generator_to_data),
+        performance: crate::project::performance_to_data(&c.performance),
+        midi_effects: crate::project::midi_effects_to_data(c.midi_effects),
     }
 }
 
-/// Streams `clip`'s snapshot (notes, loop markers, lanes, generator) into
+/// Streams `clip`'s snapshot (notes, loop markers, lanes, generator, performance) into
 /// `hasher`, for a freeze's digest.
 pub(crate) fn hash_midi_clip(hasher: &mut impl std::hash::Hasher, clip: &midi_clip::MidiClip) {
     struct Sink<'a, H: std::hash::Hasher>(&'a mut H);

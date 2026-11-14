@@ -100,6 +100,7 @@ mod midi_clip;
 mod midi_file;
 mod midi_generator;
 mod midi_links;
+mod midi_performance;
 mod midi_sync;
 mod midi_take;
 mod missing_plugin;

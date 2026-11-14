@@ -459,6 +459,7 @@ mod loop_ruler {
             notes: Vec::clone(&clip.notes),
             selected: clip.selected_notes.clone(),
             loop_markers: Some(clip.loop_markers()),
+            performance: None,
         };
         let prev = clip.history.undo(current).expect("an undo step");
         *clip.notes = prev.notes;
@@ -728,6 +729,7 @@ fn delete_and_backspace_each_remove_the_selection_in_one_undo_step() {
             notes: Vec::clone(&clip.notes),
             selected: clip.selected_notes.clone(),
             loop_markers: Some(clip.loop_markers()),
+            performance: None,
         };
         let restored = clip.history.undo(current).expect("one undo step");
         assert_eq!(restored.notes.len(), 3, "{k:?}: one undo restores both");

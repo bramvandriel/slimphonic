@@ -106,6 +106,7 @@ fn undo_after_paste_restores_the_selection_that_existed_before_the_paste() {
             notes: notes.clone(),
             selected: selected.clone(),
             loop_markers: None,
+            performance: None,
         })
         .expect("paste pushed one undo entry");
     notes = prev.notes;

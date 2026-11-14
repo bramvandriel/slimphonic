@@ -701,3 +701,134 @@ fn a_blank_session_creates_no_folder() {
         assert!(!crate::settings::unsaved_root().unwrap().exists());
     });
 }
+
+/// A project folder that is removed even when an assert fails.
+struct ScratchDir(PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A saved project with one placed plain clip, its settings set by `edit`; the app and
+/// the folder.
+fn saved_with_performance(
+    name: &str,
+    edit: impl FnOnce(&mut crate::midi_clip::MidiClip),
+) -> (SlimphonicApp, ScratchDir) {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let synth = app.add_track(InstrumentKind::TriadicSynth);
+    let clip = app.create_midi_clip(Some(synth));
+    app.create_midi_instance(synth, clip, 0.0);
+    edit(app.midi_library.iter_mut().find(|c| c.id == clip).unwrap());
+    let dir = ScratchDir(empty_dir(name));
+    app.save_project_as(dir.0.clone()).expect("save as");
+    (app, dir)
+}
+
+fn reopened(dir: &ScratchDir) -> (SlimphonicApp, String) {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    app.open_project(dir.0.clone()).expect("open");
+    let msg = app.status.text().unwrap_or_default().to_string();
+    (app, msg)
+}
+
+#[test]
+fn a_performance_switched_off_comes_back_with_its_values_and_seed() {
+    crate::settings::with_temp_config_home(|| {
+        let (app, dir) = saved_with_performance("performance_off", |clip| {
+            let p = &mut clip.performance;
+            p.seed = 12345;
+            p.vary_per_pass = true;
+            p.velocity.enabled = true;
+            p.velocity.range = 0.5;
+            p.velocity.offset = -12;
+            p.velocity.centre = Some(80);
+        });
+        let saved = app.midi_library[0].performance.clone();
+        assert!(!saved.enabled, "the master switch stays off");
+        let (back, msg) = reopened(&dir);
+        assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+        assert_eq!(back.midi_library[0].performance, saved);
+    });
+}
+
+#[test]
+fn a_new_clips_performance_writes_no_block() {
+    crate::settings::with_temp_config_home(|| {
+        let (app, dir) = saved_with_performance("performance_default", |_| {});
+        let file = project::read(&dir.0).unwrap();
+        assert!(file.midi_library[0].performance.is_none());
+        assert!(file.midi_library[0].midi_effects.is_none());
+        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        assert!(!json.contains("\"performance\"") && !json.contains("\"midi_effects\""));
+        let (back, _) = reopened(&dir);
+        assert_eq!(
+            back.midi_library[0].performance,
+            app.midi_library[0].performance
+        );
+    });
+}
+
+#[test]
+fn out_of_range_performance_values_are_clamped_with_one_warning_each() {
+    crate::settings::with_temp_config_home(|| {
+        let (_app, dir) = saved_with_performance("performance_bad", |clip| {
+            clip.performance.enabled = true;
+        });
+        let mut file = project::read(&dir.0).unwrap();
+        let velocity = &mut file.midi_library[0].performance.as_mut().unwrap().velocity;
+        velocity.range = 7.0;
+        velocity.offset = -300;
+        velocity.centre = Some(0);
+        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
+
+        let (back, msg) = reopened(&dir);
+        for needle in ["range 7 clamped", "offset -300 clamped", "centre 0 clamped"] {
+            assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
+        }
+        let v = back.midi_library[0].performance.velocity;
+        assert_eq!((v.range, v.offset, v.centre), (2.0, -64, Some(1)));
+        assert!(back.midi_library[0].performance.enabled);
+    });
+}
+
+#[test]
+fn a_performance_block_on_a_generator_clip_warns_and_is_dropped() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let kind = crate::midi_generator::GeneratorKind::Schrittmacher;
+        let id = app.create_generator_clip(kind, app.generator_init());
+        let dir = ScratchDir(empty_dir("performance_generator"));
+        app.save_project_as(dir.0.clone()).expect("save as");
+        let mut file = project::read(&dir.0).unwrap();
+        assert!(file.midi_library[0].performance.is_none());
+        let mut performance = crate::midi_performance::Performance::new(id);
+        performance.enabled = true;
+        file.midi_library[0].performance = Some(project::performance_to_data(&performance));
+        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
+
+        let (back, msg) = reopened(&dir);
+        assert_eq!(msg.matches("no performance settings").count(), 1, "{msg:?}");
+        assert_eq!(
+            back.midi_library[0].performance,
+            crate::midi_performance::Performance::new(id)
+        );
+    });
+}
+
+#[test]
+fn bypassing_midi_effects_survives_save_and_reopen() {
+    use crate::midi_performance::MidiEffects;
+    crate::settings::with_temp_config_home(|| {
+        let (_app, dir) = saved_with_performance("midi_effects_bypass", |clip| {
+            clip.midi_effects = MidiEffects::Bypass;
+        });
+        let file = project::read(&dir.0).unwrap();
+        assert!(file.midi_library[0].performance.is_none());
+        let (back, msg) = reopened(&dir);
+        assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+        assert_eq!(back.midi_library[0].midi_effects, MidiEffects::Bypass);
+    });
+}

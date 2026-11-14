@@ -423,6 +423,67 @@ fn cloning_a_generator_clip_keeps_the_generator_loop_markers_and_lanes() {
 }
 
 #[test]
+fn cloning_a_generator_clip_keeps_the_meter_it_was_rendered_in() {
+    let mut app = app();
+    app.time_sig_num = 3;
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
+    app.clone_midi_clip(id);
+
+    let (source, copy) = (&app.midi_library[0], &app.midi_library[1]);
+    assert_eq!(copy.generator_meter, source.generator_meter);
+    assert_eq!(copy.length_beats(3.0), source.length_beats(3.0));
+}
+
+#[test]
+fn a_duplicate_keeps_the_performance_settings_the_seed_and_the_midi_effects_choice() {
+    let mut app = app();
+    let id = app.create_midi_clip(None);
+    let source = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
+    source.performance.enabled = true;
+    source.performance.velocity.enabled = true;
+    source.performance.velocity.range = 0.25;
+    source.midi_effects = crate::midi_performance::MidiEffects::Bypass;
+    let depth = app.undo.undo_stack.len();
+    app.clone_midi_clip(id);
+
+    assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
+    let (source, copy) = (&app.midi_library[0], &app.midi_library[1]);
+    assert_ne!(copy.id, source.id);
+    assert_eq!(copy.performance, source.performance, "the seed included");
+    assert_eq!(copy.midi_effects, source.midi_effects);
+}
+
+#[test]
+fn clone_midi_clip_with_takes_the_given_notes_and_pushes_no_undo_step() {
+    let mut app = app();
+    let id = app.create_midi_clip(None);
+    let note = midi_clip::MidiNote {
+        id: 40,
+        note: 60,
+        start_beat: 1.0,
+        length_beats: 1.0,
+        velocity: 90,
+        release_velocity: 64,
+        expressions: Vec::new(),
+    };
+    let depth = app.undo.undo_stack.len();
+    let copy = app
+        .clone_midi_clip_with(id, vec![note.clone()], (0.0, 4.0), "Printed".to_string())
+        .unwrap();
+
+    assert_eq!(app.undo.undo_stack.len(), depth);
+    let copy = clip_of(&app, copy);
+    assert_eq!(*copy.notes, vec![note]);
+    assert_eq!(copy.loop_markers(), (0.0, 4.0));
+    assert_eq!(copy.name, "Printed");
+    assert!(
+        copy.next_note_id > 40,
+        "a new note never reuses a copied id"
+    );
+    assert_eq!(copy.performance, clip_of(&app, id).performance);
+}
+
+#[test]
 #[cfg(debug_assertions)]
 #[should_panic(expected = "a generator clip's notes are rendered")]
 fn writing_a_generator_clips_notes_by_hand_is_refused() {

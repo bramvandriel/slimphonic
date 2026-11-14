@@ -70,8 +70,8 @@ const UNDO_REDO_GAP: f32 = 2.0;
 /// An editor window's ↩/↪ toolbar buttons plus Ctrl+Z / Ctrl+Y (and
 /// Ctrl+Shift+Z) over its own `EditHistory`. Returns the state to
 /// restore when a step was taken; `current` is only called then, to
-/// snapshot what the step leaves behind. Shared by the piano roll and
-/// the automation clip editor so both undo the same way.
+/// snapshot what the step leaves behind. The automation clip editor's; the
+/// piano roll takes [`undo_redo_request`]'s step through `MidiClip::step_history`.
 pub(crate) fn undo_redo_controls<T: Clone>(
     ui: &mut egui::Ui,
     history: &mut crate::edit_history::EditHistory<T>,

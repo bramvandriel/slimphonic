@@ -3,6 +3,7 @@
 //! `MidiNote`, and note naming. The audio engine, automation, MIDI I/O and
 //! the project file build on it; the editor itself is `piano_roll.rs`.
 
+use crate::midi_performance::{MidiEffects, Performance};
 use crate::time_signature::TimeSignature;
 use std::collections::HashSet;
 
@@ -385,6 +386,10 @@ pub struct MidiClip {
     /// The generator editor's own undo, apart from the piano roll's `history`.
     pub(crate) generator_history:
         crate::edit_history::EditHistory<crate::midi_generator::GeneratorEntry>,
+    /// How the written notes are played (`midi_performance.rs`).
+    pub(crate) performance: Performance,
+    /// Whether the notes go through the track's MIDI effects.
+    pub(crate) midi_effects: MidiEffects,
 }
 
 /// Which MIDI concept a clip-bound lane drives; deliberately not a
@@ -565,6 +570,8 @@ impl MidiClip {
             generator: self.generator.clone(),
             generator_meter: self.generator_meter,
             generator_history: crate::edit_history::EditHistory::new(),
+            performance: self.performance.clone(),
+            midi_effects: self.midi_effects,
         }
     }
 
@@ -604,6 +611,8 @@ impl MidiClip {
             generator: None,
             generator_meter: TimeSignature::COMMON,
             generator_history: crate::edit_history::EditHistory::new(),
+            performance: Performance::new(id),
+            midi_effects: MidiEffects::Follow,
         }
     }
 
@@ -663,9 +672,9 @@ impl MidiClip {
         (last_end / beats_per_bar).ceil().max(1.0) * beats_per_bar
     }
 
-    /// Everything `instance_curved_notes` reads from this clip, as one number: equal keys
-    /// mean the clip expands to the same notes for the same placement. A new field it reads
-    /// joins here.
+    /// Everything `instance_curved_notes` reads from this clip, and how its notes are played
+    /// (the performance settings, the MIDI effects choice), as one number: equal keys mean
+    /// the clip plays the same notes for the same placement. A new field it reads joins here.
     pub(crate) fn expansion_key(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         self.notes.generation().hash(hasher);
@@ -673,6 +682,40 @@ impl MidiClip {
         self.loop_end.to_bits().hash(hasher);
         self.generator_meter.hash(hasher);
         self.generator.as_ref().map(|g| g.phase()).hash(hasher);
+        self.performance.hash_into(hasher);
+        self.midi_effects.hash(hasher);
+    }
+
+    /// The piano roll's state as a history entry: what an undo or redo step leaves behind.
+    pub(crate) fn history_entry(&self) -> UndoSnapshot {
+        UndoSnapshot {
+            notes: Vec::clone(&self.notes),
+            selected: self.selected_notes.clone(),
+            loop_markers: Some(self.loop_markers()),
+            performance: Some((self.performance.clone(), self.midi_effects)),
+        }
+    }
+
+    /// Takes one step on the piano roll's history, putting back what the entry holds.
+    pub(crate) fn step_history(&mut self, step: crate::edit_history::UndoStep) {
+        let current = self.history_entry();
+        let entry = match step {
+            crate::edit_history::UndoStep::Undo => self.history.undo(current),
+            crate::edit_history::UndoStep::Redo => self.history.redo(current),
+        };
+        let Some(entry) = entry else {
+            return;
+        };
+        *self.notes = entry.notes;
+        self.selected_notes = entry.selected;
+        if let Some((start, end)) = entry.loop_markers {
+            self.loop_start = start;
+            self.loop_end = end;
+        }
+        if let Some((performance, midi_effects)) = entry.performance {
+            self.performance = performance;
+            self.midi_effects = midi_effects;
+        }
     }
 
     /// The clip's loop, if it has one; see [`LoopRegion`].
@@ -979,6 +1022,9 @@ pub(crate) struct UndoSnapshot {
     /// it is undone, since every later marker edit is undone first. The
     /// current state pushed for redo always carries `Some`.
     pub(crate) loop_markers: Option<(f32, f32)>,
+    /// The performance settings and the MIDI effects choice before the edit, `None` for an
+    /// edit that leaves them as they are (sound for the same reason as `loop_markers`).
+    pub(crate) performance: Option<(Performance, MidiEffects)>,
 }
 
 pub(crate) const NOTE_NAMES: [&str; 12] = [
@@ -1136,6 +1182,96 @@ pub(crate) fn note_name_override(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key_of(clip: &MidiClip) -> u64 {
+        use std::hash::Hasher;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        clip.expansion_key(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn a_new_clips_performance_is_neutral_and_seeded_from_its_id() {
+        let (a, b) = (MidiClip::new(1, "a".into()), MidiClip::new(2, "b".into()));
+        assert!(a.performance.is_neutral());
+        assert_ne!(a.performance.seed, b.performance.seed);
+        assert_eq!(a.performance, Performance::new(1));
+        assert_eq!(a.midi_effects, MidiEffects::Follow);
+    }
+
+    #[test]
+    fn performance_is_neutral_with_the_master_switch_off_or_every_section_off() {
+        let mut p = Performance::new(7);
+        p.velocity.enabled = true;
+        p.velocity.offset = 20;
+        assert!(p.is_neutral(), "master switch off");
+        p.enabled = true;
+        assert!(!p.is_neutral(), "master on, Velocity on");
+        p.velocity.enabled = false;
+        assert!(p.is_neutral(), "every section off");
+    }
+
+    #[test]
+    fn a_performance_change_moves_the_expansion_key() {
+        let mut clip = MidiClip::new(1, "a".into());
+        let before = key_of(&clip);
+        clip.performance.velocity.range = 0.5;
+        assert_ne!(key_of(&clip), before);
+        let range_moved = key_of(&clip);
+        clip.performance.seed ^= 1;
+        assert_ne!(key_of(&clip), range_moved);
+    }
+
+    #[test]
+    fn a_midi_effects_change_moves_the_expansion_key() {
+        let mut clip = MidiClip::new(1, "a".into());
+        let before = key_of(&clip);
+        clip.midi_effects = MidiEffects::Bypass;
+        assert_ne!(key_of(&clip), before);
+    }
+
+    #[test]
+    fn an_undo_snapshot_taken_before_a_settings_change_restores_the_settings() {
+        use crate::edit_history::UndoStep;
+        let mut clip = MidiClip::new(1, "a".into());
+        let before = clip.history_entry();
+        clip.history.push(before);
+        clip.performance.enabled = true;
+        clip.performance.velocity.offset = -30;
+        clip.midi_effects = MidiEffects::Bypass;
+        let changed = (clip.performance.clone(), clip.midi_effects);
+
+        clip.step_history(UndoStep::Undo);
+        assert_eq!(clip.performance, Performance::new(1));
+        assert_eq!(clip.midi_effects, MidiEffects::Follow);
+        clip.step_history(UndoStep::Redo);
+        assert_eq!((clip.performance.clone(), clip.midi_effects), changed);
+    }
+
+    #[test]
+    fn a_note_edits_undo_snapshot_leaves_the_settings_alone() {
+        use crate::edit_history::UndoStep;
+        let mut clip = MidiClip::new(1, "a".into());
+        clip.history.push(UndoSnapshot {
+            notes: Vec::new(),
+            selected: HashSet::new(),
+            loop_markers: None,
+            performance: None,
+        });
+        clip.performance.velocity.offset = 5;
+        clip.step_history(UndoStep::Undo);
+        assert_eq!(clip.performance.velocity.offset, 5);
+    }
+
+    #[test]
+    fn snapshot_clone_carries_the_performance_and_the_midi_effects_choice() {
+        let mut clip = MidiClip::new(1, "a".into());
+        clip.performance.vary_per_pass = true;
+        clip.midi_effects = MidiEffects::Bypass;
+        let copy = clip.snapshot_clone();
+        assert_eq!(copy.performance, clip.performance);
+        assert_eq!(copy.midi_effects, MidiEffects::Bypass);
+    }
 
     #[test]
     fn cc_names_cover_the_picker_list_and_label_uses_them() {

@@ -719,41 +719,57 @@ impl SlimphonicApp {
         }
     }
 
-    /// Duplicates a clip's notes under a new name (`clone_midi_name`); the
-    /// clone starts unplaced.
+    /// Duplicates a clip under a new name (`clone_midi_name`) as one undo
+    /// step; the clone starts unplaced.
     pub(crate) fn clone_midi_clip(&mut self, midi_id: u64) {
         let Some(source) = self.midi_library.iter().find(|c| c.id == midi_id) else {
             return;
         };
-        let base_name = source.name.clone();
         let notes = Vec::clone(&source.notes);
-        let default_length = source.default_length;
-        let default_velocity = source.default_velocity;
-        let grid_division = source.grid_division;
-        // Copied notes keep their ids, so the counter must start past them.
-        let next_note_id = source.next_note_id;
-        let (loop_start, loop_end) = source.loop_markers();
-        let automation_lanes = source.automation_lanes.clone();
-        let generator = source.generator.clone();
-
-        let new_name = clone_midi_name(&base_name, |n| {
+        let loop_markers = source.loop_markers();
+        let new_name = clone_midi_name(&source.name, |n| {
             self.midi_library.iter().any(|c| c.name == n)
         });
-
         self.push_app_undo();
+        self.clone_midi_clip_with(midi_id, notes, loop_markers, new_name);
+    }
+
+    /// A new unplaced library clip named `name` holding `notes` and `loop_markers`, with
+    /// everything else of clip `midi_id` (generator, lanes, performance settings and seed,
+    /// MIDI effects choice, note defaults); pushes no undo step. Its id, or `None` without
+    /// the source.
+    pub(crate) fn clone_midi_clip_with(
+        &mut self,
+        midi_id: u64,
+        notes: Vec<midi_clip::MidiNote>,
+        (loop_start, loop_end): (f32, f32),
+        name: String,
+    ) -> Option<u64> {
+        let source = self.midi_library.iter().find(|c| c.id == midi_id)?;
         let id = self.ids.fresh_midi_clip();
-        let mut clip = midi_clip::MidiClip::new(id, new_name);
+        let mut clip = midi_clip::MidiClip::new(id, name);
         // Before `generator` is set: the guard on a generator clip's notes
         // would refuse the copy, which is right for every later writer.
+        // Copied notes keep their ids, so the counter starts past them.
+        clip.next_note_id = notes
+            .iter()
+            .map(|n| n.id + 1)
+            .max()
+            .unwrap_or(1)
+            .max(source.next_note_id);
         *clip.notes_mut() = notes;
         clip.set_loop_markers(loop_start, loop_end);
-        clip.generator = generator;
-        clip.automation_lanes = automation_lanes;
-        clip.default_length = default_length;
-        clip.default_velocity = default_velocity;
-        clip.grid_division = grid_division;
-        clip.next_note_id = next_note_id;
+        clip.generator = source.generator.clone();
+        // Its notes and loop are that meter's render; a stale meter gives the wrong length.
+        clip.generator_meter = source.generator_meter;
+        clip.automation_lanes = source.automation_lanes.clone();
+        clip.default_length = source.default_length;
+        clip.default_velocity = source.default_velocity;
+        clip.grid_division = source.grid_division;
+        clip.performance = source.performance.clone();
+        clip.midi_effects = source.midi_effects;
         self.midi_library.push(clip);
+        Some(id)
     }
 
     /// What a new generator is tuned to: the root and scale the top bar's keyboard
