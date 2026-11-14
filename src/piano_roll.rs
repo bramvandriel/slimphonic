@@ -108,12 +108,46 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
     crate::ui::shortcuts_window(ctx, "piano_roll", "Piano Roll Shortcuts", open, SHORTCUTS);
 }
 
-/// The piano roll window's inner size, when it opens and when a generator bakes into it:
-/// 700 px for the grid and its key column, plus the performance pane and its line.
-pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(
-    700.0 + performance_pane::PANE_WIDTH + performance_pane::SEPARATOR_WIDTH,
-    560.0,
-);
+/// The piano roll window's inner size without the performance pane: 700 px for the grid and
+/// its key column.
+pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(700.0, 560.0);
+
+/// How much wider the window is while the performance pane shows: the pane and its line.
+const PANE_EXTRA_WIDTH: f32 = performance_pane::PANE_WIDTH + performance_pane::SEPARATOR_WIDTH;
+
+/// The piano roll window's inner size when it opens and when a generator bakes into it:
+/// [`WINDOW_SIZE`], wider by the pane when the clip's performance shows it.
+pub(crate) fn window_size(pane_shown: bool) -> egui::Vec2 {
+    let extra = if pane_shown { PANE_EXTRA_WIDTH } else { 0.0 };
+    WINDOW_SIZE + egui::vec2(extra, 0.0)
+}
+
+/// The window's width follows the pane, so the grid keeps its pixels and its zoom: when the
+/// pane appears the window grows by it, when it hides it shrinks by it. Driven by state, not
+/// by the click, so an undo, a redo or a load resizes the same way. `pass` is the root
+/// window's pass number: a window not drawn on the previous pass has just opened at
+/// [`window_size`], so what it shows is only remembered.
+pub(crate) fn follow_pane_width(ctx: &egui::Context, pane_shown: bool, pass: u64) {
+    let id = egui::Id::new(("piano_roll_sized_for_pane", ctx.viewport_id()));
+    let last: Option<(bool, u64)> = ctx.memory(|m| m.data.get_temp(id));
+    ctx.memory_mut(|m| m.data.insert_temp(id, (pane_shown, pass)));
+    let Some((sized_for, last_pass)) = last else {
+        return;
+    };
+    if sized_for == pane_shown || last_pass + 1 != pass {
+        return;
+    }
+    let inner = ctx
+        .input(|i| i.viewport().inner_rect)
+        .map(|r| r.size())
+        .unwrap_or_else(|| ctx.content_rect().size());
+    let width = if pane_shown {
+        inner.x + PANE_EXTRA_WIDTH
+    } else {
+        inner.x - PANE_EXTRA_WIDTH
+    };
+    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(width, inner.y)));
+}
 
 const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;
@@ -354,7 +388,8 @@ pub struct PanelResult {
 const PREVIEW_HOLD_SECS: f64 = 0.35;
 
 /// The top toolbar: the clip's name field, the shortcuts help (button and
-/// F1), Grid/Snap, undo/redo and the ghost-notes toggle.
+/// F1), Grid/Snap, undo/redo, the ghost-notes toggle and, at the window's
+/// right edge, the Performance toggle.
 fn draw_toolbar(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
@@ -368,15 +403,20 @@ fn draw_toolbar(
         show_shortcuts_help,
         name_edit,
         name_needs_focus,
+        performance,
         ..
     } = clip;
     let mut history_step = None;
+    let performance_on = performance.enabled;
+    let mut performance_clicked = false;
     ui.horizontal(|ui| {
         ui.label("Name");
         let mut output = None;
         crate::ui::flat_field(ui, |ui| {
+            // Narrow enough that the toolbar, Performance at its right end, fits the 700 px
+            // window without the pane.
             let shown = egui::TextEdit::singleline(&mut *name_edit)
-                .desired_width(160.0)
+                .desired_width(120.0)
                 .show(ui);
             let response = shown.response.response.clone();
             output = Some(shown);
@@ -414,12 +454,24 @@ fn draw_toolbar(
         history_step = undo_redo_request(ui, history.can_undo(), history.can_redo(), true);
         ui.separator();
         let ghost = crate::ui::pill_toggle(ui, "Ghost notes", *show_ghost_notes);
+        #[cfg(test)]
+        performance_pane::test_geometry::note(ui.ctx(), "ghost_notes", ghost.rect);
         if ghost.clicked() {
             *show_ghost_notes = !*show_ghost_notes;
         }
         ghost.on_hover_text(
             "Show other tracks' MIDI clips that play at the same time, for reference",
         );
+        // At the window's right edge, above the pane it shows.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let toggle = crate::ui::pill_toggle(ui, "Performance", performance_on).on_hover_text(
+                "Performance: play this clip's notes through the panel's sections (off: \
+                     as written, panel hidden)",
+            );
+            #[cfg(test)]
+            performance_pane::test_geometry::note(ui.ctx(), "performance_toggle", toggle.rect);
+            performance_clicked = toggle.clicked();
+        });
     });
     ui.separator();
 
@@ -429,6 +481,11 @@ fn draw_toolbar(
     draw_shortcuts_help(ui.ctx(), show_shortcuts_help);
     if let Some(step) = history_step {
         clip.step_history(step);
+    }
+    if performance_clicked {
+        let before = clip.history_entry();
+        clip.history.push(before);
+        clip.performance.enabled = !performance_on;
     }
 }
 
@@ -837,6 +894,41 @@ fn note_label_fits(rect: egui::Vec2, text: egui::Vec2) -> bool {
     rect.y >= text.y + 2.0 && rect.x >= text.x + 4.0
 }
 
+/// How white a note starting at `start` flashes with the playhead at `playhead` (content
+/// beats): 1 as the playhead reaches the start, fading linearly to 0 over a sixteenth of a
+/// bar (`bar_beats / 16`) of playhead travel, "as if touched"; 0 before the start and with no
+/// playhead. A looped clip's playhead wraps in content beats, so a note flashes every pass.
+fn note_flash(playhead: Option<f32>, start: f32, bar_beats: f32) -> f32 {
+    let Some(playhead) = playhead.filter(|p| *p >= start) else {
+        return 0.0;
+    };
+    1.0 - ((playhead - start) / (bar_beats / 16.0)).clamp(0.0, 1.0)
+}
+
+/// What a sounding pitch tints its row with, all from the colour the notes are drawn in: the
+/// grid row and a black key take it muted as a track row's tint, a white key a little more of
+/// it, so the two keys stay apart; a key held down with the mouse most of it, so a press reads
+/// as a press.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SoundingTint {
+    row: egui::Color32,
+    black_key: egui::Color32,
+    white_key: egui::Color32,
+    pressed_key: egui::Color32,
+}
+
+impl SoundingTint {
+    fn of(note_color: egui::Color32) -> Self {
+        let row = crate::theme::muted_accent(note_color);
+        Self {
+            row,
+            black_key: row,
+            white_key: crate::blend_color(row, note_color, 0.2),
+            pressed_key: crate::blend_color(row, note_color, 0.7),
+        }
+    }
+}
+
 /// Everything the note grid reads or writes, gathered so `draw_note_grid`
 /// can be a plain function; it unpacks back into the same names
 /// `draw_panel` itself uses.
@@ -936,7 +1028,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     // Row backgrounds: real piano-key coloring in the keys column.
     let white_key_color = WHITE_KEY;
     let black_key_color = BLACK_KEY;
-    let active_color = crate::theme::palette().selection_stroke;
+    let row_tint = SoundingTint::of(crate::theme::palette().clip_fill);
     for note in LOW_NOTE..=HIGH_NOTE {
         let row_top = full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
         let key_rect = egui::Rect::from_min_size(
@@ -969,12 +1061,13 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         );
 
         if is_note_active(note) {
-            painter.rect_filled(
-                key_rect,
-                0.0,
-                active_color.gamma_multiply(if black { 0.65 } else { 0.45 }),
-            );
-            painter.rect_filled(grid_row_rect, 0.0, active_color.gamma_multiply(0.4));
+            let key = if black {
+                row_tint.black_key
+            } else {
+                row_tint.white_key
+            };
+            painter.rect_filled(key_rect, 0.0, key);
+            painter.rect_filled(grid_row_rect, 0.0, row_tint.row);
         }
         // A mid-gray separator under every key, so adjacent white
         // keys don't fuse.
@@ -1106,17 +1199,18 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
 
     let accent = crate::theme::palette().clip_fill;
     let visible = grid_rect.intersect(ui.clip_rect());
-    let note_fill = |pitch: u8, velocity: u8| {
-        if is_note_active(pitch) {
-            active_color
+    // A note flashes white as the playhead passes its (played) start; a sounding pitch only
+    // tints its row, above.
+    let bar_beats = meter.bar_beats();
+    let note_fill = |pitch: u8, velocity: u8, start: f32| {
+        let off = if is_black_key(pitch) {
+            visuals.extreme_bg_color
         } else {
-            let off = if is_black_key(pitch) {
-                visuals.extreme_bg_color
-            } else {
-                visuals.faint_bg_color
-            };
-            crate::ui::widgets::level_fill(velocity, 100, off, accent)
-        }
+            visuals.faint_bg_color
+        };
+        let fill = crate::ui::widgets::level_fill(velocity, 100, off, accent);
+        let flash = note_flash(playhead_beat, start, bar_beats);
+        crate::blend_color(fill, egui::Color32::WHITE, flash)
     };
     // The notes the panel added, under the written ones; never hit-tested.
     for a in played.map_or(&[][..], |p| p.added.as_slice()) {
@@ -1130,7 +1224,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         if r.intersects(visible) {
             grid_painter.add(played_view::added_note_shape(
                 r,
-                note_fill(a.pitch, a.velocity),
+                note_fill(a.pitch, a.velocity, a.start),
             ));
         }
     }
@@ -1154,7 +1248,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         let selected = selected_notes.contains(&n.id);
         // A note Chance skipped is its outline alone: it does not play.
         if !played.is_some_and(|p| p.is_skipped(&n.id)) {
-            grid_painter.rect_filled(shapes.fill, 2.0, note_fill(n.note, velocity));
+            let start = played_note.map_or(n.start_beat, |p| p.start);
+            grid_painter.rect_filled(shapes.fill, 2.0, note_fill(n.note, velocity, start));
         }
         let stroke_color = if selected {
             crate::theme::palette().selection_stroke
@@ -1236,7 +1331,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 egui::vec2(KEY_COL_WIDTH, ROW_H),
             ),
             0.0,
-            crate::theme::palette().selection_stroke.gamma_multiply(0.8),
+            row_tint.pressed_key,
         );
     }
 
@@ -2787,15 +2882,14 @@ pub fn draw_panel(
         }
     }
     draw_toolbar(ui, clip, snap_enabled, &mut result);
-    let pane_view = clip
-        .generator
-        .is_none()
-        .then_some(performance_pane::PaneView {
+    let pane_view = (clip.generator.is_none() && clip.performance.enabled).then_some(
+        performance_pane::PaneView {
             performance: &clip.performance,
             midi_effects: clip.midi_effects,
             tempo_bpm,
             played_view: clip.show_played_view,
-        });
+        },
+    );
     let (mut body, pane_output) = performance_pane::split(ui, pane_view);
     let pane_edit = pane_output.and_then(|output| {
         clip.show_played_view = output.played_view;

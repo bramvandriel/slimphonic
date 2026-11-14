@@ -18,6 +18,14 @@ pub(super) struct Harness {
     pub(super) played: Option<crate::midi_performance::PlayedNotes>,
     /// What the last frame painted.
     pub(super) shapes: Vec<egui::epaint::ClippedShape>,
+    /// What the caller hands `draw_panel` as the song's playhead, in content beats.
+    pub(super) playhead: Option<f32>,
+    /// The pitches the caller reports sounding.
+    pub(super) sounding: Vec<u8>,
+    /// Every window size the panel asked for (`follow_pane_width`), oldest first; the
+    /// harness's window takes each, as a real one would.
+    pub(super) size_requests: Vec<egui::Vec2>,
+    pass: u64,
 }
 
 impl Harness {
@@ -38,7 +46,16 @@ impl Harness {
             screen,
             played: None,
             shapes: Vec::new(),
+            playhead: None,
+            sounding: Vec::new(),
+            size_requests: Vec::new(),
+            pass: 0,
         }
+    }
+
+    /// The window's inner size now.
+    pub(super) fn screen(&self) -> egui::Vec2 {
+        self.screen
     }
 
     pub(super) fn frame(&mut self, clip: &mut MidiClip, events: Vec<egui::Event>) -> PanelResult {
@@ -54,6 +71,9 @@ impl Harness {
         let ons = &self.ons;
         let snap_enabled = &mut self.snap_enabled;
         let played = self.played.as_ref();
+        let (playhead, sounding) = (self.playhead, &self.sounding);
+        self.pass += 1;
+        let pass = self.pass;
         let output = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
             egui::CentralPanel::default().show_inside(ui, |ui| {
@@ -62,7 +82,7 @@ impl Harness {
                     clip,
                     TimeSignature::COMMON,
                     &[],
-                    None,
+                    playhead,
                     EditorTime::default(),
                     played,
                     120.0,
@@ -71,14 +91,27 @@ impl Harness {
                     4,
                     None,
                     snap_enabled,
-                    |_note: u8| false,
+                    |note: u8| sounding.contains(&note),
                     |pitch: u8, _vel: u8| ons.borrow_mut().push(pitch),
                     |_pitch: u8| {},
                 );
             });
+            follow_pane_width(ctx, clip.performance.enabled, pass);
             self.escape_reported = crate::app_tracks::EditorEscape::report_if_pressed(ctx);
         });
         self.shapes = output.shapes;
+        // egui reports a headless viewport's commands under the root.
+        let commands = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.commands.clone())
+            .unwrap_or_default();
+        for command in commands {
+            if let egui::ViewportCommand::InnerSize(size) = command {
+                self.size_requests.push(size);
+                self.screen = size;
+            }
+        }
         result
     }
 }

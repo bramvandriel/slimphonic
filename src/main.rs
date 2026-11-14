@@ -1833,8 +1833,8 @@ impl SlimphonicApp {
 
     /// The computer keyboard as MIDI: the key events every window fed
     /// this frame (`KeyboardFeed`) become note-ons, and graced releases
-    /// become note-offs. Runs once per frame, after the main window and
-    /// the instrument wrappers have fed it; one `HeldKeys` table serves
+    /// become note-offs. Runs once per frame, after the main window, the
+    /// instrument wrappers and the piano rolls have fed it; one `HeldKeys` table serves
     /// them all, so a chord that moves between windows ends cleanly.
     fn apply_keyboard_events(&mut self, ctx: &egui::Context) {
         let feed = std::mem::take(&mut self.computer_keys.keyboard_feed);
@@ -2330,13 +2330,15 @@ impl eframe::App for SlimphonicApp {
         // windows` (clears it itself via `any_drumkit_drag_resolved`
         // when it resolves one) claimed.
         self.draw_instrument_windows(ctx);
-        self.apply_keyboard_events(ctx);
         if ctx.input(|i| i.pointer.any_released()) {
             self.dragging = None;
             self.duplicating_instance = None;
         }
 
         self.draw_piano_roll_windows(ctx);
+        // After the main window, the instrument wrappers and the piano rolls fed the computer
+        // keyboard; the effect wrappers, drawn below, are applied on the next frame.
+        self.apply_keyboard_events(ctx);
         self.draw_automation_editor_windows(ctx);
         self.draw_bus_window(ctx);
         self.draw_web_inspector(ctx);

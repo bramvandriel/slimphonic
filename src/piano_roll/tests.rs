@@ -422,3 +422,36 @@ fn ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_note_through_real_input_event
         "the original note (id 99) must not end up selected by the paste"
     );
 }
+
+#[test]
+fn the_flash_is_full_at_a_notes_start_about_half_half_way_through_a_sixteenth_of_a_bar_and_gone_after_it(
+) {
+    // 4/4: a sixteenth of the bar is a quarter beat.
+    assert_eq!(note_flash(Some(2.0), 2.0, 4.0), 1.0);
+    assert!((note_flash(Some(2.125), 2.0, 4.0) - 0.5).abs() < 1e-6);
+    assert_eq!(note_flash(Some(2.25), 2.0, 4.0), 0.0);
+    assert_eq!(note_flash(Some(3.0), 2.0, 4.0), 0.0);
+    // 3/4: a sixteenth of the bar is 3/16 beat.
+    assert!((note_flash(Some(2.0 + 3.0 / 32.0), 2.0, 3.0) - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn the_flash_is_0_before_a_notes_start_and_with_no_playhead() {
+    assert_eq!(note_flash(Some(1.99), 2.0, 4.0), 0.0);
+    assert_eq!(note_flash(None, 2.0, 4.0), 0.0);
+}
+
+#[test]
+fn the_row_tint_is_the_muted_note_colour_and_not_the_selection_stroke() {
+    let accent = crate::theme::palette().clip_fill;
+    let tint = SoundingTint::of(accent);
+    assert_eq!(tint.row, crate::theme::muted_accent(accent));
+    assert_eq!(tint.black_key, tint.row);
+    assert_ne!(tint.white_key, tint.row, "the keys stay apart");
+    assert_ne!(tint.row, crate::theme::palette().selection_stroke);
+    assert_eq!(
+        tint.pressed_key,
+        crate::blend_color(tint.row, accent, 0.7),
+        "a press is well above the sounding tint"
+    );
+}

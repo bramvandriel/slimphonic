@@ -1,6 +1,6 @@
 //! The performance panel: the fixed pane at the right of the piano roll's note grid where a
-//! clip's performance (`midi_performance.rs`) is switched on and set, and its MIDI effects
-//! choice made. A read-only view in, one edit out: `draw_panel` applies the edit and opens
+//! clip's performance (`midi_performance.rs`) is set, and its MIDI effects choice made; it
+//! shows while the toolbar's Performance toggle is on. A read-only view in, one edit out: `draw_panel` applies the edit and opens
 //! the clip-history step, so the pane never touches the clip.
 
 use crate::edit_history::GestureEdge;
@@ -13,8 +13,8 @@ use crate::midi_performance::{
 };
 use crate::ui::widgets::{
     checkbox_ui, dropdown, knob_gesture_edge, knob_ui_face, pill_button, pill_toggle, power_toggle,
-    titled_pane_with_switch, widget_state_scope, widget_state_scope_why, DropdownOpts, IntKnob,
-    KnobFace, KnobFormat, KnobSize, WidgetState, PANE_LEFT_MARGIN,
+    styled_pane, widget_state_scope, widget_state_scope_why, DropdownOpts, IntKnob, KnobFace,
+    KnobFormat, KnobSize, WidgetState, PANE_LEFT_MARGIN,
 };
 use eframe::egui;
 use std::ops::RangeInclusive;
@@ -89,7 +89,8 @@ impl Editor {
 
 /// Splits what is left of `ui` below the toolbar: with a `view`, the pane at the right
 /// (full height, behind a 1 px line) and its edit; the rest, returned as the `Ui` the grid
-/// and its lanes draw into. Without one (a generator clip) the grid keeps the whole width.
+/// and its lanes draw into. Without one (the performance off, or a generator clip) the grid
+/// keeps the whole width.
 pub(super) fn split(
     ui: &mut egui::Ui,
     view: Option<PaneView<'_>>,
@@ -131,9 +132,10 @@ pub(super) fn split(
     (body, output)
 }
 
-/// The pane's contents, top to bottom: the master switch in the heading, one row per
-/// section (scrolling when the pane is too short), the foot (Vary per pass, the dice and
-/// Played view) pinned at the pane's bottom, then the MIDI effects checkbox.
+/// The pane's contents, top to bottom: one row per section (scrolling when the pane is too
+/// short), the foot (Vary per pass, the dice and Played view) pinned at the pane's bottom, then
+/// the MIDI effects checkbox. It shows only while the performance is on: the toolbar's
+/// Performance toggle is its switch.
 fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
     let mut editor = Editor {
         performance: view.performance.clone(),
@@ -142,16 +144,12 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
     };
     let checkbox_room = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let pane_height = (ui.available_height() - checkbox_room).max(0.0);
-    let master_on = view.performance.enabled;
     let mut played_view = view.played_view;
     let mut print = None;
-    let (_, master, ()) = titled_pane_with_switch(
-        ui,
-        "Performance",
-        master_on,
-        pane_height,
-        Some(PANE_WIDTH),
-        |ui| {
+    styled_pane(ui, pane_height, Some(PANE_WIDTH), |ui| {
+        ui.vertical(|ui| {
+            // So the rows span the fixed-width pane.
+            ui.set_min_width(ui.available_width());
             // The foot first, pinned at the pane's bottom; the rows take the room above it.
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 foot(ui, &mut editor, &mut played_view, &mut print);
@@ -159,18 +157,8 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
                     section_rows(ui, &mut editor, view.tempo_bpm);
                 });
             });
-        },
-    );
-    #[cfg(test)]
-    test_geometry::note(ui.ctx(), "master", master.rect);
-    if master
-        .on_hover_text(
-            "Play this clip's notes through the sections below; off plays them as written",
-        )
-        .clicked()
-    {
-        editor.change(GestureEdge::Instant, |p, _| p.enabled = !master_on);
-    }
+        });
+    });
 
     let mut follow = view.midi_effects == MidiEffects::Follow;
     // Indented to the pane's content above it.
@@ -879,8 +867,7 @@ fn knob_face(ui: &egui::Ui) -> KnobFace {
 }
 
 /// One section's row: its title, its power switch and its `controls` on one line, the
-/// controls inactive while the switch is off (the whole pane is while the master is). The
-/// switch's response, for the caller to apply.
+/// controls inactive while the switch is off. The switch's response, for the caller to apply.
 fn section_row(
     ui: &mut egui::Ui,
     title: &str,

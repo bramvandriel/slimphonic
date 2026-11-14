@@ -221,6 +221,12 @@ impl SlimphonicApp {
         let piano_keys_held = &mut self.piano_keys_held;
         let window_placements = &mut self.window_placements;
         let mut drawn_ids: Vec<u64> = Vec::new();
+        // The computer keyboard plays from a focused piano roll as from an instrument window;
+        // applied with the other windows' keys (`apply_keyboard_events`).
+        let keyboard_as_midi_enabled = self.computer_keys.keyboard_as_midi_enabled;
+        let mut keys = crate::computer_keyboard::KeyboardFeed::default();
+        // The root's pass, against which each window tells a fresh open from a frame it drew.
+        let pass = ctx.cumulative_pass_nr();
         for clip in self.midi_library.iter_mut() {
             if !clip.show_piano_roll {
                 continue;
@@ -239,7 +245,7 @@ impl SlimphonicApp {
                 ),
                 None => (
                     format!("MIDI — {}", clip.name),
-                    crate::piano_roll::WINDOW_SIZE,
+                    crate::piano_roll::window_size(clip.performance.enabled),
                 ),
             };
             let builder = egui::ViewportBuilder::default()
@@ -267,6 +273,8 @@ impl SlimphonicApp {
                 .map(|(_, beat)| beat)
                 .or_else(|| song_beat_for.get(&midi_id).copied());
 
+            // A generator's editor keeps its keys to itself.
+            let plays_keys = clip.generator.is_none();
             ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
                 let ctx = &ui.ctx().clone();
                 window_placements.observe(
@@ -385,6 +393,7 @@ impl SlimphonicApp {
                     if let Some(held) = held {
                         piano_keys_held.insert(midi_id, held);
                     }
+                    crate::piano_roll::follow_pane_width(ui.ctx(), clip.performance.enabled, pass);
                     if let Some(name) = panel_result.name_committed {
                         renames.push((midi_id, name));
                     }
@@ -399,6 +408,10 @@ impl SlimphonicApp {
                         ensure_default_midi_clip_automation.push((midi_id, target));
                     }
                 });
+                // After the panel, so a Name field focused this frame keeps its letters. A
+                // Ctrl or Alt chord stays the piano roll's shortcut (`FedKey::chord`).
+                let focused = ctx.input(|i| i.focused);
+                keys.feed(ctx, keyboard_as_midi_enabled && plays_keys, focused);
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close_requested = true;
                 }
@@ -425,6 +438,7 @@ impl SlimphonicApp {
                 closed_ids.push(midi_id);
             }
         }
+        self.computer_keys.keyboard_feed.absorb(keys);
         // A key held in a window that closed, or whose clip is gone, would
         // otherwise ring forever.
         self.piano_keys_held.retain(|id, (tracks, pitch)| {
@@ -444,9 +458,14 @@ impl SlimphonicApp {
         for (clip_id, output) in generator_outputs {
             // The same viewport now draws the piano roll, at its size.
             if output.edits.iter().any(|e| e.bake) {
+                let pane_shown = self
+                    .midi_library
+                    .iter()
+                    .find(|c| c.id == clip_id)
+                    .is_some_and(|c| c.performance.enabled);
                 ctx.send_viewport_cmd_to(
                     piano_roll_viewport_id(clip_id),
-                    egui::ViewportCommand::InnerSize(crate::piano_roll::WINDOW_SIZE),
+                    egui::ViewportCommand::InnerSize(crate::piano_roll::window_size(pane_shown)),
                 );
             }
             self.apply_generator_window_output(clip_id, output);

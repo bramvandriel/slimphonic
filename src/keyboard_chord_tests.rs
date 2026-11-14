@@ -100,6 +100,68 @@ impl Rig {
         app.apply_keyboard_events(&self.ctx);
     }
 
+    /// A rig with a piano roll open on a clip placed on the target track; its window is
+    /// drawn on a context of its own (`piano_roll`), as an OS window of its own would be.
+    fn with_piano_roll() -> (Self, egui::Context, u64) {
+        let mut rig = Self::new();
+        let clip_id = rig.app.create_kept_midi_clip(Some(rig.idx));
+        rig.app.create_midi_instance(rig.idx, clip_id, 0.0);
+        rig.piano_clip(clip_id).name_needs_focus = false;
+        assert!(rig.piano_clip(clip_id).show_piano_roll);
+        (rig, egui::Context::default(), clip_id)
+    }
+
+    fn piano_clip(&mut self, id: u64) -> &mut crate::midi_clip::MidiClip {
+        self.app
+            .midi_library
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap()
+    }
+
+    /// One app frame: the main window given (focused, events) feeds, the piano roll on
+    /// `piano` given (focused, events, modifiers) is drawn by the app's own window loop,
+    /// then the driver applies.
+    fn with_piano(
+        &mut self,
+        piano: &egui::Context,
+        dt: f64,
+        main: (bool, Vec<egui::Event>),
+        roll: (bool, Vec<egui::Event>, egui::Modifiers),
+    ) {
+        self.time += dt;
+        let app = &mut self.app;
+        let enabled = app.computer_keys.keyboard_as_midi_enabled;
+        let main_input = egui::RawInput {
+            time: Some(self.time),
+            focused: main.0,
+            events: main.1,
+            ..Default::default()
+        };
+        let main_focused = main.0;
+        let _ = crate::headless_frame::run_frame(&self.ctx, main_input, |ui| {
+            let ctx = &ui.ctx().clone();
+            app.computer_keys
+                .keyboard_feed
+                .feed(ctx, enabled, main_focused);
+        });
+        let roll_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            time: Some(self.time),
+            focused: roll.0,
+            events: roll.1,
+            modifiers: roll.2,
+            ..Default::default()
+        };
+        let _ = crate::headless_frame::run_frame(piano, roll_input, |ui| {
+            app.draw_piano_roll_windows(&ui.ctx().clone());
+        });
+        app.apply_keyboard_events(&self.ctx);
+    }
+
     fn quiet_frames(&mut self, count: usize) {
         for _ in 0..count {
             self.frame(0.01, Vec::new());
@@ -341,5 +403,111 @@ fn an_effect_wrapper_with_a_docked_native_gui_feeds_no_keys_of_its_own() {
             true,
         );
         assert!(ons(&rig.drain()).is_empty());
+    });
+}
+
+#[test]
+fn keys_pressed_in_a_focused_piano_roll_play_and_end_notes_while_the_main_window_is_unfocused() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut rig, piano, _) = Rig::with_piano_roll();
+        let none = egui::Modifiers::NONE;
+        rig.with_piano(&piano, 0.016, (false, vec![]), (true, vec![], none));
+        rig.with_piano(
+            &piano,
+            0.016,
+            (false, vec![]),
+            (true, vec![key(Key::A, true, false)], none),
+        );
+        rig.with_piano(
+            &piano,
+            0.3,
+            (false, vec![]),
+            (true, vec![key(Key::A, false, false)], none),
+        );
+        rig.with_piano(&piano, 0.1, (false, vec![]), (true, vec![], none));
+        let events = rig.drain();
+        let expected = notes(&rig, &[Key::A]);
+        assert_eq!(ons(&events), expected);
+        assert_eq!(offs(&events), expected);
+    });
+}
+
+#[test]
+fn a_held_key_survives_frames_in_which_the_piano_roll_stays_focused() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut rig, piano, _) = Rig::with_piano_roll();
+        let none = egui::Modifiers::NONE;
+        rig.with_piano(&piano, 0.016, (false, vec![]), (true, vec![], none));
+        rig.with_piano(
+            &piano,
+            0.016,
+            (false, vec![]),
+            (true, vec![key(Key::A, true, false)], none),
+        );
+        for _ in 0..20 {
+            rig.with_piano(&piano, 0.016, (false, vec![]), (true, vec![], none));
+        }
+        let events = rig.drain();
+        assert_eq!(ons(&events), notes(&rig, &[Key::A]));
+        assert!(offs(&events).is_empty(), "{events:?}");
+    });
+}
+
+#[test]
+fn ctrl_z_in_the_piano_roll_is_still_undo_and_plays_no_note() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut rig, piano, clip_id) = Rig::with_piano_roll();
+        let none = egui::Modifiers::NONE;
+        rig.with_piano(&piano, 0.016, (false, vec![]), (true, vec![], none));
+        let clip = rig.piano_clip(clip_id);
+        let before = clip.history_entry();
+        clip.history.push(before);
+        clip.performance.vary_per_pass = !clip.performance.vary_per_pass;
+        let changed = clip.performance.vary_per_pass;
+        let ctrl_z = egui::Event::Key {
+            key: Key::Z,
+            physical_key: Some(Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        rig.with_piano(
+            &piano,
+            0.016,
+            (false, vec![]),
+            (true, vec![ctrl_z], egui::Modifiers::COMMAND),
+        );
+        assert_ne!(
+            rig.piano_clip(clip_id).performance.vary_per_pass,
+            changed,
+            "Ctrl+Z undid the edit"
+        );
+        assert!(ons(&rig.drain()).is_empty());
+    });
+}
+
+#[test]
+fn a_letter_typed_in_the_piano_rolls_name_field_plays_no_note() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut rig, piano, clip_id) = Rig::with_piano_roll();
+        let none = egui::Modifiers::NONE;
+        rig.piano_clip(clip_id).name_needs_focus = true;
+        // The first frame gives the field focus; the key comes on the next.
+        rig.with_piano(&piano, 0.016, (false, vec![]), (true, vec![], none));
+        rig.with_piano(
+            &piano,
+            0.016,
+            (false, vec![]),
+            (
+                true,
+                vec![key(Key::A, true, false), egui::Event::Text("a".into())],
+                none,
+            ),
+        );
+        assert!(ons(&rig.drain()).is_empty());
+        assert!(
+            rig.piano_clip(clip_id).name_edit.ends_with('a'),
+            "the field took it"
+        );
     });
 }
