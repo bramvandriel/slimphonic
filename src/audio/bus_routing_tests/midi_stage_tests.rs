@@ -1594,6 +1594,55 @@ fn the_committed_arpeggiatore_on_a_midi_chain_plays_c_e_g_held_as_up_steps_on_th
     );
 }
 
+/// The released TeAr CLAP (a third-party arpeggiator) on a MIDI chain, in process, no GUI:
+/// it declares a note input and output, and with C, E and G held and the song playing it hands
+/// notes back within the first second. Run with the file's path:
+/// `SLIMPHONIC_TEAR_CLAP=<path to TeAr.clap> cargo test tear_on_a_midi_chain -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore]
+fn tear_on_a_midi_chain_plays_notes_over_a_held_chord() {
+    let path = std::path::PathBuf::from(
+        std::env::var_os("SLIMPHONIC_TEAR_CLAP")
+            .expect("set SLIMPHONIC_TEAR_CLAP to the path of TeAr.clap"),
+    );
+    let info = crate::clap_host::plugins_in_file(&path)
+        .expect("TeAr scans")
+        .into_iter()
+        .find(|p| p.plugin_id == "com.fx-mechanics.TeAr")
+        .expect("the file holds TeAr");
+    let (processor, controls) =
+        crate::clap_host::instantiate(&info, 48_000, BLOCK).expect("TeAr loads as an effect");
+    assert!(
+        processor.has_note_output(),
+        "the audio half takes notes back"
+    );
+    let slot = slot_of(&info.name, processor, controls);
+    let ports = slot.with_native_gui_mut(|gui| (gui.has_note_input(), gui.has_note_output()));
+    assert_eq!(ports, Some((true, true)), "a note input and a note output");
+
+    let (track, notes) = tracked_track(1);
+    track.midi_effects.edit(|s| s.push(slot));
+    for key in [60, 64, 67] {
+        track.note_on(key, 100);
+    }
+    let harness = playing(vec![track]);
+    let mut ons = Vec::new();
+    for block in 0..48_000 / BLOCK {
+        harness.render_block();
+        let start = (block * BLOCK) as u64;
+        ons.extend(
+            notes
+                .lock_ignore_poison()
+                .drain(..)
+                .filter(|&(_, on, _, _)| on)
+                .map(|(key, _, offset, _)| (start + u64::from(offset), key)),
+        );
+    }
+    eprintln!("TeAr's note-ons over one second, (frame, key): {ons:?}");
+    assert!(!ons.is_empty(), "TeAr plays nothing over a held chord");
+}
+
 #[test]
 fn the_committed_arpeggiatore_plays_swung_steps_with_the_songs_swing() {
     let _swing = SongSwing::set(66.0);

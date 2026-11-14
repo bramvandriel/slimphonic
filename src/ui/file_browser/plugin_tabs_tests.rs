@@ -1525,6 +1525,94 @@ mod from_web {
         });
     }
 
+    /// TeAr, the catalogue's own MIDI effect: an editor's pick under Effects only, and filed as
+    /// a MIDI effect whatever its scan says, so never in the Instruments or audio effect lists.
+    #[test]
+    fn tear_is_an_editors_pick_in_the_effects_tabs_from_web_list_and_a_midi_effect() {
+        with_temp_config_home(|| {
+            let app = catalog_app(Vec::new(), Vec::new());
+            let tear = app
+                .web_catalog
+                .catalog
+                .entry("tear")
+                .expect("the catalogue lists TeAr");
+            assert_eq!(tear.kind, PluginKind::MidiEffect);
+            assert!(tear.score.editors_pick);
+            let (picks, _) = crate::ui::web_tab::from_web_rows(&app, false, "");
+            assert!(picks.iter().any(|r| r.id == "tear"), "an editor's pick");
+            assert!(!in_section(&app, true).contains(&"tear".to_string()));
+            for features in [&["instrument"][..], &["audio-effect"], &["note-effect"]] {
+                let info = clap("TeAr", "com.fx-mechanics.TeAr", features, "/t.clap");
+                assert_eq!(
+                    app.web_catalog.prefs.kind_of(&info),
+                    crate::HostedKind::MidiEffect,
+                    "{features:?}"
+                );
+            }
+        });
+    }
+
+    /// The released TeAr CLAP, copied into a temporary plugin folder and scanned there: a MIDI
+    /// effect by its own features, listed in the Effects tab's "MIDI effects" group once its
+    /// install record is there, and not under Instruments. Run with the file's path:
+    /// `SLIMPHONIC_TEAR_CLAP=<path to TeAr.clap> cargo test the_released_tear -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn the_released_tear_scans_as_a_midi_effect_and_is_listed_under_midi_effects() {
+        let source = std::env::var_os("SLIMPHONIC_TEAR_CLAP")
+            .expect("set SLIMPHONIC_TEAR_CLAP to the path of TeAr.clap");
+        with_temp_config_home(|| {
+            let root = crate::web_catalog::tools_tests::TempDir::new();
+            let file = root.path().join("TeAr.clap");
+            std::fs::copy(&source, &file).unwrap();
+            let found = crate::clap_host::scan_dirs(
+                &[root.path().to_path_buf()],
+                &crate::plugin_library::ScanSafety::NONE,
+            );
+            let info = found
+                .into_iter()
+                .find(|p| p.plugin_id == "com.fx-mechanics.TeAr")
+                .expect("the scan finds TeAr");
+            eprintln!("TeAr scanned: features {:?}", info.features);
+            assert_eq!(
+                info.kind(),
+                crate::HostedKind::MidiEffect,
+                "by its features"
+            );
+
+            let ctx = crate::fonts::context();
+            let tear = tear_record(&file);
+            let mut app = catalog_app(vec![tear], Vec::new());
+            app.available_plugins = vec![AnyPluginInfo::from_arc(Arc::new(info))];
+            app.left_tab = LeftTab::Effects;
+            let texts = frame(&mut app, &ctx, Vec::new());
+            let group = y_of(&texts, MIDI_EFFECTS_GROUP);
+            assert!(group < y_of(&texts, "TeAr"), "{texts:?}");
+            assert!(
+                !lists(&texts, "Native") && !lists(&texts, "Discovered"),
+                "{texts:?}"
+            );
+            eprintln!("Effects tab: \"{MIDI_EFFECTS_GROUP}\" at {group}, TeAr below it");
+
+            app.left_tab = LeftTab::Instruments;
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(!lists(&texts, "TeAr"), "{texts:?}");
+        });
+    }
+
+    /// TeAr's install record, with the file at `file`: nothing left to do, no From web row.
+    fn tear_record(file: &Path) -> Record {
+        Record {
+            catalog_id: "tear".into(),
+            version: "0.5.0".into(),
+            files: vec![(crate::plugin_format::PluginFormat::Clap, file.into())],
+            installed_at: 0,
+            data_dirs: Vec::new(),
+            data_files: None,
+        }
+    }
+
     #[test]
     fn an_entry_leaves_from_web_only_when_nothing_is_left_to_do() {
         with_temp_config_home(|| {

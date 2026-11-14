@@ -165,10 +165,11 @@ RWRyOC7V8ljCl6LjPEZvukjQk44YosUwsiTvHoJGaD8xVPvOJPII78/b`, then commit and push 
 and `linux.json.minisig` in one commit (a `linux.json` whose signature is for other bytes is
 refused, with a Status bar line, by every app that checks before the pair is complete). Bump `generated_at` (a date): an
 equal one counts as up to date. Copy `linux.json` into this repo's `catalog/` as before: it
-is the embedded fallback.
+is the embedded fallback. A manifest using a kind or field an older app does not parse (`midi-effect` needs 0.7.2)
+raises `min_app_version` (the generator's `MIN_APP_VERSION`) and the app's version with it.
 
-`catalog/linux.json` is the vendored manifest (61 entries, 25 editor's
-picks; 13 entries free closed source), synced from the catalogue repo (see the root `CLAUDE.md`, "Established conventions").
+`catalog/linux.json` is the vendored manifest (62 entries, 27 editor's
+picks; 13 entries free closed source; one `midi-effect`, TeAr, CLAP only), synced from the catalogue repo (see the root `CLAUDE.md`, "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
 is the second child mode beside `SLIMPHONIC_SMOKE`.

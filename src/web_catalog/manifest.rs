@@ -392,7 +392,7 @@ impl Catalog {
 #[cfg(test)]
 impl Catalog {
     /// The shipped catalogue with the entry `catalog_id` filed as a `midi-effect`, validated
-    /// as a refresh would be: the vendored file lists none yet.
+    /// as a refresh would be.
     pub(crate) fn embedded_with_midi_effect(catalog_id: &str) -> Validated<Catalog> {
         let mut json: serde_json::Value = serde_json::from_str(EMBEDDED).unwrap();
         let entry = json["plugins"]
@@ -1260,7 +1260,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 61);
+        assert_eq!(catalog.plugins.len(), 62);
         assert_eq!(catalog.hidden.len(), 32);
         let picks = catalog
             .plugins
@@ -1268,10 +1268,10 @@ mod tests {
             .filter(|e| e.score.editors_pick)
             .count();
         assert_eq!(
-            picks, 26,
+            picks, 27,
             "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick, Terrain, \
              BYOD, Chow Multi Tool, Chow Tape Model and Sunset Circuits, plus the four u-he \
-             freeware synths, sforzando, KR-106 and Charlatan 3"
+             freeware synths, sforzando, KR-106, Charlatan 3 and TeAr"
         );
         let experimental: Vec<_> = catalog
             .plugins

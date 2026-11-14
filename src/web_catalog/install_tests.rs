@@ -1764,6 +1764,56 @@ fn live_firefly_synth_2_installs_and_plays_from_the_embedded_catalogue() {
     assert!(peak > 1e-3, "a held note sounds");
 }
 
+/// Downloads the real TeAr release through the app's own install path into a temp plugin
+/// folder (download, sha256 check, unpack, probe in a child, place), then scans it: one CLAP
+/// file, a MIDI effect by its features and by the catalogue. Needs network access and the real
+/// `curl` and `unzip`: `cargo test live_tear -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn live_tear_installs_from_the_embedded_catalogue_as_a_midi_effect() {
+    crate::settings::with_temp_config_home(|| {
+        let mut warnings = crate::load_safety::LoadWarnings::default();
+        let catalog = Catalog::embedded(&mut warnings);
+        let tmp = TempDir::new();
+        let mut env = PlanEnv::real().unwrap();
+        for format in PluginFormat::catalogue_formats() {
+            env.set_target_dir(format, Ok(tmp.path().join(format!("{format:?}"))));
+        }
+        let clap_dir = tmp.path().join(format!("{:?}", PluginFormat::Clap));
+        env.cache_dir = tmp.path().join("cache");
+        let plan = plan_install_in(&env, &catalog, "tear", &[], &HashMap::new()).unwrap();
+        let steps = Mutex::new(Vec::new());
+        let record = install(&plan, &Arc::new(AtomicBool::new(false)), &|step| {
+            if !matches!(step, Step::Downloading { .. }) {
+                eprintln!("{step:?}");
+                steps.lock().unwrap().push(format!("{step:?}"));
+            }
+        })
+        .unwrap();
+        eprintln!("{record:?}");
+        assert!(steps.lock().unwrap().iter().any(|s| s == "Probing"));
+        assert_eq!(
+            record.files,
+            [(PluginFormat::Clap, clap_dir.join("TeAr.clap"))]
+        );
+        let found =
+            crate::clap_host::scan_dirs(&[clap_dir], &crate::plugin_library::ScanSafety::NONE);
+        let info = found
+            .into_iter()
+            .find(|p| p.plugin_id == "com.fx-mechanics.TeAr")
+            .expect("the scan finds TeAr");
+        assert_eq!(
+            info.kind(),
+            crate::HostedKind::MidiEffect,
+            "by its features"
+        );
+        let prefs = crate::plugin_prefs::PluginPrefs::from_catalog(&catalog);
+        let any = crate::AnyPluginInfo::from_arc(Arc::new(info));
+        assert_eq!(prefs.kind_of(&any), crate::HostedKind::MidiEffect);
+        eprintln!("TeAr installed, probed and listed as a MIDI effect");
+    });
+}
+
 // ---- bundle directories -----------------------------------------------------------------
 
 /// A rig whose `tar` logs each call's arguments and then runs the real one.
