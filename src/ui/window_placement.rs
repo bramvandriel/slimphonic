@@ -234,6 +234,19 @@ impl WindowPlacements {
         }
     }
 
+    /// `from`'s window becomes `to`'s (a printed clip's piano roll taking over its
+    /// original's): `to` opens where `from` was, as a window that moved to a new viewport.
+    pub(crate) fn hand_over(&mut self, from: EditorWindow, to: EditorWindow) {
+        if let Some(pos) = self.remembered.remove(&from) {
+            self.remembered.insert(to, pos);
+        }
+        if let Some(open) = self.open.remove(&from) {
+            self.open.insert(to, open);
+            // Kept past the next `begin_frame`, which drops a window it did not see.
+            self.seen.insert(to);
+        }
+    }
+
     /// Tests: the last position `observe` took for `key`.
     #[cfg(test)]
     pub(crate) fn last_seen(&self, key: EditorWindow) -> Option<egui::Pos2> {

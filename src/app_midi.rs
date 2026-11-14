@@ -1045,8 +1045,13 @@ fn read_midi_file(
     midi_file::read_smf(path).map_err(|e| format!("Failed to load {}: {e}", path.display()))
 }
 
+mod print;
+
 #[cfg(test)]
 mod generator_tests;
+
+#[cfg(test)]
+mod print_tests;
 
 #[cfg(test)]
 mod destination_tests;

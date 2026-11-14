@@ -177,7 +177,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `app_tempo_row/` | Tests for the tempo row's session model (`app_tempo_row.rs`). | `docs/session-model.md` |
 | `app_tempo_menu/` | Tests for the tempo menu through real top-bar input: Tap, the field, the Show tempo row toggle. | `docs/session-model.md` |
 | `app_inputs/` | Tests for take alignment (`app_inputs.rs`). | `docs/session-model.md` |
-| `app_midi/` | Tests for clip destinations, generators and device claims (`app_midi.rs`). | `docs/session-model.md` |
+| `app_midi/` | Print (`print.rs`) and the tests for clip destinations, generators, device claims and Print (`app_midi.rs`). | `docs/session-model.md` |
 | `app_project_io/` | Tests for project bypass handling and a Bus's hardware (`app_project_io.rs`). | `docs/session-model.md` |
 | `app_samples/` | Tests for sample playback (`app_samples.rs`). | `docs/session-model.md` |
 | `app_tracks/` | Tests for the editor-window policy, hidden editors and parameter rescans (`app_tracks.rs`). | `docs/session-model.md` |

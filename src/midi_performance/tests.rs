@@ -62,7 +62,7 @@ fn velocity_on(range: f32, offset: i8, centre: Option<u8>) -> Performance {
         enabled: true,
         range,
         offset,
-        centre,
+        centre: centre.map(f32::from),
     };
     p
 }

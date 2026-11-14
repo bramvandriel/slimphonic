@@ -830,7 +830,7 @@ pub struct VelocityData {
     pub enabled: bool,
     pub range: f32,
     pub offset: i32,
-    pub centre: Option<i32>,
+    pub centre: Option<f32>,
 }
 
 /// One expression of one note; see `midi_clip::NoteExpression`. `note_id`
@@ -1865,7 +1865,7 @@ pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
             enabled,
             range,
             offset: offset.into(),
-            centre: centre.map(i32::from),
+            centre,
         },
     }
 }
@@ -2033,9 +2033,11 @@ pub(crate) fn performance_from_data(
                 warnings,
             ),
             offset: int_in(v.offset, offset.clone(), &what("offset"), warnings),
-            centre: v
-                .centre
-                .map(|c| int_in(c, centre.clone(), &what("centre"), warnings)),
+            centre: v.centre.map(|c| {
+                // 64: an empty clip's centre, for a value that is no number.
+                let bounds = (*centre.start(), *centre.end());
+                lfo_number(c, bounds, 64.0, &what("centre"), warnings)
+            }),
         },
     }
 }

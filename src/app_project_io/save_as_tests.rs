@@ -744,7 +744,7 @@ fn a_performance_switched_off_comes_back_with_its_values_and_seed() {
             p.velocity.enabled = true;
             p.velocity.range = 0.5;
             p.velocity.offset = -12;
-            p.velocity.centre = Some(80);
+            p.velocity.centre = Some(80.35);
         });
         let saved = app.midi_library[0].performance.clone();
         assert!(!saved.enabled, "the master switch stays off");
@@ -781,15 +781,19 @@ fn out_of_range_performance_values_are_clamped_with_one_warning_each() {
         let velocity = &mut file.midi_library[0].performance.as_mut().unwrap().velocity;
         velocity.range = 7.0;
         velocity.offset = -300;
-        velocity.centre = Some(0);
+        velocity.centre = Some(0.5);
         project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
 
         let (back, msg) = reopened(&dir);
-        for needle in ["range 7 clamped", "offset -300 clamped", "centre 0 clamped"] {
+        for needle in [
+            "range 7 clamped",
+            "offset -300 clamped",
+            "centre 0.5 clamped",
+        ] {
             assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
         }
         let v = back.midi_library[0].performance.velocity;
-        assert_eq!((v.range, v.offset, v.centre), (2.0, -64, Some(1)));
+        assert_eq!((v.range, v.offset, v.centre), (2.0, -64, Some(1.0)));
         assert!(back.midi_library[0].performance.enabled);
     });
 }

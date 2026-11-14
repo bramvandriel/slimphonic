@@ -985,3 +985,109 @@ fn at_the_default_window_size_every_row_fits_without_scrolling() {
         "{content:?} past {viewport:?}"
     );
 }
+
+/// Clicks `part` and returns the Print entry the two frames picked, if any.
+fn click_for_print(
+    h: &mut Harness,
+    clip: &mut MidiClip,
+    part: &str,
+) -> Option<crate::midi_performance::PrintKind> {
+    let at = rect(h, part).center();
+    let pressed = h.frame(clip, vec![egui::Event::PointerMoved(at), button(true, at)]);
+    let released = h.frame(clip, vec![button(false, at)]);
+    pressed.print.or(released.print)
+}
+
+/// Opens the Print dropdown, then clicks `entry` in it.
+fn pick_print(
+    h: &mut Harness,
+    clip: &mut MidiClip,
+    entry: &str,
+) -> Option<crate::midi_performance::PrintKind> {
+    click(h, clip, "print");
+    h.frame(clip, Vec::new());
+    click_for_print(h, clip, entry)
+}
+
+#[test]
+fn a_neutral_panel_opens_no_print_entries() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "print");
+    h.frame(&mut clip, Vec::new());
+    assert_eq!(test_geometry::try_get(&h.ctx, "print_flat"), None);
+}
+
+#[test]
+fn with_the_arp_off_print_is_picked_and_print_without_arp_is_inactive() {
+    use crate::midi_performance::PrintKind;
+    let mut clip = MidiClip::new(1, "P".to_string());
+    performing(&mut clip);
+    let mut h = rig(&mut clip);
+    assert_eq!(pick_print(&mut h, &mut clip, "print_without_arp"), None);
+    h.frame(&mut clip, Vec::new());
+    assert_eq!(
+        pick_print(&mut h, &mut clip, "print_flat"),
+        Some(PrintKind::Flat)
+    );
+}
+
+#[test]
+fn print_without_arp_is_inactive_with_vary_per_pass_on() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    arping(&mut clip);
+    clip.performance.vary_per_pass = true;
+    let mut h = rig(&mut clip);
+    assert_eq!(pick_print(&mut h, &mut clip, "print_without_arp"), None);
+}
+
+#[test]
+fn a_print_without_arp_pick_returns_the_request_and_changes_nothing_in_the_pane() {
+    use crate::midi_performance::PrintKind;
+    let mut clip = MidiClip::new(1, "P".to_string());
+    arping(&mut clip);
+    let (performance, effects) = (clip.performance.clone(), clip.midi_effects);
+    let mut h = rig(&mut clip);
+    assert_eq!(
+        pick_print(&mut h, &mut clip, "print_without_arp"),
+        Some(PrintKind::WithoutArp)
+    );
+    assert_eq!(
+        (clip.performance.clone(), clip.midi_effects),
+        (performance, effects)
+    );
+    assert!(!clip.history.can_undo(), "no clip-history step");
+}
+
+#[test]
+fn the_print_dropdown_fits_the_foot_on_the_played_view_line() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    performing(&mut clip);
+    let h = rig(&mut clip);
+    let pane = rect(&h, "pane");
+    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
+    let (print, view) = (rect(&h, "print"), rect(&h, "played_view"));
+    assert!(content.contains_rect(print), "{print:?} in {content:?}");
+    assert!(rect(&h, "foot").contains_rect(print), "{print:?}");
+    assert!(print.left() >= view.right(), "right of Played view");
+    assert!((print.center().y - view.center().y).abs() <= 0.5);
+}
+
+#[test]
+fn reset_centre_shows_only_with_a_stored_centre_and_clears_it_as_one_undo_step() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    performing(&mut clip);
+    let mut h = rig(&mut clip);
+    assert_eq!(test_geometry::try_get(&h.ctx, "reset_centre"), None);
+
+    clip.performance.velocity.centre = Some(70.25);
+    h.frame(&mut clip, Vec::new());
+    let pane = rect(&h, "pane");
+    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
+    assert!(content.contains_rect(rect(&h, "reset_centre")));
+    click(&mut h, &mut clip, "reset_centre");
+    assert_eq!(clip.performance.velocity.centre, None);
+    undo(&mut clip);
+    assert_eq!(clip.performance.velocity.centre, Some(70.25));
+    assert!(!clip.history.can_undo(), "the click was one step");
+}

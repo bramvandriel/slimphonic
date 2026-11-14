@@ -344,6 +344,9 @@ pub struct PanelResult {
     /// caller sounds it and releases whatever it held before, so a closed
     /// window or a changed instrument can't strand a note.
     pub held_piano_key: Option<u8>,
+    /// A Print entry the performance pane's foot picked: the caller writes the printed clip
+    /// after its window loop (`print_midi_clip`), as it touches the library.
+    pub print: Option<crate::midi_performance::PrintKind>,
 }
 
 /// How long an edit's note preview rings before being released; a new
@@ -2796,6 +2799,7 @@ pub fn draw_panel(
     let (mut body, pane_output) = performance_pane::split(ui, pane_view);
     let pane_edit = pane_output.and_then(|output| {
         clip.show_played_view = output.played_view;
+        result.print = output.print;
         output.edit
     });
     if let Some(edit) = pane_edit {
