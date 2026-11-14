@@ -951,7 +951,11 @@ pub(crate) struct ExpandedNote {
     /// pass; a clip played alone adds the passes it has already played
     /// (`AloneWindow::first_pass`).
     pub pass: u32,
-    /// A note the performance panel added (a grace note), not a written note playing: the
+    /// Its arp step (`midi_performance`'s Arp), 0 for every other note; a grace note takes
+    /// its note's. Each step draws its own Humanize values.
+    pub step: u32,
+    /// A note the performance panel added (a grace note, an arp step but a tone's first), not
+    /// a written note playing: the
     /// piano roll draws it as a fill only. `expand_notes` sets it false.
     pub added: bool,
 }
@@ -1025,6 +1029,7 @@ pub(crate) fn expand_notes(
                 curves,
                 source,
                 pass: i as u32,
+                step: 0,
                 added: false,
             });
         }

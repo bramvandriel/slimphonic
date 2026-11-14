@@ -1,6 +1,6 @@
 //! `perform`'s sections: Velocity (the formula, the clamp, where the centre comes from),
 //! Humanize (the seeded draws, their bounds, what rerolls them, the edges), Strum and Flam
-//! (the grace notes, their edges, how Humanize moves them).
+//! (the grace notes, their edges, how Humanize moves them), Chance and the Arp.
 
 use super::*;
 use crate::computer_keyboard::DEFAULT_KEY;
@@ -1226,4 +1226,320 @@ fn a_played_view_is_rebuilt_for_a_key_change_only_while_its_clip_protects_roots(
             "protects roots: {protects}"
         );
     }
+}
+
+/// The Arp on with `pattern`, `rate` steps a beat and `range` octaves, every other section off.
+fn arp_on(pattern: arp_patterns::Pattern, rate: u32, range: u8) -> Performance {
+    let mut p = Performance::new(1);
+    p.enabled = true;
+    p.arp = Arp {
+        enabled: true,
+        pattern,
+        rate,
+        range,
+    };
+    p
+}
+
+/// C, E and G at beat `start`, each `length` beats long.
+fn c_e_g(start: f32, length: f32) -> Vec<MidiNote> {
+    [60, 64, 67]
+        .into_iter()
+        .map(|p| pitched(p, start, length))
+        .collect()
+}
+
+/// The played notes' pitches in start order (equal starts low to high).
+fn pitches_in_order(out: &[ExpandedNote]) -> Vec<u8> {
+    let mut sorted: Vec<&ExpandedNote> = out.iter().collect();
+    sorted.sort_by(|a, b| a.offset.total_cmp(&b.offset).then(a.note.cmp(&b.note)));
+    sorted.iter().map(|n| n.note).collect()
+}
+
+#[test]
+fn a_held_c_e_g_over_one_beat_at_rate_4_plays_four_quarter_beat_steps_of_the_pattern() {
+    use arp_patterns::Pattern;
+    let notes = c_e_g(0.0, 1.0);
+    for (pattern, expected) in [
+        (Pattern::Up, [60, 64, 67, 60]),
+        (Pattern::Down, [67, 64, 60, 67]),
+        (Pattern::Alberti, [60, 67, 64, 67]),
+    ] {
+        let out = played(&notes, 4.0, None, &arp_on(pattern, 4, 1));
+        assert_eq!(pitches_in_order(&out), expected, "{pattern:?}");
+        for (k, n) in out.iter().enumerate() {
+            assert!((n.offset - k as f32 * 0.25).abs() < 1e-6, "{out:?}");
+            assert!((n.length_beats - 0.25).abs() < 1e-6, "{out:?}");
+            assert_eq!(n.velocity, 100);
+        }
+    }
+}
+
+#[test]
+fn steps_stop_when_the_longest_tone_ends_and_a_tone_that_ended_earlier_is_no_longer_drawn_from() {
+    // C ends at half a beat, E and G hold to 0.9.
+    let mut notes = c_e_g(0.0, 0.9);
+    notes[0].length_beats = 0.5;
+    let out = played(&notes, 4.0, None, &arp_on(arp_patterns::Pattern::Up, 4, 1));
+    // From 0.5 Up walks E and G alone: step 2 is its first entry, step 3 its second.
+    assert_eq!(pitches_in_order(&out), [60, 64, 64, 67]);
+    assert!(out.iter().all(|n| n.note != 60 || n.offset < 0.5));
+    let last = out
+        .iter()
+        .max_by(|a, b| a.offset.total_cmp(&b.offset))
+        .unwrap();
+    assert!(
+        (last.offset + last.length_beats - 0.9).abs() < 1e-5,
+        "the last step is cut where the chord ends: {last:?}"
+    );
+}
+
+#[test]
+fn a_single_note_repeats_at_the_rate() {
+    let notes = vec![pitched(62, 1.0, 1.0)];
+    let out = played(&notes, 4.0, None, &arp_on(arp_patterns::Pattern::Up, 2, 1));
+    let steps: Vec<(u8, f32, f32)> = out
+        .iter()
+        .map(|n| (n.note, n.offset, n.length_beats))
+        .collect();
+    assert_eq!(steps, [(62, 1.0, 0.5), (62, 1.5, 0.5)]);
+}
+
+#[test]
+fn range_2_adds_the_octave() {
+    let notes = c_e_g(0.0, 1.5);
+    let out = played(&notes, 4.0, None, &arp_on(arp_patterns::Pattern::Up, 4, 2));
+    assert_eq!(pitches_in_order(&out), [60, 64, 67, 72, 76, 79]);
+}
+
+#[test]
+fn a_step_above_the_piano_rolls_range_is_dropped() {
+    let notes = vec![pitched(120, 0.0, 1.0)];
+    let out = played(&notes, 4.0, None, &arp_on(arp_patterns::Pattern::Up, 4, 2));
+    // 132 is past the top, so the steps an octave up are silent.
+    let steps: Vec<(u8, f32)> = out.iter().map(|n| (n.note, n.offset)).collect();
+    assert_eq!(steps, [(120, 0.0), (120, 0.5)]);
+}
+
+#[test]
+fn the_first_step_of_each_tone_is_not_added_and_the_others_are() {
+    let notes = c_e_g(0.0, 2.0);
+    let out = played(&notes, 4.0, None, &arp_on(arp_patterns::Pattern::Up, 4, 2));
+    let written: Vec<(u8, f32)> = out
+        .iter()
+        .filter(|n| !n.added)
+        .map(|n| (n.note, n.offset))
+        .collect();
+    assert_eq!(written, [(60, 0.0), (64, 0.25), (67, 0.5)]);
+    assert_eq!(out.iter().filter(|n| n.added).count(), 8 - 3);
+    // Each tone's occurrence plays the written note it comes from.
+    for n in out.iter().filter(|n| !n.added) {
+        assert_eq!(notes[n.source].note, n.note);
+    }
+}
+
+#[test]
+fn random_is_the_same_on_every_build_and_differs_with_another_seed() {
+    let notes = c_e_g(0.0, 4.0);
+    let p = arp_on(arp_patterns::Pattern::Random, 8, 2);
+    let first = played(&notes, 4.0, None, &p);
+    assert_eq!(first.len(), 32);
+    for _ in 0..20 {
+        assert_eq!(played(&notes, 4.0, None, &p), first);
+    }
+    let mut other = p.clone();
+    other.seed = xorshift::mix(other.seed);
+    assert_ne!(
+        pitches_in_order(&played(&notes, 4.0, None, &other)),
+        pitches_in_order(&first)
+    );
+    // Random reaches every entry of the two octaves.
+    let mut seen = pitches_in_order(&first);
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen, [60, 64, 67, 72, 76, 79]);
+}
+
+#[test]
+fn strum_after_waltz_spreads_the_chord_steps() {
+    let notes = c_e_g(0.0, 1.0);
+    let mut p = arp_on(arp_patterns::Pattern::Waltz, 4, 1);
+    p.strum = strum_on(StrumDirection::Up, 20).strum;
+    let out = played(&notes, 4.0, None, &p);
+    let step = 0.2 * QUARTER_STEP;
+    let starts = |pitch: u8| -> Vec<f32> {
+        let mut s: Vec<f32> = out
+            .iter()
+            .filter(|n| n.note == pitch)
+            .map(|n| n.offset)
+            .collect();
+        s.sort_by(f32::total_cmp);
+        s
+    };
+    assert_starts(&starts(60), &[0.0, 0.75]);
+    assert_starts(&starts(64), &[0.25, 0.5]);
+    assert_starts(&starts(67), &[0.25 + step, 0.5 + step]);
+}
+
+#[test]
+fn flam_after_arp_puts_a_grace_note_before_each_step() {
+    let notes = c_e_g(1.0, 1.0);
+    let mut p = arp_on(arp_patterns::Pattern::Up, 4, 1);
+    p.flam = flam_on(12, 50, 0).flam;
+    let out = played(&notes, 4.0, None, &p);
+    let time = 0.12 * QUARTER_STEP;
+    let (graces, steps): (Vec<&ExpandedNote>, Vec<&ExpandedNote>) =
+        out.iter().partition(|n| n.velocity == 50);
+    assert_eq!(steps.len(), 4);
+    assert_eq!(graces.len(), 4);
+    for s in steps {
+        assert!(
+            graces
+                .iter()
+                .any(|g| g.note == s.note && (g.offset + time - s.offset).abs() < 1e-6),
+            "no grace note before {s:?}"
+        );
+    }
+    assert!(graces.iter().all(|g| g.added));
+}
+
+#[test]
+fn flam_and_humanize_after_the_arp_build_alike_every_time_with_a_grace_note_per_step() {
+    let notes = c_e_g(1.0, 3.0);
+    let mut p = every_amount_at_its_maximum(3);
+    p.arp = arp_on(arp_patterns::Pattern::UpDown, 8, 2).arp;
+    p.flam = flam_on(12, 50, 0).flam;
+    // Humanize's grace-note walk tells a grace note from an added step (a debug assertion).
+    let first = played(&notes, 8.0, None, &p);
+    for _ in 0..10 {
+        assert_eq!(played(&notes, 8.0, None, &p), first);
+    }
+    // 24 steps; Humanize may drop a grace note squeezed against its step, never a step.
+    assert!((40..=48).contains(&first.len()), "{}", first.len());
+}
+
+#[test]
+fn two_passes_arpeggiate_alike_with_vary_off() {
+    let notes = c_e_g(0.0, 1.0);
+    let region = LoopRegion::new(0.0, 1.0);
+    let mut p = arp_on(arp_patterns::Pattern::Random, 8, 3);
+    let pass = |out: &[ExpandedNote], pass: u32| -> Vec<(u8, f32)> {
+        out.iter()
+            .filter(|n| n.pass == pass)
+            .map(|n| (n.note, n.offset - pass as f32))
+            .collect()
+    };
+    let out = played(&notes, 2.0, region, &p);
+    assert_eq!(pass(&out, 0).len(), 8);
+    assert_eq!(pass(&out, 0), pass(&out, 1));
+    p.vary_per_pass = true;
+    let out = played(&notes, 2.0, region, &p);
+    assert_ne!(pass(&out, 0), pass(&out, 1));
+}
+
+#[test]
+fn the_played_view_lists_the_later_steps_as_added() {
+    let mut clip = crate::midi_clip::MidiClip::new(9, "Arp".to_string());
+    clip.notes = c_e_g(0.0, 1.0).into();
+    clip.loop_end = 0.0;
+    clip.performance = arp_on(arp_patterns::Pattern::Up, 4, 1);
+    let played = crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY);
+    let starts: Vec<(u8, f32, f32)> = clip
+        .notes
+        .iter()
+        .map(|n| {
+            let p = played.written[&n.id];
+            (n.note, p.start, p.length)
+        })
+        .collect();
+    assert_eq!(starts, [(60, 0.0, 0.25), (64, 0.25, 0.25), (67, 0.5, 0.25)]);
+    let added: Vec<(u8, f32)> = played.added.iter().map(|a| (a.pitch, a.start)).collect();
+    assert_eq!(added, [(60, 0.75)]);
+    assert!(played.skipped.is_empty());
+}
+
+#[test]
+fn a_tone_no_step_plays_at_its_own_octave_is_listed_as_skipped() {
+    let mut clip = crate::midi_clip::MidiClip::new(9, "Arp".to_string());
+    clip.notes = c_e_g(0.0, 1.0).into();
+    clip.loop_end = 0.0;
+    clip.performance = arp_on(arp_patterns::Pattern::OctaveBass, 4, 1);
+    let played = crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY);
+    let skipped: Vec<u8> = clip
+        .notes
+        .iter()
+        .filter(|n| played.is_skipped(&n.id))
+        .map(|n| n.note)
+        .collect();
+    assert_eq!(skipped, [64, 67]);
+    let added: Vec<(u8, f32)> = played.added.iter().map(|a| (a.pitch, a.start)).collect();
+    assert_eq!(added, [(72, 0.25), (60, 0.5), (72, 0.75)]);
+}
+
+#[test]
+fn the_arp_switched_on_makes_the_performance_not_neutral() {
+    let mut p = arp_on(arp_patterns::Pattern::Up, 4, 1);
+    assert!(!p.is_neutral());
+    p.arp.enabled = false;
+    assert!(p.is_neutral());
+}
+
+#[test]
+fn two_arp_steps_of_the_same_tone_humanize_differently() {
+    let notes = vec![pitched(60, 1.0, 2.0)];
+    let mut p = humanize_on(5, [20, 0, 30, 0, 0, 0]);
+    p.arp = arp_on(arp_patterns::Pattern::Up, 4, 1).arp;
+    let out = played(&notes, 4.0, None, &p);
+    assert_eq!(out.len(), 8);
+    let mut velocities: Vec<u8> = out.iter().map(|n| n.velocity).collect();
+    velocities.sort_unstable();
+    velocities.dedup();
+    assert!(
+        velocities.len() > 3,
+        "each step draws its own: {velocities:?}"
+    );
+    // The timing shifts differ too: the steps are no longer a quarter beat apart throughout.
+    let gaps: Vec<f32> = out.windows(2).map(|w| w[1].offset - w[0].offset).collect();
+    assert!(gaps.iter().any(|g| (g - 0.25).abs() > 1e-4), "{gaps:?}");
+}
+
+#[test]
+fn an_arp_steps_grace_note_still_moves_with_its_step() {
+    let notes = c_e_g(1.0, 2.0);
+    let mut p = humanize_on(8, [25, 0, 0, 0, 0, 0]);
+    p.arp = arp_on(arp_patterns::Pattern::Up, 4, 1).arp;
+    p.flam = flam_on(16, 50, 0).flam;
+    let out = played(&notes, 8.0, None, &p);
+    let time = 0.16 * QUARTER_STEP;
+    let (graces, steps): (Vec<&ExpandedNote>, Vec<&ExpandedNote>) =
+        out.iter().partition(|n| n.velocity == 50);
+    assert_eq!(steps.len(), 8);
+    assert_eq!(
+        graces.len(),
+        8,
+        "the timing never squeezes a grace note out here"
+    );
+    for g in graces {
+        assert!(
+            steps.iter().any(|s| s.step == g.step
+                && s.note == g.note
+                && (g.offset + time - s.offset).abs() < 1e-5),
+            "{g:?} is not Time before its step"
+        );
+    }
+}
+
+#[test]
+fn a_note_without_the_arp_draws_with_step_0_as_before() {
+    // The draw written out: the seed, the note's (pitch, tick, rank), the pass, the kind and
+    // step 0, as every Humanize value was drawn before arp steps had their own.
+    let note = pitched(60, 1.5, 1.0);
+    let p = humanize_on(11, [0, 0, 30, 0, 0, 0]);
+    let out = played(std::slice::from_ref(&note), 4.0, None, &p);
+    assert_eq!(out[0].step, 0);
+    let tick = crate::midi_file::clip_note_order_key(&note).0;
+    let bits = xorshift::seed(&[11, 60, u64::from(tick), 0, 0, Draw::Velocity as u64, 0]);
+    let value = (bits >> 40) as f32 / (1u64 << 23) as f32 - 1.0;
+    let expected = (100.0 + (value * 30.0).round()).clamp(1.0, 127.0) as u8;
+    assert_eq!(out[0].velocity, expected);
 }

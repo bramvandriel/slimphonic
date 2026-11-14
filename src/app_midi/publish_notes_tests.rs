@@ -549,6 +549,46 @@ fn the_song_build_holds_the_grace_notes_and_the_views_do_not() {
 }
 
 #[test]
+fn the_song_build_holds_the_arpeggiated_steps_and_the_views_keep_the_written_notes() {
+    let (mut app, idx) = one_track(&[1.0, 1.0, 1.0]);
+    for (i, pitch) in [60u8, 64, 67].into_iter().enumerate() {
+        app.midi_library[0].notes[i].note = pitch;
+    }
+    let p = &mut app.midi_library[0].performance;
+    p.enabled = true;
+    p.arp.enabled = true;
+    p.arp.pattern = arp_patterns::Pattern::Up;
+    p.arp.rate = 4;
+    app.publish_midi_notes(4.0);
+    let mut played: Vec<(f32, u8, f32)> = app.tracks[idx].track.midi_notes.with_published(|s| {
+        s.notes()
+            .iter()
+            .map(|n| (n.start_beat, n.note, n.length_beats))
+            .collect()
+    });
+    played.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(
+        played,
+        [
+            (1.0, 60, 0.25),
+            (1.25, 64, 0.25),
+            (1.5, 67, 0.25),
+            (1.75, 60, 0.25)
+        ]
+    );
+    let shown: Vec<(f32, u8)> =
+        crate::instance_notes(&app.tracks[idx].midi_instances[0], &app.midi_library, 4.0)
+            .iter()
+            .map(|n| (n.start_beat, n.note))
+            .collect();
+    assert_eq!(
+        shown,
+        [(1.0, 60), (1.0, 64), (1.0, 67)],
+        "the lane and the ghost notes show what is written"
+    );
+}
+
+#[test]
 fn a_key_change_republishes_a_clip_that_protects_roots_and_no_other() {
     for protects in [true, false] {
         let (mut app, _) = one_track(&[0.0, 0.0, 0.0]);

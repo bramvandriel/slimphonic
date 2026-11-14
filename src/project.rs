@@ -16,7 +16,7 @@ use crate::midi_generator::schrittmacher::{
 };
 use crate::midi_generator::{steps, Generator, Phase};
 use crate::midi_performance::{
-    self, Chance, Flam, Humanize, MidiEffects, Performance, Strum, StrumDirection, Velocity,
+    self, Arp, Chance, Flam, Humanize, MidiEffects, Performance, Strum, StrumDirection, Velocity,
 };
 
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -685,6 +685,8 @@ pub struct PerformanceData {
     #[serde(default)]
     pub chance: ChanceData,
     #[serde(default)]
+    pub arp: ArpData,
+    #[serde(default)]
     pub strum: StrumData,
     #[serde(default)]
     pub flam: FlamData,
@@ -720,6 +722,36 @@ fn chance_to_data(c: Chance) -> ChanceData {
         chance: chance.into(),
         skew: skew.into(),
         protect_root,
+    }
+}
+
+/// Mirrors `midi_performance::Arp`; the pattern by its `arp_patterns::Pattern::id`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ArpData {
+    pub enabled: bool,
+    pub pattern: String,
+    pub rate: i64,
+    pub range: i32,
+}
+
+impl Default for ArpData {
+    fn default() -> Self {
+        arp_to_data(Arp::default())
+    }
+}
+
+fn arp_to_data(a: Arp) -> ArpData {
+    let Arp {
+        enabled,
+        pattern,
+        rate,
+        range,
+    } = a;
+    ArpData {
+        enabled,
+        pattern: pattern.id().to_string(),
+        rate: rate.into(),
+        range: range.into(),
     }
 }
 
@@ -1817,6 +1849,7 @@ pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
         seed: p.seed,
         vary_per_pass: p.vary_per_pass,
         chance: chance_to_data(p.chance),
+        arp: arp_to_data(p.arp),
         strum: strum_to_data(p.strum),
         flam: flam_to_data(p.flam),
         humanize: HumanizeData {
@@ -1906,6 +1939,39 @@ pub(crate) fn performance_from_data(
         ),
         protect_root: c.protect_root,
     };
+    let arp_what = |value: &str| format!("MIDI clip {clip:?}: Arp {value}");
+    let a = d.arp;
+    let pattern = arp_patterns::Pattern::from_id(&a.pattern).unwrap_or_else(|| {
+        warnings.push(format!(
+            "{} \"{}\", using Up",
+            arp_what("has an unknown pattern"),
+            a.pattern
+        ));
+        arp_patterns::Pattern::Up
+    });
+    let rate = crate::GRID_OPTIONS
+        .into_iter()
+        .find(|&r| i64::from(r) == a.rate)
+        .unwrap_or_else(|| {
+            warnings.push(format!(
+                "{} {} is not a grid division, using 1/{}",
+                arp_what("rate"),
+                a.rate,
+                midi_performance::ARP_RATE_DEFAULT
+            ));
+            midi_performance::ARP_RATE_DEFAULT
+        });
+    let arp = Arp {
+        enabled: a.enabled,
+        pattern,
+        rate,
+        range: int_in(
+            a.range,
+            midi_performance::ARP_RANGE,
+            &arp_what("range"),
+            warnings,
+        ),
+    };
     let strum_what = |value: &str| format!("MIDI clip {clip:?}: Strum {value}");
     let direction = StrumDirection::from_id(&d.strum.direction).unwrap_or_else(|| {
         warnings.push(format!(
@@ -1953,6 +2019,7 @@ pub(crate) fn performance_from_data(
         seed: d.seed,
         vary_per_pass: d.vary_per_pass,
         chance,
+        arp,
         strum,
         flam,
         humanize,

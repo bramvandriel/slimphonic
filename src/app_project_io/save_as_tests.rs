@@ -987,6 +987,46 @@ fn strum_values_survive_save_and_reopen_and_out_of_range_or_unknown_ones_warn_an
 }
 
 #[test]
+fn arp_values_survive_save_and_reopen_and_an_unknown_pattern_or_a_rate_off_the_grid_warns_and_falls_back(
+) {
+    use arp_patterns::Pattern;
+    crate::settings::with_temp_config_home(|| {
+        let (app, dir) = saved_with_performance("performance_arp", |clip| {
+            let a = &mut clip.performance.arp;
+            (a.enabled, a.pattern, a.rate, a.range) = (true, Pattern::OctaveBass, 12, 3);
+        });
+        let (back, msg) = reopened(&dir);
+        assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+        assert_eq!(
+            back.midi_library[0].performance,
+            app.midi_library[0].performance
+        );
+        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        assert!(json.contains("\"octave_bass\""), "saved by its id");
+
+        let mut file = project::read(&dir.0).unwrap();
+        let arp = &mut file.midi_library[0].performance.as_mut().unwrap().arp;
+        arp.pattern = "sideways".to_string();
+        arp.rate = 5;
+        arp.range = 7;
+        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
+        let (back, msg) = reopened(&dir);
+        for needle in [
+            "Arp has an unknown pattern \"sideways\", using Up",
+            "Arp rate 5 is not a grid division, using 1/4",
+            "Arp range 7 clamped",
+        ] {
+            assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
+        }
+        let a = back.midi_library[0].performance.arp;
+        assert_eq!(
+            (a.enabled, a.pattern, a.rate, a.range),
+            (true, Pattern::Up, 4, 3)
+        );
+    });
+}
+
+#[test]
 fn flam_values_survive_save_and_reopen_and_out_of_range_ones_warn_and_clamp() {
     crate::settings::with_temp_config_home(|| {
         let (app, dir) = saved_with_performance("performance_flam", |clip| {

@@ -22,6 +22,11 @@ pub(crate) const CHANCE_DEFAULT: u8 = 100;
 /// Chance's Skew: positive skips a chord's high tones first, negative its low ones.
 pub(crate) const CHANCE_SKEW: RangeInclusive<i8> = -100..=100;
 
+/// The Arp's Rate: steps per beat, one of the grid's divisions (`GRID_OPTIONS`).
+pub(crate) const ARP_RATE_DEFAULT: u32 = 4;
+/// The Arp's Range, in octaves.
+pub(crate) const ARP_RANGE: RangeInclusive<u8> = 1..=arp_patterns::MAX_RANGE;
+
 /// Velocity's Range: the factor on a note's distance from the centre (0 equalises, 2 doubles).
 pub(crate) const VELOCITY_RANGE: RangeInclusive<f32> = 0.0..=2.0;
 pub(crate) const VELOCITY_RANGE_DEFAULT: f32 = 1.0;
@@ -73,6 +78,7 @@ pub(crate) struct Performance {
     /// Each loop pass draws anew instead of repeating the first.
     pub(crate) vary_per_pass: bool,
     pub(crate) chance: Chance,
+    pub(crate) arp: Arp,
     pub(crate) strum: Strum,
     pub(crate) flam: Flam,
     pub(crate) humanize: Humanize,
@@ -115,6 +121,29 @@ impl Chance {
         let c = f32::from(self.chance) / 100.0;
         let s = f32::from(self.skew) / 100.0;
         (c - s * (2.0 * t - 1.0) * c.min(1.0 - c)).clamp(0.0, 1.0)
+    }
+}
+
+/// Arp: each chord played as a pattern of steps (`crates/arp_patterns`), a step every
+/// `1/rate` beat over `range` octaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Arp {
+    pub(crate) enabled: bool,
+    pub(crate) pattern: arp_patterns::Pattern,
+    /// One of `GRID_OPTIONS`.
+    pub(crate) rate: u32,
+    /// Within [`ARP_RANGE`].
+    pub(crate) range: u8,
+}
+
+impl Default for Arp {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            pattern: arp_patterns::Pattern::Up,
+            rate: ARP_RATE_DEFAULT,
+            range: *ARP_RANGE.start(),
+        }
     }
 }
 
@@ -271,6 +300,7 @@ impl Performance {
             seed: xorshift::mix(clip_id),
             vary_per_pass: false,
             chance: Chance::default(),
+            arp: Arp::default(),
             strum: Strum::default(),
             flam: Flam::default(),
             humanize: Humanize::default(),
@@ -282,6 +312,7 @@ impl Performance {
     pub(crate) fn is_neutral(&self) -> bool {
         !self.enabled
             || (self.chance.is_neutral()
+                && !self.arp.enabled
                 && !self.strum.enabled
                 && !self.flam.enabled
                 && !self.velocity.enabled
@@ -296,12 +327,23 @@ impl Performance {
             seed,
             vary_per_pass,
             chance,
+            arp,
             strum,
             flam,
             humanize,
             velocity,
         } = self;
-        (enabled, seed, vary_per_pass, chance, strum, flam, humanize).hash(hasher);
+        (
+            enabled,
+            seed,
+            vary_per_pass,
+            chance,
+            arp,
+            strum,
+            flam,
+            humanize,
+        )
+            .hash(hasher);
         velocity.hash_into(hasher);
     }
 
@@ -344,9 +386,10 @@ pub(crate) fn perform(
         window_len,
     };
     let expanded = chance(expanded, &dice, roots, &performance.chance);
+    let expanded = arp(expanded, &dice, &edges, &performance.arp);
     let expanded = strum(expanded, &edges, &performance.strum);
-    let expanded = flam(expanded, &performance.flam);
-    let expanded = humanize(expanded, &dice, &edges, &performance.humanize);
+    let (expanded, grace) = flam(expanded, &performance.flam);
+    let expanded = humanize(expanded, &grace, &dice, &edges, &performance.humanize);
     velocity(expanded, written, &performance.velocity)
 }
 
@@ -406,8 +449,10 @@ enum Draw {
     ReleaseVelocity,
     Pan,
     Tuning,
-    /// Last, so the kinds before it keep their draws.
+    /// After the older kinds, so they keep their draws.
     Chance,
+    /// The Arp's Random pattern, per step.
+    Arp,
 }
 
 /// The clip's seeded randomness. A note's draws key on its content, not its id (ids are
@@ -450,15 +495,27 @@ impl Dice {
     }
 
     /// `n`'s draw of `kind`, in [-1, 1): the same for the same note, pass (with Vary per
-    /// pass on; every pass draws as the first with it off), kind and `step`.
-    fn value(&self, n: &ExpandedNote, kind: Draw, step: u32) -> f32 {
+    /// pass on; every pass draws as the first with it off), kind and arp step
+    /// (`ExpandedNote::step`), so each step of an arpeggio draws its own.
+    fn value(&self, n: &ExpandedNote, kind: Draw) -> f32 {
+        // The top 24 bits, exact in an f32: [0, 2) less 1.
+        (self.bits(n, kind, n.step) >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+    }
+
+    /// The Arp's Random pick for step `step` of the chord whose lowest tone is `lowest`.
+    fn arp_random(&self, lowest: &ExpandedNote, step: u32) -> u32 {
+        (self.bits(lowest, Draw::Arp, step) >> 32) as u32
+    }
+
+    /// The 64 random bits behind [`Self::value`].
+    fn bits(&self, n: &ExpandedNote, kind: Draw, step: u32) -> u64 {
         let [pitch, tick, rank] =
             self.keys
                 .get(n.source)
                 .copied()
                 .unwrap_or([u64::from(n.note), 0, 0]);
         let pass = if self.vary_per_pass { n.pass } else { 0 };
-        let bits = xorshift::seed(&[
+        xorshift::seed(&[
             self.seed,
             pitch,
             tick,
@@ -466,14 +523,12 @@ impl Dice {
             u64::from(pass),
             kind as u64,
             u64::from(step),
-        ]);
-        // The top 24 bits, exact in an f32: [0, 2) less 1.
-        (bits >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+        ])
     }
 
     /// [`Self::value`] mapped to [0, 1) (exactly: both steps are exact in an f32).
-    fn unit(&self, n: &ExpandedNote, kind: Draw, step: u32) -> f32 {
-        (self.value(n, kind, step) + 1.0) * 0.5
+    fn unit(&self, n: &ExpandedNote, kind: Draw) -> f32 {
+        (self.value(n, kind) + 1.0) * 0.5
     }
 }
 
@@ -577,7 +632,7 @@ fn chance(
             };
             let protected = section.protect_root
                 && roots.is_some_and(|r| r.get(n.source).copied().unwrap_or(false));
-            plays[i] = protected || dice.unit(n, Draw::Chance, 0) < section.probability(t);
+            plays[i] = protected || dice.unit(n, Draw::Chance) < section.probability(t);
         }
     }
     expanded
@@ -629,6 +684,7 @@ pub(crate) fn root_flags(
             curves: Default::default(),
             source: i,
             pass: zone(n.start_beat),
+            step: 0,
             added: false,
         })
         .collect();
@@ -680,6 +736,90 @@ impl RootCache {
     }
 }
 
+/// Arp: each chord (a single note included) of each pass played as steps of the pattern: a
+/// step every `1/rate` beat from the chord's first start until its longest tone ends, each
+/// drawing among the tones still held at its start (a tone whose end is after it), low to
+/// high. A step's notes are a step long, cut at the chord's end and by the edges, with the
+/// velocities and start expressions of the tone they play and no curves; a note an octave
+/// offset pushes out of the piano roll's range is dropped. Random draws per step, keyed on
+/// the chord's lowest tone. Each tone's first step at its own octave is that written note's
+/// occurrence; every other step note is `added`, and a tone no step plays that way has none.
+fn arp(
+    expanded: Vec<ExpandedNote>,
+    dice: &Dice,
+    edges: &Edges<'_>,
+    section: &Arp,
+) -> Vec<ExpandedNote> {
+    use arp_patterns::{Tone, MAX_STEP_TONES};
+    // Room for f32 rounding of the step times, far below a step.
+    const ROUNDING: f32 = 1e-4;
+    if !section.enabled {
+        return expanded;
+    }
+    let step_len = 1.0 / section.rate.max(1) as f32;
+    let range = u16::from(crate::piano_roll::LOW_NOTE)..=u16::from(crate::piano_roll::HIGH_NOTE);
+    let mut out = Vec::with_capacity(expanded.len() * 4);
+    // Per step: the held tones, as ranks among the chord's tones.
+    let mut held = Vec::new();
+    let mut step_tones = [Tone::default(); MAX_STEP_TONES];
+    for tones in chords(&expanded).iter() {
+        let end_of = |k: usize| expanded[tones[k]].offset + expanded[tones[k]].length_beats;
+        let start = tones
+            .iter()
+            .map(|&i| expanded[i].offset)
+            .fold(f32::INFINITY, f32::min);
+        let end = (0..tones.len())
+            .map(end_of)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let lowest = &expanded[tones[0]];
+        // Which tones a step has already played at their own octave.
+        let mut sounded = vec![false; tones.len()];
+        for step in 0u32.. {
+            let at = start + step as f32 * step_len;
+            if at >= end - ROUNDING {
+                break;
+            }
+            held.clear();
+            held.extend((0..tones.len()).filter(|&k| end_of(k) > at + ROUNDING));
+            let random = dice.arp_random(lowest, step);
+            let count = arp_patterns::step(
+                section.pattern,
+                step,
+                held.len(),
+                section.range,
+                random,
+                &mut step_tones,
+            );
+            for tone in &step_tones[..count] {
+                let k = held[tone.index];
+                let n = &expanded[tones[k]];
+                let pitch = u16::from(n.note) + 12 * u16::from(tone.octave);
+                if tone.octave > 0 && !range.contains(&pitch) {
+                    continue;
+                }
+                let first = tone.octave == 0 && !sounded[k];
+                sounded[k] |= first;
+                let mut note = ExpandedNote {
+                    note: pitch as u8,
+                    offset: at,
+                    length_beats: step_len.min(end - at),
+                    velocity: n.velocity,
+                    release_velocity: n.release_velocity,
+                    expressions: n.expressions,
+                    curves: Default::default(),
+                    source: n.source,
+                    pass: n.pass,
+                    step,
+                    added: !first,
+                };
+                edges.place(&mut note, at);
+                out.push(note);
+            }
+        }
+    }
+    out
+}
+
 /// Strum: in each chord of two or more tones, the k-th tone in strum order (from 0) starts
 /// k x Speed % of the 1/4 step after its own start. Up runs low to high, Down high to low,
 /// Alternate turns between them chord by chord, starting Up at each pass; single notes stay
@@ -720,17 +860,20 @@ fn strum(mut expanded: Vec<ExpandedNote>, edges: &Edges<'_>, section: &Strum) ->
 /// and pass, starting Time % of the 1/4 step earlier and ending where the note starts, at
 /// Level % of its velocity (rounded, at least 1), with the note's start expressions and no
 /// curves. A grace note that would start before the placement is dropped; its note plays.
-fn flam(expanded: Vec<ExpandedNote>, section: &Flam) -> Vec<ExpandedNote> {
+/// Also which notes are grace notes (empty with Flam off): the Arp adds notes too.
+fn flam(expanded: Vec<ExpandedNote>, section: &Flam) -> (Vec<ExpandedNote>, Vec<bool>) {
     if !section.enabled {
-        return expanded;
+        return (expanded, Vec::new());
     }
     let time = f32::from(section.time) / 100.0 * QUARTER_STEP;
     let level = f32::from(section.level) / 100.0;
     let mut out = Vec::with_capacity(expanded.len() * 2);
+    let mut grace = Vec::with_capacity(expanded.len() * 2);
     // A grace note sits directly before its note; Humanize relies on it.
     for n in expanded {
         let start = n.offset - time;
         if n.velocity > section.above && start >= 0.0 {
+            grace.push(true);
             out.push(ExpandedNote {
                 offset: start,
                 length_beats: time,
@@ -741,19 +884,22 @@ fn flam(expanded: Vec<ExpandedNote>, section: &Flam) -> Vec<ExpandedNote> {
                 ..n
             });
         }
+        grace.push(false);
         out.push(n);
     }
-    out
+    (out, grace)
 }
 
 /// Humanize: each amount moves every note by its own draw times the amount, either way.
 /// Timing shifts the start, Length scales the length (both kept within the edges), Velocity
 /// and Release velocity add (kept to 1..=127 and 0..=127), Pan and Tuning shift the start
-/// value and every curve point of that expression. An added note draws as its note (the
-/// draws key on the written note and pass), so a grace note moves with it; see
-/// [`keep_grace_notes_before_their_notes`]. Works in place, keeping the notes' order.
+/// value and every curve point of that expression. The draws key on the written note, the
+/// pass and the arp step, so each arp step moves on its own and a grace note (`grace`, as
+/// [`flam`] marks them) moves with its note; see [`keep_grace_notes_before_their_notes`]. Works in place, keeping
+/// the notes' order.
 fn humanize(
     mut expanded: Vec<ExpandedNote>,
+    grace: &[bool],
     dice: &Dice,
     edges: &Edges<'_>,
     section: &Humanize,
@@ -763,13 +909,13 @@ fn humanize(
     }
     let amount = |a: u8| f32::from(a);
     let moves = section.timing > 0 || section.length > 0;
-    for n in &mut expanded {
+    let is_grace = |i: usize| grace.get(i).copied().unwrap_or(false);
+    for (i, n) in expanded.iter_mut().enumerate() {
         if moves {
-            let shift =
-                dice.value(n, Draw::Timing, 0) * amount(section.timing) / 100.0 * QUARTER_STEP;
+            let shift = dice.value(n, Draw::Timing) * amount(section.timing) / 100.0 * QUARTER_STEP;
             // A grace note's length is Flam's Time, not a played length to vary.
-            if !n.added {
-                let scale = 1.0 + dice.value(n, Draw::Length, 0) * amount(section.length) / 100.0;
+            if !is_grace(i) {
+                let scale = 1.0 + dice.value(n, Draw::Length) * amount(section.length) / 100.0;
                 n.length_beats *= scale;
             }
             let to = n.offset + shift;
@@ -777,24 +923,23 @@ fn humanize(
         }
         if section.velocity > 0 {
             let moved = f32::from(n.velocity)
-                + (dice.value(n, Draw::Velocity, 0) * amount(section.velocity)).round();
+                + (dice.value(n, Draw::Velocity) * amount(section.velocity)).round();
             n.velocity = moved.clamp(1.0, 127.0) as u8;
         }
         if section.release_velocity > 0 {
             let moved = f32::from(n.release_velocity)
-                + (dice.value(n, Draw::ReleaseVelocity, 0) * amount(section.release_velocity))
-                    .round();
+                + (dice.value(n, Draw::ReleaseVelocity) * amount(section.release_velocity)).round();
             n.release_velocity = moved.clamp(0.0, 127.0) as u8;
         }
         if section.pan > 0 {
             // Pan's expression runs -1..1, so 100 % is a whole side.
-            let shift = dice.value(n, Draw::Pan, 0) * amount(section.pan) / 100.0;
+            let shift = dice.value(n, Draw::Pan) * amount(section.pan) / 100.0;
             let pan = &mut n.expressions.pan;
             *pan = Some(shifted(NoteExpressionKind::Pan, pan.unwrap_or(0.0), shift));
         }
         if section.tuning > 0 {
             // Tuning's expression is in semitones.
-            let shift = dice.value(n, Draw::Tuning, 0) * amount(section.tuning) / 100.0;
+            let shift = dice.value(n, Draw::Tuning) * amount(section.tuning) / 100.0;
             let tuning = &mut n.expressions.tuning;
             *tuning = Some(shifted(
                 NoteExpressionKind::Tuning,
@@ -807,8 +952,8 @@ fn humanize(
             }
         }
     }
-    if moves {
-        keep_grace_notes_before_their_notes(&mut expanded);
+    if moves && !grace.is_empty() {
+        keep_grace_notes_before_their_notes(&mut expanded, grace);
     }
     expanded
 }
@@ -818,17 +963,18 @@ fn humanize(
 /// grace note is cut to end where its note now starts, and dropped when under half the
 /// shortest Time is left. A grace note sounding on into its note would cut the note off on
 /// the same pitch. Each grace note's note is the next one ([`flam`]); one walk, in place.
-fn keep_grace_notes_before_their_notes(notes: &mut Vec<ExpandedNote>) {
+/// `grace` marks the grace notes, indexed as `notes` before the walk.
+fn keep_grace_notes_before_their_notes(notes: &mut Vec<ExpandedNote>, grace: &[bool]) {
     let shortest = 0.5 * f32::from(*FLAM_TIME.start()) / 100.0 * QUARTER_STEP;
     let mut kept = 0;
     for i in 0..notes.len() {
-        if notes[i].added {
-            let (grace, note) = (&notes[i], &notes[i + 1]);
+        if grace[i] {
+            let (grace_note, note) = (&notes[i], &notes[i + 1]);
             debug_assert!(
-                note.source == grace.source && note.pass == grace.pass && !note.added,
+                note.source == grace_note.source && note.pass == grace_note.pass && !grace[i + 1],
                 "a grace note sits directly before its note"
             );
-            let room = note.offset - grace.offset;
+            let room = note.offset - grace_note.offset;
             if room < shortest {
                 continue;
             }

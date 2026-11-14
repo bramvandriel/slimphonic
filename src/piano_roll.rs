@@ -135,8 +135,8 @@ const VELOCITY_SCROLL_STEP: i32 = 5;
 /// tests) rather than assumed to scale correctly to this.
 const AUTOMATION_LANE_HEIGHT: f32 = 200.0;
 /// Visible pitch range: C0 up to MIDI's ceiling (127, G9).
-const LOW_NOTE: u8 = 12; // C0
-const HIGH_NOTE: u8 = 127; // G9, the actual top of standard MIDI
+pub(crate) const LOW_NOTE: u8 = 12; // C0
+pub(crate) const HIGH_NOTE: u8 = 127; // G9, the actual top of standard MIDI
 
 use crate::ui::{is_black_key, BLACK_KEY, WHITE_KEY};
 

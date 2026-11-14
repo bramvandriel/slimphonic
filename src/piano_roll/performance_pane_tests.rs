@@ -162,9 +162,9 @@ fn a_section_row_of_three_knobs_fits_the_pane() {
     );
 }
 
-/// Six section rows (Humanize on two lines, Arp's line free between Chance and Strum), a foot
-/// and the MIDI effects checkbox fit the pane at the window's size, with room for the
-/// Instrument row above the toolbar.
+/// Six section rows (Humanize and the Arp on two lines each), a foot and the MIDI effects
+/// checkbox fit the pane at the window's size, with room for the Instrument row above the
+/// toolbar.
 #[test]
 fn six_section_rows_a_foot_and_the_checkbox_fit_the_pane_height() {
     let mut clip = MidiClip::new(1, "P".to_string());
@@ -174,7 +174,7 @@ fn six_section_rows_a_foot_and_the_checkbox_fit_the_pane_height() {
     let row = rect(&h, "row");
     let checkbox = rect(&h, "midi_effects");
     let header = rect(&h, "chance").top() - pane.top();
-    let lines = 7.0 * (row.height() + KNOB_SPACING);
+    let lines = 8.0 * (row.height() + KNOB_SPACING);
     let checkbox_room = pane.bottom() - checkbox.top();
     // The rows drawn so far end above the foot (two lines), the foot above the checkbox.
     let drawn_foot = rect(&h, "foot");
@@ -770,5 +770,218 @@ fn a_skipped_note_is_drawn_as_its_outline_alone_and_a_note_outside_the_window_as
     assert!(
         outside.iter().any(|r| r.fill != egui::Color32::TRANSPARENT),
         "{outside:?}"
+    );
+}
+
+fn arping(clip: &mut MidiClip) {
+    clip.performance.enabled = true;
+    clip.performance.arp.enabled = true;
+}
+
+#[test]
+fn switching_the_arp_on_sets_midi_effects_to_bypass_in_the_same_undo_step_and_one_undo_restores_both(
+) {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    clip.performance.enabled = true;
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "Arp switch");
+    assert!(clip.performance.arp.enabled);
+    assert_eq!(clip.midi_effects, MidiEffects::Bypass);
+    undo(&mut clip);
+    assert!(!clip.performance.arp.enabled);
+    assert_eq!(clip.midi_effects, MidiEffects::Follow);
+    assert!(!clip.history.can_undo(), "the click was one step");
+}
+
+#[test]
+fn switching_the_arp_off_leaves_midi_effects_as_they_are() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    arping(&mut clip);
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "Arp switch");
+    assert!(!clip.performance.arp.enabled);
+    assert_eq!(clip.midi_effects, MidiEffects::Follow);
+}
+
+#[test]
+fn ticking_the_midi_effects_checkbox_after_switching_the_arp_on_keeps_the_arp_on() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    clip.performance.enabled = true;
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "Arp switch");
+    click(&mut h, &mut clip, "midi_effects");
+    assert_eq!(clip.midi_effects, MidiEffects::Follow);
+    assert!(clip.performance.arp.enabled);
+    undo(&mut clip);
+    assert_eq!(
+        clip.midi_effects,
+        MidiEffects::Bypass,
+        "the tick was its own step"
+    );
+}
+
+#[test]
+fn picking_an_arp_pattern_and_picking_a_rate_are_one_undo_step_each() {
+    use arp_patterns::Pattern;
+    let mut clip = MidiClip::new(1, "P".to_string());
+    arping(&mut clip);
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "arp_pattern");
+    h.frame(&mut clip, Vec::new());
+    click(&mut h, &mut clip, "arp_octave_bass");
+    assert_eq!(clip.performance.arp.pattern, Pattern::OctaveBass);
+    h.frame(&mut clip, Vec::new());
+    click(&mut h, &mut clip, "arp_rate");
+    h.frame(&mut clip, Vec::new());
+    click(&mut h, &mut clip, "arp_rate_12");
+    assert_eq!(clip.performance.arp.rate, 12);
+    undo(&mut clip);
+    assert_eq!(clip.performance.arp.rate, 4);
+    assert_eq!(clip.performance.arp.pattern, Pattern::OctaveBass);
+    undo(&mut clip);
+    assert_eq!(clip.performance.arp.pattern, Pattern::Up);
+    assert!(!clip.history.can_undo(), "two picks, two steps");
+}
+
+#[test]
+fn a_drag_on_the_arp_range_knob_is_one_undo_step() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    arping(&mut clip);
+    let mut h = rig(&mut clip);
+    drag_up(&mut h, &mut clip, "arp_range");
+    assert_ne!(clip.performance.arp.range, 1, "the drag moved Range");
+    undo(&mut clip);
+    assert_eq!(clip.performance.arp.range, 1);
+    assert!(!clip.history.can_undo(), "the whole drag was one step");
+}
+
+/// Every text the last frame painted.
+fn painted_texts(h: &Harness) -> Vec<String> {
+    h.shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_rate_dropdown_shows_the_grids_labels() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    arping(&mut clip);
+    clip.performance.arp.rate = 6;
+    let mut h = rig(&mut clip);
+    assert!(painted_texts(&h).contains(&crate::grid_option_label(6)));
+    click(&mut h, &mut clip, "arp_rate");
+    h.frame(&mut clip, Vec::new());
+    let texts = painted_texts(&h);
+    for r in crate::GRID_OPTIONS {
+        let label = crate::grid_option_label(r);
+        assert!(texts.contains(&label), "{label} in {texts:?}");
+        let _ = rect(&h, &format!("arp_rate_{r}"));
+    }
+}
+
+#[test]
+fn the_arp_row_sits_between_chance_and_strum_fits_the_pane_and_its_lines_share_their_centres() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    arping(&mut clip);
+    let h = rig(&mut clip);
+    let pane = rect(&h, "pane");
+    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
+    let centre = rect(&h, "Arp title").center().y;
+    for part in ["Arp switch", "arp_pattern"] {
+        let r = rect(&h, part);
+        assert!(content.contains_rect(r), "{part} at {r:?}, {content:?}");
+        let y = r.center().y;
+        assert!(
+            (y - centre).abs() <= 0.5,
+            "{part} at {y}, the title at {centre}"
+        );
+    }
+    let second = rect(&h, "arp_range").center().y;
+    for part in ["arp_rate", "arp_range"] {
+        let r = rect(&h, part);
+        assert!(content.contains_rect(r), "{part} at {r:?}, {content:?}");
+        assert!((r.center().y - second).abs() <= 0.5, "{part}");
+        assert!(
+            r.top() > rect(&h, "arp_pattern").bottom(),
+            "{part} below Pattern"
+        );
+    }
+    assert!(rect(&h, "chance").bottom() < rect(&h, "arp_pattern").top());
+    assert!(rect(&h, "arp_range").bottom() < rect(&h, "strum_speed").top());
+    // Range under Humanize's third knob, the Pattern as wide as its longest name needs.
+    assert_eq!(
+        rect(&h, "arp_range").center().x,
+        rect(&h, "humanize_velocity").center().x
+    );
+    let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
+    let widest = arp_patterns::Pattern::ALL
+        .iter()
+        .map(|p| {
+            h.ctx.fonts_mut(|f| {
+                f.layout_no_wrap(p.name().into(), font.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            })
+        })
+        .fold(0.0, f32::max);
+    let spacing = h.ctx.global_style().spacing.clone();
+    let room = widest + 2.0 * spacing.button_padding.x + spacing.icon_width + spacing.icon_spacing;
+    assert!(room <= rect(&h, "arp_pattern").width(), "{room}");
+}
+
+#[test]
+fn in_a_420_px_high_window_the_rows_scroll_above_a_foot_and_a_checkbox_that_stay_inside_it() {
+    let size = egui::vec2(700.0, 420.0);
+    let mut clip = MidiClip::new(1, "P".to_string());
+    arping(&mut clip);
+    let mut h = Harness::with(crate::fonts::context(), size);
+    h.frame(&mut clip, Vec::new());
+    let (viewport, content) = (rect(&h, "rows_viewport"), rect(&h, "rows_content"));
+    assert!(
+        content.height() > viewport.height(),
+        "{content:?} fits {viewport:?}"
+    );
+    assert!(rect(&h, "pane").contains_rect(viewport), "{viewport:?}");
+    for part in ["foot", "midi_effects"] {
+        let r = rect(&h, part);
+        assert!(
+            r.bottom() <= size.y && r.top() >= viewport.bottom(),
+            "{part} at {r:?}"
+        );
+    }
+    // The wheel over the rows brings the last row into view.
+    let at = viewport.center();
+    h.frame(&mut clip, vec![egui::Event::PointerMoved(at)]);
+    for _ in 0..10 {
+        h.frame(
+            &mut clip,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -200.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            }],
+        );
+    }
+    let last = rect(&h, "velocity_offset");
+    let viewport = rect(&h, "rows_viewport");
+    assert!(
+        last.bottom() <= viewport.bottom() + 0.5 && last.top() >= viewport.top(),
+        "{last:?} in {viewport:?}"
+    );
+}
+
+#[test]
+fn at_the_default_window_size_every_row_fits_without_scrolling() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    let h = rig(&mut clip);
+    let (viewport, content) = (rect(&h, "rows_viewport"), rect(&h, "rows_content"));
+    assert!(
+        content.height() <= viewport.height(),
+        "{content:?} past {viewport:?}"
     );
 }

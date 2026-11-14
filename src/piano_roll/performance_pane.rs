@@ -5,10 +5,11 @@
 
 use crate::edit_history::GestureEdge;
 use crate::midi_performance::{
-    MidiEffects, Performance, StrumDirection, CHANCE, CHANCE_DEFAULT, CHANCE_SKEW, FLAM_ABOVE,
-    FLAM_LEVEL, FLAM_LEVEL_DEFAULT, FLAM_TIME, FLAM_TIME_DEFAULT, HUMANIZE_LENGTH, HUMANIZE_PAN,
-    HUMANIZE_RELEASE_VELOCITY, HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY, QUARTER_STEP,
-    STRUM_SPEED, STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
+    MidiEffects, Performance, StrumDirection, ARP_RANGE, CHANCE, CHANCE_DEFAULT, CHANCE_SKEW,
+    FLAM_ABOVE, FLAM_LEVEL, FLAM_LEVEL_DEFAULT, FLAM_TIME, FLAM_TIME_DEFAULT, HUMANIZE_LENGTH,
+    HUMANIZE_PAN, HUMANIZE_RELEASE_VELOCITY, HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY,
+    QUARTER_STEP, STRUM_SPEED, STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE,
+    VELOCITY_RANGE_DEFAULT,
 };
 use crate::ui::widgets::{
     checkbox_ui, dropdown, knob_gesture_edge, knob_ui_face, pill_button, pill_toggle, power_toggle,
@@ -129,8 +130,8 @@ pub(super) fn split(
 }
 
 /// The pane's contents, top to bottom: the master switch in the heading, one row per
-/// section, the foot (Vary per pass, the dice and Played view) at the pane's bottom, then the
-/// MIDI effects checkbox.
+/// section (scrolling when the pane is too short), the foot (Vary per pass, the dice and
+/// Played view) pinned at the pane's bottom, then the MIDI effects checkbox.
 fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
     let mut editor = Editor {
         performance: view.performance.clone(),
@@ -148,12 +149,13 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
         pane_height,
         Some(PANE_WIDTH),
         |ui| {
-            chance_row(ui, &mut editor);
-            strum_row(ui, &mut editor, view.tempo_bpm);
-            flam_row(ui, &mut editor, view.tempo_bpm);
-            humanize_row(ui, &mut editor, view.tempo_bpm);
-            velocity_row(ui, &mut editor);
-            foot(ui, &mut editor, &mut played_view);
+            // The foot first, pinned at the pane's bottom; the rows take the room above it.
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                foot(ui, &mut editor, &mut played_view);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    section_rows(ui, &mut editor, view.tempo_bpm);
+                });
+            });
         },
     );
     #[cfg(test)]
@@ -203,6 +205,29 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
             edge,
         }),
         played_view,
+    }
+}
+
+/// Every section's row, top to bottom, in a vertical scroll area as the Browser's lists are:
+/// at the window's default size they all fit and no bar shows; a shorter window scrolls them
+/// under the pinned foot.
+fn section_rows(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
+    let _scroll = egui::ScrollArea::vertical()
+        .id_salt("performance_rows")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            chance_row(ui, editor);
+            arp_row(ui, editor);
+            strum_row(ui, editor, tempo_bpm);
+            flam_row(ui, editor, tempo_bpm);
+            humanize_row(ui, editor, tempo_bpm);
+            velocity_row(ui, editor);
+        });
+    #[cfg(test)]
+    {
+        test_geometry::note(ui.ctx(), "rows_viewport", _scroll.inner_rect);
+        let content = egui::Rect::from_min_size(_scroll.inner_rect.min, _scroll.content_size);
+        test_geometry::note(ui.ctx(), "rows_content", content);
     }
 }
 
@@ -390,6 +415,106 @@ fn chance_row(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 
+/// Arp: the Pattern dropdown across the row's three cells (as wide as "Octave bass" needs),
+/// then the Rate dropdown and the Range knob on a second line under it. Switching it on also
+/// sets the clip's notes to bypass the track's MIDI effects, in the same step.
+fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
+    let section = editor.performance.arp;
+    let gap = ui.spacing().item_spacing.x;
+    let switch = section_row(ui, "Arp", section.enabled, |ui| {
+        let width = 3.0 * CELL_WIDTH + 2.0 * gap;
+        let mut pattern = section.pattern;
+        let _rect = cell(ui, width, width, "Pattern", |ui| {
+            dropdown(
+                ui,
+                "arp_pattern",
+                DropdownOpts::new(section.pattern.name()).width(width),
+                |ui| {
+                    for p in arp_patterns::Pattern::ALL {
+                        let _entry = ui.selectable_value(&mut pattern, p, p.name());
+                        #[cfg(test)]
+                        test_geometry::note(ui.ctx(), &format!("arp_{}", p.id()), _entry.rect);
+                    }
+                },
+            )
+            .response
+            .on_hover_text(
+                "Pattern: the order each chord's tones are played in, one per step (Waltz \
+                 plays the others together)",
+            )
+            .rect
+        });
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "arp_pattern", _rect);
+        if pattern != section.pattern {
+            editor.change(GestureEdge::Instant, |p, _| p.arp.pattern = pattern);
+        }
+    });
+    continuation_line(ui, section.enabled, |ui| {
+        // Two knob cells wide, as Strum's Direction, so Range sits under the third column.
+        let width = 2.0 * CELL_WIDTH + gap;
+        let mut rate = section.rate;
+        let _rect = cell(ui, width, width, "Rate", |ui| {
+            dropdown(
+                ui,
+                "arp_rate",
+                DropdownOpts::new(crate::grid_option_label(section.rate)).width(width),
+                |ui| {
+                    for r in crate::GRID_OPTIONS {
+                        let _entry = ui.selectable_value(&mut rate, r, crate::grid_option_label(r));
+                        #[cfg(test)]
+                        test_geometry::note(ui.ctx(), &format!("arp_rate_{r}"), _entry.rect);
+                    }
+                },
+            )
+            .response
+            .on_hover_text("Rate: how often a step plays, as the grid's division of a beat")
+            .rect
+        });
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "arp_rate", _rect);
+        if rate != section.rate {
+            editor.change(GestureEdge::Instant, |p, _| p.arp.rate = rate);
+        }
+
+        let range = IntKnob {
+            id: ui.id().with("arp_range"),
+            min: i32::from(*ARP_RANGE.start()),
+            max: i32::from(*ARP_RANGE.end()),
+            default: i32::from(*ARP_RANGE.start()),
+            suffix: "",
+            signed: false,
+            hover: "Range: how many octaves the pattern climbs through",
+            accent: ui.visuals().selection.bg_fill,
+            size: KNOB_SIZE,
+            value_in_centre: true,
+        };
+        let (changed, _rect) =
+            knob_cell(ui, "Range", |ui| range.show(ui, i32::from(section.range)));
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "arp_range", _rect);
+        if let Some((value, edge)) = changed {
+            // `IntKnob` keeps the value within the range, which fits a `u8`.
+            editor.change(edge, |p, _| p.arp.range = value as u8);
+        }
+    });
+    if switch
+        .on_hover_text(
+            "Arp: each chord is played as a pattern of steps while its tones are held; \
+             switching it on also unchecks MIDI effects below",
+        )
+        .clicked()
+    {
+        let on = !section.enabled;
+        editor.change(GestureEdge::Instant, |p, m| {
+            p.arp.enabled = on;
+            if on {
+                *m = MidiEffects::Bypass;
+            }
+        });
+    }
+}
+
 /// Strum: the Direction dropdown and the Speed knob, one line.
 fn strum_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
     let section = editor.performance.strum;
@@ -552,7 +677,7 @@ impl Amount<'_> {
 fn foot(ui: &mut egui::Ui, editor: &mut Editor, played_view: &mut bool) {
     let vary = editor.performance.vary_per_pass;
     let neutral = editor.performance.is_neutral();
-    // At the pane's bottom, whatever the rows above take; laid out from the bottom up.
+    // Laid out from the bottom up, under the rows' scroll area.
     let _foot = ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         let view_line = ui.horizontal(|ui| {
             let shown = *played_view;

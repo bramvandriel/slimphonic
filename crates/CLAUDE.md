@@ -3,7 +3,7 @@
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 39 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 40 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -17,6 +17,7 @@ look, not one large file.
 | `crates/analog_character/` | Analog imperfections as reusable parts: the Chaos-to-strength law (`Feature`: off below a start, one straight line to its max at 1), per-note `seed`, `Draws`, a mean-reverting `Drift`. |
 | `crates/alloc_counter/` | Test-only: a counting global allocator proving a hot path neither allocates nor frees, per thread. |
 | `crates/test_tmp/` | Test-only: `TestDir`, a unique scratch folder under the temp dir that removes itself on drop, panics included. |
+| `crates/arp_patterns/` | Arpeggiator patterns: `Pattern` (nine, each with a stable id) and `step`, the tones one step of an arpeggio plays over the held tones and a Range of octaves; no allocation, for the clip Arp and an arpeggiator plugin alike. |
 | `crates/audio_decode/` | Audio file decoding through `symphonia` (`AudioFileDecoder`, `decode_audio_file`) for the app, Sampler and Drum Kit. `symphonia` is MPL-2.0, the one non-permissive dependency of a building block: GPL-compatible, per file, used unmodified. |
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
@@ -60,6 +61,11 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   bundled plugins): the counting `#[global_allocator]` (allocations,
   frees and reallocs, per thread) that lets a test prove a hot path
   neither allocates nor frees; never linked into a real build.
+- `arp_patterns` — `step(pattern, step, held, range, random, &mut out)` writes the
+  (tone index, octave) pairs one step plays into a `MAX_STEP_TONES` buffer and returns how
+  many; each `Pattern`'s doc comment is its definition (Bram judges them by ear). Pure and
+  allocation-free, so the performance panel's clip Arp (`midi_performance.rs`) and a real-time
+  arpeggiator share one set of patterns.
 - `audio_decode` — `AudioFileDecoder` (packet-at-a-time decode, as
   stereo or as decoded), `decode_audio_file` (whole file, stereo) and
   `decode_mono_or_stereo` (keeps mono mono; the Sampler's and Drum Kit's

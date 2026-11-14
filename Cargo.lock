@@ -152,6 +152,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "arp_patterns"
+version = "0.1.0"
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2970,6 +2974,7 @@ name = "slimphonic"
 version = "0.7.1"
 dependencies = [
  "alloc_counter",
+ "arp_patterns",
  "audio_decode",
  "biquad",
  "chaos_osc",

@@ -2534,7 +2534,8 @@ fn played_notes(
                 tuning: n.expressions.tuning,
             });
     }
-    // Only Chance removes a written note, so one in the window that did not play was skipped.
+    // A written note in the window with no occurrence was skipped: by Chance, or by an Arp
+    // whose steps never played it at its own octave.
     played.skipped = crate::midi_clip::expand_notes(&clip.notes, 0.0, window, region)
         .iter()
         .filter_map(|n| clip.notes.get(n.source).map(|w| w.id))

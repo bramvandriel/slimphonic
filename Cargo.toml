@@ -68,6 +68,8 @@ physmod_core = { path = "crates/physmod_core" }
 chaos_osc = { path = "crates/chaos_osc" }
 # The performance panel's Protect root names chords (midi_performance.rs).
 chords = { path = "crates/chords" }
+# The performance panel's clip Arp plays these patterns (midi_performance.rs).
+arp_patterns = { path = "crates/arp_patterns" }
 
 # Linux only: x11rb embeds a CLAP plugin's native GUI (src/embedded_gui.rs);
 # libc (direct SCHED_FIFO) and zbus (RealtimeKit over D-Bus) raise the
