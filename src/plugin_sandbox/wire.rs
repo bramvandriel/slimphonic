@@ -334,21 +334,30 @@ pub(crate) struct ChildFacts {
     pub has_sidechain: bool,
     /// A note input now (`NativeGui::has_note_input`).
     pub has_note_input: bool,
-    /// The restarts the child ran, wrapping at 2^27: the app reports each change once.
+    /// A note output now (`NativeGui::has_note_output`): a MIDI effects chain takes the notes
+    /// the proxy hands back (`SandboxedEffect::has_note_output`).
+    pub has_note_output: bool,
+    /// The restarts the child ran, wrapping at 2^26: the app reports each change once.
     pub restarts: u32,
     /// How the last went: `RESTARTED`, `RELOADED`, `REFUSED`, `GAVE_UP`; 0 before any.
     last_restart: u8,
 }
 
 impl ChildFacts {
-    const RESTARTS_MASK: u32 = (1 << 27) - 1;
+    const RESTARTS_MASK: u32 = (1 << 26) - 1;
 
     /// What a plugin says right after its load, before any restart.
-    pub(crate) fn at_load(latency: u32, has_sidechain: bool, has_note_input: bool) -> Self {
+    pub(crate) fn at_load(
+        latency: u32,
+        has_sidechain: bool,
+        has_note_input: bool,
+        has_note_output: bool,
+    ) -> Self {
         Self {
             latency,
             has_sidechain,
             has_note_input,
+            has_note_output,
             ..Default::default()
         }
     }
@@ -357,8 +366,9 @@ impl ChildFacts {
         u64::from(self.latency)
             | (u64::from(self.has_sidechain) << 32)
             | (u64::from(self.has_note_input) << 33)
-            | ((u64::from(self.last_restart) & 7) << 34)
-            | (u64::from(self.restarts & Self::RESTARTS_MASK) << 37)
+            | (u64::from(self.has_note_output) << 34)
+            | ((u64::from(self.last_restart) & 7) << 35)
+            | (u64::from(self.restarts & Self::RESTARTS_MASK) << 38)
     }
 
     fn unpack(word: u64) -> Self {
@@ -366,14 +376,16 @@ impl ChildFacts {
             latency: word as u32,
             has_sidechain: (word >> 32) & 1 != 0,
             has_note_input: (word >> 33) & 1 != 0,
-            last_restart: ((word >> 34) & 7) as u8,
-            restarts: (word >> 37) as u32,
+            has_note_output: (word >> 34) & 1 != 0,
+            last_restart: ((word >> 35) & 7) as u8,
+            restarts: (word >> 38) as u32,
         }
     }
 
-    /// Child: a restart went as `report`, leaving a note input or not; as in-process, a refusal
-    /// leaves the plugin inactive with no latency, and giving up changes nothing else.
-    pub(crate) fn record_restart(&mut self, report: RestartReport, has_note_input: bool) {
+    /// Child: a restart went as `report`, leaving note ports (`[input, output]`) or not; as
+    /// in-process, a refusal leaves the plugin inactive with no latency, and giving up changes
+    /// nothing else.
+    pub(crate) fn record_restart(&mut self, report: RestartReport, note_ports: [bool; 2]) {
         let (kind, settled) = match report {
             RestartReport::Restarted {
                 latency,
@@ -389,7 +401,7 @@ impl ChildFacts {
         if let Some((latency, has_sidechain)) = settled {
             self.latency = latency;
             self.has_sidechain = has_sidechain;
-            self.has_note_input = has_note_input;
+            [self.has_note_input, self.has_note_output] = note_ports;
         }
         self.last_restart = kind as u8;
         self.restarts = self.restarts.wrapping_add(1) & Self::RESTARTS_MASK;
@@ -738,9 +750,10 @@ impl Block {
             self.add_dropped_events(1);
             return false;
         };
+        // Live only when the plugin said so (CLAP `IS_LIVE`); a VST3 note never is.
         let note = WireNote {
             frame,
-            event: WireEvent::of(event, false),
+            event: WireEvent::of(event, event.is_live()),
         };
         // SAFETY: as `push_edits`.
         unsafe { self.out_notes.write(at, std::iter::once(note)) };

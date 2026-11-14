@@ -4,7 +4,8 @@
 //! plugin's controls and replays what it was handed in the app on its frames: an effect's
 //! `set_transport`, `set_notes` and `process_with_sidechain`, an instrument's note and
 //! controller calls and `render`. The notes the plugin sends go back through the block, stamped
-//! with their frame. With nothing hosted yet a job is an echo with a set spin (the benchmark's
+//! with their frame: an effect's from its `take_notes` after each call (a CLAP note output, a
+//! VST3 MIDI effect's event output), an instrument's from its readouts' note sink. With nothing hosted yet a job is an echo with a set spin (the benchmark's
 //! stand-in). Between requests the main thread runs the plugin's main-thread chores, as the
 //! app's per-frame pass does in-process (restarts included), reports what the plugin moved on
 //! its own back through the block, and publishes there what the app reads every frame: the
@@ -29,7 +30,7 @@ use crate::effects::{Effect, EffectControl, MAX_BLOCK_FRAMES};
 use crate::instrument::Instrument;
 use crate::lock::AudioMutex;
 use crate::note_input::NOTE_EVENT_ROOM;
-use crate::note_log::TapEvent;
+use crate::note_log::{NoteList, TapEvent};
 use crate::param_mirror::gesture_edges;
 use crate::platform::channel::Channel;
 use crate::platform::shm::SharedMemory;
@@ -312,18 +313,23 @@ fn instantiate(
     let (source, name, rate) = (&load.source, &load.display_name, load.sample_rate);
     let loaded = match load.kind {
         PluginKind::Effect => {
-            instantiate_effect(source, name, rate, state.as_ref())?.map(Plugin::Effect)
+            instantiate_effect(source, name, rate, state.as_ref(), load.role)?.map(Plugin::Effect)
         }
         PluginKind::Instrument => source
             .instantiate_instrument(name, rate, state.as_ref(), None)?
             .map(Plugin::Instrument),
     };
-    let note_frame = notes_to_app(wire, &loaded.facts.readouts);
+    // An effect's notes go back from `take_notes`, after each call (`Hosted::run`).
+    let note_frame = match load.kind {
+        PluginKind::Effect => Arc::new(AtomicU64::new(0)),
+        PluginKind::Instrument => notes_to_app(wire, &loaded.facts.readouts),
+    };
     let mut native_gui = loaded.native_gui;
     let facts = ChildFacts::at_load(
         native_gui.as_mut().map_or(0, |gui| gui.query_latency()),
         loaded.facts.has_sidechain_port,
         loaded.facts.has_note_port,
+        native_gui.as_mut().is_some_and(|gui| gui.has_note_output()),
     );
     wire.publish_facts(&facts);
     // Without a state to fall back on, the app keeps the one the plugin starts with.
@@ -373,19 +379,22 @@ fn instantiate(
     })
 }
 
-/// `PluginSource::instantiate_effect`; tests host the fake CLAP plugin with a window in its place.
+/// `PluginSource::instantiate_effect` in the slot's `role`; tests host the fake CLAP plugin
+/// with a window, or as a MIDI effect, in its place.
 fn instantiate_effect(
     source: &PluginSource,
     name: &str,
     rate: u32,
     state: Option<&SavedPluginState>,
+    role: crate::effects::EffectRole,
 ) -> Result<Instantiated<Box<dyn Effect>>, String> {
     #[cfg(test)]
-    if let Some(fake) = super::gui_tests::fake_with_gui(source) {
+    if let Some(fake) = super::gui_tests::fake_with_gui(source)
+        .or_else(|| super::midi_effect_tests::fake_midi_effect(source))
+    {
         return Ok(fake);
     }
-    // The wire does not carry the slot's role yet: every effect loads as an audio effect.
-    source.instantiate_effect(name, rate, state, crate::effects::EffectRole::Audio)
+    source.instantiate_effect(name, rate, state, role)
 }
 
 /// Sends the notes the plugin behind `readouts` sends to the app through `wire`, each stamped
@@ -510,7 +519,8 @@ impl Kept {
             gui.service_restart(ctx)
         });
         if let Some(report) = report {
-            self.facts.record_restart(report, gui.has_note_input());
+            let note_ports = [gui.has_note_input(), gui.has_note_output()];
+            self.facts.record_restart(report, note_ports);
             block.publish_facts(&self.facts);
         }
         // A restart (or a VST3 flag served without one) may have re-read the controls.
@@ -696,6 +706,8 @@ struct Scratch {
     audio: Vec<f32>,
     sidechain: Vec<f32>,
     notes: Vec<TapEvent>,
+    /// What an effect's `take_notes` hands back after a piece, on its way to the block.
+    notes_out: NoteList,
 }
 
 impl Scratch {
@@ -704,6 +716,7 @@ impl Scratch {
             audio: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
             sidechain: vec![0.0; MAX_BLOCK_FRAMES * CHANNELS],
             notes: Vec::with_capacity(NOTE_EVENT_ROOM),
+            notes_out: NoteList::preallocated(),
         }
     }
 }
@@ -819,6 +832,15 @@ impl Hosted {
                         &*sidechain
                     });
                     effect.process_with_sidechain(samples, sidechain, CHANNELS, rate);
+                    // Each with the piece's output frame it was sent at; a full ring drops and
+                    // counts, as a full list did.
+                    let sent = &mut scratch.notes_out;
+                    effect.take_notes(sent);
+                    for event in sent.events() {
+                        block.push_note(start + u64::from(event.offset_frames), event);
+                    }
+                    block.add_dropped_events(u64::from(sent.take_dropped()));
+                    sent.clear();
                 }
                 // The job's input is silence (`SandboxedInstrument` posts no audio): the
                 // instrument adds into it, at unity as the engine renders it.

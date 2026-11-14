@@ -134,6 +134,9 @@ pub(crate) enum PluginKind {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Load {
     pub kind: PluginKind,
+    /// The chain an effect is loaded onto (a VST3 MIDI effect switches its event output on);
+    /// `Audio` for an instrument, and ignored by CLAP.
+    pub role: crate::effects::EffectRole,
     pub source: PluginSource,
     pub display_name: String,
     pub sample_rate: u32,

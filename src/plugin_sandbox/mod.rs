@@ -34,6 +34,8 @@ mod gui_tests;
 #[cfg(test)]
 mod instrument_tests;
 #[cfg(test)]
+mod midi_effect_tests;
+#[cfg(test)]
 mod param_tests;
 #[cfg(test)]
 mod proxy_tests;

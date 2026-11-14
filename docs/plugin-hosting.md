@@ -58,6 +58,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_sandbox/crash_protection_tests.rs` | Test-only: the Generic tab's "Crash protection (sandbox)" checkbox on a third-party copy of the probe, in real frames: unticking and ticking reload that slot out of and into its child (same slot id, state and open editor kept, no undo step, the Status line, the pref in the settings file, the facts line's ", sandboxed") while a second instance is untouched; a bundled or LADSPA plugin has no row (`app_tracks::sandbox_row_of`). |
 | `plugin_sandbox/engine_tests.rs` | Test-only: a sandboxed Saturation, and a sandboxed Triadic Synth playing notes, in the engine on the fake backend against in-process: delay compensation keeps each sample-aligned with an in-process track (freewheeling, so exact), an Export (and the effect's Freeze, the slot switched offline with the restart that asks for, as Export runs it) comes out bit for bit the same, a child killed before a render fails it by name in about 2 s, one that crashes in an Export fails it at the next check, graph workers 0 to 3 render it as the serial mix. |
 | `plugin_sandbox/failure_tests.rs` | Test-only: the probe's Crash, Hang and Stall in its child: a crash plays the input at the same latency and is named at the next check; a sandboxed synth whose child is killed goes silent, wears ⚠ on its name pill, refuses Freeze and restarts from its wrapper bar; a hang is killed 2 to 3 s after its last finished job; a stall counts its late frames, then plays exactly again; in the app a crash shows in the slot and the wrapper bar, stops adding to the dropout counters once flagged, refuses Freeze and Bake, and Restart brings the plugin back, sandboxed, from its last good state; a child killed in the middle of a project save leaves the previous state bytes in the project and in the undo entry of the effect's removal. |
+| `plugin_sandbox/midi_effect_tests.rs` | Test-only: MIDI effects in a host child (the fake CLAP plugin as a transposer, with no audio or no note output, restarting; the echoing VST3 fake): notes back one `D` late, the VST3 event output following the chain's role, live flags, a full list counted without allocating, a stall or a dead child ending the held note, a restart keeping the note output, and in the engine a track behind a sandboxed transposer sample-aligned with one behind it in-process. |
 | `plugin_sandbox/param_tests.rs` | Test-only: a sandboxed plugin's parameters against in-process: Absolute and Add lane automation (a steady offset, its end on the same block, a knob turned under a lane that ends at no offset) and a knob moved between calls, exact shifted by `D`; the probe's own edit adopted, an edit older than a value sent since declined, a gestured edit of an adjusted control becoming the base, a rescan re-declaring the controls; a save right after an edit, with no stream, and with the child stopped (the last good state in about 2 s, then not responding until a ping comes back); no allocation or wait with values moving both ways; a full parameter ring skipping. |
 | `plugin_sandbox/proxy_tests.rs` | Test-only: sandboxed plugins against the in-process ones, shifted by `D` (Saturation at 64, 256 and ragged calls, a three-channel and a one-channel stream, un-bypass or unmute, unfreeze and Stop playing nothing from before the gap; Wummsgeber across tempo changes, a seek and loop wraps; a Compressor keyed by a sidechain; the Triadic Synth playing `set_notes`), no allocation or wait over 1,000 blocks with all of it flowing, a full ring of notes skipping, a note-on whose note-off fell in refused calls silent one block after the stopped child runs again, no allocation or wait across that gap (`StoppedChild`: a SIGSTOPped child), the controls and latency of the reply, `D` growing once with one gap, not counted. |
 | `plugin_sandbox/bench.rs` | Test-only: the `[sandbox-bench]` rows (parent call, child overhead, doorbell, spawn, misses, loaded); run alone with `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`. `smoke_song`: the smoke song with 16 bundled effects sandboxed, pumped at real-time pace in 256-frame blocks, prints `sandbox_late_frames` (`bench_smoke_song_sandboxed`). |
@@ -640,15 +641,24 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
   `param_cells` are the app's controls' cells, so automation writes the values the walk sends.
   The track's instrument latency is `SandboxedGui`'s L + D, so delay compensation lines the track
   up. A sample (the bundled Sampler's, never sandboxed outside tests) is not forwarded.
-- **Notes out.** The child sets the hosted plugin's `PluginReadouts::note_out` sink at the load
-  (`notes_to_app`): every CLAP `out_events` NOTE_ON, NOTE_OFF, NOTE_EXPRESSION and MIDI event
-  (`note_events::tap_of_output_event`), from an effect or an instrument, goes into the ring of
-  notes coming back, stamped with its output frame (the call's first frame plus its time). The
-  proxy, after reading a call's output, takes the notes with frames before what it played back;
-  one with a void or late frame is dropped with its audio, the rest wait, offset into that call,
-  for `Pipeline::take_output_events`: `D` frames after the input that made them, as the audio.
-  In the app's process `note_out` has no sink and the events are dropped: plugin MIDI-out plugs
-  its sink in there, and takes a sandboxed plugin's from `take_output_events`.
+- **Notes out.** An effect's notes go back from its own `Effect::take_notes` after each call
+  (a CLAP note output port, a VST3 MIDI effect's event output: the load request carries the
+  slot's `EffectRole`, so the child loads a VST3 plugin on a MIDI chain with event output 0 on);
+  an instrument's through the `PluginReadouts::note_out` sink the child sets at the load
+  (`notes_to_app`: every CLAP `out_events` note and MIDI event, `tap_of_output_event`). Either
+  way each goes into the ring of notes coming back, stamped with its output frame (the call's
+  first frame plus its offset), live only when the plugin flagged it (`IS_LIVE`; VST3 never).
+  The proxy, after reading a call's output, takes the notes with frames before what it played
+  back; one with a void or late frame is dropped with its audio, the rest wait, offset into
+  that call, for `Pipeline::take_output_events`: `D` frames after the input that made them, as
+  the audio, so the slot's latency (L + D) compensates them too. `SandboxedEffect::take_notes`
+  hands them to a MIDI effects chain and `has_note_output` is the child's `ChildFacts`
+  (published at the load and after each restart). A note handed back and still held is ended
+  (a note-off at the first lost frame) when frames come back void or late, since its off may
+  have gone with them; a dead child's first call ends them at frame 0 and passes that call's
+  notes through, and from then on the slot has no note output, so the chain passes notes
+  through until Restart builds a new instance. A sandboxed note effect hears no song swing
+  (`withhold_song_swing`).
 - **Latency and offline.** The slot's latency is the plugin's own plus `D`
   (`SandboxedGui::query_latency`; a grown `D` republishes through `latency_if_due`), so delay
   compensation lines a sandboxed effect up exactly as any latent plugin, and Export, Freeze and

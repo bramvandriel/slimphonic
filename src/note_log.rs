@@ -190,6 +190,13 @@ impl NoteList {
         self.events.clear();
     }
 
+    /// Counts `n` events dropped before they reached this list (a sandboxed
+    /// plugin's, refused on their way back from its child).
+    pub fn add_dropped(&mut self, n: u64) {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        self.dropped = self.dropped.saturating_add(n);
+    }
+
     /// Events refused since the last call.
     pub fn take_dropped(&mut self) -> u32 {
         std::mem::take(&mut self.dropped)

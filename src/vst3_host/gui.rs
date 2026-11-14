@@ -794,6 +794,12 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
             .is_some_and(|core| core.plan().event_in_on)
     }
 
+    fn has_note_output(&mut self) -> bool {
+        self.core
+            .as_ref()
+            .is_some_and(|core| core.plan().event_out_on)
+    }
+
     fn query_latency(&mut self) -> u32 {
         self.last_latency_query = Some(std::time::Instant::now());
         let Some(core) = &self.core else {

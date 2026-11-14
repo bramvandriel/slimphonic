@@ -1692,10 +1692,15 @@ pub(super) fn load(
 /// new fake, as each load of a real module gets a new instance.
 static REGISTERED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// A module path every process (a sandbox's host child too) loads as a registered fake
+/// that also sends each note it is handed back out (`echo_times` 1).
+pub(crate) const ECHOING_NOTE_EFFECT: &str = "/nowhere/fake-echoing-note-effect.vst3";
+
 /// A new fake for a load of `path`, if `path` was registered.
 pub(super) fn registered(path: &Path) -> Option<Arc<FakeState>> {
     let registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
-    registered.iter().any(|p| p == path).then(|| {
+    let echoing = path == Path::new(ECHOING_NOTE_EFFECT);
+    (echoing || registered.iter().any(|p| p == path)).then(|| {
         let state = FakeState::new(FakeConfig {
             split: false,
             audio_in: true,
@@ -1704,6 +1709,9 @@ pub(super) fn registered(path: &Path) -> Option<Arc<FakeState>> {
             let mut layout = state.layout.lock().unwrap();
             layout.event_in = 1;
             layout.event_out = 1;
+        }
+        if echoing {
+            state.echo_times.store(1, Ordering::Relaxed);
         }
         state
     })

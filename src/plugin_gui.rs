@@ -159,6 +159,13 @@ pub(crate) trait NativeGui: Send {
     fn has_note_input(&mut self) -> bool {
         false
     }
+    /// Whether the plugin has a note output now (CLAP `note-ports`, VST3 an
+    /// active event output bus): what a MIDI effects chain takes notes from
+    /// (`Effect::has_note_output`, the audio half's own answer). Main thread;
+    /// a sandbox child asks it at load and after a restart.
+    fn has_note_output(&mut self) -> bool {
+        false
+    }
     /// `query_latency`, if the plugin announced a change or a poll is due
     /// (about 4 times a second); `None` otherwise. Once per GUI frame.
     fn latency_if_due(&mut self) -> Option<u32>;

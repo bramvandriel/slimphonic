@@ -366,6 +366,9 @@ impl NativeGui for SandboxedGui {
     fn has_note_input(&mut self) -> bool {
         self.host.wire.facts().has_note_input
     }
+    fn has_note_output(&mut self) -> bool {
+        self.host.wire.facts().has_note_output
+    }
 
     /// The plugin's own chores run in the child; here the child is watched, what it sent
     /// unasked is taken, and a restart it ran is owed to the per-frame pass, which then asks

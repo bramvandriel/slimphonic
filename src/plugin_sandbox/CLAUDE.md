@@ -54,8 +54,10 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
 - Render: `audio/render.rs` `RenderSink::block` / `progress.fail`; `audio::note_stalled_plugin`.
 - Stop / reactivate: `EffectChain::apply_panic` / `reactivate_all` (`effects.rs`).
 - Notes: `HeldNotes`, `push_tap_events` (`clap_host/note_events.rs`), `note_input.rs`,
-  `TapEvent::replay` (an instrument's calls in the child). Notes out: `PluginReadouts::note_out`,
-  filled by `clap_host/events.rs` `out_events_try_push` (`tap_of_output_event`).
+  `TapEvent::replay` (an instrument's calls in the child). Notes out: an effect's from its
+  `Effect::take_notes` in the child (`Hosted::run`), an instrument's from `PluginReadouts::note_out`
+  (`out_events_try_push`, `tap_of_output_event`); the proxy's `SandboxedEffect::take_notes` and
+  `has_note_output` (`ChildFacts`) serve a MIDI effects chain. The load carries the `EffectRole`.
 - The plugin's window: the wrapper's `ui/effects_ui/native_gui_service.rs`
   (`draw_native_gui_or_fallback`, unchanged) calls `SandboxedGui`'s GUI rows every frame; they
   answer from `ChildWindow` and wait on the child only for a new window, scale or size. The 60 s
@@ -71,7 +73,8 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
 Each is also a `Known, accepted (2026-11-13):` comment at its site.
 
 - A Show/Hide dropped on a full socket: `Host::tell` (`mod.rs`); callers retry, a lost hide is invisible.
-- VST3 note-out is captured nowhere, sandboxed or not: `vst3_host/process_objects.rs` `el_add_event`.
+- VST3 note-out is captured only from a MIDI effect (`NoteOutListObj`), sandboxed or not; an
+  instrument's or audio effect's goes nowhere: `vst3_host/process_objects.rs` `el_add_event`.
 - A restart pending after `RESTART_WAIT` can overlap a render's start: `app_export.rs`
   `finish_pending_restarts`; a stalled plugin fails the export by name.
 - A failed native `create` leaves the Native tab empty, in-process too:

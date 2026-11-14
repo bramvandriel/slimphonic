@@ -172,6 +172,7 @@ fn a_track_info_request_tells_the_hosted_plugin_and_has_no_reply() {
     let mut kept = None;
     let load = Load {
         kind: PluginKind::Effect,
+        role: crate::effects::EffectRole::Audio,
         source: crate::plugin_sandbox::proxy_tests::saturation(),
         display_name: "Saturation".to_string(),
         sample_rate: 48_000,
@@ -221,6 +222,7 @@ fn a_plugin_s_note_names_go_with_its_load_and_again_once_after_it_says_they_chan
     let mut kept = None;
     let load = Load {
         kind: PluginKind::Instrument,
+        role: crate::effects::EffectRole::Audio,
         source: kit,
         display_name: "Drum Kit".to_string(),
         sample_rate: 48_000,
@@ -263,6 +265,7 @@ fn a_tick_reports_the_value_the_plugin_s_edits_end_on_and_nothing_when_they_end_
     let mut kept = None;
     let load = Load {
         kind: PluginKind::Effect,
+        role: crate::effects::EffectRole::Audio,
         source: crate::plugin_sandbox::param_tests::probe(),
         display_name: "Probe".to_string(),
         sample_rate: 48_000,

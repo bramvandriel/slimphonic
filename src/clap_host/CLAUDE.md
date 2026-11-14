@@ -179,7 +179,7 @@ wrapper bar offers it now; it waits for a Browser preset drop or picker.
   restart handoff with its list): `out_events_try_push`'s `ctx` is an `events::OutputContext`
   built on the stack per `process`/`flush` call, the readouts plus, for an effect whose
   `clap.note-ports` declares an output, the slot's preallocated `note_log::NoteList`. A note
-  goes to that list and to `PluginReadouts::note_out` (the sandbox child's sink); a full list
+  goes to that list and to `PluginReadouts::note_out` (a sandbox child's sink for an instrument); a full list
   drops and counts (`NoteList::take_dropped`). Every other site passes no list, or
   `OutputContext::discard()`.
 - **A plugin that says so sleeps** (`clap_host/sleep.rs`, `AudioSleep`

@@ -69,8 +69,9 @@ pub enum SlotInput {
 /// What a chain's slots are, whatever the plugin's format: decided by the
 /// chain a slot is loaded onto (`EffectChain::role`), and handed to the
 /// format's load, which sets the plugin up for it (VST3 switches its event
-/// output on for `Midi`; CLAP and LADSPA load the same either way).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// output on for `Midi`; CLAP and LADSPA load the same either way). A
+/// sandboxed slot's load request carries it to the host child.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EffectRole {
     /// A track's or Master's audio effect chain.
     #[default]
@@ -2302,7 +2303,7 @@ impl EffectChain {
     /// `silence` (cleared first, its audio discarded) and hands back what it
     /// sent (`take_notes`), which the next slot gets. A slot passes its
     /// input through unchanged when it is skipped (bypassed, the chain
-    /// off), has no note output (a missing slot, a sandboxed one) or its
+    /// off), has no note output (a missing slot, a sandboxed one whose child died) or its
     /// lock is missed. Returns the missed `try_lock`s, for
     /// `DropoutCounters::lost_effect_lock`; the lists' drop counts are the
     /// caller's to read.
