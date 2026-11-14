@@ -6,13 +6,12 @@ use crate::edit_history::UndoStep;
 use crate::midi_performance::MidiEffects;
 use crate::ui::widgets::{KNOB_SPACING, PANE_MARGIN, PANE_RIGHT_MARGIN};
 
-/// A harness at the size the window opens at for `clip`, measuring with the app's fonts,
-/// after one frame so the pane's geometry is known.
+/// A harness at the size the window opens at, measuring with the app's fonts, after two
+/// frames so the pane's geometry is known: the pane's area spends its first frame measuring
+/// itself, unseen and taking no input, as every egui area does.
 fn rig(clip: &mut MidiClip) -> Harness {
-    let mut h = Harness::with(
-        crate::fonts::context(),
-        window_size(clip.performance.enabled),
-    );
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    h.frame(clip, Vec::new());
     h.frame(clip, Vec::new());
     h
 }
@@ -198,23 +197,16 @@ fn six_section_rows_a_foot_and_the_checkbox_fit_the_pane_height() {
 }
 
 #[test]
-fn the_grid_is_as_wide_as_before_the_pane_at_the_default_window_size() {
-    let ctx = crate::fonts::context();
-    let mut before = 0.0;
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(WINDOW_SIZE.x, WINDOW_SIZE.y),
-        )),
-        ..Default::default()
-    };
-    let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
-        egui::CentralPanel::default().show_inside(ui, |ui| before = ui.available_width());
-    });
-    let mut clip = MidiClip::new(1, "P".to_string());
-    shown(&mut clip);
-    let _h = rig(&mut clip);
-    assert_eq!(clip.last_grid_width_px, before);
+fn the_grid_keeps_the_whole_width_with_the_pane_on_and_off() {
+    let mut widths = Vec::new();
+    for on in [false, true] {
+        let mut clip = MidiClip::new(1, "P".to_string());
+        clip.performance.enabled = on;
+        let h = rig(&mut clip);
+        widths.push((clip.last_grid_width_px, rect(&h, "note_grid").width()));
+    }
+    assert_eq!(widths[0], widths[1]);
+    assert_eq!(widths[0].0, whole_width(WINDOW_SIZE.x));
 }
 
 #[test]
@@ -359,7 +351,7 @@ fn with_the_played_view_on_a_click_selects_a_moved_note_by_its_outline_only() {
     clip.performance.enabled = true;
     clip.performance.humanize.enabled = true;
     clip.performance.humanize.timing = 10;
-    let mut h = Harness::with(crate::fonts::context(), window_size(true));
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     // Played two beats later than written.
     let played = crate::midi_performance::PlayedNote {
         start: 3.0,
@@ -574,7 +566,7 @@ fn with_an_added_note(clip: &mut MidiClip) -> Harness {
     use crate::midi_performance::{AddedNote, PlayedNote, PlayedNotes};
     *clip.notes = vec![note(1, 60, 1.0, 1.0)];
     flamming(clip);
-    let mut h = Harness::with(crate::fonts::context(), window_size(true));
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let written = PlayedNote {
         start: 1.0,
         length: 1.0,
@@ -749,7 +741,7 @@ fn with_a_skipped_note(clip: &mut MidiClip) -> Harness {
     chancing(clip);
     // Below 100 %, so the panel changes notes and the played view is drawn.
     clip.performance.chance.chance = 50;
-    let mut h = Harness::with(crate::fonts::context(), window_size(true));
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     h.played = Some(PlayedNotes {
         skipped: [1u64].into_iter().collect(),
         ..Default::default()
@@ -1170,36 +1162,24 @@ fn the_pane_has_no_master_switch() {
 }
 
 #[test]
-fn the_window_grows_by_the_pane_when_it_appears_and_shrinks_when_it_hides_once_each_also_after_undo(
-) {
+fn the_window_keeps_its_size_when_the_pane_slides_in_and_out_also_after_undo() {
     let mut clip = MidiClip::new(1, "P".to_string());
     let mut h = rig(&mut clip);
     let grid = clip.last_grid_width_px;
     click(&mut h, &mut clip, "performance_toggle");
-    for _ in 0..3 {
-        h.frame(&mut clip, Vec::new());
-    }
-    assert_eq!(h.size_requests, vec![window_size(true)]);
+    settle(&mut h, &mut clip);
+    assert!(clip.performance.enabled);
     assert_eq!(clip.last_grid_width_px, grid, "the grid kept its pixels");
     undo(&mut clip);
-    for _ in 0..3 {
-        h.frame(&mut clip, Vec::new());
-    }
-    assert_eq!(h.size_requests, vec![window_size(true), WINDOW_SIZE]);
+    settle(&mut h, &mut clip);
     assert_eq!(clip.last_grid_width_px, grid);
+    assert!(h.size_requests.is_empty(), "{:?}", h.size_requests);
+    assert_eq!(h.screen(), WINDOW_SIZE);
 }
 
 #[test]
-fn a_window_opens_wider_only_when_its_clips_performance_is_on() {
-    assert_eq!(window_size(false), egui::vec2(820.0, 560.0));
-    assert_eq!(
-        window_size(true),
-        egui::vec2(
-            820.0 + performance_pane::PANE_WIDTH + performance_pane::SEPARATOR_WIDTH,
-            560.0
-        )
-    );
-    // Opened at its size, the window asks for none.
+fn a_window_opens_at_one_size_whether_its_clips_performance_is_on_or_off() {
+    assert_eq!(WINDOW_SIZE, egui::vec2(820.0, 560.0));
     for on in [false, true] {
         let mut clip = MidiClip::new(1, "P".to_string());
         clip.performance.enabled = on;
@@ -1207,6 +1187,175 @@ fn a_window_opens_wider_only_when_its_clips_performance_is_on() {
         h.frame(&mut clip, Vec::new());
         assert!(h.size_requests.is_empty(), "performance {on}");
     }
+}
+
+/// Frames enough for the slide to finish.
+fn settle(h: &mut Harness, clip: &mut MidiClip) {
+    let frames = (performance_pane::SLIDE_SECONDS / 0.05).ceil() as usize + 2;
+    for _ in 0..frames {
+        h.frame(clip, Vec::new());
+    }
+}
+
+/// The pane's place once slid in: the right `PANE_WIDTH` of the area below the toolbar.
+fn pane_at_rest(h: &Harness) -> egui::Rect {
+    let area = rect(h, "grid_area");
+    area.with_min_x(area.right() - performance_pane::PANE_WIDTH)
+}
+
+#[test]
+fn once_slid_in_the_pane_is_the_right_264_px_of_the_grid_area_inside_the_window() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "performance_toggle");
+    settle(&mut h, &mut clip);
+    let pane = rect(&h, "pane");
+    assert_eq!(pane, pane_at_rest(&h));
+    assert_eq!(pane.width(), 264.0);
+    assert!(
+        egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW_SIZE).contains_rect(pane),
+        "{pane:?}"
+    );
+}
+
+#[test]
+fn halfway_through_the_slide_the_panes_left_edge_is_between_the_windows_edge_and_its_place() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    let mut h = rig(&mut clip);
+    let between = |h: &Harness| {
+        test_geometry::try_get(&h.ctx, "pane").is_some_and(|pane| {
+            pane.left() > pane_at_rest(h).left() + 1.0 && pane.left() < WINDOW_SIZE.x - 1.0
+        })
+    };
+    click(&mut h, &mut clip, "performance_toggle");
+    let mut seen_in = false;
+    for _ in 0..6 {
+        h.frame(&mut clip, Vec::new());
+        seen_in |= between(&h);
+    }
+    assert!(seen_in, "a frame drew the pane on its way in");
+    click(&mut h, &mut clip, "performance_toggle");
+    assert!(!clip.performance.enabled);
+    let mut seen_out = between(&h);
+    for _ in 0..6 {
+        h.frame(&mut clip, Vec::new());
+        seen_out |= between(&h);
+    }
+    assert!(seen_out, "a frame drew the pane on its way out");
+}
+
+#[test]
+fn after_the_slide_out_nothing_of_the_pane_is_drawn_or_takes_a_click() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    shown(&mut clip);
+    let mut h = rig(&mut clip);
+    let range_knob = rect(&h, "velocity_range").center();
+    let midi_effects = rect(&h, "midi_effects").center();
+    click(&mut h, &mut clip, "performance_toggle");
+    settle(&mut h, &mut clip);
+    assert_eq!(test_geometry::try_get(&h.ctx, "pane"), None);
+    let texts = painted_texts(&h);
+    assert!(!texts.iter().any(|t| t == "MIDI effects"), "{texts:?}");
+    for at in [range_knob, midi_effects] {
+        click_at(&mut h, &mut clip, at);
+    }
+    assert_eq!(clip.midi_effects, MidiEffects::Follow);
+    assert!(!clip.performance.enabled);
+}
+
+/// A clip whose performance is on, with one note left of the pane (id 1, beat 1) and one
+/// under it (id 2), both on pitch 60, drawn until the pane is in place.
+fn a_note_each_side_of_the_pane() -> (Harness, MidiClip, egui::Pos2, egui::Pos2) {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    shown(&mut clip);
+    let mut h = rig(&mut clip);
+    let grid = rect(&h, "note_grid");
+    let visible_beats = clip.visible_bars * TimeSignature::COMMON.bar_beats();
+    let beat_at = |x: f32| clip.scroll_beats + (x - grid.left()) / grid.width() * visible_beats;
+    let under = beat_at(rect(&h, "pane").left() + 10.0).ceil();
+    *clip.notes = vec![note(1, 60, 1.0, 1.0), note(2, 60, under, 1.0)];
+    clip.next_note_id = 10;
+    settle(&mut h, &mut clip);
+    let (left, hidden) = (
+        grid_point(&h, &clip, 1.5, 60),
+        grid_point(&h, &clip, under + 0.5, 60),
+    );
+    assert!(rect(&h, "pane").contains(hidden), "{hidden:?}");
+    assert!(!rect(&h, "pane").contains(left), "{left:?}");
+    (h, clip, left, hidden)
+}
+
+#[test]
+fn a_click_on_a_note_under_the_pane_does_not_select_it_and_one_left_of_it_does() {
+    let (mut h, mut clip, left, hidden) = a_note_each_side_of_the_pane();
+    click_at(&mut h, &mut clip, hidden);
+    assert!(clip.selected_notes.is_empty(), "{:?}", clip.selected_notes);
+    click_at(&mut h, &mut clip, left);
+    assert!(clip.selected_notes.contains(&1));
+    assert!(!clip.selected_notes.contains(&2));
+}
+
+#[test]
+fn a_paint_drag_started_on_the_pane_paints_nothing_and_a_right_click_there_deletes_nothing() {
+    let (mut h, mut clip, _, hidden) = a_note_each_side_of_the_pane();
+    h.mode = PianoRollMode::Paint;
+    let from = hidden + egui::vec2(0.0, 3.0 * ROW_H);
+    super::pointer_and_key_tests::press_move_release(
+        &mut h,
+        &mut clip,
+        from,
+        from + egui::vec2(40.0, 0.0),
+    );
+    assert_eq!(clip.notes.len(), 2, "nothing painted");
+    h.mode = PianoRollMode::Edit;
+    h.frame(
+        &mut clip,
+        vec![
+            egui::Event::PointerMoved(hidden),
+            egui::Event::PointerButton {
+                pos: hidden,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerButton {
+            pos: hidden,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    settle(&mut h, &mut clip);
+    assert_eq!(clip.notes.len(), 2, "no note erased or menu acted on");
+    assert!(!clip.history.can_undo());
+}
+
+#[test]
+fn the_wheel_over_the_pane_leaves_the_grid_where_it_is_and_left_of_it_scrolls_it() {
+    let (mut h, mut clip, left, hidden) = a_note_each_side_of_the_pane();
+    let wheel_at = |h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2| {
+        h.frame(clip, vec![egui::Event::PointerMoved(at)]);
+        for _ in 0..6 {
+            h.frame(
+                clip,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -120.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                }],
+            );
+        }
+        settle(h, clip);
+        rect(h, "note_grid").top()
+    };
+    let top = rect(&h, "note_grid").top();
+    assert_eq!(wheel_at(&mut h, &mut clip, hidden), top);
+    assert_ne!(wheel_at(&mut h, &mut clip, left), top);
 }
 
 /// The real window loop, headless: a generator clip's window is its generator's editor, with
@@ -1448,7 +1597,7 @@ fn notes_in(key: crate::midi_clip::NoteKey, notes: &[(u8, u8)]) -> (Harness, Mid
             ..note(i + 1, pitch, i as f32, 1.0)
         })
         .collect();
-    let mut h = Harness::with(crate::fonts::context(), window_size(false));
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     h.project_key = key;
     h.frame(&mut clip, Vec::new());
     h.frame(&mut clip, Vec::new());
@@ -1524,7 +1673,7 @@ fn an_added_arp_step_is_coloured_by_its_own_pitch() {
     let mut clip = MidiClip::new(1, "P".to_string());
     *clip.notes = vec![note(1, 62, 2.0, 1.0)];
     flamming(&mut clip);
-    let mut h = Harness::with(crate::fonts::context(), window_size(true));
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let step = |start: f32, pitch: u8| AddedNote {
         start,
         length: 1.0,
@@ -1589,7 +1738,7 @@ fn a_selected_off_key_note_has_the_off_key_fill_and_the_selection_outline() {
 fn ghost_notes_keep_their_outline_whether_in_key_or_not() {
     let mut clip = MidiClip::new(1, "P".to_string());
     *clip.notes = vec![note(1, 62, 3.0, 1.0)];
-    let mut h = Harness::with(crate::fonts::context(), window_size(false));
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     h.project_key = D_MINOR;
     h.ghosts = vec![GhostClip {
         notes: vec![note(10, 62, 0.0, 1.0), note(11, 63, 1.0, 1.0)],

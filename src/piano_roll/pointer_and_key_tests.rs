@@ -24,14 +24,13 @@ pub(super) struct Harness {
     pub(super) playhead: Option<f32>,
     /// The pitches the caller reports sounding.
     pub(super) sounding: Vec<u8>,
-    /// Every window size the panel asked for (`follow_pane_width`), oldest first; the
-    /// harness's window takes each, as a real one would.
+    /// Every window size the panel asked for, oldest first; the harness's window takes each,
+    /// as a real one would.
     pub(super) size_requests: Vec<egui::Vec2>,
     /// What the caller hands `draw_panel` as the project's key.
     pub(super) project_key: crate::midi_clip::NoteKey,
     /// What the caller hands `draw_panel` as the other clips' ghost notes.
     pub(super) ghosts: Vec<GhostClip>,
-    pass: u64,
 }
 
 impl Harness {
@@ -58,7 +57,6 @@ impl Harness {
             size_requests: Vec::new(),
             project_key: crate::computer_keyboard::DEFAULT_KEY,
             ghosts: Vec::new(),
-            pass: 0,
         }
     }
 
@@ -84,8 +82,6 @@ impl Harness {
         let (playhead, sounding) = (self.playhead, &self.sounding);
         let project_key = self.project_key;
         let ghosts = &self.ghosts;
-        self.pass += 1;
-        let pass = self.pass;
         let output = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
             egui::CentralPanel::default().show_inside(ui, |ui| {
@@ -110,7 +106,6 @@ impl Harness {
                     |_pitch: u8| {},
                 );
             });
-            follow_pane_width(ctx, clip.performance.enabled, pass);
             self.escape_reported = crate::app_tracks::EditorEscape::report_if_pressed(ctx);
         });
         self.shapes = output.shapes;

@@ -170,46 +170,10 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
     crate::ui::shortcuts_window(ctx, "piano_roll", "Piano Roll Shortcuts", open, SHORTCUTS);
 }
 
-/// The piano roll window's inner size without the performance pane: 820 px for the grid and
-/// its key column, as wide as the toolbar needs with its mode pills.
+/// The piano roll window's inner size, whether or not the performance pane shows (it lies over
+/// the grid): 820 px for the grid and its key column, as wide as the toolbar needs with its
+/// mode pills.
 pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(820.0, 560.0);
-
-/// How much wider the window is while the performance pane shows: the pane and its line.
-const PANE_EXTRA_WIDTH: f32 = performance_pane::PANE_WIDTH + performance_pane::SEPARATOR_WIDTH;
-
-/// The piano roll window's inner size when it opens and when a generator bakes into it:
-/// [`WINDOW_SIZE`], wider by the pane when the clip's performance shows it.
-pub(crate) fn window_size(pane_shown: bool) -> egui::Vec2 {
-    let extra = if pane_shown { PANE_EXTRA_WIDTH } else { 0.0 };
-    WINDOW_SIZE + egui::vec2(extra, 0.0)
-}
-
-/// The window's width follows the pane, so the grid keeps its pixels and its zoom: when the
-/// pane appears the window grows by it, when it hides it shrinks by it. Driven by state, not
-/// by the click, so an undo, a redo or a load resizes the same way. `pass` is the root
-/// window's pass number: a window not drawn on the previous pass has just opened at
-/// [`window_size`], so what it shows is only remembered.
-pub(crate) fn follow_pane_width(ctx: &egui::Context, pane_shown: bool, pass: u64) {
-    let id = egui::Id::new(("piano_roll_sized_for_pane", ctx.viewport_id()));
-    let last: Option<(bool, u64)> = ctx.memory(|m| m.data.get_temp(id));
-    ctx.memory_mut(|m| m.data.insert_temp(id, (pane_shown, pass)));
-    let Some((sized_for, last_pass)) = last else {
-        return;
-    };
-    if sized_for == pane_shown || last_pass + 1 != pass {
-        return;
-    }
-    let inner = ctx
-        .input(|i| i.viewport().inner_rect)
-        .map(|r| r.size())
-        .unwrap_or_else(|| ctx.content_rect().size());
-    let width = if pane_shown {
-        inner.x + PANE_EXTRA_WIDTH
-    } else {
-        inner.x - PANE_EXTRA_WIDTH
-    };
-    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(width, inner.y)));
-}
 
 const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;
@@ -2279,7 +2243,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     let mut menu_opened_now = false;
     // In Cut the right button is Cut's own.
     let pointer_pos = pointer_pos.filter(|_| mode != PianoRollMode::Cut);
-    if let Some(pos) = pointer_pos.filter(|p| full_rect.contains(*p)) {
+    // Not through a layer above the grid (the performance pane, a popup).
+    if let Some(pos) = pointer_pos.filter(|_| ui.rect_contains_pointer(full_rect)) {
         let hit_idx = hit_test(pos, notes);
         if eraser {
             if secondary_pressed_now {
@@ -3297,15 +3262,14 @@ pub fn draw_panel(
         }
     }
     draw_toolbar(ui, clip, snap_enabled, mode, &mut result);
-    let pane_view = (clip.generator.is_none() && clip.performance.enabled).then_some(
-        performance_pane::PaneView {
-            performance: &clip.performance,
-            midi_effects: clip.midi_effects,
-            tempo_bpm,
-            played_view: clip.show_played_view,
-        },
-    );
-    let (mut body, pane_output) = performance_pane::split(ui, pane_view);
+    let pane_view = performance_pane::PaneView {
+        performance: &clip.performance,
+        midi_effects: clip.midi_effects,
+        tempo_bpm,
+        played_view: clip.show_played_view,
+    };
+    let pane_shown = clip.generator.is_none() && clip.performance.enabled;
+    let (mut body, pane_output) = performance_pane::overlay(ui, pane_view, pane_shown);
     let pane_edit = pane_output.and_then(|output| {
         clip.show_played_view = output.played_view;
         result.print = output.print;
@@ -3322,7 +3286,7 @@ pub fn draw_panel(
     }
     // The played view only while it is on and the panel changes notes.
     let played = played.filter(|_| clip.show_played_view && !clip.performance.is_neutral());
-    // The grid, its rulers and lanes draw left of the pane.
+    // The grid, its rulers and lanes take the whole width, under the pane.
     let ui = &mut body;
     let beats_per_bar_f = meter.bar_beats();
     let natural_length = clip.length_beats(beats_per_bar_f);
@@ -3439,29 +3403,29 @@ pub fn draw_panel(
         egui::pos2(ruler_grid_rect.left(), editor_ruler_rect.top()),
         egui::pos2(ruler_grid_rect.right(), ui.max_rect().bottom()),
     );
-    apply_timeline_zoom(
-        ui.ctx(),
-        note_area_rect,
-        total_bars,
-        beats_per_bar_f,
-        0.5,
-        visible_bars,
-        scroll_beats,
-    );
-    apply_timeline_pan(
-        ui.ctx(),
-        note_area_rect,
-        total_bars,
-        beats_per_bar_f,
-        *visible_bars,
-        scroll_beats,
-    );
+    // Over the performance pane (a layer above) the wheel and the middle button are the pane's.
+    let hovering_note_area = ui.rect_contains_pointer(note_area_rect);
+    if hovering_note_area {
+        apply_timeline_zoom(
+            ui.ctx(),
+            note_area_rect,
+            total_bars,
+            beats_per_bar_f,
+            0.5,
+            visible_bars,
+            scroll_beats,
+        );
+        apply_timeline_pan(
+            ui.ctx(),
+            note_area_rect,
+            total_bars,
+            beats_per_bar_f,
+            *visible_bars,
+            scroll_beats,
+        );
+    }
     // `apply_timeline_pan` moves only the time axis; nudge the scroll
     // area's offset too so a middle-drag pans both axes.
-    let hovering_note_area = ui
-        .ctx()
-        .input(|i| i.pointer.hover_pos())
-        .is_some_and(|pos| note_area_rect.contains(pos));
     if hovering_note_area
         && ui
             .ctx()

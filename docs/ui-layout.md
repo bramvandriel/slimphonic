@@ -616,12 +616,19 @@ clip performance". This is what the user sees.
 
 **The toggle.** The piano roll's toolbar ends, right-aligned, with a **Performance** toggle: the
 clip's master switch (`Performance::enabled`), one step in the clip's own history. Off, the clip
-plays as written and the pane is hidden; on, the pane shows at the right of the note grid behind
-a 1 px line. The window's width follows the pane by state, not by the click
-(`piano_roll::follow_pane_width`, `window_size`), so an undo or a load resizes alike and the grid
-keeps its 820 px and its zoom: it grows by the pane's 264 px and the line when the pane shows and
-shrinks by as much when it hides. The toolbar's Name field is 120 px wide so the toolbar fits
-the narrow window. A generator clip has no pane.
+plays as written and the pane is hidden; on, the pane lies over the right 264 px of the note grid
+(from below the toolbar to the window's foot, the lower lanes included) behind a 1 px line on its
+left edge. The window keeps one size, `piano_roll::WINDOW_SIZE` (820 x 560), with the pane on or
+off: the grid, its rulers, lanes and key column always span the whole width, and notes under the
+pane are reached by scrolling. The pane is opaque, on its own `Order::Middle` area
+(`performance_pane::overlay`), so it hides the notes, the playhead and the lanes under it and
+takes every pointer event over it: egui's hit test and `layer_id_at` stop at it, and the grid's
+raw pointer reads (Ctrl+wheel zoom, middle-drag pan, the right-click note menu and eraser) check
+`rect_contains_pointer`. It slides in from the window's right edge when the toggle turns on and
+back out when it turns off (`ctx.animate_bool_with_time`, `SLIDE_SECONDS` 0.15 s; repaints only
+while it moves), driven by state, so an undo or a load slides alike; a window opening with it on
+shows it in place. Its area measures itself unseen on the first frame it ever shows, as every
+egui area does. A generator clip has no pane.
 
 **The pane** (`piano_roll/performance_pane.rs`; a read-only `PaneView` in, one `PaneEdit`, the
 Played view state and a Print pick out, the edit applied by `draw_panel` as one clip-history
@@ -664,9 +671,10 @@ white key a little more of it, a key held with the mouse the strongest shade (`S
 keyboard-as-MIDI is on; a Ctrl or Alt chord stays the piano roll's shortcut, a focused Name field
 keeps its letters, and a generator's editor keeps its keys to itself.
 
-**The Tracks lane** marks a clip whose panel changes its notes with three short bars at its top
-right, each a little off the one above (`lane_draw::performed_mark`), left out on a box too small
-for it; the lane itself draws the written notes.
+**The Tracks lane** marks a clip whose panel changes its notes with a small **P** at its top
+right, on the name's line in the name's font (`fonts::small_font`) and colour (`clip_text`)
+(`lane_draw::performed_mark`), left out on a box too small for the name; the lane itself draws
+the written notes.
 
 ## `src/ui/` beyond the five regions
 

@@ -136,47 +136,56 @@ pub(super) fn draw_midi_instance(
         }
     }
 
-    if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
+    if label_fits(clip_rect) {
         painter.text(
-            clip_rect.left_top() + egui::vec2(3.0, 1.0),
+            clip_rect.left_top() + egui::vec2(3.0, LABEL_TOP),
             egui::Align2::LEFT_TOP,
             label,
             crate::fonts::small_font(),
             theme::palette().clip_text,
         );
     }
-    let mark = source_clip.and_then(|clip| performed_mark(clip_rect, clip));
-    for bar in mark.into_iter().flatten() {
-        painter.rect_filled(bar, 0.5, theme::palette().clip_text);
+    if let Some(mark) = source_clip.and_then(|clip| performed_mark(clip_rect, clip)) {
+        painter.text(
+            mark.right_top(),
+            egui::Align2::RIGHT_TOP,
+            PERFORMED_MARK,
+            crate::fonts::small_font(),
+            theme::palette().clip_text,
+        );
     }
 }
 
-/// The mark of a clip whose performance panel changes its notes, at its top right: three
-/// short bars, each a little off the one above, like notes nudged off the grid. `None` for a
-/// clip that plays as written, and on a box too small for it.
+/// How far below the clip box's top its name and the performed mark are drawn.
+const LABEL_TOP: f32 = 1.0;
+
+/// The letter a performed clip wears.
+pub(super) const PERFORMED_MARK: &str = "P";
+
+/// Whether a MIDI clip's box is large enough for its name (and the performed mark).
+fn label_fits(clip_rect: egui::Rect) -> bool {
+    clip_rect.width() > 24.0 && clip_rect.height() > crate::fonts::SMALL_FONT_SIZE
+}
+
+/// Where a clip whose performance panel changes its notes wears its mark, a small "P" in the
+/// name's font and colour on the name's line, at the box's top right: the box the letter is
+/// drawn into, right-aligned. `None` for a clip that plays as written, and on a box too small
+/// for its name.
 pub(super) fn performed_mark(
     clip_rect: egui::Rect,
     clip: &crate::midi_clip::MidiClip,
-) -> Option<[egui::Rect; 3]> {
-    const BAR: egui::Vec2 = egui::vec2(6.0, 2.0);
-    const GAP: f32 = 1.0;
+) -> Option<egui::Rect> {
     const INSET: f32 = 2.0;
-    // How far each bar sits right of the mark's left edge.
-    const SHIFTS: [f32; 3] = [2.0, 0.0, 3.0];
-    let width = BAR.x + 3.0;
-    let height = 3.0 * BAR.y + 2.0 * GAP;
-    if clip.performance.is_neutral()
-        || clip_rect.width() <= 24.0
-        || clip_rect.height() < height + 2.0 * INSET
-    {
+    // About the letter's advance in the small font.
+    const GLYPH: egui::Vec2 = egui::vec2(6.0, crate::fonts::SMALL_FONT_SIZE);
+    if clip.performance.is_neutral() || !label_fits(clip_rect) {
         return None;
     }
-    let left = clip_rect.right() - INSET - width;
-    let top = clip_rect.top() + INSET;
-    Some(std::array::from_fn(|i| {
-        let min = egui::pos2(left + SHIFTS[i], top + i as f32 * (BAR.y + GAP));
-        egui::Rect::from_min_size(min, BAR)
-    }))
+    let right_top = egui::pos2(clip_rect.right() - INSET, clip_rect.top() + LABEL_TOP);
+    Some(egui::Rect::from_min_size(
+        right_top - egui::vec2(GLYPH.x, 0.0),
+        GLYPH,
+    ))
 }
 
 /// A track row's timeline lane: beat/bar grid, placed MIDI, sample and

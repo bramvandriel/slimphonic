@@ -228,8 +228,6 @@ impl SlimphonicApp {
         // applied with the other windows' keys (`apply_keyboard_events`).
         let keyboard_as_midi_enabled = self.computer_keys.keyboard_as_midi_enabled;
         let mut keys = crate::computer_keyboard::KeyboardFeed::default();
-        // The root's pass, against which each window tells a fresh open from a frame it drew.
-        let pass = ctx.cumulative_pass_nr();
         for clip in self.midi_library.iter_mut() {
             if !clip.show_piano_roll {
                 continue;
@@ -248,7 +246,7 @@ impl SlimphonicApp {
                 ),
                 None => (
                     format!("MIDI — {}", clip.name),
-                    crate::piano_roll::window_size(clip.performance.enabled),
+                    crate::piano_roll::WINDOW_SIZE,
                 ),
             };
             let builder = egui::ViewportBuilder::default()
@@ -403,7 +401,6 @@ impl SlimphonicApp {
                     if let Some(held) = held {
                         piano_keys_held.insert(midi_id, held);
                     }
-                    crate::piano_roll::follow_pane_width(ui.ctx(), clip.performance.enabled, pass);
                     if let Some(name) = panel_result.name_committed {
                         renames.push((midi_id, name));
                     }
@@ -473,14 +470,9 @@ impl SlimphonicApp {
         for (clip_id, output) in generator_outputs {
             // The same viewport now draws the piano roll, at its size.
             if output.edits.iter().any(|e| e.bake) {
-                let pane_shown = self
-                    .midi_library
-                    .iter()
-                    .find(|c| c.id == clip_id)
-                    .is_some_and(|c| c.performance.enabled);
                 ctx.send_viewport_cmd_to(
                     piano_roll_viewport_id(clip_id),
-                    egui::ViewportCommand::InnerSize(crate::piano_roll::window_size(pane_shown)),
+                    egui::ViewportCommand::InnerSize(crate::piano_roll::WINDOW_SIZE),
                 );
             }
             self.apply_generator_window_output(clip_id, output);

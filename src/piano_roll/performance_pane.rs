@@ -1,6 +1,6 @@
-//! The performance panel: the fixed pane at the right of the piano roll's note grid where a
+//! The performance panel: the pane laid over the right of the piano roll's note grid where a
 //! clip's performance (`midi_performance.rs`) is set, and its MIDI effects choice made; it
-//! shows while the toolbar's Performance toggle is on. A read-only view in, one edit out: `draw_panel` applies the edit and opens
+//! slides in while the toolbar's Performance toggle is on. A read-only view in, one edit out: `draw_panel` applies the edit and opens
 //! the clip-history step, so the pane never touches the clip.
 
 use crate::edit_history::GestureEdge;
@@ -23,7 +23,7 @@ use std::ops::RangeInclusive;
 /// switch 18, three cells, 4 px gaps) inside the frame's 14 + 10 px margins, measured with
 /// the app's fonts (`a_section_row_of_three_knobs_fits_the_pane`).
 pub(super) const PANE_WIDTH: f32 = 264.0;
-/// The line between the note grid and the pane.
+/// The line on the pane's left edge, over the note grid.
 pub(super) const SEPARATOR_WIDTH: f32 = 1.0;
 /// A section's title column: fits the widest of the plan's titles, "Humanize" (58.8 px).
 pub(super) const TITLE_WIDTH: f32 = 60.0;
@@ -87,46 +87,80 @@ impl Editor {
     }
 }
 
-/// Splits what is left of `ui` below the toolbar: with a `view`, the pane at the right
-/// (full height, behind a 1 px line) and its edit; the rest, returned as the `Ui` the grid
-/// and its lanes draw into. Without one (the performance off, or a generator clip) the grid
-/// keeps the whole width.
-pub(super) fn split(
+/// How long the pane takes to slide in from the window's right edge, or back out.
+pub(super) const SLIDE_SECONDS: f32 = 0.15;
+
+/// Lays the pane over the right [`PANE_WIDTH`] of what is left of `ui` below the toolbar, on
+/// a layer above the grid (`Order::Middle`, the layer rule's place for an overlay inside a
+/// window): opaque, behind a 1 px line on its left, so it hides the notes, the playhead and
+/// the lower lanes under it and takes every pointer event over it (egui's hit test and
+/// `layer_id_at` stop at the top layer). It slides in when `shown` turns on and out when it
+/// turns off; its edit is returned only while `shown`. The grid and its lanes keep the whole
+/// width: the returned `Ui` spans it, and notes under the pane are reached by scrolling.
+pub(super) fn overlay(
     ui: &mut egui::Ui,
-    view: Option<PaneView<'_>>,
+    view: PaneView<'_>,
+    shown: bool,
 ) -> (egui::Ui, Option<PaneOutput>) {
     let area = ui.available_rect_before_wrap();
-    let mut body_rect = area;
+    #[cfg(test)]
+    test_geometry::note(ui.ctx(), "grid_area", area);
+    let ctx = ui.ctx().clone();
+    // egui repaints while this moves, and only then; the first frame is already in place.
+    let slid_in =
+        ctx.animate_bool_with_time(ui.id().with("performance_pane_slide"), shown, SLIDE_SECONDS);
     let mut output = None;
-    if let Some(view) = view {
-        let pane_rect =
-            egui::Rect::from_min_max(egui::pos2(area.right() - PANE_WIDTH, area.top()), area.max);
-        body_rect.max.x = pane_rect.left() - SEPARATOR_WIDTH;
-        let line_x = body_rect.right() + SEPARATOR_WIDTH / 2.0;
-        ui.painter().vline(
-            line_x,
-            area.y_range(),
-            egui::Stroke::new(
-                SEPARATOR_WIDTH,
-                ui.visuals().widgets.noninteractive.bg_stroke.color,
-            ),
+    if slid_in > 0.0 {
+        let left = egui::lerp(
+            ctx.content_rect().right()..=area.right() - PANE_WIDTH,
+            slid_in,
         );
-        let mut pane_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("performance_pane")
-                .max_rect(pane_rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
+        let pane_rect = egui::Rect::from_min_size(
+            egui::pos2(left, area.top()),
+            egui::vec2(PANE_WIDTH, area.height()),
         );
+        let cover = pane_rect.with_min_x(left - SEPARATOR_WIDTH);
+        // Clipped to the window by the area's own clip rect while it slides.
+        let drawn = egui::Area::new(ui.id().with("performance_pane"))
+            .order(egui::Order::Middle)
+            .fixed_pos(cover.min)
+            .default_size(cover.size())
+            .constrain(false)
+            .fade_in(false)
+            .show(&ctx, |ui| {
+                ui.set_min_size(cover.size());
+                ui.painter()
+                    .rect_filled(cover, 0.0, ui.visuals().panel_fill);
+                ui.painter().vline(
+                    left - SEPARATOR_WIDTH / 2.0,
+                    cover.y_range(),
+                    egui::Stroke::new(
+                        SEPARATOR_WIDTH,
+                        ui.visuals().widgets.noninteractive.bg_stroke.color,
+                    ),
+                );
+                let mut pane_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("performance_pane")
+                        .max_rect(pane_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                #[cfg(test)]
+                test_geometry::note(ui.ctx(), "pane", pane_rect);
+                draw(&mut pane_ui, view)
+            })
+            .inner;
+        output = shown.then_some(drawn);
+    } else {
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "pane", pane_rect);
-        output = Some(draw(&mut pane_ui, view));
+        test_geometry::forget(ui.ctx(), "pane");
     }
     ui.advance_cursor_after_rect(area);
     // The parent's own id, so every id the grid and its lanes derive stays what it was.
     let body = ui.new_child(
         egui::UiBuilder::new()
             .id(ui.id())
-            .max_rect(body_rect)
+            .max_rect(area)
             .layout(*ui.layout()),
     );
     (body, output)
@@ -1021,6 +1055,15 @@ pub(super) mod test_geometry {
     pub(in crate::piano_roll) fn try_get(ctx: &egui::Context, key: &str) -> Option<egui::Rect> {
         ctx.data(|d| d.get_temp::<HashMap<String, egui::Rect>>(id()))
             .and_then(|m| m.get(key).copied())
+    }
+
+    /// Drops what was noted for `key`: a part not drawn this frame.
+    pub(in crate::piano_roll) fn forget(ctx: &egui::Context, key: &str) {
+        ctx.data_mut(|d| {
+            let mut map: HashMap<String, egui::Rect> = d.get_temp(id()).unwrap_or_default();
+            map.remove(key);
+            d.insert_temp(id(), map);
+        });
     }
 
     pub(in crate::piano_roll) fn get(ctx: &egui::Context, key: &str) -> egui::Rect {

@@ -142,16 +142,113 @@ fn a_clip_whose_panel_changes_its_notes_wears_the_performed_mark_and_a_neutral_o
         "the master switch alone changes nothing"
     );
     clip.performance.velocity.enabled = true;
-    let bars = super::lane_draw::performed_mark(clip_rect, &clip).expect("a mark");
-    for bar in bars {
-        assert!(clip_rect.contains_rect(bar), "{bar:?} inside {clip_rect:?}");
-        assert!(bar.left() > clip_rect.center().x, "at the top right");
-        assert!(bar.top() < clip_rect.center().y);
-    }
+    let mark = super::lane_draw::performed_mark(clip_rect, &clip).expect("a mark");
+    assert!(
+        clip_rect.contains_rect(mark),
+        "{mark:?} inside {clip_rect:?}"
+    );
+    assert!(mark.left() > clip_rect.center().x, "at the top right");
+    assert!(clip_rect.right() - mark.right() <= 2.0);
+    assert!(mark.top() < clip_rect.center().y);
     let sliver = egui::Rect::from_min_size(clip_rect.min, egui::vec2(20.0, 30.0));
     assert_eq!(
         super::lane_draw::performed_mark(sliver, &clip),
         None,
         "skipped on slivers"
+    );
+    let thin = egui::Rect::from_min_size(clip_rect.min, egui::vec2(80.0, 8.0));
+    assert_eq!(
+        super::lane_draw::performed_mark(thin, &clip),
+        None,
+        "skipped where the name does not fit"
+    );
+}
+
+/// What one MIDI clip instance paints in a lane 32 px high: its text shapes (text, where,
+/// format) and every filled rect.
+fn painted_midi_instance(
+    clip: crate::midi_clip::MidiClip,
+) -> (Vec<(String, egui::Rect, egui::TextFormat)>, Vec<egui::Rect>) {
+    let ctx = crate::fonts::context();
+    let lane = egui::Rect::from_min_size(egui::pos2(100.0, 20.0), egui::vec2(512.0, 32.0));
+    let inst = MidiClipInstance {
+        id: 7,
+        midi_id: clip.id,
+        placement: crate::clip_placement::Placement {
+            start_beat: 0.0,
+            trim_start: 0.0,
+            length: crate::clip_placement::PlacementLength::Pinned(16.0),
+        },
+    };
+    let library = vec![clip];
+    let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        super::lane_draw::draw_midi_instance(
+            ui.painter(),
+            TimelineView::new(16.0, 0.0, 4.0),
+            lane,
+            &inst,
+            &library,
+            4.0,
+            crate::theme::palette().clip_fill,
+            true,
+        );
+    });
+    let mut texts = Vec::new();
+    let mut rects = Vec::new();
+    for clipped in output.shapes {
+        match clipped.shape {
+            egui::Shape::Text(t) => texts.push((
+                t.galley.text().to_string(),
+                egui::Rect::from_min_size(t.pos, t.galley.size()),
+                t.galley.job.sections[0].format.clone(),
+            )),
+            egui::Shape::Rect(r) => rects.push(r.rect),
+            _ => {}
+        }
+    }
+    (texts, rects)
+}
+
+#[test]
+fn the_performed_mark_is_a_p_in_the_names_font_and_colour_at_the_top_right_with_no_bars() {
+    let mut clip = crate::midi_clip::MidiClip::new(1, "Chords".to_string());
+    clip.performance.enabled = true;
+    clip.performance.velocity.enabled = true;
+    let (texts, rects) = painted_midi_instance(clip.clone());
+    let name = texts.iter().find(|t| t.0 == "Chords").expect("the name");
+    let mark = texts
+        .iter()
+        .find(|t| t.0 == super::lane_draw::PERFORMED_MARK)
+        .expect("the P");
+    assert_eq!(super::lane_draw::PERFORMED_MARK, "P");
+    assert_eq!(
+        (&mark.2.font_id, mark.2.color),
+        (&name.2.font_id, name.2.color),
+        "the name's font and colour"
+    );
+    assert_eq!(mark.2.font_id, crate::fonts::small_font());
+    // The box runs from x 100 to 228 (16 beats of 64 over 512 px).
+    assert!(
+        mark.1.right() <= 228.0 && mark.1.right() >= 222.0,
+        "{:?}",
+        mark.1
+    );
+    assert!(mark.1.top() >= 20.0 && mark.1.top() < 36.0, "{:?}", mark.1);
+    assert!(
+        (mark.1.top() - name.1.top()).abs() <= 0.5,
+        "on the name's line: {:?} and {:?}",
+        mark.1,
+        name.1
+    );
+    let bar = |r: &egui::Rect| r.width() <= 6.0 && r.height() <= 2.0;
+    assert!(!rects.iter().any(bar), "no bars: {rects:?}");
+
+    clip.performance.velocity.enabled = false;
+    let (texts, _) = painted_midi_instance(clip);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.0 == super::lane_draw::PERFORMED_MARK),
+        "a neutral clip wears no P"
     );
 }
