@@ -262,6 +262,11 @@ pub struct TrackHandle {
     /// Insert-effect chain, run on this track's signal plus anything
     /// routed in.
     pub effects: EffectChain,
+    /// The MIDI effects chain: plugins that change the notes before the
+    /// instrument. Reach both chains through `effect_chains`; only the
+    /// audio-specific paths (latency, the sidechain taps, an Output Bus's
+    /// strip) name `effects` alone.
+    pub midi_effects: EffectChain,
     /// This track's outgoing connections as the GUI last set them; the
     /// audio thread never reads this, it reads the published
     /// `TrackGraph` built from it (`AudioEngine::commit_routes`).
@@ -500,6 +505,7 @@ impl TrackHandle {
             reset_applied: AtomicU64::new(0),
             panic_applied: AtomicU64::new(0),
             effects: EffectChain::new(),
+            midi_effects: EffectChain::with_role(crate::effects::EffectRole::Midi),
             staged_routes: Mutex::new(StagedRoutes::default()),
             // Stereo at `MAX_BLOCK_FRAMES`, so neither grows on the audio
             // thread; a device with more than two output channels grows
@@ -638,6 +644,54 @@ impl TrackHandle {
                 .saturating_add(self.effects.total_latency_samples())
                 .saturating_add(return_latency),
         }
+    }
+
+    /// Both effect chains, the audio chain first: what every walk over "each
+    /// effect slot of the track" goes through (each chain says its `role`).
+    /// Latency (`own_latency`), the sidechain taps and an Output Bus's strip
+    /// stay on the audio chain alone: the MIDI chain makes no audio.
+    pub fn effect_chains(&self) -> [&EffectChain; 2] {
+        [&self.effects, &self.midi_effects]
+    }
+
+    /// The chain whose slots are loaded as `role`.
+    pub fn effect_chain(&self, role: crate::effects::EffectRole) -> &EffectChain {
+        match role {
+            crate::effects::EffectRole::Audio => &self.effects,
+            crate::effects::EffectRole::Midi => &self.midi_effects,
+        }
+    }
+
+    /// Every slot on either chain as the GUI last edited them, the audio
+    /// chain's first. GUI thread.
+    pub fn effect_slots(&self) -> Vec<std::sync::Arc<crate::effects::EffectSlot>> {
+        let mut slots = self.effects.snapshot();
+        slots.extend(self.midi_effects.snapshot());
+        slots
+    }
+
+    /// The slot `slot_id` on either chain (ids are unique across chains). GUI
+    /// thread.
+    pub fn find_effect_slot(
+        &self,
+        slot_id: u64,
+    ) -> Option<std::sync::Arc<crate::effects::EffectSlot>> {
+        self.effect_chains()
+            .into_iter()
+            .find_map(|chain| chain.find(slot_id))
+    }
+
+    /// Audio thread: `f` on the slot `slot_id` of either chain, `try_lock`
+    /// only (`EffectChain::with_audio_slot`).
+    pub fn with_audio_effect_slot<R>(
+        &self,
+        slot_id: u64,
+        f: impl FnOnce(&crate::effects::EffectSlot) -> R,
+    ) -> Option<R> {
+        let mut f = Some(f);
+        self.effect_chains().into_iter().find_map(|chain| {
+            chain.with_audio_slot(slot_id, |slot| (f.take().expect("called once"))(slot))
+        })
     }
 
     /// GUI, once per frame: drops the values the audio thread replaced.

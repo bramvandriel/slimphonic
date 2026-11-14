@@ -1384,7 +1384,7 @@ impl SlimphonicApp {
                 });
             }
             {
-                let slots = track.track.effects.snapshot();
+                let slots = track.track.effect_slots();
                 for slot in slots.iter() {
                     readings.push(PluginCpuReading {
                         id: format!("effect:{}", slot.id),

@@ -143,7 +143,7 @@ impl SlimphonicApp {
             ParameterOwner::Instrument(_) => None,
             ParameterOwner::TrackEffect(id, slot) => {
                 let track = self.tracks.iter().find(|t| t.id == id)?;
-                slot_name(&track.track.effects.snapshot(), slot)
+                slot_name(&track.track.effect_slots(), slot)
             }
             ParameterOwner::MasterEffect(slot) => {
                 let master = self.audio.as_ref()?.master_effects.snapshot();

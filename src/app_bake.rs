@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use crate::app_freeze::RunPurpose;
 use crate::audio::{self, TapPoint};
+use crate::effects::{EffectChain, EffectRole};
 use crate::lock::LockIgnorePoison;
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::{InstrumentSlot, SlimphonicApp, TrackKind};
@@ -150,6 +151,20 @@ fn joined(names: &[String]) -> String {
     names.join(", ")
 }
 
+/// The chains a bake of `track` at `tap` empties: the audio effects when wet,
+/// and the MIDI effects whenever the instrument they play into goes.
+fn baked_chains(track: &crate::Track, tap: TapPoint) -> Vec<&EffectChain> {
+    track
+        .track
+        .effect_chains()
+        .into_iter()
+        .filter(|chain| match chain.role() {
+            EffectRole::Audio => tap == TapPoint::Wet,
+            EffectRole::Midi => track.kind == TrackKind::Instrument,
+        })
+        .collect()
+}
+
 impl SlimphonicApp {
     /// Where a bake's file goes: where takes go (`app_inputs.rs`), the
     /// project's `samples/`, in the hidden folder of an unsaved project (a save
@@ -167,11 +182,9 @@ impl SlimphonicApp {
         if track.kind == TrackKind::Instrument {
             owners.push(ParameterOwner::Instrument(id));
         }
-        if tap == TapPoint::Wet {
+        for chain in baked_chains(track, tap) {
             owners.extend(
-                track
-                    .track
-                    .effects
+                chain
                     .snapshot()
                     .iter()
                     .map(|slot| ParameterOwner::TrackEffect(id, slot.id)),
@@ -453,15 +466,15 @@ impl SlimphonicApp {
             .iter()
             .flat_map(|b| self.bake_removed_owners(b.id, b.tap))
             .collect();
-        let chains: Vec<Vec<std::sync::Arc<crate::effects::EffectSlot>>> = baked
+        type BakedChain = (EffectRole, Vec<std::sync::Arc<crate::effects::EffectSlot>>);
+        let chains: Vec<Vec<BakedChain>> = baked
             .iter()
             .map(|b| {
-                let idx = self
-                    .tracks
-                    .iter()
-                    .position(|t| t.id == b.id)
-                    .expect("checked");
-                self.tracks[idx].track.effects.snapshot()
+                let track = self.tracks.iter().find(|t| t.id == b.id).expect("checked");
+                baked_chains(track, b.tap)
+                    .into_iter()
+                    .map(|chain| (chain.role(), chain.snapshot()))
+                    .collect()
             })
             .collect();
         // Only an Instrument track took MIDI; read before the kinds change.
@@ -473,7 +486,7 @@ impl SlimphonicApp {
             .collect();
         let library_len = self.sample_library.len();
         self.push_app_undo();
-        for (b, slots) in baked.iter().zip(&chains) {
+        for (b, emptied) in baked.iter().zip(&chains) {
             let idx = self
                 .tracks
                 .iter()
@@ -482,9 +495,9 @@ impl SlimphonicApp {
             if self.tracks[idx].kind == TrackKind::Instrument {
                 self.stash_outgoing_instrument_state(idx);
             }
-            if b.tap == TapPoint::Wet {
+            for (role, slots) in emptied {
                 for slot in slots {
-                    self.stash_outgoing_effect(crate::EffectChainId::Track(b.id), slot);
+                    self.stash_outgoing_effect(crate::EffectChainId::track(b.id, *role), slot);
                 }
             }
         }
@@ -502,7 +515,7 @@ impl SlimphonicApp {
             }
         }
 
-        for ((b, slots), sample_id) in baked.iter().zip(&chains).zip(sample_ids) {
+        for ((b, emptied), sample_id) in baked.iter().zip(&chains).zip(sample_ids) {
             let idx = self
                 .tracks
                 .iter()
@@ -525,7 +538,7 @@ impl SlimphonicApp {
                 // They would play twice beside the baked clip.
                 self.tracks[idx].sample_instances.clear();
             }
-            if b.tap == TapPoint::Wet {
+            for (role, slots) in emptied {
                 for slot in slots {
                     if slot.embedded_gui.lock_ignore_poison().is_some() {
                         self.any_gui_destroyed_at = Some(self.ui_time);
@@ -533,7 +546,12 @@ impl SlimphonicApp {
                     slot.close_editor();
                 }
                 // The old list drops here, outside the chain's locks.
-                drop(self.tracks[idx].track.effects.edit(std::mem::take));
+                drop(
+                    self.tracks[idx]
+                        .track
+                        .effect_chain(*role)
+                        .edit(std::mem::take),
+                );
             }
             self.place_sample_instance(idx, sample_id, b.start_beat);
             if self.tracks[idx].frozen.take().is_some() {

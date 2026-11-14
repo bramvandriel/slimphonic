@@ -1,53 +1,48 @@
-//! `Vst3Effect`, the audio half of a hosted VST3 effect, and `instantiate`.
+//! `Vst3Effect`, the audio half of a hosted VST3 effect, and `instantiate_as`.
 
 use super::*;
+use crate::effects::EffectRole;
 
-/// What an effect slot loads a VST3 plugin as.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Vst3EffectRole {
-    /// An audio effect: an audio output is required, event output stays off.
-    #[default]
-    Audio,
-    /// A MIDI effect (a slot in a track's MIDI chain): it may have no audio
-    /// output (the buffer is then left untouched), and its event output 0 is
-    /// switched on, its notes handed back by `Effect::take_notes`.
-    #[cfg_attr(not(test), allow(dead_code))] // set by the MIDI chain's load, still to come
-    Midi,
-}
-
-/// Loads `info` as an audio effect (`load_vst3` with its audio input bus).
+/// Loads `info` as an audio effect (tests).
+#[cfg(test)]
 pub fn instantiate(
     info: &Vst3PluginInfo,
     sample_rate: u32,
     max_block: usize,
     saved_state: Option<&Vst3SavedState>,
 ) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
-    instantiate_as(
-        info,
-        sample_rate,
-        max_block,
-        saved_state,
-        Vst3EffectRole::Audio,
-    )
+    instantiate_as(info, sample_rate, max_block, saved_state, EffectRole::Audio)
 }
 
-/// Loads `info` as an effect in `role`.
-#[cfg_attr(not(test), allow(dead_code))] // the MIDI chain's load passes `Midi`, still to come
+/// Loads `info` as an effect in `role`: an audio effect needs an audio
+/// output and keeps event output off; a MIDI effect (a slot in a track's
+/// MIDI chain) may have no audio output (the buffer is then left untouched)
+/// and has event output 0 switched on, its notes handed back by
+/// `Effect::take_notes`.
 pub fn instantiate_as(
     info: &Vst3PluginInfo,
     sample_rate: u32,
     max_block: usize,
     saved_state: Option<&Vst3SavedState>,
-    role: Vst3EffectRole,
+    role: EffectRole,
 ) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
     let buses = match role {
-        Vst3EffectRole::Audio => BusKind::Audio,
-        Vst3EffectRole::Midi => BusKind::MidiEffect,
+        EffectRole::Audio => BusKind::Audio,
+        EffectRole::Midi => BusKind::MidiEffect,
     };
     // Held for the whole load; see `lock_module_entry`.
     let _vst3_entry_guard = crate::plugin_library::lock_module_entry();
     unsafe {
-        let loaded = load_vst3(info, sample_rate, max_block, saved_state, buses)?;
+        // Tests: a fake registered under this path stands in for the module.
+        #[cfg(test)]
+        let stand_in = super::fake_plugin::registered(&info.so_path)
+            .map(|state| super::fake_plugin::load(&state, saved_state, buses));
+        #[cfg(not(test))]
+        let stand_in: Option<Result<LoadedVst3, String>> = None;
+        let loaded = match stand_in {
+            Some(loaded) => loaded?,
+            None => load_vst3(info, sample_rate, max_block, saved_state, buses)?,
+        };
         let parts = loaded.finish(sample_rate, max_block);
         let effect = Vst3Effect::assemble(
             parts.core,

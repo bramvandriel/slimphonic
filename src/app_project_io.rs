@@ -35,7 +35,7 @@ mod bypass_tests;
 #[cfg(test)]
 mod failed_load_tests;
 #[cfg(test)]
-mod missing_plugin_tests;
+pub(crate) mod missing_plugin_tests;
 #[cfg(test)]
 mod placement_tests;
 #[cfg(test)]
@@ -1595,16 +1595,31 @@ impl SlimphonicApp {
             pending_route_targets.push((idx, td.route_targets));
 
             if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
-                handle.effects.set_enabled(!td.effects_off);
-                for effect_data in &td.effects {
-                    if let Some(slot) = self.load_effect_onto_chain(
-                        &handle.effects,
-                        effect_data,
-                        &dir,
-                        &mut warnings,
-                    ) {
+                for chain in handle.effect_chains() {
+                    let (slots, off) = match chain.role() {
+                        effects::EffectRole::Audio => (&td.effects, td.effects_off),
+                        effects::EffectRole::Midi => (&td.midi_effects, td.midi_effects_off),
+                    };
+                    chain.set_enabled(!off);
+                    for effect_data in slots {
+                        let Some(slot) =
+                            self.load_effect_onto_chain(chain, effect_data, &dir, &mut warnings)
+                        else {
+                            continue;
+                        };
                         saved_bases
                             .push((slot.controls.clone(), effect_data.plugin.params.clone()));
+                        if chain.role() == effects::EffectRole::Midi {
+                            if effect_data.midi_source_track_id.is_some()
+                                || effect_data.sidechain_source_track_id.is_some()
+                            {
+                                warnings.push(format!(
+                                    "MIDI effect {}: takes no sidechain or MIDI source, cleared",
+                                    effect_data.plugin.display_name
+                                ));
+                            }
+                            continue;
+                        }
                         if let Some(source) = effect_data.midi_source_track_id {
                             pending_midi_sources.push((slot.clone(), source));
                         }
@@ -2090,36 +2105,41 @@ impl SlimphonicApp {
     ) -> Option<project::AutomationTargetData> {
         let has_track = |id: u64| self.tracks.iter().any(|t| t.id == id);
         let parameters::ParameterId::PluginParam(owner, param_index) = target;
-        let owner_data =
-            match owner {
-                parameters::ParameterOwner::TrackStrip(track_id) => has_track(track_id)
-                    .then_some(project::ParameterOwnerData::TrackStrip { track_id }),
-                parameters::ParameterOwner::Instrument(track_id) => has_track(track_id)
-                    .then_some(project::ParameterOwnerData::Instrument { track_id }),
-                parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
-                    let track = self.tracks.iter().find(|t| t.id == track_id)?;
-                    let slot_index = track
-                        .track
-                        .effects
-                        .snapshot()
-                        .iter()
-                        .position(|s| s.id == slot_id)?;
-                    Some(project::ParameterOwnerData::TrackEffect {
-                        track_id,
-                        slot_index,
+        let owner_data = match owner {
+            parameters::ParameterOwner::TrackStrip(track_id) => {
+                has_track(track_id).then_some(project::ParameterOwnerData::TrackStrip { track_id })
+            }
+            parameters::ParameterOwner::Instrument(track_id) => {
+                has_track(track_id).then_some(project::ParameterOwnerData::Instrument { track_id })
+            }
+            parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
+                let track = self.tracks.iter().find(|t| t.id == track_id)?;
+                track.track.effect_chains().into_iter().find_map(|chain| {
+                    let slot_index =
+                        chain.with_slots(|slots| slots.iter().position(|s| s.id == slot_id))?;
+                    Some(match chain.role() {
+                        effects::EffectRole::Audio => project::ParameterOwnerData::TrackEffect {
+                            track_id,
+                            slot_index,
+                        },
+                        effects::EffectRole::Midi => project::ParameterOwnerData::TrackMidiEffect {
+                            track_id,
+                            slot_index,
+                        },
                     })
-                }
-                parameters::ParameterOwner::MasterEffect(slot_id) => {
-                    let slot_index = self
-                        .audio
-                        .as_ref()?
-                        .master_effects
-                        .snapshot()
-                        .iter()
-                        .position(|s| s.id == slot_id)?;
-                    Some(project::ParameterOwnerData::MasterEffect { slot_index })
-                }
-            };
+                })
+            }
+            parameters::ParameterOwner::MasterEffect(slot_id) => {
+                let slot_index = self
+                    .audio
+                    .as_ref()?
+                    .master_effects
+                    .snapshot()
+                    .iter()
+                    .position(|s| s.id == slot_id)?;
+                Some(project::ParameterOwnerData::MasterEffect { slot_index })
+            }
+        };
         owner_data.map(|owner| project::AutomationTargetData { owner, param_index })
     }
 
@@ -2141,10 +2161,21 @@ impl SlimphonicApp {
             project::ParameterOwnerData::TrackEffect {
                 track_id,
                 slot_index,
+            }
+            | project::ParameterOwnerData::TrackMidiEffect {
+                track_id,
+                slot_index,
             } => {
+                let role = match target.owner {
+                    project::ParameterOwnerData::TrackMidiEffect { .. } => {
+                        effects::EffectRole::Midi
+                    }
+                    _ => effects::EffectRole::Audio,
+                };
                 let id = *track_ids.get(&track_id)?;
                 let track = self.tracks.iter().find(|t| t.id == id)?;
-                let slot_id = track.track.effects.snapshot().get(slot_index)?.id;
+                let chain = track.track.effect_chain(role);
+                let slot_id = chain.with_slots(|slots| Some(slots.get(slot_index)?.id))?;
                 parameters::ParameterOwner::TrackEffect(track.id, slot_id)
             }
             project::ParameterOwnerData::MasterEffect { slot_index } => {
@@ -2567,6 +2598,8 @@ impl SlimphonicApp {
                 instrument,
                 effects: effect_chain_data(&track.track.effects),
                 effects_off: !track.track.effects.is_enabled(),
+                midi_effects: effect_chain_data(&track.track.midi_effects),
+                midi_effects_off: !track.track.midi_effects.is_enabled(),
                 route_targets: route_targets_data(&track.route_targets),
                 audio_input: audio_input_to_data(track.audio_input.as_ref()),
                 hardware: track
@@ -2660,6 +2693,7 @@ impl SlimphonicApp {
                 td.instrument.state_path().into_iter().chain(
                     td.effects
                         .iter()
+                        .chain(&td.midi_effects)
                         .filter_map(|s| s.plugin.state_path.as_deref()),
                 )
             }))
@@ -2705,7 +2739,7 @@ impl SlimphonicApp {
             let chains = self
                 .tracks
                 .iter()
-                .map(|t| &t.track.effects)
+                .flat_map(|t| t.track.effect_chains())
                 .chain(self.audio.as_ref().map(|a| &*a.master_effects));
             for chain in chains {
                 for slot in chain.snapshot().iter() {

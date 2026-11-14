@@ -14,10 +14,10 @@ use crate::parameters::{self, ParameterId, ParameterOwner};
 use crate::{AnyPluginInfo, InstrumentKind, InstrumentSlot, SlimphonicApp};
 
 /// A scratch folder that removes itself, also when an assert fails.
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let dir =
             std::env::temp_dir().join(format!("slimphonic_missing_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -25,7 +25,7 @@ impl Scratch {
         Scratch(dir)
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -79,7 +79,7 @@ fn project_with_plugins() -> (SlimphonicApp, u64, u64) {
 
 /// Rewrites every CLAP plugin id in `dir`'s project.json to `id`, and its
 /// library path to `path` when given.
-fn point_plugins_at(dir: &Path, id: &str, path: Option<&str>) {
+pub(crate) fn point_plugins_at(dir: &Path, id: &str, path: Option<&str>) {
     fn walk(value: &mut serde_json::Value, id: &str, path: Option<&str>) {
         match value {
             serde_json::Value::Object(map) => {
@@ -104,7 +104,7 @@ fn point_plugins_at(dir: &Path, id: &str, path: Option<&str>) {
 
 /// The saved states under `<dir>/plugins`, by file name with the slot id
 /// taken out (`track_*`, `effect_*`), in a stable order.
-fn state_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn state_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir.join("plugins"))
         .into_iter()
         .flatten()
@@ -119,7 +119,7 @@ fn state_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-fn json(dir: &Path) -> serde_json::Value {
+pub(crate) fn json(dir: &Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(dir.join("project.json")).unwrap()).unwrap()
 }
 

@@ -9,7 +9,7 @@ use super::tests::prefs_with_sandbox_on;
 use super::wire::CHANNELS;
 use super::{hosting_for, instantiate_effect, Hosting, Policy};
 use crate::audio::test_signal;
-use crate::effects::Effect;
+use crate::effects::{Effect, EffectRole};
 use crate::instrument::TransportInfo;
 use crate::note_log::{TapEvent, TapKind};
 use crate::plugin_source::{Instantiated, PluginSource, SavedPluginState};
@@ -36,8 +36,16 @@ pub(super) fn in_process_of(
     source: &PluginSource,
     state: Option<&SavedPluginState>,
 ) -> Instantiated<Box<dyn Effect>> {
-    instantiate_effect(source, "Effect", RATE, state, Hosting::InProcess, None)
-        .expect("the plugin loads in-process")
+    instantiate_effect(
+        source,
+        "Effect",
+        RATE,
+        state,
+        EffectRole::Audio,
+        Hosting::InProcess,
+        None,
+    )
+    .expect("the plugin loads in-process")
 }
 
 /// `source` through the app's load path, sent out of process by the test policy.
@@ -52,8 +60,16 @@ pub(super) fn sandboxed_of(
         Policy::IncludeBundled,
     );
     assert_eq!(hosting, Hosting::Sandboxed);
-    instantiate_effect(source, "Effect", RATE, state, hosting, Some(delay))
-        .expect("the plugin loads in a host child")
+    instantiate_effect(
+        source,
+        "Effect",
+        RATE,
+        state,
+        EffectRole::Audio,
+        hosting,
+        Some(delay),
+    )
+    .expect("the plugin loads in a host child")
 }
 
 fn in_process() -> Instantiated<Box<dyn Effect>> {
@@ -341,8 +357,16 @@ fn the_instantiate_reply_lists_the_same_controls_and_latency_plus_the_delay_as_i
     let source = saturation();
     let prefs = prefs_with_sandbox_on(&source);
     let hosting = hosting_for(&source, &prefs, Policy::IncludeBundled);
-    let with_state = instantiate_effect(&source, "Saturation", RATE, Some(&state), hosting, None)
-        .expect("Saturation loads with its state");
+    let with_state = instantiate_effect(
+        &source,
+        "Saturation",
+        RATE,
+        Some(&state),
+        EffectRole::Audio,
+        hosting,
+        None,
+    )
+    .expect("Saturation loads with its state");
     assert!(!with_state.state_refused);
 }
 

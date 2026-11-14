@@ -66,7 +66,18 @@ enum ParamPollOwner {
 /// it can be edited while `self` is borrowed mutably.
 pub(crate) enum EffectChainRef {
     Track(Arc<audio::TrackHandle>),
+    TrackMidi(Arc<audio::TrackHandle>),
     Master(Arc<effects::EffectChain>),
+}
+
+impl EffectChainRef {
+    /// The track that owns the chain; `None` for Master.
+    pub(crate) fn track(&self) -> Option<&Arc<audio::TrackHandle>> {
+        match self {
+            EffectChainRef::Track(track) | EffectChainRef::TrackMidi(track) => Some(track),
+            EffectChainRef::Master(_) => None,
+        }
+    }
 }
 
 impl std::ops::Deref for EffectChainRef {
@@ -75,6 +86,7 @@ impl std::ops::Deref for EffectChainRef {
     fn deref(&self) -> &effects::EffectChain {
         match self {
             EffectChainRef::Track(track) => &track.effects,
+            EffectChainRef::TrackMidi(track) => &track.midi_effects,
             EffectChainRef::Master(chain) => chain,
         }
     }
@@ -214,8 +226,7 @@ fn holds_kept_plugin(
         .is_some_and(|h| is_kept_on_one_core(&h.source, kept, prefs))
         || track
             .track
-            .effects
-            .snapshot()
+            .effect_slots()
             .iter()
             .any(|slot| is_kept_on_one_core(&slot.source, kept, prefs))
 }
@@ -374,7 +385,9 @@ impl SlimphonicApp {
             if let Some(handle) = track.slot.handle() {
                 paths.push(handle.source.path().to_path_buf());
             }
-            paths.extend(chain_paths(&track.track.effects));
+            for chain in track.track.effect_chains() {
+                paths.extend(chain_paths(chain));
+            }
         }
         if let Some(audio) = &self.audio {
             paths.extend(chain_paths(&audio.master_effects));
@@ -823,17 +836,25 @@ impl SlimphonicApp {
         }
     }
 
-    /// Every effect slot, on any track's chain or Master's.
+    /// Every effect slot, on any track's chains or Master's.
     fn all_effect_slots(&self) -> Vec<Arc<crate::effects::EffectSlot>> {
         let mut slots: Vec<_> = self
             .tracks
             .iter()
-            .flat_map(|t| t.track.effects.snapshot())
+            .flat_map(|t| t.track.effect_slots())
             .collect();
         if let Some(audio) = &self.audio {
             slots.extend(audio.master_effects.snapshot());
         }
         slots
+    }
+
+    /// Whether slot `slot_id` sits on a track's MIDI effects chain, whose
+    /// slots take no sidechain and no MIDI source.
+    pub(crate) fn on_midi_effects_chain(&self, slot_id: u64) -> bool {
+        self.tracks
+            .iter()
+            .any(|t| t.track.midi_effects.find(slot_id).is_some())
     }
 
     /// Frees the EQ panels' egui memory (heatmap texture included) for slots that left every
@@ -1166,9 +1187,7 @@ impl SlimphonicApp {
         at: Option<usize>,
     ) -> Option<u64> {
         if let Some(reason) = self
-            .tracks
-            .iter()
-            .find(|t| std::ptr::eq(&t.track.effects, chain))
+            .track_of_chain(chain)
             .and_then(|t| t.no_effects_reason())
         {
             self.status.warn(reason.to_string());
@@ -1221,13 +1240,9 @@ impl SlimphonicApp {
             return Err(EffectLoadFailure::ChainFull);
         }
         let (slot, state_refused) = self
-            .instantiate_effect_slot(source, display_name, saved_state)
+            .instantiate_effect_slot(source, display_name, saved_state, chain.role())
             .map_err(EffectLoadFailure::Failed)?;
-        if let Some(track) = self
-            .tracks
-            .iter()
-            .find(|t| std::ptr::eq(&t.track.effects, chain))
-        {
+        if let Some(track) = self.track_of_chain(chain) {
             Self::keep_for_incoming(&track.track, source, &self.web_catalog.prefs);
         }
         chain.edit(|slots| {
@@ -1235,6 +1250,16 @@ impl SlimphonicApp {
             slots.insert(at, slot.clone());
         });
         Ok((slot, state_refused))
+    }
+
+    /// The track one of whose chains `chain` is; `None` for Master's.
+    fn track_of_chain(&self, chain: &effects::EffectChain) -> Option<&Track> {
+        self.tracks.iter().find(|t| {
+            t.track
+                .effect_chains()
+                .into_iter()
+                .any(|c| std::ptr::eq(c, chain))
+        })
     }
 
     /// Where `source` runs (`plugin_sandbox::hosting_for`, by the user's pref), and the
@@ -1252,14 +1277,15 @@ impl SlimphonicApp {
         (hosting, stream_block)
     }
 
-    /// A new slot for `source`, in no chain yet, restoring `saved_state` if
-    /// given: the slot and whether that state was refused, or why the
-    /// plugin failed to load.
+    /// A new slot for `source`, in no chain yet, loaded as `role` (that of
+    /// the chain it is for), restoring `saved_state` if given: the slot and
+    /// whether that state was refused, or why the plugin failed to load.
     pub(crate) fn instantiate_effect_slot(
         &mut self,
         source: &PluginSource,
         display_name: &str,
         saved_state: Option<&SavedPluginState>,
+        role: effects::EffectRole,
     ) -> Result<(Arc<effects::EffectSlot>, bool), String> {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let (hosting, stream_block) = self.hosting_of(source);
@@ -1268,6 +1294,7 @@ impl SlimphonicApp {
             display_name,
             sample_rate,
             saved_state,
+            role,
             hosting,
             stream_block,
         )?;
@@ -1329,7 +1356,7 @@ impl SlimphonicApp {
             self.any_gui_destroyed_at = Some(self.ui_time);
         }
         old.close_editor();
-        let new = match self.rebuild_effect_slot(&restored) {
+        let new = match self.rebuild_effect_slot(&restored, chain.role()) {
             Ok(new) => new,
             Err(e) => {
                 // The old instance stays; its editor comes back as it was.
@@ -1341,7 +1368,7 @@ impl SlimphonicApp {
         };
         *new.wrapper_tab.lock_ignore_poison() = tab;
         new.show_editor.store(editor_was_open, Ordering::Relaxed);
-        if let EffectChainRef::Track(track) = &chain {
+        if let Some(track) = chain.track() {
             Self::keep_for_incoming(track, &new.source, &self.web_catalog.prefs);
         }
         chain.edit(|slots| {
@@ -1412,6 +1439,11 @@ impl SlimphonicApp {
                 .iter()
                 .find(|t| t.id == track)
                 .map(|t| EffectChainRef::Track(t.track.clone())),
+            crate::EffectChainId::TrackMidi(track) => self
+                .tracks
+                .iter()
+                .find(|t| t.id == track)
+                .map(|t| EffectChainRef::TrackMidi(t.track.clone())),
         }
     }
 
@@ -1442,13 +1474,7 @@ impl SlimphonicApp {
         });
         drop(removed);
         drop(slot);
-        let owner = match chain_id {
-            crate::EffectChainId::Master => parameters::ParameterOwner::MasterEffect(slot_id),
-            crate::EffectChainId::Track(track) => {
-                parameters::ParameterOwner::TrackEffect(track, slot_id)
-            }
-        };
-        self.plugin_removed(owner);
+        self.plugin_removed(chain_id.slot_owner(slot_id));
     }
 
     /// Brings back an effect slot an undo or redo restores: the same
@@ -1459,10 +1485,11 @@ impl SlimphonicApp {
     pub(crate) fn rebuild_effect_slot(
         &mut self,
         restored: &crate::app_undo::RestoredEffect,
+        role: effects::EffectRole,
     ) -> Result<Arc<effects::EffectSlot>, String> {
         let state = restored.state.as_ref();
         let (mut slot, state_refused) =
-            self.instantiate_effect_slot(&restored.source, &restored.display_name, state)?;
+            self.instantiate_effect_slot(&restored.source, &restored.display_name, state, role)?;
         effects::EffectSlot::reuse_id(&mut slot, restored.id);
         if state.is_none() || state_refused {
             apply_saved_params(&slot.controls, &restored.params);
@@ -1486,13 +1513,14 @@ impl SlimphonicApp {
     pub(crate) fn restore_effect_slot(
         &mut self,
         restored: crate::app_undo::RestoredEffect,
+        role: effects::EffectRole,
     ) -> Arc<effects::EffectSlot> {
         if let Some(missing) = restored.missing.clone() {
             let mut slot = Self::missing_effect_slot(missing);
             Self::carry_over_slot_settings(&mut slot, &restored);
             return slot;
         }
-        match self.rebuild_effect_slot(&restored) {
+        match self.rebuild_effect_slot(&restored, role) {
             Ok(slot) => slot,
             Err(e) => {
                 self.status
@@ -1893,10 +1921,12 @@ impl SlimphonicApp {
         }
         self.push_app_undo();
         self.stash_outgoing_instrument_state(idx);
-        // Its effects too: undoing the removal brings its chain back whole.
-        let id = self.tracks[idx].id;
-        for slot in self.tracks[idx].track.effects.snapshot() {
-            self.stash_outgoing_effect(crate::EffectChainId::Track(id), &slot);
+        // Its effects too: undoing the removal brings its chains back whole.
+        let (id, handle) = (self.tracks[idx].id, self.tracks[idx].track.clone());
+        for chain in handle.effect_chains() {
+            for slot in chain.snapshot() {
+                self.stash_outgoing_effect(crate::EffectChainId::track(id, chain.role()), &slot);
+            }
         }
         // Once one removal of this frame waits, every later one waits behind
         // it in order: a group delete removes children before their parent,
@@ -1937,7 +1967,7 @@ impl SlimphonicApp {
         // Its effect editors too: a native GUI docked in an effect wrapper
         // would otherwise lose its window when that viewport closes, before
         // the slot (kept alive by the audio side for a while) destroys it.
-        for slot in track.track.effects.snapshot().iter() {
+        for slot in track.track.effect_slots().iter() {
             if slot.embedded_gui.lock_ignore_poison().is_some() {
                 self.any_gui_destroyed_at = Some(self.ui_time);
             }
@@ -2031,6 +2061,7 @@ impl SlimphonicApp {
             .iter()
             .map(|t| t.track.effects.snapshot())
             .chain(master);
+        // A MIDI-chain slot has no sources, so only the audio chains are walked.
         let mut cleared_sidechain_names: Vec<String> = Vec::new();
         for slots in chains {
             for slot in &slots {
@@ -2084,7 +2115,7 @@ impl SlimphonicApp {
         while let Some(mut track) = self.tracks.pop() {
             track.close_editor();
             // Effect editors too, before `remove_track` drops the chain.
-            for slot in track.track.effects.snapshot().iter() {
+            for slot in track.track.effect_slots().iter() {
                 slot.close_editor();
             }
             if let Some(audio) = &self.audio {
@@ -2110,7 +2141,7 @@ impl SlimphonicApp {
     pub(crate) fn refresh_latency_caches(&self) {
         for track in &self.tracks {
             track.track.refresh_instrument_latency();
-            for slot in track.track.effects.snapshot().iter() {
+            for slot in track.track.effect_slots().iter() {
                 slot.refresh_latency();
             }
         }
@@ -2310,7 +2341,7 @@ impl SlimphonicApp {
                     control_count,
                 });
             }
-            for slot in track.track.effects.snapshot() {
+            for slot in track.track.effect_slots() {
                 if slot.source.format().spec().has_own_gui {
                     targets.push(ParamPollTarget {
                         control_count: slot.controls.len(),
@@ -2581,3 +2612,6 @@ pub(crate) mod multi_track_tests;
 
 #[cfg(test)]
 mod threads_setting_tests;
+
+#[cfg(test)]
+mod midi_effects_chain_tests;

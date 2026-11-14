@@ -75,7 +75,7 @@ fn with_param_undo<R>(
         }
         ParameterOwner::TrackEffect(id, slot) => {
             let track = tracks.iter().find(|t| t.id == id)?;
-            in_slot(&track.track.effects.snapshot(), slot, f)
+            in_slot(&track.track.effect_slots(), slot, f)
         }
         ParameterOwner::MasterEffect(slot) => in_slot(&master?.snapshot(), slot, f),
     }

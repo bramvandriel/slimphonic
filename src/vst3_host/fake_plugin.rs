@@ -14,6 +14,7 @@
 //! plugin was handed (`setState`) is owned by the state until then.
 
 use super::*;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -1684,6 +1685,41 @@ pub(super) fn load(
             input,
         )
     }
+}
+
+/// Module paths a fresh fake stands in for in `instantiate_as` (tests above
+/// this module load through the app's own path that way). Each load gets a
+/// new fake, as each load of a real module gets a new instance.
+static REGISTERED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// A new fake for a load of `path`, if `path` was registered.
+pub(super) fn registered(path: &Path) -> Option<Arc<FakeState>> {
+    let registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
+    registered.iter().any(|p| p == path).then(|| {
+        let state = FakeState::new(FakeConfig {
+            split: false,
+            audio_in: true,
+        });
+        {
+            let mut layout = state.layout.lock().unwrap();
+            layout.event_in = 1;
+            layout.event_out = 1;
+        }
+        state
+    })
+}
+
+/// A module path of its own under which every load is a fake effect with
+/// an event input and an event output, for a `PluginSource::Vst3` naming it.
+pub(crate) fn register_note_effect() -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = PathBuf::from(format!("/nowhere/fake-note-effect-{n}.vst3"));
+    REGISTERED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(path.clone());
+    path
 }
 
 /// A fake brought all the way up, then dropped the way a track does

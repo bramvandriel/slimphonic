@@ -39,8 +39,10 @@ pub(super) fn draw_effect_editor_window(
     // The Tracks pane's grid and meter (the Wummsgeber's cycle grid).
     grid: crate::span_edit::SnapGrid,
     any_gui_destroyed_at: Option<f64>,
-    // Whose chain the slot sits on: a track or Master.
-    owner: crate::RouteTarget,
+    // Whose chain the slot sits on, for its sidechain and MIDI pickers: a
+    // track's audio chain or Master; `None` on a MIDI effects chain, whose
+    // slots take no sources.
+    owner: Option<crate::RouteTarget>,
     // The owner's accent (`effect_owner_accent`): the bar and the panel.
     accent: egui::Color32,
     track_picker: &[SidechainPick],
@@ -199,19 +201,20 @@ pub(super) fn draw_effect_editor_window(
                     not_responding_notice(ui, &slot.display_name);
                 }
                 for kind in [SlotInput::Sidechain, SlotInput::Midi] {
-                    if slot.has_input(kind) {
-                        ui.add_space(WRAPPER_BAR_GAP);
-                        if let Some(source) = draw_slot_source_picker(
-                            ui,
-                            slot,
-                            owner,
-                            track_picker,
-                            layer,
-                            kind,
-                            &mut effect_steps,
-                        ) {
-                            new_slot_source = Some((kind, source));
-                        }
+                    let Some(owner) = owner.filter(|_| slot.has_input(kind)) else {
+                        continue;
+                    };
+                    ui.add_space(WRAPPER_BAR_GAP);
+                    if let Some(source) = draw_slot_source_picker(
+                        ui,
+                        slot,
+                        owner,
+                        track_picker,
+                        layer,
+                        kind,
+                        &mut effect_steps,
+                    ) {
+                        new_slot_source = Some((kind, source));
                     }
                 }
                 {
@@ -479,78 +482,84 @@ impl SlimphonicApp {
         for track in &mut self.tracks {
             // Read every frame, so a colour change shows next frame.
             let accent = effect_owner_accent(Some(track), &visuals);
-            for slot in &track.track.effects.snapshot() {
-                let outcome = draw_effect_editor_window(
-                    ctx,
-                    slot,
-                    sample_rate,
-                    self.tempo_bpm,
-                    grid,
-                    any_gui_destroyed_at,
-                    crate::RouteTarget::Track(track.id),
-                    accent,
-                    &track_picker,
-                    &mut self.window_placements,
-                    &plugin_facts_memo(
+            let handle = track.track.clone();
+            for chain in handle.effect_chains() {
+                let chain_id = crate::EffectChainId::track(track.id, chain.role());
+                for slot in &chain.snapshot() {
+                    let outcome = draw_effect_editor_window(
                         ctx,
-                        self.web_catalog.revision(),
-                        &slot.source,
-                        &self.available_plugins,
-                        &self.web_catalog.catalog,
-                    )
-                    .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate)
-                    .with_host_calls(slot.readouts.host_calls.rates())
-                    .with_one_core(one_core(&slot.source))
-                    .with_sandboxed(crate::app_tracks::sandbox_row_of(
-                        &slot.source,
-                        slot.sandboxed(),
-                    )),
-                    slot.source
-                        .key()
-                        .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
-                    keys_for(slot),
-                );
-                space_toggled |= outcome.space_toggled;
-                if let Some(pick) = outcome.gui_scale_picked {
-                    scale_picks.push((slot.source.key(), pick));
-                }
-                if let Some(on) = outcome.keys_to_plugin_picked {
-                    keys_picks.push((slot.source.key(), on));
-                }
-                if outcome.head_actions.reload {
-                    reload_slots.push((crate::EffectChainId::Track(track.id), slot.id));
-                }
-                if let Some(action) = outcome.missing_action {
-                    missing_actions.push((
-                        MissingTarget::Effect(crate::EffectChainId::Track(track.id), slot.id),
-                        action,
-                    ));
-                }
-                if let Some(on) = outcome.head_actions.may_sleep {
-                    sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
-                }
-                if let Some(on) = outcome.head_actions.keep_on_one_core {
-                    one_core_picks.push((slot.source.key(), on));
-                }
-                if let Some(on) = outcome.head_actions.crash_protection {
-                    let target =
-                        MissingTarget::Effect(crate::EffectChainId::Track(track.id), slot.id);
-                    sandbox_picks.push((slot.source.key(), on, target, slot.display_name.clone()));
-                }
-                effect_steps.extend(outcome.effect_steps);
-                if let Some((kind, source)) = outcome.new_slot_source {
-                    new_slot_sources.push((
-                        kind,
-                        slot.clone(),
-                        crate::RouteTarget::Track(track.id),
-                        source,
-                    ));
-                }
-                playing_keys |= outcome.playing_keys;
-                notes.extend(outcome.notes);
-                self.computer_keys.keyboard_feed.absorb(outcome.keys);
-                if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
-                    undo_events.extend(events);
+                        slot,
+                        sample_rate,
+                        self.tempo_bpm,
+                        grid,
+                        any_gui_destroyed_at,
+                        (chain.role() == effects::EffectRole::Audio)
+                            .then_some(crate::RouteTarget::Track(track.id)),
+                        accent,
+                        &track_picker,
+                        &mut self.window_placements,
+                        &plugin_facts_memo(
+                            ctx,
+                            self.web_catalog.revision(),
+                            &slot.source,
+                            &self.available_plugins,
+                            &self.web_catalog.catalog,
+                        )
+                        .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate)
+                        .with_host_calls(slot.readouts.host_calls.rates())
+                        .with_one_core(one_core(&slot.source))
+                        .with_sandboxed(crate::app_tracks::sandbox_row_of(
+                            &slot.source,
+                            slot.sandboxed(),
+                        )),
+                        slot.source
+                            .key()
+                            .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
+                        keys_for(slot),
+                    );
+                    space_toggled |= outcome.space_toggled;
+                    if let Some(pick) = outcome.gui_scale_picked {
+                        scale_picks.push((slot.source.key(), pick));
+                    }
+                    if let Some(on) = outcome.keys_to_plugin_picked {
+                        keys_picks.push((slot.source.key(), on));
+                    }
+                    if outcome.head_actions.reload {
+                        reload_slots.push((chain_id, slot.id));
+                    }
+                    if let Some(action) = outcome.missing_action {
+                        missing_actions.push((MissingTarget::Effect(chain_id, slot.id), action));
+                    }
+                    if let Some(on) = outcome.head_actions.may_sleep {
+                        sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
+                    }
+                    if let Some(on) = outcome.head_actions.keep_on_one_core {
+                        one_core_picks.push((slot.source.key(), on));
+                    }
+                    if let Some(on) = outcome.head_actions.crash_protection {
+                        let target = MissingTarget::Effect(chain_id, slot.id);
+                        sandbox_picks.push((
+                            slot.source.key(),
+                            on,
+                            target,
+                            slot.display_name.clone(),
+                        ));
+                    }
+                    effect_steps.extend(outcome.effect_steps);
+                    if let Some((kind, source)) = outcome.new_slot_source {
+                        new_slot_sources.push((
+                            kind,
+                            slot.clone(),
+                            crate::RouteTarget::Track(track.id),
+                            source,
+                        ));
+                    }
+                    playing_keys |= outcome.playing_keys;
+                    notes.extend(outcome.notes);
+                    self.computer_keys.keyboard_feed.absorb(outcome.keys);
+                    if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
+                        undo_events.extend(events);
+                    }
                 }
             }
         }
@@ -563,7 +572,7 @@ impl SlimphonicApp {
                     self.tempo_bpm,
                     grid,
                     any_gui_destroyed_at,
-                    crate::RouteTarget::Master,
+                    Some(crate::RouteTarget::Master),
                     effect_owner_accent(None, &visuals),
                     &track_picker,
                     &mut self.window_placements,

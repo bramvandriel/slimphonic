@@ -105,6 +105,7 @@ fn sandboxed_fake() -> Instantiated<Box<dyn Effect>> {
         "Fake",
         48_000,
         None,
+        crate::effects::EffectRole::Audio,
         Hosting::Sandboxed,
         Some(256),
     )

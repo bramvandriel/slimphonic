@@ -699,3 +699,66 @@ fn a_panicked_block_leaves_the_extra_outputs_silent() {
         "the next block sends again"
     );
 }
+
+/// What runs per block for a MIDI effects chain nothing processes yet
+/// (`EffectChain::idle_block`, muted or not): its slots get their pending
+/// parameter values and a panic's reset is tried, the plugin is never
+/// processed, and none of it allocates or frees.
+#[test]
+fn the_per_block_housekeeping_of_an_idle_midi_chain_allocates_nothing() {
+    use crate::clap_host::fake_plugin::{fake_effect_sized, FakeState};
+    let fx = Arc::new(FakeState::default());
+    let (processor, controls) = fake_effect_sized(fx.clone(), "Fake", 256);
+    let slot = crate::effects::EffectSlot::new(
+        "Fake".to_string(),
+        crate::plugin_source::PluginSource::Clap {
+            path: "/nowhere/fake.clap".into(),
+            plugin_id: "com.slimphonic.fake".to_string(),
+        },
+        controls,
+        processor,
+        None,
+    );
+    let track = TrackHandle::new(1);
+    track.set_instrument(Some(Box::new(ConstantInstrument)));
+    track.set_routes_to_master(true);
+    track.midi_effects.edit(|s| s.push(slot.clone()));
+    let muted = TrackHandle::new(2);
+    muted.set_muted(true);
+    muted.midi_effects.edit(|s| s.push(slot.clone()));
+    let harness = MixHarness::new(vec![track, muted]);
+    harness.playing.store(true, Ordering::Relaxed);
+    let mut scratch = BlockScratch::new(256);
+    for _ in 0..4 {
+        harness.render_into(&mut scratch);
+    }
+    let flushes = fx.flushes.load(Ordering::SeqCst);
+    let processes = fx.processes.load(Ordering::SeqCst);
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for block in 0..200 {
+        slot.controls[0]
+            .value
+            .set(if block % 2 == 0 { 0.25 } else { 0.75 });
+        if block % 50 == 0 {
+            harness.panic_generation.fetch_add(1, Ordering::Release);
+        }
+        harness.render_into(&mut scratch);
+    }
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after, "(allocations, frees) over 200 blocks");
+    assert!(
+        fx.flushes.load(Ordering::SeqCst) >= flushes + 200,
+        "every block's edit reached the plugin, the slot on the muted track too"
+    );
+    assert_eq!(
+        fx.processes.load(Ordering::SeqCst),
+        processes,
+        "never processed"
+    );
+}

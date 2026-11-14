@@ -78,7 +78,7 @@ impl SlimphonicApp {
 
     /// Why chain `id` cannot be edited by a drop, said in the status bar.
     pub(crate) fn refuse_effect_edit(&mut self, id: EffectChainId) -> bool {
-        let EffectChainId::Track(track) = id else {
+        let Some(track) = id.track_id() else {
             return false;
         };
         let Some(t) = self.tracks.iter().find(|t| t.id == track) else {
@@ -128,12 +128,18 @@ impl SlimphonicApp {
             ));
             return false;
         }
-        let target = match to {
-            EffectChainId::Master => RouteTarget::Master,
-            EffectChainId::Track(id) => RouteTarget::Track(id),
+        let target = match to.track_id() {
+            None => RouteTarget::Master,
+            Some(id) => RouteTarget::Track(id),
         };
-        let sidechain = self.connectable_source(SlotInput::Sidechain, &original, target);
-        let midi = self.connectable_source(SlotInput::Midi, &original, target);
+        // A slot in a MIDI effects chain takes no sidechain and no MIDI source.
+        let takes_sources = to.role() == effects::EffectRole::Audio;
+        let sidechain = takes_sources
+            .then(|| self.connectable_source(SlotInput::Sidechain, &original, target))
+            .flatten();
+        let midi = takes_sources
+            .then(|| self.connectable_source(SlotInput::Midi, &original, target))
+            .flatten();
 
         let saved = self.capture_effect(&original);
         let restored = crate::app_undo::RestoredEffect {
@@ -154,7 +160,7 @@ impl SlimphonicApp {
                 slot.set_bypassed(restored.bypassed);
                 slot
             }
-            None => match self.rebuild_effect_slot(&restored) {
+            None => match self.rebuild_effect_slot(&restored, to.role()) {
                 Ok(slot) => slot,
                 Err(e) => {
                     self.status
@@ -166,8 +172,8 @@ impl SlimphonicApp {
 
         // Only now is it certain to happen.
         self.push_app_undo();
-        if let Some(crate::app_tracks::EffectChainRef::Track(track)) = self.effect_chain(to) {
-            Self::keep_for_incoming(&track, &original.source, &self.web_catalog.prefs);
+        if let Some(track) = self.effect_chain(to).as_ref().and_then(|c| c.track()) {
+            Self::keep_for_incoming(track, &original.source, &self.web_catalog.prefs);
         }
         for (kind, source) in [(SlotInput::Sidechain, sidechain), (SlotInput::Midi, midi)] {
             let Some(source) = source else {
@@ -195,12 +201,7 @@ impl SlimphonicApp {
                 Some(slots.remove(at))
             });
             drop(removed);
-            let owner = match from {
-                EffectChainId::Master => crate::parameters::ParameterOwner::MasterEffect(slot_id),
-                EffectChainId::Track(track) => {
-                    crate::parameters::ParameterOwner::TrackEffect(track, slot_id)
-                }
-            };
+            let owner = from.slot_owner(slot_id);
             // The links go first, so dropping the targets has no inactive link to report: the
             // move is the user's own doing, no notice (Bram, 2026-10-28).
             self.links.retain(|l| {

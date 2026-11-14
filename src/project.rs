@@ -189,12 +189,18 @@ pub struct TrackData {
     /// Only non-empty for an `"automation"` track.
     pub automation_instances: Vec<AutomationInstanceData>,
     pub instrument: InstrumentData,
-    /// This track's own MIDI and audio effects chain, in processing order —
-    /// see `EffectSlotData`.
+    /// This track's own audio effects chain, in processing order — see
+    /// `EffectSlotData`.
     pub effects: Vec<EffectSlotData>,
     /// The whole chain switched off (absent: on).
     #[serde(default)]
     pub effects_off: bool,
+    /// Its MIDI effects chain, in processing order (absent: empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub midi_effects: Vec<EffectSlotData>,
+    /// The MIDI effects chain switched off (absent: on).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub midi_effects_off: bool,
     /// Every destination this track's output goes to — see
     /// `RouteEdgeData`.
     pub route_targets: Vec<RouteEdgeData>,
@@ -973,7 +979,7 @@ pub struct AutomationTargetData {
 }
 
 /// Mirrors `parameters::ParameterOwner`: a track by id, a slot by
-/// position.
+/// position (and, for a track's slot, which of its chains).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "owner_kind")]
 pub enum ParameterOwnerData {
@@ -985,6 +991,11 @@ pub enum ParameterOwnerData {
         track_id: u64,
     },
     TrackEffect {
+        track_id: u64,
+        slot_index: usize,
+    },
+    /// A slot of the track's MIDI effects chain, by its position there.
+    TrackMidiEffect {
         track_id: u64,
         slot_index: usize,
     },
@@ -2011,6 +2022,8 @@ mod tests {
                     },
                     effects: Vec::new(),
                     effects_off: false,
+                    midi_effects: Vec::new(),
+                    midi_effects_off: false,
                     route_targets: vec![RouteEdgeData {
                         target: RouteTargetData::Master,
                         gain: 100.0,
@@ -2072,6 +2085,8 @@ mod tests {
                     instrument: InstrumentData::Empty,
                     effects: Vec::new(),
                     effects_off: false,
+                    midi_effects: Vec::new(),
+                    midi_effects_off: false,
                     route_targets: vec![RouteEdgeData {
                         target: RouteTargetData::Master,
                         gain: 100.0,

@@ -64,7 +64,7 @@ impl SlimphonicApp {
                 .handle()
                 .map_or_else(|| track.name.clone(), |handle| handle.display_name.clone());
             note(&name, hard);
-            for slot in track.track.effects.snapshot() {
+            for slot in track.track.effect_slots() {
                 note(
                     &slot.display_name,
                     slot.set_render_offline(offline, heartbeat),
@@ -128,7 +128,7 @@ impl SlimphonicApp {
                         .map_or_else(|| track.name.clone(), |handle| handle.display_name.clone()),
                 );
             }
-            for slot in track.track.effects.snapshot() {
+            for slot in track.track.effect_slots() {
                 slot_pending(&mut names, &slot);
             }
         }

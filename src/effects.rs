@@ -66,6 +66,20 @@ pub enum SlotInput {
     Midi,
 }
 
+/// What a chain's slots are, whatever the plugin's format: decided by the
+/// chain a slot is loaded onto (`EffectChain::role`), and handed to the
+/// format's load, which sets the plugin up for it (VST3 switches its event
+/// output on for `Midi`; CLAP and LADSPA load the same either way).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EffectRole {
+    /// A track's or Master's audio effect chain.
+    #[default]
+    Audio,
+    /// A track's MIDI effects chain: the plugin's notes are what counts;
+    /// it may have no audio output, and has no sidechain or MIDI source.
+    Midi,
+}
+
 impl Default for SlotSource {
     fn default() -> Self {
         Self::new()
@@ -1714,6 +1728,8 @@ mod spectrum_tap_tests {
 ///   Every GUI read goes through `snapshot`, so no GUI read, and no
 ///   plugin instantiation or teardown, ever holds the audio thread's lock.
 pub struct EffectChain {
+    /// What its slots are loaded as.
+    role: EffectRole,
     slots: AudioMutex<Vec<Arc<EffectSlot>>>,
     gui_slots: Mutex<Vec<Arc<EffectSlot>>>,
     /// The last sum `total_latency_samples` computed, for a block in which
@@ -1772,8 +1788,14 @@ impl InputLateness {
 }
 
 impl EffectChain {
+    /// An audio effect chain.
     pub fn new() -> Self {
+        Self::with_role(EffectRole::Audio)
+    }
+
+    pub fn with_role(role: EffectRole) -> Self {
         Self {
+            role,
             slots: AudioMutex::new(Vec::new()),
             gui_slots: Mutex::new(Vec::new()),
             last_total_latency: AtomicU32::new(0),
@@ -1782,6 +1804,23 @@ impl EffectChain {
             reset_pending: AtomicBool::new(false),
             sidechain_misaligned_blocks: AtomicU64::new(0),
         }
+    }
+
+    /// What this chain's slots are loaded as.
+    pub fn role(&self) -> EffectRole {
+        self.role
+    }
+
+    /// The slot `slot_id`, as the GUI last edited the chain.
+    pub fn find(&self, slot_id: u64) -> Option<Arc<EffectSlot>> {
+        self.with_slots(|slots| slots.iter().find(|s| s.id == slot_id).cloned())
+    }
+
+    /// Audio thread: `f` on the slot `slot_id` if the chain has it and is
+    /// not busy (`try_lock`); borrows, never clones an `Arc`.
+    pub fn with_audio_slot<R>(&self, slot_id: u64, f: impl FnOnce(&EffectSlot) -> R) -> Option<R> {
+        let slots = self.slots.try_lock_audio().ok()?;
+        slots.iter().find(|s| s.id == slot_id).map(|slot| f(slot))
     }
 
     /// GUI: turns the whole chain on or off; turning it on makes the audio
@@ -1978,6 +2017,16 @@ impl EffectChain {
                 slot.deliver_pending_params();
             }
         }
+    }
+
+    /// Audio thread, once per block, for a chain no stage processes (a
+    /// track's MIDI effects chain, until the note stage runs it): a pending
+    /// panic resets its slots and their pending parameter values go out,
+    /// which also acknowledges a restart's suspend request, so a slot there
+    /// follows edits and restarts. `try_lock` only, allocates nothing.
+    pub fn idle_block(&self, panic_generation: u64) {
+        self.apply_panic(panic_generation);
+        self.deliver_pending_params();
     }
 
     /// Calls `f` with every track id some slot uses as its sidechain

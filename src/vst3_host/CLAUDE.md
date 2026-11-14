@@ -16,7 +16,7 @@ shared run loop and fd waker are described with CLAP in
 | `vst3_host/bus_tests.rs` | Test-only: the bus model against the fake plugin with configurable buses. |
 | `vst3_host/editor_tests.rs` | Test-only: the editor view's size, display scale, focus and keys against the fake plugin's view. |
 | `vst3_host/effect_notes_tests.rs` | Test-only: notes into a VST3 effect with an event input and back out of one loaded as a MIDI effect, against the fake plugin; the ignored bus-layout printer for a real `.vst3`. |
-| `vst3_host/effect.rs` | `Vst3Effect`, the audio half of a hosted VST3 effect, and `instantiate` / `instantiate_as` (`Vst3EffectRole`: audio or MIDI effect). |
+| `vst3_host/effect.rs` | `Vst3Effect`, the audio half of a hosted VST3 effect, and `instantiate_as` (`effects::EffectRole`: audio or MIDI effect). |
 | `vst3_host/fake_plugin.rs` | Test-only: a VST3 plugin written in the test (combined or split, call log, failure injection), loaded via `load_from_factory`. |
 | `vst3_host/gui.rs` | `Vst3Gui`, the main-thread half: controller, view, and VST3's param adoption rule (`reconcile_with_controller`). |
 | `vst3_host/host_object_tests.rs` | Test-only: every host-implemented COM object exercised through its real vtable, with no plugin installed. |
@@ -312,7 +312,7 @@ XT Effects).
   keeps it awake. Format-neutral part: `docs/plugin-hosting.md`, "Notes
   into an effect".
 - **Notes out of a MIDI effect.** Loaded as a MIDI effect (`instantiate_as` with
-  `Vst3EffectRole::Midi`, `BusKind::MidiEffect`; the MIDI chain's load sets it), a plugin may
+  `EffectRole::Midi`, `BusKind::MidiEffect`; the MIDI chain's load sets it), a plugin may
   have no audio output (the buffer is then left as it was) and its event output 0 is
   switched on (`BusPlan::event_out_on`, `has_note_output`); an instrument or audio effect
   keeps event output off and `outputEvents` null. `process` hands such a plugin a

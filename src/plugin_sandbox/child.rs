@@ -382,7 +382,8 @@ fn instantiate_effect(
     if let Some(fake) = super::gui_tests::fake_with_gui(source) {
         return Ok(fake);
     }
-    source.instantiate_effect(name, rate, state)
+    // The wire does not carry the slot's role yet: every effect loads as an audio effect.
+    source.instantiate_effect(name, rate, state, crate::effects::EffectRole::Audio)
 }
 
 /// Sends the notes the plugin behind `readouts` sends to the app through `wire`, each stamped

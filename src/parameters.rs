@@ -213,7 +213,7 @@ pub(crate) fn list_parameters(
             );
         }
         {
-            let slots = track.track.effects.snapshot();
+            let slots = track.track.effect_slots();
             for slot in slots.iter() {
                 push_plugin_params(
                     &mut params,
@@ -367,7 +367,8 @@ pub(crate) fn control_of(
         }
         ParameterOwner::TrackEffect(track_id, slot_id) => {
             let track = tracks.iter().find(|t| t.id == track_id)?;
-            in_slot(&track.track.effects.snapshot(), slot_id)
+            let slot = track.track.find_effect_slot(slot_id)?;
+            slot.controls.get(index).cloned()
         }
         ParameterOwner::MasterEffect(slot_id) => in_slot(&master_effects?.snapshot(), slot_id),
     }
@@ -391,7 +392,7 @@ pub(crate) fn for_each_control(
         if let InstrumentSlot::Plugin(handle) = &track.slot {
             handle.controls.iter().for_each(&mut f);
         }
-        for slot in track.track.effects.snapshot().iter() {
+        for slot in track.track.effect_slots().iter() {
             slot.controls.iter().for_each(&mut f);
         }
     }
@@ -456,7 +457,7 @@ pub(crate) fn resolve_control_touch(
             }
         }
         {
-            let slots = track.track.effects.snapshot();
+            let slots = track.track.effect_slots();
             for slot in slots.iter() {
                 if let Some((index, ctl)) = slot
                     .controls

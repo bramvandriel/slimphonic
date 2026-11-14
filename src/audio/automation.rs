@@ -229,12 +229,8 @@ fn with_target(
         // A track's insert slot.
         crate::parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
             if let Some(handle) = tracks.iter().find(|t| t.id() == track_id) {
-                if let Ok(slots) = handle.effects.try_audio_slots() {
-                    if let Some(ctl) = slots
-                        .iter()
-                        .find(|s| s.id == slot_id)
-                        .and_then(|slot| slot.controls.get(index))
-                    {
+                handle.with_audio_effect_slot(slot_id, |slot| {
+                    if let Some(ctl) = slot.controls.get(index) {
                         f(TargetCell {
                             value: &ctl.value,
                             heard: &ctl.heard,
@@ -243,7 +239,7 @@ fn with_target(
                             override_epoch: &ctl.override_epoch,
                         });
                     }
-                }
+                });
             }
         }
         // A Master insert slot.

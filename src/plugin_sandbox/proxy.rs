@@ -40,6 +40,8 @@ pub(super) fn instantiate_effect(
     display_name: &str,
     sample_rate: u32,
     state: Option<&SavedPluginState>,
+    // Not sent yet: the child loads every effect in the audio role until the wire carries it.
+    _role: crate::effects::EffectRole,
     stream_block: Option<u32>,
 ) -> Result<Instantiated<Box<dyn Effect>>, String> {
     let kind = PluginKind::Effect;

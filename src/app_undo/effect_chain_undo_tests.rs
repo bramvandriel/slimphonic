@@ -173,7 +173,8 @@ fn removing_an_effect_undoes_with_its_whole_state() {
             .iter()
             .find(|t| t.id == track_id)
             .unwrap()
-            .effects
+            .chains[0]
+            .slots
             .iter()
             .map(|e| e.removed.is_some())
             .collect();

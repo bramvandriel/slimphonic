@@ -248,10 +248,8 @@ struct TrackSnap {
     /// `restore_snapshot`), never on every checkpoint: a synth's state can be
     /// large. A kept instrument loads it back too.
     instrument_state: Option<SavedPluginState>,
-    /// Its effect chain, in order.
-    effects: Vec<EffectSnap>,
-    /// Its chain's power switch.
-    effects_on: bool,
+    /// Its effect chains, in `TrackHandle::effect_chains`' order (audio, MIDI).
+    chains: [ChainSnap; 2],
     /// The Groovebox's pattern (a few KB, cloned every checkpoint).
     groovebox: Option<crate::midi_generator::groovebox::Groovebox>,
     /// The freeze; its decoded buffer stays in the app's cache while this
@@ -355,6 +353,24 @@ fn snapshot_chain(chain: &crate::effects::EffectChain) -> Vec<EffectSnap> {
     chain.with_slots(|slots| slots.iter().map(|slot| EffectSnap::of(slot)).collect())
 }
 
+/// One of a track's effect chains at a checkpoint: its slots in order and
+/// its power switch.
+struct ChainSnap {
+    role: crate::effects::EffectRole,
+    slots: Vec<EffectSnap>,
+    on: bool,
+}
+
+impl ChainSnap {
+    fn of(chain: &crate::effects::EffectChain) -> Self {
+        ChainSnap {
+            role: chain.role(),
+            slots: snapshot_chain(chain),
+            on: chain.is_enabled(),
+        }
+    }
+}
+
 enum SlotSnap {
     Empty,
     Plugin {
@@ -371,15 +387,22 @@ enum SlotSnap {
 }
 
 impl AppSnapshot {
+    /// Track chain `id` as this checkpoint has it; `None` for Master's.
+    fn track_chain_mut(&mut self, id: crate::EffectChainId) -> Option<&mut ChainSnap> {
+        let track = id.track_id()?;
+        self.tracks
+            .iter_mut()
+            .find(|t| t.id == track)?
+            .chains
+            .iter_mut()
+            .find(|c| c.role == id.role())
+    }
+
     /// Chain `id` as this checkpoint has it.
     fn chain_mut(&mut self, id: crate::EffectChainId) -> Option<&mut Vec<EffectSnap>> {
         match id {
             crate::EffectChainId::Master => Some(&mut self.master_effects),
-            crate::EffectChainId::Track(track) => self
-                .tracks
-                .iter_mut()
-                .find(|t| t.id == track)
-                .map(|t| &mut t.effects),
+            _ => self.track_chain_mut(id).map(|c| &mut c.slots),
         }
     }
 
@@ -387,7 +410,11 @@ impl AppSnapshot {
     fn effect_entry_mut(&mut self, id: u64) -> Option<&mut EffectSnap> {
         self.master_effects
             .iter_mut()
-            .chain(self.tracks.iter_mut().flat_map(|t| t.effects.iter_mut()))
+            .chain(
+                self.tracks
+                    .iter_mut()
+                    .flat_map(|t| t.chains.iter_mut().flat_map(|c| c.slots.iter_mut())),
+            )
             .find(|e| e.id == id)
     }
 
@@ -488,8 +515,7 @@ impl SlimphonicApp {
                     latency_trim: c.latency_trim,
                     latency_measured_for: c.latency_measured_for,
                     instrument_state: None,
-                    effects: snapshot_chain(&c.track.effects),
-                    effects_on: c.track.effects.is_enabled(),
+                    chains: c.track.effect_chains().map(ChainSnap::of),
                     groovebox: c.groovebox.clone(),
                     frozen: c.frozen.clone(),
                 })
@@ -674,9 +700,9 @@ impl SlimphonicApp {
             EffectStep::ChainPower(crate::EffectChainId::Master, before) => {
                 snap.master_effects_on = before
             }
-            EffectStep::ChainPower(crate::EffectChainId::Track(id), before) => {
-                if let Some(t) = snap.tracks.iter_mut().find(|t| t.id == id) {
-                    t.effects_on = before;
+            EffectStep::ChainPower(id, before) => {
+                if let Some(chain) = snap.track_chain_mut(id) {
+                    chain.on = before;
                 }
             }
             EffectStep::Bypass(slot, before) => {
@@ -834,7 +860,7 @@ impl SlimphonicApp {
                     }
                     slots.push(slot.clone());
                 }
-                None => slots.push(self.restore_effect_slot(entry.into_restored())),
+                None => slots.push(self.restore_effect_slot(entry.into_restored(), chain.role())),
             }
         }
         let unchanged =
@@ -995,8 +1021,8 @@ impl SlimphonicApp {
         // (track index, slot to instantiate, its saved state), loaded once
         // `self.tracks` is back in place.
         let mut pending_loads: Vec<(usize, SlotSnap, Option<SavedPluginState>)> = Vec::new();
-        // (track index, its chain), restored once the instruments are.
-        let mut pending_chains: Vec<(usize, Vec<EffectSnap>, bool)> = Vec::new();
+        // (track index, its chains), restored once the instruments are.
+        let mut pending_chains: Vec<(usize, [ChainSnap; 2])> = Vec::new();
         let mut tracks: Vec<Track> = Vec::with_capacity(snapshot.tracks.len());
         for cs in snapshot.tracks {
             max_id = max_id.max(cs.id + 1);
@@ -1088,7 +1114,7 @@ impl SlimphonicApp {
             track.latency_measured_for = cs.latency_measured_for;
             track.groovebox = cs.groovebox;
             track.frozen = cs.frozen;
-            pending_chains.push((idx, cs.effects, cs.effects_on));
+            pending_chains.push((idx, cs.chains));
             tracks.push(track);
         }
         self.tracks = tracks;
@@ -1108,12 +1134,15 @@ impl SlimphonicApp {
                 self.any_gui_destroyed_at = Some(self.ui_time);
             }
             track.close_editor();
-            for slot in track.track.effects.snapshot().iter() {
-                removed_effects.push((track.id, slot.id, self.capture_effect(slot)));
-                if slot.embedded_gui.lock_ignore_poison().is_some() {
-                    self.any_gui_destroyed_at = Some(self.ui_time);
+            for chain in track.track.effect_chains() {
+                let chain_id = crate::EffectChainId::track(track.id, chain.role());
+                for slot in chain.snapshot().iter() {
+                    removed_effects.push((chain_id, slot.id, self.capture_effect(slot)));
+                    if slot.embedded_gui.lock_ignore_poison().is_some() {
+                        self.any_gui_destroyed_at = Some(self.ui_time);
+                    }
+                    slot.close_editor();
                 }
-                slot.close_editor();
             }
             self.release_detached_track_input(&mut track);
             for name in self.disconnect_slot_sources_from(track.id) {
@@ -1123,9 +1152,9 @@ impl SlimphonicApp {
             }
             self.retired_tracks.push(track);
         }
-        for (track, slot, removed) in removed_effects {
+        for (chain, slot, removed) in removed_effects {
             if let Some(entry) = outgoing
-                .chain_mut(crate::EffectChainId::Track(track))
+                .chain_mut(chain)
                 .and_then(|slots| slots.iter_mut().find(|e| e.id == slot))
             {
                 entry.removed = Some(removed);
@@ -1187,11 +1216,14 @@ impl SlimphonicApp {
             }
         }
 
-        for (idx, effects, on) in pending_chains {
+        for (idx, chains) in pending_chains {
             let (id, handle) = (self.tracks[idx].id, self.tracks[idx].track.clone());
-            handle.effects.set_enabled(on);
-            let outgoing = outgoing.chain_mut(crate::EffectChainId::Track(id));
-            self.restore_chain(&handle.effects, effects, outgoing);
+            for snap in chains {
+                let chain = handle.effect_chain(snap.role);
+                chain.set_enabled(snap.on);
+                let outgoing = outgoing.chain_mut(crate::EffectChainId::track(id, snap.role));
+                self.restore_chain(chain, snap.slots, outgoing);
+            }
         }
         if let Some(master) = self.audio.as_ref().map(|a| a.master_effects.clone()) {
             master.set_enabled(snapshot.master_effects_on);
@@ -1423,7 +1455,9 @@ impl SlimphonicApp {
                 track.track.instrument_state_dirty_epoch(),
                 &skip,
             );
-            chain_fingerprint(hasher, &track.track.effects, true, &skip);
+            for chain in track.track.effect_chains() {
+                chain_fingerprint(hasher, chain, true, &skip);
+            }
         }
         if let Some(audio) = &self.audio {
             chain_fingerprint(hasher, &audio.master_effects, true, &skip);
@@ -2613,8 +2647,7 @@ mod track_view_undo_tests {
             latency_trim: _,
             latency_measured_for: _,
             instrument_state: _,
-            effects: _,
-            effects_on: _,
+            chains: _,
             groovebox: _,
             frozen: _,
         } = snap;

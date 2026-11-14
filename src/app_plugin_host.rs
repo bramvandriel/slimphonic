@@ -154,12 +154,13 @@ const MASTER_TRACK_NAME: &str = "Master";
 impl SlimphonicApp {
     /// Whether any track or the Master chain hosts a plugin (lock-free).
     pub(crate) fn hosts_any_plugin(&self) -> bool {
-        self.tracks.iter().any(|t| {
-            !matches!(t.slot, InstrumentSlot::Empty) || !t.track.effects.snapshot().is_empty()
-        }) || self
-            .audio
-            .as_ref()
-            .is_some_and(|audio| !audio.master_effects.snapshot().is_empty())
+        self.tracks
+            .iter()
+            .any(|t| !matches!(t.slot, InstrumentSlot::Empty) || !t.track.effect_slots().is_empty())
+            || self
+                .audio
+                .as_ref()
+                .is_some_and(|audio| !audio.master_effects.snapshot().is_empty())
     }
 
     /// Once per frame: what each hosted plugin asked the main thread for,
@@ -202,7 +203,7 @@ impl SlimphonicApp {
                     restarts.push((name.to_string(), report, false));
                 }
             }
-            for slot in track.track.effects.snapshot() {
+            for slot in track.track.effect_slots() {
                 service_slot(&slot, heartbeat, dropouts, &mut restarts, &mut failures);
             }
         }
@@ -259,7 +260,7 @@ impl SlimphonicApp {
             slot.with_clap_main_thread(|main| main.retire_unseen_mini_curve(pass));
         };
         for track in &self.tracks {
-            for slot in track.track.effects.snapshot() {
+            for slot in track.track.effect_slots() {
                 retire(&slot);
             }
         }
@@ -318,7 +319,7 @@ impl SlimphonicApp {
             track
                 .track
                 .with_native_gui_mut(|gui| gui.set_track_info(&info));
-            for slot in track.track.effects.snapshot() {
+            for slot in track.track.effect_slots() {
                 slot.with_native_gui_mut(|gui| gui.set_track_info(&info));
             }
         }
@@ -369,7 +370,7 @@ impl SlimphonicApp {
                     .track
                     .with_clap_main_thread(|main| main.sync_automation_indications(&wanted));
             }
-            for slot in track.track.effects.snapshot() {
+            for slot in track.track.effect_slots() {
                 let wanted = sync(
                     ParameterOwner::TrackEffect(track.id, slot.id),
                     &slot.controls,

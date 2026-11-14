@@ -317,7 +317,10 @@ fn prints_the_bus_layout_of_the_vst3_named_by_the_environment() {
                 "[layout] class {:?} (sub-categories {:?}, scanned as instrument: {})",
                 info.name, info.sub_categories, info.is_instrument
             );
-            for role in [Vst3EffectRole::Midi, Vst3EffectRole::Audio] {
+            for role in [
+                crate::effects::EffectRole::Midi,
+                crate::effects::EffectRole::Audio,
+            ] {
                 match instantiate_as(info, 48_000, 512, None, role) {
                     Ok((mut effect, _controls)) => {
                         let effect = effect

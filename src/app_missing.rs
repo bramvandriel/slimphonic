@@ -29,12 +29,7 @@ impl MissingTarget {
     fn owner(self) -> ParameterOwner {
         match self {
             MissingTarget::Instrument(track) => ParameterOwner::Instrument(track),
-            MissingTarget::Effect(EffectChainId::Track(track), slot) => {
-                ParameterOwner::TrackEffect(track, slot)
-            }
-            MissingTarget::Effect(EffectChainId::Master, slot) => {
-                ParameterOwner::MasterEffect(slot)
-            }
+            MissingTarget::Effect(chain, slot) => chain.slot_owner(slot),
         }
     }
 }
@@ -100,15 +95,16 @@ impl SlimphonicApp {
             if track.slot.missing().is_some() {
                 out.push(MissingTarget::Instrument(track.id));
             }
-            out.extend(
-                track
-                    .track
-                    .effects
-                    .snapshot()
-                    .iter()
-                    .filter(|s| s.missing.is_some())
-                    .map(|s| MissingTarget::Effect(EffectChainId::Track(track.id), s.id)),
-            );
+            for chain in track.track.effect_chains() {
+                let id = EffectChainId::track(track.id, chain.role());
+                out.extend(
+                    chain
+                        .snapshot()
+                        .iter()
+                        .filter(|s| s.missing.is_some())
+                        .map(|s| MissingTarget::Effect(id, s.id)),
+                );
+            }
         }
         if let Some(audio) = &self.audio {
             out.extend(
@@ -303,10 +299,11 @@ impl SlimphonicApp {
             state: missing.saved.state.clone(),
             missing: None,
         };
+        let role = chain_id.role();
         let new = if keep_placeholder {
-            self.restore_effect_slot(restored)
+            self.restore_effect_slot(restored, role)
         } else {
-            self.rebuild_effect_slot(&restored)?
+            self.rebuild_effect_slot(&restored, role)?
         };
         self.swap_effect_slot(chain_id, &old, new);
         Ok(())
@@ -327,7 +324,7 @@ impl SlimphonicApp {
         *new.wrapper_tab.lock_ignore_poison() = *old.wrapper_tab.lock_ignore_poison();
         old.close_editor();
         new.show_editor.store(editor_was_open, Ordering::Relaxed);
-        if let crate::app_tracks::EffectChainRef::Track(track) = &chain {
+        if let Some(track) = chain.track() {
             Self::keep_for_incoming(track, &new.source, &self.web_catalog.prefs);
         }
         let old_id = old.id;
@@ -466,16 +463,15 @@ impl SlimphonicApp {
                     .and_then(|c| c.snapshot().into_iter().find(|s| s.id == slot_id));
                 match old {
                     None => Err("the effect is gone".to_string()),
-                    Some(old) => {
-                        self.instantiate_effect_slot(&source, &name, None)
-                            .map(|(new, _)| {
-                                new.set_bypassed(old.is_bypassed());
-                                new.set_sidechain_source(old.sidechain_source());
-                                new.set_midi_source(old.midi_source());
-                                self.swap_effect_slot(chain_id, &old, new);
-                                self.plugin_removed(owner);
-                            })
-                    }
+                    Some(old) => self
+                        .instantiate_effect_slot(&source, &name, None, chain_id.role())
+                        .map(|(new, _)| {
+                            new.set_bypassed(old.is_bypassed());
+                            new.set_sidechain_source(old.sidechain_source());
+                            new.set_midi_source(old.midi_source());
+                            self.swap_effect_slot(chain_id, &old, new);
+                            self.plugin_removed(owner);
+                        }),
                 }
             }
         };

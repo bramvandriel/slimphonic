@@ -9,7 +9,7 @@ use super::{instantiate_effect, instantiate_instrument, Hosting};
 use crate::audio::{test_signal, TrackHandle};
 use crate::audio::{AudioEngine, RenderError, RenderJob, RenderedAudio, TailMode, TapPoint};
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
-use crate::effects::EffectSlot;
+use crate::effects::{EffectRole, EffectSlot};
 use crate::instrument::{Instrument, TransportInfo};
 use crate::plugin_source::PluginSource;
 use std::path::PathBuf;
@@ -70,8 +70,16 @@ fn slot_of(
     let stream_block = engine
         .buffer_size_frames
         .or(engine.observed_buffer_frames());
-    let loaded = instantiate_effect(&source, name, RATE, None, hosting, stream_block)
-        .expect("the plugin loads");
+    let loaded = instantiate_effect(
+        &source,
+        name,
+        RATE,
+        None,
+        EffectRole::Audio,
+        hosting,
+        stream_block,
+    )
+    .expect("the plugin loads");
     EffectSlot::from_parts(
         name.to_string(),
         source,

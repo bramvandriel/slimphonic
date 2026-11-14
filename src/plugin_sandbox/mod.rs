@@ -44,7 +44,7 @@ mod tests;
 
 use crate::audio::AudioBuffer;
 use crate::clap_host::ClapNoteNameEntry;
-use crate::effects::Effect;
+use crate::effects::{Effect, EffectRole};
 use crate::instrument::Instrument;
 use crate::platform::shm::SharedMemory;
 use crate::plugin_gui::PluginFailure;
@@ -120,21 +120,22 @@ pub(crate) fn hosting_for(source: &PluginSource, prefs: &PluginPrefs, policy: Po
     }
 }
 
-/// Loads `source` as an effect where `hosting` says: `PluginSource::instantiate_effect`
-/// in-process, else in a host child, its output `stream_block` frames late (the stream's block
-/// size; `None` before a stream has one).
+/// Loads `source` as an effect in `role` where `hosting` says:
+/// `PluginSource::instantiate_effect` in-process, else in a host child, its output
+/// `stream_block` frames late (the stream's block size; `None` before a stream has one).
 pub(crate) fn instantiate_effect(
     source: &PluginSource,
     display_name: &str,
     sample_rate: u32,
     state: Option<&SavedPluginState>,
+    role: EffectRole,
     hosting: Hosting,
     stream_block: Option<u32>,
 ) -> Result<Instantiated<Box<dyn Effect>>, String> {
     match hosting {
-        Hosting::InProcess => source.instantiate_effect(display_name, sample_rate, state),
+        Hosting::InProcess => source.instantiate_effect(display_name, sample_rate, state, role),
         Hosting::Sandboxed => {
-            proxy::instantiate_effect(source, display_name, sample_rate, state, stream_block)
+            proxy::instantiate_effect(source, display_name, sample_rate, state, role, stream_block)
         }
     }
 }

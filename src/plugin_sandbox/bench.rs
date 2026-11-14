@@ -417,6 +417,7 @@ pub(super) fn smoke_song() {
             file,
             48_000,
             None,
+            crate::effects::EffectRole::Audio,
             super::Hosting::Sandboxed,
             Some(SMOKE_FRAMES as u32),
         )

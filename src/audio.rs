@@ -837,7 +837,9 @@ impl AudioEngine {
         let mut refused = 0;
         for track in &tracks {
             refused += usize::from(!track.reactivate_instrument(rate));
-            refused += track.effects.reactivate_all(rate);
+            for chain in track.effect_chains() {
+                refused += chain.reactivate_all(rate);
+            }
         }
         refused + self.master_effects.reactivate_all(rate)
     }

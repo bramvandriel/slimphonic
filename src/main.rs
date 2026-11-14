@@ -692,11 +692,48 @@ pub(crate) fn piano_roll_viewport_id(clip_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("piano_roll", clip_id))
 }
 
-/// Which effect chain: a track's, by its stable id, or Master's.
+/// Which effect chain: a track's audio or MIDI effects chain, by the
+/// track's stable id, or Master's (which has no MIDI chain).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum EffectChainId {
     Track(u64),
+    TrackMidi(u64),
     Master,
+}
+
+impl EffectChainId {
+    /// Track `track`'s chain of `role`.
+    pub(crate) fn track(track: u64, role: effects::EffectRole) -> Self {
+        match role {
+            effects::EffectRole::Audio => EffectChainId::Track(track),
+            effects::EffectRole::Midi => EffectChainId::TrackMidi(track),
+        }
+    }
+
+    /// The track that owns the chain; `None` for Master.
+    pub(crate) fn track_id(self) -> Option<u64> {
+        match self {
+            EffectChainId::Track(id) | EffectChainId::TrackMidi(id) => Some(id),
+            EffectChainId::Master => None,
+        }
+    }
+
+    /// What the chain's slots are loaded as.
+    pub(crate) fn role(self) -> effects::EffectRole {
+        match self {
+            EffectChainId::TrackMidi(_) => effects::EffectRole::Midi,
+            EffectChainId::Track(_) | EffectChainId::Master => effects::EffectRole::Audio,
+        }
+    }
+
+    /// The owner automation targets and controller links name a slot of
+    /// this chain by.
+    pub(crate) fn slot_owner(self, slot_id: u64) -> parameters::ParameterOwner {
+        match self.track_id() {
+            Some(track) => parameters::ParameterOwner::TrackEffect(track, slot_id),
+            None => parameters::ParameterOwner::MasterEffect(slot_id),
+        }
+    }
 }
 
 /// One destination of a track's mixer output; `Track` names a stable id

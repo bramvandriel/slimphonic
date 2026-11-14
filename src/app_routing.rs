@@ -289,6 +289,13 @@ impl SlimphonicApp {
         owner: RouteTarget,
         source_id: u64,
     ) {
+        if self.on_midi_effects_chain(slot.id) {
+            self.status.warn(format!(
+                "{} is a MIDI effect: it takes no input from another track.",
+                slot.display_name
+            ));
+            return;
+        }
         let checkpoint = self.snapshot_tracks();
         let added = self.connect_route(source_id, owner, 0.0);
         if !self.routes_between(source_id, owner) {

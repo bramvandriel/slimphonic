@@ -76,25 +76,32 @@ impl SlimphonicApp {
     }
 
     /// The read-only notice that replaces `which` when its plugin is frozen:
-    /// a frozen track's instrument, and the effects of a track frozen with
-    /// them (a dry freeze leaves its effects live and editable).
+    /// a frozen track's instrument and MIDI effects (they play before it),
+    /// and the audio effects of a track frozen with them (a dry freeze leaves
+    /// those live and editable).
     pub(crate) fn frozen_editor_notice(&self, which: EditorWindow) -> Option<String> {
-        let (track, what) = match which {
+        let (track, what, locked) = match which {
             EditorWindow::Instrument(id) => {
-                (self.tracks.iter().find(|t| t.id == id)?, "instrument")
+                let track = self.tracks.iter().find(|t| t.id == id)?;
+                (track, "instrument", track.is_frozen())
             }
-            EditorWindow::Effect(id) => (
-                self.tracks
-                    .iter()
-                    .find(|t| t.track.effects.snapshot().iter().any(|s| s.id == id))?,
-                "effects",
-            ),
+            EditorWindow::Effect(id) => {
+                let (track, role) = self.tracks.iter().find_map(|t| {
+                    let chain = t
+                        .track
+                        .effect_chains()
+                        .into_iter()
+                        .find(|c| c.find(id).is_some())?;
+                    Some((t, chain.role()))
+                })?;
+                match role {
+                    crate::effects::EffectRole::Audio => {
+                        (track, "effects", track.is_frozen_with_effects())
+                    }
+                    crate::effects::EffectRole::Midi => (track, "MIDI effects", track.is_frozen()),
+                }
+            }
             _ => return None,
-        };
-        let locked = if what == "instrument" {
-            track.is_frozen()
-        } else {
-            track.is_frozen_with_effects()
         };
         locked.then(|| {
             format!(
@@ -505,13 +512,7 @@ impl SlimphonicApp {
                         let failure = t.track.instrument_failure()?;
                         Some(format!("{name} {}", failure.describe()))
                     })
-                    .or_else(|| {
-                        t.track
-                            .effects
-                            .snapshot()
-                            .iter()
-                            .find_map(|s| not_running(s))
-                    })
+                    .or_else(|| t.track.effect_slots().iter().find_map(|s| not_running(s)))
             });
         match refusal {
             Some(refusal) => {
@@ -1344,7 +1345,11 @@ impl SlimphonicApp {
             },
             song_end: self.song_length_beats().to_bits() as u64,
             content: hashed(|h| self.hash_track_content(track, h)),
-            instrument: hashed(|h| Self::hash_instrument(track, h, &automated)),
+            // The MIDI effects play before the instrument, so they shape the dry tap too.
+            instrument: hashed(|h| {
+                Self::hash_instrument(track, h, &automated);
+                chain_fingerprint(h, &track.track.midi_effects, true, &automated);
+            }),
             automation: hashed(|h| self.hash_aimed_automation(id, wet, h)),
             chain: if wet {
                 hashed(|h| chain_fingerprint(h, &track.track.effects, false, &automated))
@@ -1504,9 +1509,15 @@ impl SlimphonicApp {
         );
     }
 
-    /// The Automation tracks' clips whose targets name `id`'s instrument (and,
-    /// wet, its effects), with the clips' points.
+    /// The Automation tracks' clips whose targets name `id`'s instrument or
+    /// MIDI effects (and, wet, its audio effects), with the clips' points.
     fn hash_aimed_automation(&self, id: u64, wet: bool, h: &mut DefaultHasher) {
+        let midi_chain = self
+            .tracks
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| &t.track.midi_effects);
+        let on_midi_chain = |slot: u64| midi_chain.is_some_and(|c| c.find(slot).is_some());
         for lane in self
             .tracks
             .iter()
@@ -1519,7 +1530,9 @@ impl SlimphonicApp {
                     let ParameterId::PluginParam(owner, _) = t;
                     match owner {
                         ParameterOwner::Instrument(t) => *t == id,
-                        ParameterOwner::TrackEffect(t, _) => wet && *t == id,
+                        ParameterOwner::TrackEffect(t, slot) => {
+                            *t == id && (wet || on_midi_chain(*slot))
+                        }
                         _ => false,
                     }
                 })

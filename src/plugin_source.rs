@@ -261,15 +261,17 @@ impl PluginSource {
         }
     }
 
-    /// Loads the plugin as an effect at `sample_rate`, restoring `state`
-    /// where the format restores one: VST3 inside its bring-up (before
-    /// `setupProcessing`, as the spec orders it), CLAP on the main-thread
-    /// half before the audio half is handed over.
+    /// Loads the plugin as an effect in `role` at `sample_rate`, restoring
+    /// `state` where the format restores one: VST3 inside its bring-up
+    /// (before `setupProcessing`, as the spec orders it), CLAP on the
+    /// main-thread half before the audio half is handed over. Only VST3
+    /// loads differently by role (its event output); CLAP and LADSPA ignore it.
     pub fn instantiate_effect(
         &self,
         display_name: &str,
         sample_rate: u32,
         state: Option<&SavedPluginState>,
+        role: crate::effects::EffectRole,
     ) -> Result<Instantiated<Box<dyn Effect>>, String> {
         match self {
             PluginSource::Ladspa { path, index } => {
@@ -308,8 +310,13 @@ impl PluginSource {
             PluginSource::Vst3 { so_path, class_id } => {
                 let info = vst3_info(so_path, *class_id, display_name, false);
                 let vst3_state = vst3_state(state);
-                let (mut plugin, controls) =
-                    vst3_host::instantiate(&info, sample_rate, MAX_BLOCK_FRAMES, vst3_state)?;
+                let (mut plugin, controls) = vst3_host::instantiate_as(
+                    &info,
+                    sample_rate,
+                    MAX_BLOCK_FRAMES,
+                    vst3_state,
+                    role,
+                )?;
                 let refused = plugin
                     .as_any_mut()
                     .downcast_mut::<vst3_host::Vst3Effect>()

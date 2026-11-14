@@ -122,6 +122,7 @@ Paths are relative to `src/`.
 | `app_tracks/instrument_swap_editor_tests.rs` | Test-only: editors across an instrument swap. |
 | `app_tracks/multi_track_tests.rs` | Test-only: operations over several selected tracks. |
 | `app_tracks/threads_setting_tests.rs` | Test-only: the Threads setting. |
+| `app_tracks/midi_effects_chain_tests.rs` | Test-only: a track's MIDI effects chain through save and reopen, undo, missing plugins, restarts, automation targets, the freeze digest, the VST3 role and its refused sources. |
 | `app_transport.rs` | The song transport: play/pause, stop, the audio-callback watchdog, song and loop-length helpers. |
 | `app_undo.rs` | App-level undo/redo: the snapshot types and the snapshot, push and restore machinery. |
 | `app_undo/effect_chain_undo_tests.rs` | Test-only: effect-chain add, remove and reorder as undo steps, on a track and on Master. |

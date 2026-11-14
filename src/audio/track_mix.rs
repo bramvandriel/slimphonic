@@ -286,6 +286,8 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
     }
     track.effects.apply_panic(panic_generation);
+    // Every block, muted or frozen or not: nothing processes this chain yet.
+    track.midi_effects.idle_block(panic_generation);
     // A map installed since this track last ran moves its frozen note-off deadlines onto the
     // new map. Before the muted return, so a track skipped for any reason catches up.
     let applied = track.map_generation_applied.load(Ordering::Relaxed);

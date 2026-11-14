@@ -290,7 +290,7 @@ fn picking_a_source_in_the_editor_bar_sets_it_and_master_lists_tracks_routed_to_
             120.0,
             crate::span_edit::SnapGrid::new(4, crate::time_signature::TimeSignature::COMMON),
             None,
-            owner,
+            Some(owner),
             effect_owner_accent(None, &ctx.global_style().visuals),
             &picks,
             &mut placements,
