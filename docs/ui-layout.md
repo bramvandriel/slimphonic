@@ -671,8 +671,8 @@ notes skip the track's MIDI effects.
 
 **The played view** (`piano_roll/played_view.rs`, on for a new clip, view state only): while it
 is on and the panel changes notes, each note's outline stays where it is written and its fill
-moves to where and how it plays (start, length, velocity); a thin line joins the outline's start
-to a fill that left it. A note Chance skipped (or a tone the Arp never plays at its own octave) is
+moves to where and how it plays (start, length, velocity). A note Chance skipped (or a tone the
+Arp never plays at its own octave) is
 its outline alone; a note the panel added (an Arp step beyond a tone's first, a grace note) is a
 fill alone at half opacity, under the written notes. The hover names a played pan or tuning that
 differs from the written one. Clicks and drags edit the outline: hit-testing never reads the

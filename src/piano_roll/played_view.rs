@@ -8,30 +8,12 @@ use crate::midi_clip::{ExpressionValues, MidiNote};
 use crate::midi_performance::PlayedNote;
 use eframe::egui;
 
-/// Where one note's fill goes and the line joining it to its outline.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct NoteShapes {
-    pub(super) fill: egui::Rect,
-    /// From the outline's start to the fill's, along the row's middle; only when they differ.
-    pub(super) join: Option<[egui::Pos2; 2]>,
-}
-
-/// The shapes of a note written at `outline` that plays from x `played.0` to `played.1`
-/// (`None`: as written, the fill is the outline).
-pub(super) fn note_shapes(outline: egui::Rect, played: Option<(f32, f32)>) -> NoteShapes {
-    let Some((left, right)) = played else {
-        return NoteShapes {
-            fill: outline,
-            join: None,
-        };
-    };
-    let fill = egui::Rect::from_x_y_ranges(left..=right, outline.y_range());
-    // Under half a pixel apart the two starts look as one.
-    let join = ((left - outline.left()).abs() >= 0.5).then(|| {
-        let y = outline.center().y;
-        [egui::pos2(outline.left(), y), egui::pos2(left, y)]
-    });
-    NoteShapes { fill, join }
+/// Where the fill of a note written at `outline` goes when it plays from x `played.0` to
+/// `played.1` (`None`: as written, the fill is the outline).
+pub(super) fn played_fill(outline: egui::Rect, played: Option<(f32, f32)>) -> egui::Rect {
+    played.map_or(outline, |(left, right)| {
+        egui::Rect::from_x_y_ranges(left..=right, outline.y_range())
+    })
 }
 
 /// How much of a written note's fill an added note's keeps.

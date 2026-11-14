@@ -1431,7 +1431,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         let r = note_rect(n);
         // The outline stays where the note is written, the fill goes where it plays.
         let played_note = played.and_then(|p| p.get(&n.id));
-        let shapes = played_view::note_shapes(
+        let fill = played_view::played_fill(
             r,
             played_note.map(|p| {
                 (
@@ -1440,7 +1440,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 )
             }),
         );
-        if !r.union(shapes.fill).intersects(visible) {
+        if !r.union(fill).intersects(visible) {
             continue; // fully outside the visible window
         }
         let velocity = played_note.map_or(n.velocity, |p| p.velocity);
@@ -1448,19 +1448,13 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         // A note Chance skipped is its outline alone: it does not play.
         if !played.is_some_and(|p| p.is_skipped(&n.id)) {
             let start = played_note.map_or(n.start_beat, |p| p.start);
-            grid_painter.rect_filled(shapes.fill, 2.0, note_fill(n.note, velocity, start));
+            grid_painter.rect_filled(fill, 2.0, note_fill(n.note, velocity, start));
         }
         let stroke_color = if selected {
             crate::theme::palette().selection_stroke
         } else {
             accent
         };
-        if let Some(join) = shapes.join {
-            grid_painter.line_segment(
-                join,
-                egui::Stroke::new(crate::theme::BORDER_WIDTH, stroke_color), // line, not a border: outline to fill
-            );
-        }
         grid_painter.rect_stroke(
             r,
             2.0,

@@ -379,27 +379,15 @@ fn with_the_played_view_on_a_click_selects_a_moved_note_by_its_outline_only() {
 }
 
 #[test]
-fn a_moved_notes_fill_is_where_it_plays_its_outline_where_it_is_written_and_a_line_joins_them() {
+fn a_moved_notes_fill_is_where_it_plays_and_its_outline_where_it_is_written() {
     let outline = egui::Rect::from_min_max(egui::pos2(100.0, 50.0), egui::pos2(140.0, 60.0));
-    let as_written = played_view::note_shapes(outline, None);
-    assert_eq!((as_written.fill, as_written.join), (outline, None));
-
-    let moved = played_view::note_shapes(outline, Some((120.0, 150.0)));
+    assert_eq!(played_view::played_fill(outline, None), outline);
     assert_eq!(
-        moved.fill,
+        played_view::played_fill(outline, Some((120.0, 150.0))),
         egui::Rect::from_min_max(egui::pos2(120.0, 50.0), egui::pos2(150.0, 60.0))
     );
-    assert_eq!(
-        moved.join,
-        Some([egui::pos2(100.0, 55.0), egui::pos2(120.0, 55.0)])
-    );
-
-    let longer = played_view::note_shapes(outline, Some((100.0, 160.0)));
-    assert_eq!(longer.fill.x_range(), egui::Rangef::new(100.0, 160.0));
-    assert_eq!(
-        longer.join, None,
-        "a fill that starts with its outline needs no line"
-    );
+    let longer = played_view::played_fill(outline, Some((100.0, 160.0)));
+    assert_eq!(longer.x_range(), egui::Rangef::new(100.0, 160.0));
 }
 
 #[test]
