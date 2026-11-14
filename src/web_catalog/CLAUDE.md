@@ -172,8 +172,8 @@ RWRyOC7V8ljCl6LjPEZvukjQk44YosUwsiTvHoJGaD8xVPvOJPII78/b`, then commit and push 
 and `linux.json.minisig` in one commit (a `linux.json` whose signature is for other bytes is
 refused, with a Status bar line, by every app that checks before the pair is complete). Bump `generated_at` (a date): an
 equal one counts as up to date. Copy `linux.json` into this repo's `catalog/` as before: it
-is the embedded fallback. A manifest using a kind or field an older app does not parse (`midi-effect` needs 0.7.2,
-`gitlab-asset` 0.7.3) raises `min_app_version` (the generator's `MIN_APP_VERSION`) and the app's version with it.
+is the embedded fallback. A manifest using a kind or field an older app does not parse (`midi-effect` and
+`gitlab-asset` need 0.7.2) raises `min_app_version` (the generator's `MIN_APP_VERSION`) and the app's version with it.
 
 `catalog/linux.json` is the vendored manifest (63 entries, 28 editor's
 picks; 13 entries free closed source; two `midi-effect`s, TeAr (CLAP only) and LibreArp (VST3

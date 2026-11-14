@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated_at": "2026-11-14",
-  "min_app_version": "0.7.3",
+  "min_app_version": "0.7.2",
   "plugins": [
     {
       "catalog_id": "surge-xt",
