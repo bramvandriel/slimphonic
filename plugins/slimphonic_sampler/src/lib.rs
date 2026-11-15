@@ -35,6 +35,7 @@ mod regions;
 mod render;
 mod sample_source;
 mod sample_swap;
+mod slices;
 mod state;
 mod voice_info;
 
@@ -49,6 +50,7 @@ use rt_handoff::Mailbox;
 use sample_asset::SampleAsset;
 use sample_source::{build_default_tone_asset, DEFAULT_TONE_SAMPLE_RATE};
 use sample_swap::{new_voice_pool, SamplerSwap};
+use slices::{SliceMain, SAMPLER_SLICES_EXT};
 use state::STATE_EXT;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
@@ -75,6 +77,8 @@ struct Shared {
     /// The path last loaded, persisted by `clap.state`; `None` while
     /// playing the default tone or raw PCM. Main thread only.
     sample_path: Mutex<Option<String>>,
+    /// The slice table and what goes with it. Main thread only.
+    slices: Mutex<SliceMain>,
     swap: Mailbox<SamplerSwap>,
     /// Main thread only: the last generation handed out.
     next_generation: AtomicU64,
@@ -208,6 +212,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             params: Params::new(),
             sample_rate_bits: AtomicU64::new(sample_rate.to_bits()),
             sample_path: Mutex::new(None),
+            slices: Mutex::new(SliceMain::default()),
             swap: Mailbox::new(),
             next_generation: AtomicU64::new(0),
             host: AtomicPtr::new(host as *mut ClapHost),
@@ -513,6 +518,7 @@ unsafe extern "C" fn plugin_get_extension(
             (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
             (CLAP_EXT_STATE, ext(&STATE_EXT)),
             (CLAP_EXT_SAMPLER_PLAYHEAD, ext(&SAMPLER_PLAYHEAD_EXT)),
+            (CLAP_EXT_SAMPLER_SLICES, ext(&SAMPLER_SLICES_EXT)),
         ],
     )
 }
@@ -571,6 +577,8 @@ mod handoff_tests;
 mod keep_tempo_tests;
 #[cfg(test)]
 mod loop_tests;
+#[cfg(test)]
+mod slices_tests;
 #[cfg(test)]
 mod stretch_tests;
 #[cfg(test)]

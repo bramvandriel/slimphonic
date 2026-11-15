@@ -1,7 +1,7 @@
 id com.slimphonic.sampler
 name Slim Sampler
 features instrument, sampler
-extensions clap.audio-ports, clap.note-ports, clap.voice-info, clap.params, clap.state, clap.latency, com.slimphonic.sampler.playhead
+extensions clap.audio-ports, clap.note-ports, clap.voice-info, clap.params, clap.state, clap.latency, com.slimphonic.sampler.playhead, com.slimphonic.sampler.slices
 audio_ports in 0
 audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=4294967295
@@ -9,7 +9,7 @@ note_ports in 1
   id=0 dialects=3 preferred=1 name="Notes In"
 note_ports out 0
 latency 0
-params 32
+params 36
   #0 id=0 name="Root Key" module="" min=0.0 max=127.0 default=60.0 flags=0x21 value=60.0
      text min/default/max: "0" / "60" / "127"
      text_to_value(text(default)) = 60.0
@@ -106,8 +106,20 @@ params 32
   #31 id=31 name="Start Delay" module="" min=0.0 max=1000.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.0 ms" / "0.0 ms" / "1000.0 ms"
      text_to_value(text(default)) = 0.0
-state_default 268 bytes
-    4c504d53050000000000000000004e40000000000000f03f0000000000000000
+  #32 id=32 name="Slice Trigger" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "One-shot" / "One-shot" / "Gate"
+     text_to_value(text(default)) = <refused>
+  #33 id=33 name="Slice Voices" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Poly" / "Poly" / "Mono"
+     text_to_value(text(default)) = <refused>
+  #34 id=34 name="Play Through" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #35 id=35 name="Mode" module="" min=0.0 max=1.0 default=0.0 flags=0x1 value=0.0
+     text min/default/max: "Playback" / "Playback" / "Slicer"
+     text_to_value(text(default)) = <refused>
+state_default 325 bytes
+    4c504d53060000000000000000004e40000000000000f03f0000000000000000
     0000000000000000000000000000004000000000000050400000000000000000
     0000000000000000000000000000000000000000000000400000000000000000
     000000000000f03f000000000000244000000000000000000000000000000000
@@ -115,9 +127,11 @@ state_default 268 bytes
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000f03f000000000000f03f0000000000000000
     0000000000005e40000000000000f03f00000000000000000000000000000000
-    000000000000000000000000
-state_after_first_min_last_max 268 bytes
-    4c504d53050000000000000000000000000000000000f03f0000000000000000
+    0000000000000000000000000000000000000000000000000000000000000000
+    00000000000000000000000015000000534c54010210040000003f00004842ff
+    0000000000
+state_after_first_min_last_max 325 bytes
+    4c504d53060000000000000000000000000000000000f03f0000000000000000
     0000000000000000000000000000004000000000000050400000000000000000
     0000000000000000000000000000000000000000000000400000000000000000
     000000000000f03f000000000000244000000000000000000000000000000000
@@ -125,6 +139,8 @@ state_after_first_min_last_max 268 bytes
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000f03f000000000000f03f0000000000000000
     0000000000005e40000000000000f03f00000000000000000000000000000000
-    0000000000408f4000000000
+    0000000000000000000000000000000000000000000000000000000000000000
+    000000000000f03f0000000015000000534c54010210040000003f00004842ff
+    0000000000
 process(silence) 4
 process(silence) after reset 4

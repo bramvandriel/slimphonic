@@ -487,6 +487,91 @@ pub struct ClapPluginSamplerPlayhead {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut f32) -> bool,
 }
 
+// com.slimphonic.sampler.slices: a custom extension only the bundled
+// Sampler implements, so the Slicer's panel reads and edits the slice
+// table the plugin owns (and saves in its `clap.state`). Every buffer is
+// the caller's; nothing crosses that the other side must free. A change
+// of layout takes a new id.
+
+pub const CLAP_EXT_SAMPLER_SLICES: &[u8] = b"com.slimphonic.sampler.slices\0";
+/// The most slices a table plays (`sample_asset::MAX_SLICES`).
+pub const CLAP_SAMPLER_MAX_SLICES: u32 = 64;
+
+/// One slice as the Sampler plays it. Positions are fractions of the
+/// edit-applied, unstretched sample, as the marker params are.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClapSamplerSlice {
+    /// The stored or computed point: what an edit names.
+    pub point: f32,
+    /// Where it starts playing: `point` moved back to a zero crossing.
+    pub start: f32,
+    /// Where it stops: the next slice's start, or Play End.
+    pub end: f32,
+    /// The key that plays it; -1 for none (above 127).
+    pub key: i32,
+    pub gain_db: f32,
+    /// Semitones.
+    pub pitch: f32,
+    pub reverse: bool,
+    /// The user placed or edited it.
+    pub manual: bool,
+}
+
+/// What a resolve gave besides the slices.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClapSamplerSlicesInfo {
+    /// Slices in all (at most `CLAP_SAMPLER_MAX_SLICES`).
+    pub count: u32,
+    /// Slices left out over the maximum.
+    pub over_max: u32,
+    /// Slices with no key, above 127.
+    pub keys_over_127: u32,
+    /// The first slice's key.
+    pub base_key: u32,
+    /// Resolved without the onsets its Onsets method needs (they are being
+    /// found): Play Start only, until they arrive.
+    pub provisional: bool,
+}
+
+/// One candidate onset of the sample, `onsets::detect_ranked`'s.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClapSamplerOnset {
+    /// A fraction of the sample, as a slice's `point`.
+    pub position: f32,
+    /// `0.0..=1.0`: 1 is the sample's clearest change.
+    pub strength: f32,
+}
+
+#[repr(C)]
+pub struct ClapPluginSamplerSlices {
+    /// Copies the table's settings (the method and its knobs, the manual
+    /// points, the deleted proposals, the key mapping) as
+    /// `sample_asset::SliceTable::to_bytes` writes them into `out`, up to
+    /// `capacity` bytes, and returns their full length. Main thread only.
+    pub get_settings: unsafe extern "C" fn(*const ClapPlugin, *mut u8, u32) -> u32,
+    /// Replaces the settings with `len` bytes in that format, then resolves
+    /// the table again and asks the host to process, so a sleeping plugin
+    /// installs it at once. `false`, nothing changed, unless every byte
+    /// reads as valid. Main thread only.
+    pub set_settings: unsafe extern "C" fn(*const ClapPlugin, *const u8, u32) -> bool,
+    /// Writes the last resolve's counts into `*info` and copies up to
+    /// `capacity` of its slices into `out`, ascending. `false` for a null
+    /// `info`. Main thread only.
+    pub get_slices: unsafe extern "C" fn(
+        *const ClapPlugin,
+        *mut ClapSamplerSlicesInfo,
+        *mut ClapSamplerSlice,
+        u32,
+    ) -> bool,
+    /// Copies up to `capacity` of the sample's ranked onsets into `out`,
+    /// ascending, and returns how many there are; -1 while they are being
+    /// found (asking starts that; ask again later). Main thread only.
+    pub get_onsets: unsafe extern "C" fn(*const ClapPlugin, *mut ClapSamplerOnset, u32) -> i32,
+}
+
 // com.slimphonic.dynamics.meter: a custom extension the three Dynamics
 // plugins implement. CLAP has no standard live-meter extension, and the
 // meter must be driven from the real per-block gain, not reconstructed

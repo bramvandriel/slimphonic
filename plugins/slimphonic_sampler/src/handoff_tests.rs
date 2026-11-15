@@ -374,16 +374,30 @@ fn raw_pcm(frames: u32, value: f32) -> Vec<u8> {
     bytes
 }
 
-/// A full `clap.state` blob that names `path`, with default params.
-fn state_with_path(path: &str) -> Vec<u8> {
+/// A full `clap.state` blob that names `path`, with default params and a default table.
+pub(crate) fn state_with_path(path: &str) -> Vec<u8> {
     let params = Params::new();
+    let values: Vec<f64> = (0..PARAM_COUNT)
+        .map(|id| params.value(id).unwrap())
+        .collect();
+    state_blob(
+        &values,
+        path,
+        &sample_asset::SliceTable::default().to_bytes(),
+    )
+}
+
+/// A `clap.state` blob of the current version from its three parts.
+pub(crate) fn state_blob(values: &[f64], path: &str, table: &[u8]) -> Vec<u8> {
     let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
     bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());
-    for id in 0..PARAM_COUNT {
-        bytes.extend_from_slice(&params.value(id).unwrap().to_le_bytes());
+    for v in values {
+        bytes.extend_from_slice(&v.to_le_bytes());
     }
     bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
     bytes.extend_from_slice(path.as_bytes());
+    bytes.extend_from_slice(&(table.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(table);
     bytes
 }
 
@@ -742,31 +756,6 @@ fn the_envelope_falls_linearly_by_default() {
     assert_eq!(params.envelope_params().fall, resampling::Fall::Exponential);
 }
 
-/// A version 4 state (no Envelope Curve or Start Delay) still loads,
-/// the two at their defaults.
-#[test]
-fn a_version_4_state_loads_with_the_new_params_at_their_defaults() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
-    plugin.flush_values(&[(PARAM_START_DELAY, 300.0), (PARAM_ENVELOPE_CURVE, 1.0)]);
-    let params = Params::new();
-    let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
-    bytes.extend_from_slice(&STATE_VERSION_BEFORE_DELAY.to_le_bytes());
-    for id in 0..PARAM_COUNT_BEFORE_DELAY {
-        let v = if id == PARAM_ATTACK {
-            9.0
-        } else {
-            params.value(id).unwrap()
-        };
-        bytes.extend_from_slice(&v.to_le_bytes());
-    }
-    bytes.extend_from_slice(&0u32.to_le_bytes());
-    assert!(plugin.load(&bytes));
-    assert_eq!(plugin.get_value(PARAM_ATTACK), Some(9.0));
-    assert_eq!(plugin.get_value(PARAM_START_DELAY), Some(0.0));
-    assert_eq!(plugin.get_value(PARAM_ENVELOPE_CURVE), Some(0.0));
-}
-
 /// Silence for the first half of a 2000-frame sample, sound after: a
 /// note from Play Start 0.5 sounds in the first block, one from 0 does not.
 #[test]
@@ -911,7 +900,7 @@ fn state_round_trips_every_param_and_the_path() {
             (id as u32, v)
         })
         .collect();
-    assert_eq!(values.len(), 32, "every param is round-tripped");
+    assert_eq!(values.len(), 36, "every param is round-tripped");
     first.flush_values(&values);
     let blob = state_with_path_and_values(path, &first);
     let second = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
@@ -919,17 +908,19 @@ fn state_round_trips_every_param_and_the_path() {
     for &(id, _) in &values {
         assert_eq!(second.get_value(id), first.get_value(id), "param {id}");
     }
-    let saved = second.save().expect("state saves");
-    assert!(saved.ends_with(path.as_bytes()), "the path survives");
+    assert_eq!(second.save(), Some(blob), "the path and the table survive");
 }
 
-/// `plugin`'s own saved header and params, with `path` as the sample.
+/// `plugin`'s own params, with `path` as the sample and a default table.
 fn state_with_path_and_values(path: &str, plugin: &clap_test_host::TestPlugin) -> Vec<u8> {
-    let mut bytes = plugin.save().expect("state saves");
-    bytes.truncate(bytes.len() - 4);
-    bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(path.as_bytes());
-    bytes
+    let values: Vec<f64> = (0..PARAM_COUNT)
+        .map(|id| plugin.get_value(id).unwrap())
+        .collect();
+    state_blob(
+        &values,
+        path,
+        &sample_asset::SliceTable::default().to_bytes(),
+    )
 }
 
 /// A release mid-block renders exactly as if the block had been split

@@ -78,7 +78,7 @@ fn a_polyphony_change_in_process_reaches_changed_on_the_main_thread() {
 fn an_oversized_sample_path_is_refused() {
     let plugin = sampler();
     let mut bytes = plugin.save().expect("state saves");
-    let len_at = bytes.len() - 4; // no sample: the length is last
+    let len_at = 8 + 8 * PARAM_COUNT as usize; // the path's length follows the params
     let mut with_path = |len: usize| {
         bytes.truncate(len_at);
         bytes.extend_from_slice(&(len as u32).to_le_bytes());

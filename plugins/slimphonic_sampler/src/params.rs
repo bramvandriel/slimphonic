@@ -3,7 +3,7 @@
 //! voices, loop and derive modules read a `Params` and decide for themselves.
 
 use crate::derive::EditToggles;
-use clap_abi::AtomicF32;
+use clap_abi::{AtomicF32, CLAP_PARAM_IS_STEPPED};
 use clap_plugin_support::ParamSpec;
 use resampling::{AdsrParams, InterpolationQuality};
 use sample_asset::{LoopMode, NormalizeMode};
@@ -54,7 +54,16 @@ pub(crate) const PARAM_ENVELOPE_CURVE: u32 = 30;
 /// Milliseconds a note waits before it starts at all, sample and envelope
 /// together (SFZ's `delay`, `VoicePool::delay_newest`).
 pub(crate) const PARAM_START_DELAY: u32 = 31;
-pub(crate) const PARAM_COUNT: u32 = 32;
+/// How a slice answers its key's note-off: 0 One-shot (plays on), 1 Gate (releases).
+pub(crate) const PARAM_SLICE_TRIGGER: u32 = 32;
+/// 0 Poly (slices overlap), 1 Mono (a new slice cuts the sounding ones).
+pub(crate) const PARAM_SLICE_VOICES: u32 = 33;
+/// A slice runs on to Play End instead of stopping at the next slice.
+pub(crate) const PARAM_PLAY_THROUGH: u32 = 34;
+/// 0 Playback (the whole sample on every key), 1 Slicer (a slice per key). Not automatable:
+/// a change rebuilds the sample.
+pub(crate) const PARAM_MODE: u32 = 35;
+pub(crate) const PARAM_COUNT: u32 = 36;
 
 /// A hard ceiling against runaway CPU from pathological input, not a
 /// default anyone reaches; not exposed in the Sampler's panel.
@@ -124,6 +133,10 @@ pub(crate) struct Params {
     pub(crate) keys_keep_tempo: AtomicF32,
     pub(crate) envelope_curve: AtomicF32,
     pub(crate) start_delay: AtomicF32,
+    pub(crate) slice_trigger: AtomicF32,
+    pub(crate) slice_voices: AtomicF32,
+    pub(crate) play_through: AtomicF32,
+    pub(crate) mode: AtomicF32,
 }
 
 /// C4 (MIDI 60), matching `TEST_NOTE` on the host side.
@@ -179,6 +192,10 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Envelope Curve", 0.0, 1.0, 0.0).stepped(),
     // Hold's knob curve over a 1 s ceiling.
     ParamSpec::new("Start Delay", 0.0, 1_000.0, 0.0),
+    ParamSpec::new("Slice Trigger", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new("Slice Voices", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new("Play Through", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new("Mode", 0.0, 1.0, 0.0).with_flags(CLAP_PARAM_IS_STEPPED),
 ];
 
 impl Params {
@@ -217,6 +234,10 @@ impl Params {
             keys_keep_tempo: default(PARAM_KEYS_KEEP_TEMPO),
             envelope_curve: default(PARAM_ENVELOPE_CURVE),
             start_delay: default(PARAM_START_DELAY),
+            slice_trigger: default(PARAM_SLICE_TRIGGER),
+            slice_voices: default(PARAM_SLICE_VOICES),
+            play_through: default(PARAM_PLAY_THROUGH),
+            mode: default(PARAM_MODE),
         }
     }
 
@@ -320,6 +341,10 @@ impl Params {
             PARAM_KEYS_KEEP_TEMPO => self.keys_keep_tempo.get() as f64,
             PARAM_ENVELOPE_CURVE => self.envelope_curve.get() as f64,
             PARAM_START_DELAY => self.start_delay.get() as f64,
+            PARAM_SLICE_TRIGGER => self.slice_trigger.get() as f64,
+            PARAM_SLICE_VOICES => self.slice_voices.get() as f64,
+            PARAM_PLAY_THROUGH => self.play_through.get() as f64,
+            PARAM_MODE => self.mode.get() as f64,
             _ => return None,
         })
     }
@@ -359,6 +384,10 @@ impl Params {
             PARAM_KEYS_KEEP_TEMPO => self.keys_keep_tempo.set(v),
             PARAM_ENVELOPE_CURVE => self.envelope_curve.set(v.round().clamp(0.0, 1.0)),
             PARAM_START_DELAY => self.start_delay.set(v.max(0.0)),
+            PARAM_SLICE_TRIGGER => self.slice_trigger.set(v),
+            PARAM_SLICE_VOICES => self.slice_voices.set(v),
+            PARAM_PLAY_THROUGH => self.play_through.set(v),
+            PARAM_MODE => self.mode.set(v),
             _ => {}
         }
     }
@@ -375,7 +404,11 @@ pub(crate) fn value_to_text(id: u32, value: f64) -> Option<String> {
         | PARAM_ENVELOPE_ACTIVE
         | PARAM_STRETCH
         | PARAM_KEEP_ONSETS
-        | PARAM_KEYS_KEEP_TEMPO => if value >= 0.5 { "On" } else { "Off" }.to_string(),
+        | PARAM_KEYS_KEEP_TEMPO
+        | PARAM_PLAY_THROUGH => if value >= 0.5 { "On" } else { "Off" }.to_string(),
+        PARAM_SLICE_TRIGGER => if value >= 0.5 { "Gate" } else { "One-shot" }.to_string(),
+        PARAM_SLICE_VOICES => if value >= 0.5 { "Mono" } else { "Poly" }.to_string(),
+        PARAM_MODE => if value >= 0.5 { "Slicer" } else { "Playback" }.to_string(),
         PARAM_COARSE_TUNE => format!("{:+} st", value.round() as i32),
         PARAM_FINE_TUNE => format!("{value:+.0} ct"),
         PARAM_INTERP_QUALITY => ["None", "Cubic", "Sinc"]

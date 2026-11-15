@@ -400,3 +400,80 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
         std::fs::remove_dir_all(&moved).ok();
     });
 }
+
+/// Removes what a test made, also when an assert fails first.
+struct RemoveOnDrop(Vec<PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            if path.is_dir() {
+                std::fs::remove_dir_all(path).ok();
+            } else {
+                std::fs::remove_file(path).ok();
+            }
+        }
+    }
+}
+
+/// A Sampler state of an older version is refused by the plugin, and loses nothing: the
+/// parameters come back by name, the sample from the track's path, with one load warning.
+#[test]
+fn a_sampler_state_the_plugin_refuses_keeps_its_params_and_sample() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::Sampler);
+        let wav = std::env::temp_dir().join(format!(
+            "slimphonic_test_refused_sampler_{}.wav",
+            std::process::id()
+        ));
+        let dir = empty_dir("refused_sampler_state");
+        let _cleanup = RemoveOnDrop(vec![wav.clone(), dir.clone()]);
+        // Silence: the default tone would be heard if the sample did not come back.
+        wav_writer::write_wav_f32(&wav, 2, 48_000, &[0.0; 9600]).unwrap();
+        app.load_wav_as_sampler(idx, &wav);
+        let crate::InstrumentSlot::Plugin(h) = &app.tracks[idx].slot else {
+            panic!("no plugin");
+        };
+        let root = crate::effects::find_control(&h.controls, "Root Key").unwrap();
+        crate::parameters::apply_user_edit(root, 50.0);
+        app.save_project_as(dir.clone()).expect("save");
+
+        // Every saved Sampler state (the project's and its versions') goes back one version.
+        let mut rewritten = 0;
+        for entry in walk_files(&dir) {
+            let mut bytes = std::fs::read(&entry).unwrap();
+            if bytes.len() >= 8 && bytes[..4] == 0x534d_504cu32.to_le_bytes() {
+                bytes[4..8].copy_from_slice(&5u32.to_le_bytes());
+                std::fs::write(&entry, bytes).unwrap();
+                rewritten += 1;
+            }
+        }
+        assert!(rewritten > 0, "a Sampler state was saved");
+
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(dir.clone()).expect("open");
+        let msg = reopened.status.text().unwrap_or_default();
+        assert_eq!(
+            msg.matches("refused its saved state").count(),
+            1,
+            "one warning: {msg:?}"
+        );
+        assert_eq!(control_value(&reopened, idx, "Root Key"), 50.0);
+        assert_eq!(note_energy(&reopened, idx), 0.0, "the silent sample plays");
+    });
+}
+
+/// Every file under `dir`.
+fn walk_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(walk_files(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}

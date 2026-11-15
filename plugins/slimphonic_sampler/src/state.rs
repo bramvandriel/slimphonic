@@ -1,22 +1,21 @@
-//! `clap.state`: magic, version, every param's f64 in id order, then the sample path; the
-//! raw-PCM blob a dropped file sends; the previous version's shorter param list.
+//! `clap.state`: magic, version, every param's f64 in id order, the sample path, then the
+//! slice table; the raw-PCM blob a dropped file sends. Only this version loads: the host
+//! brings an older state's params back by name and the sample as raw PCM.
 
-use crate::params::{PARAM_COUNT, PARAM_ENVELOPE_CURVE};
+use crate::derive::lock;
+use crate::params::PARAM_COUNT;
 use crate::sample_source::load_audio_file;
 use crate::{Plugin, Shared};
 use clap_abi::*;
 use clap_plugin_support::{apply_f64_values, read_f64_values, stream_read_exact, stream_write_all};
-use sample_asset::SampleAsset;
+use sample_asset::{SampleAsset, SliceTable};
 
-// clap.state: magic+version, every param's f64 in id order,
-// then the sample path (`u32` length + UTF-8; 0 = default tone).
+// clap.state, little-endian: magic, version, every param's f64 in id order, the sample path
+// (`u32` length + UTF-8; 0 = default tone), the slice table (`u32` length +
+// `SliceTable::to_bytes`).
 
 pub(crate) const STATE_MAGIC: u32 = 0x534d_504c; // "SMPL"
-pub(crate) const STATE_VERSION: u32 = 5;
-/// Version 4 had the params before Envelope Curve and Start Delay, which
-/// a load of one leaves at their defaults.
-pub(crate) const STATE_VERSION_BEFORE_DELAY: u32 = 4;
-pub(crate) const PARAM_COUNT_BEFORE_DELAY: u32 = PARAM_ENVELOPE_CURVE;
+pub(crate) const STATE_VERSION: u32 = 6;
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     clap_abi::ffi_guard(false, || {
@@ -39,7 +38,9 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
         {
             return false;
         }
-        true
+        let table = shared.slice_settings();
+        stream_write_all(stream, &(table.len() as u32).to_le_bytes())
+            && stream_write_all(stream, &table)
     })
 }
 
@@ -73,6 +74,43 @@ pub(crate) unsafe fn state_load_raw_pcm(
 /// The longest sample path a state load accepts: far above any real one,
 /// far below a corrupt length's gigabytes.
 pub(crate) const MAX_STATE_PATH_BYTES: usize = 1 << 20;
+/// The most slice-table bytes a state load reads: a full table is about 5 KB.
+pub(crate) const MAX_STATE_TABLE_BYTES: usize = 1 << 16;
+
+/// Up to `len` bytes (at most `MAX_STATE_TABLE_BYTES`), fewer where the stream ends first.
+unsafe fn read_up_to(stream: *const ClapIStream, len: usize) -> Vec<u8> {
+    let mut bytes = vec![0u8; len.min(MAX_STATE_TABLE_BYTES)];
+    let mut filled = 0;
+    while filled < bytes.len() {
+        let n = ((*stream).read)(
+            stream,
+            bytes[filled..].as_mut_ptr().cast(),
+            (bytes.len() - filled) as u64,
+        );
+        if n <= 0 {
+            break;
+        }
+        filled += n as usize;
+    }
+    bytes.truncate(filled);
+    bytes
+}
+
+/// The slice table after the path: what is valid is kept in order, the rest dropped and
+/// counted in one log line. A state cut short before or inside it keeps what it has.
+unsafe fn read_slice_table(stream: *const ClapIStream) -> SliceTable {
+    let mut len_buf = [0u8; 4];
+    let bytes = if stream_read_exact(stream, &mut len_buf) {
+        read_up_to(stream, u32::from_le_bytes(len_buf) as usize)
+    } else {
+        Vec::new()
+    };
+    let (table, dropped) = SliceTable::from_bytes(&bytes);
+    if dropped > 0 {
+        eprintln!("Slim Sampler: its saved slice table had {dropped} invalid values, left out");
+    }
+    table
+}
 
 /// `clap.state.load`, then a `request_process`: a sleeping sampler takes
 /// the new sample from its mailbox at once, not at the next note.
@@ -111,20 +149,12 @@ pub(crate) unsafe fn state_load_inner(
         let version = u32::from_le_bytes(version_buf);
         // Everything is read before anything is applied, so a blob cut
         // short leaves the instance as it was.
-        let values = match version {
-            STATE_VERSION => read_f64_values::<Shared>(stream),
-            STATE_VERSION_BEFORE_DELAY => (0..PARAM_COUNT_BEFORE_DELAY)
-                .map(|_| {
-                    let mut buf = [0u8; 8];
-                    stream_read_exact(stream, &mut buf).then(|| f64::from_le_bytes(buf))
-                })
-                .collect(),
-            _ => return false,
-        };
-        let Some(mut values) = values else {
+        if version != STATE_VERSION {
+            return false;
+        }
+        let Some(values) = read_f64_values::<Shared>(stream) else {
             return false;
         };
-        values.resize(PARAM_COUNT as usize, f64::NAN);
         let mut len_buf = [0u8; 4];
         if !stream_read_exact(stream, &mut len_buf) {
             return false;
@@ -145,7 +175,9 @@ pub(crate) unsafe fn state_load_inner(
         } else {
             None
         };
+        let table = read_slice_table(stream);
         apply_f64_values(inst, &values);
+        lock(&inst.slices).table = table;
         if let Some(path) = path {
             // A missing file must not fail the whole load: keep what's loaded
             // and remember the path for a later re-point.

@@ -20,7 +20,8 @@ file; every file opens with what it owns and what it does not.
 | `src/derive_link.rs` | `process`'s side of the worker: `request_derive` at block end, `install_derived` at block start (voices keep their musical place). |
 | `src/sample_swap.rs` | `SamplerSwap` over the `Shared::swap` mailbox and back to the main thread, `offer_asset`, `install_pending_swap`, the voice pool built for a sample. |
 | `src/sample_source.rs` | The default tone and decoding a file. |
-| `src/state.rs` | `clap.state`: version 5 (version 4 still loads), the raw-PCM blob, the sample path. |
+| `src/state.rs` | `clap.state`: version 6 only (params, sample path, slice table; an older one is refused and the host restores params by name and the sample as raw PCM), the raw-PCM blob. |
+| `src/slices.rs` | The slice table the plugin owns (`SliceMain` behind `Shared::slices`) and `com.slimphonic.sampler.slices` (`get_settings`/`set_settings` in `SliceTable::to_bytes` form, `get_slices`, `get_onsets`). |
 | `src/voice_info.rs` | `clap.voice-info` and the main-thread `changed` report. |
 | `src/ports.rs` | `clap.audio-ports`, `clap.note-ports`. |
 | `src/playhead.rs` | `com.slimphonic.sampler.playhead`, the panel's playhead fraction. |
