@@ -1,5 +1,5 @@
 //! The Sampler's Slicer lower row, Slicing | Slice | Play (`plans/20261115.Slicer.md` 4.4),
-//! and the slices over the waveform and on the piano strip. A read-only view of the plugin's
+//! and the slices over the waveform, with their gestures, and on the piano strip. A read-only view of the plugin's
 //! slice table in, `SliceAction`s out: the table is plugin state, so the app applies an edit
 //! after the window loop as one undo step per gesture. The Play pane's pills are params,
 //! written in place into the window's own parameter undo, as every other control of the
@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::edit_history::GestureEdge;
+use crate::ui::widgets::MenuUntilClosedExt;
 use sample_asset::{BeatGrid, SliceKnobs, SliceMethod, SliceTable};
 
 /// The method pills, in `SliceMethod::ALL` order: (label, hover).
@@ -51,6 +52,15 @@ pub(crate) enum SliceEdit {
     WhiteKeys(bool),
     /// `None`: the plugin picks the base key again at its next complete resolve.
     BaseKey(Option<u8>),
+    /// A point dragged to `to`; a proposal becomes a manual point there (D1).
+    Move {
+        from: sample_asset::Slice,
+        to: f32,
+    },
+    /// A manual point removed, a proposal suppressed until the method changes.
+    Delete(sample_asset::Slice),
+    /// A manual point placed.
+    Add(f32),
 }
 
 impl SliceEdit {
@@ -63,6 +73,15 @@ impl SliceEdit {
             Self::Knobs(knobs) => table.set_knobs(knobs),
             Self::WhiteKeys(on) => table.set_white_keys(on),
             Self::BaseKey(key) => table.set_base_key(key),
+            Self::Move { from, to } => {
+                table.move_slice(&from, to);
+            }
+            Self::Delete(slice) => {
+                table.delete_slice(&slice);
+            }
+            Self::Add(position) => {
+                table.add_point(position);
+            }
         }
     }
 }
@@ -84,14 +103,21 @@ pub(crate) struct SliceView {
     pub sample_bpm: f32,
     pub play_start: f32,
     pub play_end: f32,
+    /// The selected slice's stored start (`SliceEditing::selected`).
+    pub selected: Option<f32>,
 }
 
 impl SliceView {
     /// The plugin's table and slices (defaults for an instrument that is not a Sampler).
-    pub(super) fn read(track: &crate::audio::TrackHandle, p: &Panes) -> Self {
+    pub(super) fn read(
+        track: &crate::audio::TrackHandle,
+        p: &Panes,
+        selected: Option<f32>,
+    ) -> Self {
         Self {
             table: track.sampler_slice_table().unwrap_or_default(),
             slices: track.sampler_slices(),
+            selected,
             ..Self::probe(p)
         }
     }
@@ -106,6 +132,7 @@ impl SliceView {
             sample_bpm: value("Sample Tempo", 120.0),
             play_start: value("Play Start", 0.0),
             play_end: value("Play End", 1.0),
+            selected: None,
         }
     }
 
@@ -142,6 +169,12 @@ pub(super) const SOUNDING_FILL: f32 = 0.15;
 /// slice's key further.
 pub(super) const KEY_TINT: f32 = 0.3;
 pub(super) const SOUNDING_KEY_TINT: f32 = 0.7;
+/// The selected slice's fill over the waveform, a share of the selection colour.
+pub(super) const SELECTED_FILL: f32 = 0.18;
+/// Half the width of a slice line's grab zone. A play marker's (8 px each side) lies over it
+/// and wins where they meet.
+const SLICE_GRAB_HALF_WIDTH: f32 = 5.0;
+const DELETE_LABEL: &str = "Delete";
 
 /// A slice's line colour: computed in the onsets' colour, manual in its own.
 pub(super) fn slice_color(slice: &sample_asset::Slice) -> egui::Color32 {
@@ -186,6 +219,21 @@ impl SliceView {
             .map(|(i, _)| i)
     }
 
+    /// The selected slice, if it is shown, with its index in slice order.
+    pub(super) fn selected(&self) -> Option<(usize, &crate::clap_host::SamplerSlice)> {
+        let at = self.selected?;
+        self.shown().find(|(_, s)| s.slice.start == at)
+    }
+
+    /// The slice whose region (from its line to its end, never past Play End, which the
+    /// plugin may not have seen move yet) holds whole-sample fraction `at`.
+    fn slice_at(&self, at: f32) -> Option<&crate::clap_host::SamplerSlice> {
+        self.shown()
+            .map(|(_, s)| s)
+            .filter(|s| s.played_start <= at && at < s.slice.end.min(self.play_end))
+            .last()
+    }
+
     /// The strip's tint for `note`: toward the colour of the slice it holds, by how far.
     pub(super) fn key_tint(
         &self,
@@ -213,6 +261,12 @@ pub(super) fn draw_on_waveform(
     onsets: &[sample_asset::OnsetPoint],
     sounding: Option<usize>,
 ) {
+    let colors = theme::palette();
+    let selected = view.selected();
+    if let Some((_, s)) = selected {
+        let fill = colors.selection_fill.gamma_multiply(SELECTED_FILL);
+        wave.region(ui, s.played_start, s.slice.end, fill);
+    }
     if let Some((_, s)) = view.shown().find(|(i, _)| Some(*i) == sounding) {
         let fill = slice_color(&s.slice).gamma_multiply(SOUNDING_FILL);
         wave.region(ui, s.played_start, s.slice.end, fill);
@@ -235,8 +289,215 @@ pub(super) fn draw_on_waveform(
     }
     for (i, s) in view.shown() {
         let label = slice_label(i + 1, s.slice.reverse);
-        wave.slice_line(ui, s.played_start, &label, slice_color(&s.slice));
+        let color = if selected.is_some_and(|(at, _)| at == i) {
+            colors.selection_stroke
+        } else {
+            slice_color(&s.slice)
+        };
+        wave.slice_line(ui, s.played_start, &label, color);
     }
+}
+
+/// The Slicer's editing on the waveform, kept with the waveform (`WaveformCache`).
+#[derive(Default)]
+pub(crate) struct SliceEditing {
+    /// The selected slice by its stored start: indices shift as points come and go.
+    pub(super) selected: Option<f32>,
+    /// The point being dragged, from its press to the release.
+    drag: Option<SliceDrag>,
+}
+
+impl SliceEditing {
+    pub(super) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+}
+
+/// A point on the move. It follows the pointer, not its line's widget: once the table has the
+/// move, the line is redrawn from the plugin's next resolve.
+struct SliceDrag {
+    /// The slice as the table holds it now: after the first step, a manual point at the last
+    /// position sent.
+    slice: sample_asset::Slice,
+    /// The pointer's distance from the point at the press, so the point does not jump to it.
+    grab: f32,
+    /// Where the point may go: between its neighbours, so slices never trade places.
+    room: std::ops::RangeInclusive<f32>,
+    began: bool,
+}
+
+/// What the waveform asked of the slices this frame.
+#[derive(Default)]
+pub(super) struct WaveformEdits {
+    pub actions: Vec<SliceAction>,
+    /// The key of the slice pressed on, held while the press lasts, as a strip key is.
+    pub held_key: Option<u8>,
+}
+
+/// The slices' gestures on the waveform, in `ui` over the plot and before the play markers,
+/// which lie over the line zones and so win where they meet: a click on a slice's region
+/// selects it and plays its key as a strip key does (no Latch, no Grid assist: C6), a click
+/// outside every region deselects, a double-click places a manual point through `snap` and
+/// selects it; a line drags its point through `snap`, one undo step from press to release;
+/// a right-click on a line deletes the point or opens its menu, as the control scheme says;
+/// Escape deselects. The first slice's line sits on Play Start and has no zone: it moves with
+/// Play Start.
+pub(super) fn edit_on_waveform(
+    ui: &mut egui::Ui,
+    wave: &WaveView,
+    view: &SliceView,
+    state: &mut SliceEditing,
+    snap: &dyn Fn(f32) -> f32,
+    salt: usize,
+) -> WaveformEdits {
+    let mut out = WaveformEdits::default();
+    let width = wave.rect.width().max(1.0);
+    let frac_at = |x: f32| wave.whole_frac_of((x - wave.rect.left()) / width);
+    let pixel = frac_at(wave.rect.left() + 1.0) - frac_at(wave.rect.left());
+    let area = ui.interact(
+        wave.rect,
+        egui::Id::new((salt, "slice_area")),
+        egui::Sense::click(),
+    );
+
+    let shown: Vec<(usize, &crate::clap_host::SamplerSlice)> = view.shown().collect();
+    let scheme = crate::controls::current();
+    let mut delete = None;
+    for (n, &(i, s)) in shown.iter().enumerate() {
+        let Some(x) = wave
+            .x_of(s.played_start)
+            .filter(|_| s.slice.start > view.play_start)
+        else {
+            continue;
+        };
+        let zone = egui::Rect::from_x_y_ranges(
+            x - SLICE_GRAB_HALF_WIDTH..=x + SLICE_GRAB_HALF_WIDTH,
+            wave.rect.y_range(),
+        );
+        let response = ui
+            .interact(
+                zone,
+                egui::Id::new((salt, "slice_line", i)),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+            .on_hover_text(line_hover(i + 1, &scheme));
+        if response.clicked() {
+            state.selected = Some(s.slice.start);
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            let before = n
+                .checked_sub(1)
+                .map_or(view.play_start, |b| shown[b].1.slice.start);
+            let after = shown.get(n + 1).map_or(view.play_end, |a| a.1.slice.start);
+            let pressed_at = ui.input(|i| i.pointer.press_origin()).map_or(x, |p| p.x);
+            state.drag = Some(SliceDrag {
+                slice: s.slice,
+                grab: frac_at(pressed_at) - s.slice.start,
+                room: before + pixel..=after - pixel,
+                began: false,
+            });
+            state.selected = Some(s.slice.start);
+        }
+        if response.secondary_clicked() {
+            let mods = ui.input(|i| i.modifiers);
+            if scheme.rmb_on_item(&mods) == crate::controls::RmbAction::Delete {
+                delete = Some(s.slice);
+            }
+        }
+        response.item_menu_until_closed(|ui| {
+            // not a pill: a menu entry
+            if ui.button(DELETE_LABEL).clicked() {
+                delete = Some(s.slice);
+                ui.close();
+            }
+        });
+    }
+    if let Some(slice) = delete {
+        out.actions.push(SliceAction {
+            edit: SliceEdit::Delete(slice),
+            gesture: GestureEdge::Instant,
+        });
+        if state.selected == Some(slice.start) {
+            state.selected = None;
+        }
+    }
+
+    let pointer = ui.input(|i| {
+        let p = &i.pointer;
+        (p.primary_down(), p.interact_pos(), p.press_origin())
+    });
+    if let Some(drag) = &mut state.drag {
+        match pointer {
+            (true, Some(pos), _) => {
+                let (low, high) = (*drag.room.start(), *drag.room.end());
+                let to = snap(frac_at(pos.x) - drag.grab).clamp(low, high.max(low));
+                let taken = shown
+                    .iter()
+                    .any(|(_, s)| s.slice.manual && s.slice.start == to);
+                if to != drag.slice.start && !taken {
+                    let gesture = if drag.began {
+                        GestureEdge::Continue
+                    } else {
+                        GestureEdge::Begin
+                    };
+                    let from = drag.slice;
+                    out.actions.push(SliceAction {
+                        edit: SliceEdit::Move { from, to },
+                        gesture,
+                    });
+                    drag.slice = sample_asset::Slice {
+                        start: to,
+                        manual: true,
+                        ..from
+                    };
+                    drag.began = true;
+                    state.selected = Some(to);
+                }
+            }
+            _ => state.drag = None,
+        }
+    }
+
+    let (down, at, origin) = pointer;
+    if down && area.is_pointer_button_down_on() {
+        out.held_key = origin
+            .and_then(|o| view.slice_at(frac_at(o.x)))
+            .and_then(|s| s.slice.key);
+    }
+    if area.clicked() {
+        state.selected = at
+            .and_then(|p| view.slice_at(frac_at(p.x)))
+            .map(|s| s.slice.start);
+    }
+    if area.double_clicked() {
+        let point = at.map(|p| snap(frac_at(p.x)));
+        let region = view.play_start..view.play_end;
+        if let Some(point) = point.filter(|p| region.contains(p) && *p > view.play_start) {
+            out.actions.push(SliceAction {
+                edit: SliceEdit::Add(point),
+                gesture: GestureEdge::Instant,
+            });
+            state.selected = Some(point);
+        }
+    }
+    if state.selected.is_some()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        state.selected = None;
+    }
+    out
+}
+
+/// A slice line's hover: what moves it and what deletes it under the control scheme.
+pub(super) fn line_hover(number: usize, scheme: &crate::controls::Controls) -> String {
+    use crate::controls::{capitalized, Intention};
+    format!(
+        "Slice {number}: drag to move ({} to place it freely). {} deletes it, {} opens its menu",
+        scheme.describe(Intention::SnapBypass),
+        capitalized(&scheme.describe(Intention::DeleteItem)),
+        scheme.describe(Intention::ItemMenu),
+    )
 }
 
 /// Collects the panes' actions; a closure drawn twice (measured, then drawn) only adds from
@@ -260,7 +521,7 @@ pub(super) fn slicer_row(
     let width = |i: usize| widths.map(|w| w[i]);
     let rects = [
         slicing_pane(ui, p, view, height, width(0), &out),
-        slice_pane(ui, height, width(1)),
+        slice_pane(ui, view, height, width(1)),
         play_pane(ui, p, view, height, width(2), &out),
     ];
     (rects, out.into_inner())
@@ -480,10 +741,15 @@ fn grid_dropdown(ui: &mut egui::Ui, salt: usize, view: &SliceView, out: &Sink) {
     }
 }
 
-/// Empty until a slice can be selected on the waveform.
-fn slice_pane(ui: &mut egui::Ui, height: f32, width: Option<f32>) -> egui::Rect {
-    titled_pane(ui, "Slice", height, width, |ui| {
-        ui.weak("Select a slice");
+/// The selected slice's settings; until then, how to pick one.
+fn slice_pane(ui: &mut egui::Ui, view: &SliceView, height: f32, width: Option<f32>) -> egui::Rect {
+    titled_pane(ui, "Slice", height, width, |ui| match view.selected() {
+        Some((i, _)) => {
+            ui.label(format!("Slice {}", i + 1));
+        }
+        None => {
+            ui.weak("Select a slice");
+        }
     })
     .0
 }

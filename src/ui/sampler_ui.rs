@@ -79,6 +79,8 @@ pub(crate) struct WaveformCache {
     /// The Slicer's dropped and keyless slice counts the Status bar last said, so each
     /// change is said once.
     said_slice_counts: (usize, usize),
+    /// The selected slice and the point being dragged.
+    slice_edit: slice_pane::SliceEditing,
 }
 
 /// Peak buckets per view; enough for a full-width panel.
@@ -529,9 +531,12 @@ fn draw_panel(
 
         // One read of each per frame: the display, the lower row and the strip share them.
         let playhead = track.sampler_playhead();
-        let mut view = p.slicer().then(|| slice_pane::SliceView::read(track, &p));
+        let selected = cache.slice_edit.selected;
+        let mut view = p
+            .slicer()
+            .then(|| slice_pane::SliceView::read(track, &p, selected));
         let sounding = view.as_ref().and_then(|v| v.sounding(playhead));
-        draw_display(
+        let waveform = draw_display(
             ui,
             &p,
             playhead,
@@ -545,20 +550,27 @@ fn draw_panel(
 
         mode_toggle(ui, &p);
         // A switch this frame draws its row at once.
+        let selected = cache.slice_edit.selected;
         if p.slicer() != view.is_some() {
-            view = p.slicer().then(|| slice_pane::SliceView::read(track, &p));
+            view = p
+                .slicer()
+                .then(|| slice_pane::SliceView::read(track, &p, selected));
+        }
+        // The Slice pane shows a selection made on the waveform this frame.
+        if let Some(view) = &mut view {
+            view.selected = selected;
         }
         let slice_status = view
             .as_ref()
             .and_then(|v| slice_status(cache, v.slices.as_ref()));
-        let mut slice_actions = Vec::new();
+        let mut slice_actions = waveform.actions;
         let clicks = ui
             .horizontal(|ui| {
                 if let Some(view) = &view {
                     let widths = sizes.stretched(&sizes.slicer);
                     let row =
                         slice_pane::slicer_row(ui, &p, view, sizes.bottom_height, Some(&widths));
-                    slice_actions = row.1;
+                    slice_actions.extend(row.1);
                     return LoopClicks::default();
                 }
                 let bottom = sizes.stretched(&sizes.bottom);
@@ -583,7 +595,7 @@ fn draw_panel(
         let strip = draw_strip(ui, &p, sizes.width, view.as_ref().map(|v| (v, sounding)));
         SamplerPanelOutput {
             browse: picked,
-            held_strip_key: strip,
+            held_strip_key: strip.or(waveform.held_key),
             status: status.or(slice_status),
             slice_actions,
         }
@@ -721,7 +733,8 @@ pub(crate) fn apply_detected_root(
 /// The piano strip at the panel's foot: a left-click plays (the key held,
 /// returned), a right-click writes Root Key. In Playback dimmed while Key track is off,
 /// but still live: the root is stored either way. In Slicer mode (`slices` and the sounding
-/// one) the keys that hold a slice are tinted, the sounding slice's more.
+/// one) the keys that hold a slice are tinted, the sounding slice's more, and Root, which
+/// slices do not use, is neither shown nor set.
 fn draw_strip(
     ui: &mut egui::Ui,
     p: &Panes,
@@ -739,7 +752,7 @@ fn draw_strip(
         width,
         STRIP_HEIGHT,
         STRIP_RANGE,
-        Some(current),
+        slices.is_none().then_some(current),
         !tracking && slices.is_none(),
         &tint,
     );
@@ -1368,8 +1381,9 @@ fn marker_snap(frac: f32, sources: &SnapSources, mods_free: bool) -> f32 {
 /// The info strip (file name, length), the waveform `width` wide (the
 /// original dimmed, edited on top, dimmed again outside the play region),
 /// the play and loop markers and crossfade region, the envelope overlay, a playhead, and the scrollbar;
-/// in Slicer mode the slices (`slices`, the sounding one). Loop
-/// params are `0.0..=1.0` fractions of the sample, the plot's own x-axis.
+/// in Slicer mode the slices (`slices`, the sounding one) and their gestures, with no loop
+/// markers (slices do not loop). Loop params are `0.0..=1.0` fractions of the sample, the
+/// plot's own x-axis.
 #[allow(clippy::too_many_arguments)]
 fn draw_display(
     ui: &mut egui::Ui,
@@ -1381,7 +1395,7 @@ fn draw_display(
     width: f32,
     tempo_bpm: f32,
     meter: crate::time_signature::TimeSignature,
-) {
+) -> slice_pane::WaveformEdits {
     let total_secs = cache_total_secs(cache);
     let fraction = |name: &str, default: f32| p.control(name).map_or(default, |c| c.value.get());
     let region_secs = total_secs * (fraction("Play End", 1.0) - fraction("Play Start", 0.0));
@@ -1460,7 +1474,7 @@ fn draw_display(
         p.control("Play Start"),
         p.control("Play End"),
     ) else {
-        return;
+        return slice_pane::WaveformEdits::default();
     };
     let frame_count = cache
         .asset
@@ -1506,7 +1520,7 @@ fn draw_display(
         waveform_region_ui(ui, plot_rect, view.visible_frac_of(set.play_end), 1.0, dim);
     }
 
-    if loop_len > 0.0 && crossfade_frac > 0.0 {
+    if loop_len > 0.0 && crossfade_frac > 0.0 && !p.slicer() {
         waveform_region_ui(
             ui,
             plot_rect,
@@ -1557,8 +1571,8 @@ fn draw_display(
         cache.onsets.as_deref().unwrap_or_default(),
         p.is_on("Reverse") && !p.slicer(),
     );
-    // Only while a marker is held: where it would snap to.
-    if cache.raw_drag.is_some() {
+    // Only while a marker or a slice point is held: where it would snap to.
+    if cache.raw_drag.is_some() || cache.slice_edit.dragging() {
         for &onset in &onsets {
             let tick = colors.onset_tick;
             view.tick(ui, onset, MarkerBand::Upper, ONSET_TICK_HEIGHT, tick);
@@ -1588,6 +1602,18 @@ fn draw_display(
     // upper half, loop markers in the lower, so coincident ones both stay
     // reachable.
     let mut markers = ui.new_child(egui::UiBuilder::new().max_rect(plot_rect));
+    // Before the play markers, which are then over the slice lines' zones and win there.
+    let edits = match slices.filter(|_| !cache.raw_peaks.is_empty()) {
+        Some((slices, _)) => slice_pane::edit_on_waveform(
+            &mut markers,
+            &view,
+            slices,
+            &mut cache.slice_edit,
+            &|frac| marker_snap(frac, &sources, free),
+            Arc::as_ptr(p.handle) as usize,
+        ),
+        None => slice_pane::WaveformEdits::default(),
+    };
     // Live with Loop Off too: the play region is not the loop's.
     let play_color = colors.play_marker;
     if let Some(dragged) = view.marker_in(
@@ -1612,53 +1638,57 @@ fn draw_display(
         next.play_end = drag(play_end_id, set.play_end, dragged).max(set.play_start + gap);
         edited = true;
     }
-    widget_state_scope(&mut markers, WidgetState::active_if(loop_on), |ui| {
-        if loop_on && secs_per_px_frac > 0.0 {
-            let x_of = |frac: f32| {
-                plot_rect.left() + view.visible_frac_of(frac).clamp(0.0, 1.0) * plot_rect.width()
-            };
-            let body = egui::Rect::from_min_max(
-                egui::pos2(x_of(start) + MARKER_GRAB_HALF_WIDTH, plot_rect.top()),
-                egui::pos2(x_of(end) - MARKER_GRAB_HALF_WIDTH, plot_rect.bottom()),
-            );
-            if body.width() > 0.0 {
-                let response = ui
-                    .interact(body, body_id, egui::Sense::drag())
-                    .on_hover_cursor(egui::CursorIcon::Grab);
-                if response.dragged_by(egui::PointerButton::Primary) {
-                    let moved = start + response.drag_delta().x * secs_per_px_frac;
-                    let new_start = drag(body_id, start, moved)
-                        .min(set.play_end - loop_len)
-                        .max(set.play_start);
-                    next.loop_start = new_start;
-                    next.loop_end = new_start + loop_len;
-                    edited = true;
+    // Slices do not loop: in Slicer mode there are no loop markers to draw or grab.
+    if !p.slicer() {
+        widget_state_scope(&mut markers, WidgetState::active_if(loop_on), |ui| {
+            if loop_on && secs_per_px_frac > 0.0 {
+                let x_of = |frac: f32| {
+                    plot_rect.left()
+                        + view.visible_frac_of(frac).clamp(0.0, 1.0) * plot_rect.width()
+                };
+                let body = egui::Rect::from_min_max(
+                    egui::pos2(x_of(start) + MARKER_GRAB_HALF_WIDTH, plot_rect.top()),
+                    egui::pos2(x_of(end) - MARKER_GRAB_HALF_WIDTH, plot_rect.bottom()),
+                );
+                if body.width() > 0.0 {
+                    let response = ui
+                        .interact(body, body_id, egui::Sense::drag())
+                        .on_hover_cursor(egui::CursorIcon::Grab);
+                    if response.dragged_by(egui::PointerButton::Primary) {
+                        let moved = start + response.drag_delta().x * secs_per_px_frac;
+                        let new_start = drag(body_id, start, moved)
+                            .min(set.play_end - loop_len)
+                            .max(set.play_start);
+                        next.loop_start = new_start;
+                        next.loop_end = new_start + loop_len;
+                        edited = true;
+                    }
                 }
             }
-        }
-        if let Some(dragged) = view.marker_in(
-            ui,
-            start_id,
-            start,
-            marker_color,
-            "Loop Start (drag)",
-            MarkerBand::Lower,
-        ) {
-            next.loop_start = drag(start_id, start, dragged).min(end - gap);
-            edited = true;
-        }
-        if let Some(dragged) = view.marker_in(
-            ui,
-            end_id,
-            end,
-            marker_color,
-            "Loop End (drag)",
-            MarkerBand::Lower,
-        ) {
-            next.loop_end = drag(end_id, end, dragged).max(start + gap);
-            edited = true;
-        }
-    });
+            if let Some(dragged) = view.marker_in(
+                ui,
+                start_id,
+                start,
+                marker_color,
+                "Loop Start (drag)",
+                MarkerBand::Lower,
+            ) {
+                next.loop_start = drag(start_id, start, dragged).min(end - gap);
+                edited = true;
+            }
+            if let Some(dragged) = view.marker_in(
+                ui,
+                end_id,
+                end,
+                marker_color,
+                "Loop End (drag)",
+                MarkerBand::Lower,
+            ) {
+                next.loop_end = drag(end_id, end, dragged).max(start + gap);
+                edited = true;
+            }
+        });
+    }
     if edited {
         let next = next.clamped(frame_count);
         for (control, old, new) in [
@@ -1686,6 +1716,7 @@ fn draw_display(
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(33));
     }
+    edits
 }
 
 /// The tempo the display's beats follow: the sample's own while stretched

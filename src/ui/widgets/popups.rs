@@ -91,6 +91,13 @@ pub(crate) trait MenuUntilClosedExt {
         &self,
         add_contents: impl FnOnce(&mut egui::Ui),
     ) -> Option<egui::InnerResponse<()>>;
+
+    /// The menu of a placed item: opened by the right-click that the control scheme gives the
+    /// menu (`Controls::rmb_on_item`), never by the one that deletes.
+    fn item_menu_until_closed(
+        &self,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) -> Option<egui::InnerResponse<()>>;
 }
 
 impl MenuUntilClosedExt for egui::Response {
@@ -101,6 +108,27 @@ impl MenuUntilClosedExt for egui::Response {
         let config = menu_config();
         egui::Popup::context_menu(self)
             .close_behavior(config.close_behavior)
+            .show(add_contents)
+    }
+
+    fn item_menu_until_closed(
+        &self,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) -> Option<egui::InnerResponse<()>> {
+        let open = if self.secondary_clicked() {
+            let mods = self.ctx.input(|i| i.modifiers);
+            let menu = crate::controls::current().rmb_on_item(&mods);
+            Some(egui::SetOpenCommand::Bool(
+                menu == crate::controls::RmbAction::Menu,
+            ))
+        } else if self.clicked() {
+            Some(egui::SetOpenCommand::Bool(false))
+        } else {
+            None
+        };
+        egui::Popup::context_menu(self)
+            .close_behavior(menu_config().close_behavior)
+            .open_memory(open)
             .show(add_contents)
     }
 }

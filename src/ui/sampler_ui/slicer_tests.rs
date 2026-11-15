@@ -1,7 +1,8 @@
 //! Test-only: the Sampler panel's Slicer through real frames: the mode toggle, the two lower
 //! rows' one size, and (on a real app's Sampler track, the committed `sampler.clap`, its editor
 //! window drawn as the app draws it) the Slicing and Play panes, their undo, the Status bar
-//! lines, the marker snap on the plugin's onsets and the window's Ctrl+Z order.
+//! lines, the marker snap on the plugin's onsets and the window's Ctrl+Z order; the slices
+//! drawn and edited on the waveform.
 
 use super::panel_tests::{
     button, knob_under, marker_at_height, plates, text, waveform_frame, Harness,
@@ -813,6 +814,7 @@ fn a_point_outside_the_play_region_is_not_shown_nor_sounding() {
         sample_bpm: 120.0,
         play_start: 0.0,
         play_end: 0.75,
+        selected: None,
     };
     let shown: Vec<usize> = view.shown().map(|(i, _)| i).collect();
     assert_eq!(shown, [0, 1]);
@@ -1132,30 +1134,47 @@ fn the_lit_slice_follows_the_playhead_also_reversed() {
     });
 }
 
-/// With slice lines on the plot, Play Start and Play End drag as before: the first slice's
-/// line on Play Start does not take its drag.
+/// With slice lines on the plot, Play Start and Play End drag as before, also where a line's
+/// grab zone meets theirs: the markers lie over the line zones. A point three pixels inside
+/// each marker stays put while the marker moves; lower down, out of the markers' band, the
+/// same line drags its point.
 #[test]
 fn play_start_and_play_end_still_drag_with_slice_lines_on_screen() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::slicer("markers");
-        rig.edit(divisions(4));
-        let plot = waveform_frame(&rig.shapes);
-        let lines = full_lines(&rig.shapes, plot, theme::palette().onset_tick);
-        assert!(
-            lines.iter().any(|x| (x - plot.left()).abs() < 0.5),
-            "{lines:?}"
-        );
+        let px = 3.0 / rig.plot().width();
+        rig.edit(|t| {
+            t.set_method(SliceMethod::Manual, &[]);
+            t.add_point(px);
+            t.add_point(1.0 - px);
+        });
+        let points = |rig: &Rig| -> Vec<f32> {
+            let table = rig.table();
+            table.manual_points().iter().map(|m| m.position).collect()
+        };
+        let placed = points(&rig);
+        assert_eq!(rig.starts(), [0.0, px, 1.0 - px]);
+
         rig.drag(
             marker_at_height(&rig.shapes, 0.0, 0.25),
             egui::vec2(60.0, 0.0),
         );
         let start = rig.control("Play Start").value.get();
         assert!(start > 0.05 && start < 0.2, "{start}");
+        assert_eq!(points(&rig), placed, "Play Start took the drag");
+
         rig.drag(
-            marker_at_height(&rig.shapes, 1.0, 0.25) - egui::vec2(8.0, 0.0),
+            marker_at_height(&rig.shapes, 1.0, 0.25) - egui::vec2(6.0, 0.0),
             egui::vec2(-60.0, 0.0),
         );
         assert!(rig.control("Play End").value.get() < 0.95);
+        assert_eq!(points(&rig), placed, "Play End took the drag");
+
+        rig.control("Play End").value.set(1.0);
+        rig.idle();
+        rig.drag(rig.on_plot(1.0 - px, 0.75), egui::vec2(-20.0, 0.0));
+        let moved = points(&rig);
+        assert!(moved[1] < 1.0 - px * 5.0, "{moved:?}");
     });
 }
 
@@ -1188,4 +1207,316 @@ fn slices_on_screen_keep_the_panels_size_and_ask_no_repaint_while_silent() {
             rig.repaint_delay
         );
     });
+}
+
+// --- editing points on the waveform (S7a) ---------------------------------------------
+
+/// The scheme with `rmb` as a plain right-click on an item.
+fn scheme_with(rmb: crate::controls::RmbAction) -> crate::controls::Controls {
+    let mut scheme = crate::controls::Controls::preset(crate::controls::Preset::Slimphonic);
+    scheme.set_rmb(rmb);
+    scheme
+}
+
+impl Rig {
+    fn plot(&self) -> egui::Rect {
+        waveform_frame(&self.shapes)
+    }
+
+    /// A point on the plot at whole-sample fraction `frac`, `height` down it (0 top, 1 bottom).
+    fn on_plot(&self, frac: f32, height: f32) -> egui::Pos2 {
+        let plot = self.plot();
+        egui::pos2(
+            plot.left() + frac * plot.width(),
+            plot.top() + height * plot.height(),
+        )
+    }
+
+    /// Where slice `n` (from 1, in slice order) is drawn, at mid-height of its lower half.
+    fn line_of(&self, n: usize) -> egui::Pos2 {
+        let at = self.slices().slices[n - 1].played_start;
+        self.on_plot(at, 0.75)
+    }
+
+    fn selected(&self) -> Option<f32> {
+        self.app.tracks[self.idx]
+            .view
+            .sampler_waveform_cache
+            .slice_edit
+            .selected
+    }
+
+    fn starts(&self) -> Vec<f32> {
+        self.slices().slices.iter().map(|s| s.slice.start).collect()
+    }
+
+    fn note_active(&self, key: u8) -> bool {
+        self.app.tracks[self.idx].track.is_note_active(key)
+    }
+
+    fn double_click_at(&mut self, at: egui::Pos2) {
+        // Far from the clicks before it, which would make this one a triple click.
+        self.time += 1.0;
+        self.frame(vec![egui::Event::PointerMoved(at)]);
+        for _ in 0..2 {
+            self.frame(vec![button(at, true)]);
+            self.frame(vec![button(at, false)]);
+        }
+        self.idle();
+    }
+
+    fn plain_key(&mut self, key: egui::Key) {
+        self.frame(vec![egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        self.idle();
+    }
+}
+
+/// A click on a slice's region selects it, draws its line in the selection colour, names it
+/// in the Slice pane, and plays its key while the button is down, as a strip key does; a
+/// click outside every region deselects.
+#[test]
+fn a_click_on_a_slice_selects_it_and_plays_its_key_while_pressed() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("select");
+        rig.edit(divisions(4));
+        rig.control("Play End").value.set(0.9);
+        rig.idle();
+        assert!(rig.has("Select a slice"));
+        let third = rig.slices().slices[2];
+        let key = third.slice.key.unwrap();
+        let at = rig.on_plot(0.6, 0.5);
+        rig.frame(vec![egui::Event::PointerMoved(at)]);
+        rig.frame(vec![button(at, true)]);
+        assert!(rig.note_active(key), "the press plays slice 3's key");
+        rig.frame(vec![button(at, false)]);
+        rig.idle();
+        assert!(!rig.note_active(key), "the release lets it go");
+        assert_eq!(rig.selected(), Some(third.slice.start));
+        assert!(rig.has("Slice 3") && !rig.has("Select a slice"));
+        let plot = rig.plot();
+        let x = plot.left() + third.played_start * plot.width();
+        let lit = full_lines(&rig.shapes, plot, theme::palette().selection_stroke);
+        assert!(lit.iter().any(|l| (l - x).abs() < 0.5), "{lit:?} at {x}");
+        let fill = theme::palette()
+            .selection_fill
+            .gamma_multiply(slice_pane::SELECTED_FILL);
+        assert_eq!(fills_in(&rig.shapes, plot, fill).len(), 1);
+
+        rig.click_at(rig.on_plot(0.95, 0.5));
+        assert_eq!(rig.selected(), None, "past Play End is no slice");
+        assert!(rig.has("Select a slice"));
+    });
+}
+
+/// Dragging a proposal's line moves the point, one undo step from press to release; the
+/// proposal becomes a manual point (suppressed where it was), the selection follows it, and
+/// a knob turn afterwards keeps it.
+#[test]
+fn a_dragged_proposal_moves_in_one_undo_step_and_survives_a_knob_turn() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("drag");
+        rig.edit(divisions(4));
+        let steps = rig.steps();
+        let from = rig.line_of(3);
+        rig.drag(from, egui::vec2(40.0, 0.0));
+        assert_eq!(rig.steps(), steps + 1, "one undo step");
+        let table = rig.table();
+        assert_eq!(table.suppressed(), [0.5]);
+        let [moved] = table.manual_points() else {
+            panic!("{table:?}");
+        };
+        let expected = 0.5 + 40.0 / rig.plot().width();
+        assert!((moved.position - expected).abs() < 0.01, "{moved:?}");
+        assert_eq!(rig.selected(), Some(moved.position));
+        assert!(rig.slices().slices[2].slice.manual);
+
+        rig.edit(divisions(8));
+        let starts = rig.starts();
+        assert!(starts.contains(&moved.position), "{starts:?}");
+        assert!(!starts.contains(&0.5), "{starts:?}");
+    });
+}
+
+/// With Grid on a dragged point lands on a beat; with the precision modifier held it lands
+/// where it was let go.
+#[test]
+fn the_precision_modifier_frees_a_slice_drag_from_the_snap() {
+    crate::settings::with_temp_config_home(|| {
+        let moved = |modifiers: egui::Modifiers| {
+            let mut rig = Rig::slicer("precision");
+            rig.app.tracks[rig.idx]
+                .view
+                .sampler_waveform_cache
+                .snap_to_grid = true;
+            rig.edit(divisions(2));
+            let delta = -0.18 * rig.plot().width();
+            rig.modifiers = modifiers;
+            rig.drag(rig.line_of(2), egui::vec2(delta, 0.0));
+            rig.modifiers = egui::Modifiers::NONE;
+            rig.table().manual_points()[0].position
+        };
+        // Two seconds at 120 BPM: a beat is a quarter of the sample.
+        let snapped = moved(egui::Modifiers::NONE);
+        assert!((snapped - 0.25).abs() < 1e-4, "{snapped}");
+        // Every modifier at once, whichever one the scheme calls precision.
+        let all = egui::Modifiers {
+            alt: true,
+            ctrl: true,
+            shift: true,
+            mac_cmd: false,
+            command: true,
+        };
+        let free = moved(all);
+        assert!((free - 0.32).abs() < 0.01, "{free}");
+    });
+}
+
+/// Where a right-click deletes, a right-click on a line deletes its point at once; where it
+/// opens a menu, the menu's Delete does.
+#[test]
+fn a_right_click_deletes_a_point_or_opens_its_menu_as_the_scheme_says() {
+    use crate::controls::RmbAction;
+    crate::settings::with_temp_config_home(|| {
+        crate::controls::with_scheme(scheme_with(RmbAction::Delete), || {
+            let mut rig = Rig::slicer("rmb_delete");
+            rig.edit(divisions(4));
+            let steps = rig.steps();
+            rig.right_click(rig.line_of(3));
+            assert_eq!(rig.starts(), [0.0, 0.25, 0.75]);
+            assert_eq!(rig.steps(), steps + 1);
+            assert!(!rig.has("Delete"), "no menu");
+        });
+        crate::controls::with_scheme(scheme_with(RmbAction::Menu), || {
+            let mut rig = Rig::slicer("rmb_menu");
+            rig.edit(divisions(4));
+            rig.right_click(rig.line_of(3));
+            assert_eq!(rig.starts().len(), 4, "the menu only opens");
+            rig.click_text("Delete");
+            assert_eq!(rig.starts(), [0.0, 0.25, 0.75]);
+            assert!(!rig.has("Delete"), "the menu closed");
+        });
+    });
+}
+
+/// A deleted proposal stays deleted through a knob turn and comes back with a method change.
+#[test]
+fn a_deleted_proposal_stays_deleted_after_a_knob_turn_until_the_method_changes() {
+    use crate::controls::RmbAction;
+    crate::settings::with_temp_config_home(|| {
+        crate::controls::with_scheme(scheme_with(RmbAction::Delete), || {
+            let mut rig = Rig::slicer("deleted");
+            rig.edit(divisions(4));
+            rig.right_click(rig.line_of(3));
+            rig.edit(divisions(8));
+            assert!(!rig.starts().contains(&0.5), "{:?}", rig.starts());
+            rig.edit(set_method(SliceMethod::Beats));
+            rig.edit(divisions(4));
+            assert!(rig.starts().contains(&0.5), "{:?}", rig.starts());
+        });
+    });
+}
+
+/// A double-click on the waveform places a manual point where it was clicked and selects it.
+#[test]
+fn a_double_click_places_a_manual_point_and_selects_it() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("add");
+        rig.edit(set_method(SliceMethod::Manual));
+        rig.double_click_at(rig.on_plot(0.6, 0.5));
+        let table = rig.table();
+        let [added] = table.manual_points() else {
+            panic!("{table:?}");
+        };
+        assert!((added.position - 0.6).abs() < 0.005, "{added:?}");
+        assert_eq!(rig.selected(), Some(added.position));
+        assert_eq!(rig.starts(), [0.0, added.position]);
+        assert!(rig.has("Slice 2"));
+    });
+}
+
+/// Escape deselects and leaves the window open; the next Escape is the window's.
+#[test]
+fn escape_deselects_a_slice_and_keeps_the_window_open() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("escape");
+        rig.edit(divisions(4));
+        rig.click_at(rig.on_plot(0.6, 0.5));
+        assert!(rig.selected().is_some());
+        rig.plain_key(egui::Key::Escape);
+        assert_eq!(rig.selected(), None);
+        assert!(rig.app.tracks[rig.idx].view.show_editor);
+    });
+}
+
+/// In Slicer mode the loop markers are neither drawn nor grabbed, and a right-click on the
+/// strip sets no Root; Playback keeps both.
+#[test]
+fn slicer_mode_has_no_loop_markers_and_no_root_from_the_strip() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::plain("no_loop");
+        for (name, value) in [("Loop Mode", 1.0), ("Loop Start", 0.3), ("Loop End", 0.6)] {
+            rig.control(name).value.set(value);
+        }
+        rig.idle();
+        let loop_color = theme::palette().loop_point;
+        assert_eq!(full_lines(&rig.shapes, rig.plot(), loop_color).len(), 2);
+
+        rig.click_text("Slicer");
+        rig.edit(set_method(SliceMethod::Manual));
+        assert!(full_lines(&rig.shapes, rig.plot(), loop_color).is_empty());
+        rig.drag(rig.on_plot(0.3, 0.75), egui::vec2(30.0, 0.0));
+        assert_eq!(rig.control("Loop Start").value.get(), 0.3);
+
+        let root = rig.control("Root Key").value.get();
+        rig.right_click(rig.at("C2").center());
+        assert_eq!(rig.control("Root Key").value.get(), root);
+    });
+}
+
+/// Ctrl+Z in the window undoes a move, a delete and an add, newest first.
+#[test]
+fn the_windows_ctrl_z_undoes_a_move_a_delete_and_an_add_in_order() {
+    use crate::controls::RmbAction;
+    crate::settings::with_temp_config_home(|| {
+        crate::controls::with_scheme(scheme_with(RmbAction::Delete), || {
+            let mut rig = Rig::slicer("edit_undo");
+            rig.edit(divisions(4));
+            let mut tables = vec![rig.table()];
+            rig.drag(rig.line_of(3), egui::vec2(30.0, 0.0));
+            tables.push(rig.table());
+            rig.right_click(rig.line_of(4));
+            tables.push(rig.table());
+            rig.double_click_at(rig.on_plot(0.15, 0.5));
+            let added = rig.table();
+            assert!(tables.iter().all(|t| *t != added));
+            for (step, before) in tables.iter().rev().enumerate() {
+                rig.key(egui::Key::Z);
+                assert_eq!(rig.table(), *before, "undo {}", step + 1);
+            }
+        });
+    });
+}
+
+/// A slice line's hover names the gesture that deletes it and the one that opens its menu,
+/// as the scheme has them.
+#[test]
+fn a_slice_lines_hover_names_the_schemes_delete_gesture() {
+    use crate::controls::RmbAction;
+    let delete = slice_pane::line_hover(3, &scheme_with(RmbAction::Delete));
+    assert!(delete.starts_with("Slice 3: drag to move"), "{delete}");
+    assert!(
+        delete.contains("Right-click deletes it, Shift+right-click opens its menu"),
+        "{delete}"
+    );
+    let menu = slice_pane::line_hover(3, &scheme_with(RmbAction::Menu));
+    assert!(
+        menu.contains("Shift+right-click deletes it, right-click opens its menu"),
+        "{menu}"
+    );
 }
