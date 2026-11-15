@@ -882,6 +882,44 @@ mod drumkit_hosting_tests {
         std::fs::remove_file(&wav).ok();
     }
 
+    /// The committed Sampler names nothing in Playback mode and, in Slicer mode, the key of
+    /// each slice: a constant sample has no onsets, so one slice, "Slice 1" on C3 (48).
+    #[test]
+    fn the_sampler_names_its_slice_keys_in_slicer_mode_only() {
+        let info = super::bundled("slimphonic_sampler", "sampler.clap");
+        let (mut instrument, controls) =
+            instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
+        let buffer = crate::audio::AudioBuffer {
+            samples: vec![0.25f32; 48_000 * 2],
+            frames: 48_000,
+        };
+        fn main(instrument: &mut Box<dyn crate::instrument::Instrument>) -> &mut ClapMainThread {
+            instrument
+                .as_any_mut()
+                .downcast_mut::<ClapInstrument>()
+                .expect("the Sampler hosts through ClapInstrument")
+                .main_thread_mut()
+                .unwrap()
+        }
+        assert!(main(&mut instrument).load_sample(&buffer));
+        assert!(
+            main(&mut instrument).note_names().is_empty(),
+            "Playback mode"
+        );
+
+        controls
+            .iter()
+            .find(|c| c.has_name("Mode"))
+            .expect("a Mode control")
+            .value
+            .set(1.0);
+        render_block(instrument.as_mut());
+        assert!(main(&mut instrument).run_requested_main_thread_callback());
+        let names = main(&mut instrument).note_names();
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert_eq!((names[0].key, names[0].name.as_str()), (48, "Slice 1"));
+    }
+
     /// A Drum Kit at 48 kHz with `wav` on pad 1 and `params` (by name)
     /// set.
     fn kit_with_pad_1(

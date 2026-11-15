@@ -34,6 +34,8 @@ struct HostLog {
     restart_requests: AtomicUsize,
     voice_info_changed: AtomicUsize,
     voice_info_changed_off_main: AtomicUsize,
+    note_names_changed: AtomicUsize,
+    note_names_changed_off_main: AtomicUsize,
     curve_changed: AtomicUsize,
     curve_changed_off_main: AtomicUsize,
     /// `set_dynamic`'s last value: 0 never called, 1 static, 2 dynamic.
@@ -65,6 +67,19 @@ unsafe extern "C" fn host_voice_info_changed(host: *const ClapHost) {
 
 static HOST_VOICE_INFO: ClapHostVoiceInfo = ClapHostVoiceInfo {
     changed: host_voice_info_changed,
+};
+
+unsafe extern "C" fn host_note_names_changed(host: *const ClapHost) {
+    let log = host_log(host);
+    log.note_names_changed.fetch_add(1, Ordering::Relaxed);
+    if std::thread::current().id() != log.main_thread {
+        log.note_names_changed_off_main
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+static HOST_NOTE_NAME: ClapHostNoteName = ClapHostNoteName {
+    changed: host_note_names_changed,
 };
 
 /// The axis ranges the test host answers for a gain response: a narrower dB range than the app's, so a test sees
@@ -145,6 +160,8 @@ unsafe extern "C" fn host_get_extension(host: *const ClapHost, id: *const c_char
     let id = CStr::from_ptr(id).to_bytes_with_nul();
     if id == CLAP_EXT_VOICE_INFO {
         &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void
+    } else if id == CLAP_EXT_NOTE_NAME {
+        &HOST_NOTE_NAME as *const ClapHostNoteName as *const c_void
     } else if id == CLAP_EXT_MINI_CURVE_DISPLAY {
         &HOST_MINI_CURVE as *const ClapHostMiniCurveDisplay as *const c_void
     } else if id == CLAP_EXT_SWING && host_log(host).offers_swing {
@@ -221,6 +238,8 @@ impl TestPlugin {
             restart_requests: AtomicUsize::new(0),
             voice_info_changed: AtomicUsize::new(0),
             voice_info_changed_off_main: AtomicUsize::new(0),
+            note_names_changed: AtomicUsize::new(0),
+            note_names_changed_off_main: AtomicUsize::new(0),
             curve_changed: AtomicUsize::new(0),
             curve_changed_off_main: AtomicUsize::new(0),
             curve_dynamic: Default::default(),
@@ -269,6 +288,15 @@ impl TestPlugin {
     /// host only counts it).
     pub fn restart_requests(&self) -> usize {
         self.log.restart_requests.load(Ordering::Relaxed)
+    }
+
+    /// How often this instance called the host's `clap.note-name` `changed`, and how many of
+    /// those calls came from a thread other than the one that created it (`[main-thread]`).
+    pub fn note_names_changed(&self) -> (usize, usize) {
+        (
+            self.log.note_names_changed.load(Ordering::Relaxed),
+            self.log.note_names_changed_off_main.load(Ordering::Relaxed),
+        )
     }
 
     /// How often this instance called the host's `clap.voice-info`

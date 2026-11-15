@@ -35,6 +35,9 @@ pub(crate) fn addressed(note: NoteMatch) -> impl Fn(u8, i64) -> bool {
     }
 }
 
+/// What a Mode change fades every sounding voice over.
+pub(crate) const MODE_FADE_SECS: f32 = 0.005;
+
 impl AudioState {
     /// Applies one note event now. Finished voices (a choke's) land in
     /// `finished_voices` for the caller to time.
@@ -64,6 +67,11 @@ impl AudioState {
             Pending::NoteOff(note) => self
                 .voice_pool
                 .note_off_where(params.envelope_active.get() >= 0.5, addressed(note)),
+            // In Slicer mode no slice stops with a click (B23): the choke fades.
+            Pending::Choke(note) if params.slicer_mode() => {
+                let frames = self.fade_frames(SLICE_FADE_OUT_SECS);
+                self.voice_pool.fade_out_where(addressed(note), frames);
+            }
             Pending::Choke(note) => self
                 .voice_pool
                 .choke_where(addressed(note), &mut self.finished_voices),
@@ -99,7 +107,8 @@ impl AudioState {
         }
     }
 
-    /// Slicer mode's note-on: `key`'s slice, if it has one, from its start to its own end
+    /// Slicer mode's note-on: `key`'s slice, if it has one (Mono fading the sounding ones
+    /// first), from its start to its own end
     /// (never the pool's: Slicer mode sets none) with the slice fades, at the sample's own
     /// pitch plus Step, Fine and the slice's pitch (Root and Key track do not apply), at the
     /// velocity times the slice's gain. Always through the pool's playhead, never a
@@ -108,6 +117,11 @@ impl AudioState {
         let Some(slice) = self.slices.for_key(key).copied() else {
             return false;
         };
+        if params.slice_voices.get() >= 0.5 {
+            // Mono: the sounding slices fade out as this one starts.
+            let frames = self.fade_frames(SLICE_FADE_OUT_SECS);
+            self.voice_pool.fade_out_all(frames);
+        }
         let (start_frame, end_frame) = self.slice_span(params, &slice);
         let span = VoiceSpan {
             start_frame,
@@ -128,13 +142,15 @@ impl AudioState {
         true
     }
 
-    /// Slicer mode's note-off: One-shot ignores it; Gate releases through the envelope's
-    /// Release, or with the Envelope switch off fades over the slice fade-out.
+    /// Slicer mode's note-off: One-shot ignores one for a key but fades on a wildcard key (a
+    /// host's "all notes off"); Gate releases through the envelope's Release, or with the
+    /// Envelope switch off fades over the slice fade-out.
     fn slice_off(&mut self, params: &Params, note: NoteMatch) {
-        if params.slice_trigger.get() < 0.5 {
+        let gate = params.slice_trigger.get() >= 0.5;
+        if !gate && note.key.is_some() {
             return;
         }
-        if params.envelope_active.get() >= 0.5 {
+        if gate && params.envelope_active.get() >= 0.5 {
             self.voice_pool.note_off_where(true, addressed(note));
         } else {
             let frames = self.fade_frames(SLICE_FADE_OUT_SECS);

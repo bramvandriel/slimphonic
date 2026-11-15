@@ -27,6 +27,7 @@
 
 mod derive;
 mod derive_link;
+mod note_names;
 mod notes;
 mod params;
 mod playhead;
@@ -40,7 +41,8 @@ mod state;
 mod voice_info;
 
 use derive::{DeriveRequest, DeriveShared, Derived};
-use notes::{collect_finished, send_note_end, Pending};
+use note_names::NOTE_NAME_EXT;
+use notes::{collect_finished, send_note_end, Pending, MODE_FADE_SECS};
 use params::*;
 use playhead::SAMPLER_PLAYHEAD_EXT;
 use ports::{AUDIO_PORTS_EXT, NOTE_PORTS_EXT};
@@ -110,6 +112,10 @@ struct Shared {
     /// A callback is requested to report a voice-count change, so
     /// `process` doesn't ask again every block until it runs.
     voice_info_callback_pending: AtomicBool,
+    /// The host's `clap.note-name`, looked up in `init`; null if it has none.
+    host_note_name: AtomicPtr<ClapHostNoteName>,
+    /// The named keys the host was last told about (`note_names::names_signature`).
+    note_names_reported: AtomicU64,
     derive: Arc<DeriveShared>,
     /// The Sinc kernels every voice pool reads, built once with the instance (main thread).
     sinc_bank: Arc<SincBank>,
@@ -198,6 +204,8 @@ struct AudioState {
     /// A table resolved for a sample whose swap `process` has not taken yet; installed right
     /// after that swap.
     slices_waiting: Option<Box<PlayedSlices>>,
+    /// The Mode the voices were started in: a change fades them all.
+    slicer_mode: bool,
     /// Builds this instance installed, so a test can count them.
     #[cfg(test)]
     installed_builds: u64,
@@ -244,6 +252,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         host_voice_info: AtomicPtr::new(std::ptr::null_mut()),
         reported_voice_count: AtomicU32::new(DEFAULT_POLYPHONY as u32),
         voice_info_callback_pending: AtomicBool::new(false),
+        host_note_name: AtomicPtr::new(std::ptr::null_mut()),
+        note_names_reported: AtomicU64::new(0),
         sinc_bank: sinc_bank.clone(),
         derive: Arc::new(DeriveShared {
             request: Mutex::new(None),
@@ -272,6 +282,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             song_tempo: None,
             slices,
             slices_waiting: None,
+            slicer_mode: false,
             #[cfg(test)]
             installed_builds: 0,
             segments: Vec::with_capacity(SEGMENTS_CAPACITY),
@@ -314,6 +325,7 @@ unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
     clap_abi::ffi_guard(false, || {
         let shared = Plugin::shared_of(plugin);
         shared.query_host_voice_info();
+        shared.query_host_note_name();
         shared.start_worker()
     })
 }
@@ -351,6 +363,7 @@ unsafe extern "C" fn plugin_activate(
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
+        // A cut, not a fade: Stop silences at once (B23's exception, with a sample swap).
         Plugin::audio_of(plugin).voice_pool.reset();
     })
 }
@@ -408,10 +421,15 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             params.set_value(id, value);
         }
         shared.request_resolve_if_stale();
+        // A Mode change fades every sounding voice, in both directions; no slice clicks (B23).
+        let slicer = params.slicer_mode();
+        if slicer != inst.slicer_mode {
+            inst.slicer_mode = slicer;
+            let frames = inst.fade_frames(MODE_FADE_SECS);
+            inst.voice_pool.fade_out_all(frames);
+        }
         // Slicer mode: a steal or a lowered Polyphony fades over the slice fade-out (C2).
-        let fading_steals = params
-            .slicer_mode()
-            .then(|| inst.fade_frames(sample_asset::SLICE_FADE_OUT_SECS));
+        let fading_steals = slicer.then(|| inst.fade_frames(sample_asset::SLICE_FADE_OUT_SECS));
         inst.voice_pool.set_fading_steals(fading_steals);
         let mut order = 0u32;
         for (time, event) in note_events(proc.in_events) {
@@ -556,6 +574,7 @@ unsafe extern "C" fn plugin_get_extension(
             (CLAP_EXT_STATE, ext(&STATE_EXT)),
             (CLAP_EXT_SAMPLER_PLAYHEAD, ext(&SAMPLER_PLAYHEAD_EXT)),
             (CLAP_EXT_SAMPLER_SLICES, ext(&SAMPLER_SLICES_EXT)),
+            (CLAP_EXT_NOTE_NAME, ext(&NOTE_NAME_EXT)),
         ],
     )
 }
@@ -617,7 +636,11 @@ mod keep_tempo_tests;
 #[cfg(test)]
 mod loop_tests;
 #[cfg(test)]
+mod slice_listen_tests;
+#[cfg(test)]
 mod slice_play_tests;
+#[cfg(test)]
+mod slice_stop_tests;
 #[cfg(test)]
 mod slices_tests;
 #[cfg(test)]

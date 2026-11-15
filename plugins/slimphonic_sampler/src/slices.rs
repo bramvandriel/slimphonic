@@ -6,6 +6,7 @@
 //! `PlayedSlices`) and no onset detection (`derive`).
 
 use crate::derive::lock;
+use crate::note_names::names_signature;
 use crate::{AudioState, Plugin, Shared};
 use clap_abi::*;
 use clap_plugin_support::{request_callback, request_process};
@@ -137,6 +138,13 @@ pub(crate) struct SliceMain {
 }
 
 impl SliceMain {
+    /// The keys the last resolve gave a slice, with each slice's number from 1, in order.
+    pub(crate) fn named_keys(&self) -> impl Iterator<Item = (i16, usize)> + '_ {
+        (self.last.slices.iter().enumerate())
+            .filter(|(_, slice)| (0..128).contains(&slice.key))
+            .map(|(i, slice)| (slice.key as i16, i + 1))
+    }
+
     fn dc_of(&mut self, generation: u64, asset: &SampleAsset) -> f32 {
         match self.dc {
             Some((g, dc)) if g == generation => dc,
@@ -282,6 +290,9 @@ impl Shared {
             slices: reported,
         };
         self.resolved_for.store(&inputs);
+        let names = names_signature(inputs.slicer, main.named_keys().map(|(key, _)| key));
+        drop(main);
+        self.report_note_names(names);
         played
     }
 

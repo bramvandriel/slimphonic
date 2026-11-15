@@ -32,7 +32,7 @@ fn sampler(pcm: &[u8], params: &[(u32, f64)]) -> TestPlugin {
 }
 
 /// `blocks` 256-frame blocks, `events(block)` in each; both channels, one after the other.
-fn render(
+pub(crate) fn render(
     plugin: &TestPlugin,
     blocks: usize,
     events: impl Fn(usize) -> Vec<TimedEvent>,
@@ -102,10 +102,10 @@ fn playback_mode_renders_bit_for_bit_as_before_slice_playback() {
 }
 
 /// The first slice's key in every table here.
-const BASE: i16 = 48;
+pub(crate) const BASE: i16 = 48;
 
 /// The slice fade-out in frames at the test host's 48 kHz.
-fn fade_out_frames() -> usize {
+pub(crate) fn fade_out_frames() -> usize {
     (SLICE_FADE_OUT_SECS * 48_000.0).round() as usize
 }
 
