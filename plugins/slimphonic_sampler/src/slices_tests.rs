@@ -6,18 +6,18 @@ use crate::state::*;
 use clap_test_host::TestPlugin;
 use sample_asset::{SliceMethod, SliceTable};
 
-fn sampler() -> TestPlugin {
+pub(crate) fn sampler() -> TestPlugin {
     TestPlugin::new(&clap_entry, PLUGIN_ID)
 }
 
-fn slices_ext(plugin: &TestPlugin) -> &ClapPluginSamplerSlices {
+pub(crate) fn slices_ext(plugin: &TestPlugin) -> &ClapPluginSamplerSlices {
     // SAFETY: the Sampler answers this id with this struct.
     unsafe { plugin.extension::<ClapPluginSamplerSlices>(CLAP_EXT_SAMPLER_SLICES) }
         .expect("the Sampler offers the slices extension")
 }
 
 /// The settings `get_settings` reports, read in two calls as a host would.
-fn get_settings(plugin: &TestPlugin) -> Vec<u8> {
+pub(crate) fn get_settings(plugin: &TestPlugin) -> Vec<u8> {
     let ext = slices_ext(plugin);
     // SAFETY: a null buffer with capacity 0 only asks for the length.
     let len = unsafe { (ext.get_settings)(plugin.ptr(), std::ptr::null_mut(), 0) };
@@ -28,7 +28,7 @@ fn get_settings(plugin: &TestPlugin) -> Vec<u8> {
     bytes
 }
 
-fn set_settings(plugin: &TestPlugin, bytes: &[u8]) -> bool {
+pub(crate) fn set_settings(plugin: &TestPlugin, bytes: &[u8]) -> bool {
     let ext = slices_ext(plugin);
     // SAFETY: `bytes` is valid for its length.
     unsafe { (ext.set_settings)(plugin.ptr(), bytes.as_ptr(), bytes.len() as u32) }
@@ -45,7 +45,7 @@ fn edited_table() -> SliceTable {
     table
 }
 
-fn default_values() -> Vec<f64> {
+pub(crate) fn default_values() -> Vec<f64> {
     let params = Params::new();
     (0..PARAM_COUNT)
         .map(|id| params.value(id).unwrap())
@@ -54,6 +54,7 @@ fn default_values() -> Vec<f64> {
 
 #[test]
 fn set_then_get_returns_the_same_settings() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = sampler();
     assert_eq!(
         get_settings(&plugin),
@@ -67,6 +68,7 @@ fn set_then_get_returns_the_same_settings() {
 
 #[test]
 fn a_set_that_does_not_read_whole_changes_nothing() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = sampler();
     let good = edited_table().to_bytes();
     assert!(set_settings(&plugin, &good));
@@ -77,6 +79,7 @@ fn a_set_that_does_not_read_whole_changes_nothing() {
 
 #[test]
 fn a_short_buffer_gets_the_first_bytes_and_the_full_length() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = sampler();
     let bytes = edited_table().to_bytes();
     assert!(set_settings(&plugin, &bytes));
@@ -177,6 +180,7 @@ fn a_version_5_state_is_refused_and_leaves_the_instance_untouched() {
 
 #[test]
 fn the_four_slicer_params_have_their_names_ranges_and_defaults() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let expect = [
         (PARAM_SLICE_TRIGGER, "Slice Trigger", "One-shot", "Gate"),
         (PARAM_SLICE_VOICES, "Slice Voices", "Poly", "Mono"),

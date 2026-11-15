@@ -366,7 +366,7 @@ fn process_until(plugin: &Plugin, keys: &[i16], done: impl Fn(&AudioState) -> bo
 }
 
 /// The raw-PCM `state_load` format: frame count, then stereo `value`s.
-fn raw_pcm(frames: u32, value: f32) -> Vec<u8> {
+pub(crate) fn raw_pcm(frames: u32, value: f32) -> Vec<u8> {
     let mut bytes = frames.to_le_bytes().to_vec();
     for _ in 0..frames * 2 {
         bytes.extend_from_slice(&value.to_le_bytes());
@@ -402,7 +402,7 @@ pub(crate) fn state_blob(values: &[f64], path: &str, table: &[u8]) -> Vec<u8> {
 }
 
 /// A mono 16-bit WAV of `frames` samples at `value`.
-fn write_wav(path: &std::path::Path, frames: u32, value: i16) {
+pub(crate) fn write_wav(path: &std::path::Path, frames: u32, value: i16) {
     let data_len = frames * 2;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");
@@ -707,7 +707,7 @@ fn a_note_starts_on_its_own_frame() {
 }
 
 /// Stereo PCM of `frames` frames, `value_at(i)` on both channels.
-fn shaped_pcm(frames: u32, value_at: impl Fn(u32) -> f32) -> Vec<u8> {
+pub(crate) fn shaped_pcm(frames: u32, value_at: impl Fn(u32) -> f32) -> Vec<u8> {
     let mut bytes = frames.to_le_bytes().to_vec();
     for i in 0..frames {
         for _ in 0..2 {

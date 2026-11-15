@@ -245,6 +245,11 @@ impl Params {
     pub(crate) fn start_delay_frames(&self, sample_rate: f64) -> usize {
         (self.start_delay.get().max(0.0) as f64 / 1000.0 * sample_rate).round() as usize
     }
+    /// Slicer mode: a slice per key.
+    pub(crate) fn slicer_mode(&self) -> bool {
+        self.mode.get() >= 0.5
+    }
+
     /// Keys keep tempo only works on a stretched sample.
     pub(crate) fn keep_tempo_active(&self) -> bool {
         self.stretch.get() >= 0.5 && self.keys_keep_tempo.get() >= 0.5

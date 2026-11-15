@@ -1,13 +1,16 @@
-//! Handing a new sample to `process`: the `SamplerSwap` that carries asset, voice pool and
-//! generation over the `Shared::swap` mailbox and back for the main thread to free, and the
-//! voice pool built for it. Owns decoding (`sample_source`) and the derive worker (`derive`).
+//! Handing a new sample to `process`: the `SamplerSwap` that carries asset, voice pool,
+//! generation and resolved slice table over the `Shared::swap` mailbox and back for the main
+//! thread to free, and the voice pool built for it. Owns neither decoding (`sample_source`)
+//! nor the derive worker (`derive`) nor resolving (`slices`).
 
 use crate::derive::lock;
 use crate::derive::Derived;
 use crate::params::{Params, MAX_POLYPHONY};
+use crate::slices::PlayedSlices;
 use crate::{AudioState, Shared};
 use resampling::{SincBank, VoicePool};
 use sample_asset::SampleAsset;
+use sample_asset::SliceMethod;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -24,6 +27,12 @@ pub(crate) struct SamplerSwap {
     /// `None` on the way in; on the way back, the derived data built for
     /// the replaced asset, freed with it on the main thread.
     pub(crate) derived: Option<Box<Derived>>,
+    /// The table resolved for this sample, so a note in the first block plays its slices; on
+    /// the way back, the table it replaced.
+    pub(crate) slices: Box<PlayedSlices>,
+    /// `None` on the way in; on the way back, the table a waiting one made stale: this
+    /// swap's own (a `set` for this sample overtook it) or one for an older sample.
+    pub(crate) superseded_slices: Option<Box<PlayedSlices>>,
 }
 
 /// Live `SamplerSwap`s, so a test can prove none leak.
@@ -69,6 +78,16 @@ impl AudioState {
         std::mem::swap(&mut self.asset_generation, &mut swap.generation);
         // Built for the old asset: goes back with it.
         std::mem::swap(&mut self.derived, &mut swap.derived);
+        std::mem::swap(&mut self.slices, &mut swap.slices);
+        // A table waiting for this sample was resolved after the one the swap carries (C1).
+        let generation = self.asset_generation;
+        if let Some(waiting) = self.slices_waiting.take_if(|w| w.generation <= generation) {
+            swap.superseded_slices = Some(if waiting.generation == generation {
+                std::mem::replace(&mut self.slices, waiting)
+            } else {
+                waiting
+            });
+        }
         self.requested = None;
         self.voice_pool.set_sample_rate(self.sample_rate as f32);
         self.voice_pool_capacity = params.polyphony_limit();
@@ -88,7 +107,7 @@ impl Shared {
         true
     }
 
-    /// Hands a newly decoded sample to `process`. Main thread.
+    /// Hands a newly decoded sample to `process`, with its slice table resolved. Main thread.
     pub(crate) fn offer_asset(&self, mut asset: SampleAsset) {
         self.params.edit_toggles().apply(&mut asset);
         let asset = Arc::new(asset);
@@ -96,6 +115,12 @@ impl Shared {
         // The worker's clone first, so a request for this generation always
         // finds its asset.
         *lock(&self.derive.source) = Some((generation, asset.clone()));
+        // A Sampler slicing by onsets has them before its first block (and an export's);
+        // every other one pays for the detector only when it is asked for (C10).
+        if self.params.slicer_mode() && lock(&self.slices).table.method() == SliceMethod::Onsets {
+            self.derive.find_onsets(generation);
+        }
+        let slices = self.resolve_slices(generation, &asset);
         #[cfg(test)]
         LIVE_SWAPS.fetch_add(1, Ordering::Relaxed);
         self.swap.offer(Box::new(SamplerSwap {
@@ -108,6 +133,8 @@ impl Shared {
             ),
             generation,
             derived: None,
+            slices,
+            superseded_slices: None,
         }));
     }
 }

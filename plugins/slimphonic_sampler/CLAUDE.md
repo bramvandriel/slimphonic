@@ -16,12 +16,12 @@ file; every file opens with what it owns and what it does not.
 | `src/notes.rs` | `Pending` events, which voices an address names, `AudioState::apply` (note-on at a start frame, off, choke), a key's playback ratio, `NOTE_END` events. |
 | `src/regions.rs` | Marker params as fractions of the playing asset, the play region and loop in frames (`markers`, `loop_settings`), `max_crossfade_len`. |
 | `src/render.rs` | `render_segment`: every voice from the installed asset, band-limited copies on the cubic path. |
-| `src/derive.rs` | The `sampler-derive` worker: `EditToggles`, `DeriveRequest`, `build_derived` (bake edits, stretch with onsets, band-limited copies), `DeriveShared`, start and stop. |
+| `src/derive.rs` | The `sampler-derive` worker: `EditToggles`, `DeriveRequest`, `build_derived` (bake edits, stretch with onsets, band-limited copies), its second job (the raw sample's ranked onsets, `OnsetStore`, `find_onsets`; `request_callback` when found), `DeriveShared`, start and stop. |
 | `src/derive_link.rs` | `process`'s side of the worker: `request_derive` at block end, `install_derived` at block start (voices keep their musical place). |
-| `src/sample_swap.rs` | `SamplerSwap` over the `Shared::swap` mailbox and back to the main thread, `offer_asset`, `install_pending_swap`, the voice pool built for a sample. |
+| `src/sample_swap.rs` | `SamplerSwap` over the `Shared::swap` mailbox and back to the main thread (with the sample's resolved slice table, and a waiting newer one installed right after it), `offer_asset` (a Slicer slicing by Onsets finds them there), `install_pending_swap`, the voice pool built for a sample. |
 | `src/sample_source.rs` | The default tone and decoding a file. |
-| `src/state.rs` | `clap.state`: version 6 only (params, sample path, slice table; an older one is refused and the host restores params by name and the sample as raw PCM), the raw-PCM blob. |
-| `src/slices.rs` | The slice table the plugin owns (`SliceMain` behind `Shared::slices`) and `com.slimphonic.sampler.slices` (`get_settings`/`set_settings` in `SliceTable::to_bytes` form, `get_slices`, `get_onsets`). |
+| `src/state.rs` | `clap.state`: version 6 only (params, sample path, slice table; an older one is refused and the host restores params by name and the sample as raw PCM), the raw-PCM blob; a state naming the sample already playing changes only the params and the table. |
+| `src/slices.rs` | The slice table the plugin owns (`SliceMain` behind `Shared::slices`): `resolve_slices` on the main thread (ranked onsets when Slicer mode slices by Onsets, else a provisional Play Start; each start snapped back to a zero crossing of the raw mono sum; the base key written at the first complete resolve), `PlayedSlices` (fixed-size, tagged with the asset generation) to `process` through `Shared::slice_install` and `install_slices` (an older generation retired, a newer one waits in `AudioState::slices_waiting` for its swap), re-resolving when Sample Tempo, Play Start, Play End, Mode or Remove DC move (`ResolvedFor`, one callback), and `com.slimphonic.sampler.slices`. |
 | `src/voice_info.rs` | `clap.voice-info` and the main-thread `changed` report. |
 | `src/ports.rs` | `clap.audio-ports`, `clap.note-ports`. |
 | `src/playhead.rs` | `com.slimphonic.sampler.playhead`, the panel's playhead fraction. |

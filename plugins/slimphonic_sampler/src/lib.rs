@@ -50,7 +50,7 @@ use rt_handoff::Mailbox;
 use sample_asset::SampleAsset;
 use sample_source::{build_default_tone_asset, DEFAULT_TONE_SAMPLE_RATE};
 use sample_swap::{new_voice_pool, SamplerSwap};
-use slices::{SliceMain, SAMPLER_SLICES_EXT};
+use slices::{PlayedSlices, ResolvedFor, SliceMain, SAMPLER_SLICES_EXT};
 use state::STATE_EXT;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
@@ -77,8 +77,20 @@ struct Shared {
     /// The path last loaded, persisted by `clap.state`; `None` while
     /// playing the default tone or raw PCM. Main thread only.
     sample_path: Mutex<Option<String>>,
+    /// The path whose decoded sample is playing; `None` for raw PCM, the default tone or a
+    /// path that failed to load. Main thread only.
+    playing_path: Mutex<Option<String>>,
     /// The slice table and what goes with it. Main thread only.
     slices: Mutex<SliceMain>,
+    /// Resolved tables to `process`, tagged with their asset generation.
+    slice_install: Mailbox<PlayedSlices>,
+    /// What the installed table was last resolved for.
+    resolved_for: ResolvedFor,
+    /// A callback is requested to resolve again, so `process` asks once.
+    slices_callback_pending: AtomicBool,
+    /// Resolves made, so a test can count them.
+    #[cfg(test)]
+    resolves: AtomicU64,
     swap: Mailbox<SamplerSwap>,
     /// Main thread only: the last generation handed out.
     next_generation: AtomicU64,
@@ -133,6 +145,7 @@ impl PluginParams for Shared {
     fn after_flush_or_load(&self) {
         self.request_voice_info_report();
         self.sync_latency();
+        self.request_resolve_if_stale();
     }
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
@@ -180,6 +193,11 @@ struct AudioState {
     /// The last positive song tempo the host's transport gave; `None`
     /// before any, when nothing stretches.
     song_tempo: Option<f64>,
+    /// The resolved slice table for `asset_generation`, read by a slice note-on.
+    slices: Box<PlayedSlices>,
+    /// A table resolved for a sample whose swap `process` has not taken yet; installed right
+    /// after that swap.
+    slices_waiting: Option<Box<PlayedSlices>>,
     /// Builds this instance installed, so a test can count them.
     #[cfg(test)]
     installed_builds: u64,
@@ -206,32 +224,43 @@ fn new_instance(host: *const ClapHost) -> Plugin {
     let sample_rate = DEFAULT_TONE_SAMPLE_RATE as f64;
     let asset = Arc::new(build_default_tone_asset());
     let sinc_bank = Arc::new(SincBank::new(8));
+    let shared = Shared {
+        params: Params::new(),
+        sample_rate_bits: AtomicU64::new(sample_rate.to_bits()),
+        sample_path: Mutex::new(None),
+        playing_path: Mutex::new(None),
+        slices: Mutex::new(SliceMain::default()),
+        slice_install: Mailbox::new(),
+        resolved_for: ResolvedFor::new(),
+        slices_callback_pending: AtomicBool::new(false),
+        #[cfg(test)]
+        resolves: AtomicU64::new(0),
+        swap: Mailbox::new(),
+        next_generation: AtomicU64::new(0),
+        host: AtomicPtr::new(host as *mut ClapHost),
+        latency: LatencyCell::new(0),
+        keep_tempo_latency: AtomicU32::new(0),
+        activated: AtomicBool::new(false),
+        host_voice_info: AtomicPtr::new(std::ptr::null_mut()),
+        reported_voice_count: AtomicU32::new(DEFAULT_POLYPHONY as u32),
+        voice_info_callback_pending: AtomicBool::new(false),
+        sinc_bank: sinc_bank.clone(),
+        derive: Arc::new(DeriveShared {
+            request: Mutex::new(None),
+            source: Mutex::new(Some((0, asset.clone()))),
+            results: Mailbox::new(),
+            shutdown: AtomicBool::new(false),
+            onsets: Mutex::new(Default::default()),
+            #[cfg(test)]
+            detector_runs: AtomicU64::new(0),
+        }),
+        worker_thread: OnceLock::new(),
+        worker: Mutex::new(None),
+    };
+    let slices = shared.resolve_slices(0, &asset);
     Instance::new(
         host,
-        Shared {
-            params: Params::new(),
-            sample_rate_bits: AtomicU64::new(sample_rate.to_bits()),
-            sample_path: Mutex::new(None),
-            slices: Mutex::new(SliceMain::default()),
-            swap: Mailbox::new(),
-            next_generation: AtomicU64::new(0),
-            host: AtomicPtr::new(host as *mut ClapHost),
-            latency: LatencyCell::new(0),
-            keep_tempo_latency: AtomicU32::new(0),
-            activated: AtomicBool::new(false),
-            host_voice_info: AtomicPtr::new(std::ptr::null_mut()),
-            reported_voice_count: AtomicU32::new(DEFAULT_POLYPHONY as u32),
-            voice_info_callback_pending: AtomicBool::new(false),
-            sinc_bank: sinc_bank.clone(),
-            derive: Arc::new(DeriveShared {
-                request: Mutex::new(None),
-                source: Mutex::new(Some((0, asset.clone()))),
-                results: Mailbox::new(),
-                shutdown: AtomicBool::new(false),
-            }),
-            worker_thread: OnceLock::new(),
-            worker: Mutex::new(None),
-        },
+        shared,
         AudioState {
             sample_rate,
             asset,
@@ -241,6 +270,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             derived: None,
             requested: None,
             song_tempo: None,
+            slices,
+            slices_waiting: None,
             #[cfg(test)]
             installed_builds: 0,
             segments: Vec::with_capacity(SEGMENTS_CAPACITY),
@@ -340,8 +371,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
         // A sample `state_load` decoded on the main thread: installed by
         // swapping, and the replaced one handed back to be freed there.
-        if shared.install_pending_swap(inst) {
-            // `on_main_thread` frees the retired swap.
+        // `on_main_thread` frees what these retire.
+        if shared.install_pending_swap(inst) | shared.install_slices(inst) {
             Plugin::request_callback(plugin);
         }
         shared.install_derived(inst);
@@ -376,6 +407,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         for (_, id, value) in param_values(proc.in_events) {
             params.set_value(id, value);
         }
+        shared.request_resolve_if_stale();
         let mut order = 0u32;
         for (time, event) in note_events(proc.in_events) {
             let pending = match event {
@@ -529,7 +561,9 @@ unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
         let shared = Plugin::shared_of(plugin);
         shared.swap.collect_retired();
+        shared.slice_install.collect_retired();
         shared.report_voice_info();
+        shared.refresh_slices();
     })
 }
 
@@ -579,6 +613,8 @@ mod keep_tempo_tests;
 mod loop_tests;
 #[cfg(test)]
 mod slices_tests;
+#[cfg(test)]
+mod slicing_tests;
 #[cfg(test)]
 mod stretch_tests;
 #[cfg(test)]

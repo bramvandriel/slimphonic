@@ -68,6 +68,7 @@ pub(crate) unsafe fn state_load_raw_pcm(
     let rate = inst.sample_rate().max(1.0) as u32;
     inst.offer_asset(SampleAsset::new(2, rate, data));
     *inst.sample_path.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *lock(&inst.playing_path) = None;
     true
 }
 
@@ -178,13 +179,25 @@ pub(crate) unsafe fn state_load_inner(
         let table = read_slice_table(stream);
         apply_f64_values(inst, &values);
         lock(&inst.slices).table = table;
+        let mut offered = false;
         if let Some(path) = path {
-            // A missing file must not fail the whole load: keep what's loaded
-            // and remember the path for a later re-point.
-            if let Ok(asset) = load_audio_file(&path) {
-                inst.offer_asset(asset);
+            // The sample already playing (an undo, a reloaded state) keeps its asset and
+            // voices: only the params and the table change.
+            let playing = lock(&inst.playing_path).as_deref() == Some(path.as_str());
+            if !playing {
+                // A missing file must not fail the whole load: keep what's loaded
+                // and remember the path for a later re-point.
+                let decoded = load_audio_file(&path).ok();
+                offered = decoded.is_some();
+                if let Some(asset) = decoded {
+                    inst.offer_asset(asset);
+                }
+                *lock(&inst.playing_path) = offered.then(|| path.clone());
             }
             *inst.sample_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+        }
+        if !offered {
+            inst.publish_slices();
         }
         // Main thread, so a loaded Polyphony is reported at once.
         inst.report_voice_info();

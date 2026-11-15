@@ -1,12 +1,15 @@
 //! The derive worker: everything built from the raw sample off the audio thread (edit toggles
-//! baked in, stretch with onset detection, band-limited copies for the cubic path), the
-//! `DeriveShared` mailbox the worker and `process` share, and the thread itself. Owns
-//! neither asking for a build nor installing one (`derive_link`).
+//! baked in, stretch with onset detection, band-limited copies for the cubic path), its second
+//! job (the raw sample's ranked onsets for the Slicer, `OnsetStore`), the `DeriveShared`
+//! state the worker, the main thread and `process` share, and the thread itself. Owns neither
+//! asking for a build nor installing one (`derive_link`), nor resolving slices (`slices`).
 
 use crate::Shared;
+use clap_abi::ClapHost;
+use clap_plugin_support::request_callback;
 use resampling::band_limited_copy;
 use rt_handoff::Mailbox;
-use sample_asset::{NormalizeMode, SampleAsset, SampleAssetChannel, SampleEdits};
+use sample_asset::{NormalizeMode, OnsetPoint, SampleAsset, SampleAssetChannel, SampleEdits};
 #[cfg(test)]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -207,7 +210,81 @@ pub(crate) struct DeriveShared {
     /// (`collect_retired` before each build and before parking).
     pub(crate) results: Mailbox<Derived>,
     pub(crate) shutdown: AtomicBool,
+    /// The raw sample's ranked onsets. Main thread and worker.
+    pub(crate) onsets: Mutex<OnsetStore>,
+    /// Detector runs, so a test can tell whether a load paid for one.
+    #[cfg(test)]
+    pub(crate) detector_runs: AtomicU64,
 }
+
+/// The ranked onsets of one generation of the raw sample, and the generation the worker is
+/// asked to find them for.
+#[derive(Default)]
+pub(crate) struct OnsetStore {
+    /// The generation `found` belongs to.
+    generation: u64,
+    found: Option<Arc<Vec<OnsetPoint>>>,
+    /// The worker's next onset job.
+    wanted: Option<u64>,
+}
+
+/// Every candidate onset of `asset`'s raw mono sum, its frame as a fraction of the sample.
+pub(crate) fn ranked_onsets(asset: &SampleAsset) -> Vec<OnsetPoint> {
+    let mono = onsets::mono_of(asset.raw_data(), usize::from(asset.channels));
+    let frames = mono.len().max(1) as f64;
+    onsets::detect_ranked(&mono, &onsets::Config::DEFAULT)
+        .into_iter()
+        .map(|o| OnsetPoint {
+            position: (o.frame as f64 / frames) as f32,
+            strength: o.strength,
+        })
+        .collect()
+}
+
+impl DeriveShared {
+    /// The ranked onsets of `generation`, if found.
+    pub(crate) fn onsets_for(&self, generation: u64) -> Option<Arc<Vec<OnsetPoint>>> {
+        let store = lock(&self.onsets);
+        (store.generation == generation)
+            .then(|| store.found.clone())
+            .flatten()
+    }
+
+    /// Leaves the worker an onset job for `generation`; the caller unparks it.
+    pub(crate) fn want_onsets(&self, generation: u64) {
+        lock(&self.onsets).wanted = Some(generation);
+    }
+
+    /// Finds `generation`'s ranked onsets unless they are there or its asset was replaced:
+    /// O(sample length), so on the worker, or the main thread at a Slicer's load (C10).
+    /// `true` when it found them now.
+    pub(crate) fn find_onsets(&self, generation: u64) -> bool {
+        let source = lock(&self.source).clone();
+        let Some((current, asset)) = source else {
+            return false;
+        };
+        if current != generation || self.onsets_for(generation).is_some() {
+            return false;
+        }
+        let found = Arc::new(ranked_onsets(&asset));
+        #[cfg(test)]
+        self.detector_runs.fetch_add(1, Ordering::Relaxed);
+        let mut store = lock(&self.onsets);
+        // A newer sample's onsets, found meanwhile on the other thread, stay.
+        if generation < store.generation {
+            return false;
+        }
+        store.generation = generation;
+        store.found = Some(found);
+        true
+    }
+}
+
+/// The host, for the worker's `request_callback` (`[thread-safe]`) once onsets are found.
+pub(crate) struct WorkerHost(pub(crate) *const ClapHost);
+// SAFETY: the host outlives the plugin and its worker, which `destroy` joins; the worker only
+// calls the host's thread-safe `request_callback` through it.
+unsafe impl Send for WorkerHost {}
 
 /// Builds `process` installed, so a test can prove they arrive.
 #[cfg(test)]
@@ -219,8 +296,9 @@ pub(crate) static LIVE_WORKERS: std::sync::atomic::AtomicIsize =
     std::sync::atomic::AtomicIsize::new(0);
 
 /// The `sampler-derive` thread: parks while idle; `process` unparks it
-/// after leaving a new request, `destroy` after setting `shutdown`.
-pub(crate) fn derive_worker(shared: Arc<DeriveShared>) {
+/// after leaving a new request, the main thread after leaving an onset job, `destroy` after
+/// setting `shutdown`.
+pub(crate) fn derive_worker(shared: Arc<DeriveShared>, host: WorkerHost) {
     #[cfg(test)]
     LIVE_WORKERS.fetch_add(1, Ordering::Relaxed);
     loop {
@@ -228,8 +306,19 @@ pub(crate) fn derive_worker(shared: Arc<DeriveShared>) {
         if shared.shutdown.load(Ordering::Acquire) {
             break;
         }
-        let Some(request) = lock(&shared.request).take() else {
+        let onset_job = lock(&shared.onsets).wanted.take();
+        let request = lock(&shared.request).take();
+        if onset_job.is_none() && request.is_none() {
             std::thread::park();
+            continue;
+        }
+        if let Some(generation) = onset_job {
+            if shared.find_onsets(generation) {
+                // SAFETY: see `WorkerHost`.
+                unsafe { request_callback(host.0) };
+            }
+        }
+        let Some(request) = request else {
             continue;
         };
         let source = lock(&shared.source).clone();
@@ -263,9 +352,10 @@ impl Shared {
     /// Starts the `sampler-derive` worker. Main thread, from `init`.
     pub(crate) fn start_worker(&self) -> bool {
         let derive = self.derive.clone();
+        let host = WorkerHost(self.host.load(Ordering::Relaxed));
         let Ok(handle) = std::thread::Builder::new()
             .name("sampler-derive".to_string())
-            .spawn(move || derive_worker(derive))
+            .spawn(move || derive_worker(derive, host))
         else {
             return false;
         };
