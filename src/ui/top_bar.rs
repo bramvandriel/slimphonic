@@ -3,6 +3,7 @@
 //! window those buttons launch.
 
 use super::links_ui::{draw_link_readout, draw_links_dialog, link_readout};
+use super::play_helpers_ui::draw_play_helpers;
 use super::widgets::popup_title;
 use crate::app_state::{Notice, Severity};
 use crate::edit_history::GestureEdge;
@@ -1000,6 +1001,8 @@ impl SlimphonicApp {
         }
         let mut open = self.dialogs.midi_devices_popup_open;
         let id = egui::Id::new("midi_devices_popup");
+        let play_helpers = self.play_helpers_view();
+        let mut play_action = None;
         dialog_popup_with(ui, id, &mut open, &button, 260.0, |ui| {
             *ui.style_mut() = (*ui.ctx().global_style()).clone();
             popup_title(ui, "MIDI Devices");
@@ -1115,8 +1118,13 @@ impl SlimphonicApp {
             ui.weak(
                 "Devices connect by themselves; claim one on a track from its instrument window",
             );
+            ui.separator();
+            play_action = draw_play_helpers(ui, &play_helpers);
         });
         self.dialogs.midi_devices_popup_open = open;
+        if let Some(action) = play_action {
+            self.apply_play_helpers_action(action);
+        }
     }
 
     fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {

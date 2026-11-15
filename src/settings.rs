@@ -39,6 +39,12 @@ struct SettingsFile {
     /// Every MIDI input device seen, with its enabled flag (`midi::devices`).
     #[serde(default)]
     midi_devices: Vec<MidiDeviceSetting>,
+    /// The MIDI dialog's Play helpers (`app_state::PlayHelpers`): Grid assist on/off and the
+    /// record Strength, 0..=1; missing means off and 1. Latch is never saved.
+    #[serde(default)]
+    play_grid_assist: Option<bool>,
+    #[serde(default)]
+    play_strength: Option<f32>,
     /// The control scheme (`controls.rs`); absent means the default.
     #[serde(default)]
     controls: Option<crate::controls::ControlsSetting>,
@@ -1246,6 +1252,22 @@ pub(crate) fn save_midi_devices(
     })
 }
 
+/// The Play helpers this machine saved: Grid assist (off if never saved) and the record
+/// Strength (1 if never saved, clamped to 0..=1).
+pub(crate) fn load_play_helpers() -> (bool, f32) {
+    let file = read_settings_or_default();
+    let strength = file.play_strength.unwrap_or(1.0).clamp(0.0, 1.0);
+    (file.play_grid_assist.unwrap_or(false), strength)
+}
+
+/// Saves Grid assist and the record Strength, leaving other settings untouched.
+pub(crate) fn save_play_helpers(grid_assist: bool, strength: f32) -> Result<(), String> {
+    save(WriteKind::User, |file| {
+        file.play_grid_assist = Some(grid_assist);
+        file.play_strength = Some(strength.clamp(0.0, 1.0));
+    })
+}
+
 /// The external-sync choice; Internal with no ports if never saved.
 pub(crate) fn load_midi_sync() -> crate::midi_sync::MidiSyncSettings {
     let file = read_settings_or_default();
@@ -1554,6 +1576,52 @@ mod tests {
             assert!(!load_plugin_picks_only());
             save_plugin_picks_only(true).unwrap();
             assert!(load_plugin_picks_only());
+        });
+    }
+
+    #[test]
+    fn the_play_helpers_round_trip_beside_the_midi_devices() {
+        with_temp_config_home(|| {
+            save_midi_devices(&[device_setting("Port A", true)], WriteKind::User).unwrap();
+            save_play_helpers(true, 0.25).unwrap();
+            assert_eq!(load_play_helpers(), (true, 0.25));
+            assert_eq!(load_midi_devices(), vec![device_setting("Port A", true)]);
+            save_play_helpers(false, 0.0).unwrap();
+            assert_eq!(load_play_helpers(), (false, 0.0));
+        });
+    }
+
+    #[test]
+    fn absent_or_malformed_play_helpers_read_as_grid_assist_off_and_full_strength() {
+        with_temp_config_home(|| {
+            assert_eq!(load_play_helpers(), (false, 1.0));
+            write_settings_text(r#"{"play_grid_assist": "yes", "play_strength": "half"}"#);
+            assert_eq!(load_play_helpers(), (false, 1.0));
+            write_settings_text(r#"{"play_grid_assist": true}"#);
+            assert_eq!(load_play_helpers(), (true, 1.0));
+        });
+    }
+
+    #[test]
+    fn the_play_strength_is_clamped_to_zero_to_one_on_save_and_load() {
+        with_temp_config_home(|| {
+            write_settings_text(r#"{"play_strength": 3.5}"#);
+            assert_eq!(load_play_helpers().1, 1.0);
+            write_settings_text(r#"{"play_strength": -0.5}"#);
+            assert_eq!(load_play_helpers().1, 0.0);
+            save_play_helpers(true, 7.0).unwrap();
+            assert_eq!(load_play_helpers(), (true, 1.0));
+        });
+    }
+
+    #[test]
+    fn latch_is_never_in_the_settings_file() {
+        with_temp_config_home(|| {
+            save_play_helpers(true, 0.5).unwrap();
+            let text =
+                std::fs::read_to_string(settings_dir().unwrap().join("settings.json")).unwrap();
+            assert!(text.contains("play_grid_assist") && text.contains("play_strength"));
+            assert!(!text.to_lowercase().contains("latch"), "{text}");
         });
     }
 

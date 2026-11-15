@@ -1372,6 +1372,8 @@ struct SlimphonicApp {
     /// computer keyboard plays in it (`keyboard_layout`).
     key: midi_clip::NoteKey,
     computer_keys: app_state::ComputerKeys,
+    /// Grid assist, record Strength and Latch, set in the MIDI dialog.
+    play_helpers: app_state::PlayHelpers,
     master_volume: f32,
     master_pan: f32,
     /// A tempo drag is in progress and its undo step is open (`draw_tempo_field`).
@@ -1672,6 +1674,7 @@ impl SlimphonicApp {
             swing: swing::Swing::STRAIGHT,
             key: computer_keyboard::DEFAULT_KEY,
             computer_keys: app_state::ComputerKeys::new(keyboard_octave_and_spelling),
+            play_helpers: app_state::PlayHelpers::load(),
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
             tempo_drag_open: false,

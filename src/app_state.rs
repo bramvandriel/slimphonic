@@ -13,6 +13,7 @@ mod input_state;
 mod perf_readouts;
 mod performed_notes;
 mod piano_roll_windows;
+mod play_helpers;
 mod renames;
 mod save_state;
 pub(crate) mod session_marker;
@@ -40,6 +41,7 @@ pub(crate) use performed_notes::PerformedNotes;
 #[cfg(test)]
 pub(crate) use performed_notes::{PLACEMENT_PERFORMS, PLAYED_VIEW_BUILDS};
 pub(crate) use piano_roll_windows::PianoRollWindows;
+pub(crate) use play_helpers::PlayHelpers;
 pub(crate) use renames::Renames;
 pub(crate) use save_state::{ProjectHome, SaveState};
 pub(crate) use session_marker::{

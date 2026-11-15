@@ -31,6 +31,7 @@ Paths are relative to `src/`.
 | `app_state/status_line_tests.rs` | Test-only: an Info fades and goes, an Error stays, a newer notice restarts the time. |
 | `app_state/perf_readouts.rs` | `PerfReadouts`: the watchdog heartbeat, real-time warning state, restart notice, worker count and the CPU dropdown's averages and memory reading. |
 | `app_state/performed_notes.rs` | `PerformedNotes`: performed notes kept between frames: each open piano roll's played view (by clip, rebuilt on its `expansion_key`, pass or bar length) and the song build's placement memo (`PlacementBuild`, keyed on instance id and placement + clip hash, holding only the last build's placements). |
+| `app_state/play_helpers.rs` | `PlayHelpers`: the DAW-wide Play helpers set in the MIDI dialog: Grid assist and the record Strength (0..=1), kept in `settings.json` (`play_grid_assist`, `play_strength`), and Latch, off at every launch and never saved. |
 | `app_state/piano_roll_windows.rs` | `PianoRollWindows`: each open piano roll window's own state, by clip id: the key-column key the mouse holds (`keys_held`) and its mode (`modes`, Edit or Paint; dropped when the window closes, so it opens in Edit). |
 | `app_state/autosave.rs` | `AutosaveState`, `SaveTier`, `StateOwner`: the pair each tier last wrote, the quiet (5 s) and cap (60 s) timers, `due`, the state files of the last Full or Manual write, the last failure, the revision. |
 | `app_session_marker.rs` | The session marker's owner: writes it when the project home changes (open, Save As, New, the first write into the hidden folder), removes it on a clean quit, reopens a crashed session's project at start, refuses a folder another live window has open. |
@@ -1030,7 +1031,10 @@ tracks through one route table, never through a per-device target list.
   ALSA software ports (clients under 16 or from 128 up) are off until the
   user enables them. The Top menu's device list shows presence, errors and
   the enable switch, and Reassign moves a vanished device's claims and
-  links to another (`rewrite_device`).
+  links to another (`rewrite_device`). Under the list sits the Play helpers group
+  (`app_state::PlayHelpers`, `ui/play_helpers_ui.rs`): Grid assist and the record Strength
+  are saved per machine beside the devices (`play_grid_assist`, absent = off;
+  `play_strength`, absent = 1, clamped to 0..=1); Latch always starts off.
 - **MPE devices.** A device row's "MPE" switch (`DeviceEntry::mpe`, saved
   as `MidiDeviceSetting::mpe`; `LiveRoutes::mpe_devices` carries it to the
   MIDI thread) makes `midi/mpe.rs` read that device's member channels

@@ -50,6 +50,10 @@ conversation, not ad hoc descriptions like "the left panel":
   instrument with CC 120/123 on all 16 channels and resets every effect,
   Master's too; LADSPA has no reset). The MIDI button (the Top menu's dialog-button width, `top_menu_button_width`, shared with Audio, Controls and Links) opens the device list: every device
   with its enable switch, presence, connect error and a Reassign for an absent one (rows "to <device>").
+  Under the list, after a separator, the **Play helpers** group (`ui/play_helpers_ui.rs`): a
+  Grid assist pill with the Top menu's grid beside it, read-only ("Grid 1/4"); Strength, a knob
+  0..100 % with its value, inactive while Grid assist is off; a Latch pill. Grid assist and
+  Strength are saved per machine, Latch starts off.
 - **Status bar** (`TopBottomPanel::top`, id `"feedback_row"`) — full
   width, 22px, directly below the Top menu. Transient feedback only: one
   notice (`SlimphonicApp::status`, `app_state::StatusLine`) with a severity.
