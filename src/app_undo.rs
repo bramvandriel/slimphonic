@@ -11,6 +11,8 @@ use std::sync::Arc;
 mod clip_history_tests;
 #[cfg(test)]
 mod effect_chain_undo_tests;
+#[cfg(test)]
+mod slice_table_undo_tests;
 
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::{
@@ -979,6 +981,44 @@ impl SlimphonicApp {
         {
             entry.instrument_state = Some(state);
         }
+    }
+
+    /// Edits track `track_id`'s Sampler slice table: `edit` changes the plugin's current
+    /// table, which is then set. One undo step whose checkpoint holds the plugin's whole state
+    /// before it, so undo and redo bring back the settings and the points; the Sampler loads a
+    /// state naming the sample it plays without cutting a voice. A drag sends `Begin` on its
+    /// first change and `Continue` after, folded into that step (as a Groovebox edit). An edit
+    /// that changes nothing pushes nothing. Whether the table changed.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
+    )]
+    pub(crate) fn edit_slice_table(
+        &mut self,
+        track_id: u64,
+        gesture: crate::edit_history::GestureEdge,
+        edit: impl FnOnce(&mut sample_asset::SliceTable),
+    ) -> bool {
+        let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
+            return false;
+        };
+        let Some(before) = self.tracks[idx].track.sampler_slice_table() else {
+            return false;
+        };
+        let mut table = before.clone();
+        edit(&mut table);
+        if table == before {
+            return false;
+        }
+        if gesture == crate::edit_history::GestureEdge::Continue {
+            return self.within_last_undo_step(|app| {
+                app.tracks[idx].track.set_sampler_slice_table(&table)
+            });
+        }
+        self.push_app_undo();
+        self.stash_outgoing_instrument_state(idx);
+        // A Sampler takes every table `SliceTable` writes.
+        self.tracks[idx].track.set_sampler_slice_table(&table)
     }
 
     /// Makes the track list and the effect chains match `snapshot`. A

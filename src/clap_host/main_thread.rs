@@ -896,6 +896,145 @@ impl ClapMainThread {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
+)]
+impl ClapMainThread {
+    /// The Sampler's slice table settings (`com.slimphonic.sampler.slices`); `None` for other
+    /// plugins. What the plugin holds is whole, so a read never drops a value.
+    pub fn sampler_slice_table(&self) -> Option<sample_asset::SliceTable> {
+        let ext = self.core.sampler_slices_ext?;
+        let plugin = self.core.plugin_ptr;
+        let get = |buf: &mut Vec<u8>| unsafe {
+            ((*ext).get_settings)(plugin, buf.as_mut_ptr(), buf.len() as u32) as usize
+        };
+        let mut buf = vec![0u8; 256];
+        let mut len = get(&mut buf);
+        if len > buf.len() {
+            buf.resize(len, 0);
+            len = get(&mut buf).min(buf.len());
+        }
+        Some(sample_asset::SliceTable::from_bytes(&buf[..len]).0)
+    }
+
+    /// Replaces the Sampler's slice table settings; the plugin resolves them at once (so
+    /// `sampler_slices` reads the result) and installs them without cutting a voice. `false`
+    /// for other plugins or a table it refused.
+    pub fn set_sampler_slice_table(&mut self, table: &sample_asset::SliceTable) -> bool {
+        let Some(ext) = self.core.sampler_slices_ext else {
+            return false;
+        };
+        let bytes = table.to_bytes();
+        let set = unsafe {
+            ((*ext).set_settings)(self.core.plugin_ptr, bytes.as_ptr(), bytes.len() as u32)
+        };
+        if set {
+            // The slice keys' names follow the table.
+            self.note_names = None;
+            self.core.host_changed_state();
+        }
+        set
+    }
+
+    /// The Sampler's slices as its last resolve gave them; `None` for other plugins.
+    pub fn sampler_slices(&self) -> Option<SamplerSlices> {
+        let ext = self.core.sampler_slices_ext?;
+        let mut info = ClapSamplerSlicesInfo::default();
+        let mut raw = vec![ClapSamplerSlice::default(); CLAP_SAMPLER_MAX_SLICES as usize];
+        let read = unsafe {
+            ((*ext).get_slices)(
+                self.core.plugin_ptr,
+                &mut info,
+                raw.as_mut_ptr(),
+                raw.len() as u32,
+            )
+        };
+        if !read {
+            return None;
+        }
+        raw.truncate((info.count as usize).min(raw.len()));
+        let slices = raw
+            .iter()
+            .map(|s| SamplerSlice {
+                slice: sample_asset::Slice {
+                    start: s.point,
+                    end: s.end,
+                    key: u8::try_from(s.key).ok().filter(|k| *k < 128),
+                    gain_db: s.gain_db,
+                    pitch: s.pitch,
+                    reverse: s.reverse,
+                    manual: s.manual,
+                },
+                played_start: s.start,
+            })
+            .collect();
+        Some(SamplerSlices {
+            slices,
+            over_max: info.over_max as usize,
+            keys_over_127: info.keys_over_127 as usize,
+            base_key: u8::try_from(info.base_key).unwrap_or(0),
+            provisional: info.provisional,
+        })
+    }
+
+    /// The Sampler's ranked onsets, ascending; `None` for other plugins and while they are
+    /// being found (asking starts that: ask again on a later frame).
+    pub fn sampler_onsets(&self) -> Option<Vec<sample_asset::OnsetPoint>> {
+        let ext = self.core.sampler_slices_ext?;
+        let plugin = self.core.plugin_ptr;
+        let get = |buf: &mut Vec<ClapSamplerOnset>| unsafe {
+            ((*ext).get_onsets)(plugin, buf.as_mut_ptr(), buf.len() as u32)
+        };
+        let mut buf = vec![ClapSamplerOnset::default(); 256];
+        let mut count = usize::try_from(get(&mut buf)).ok()?;
+        if count > buf.len() {
+            buf.resize(count, ClapSamplerOnset::default());
+            count = usize::try_from(get(&mut buf)).ok()?.min(buf.len());
+        }
+        Some(
+            buf[..count]
+                .iter()
+                .map(|o| sample_asset::OnsetPoint {
+                    position: o.position,
+                    strength: o.strength,
+                })
+                .collect(),
+        )
+    }
+}
+
+/// One slice the Sampler plays: what an edit names (`slice.start` is the stored or computed
+/// point) and where it starts playing.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
+)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SamplerSlice {
+    pub slice: sample_asset::Slice,
+    /// `slice.start` moved back to a zero crossing.
+    pub played_start: f32,
+}
+
+/// The Sampler's last resolve: its slices, ascending, and the counts the panel reports.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
+)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SamplerSlices {
+    pub slices: Vec<SamplerSlice>,
+    /// Slices left out over `sample_asset::MAX_SLICES`.
+    pub over_max: usize,
+    /// Slices with no key, above 127.
+    pub keys_over_127: usize,
+    /// The first slice's key.
+    pub base_key: u8,
+    /// Resolved without the onsets the Onsets method needs (still being found).
+    pub provisional: bool,
+}
+
 impl crate::plugin_gui::NativeGui for ClapMainThread {
     fn adopt_param_value(
         &mut self,

@@ -450,7 +450,7 @@ const CLAP_DOWNCAST_FILES: &[(&str, &str)] = &[
     ("effects.rs", "EffectSlot's accessor"),
     (
         "audio/track_handle.rs",
-        "TrackHandle's accessor; the bundled Sampler's sample",
+        "TrackHandle's accessor; the bundled Sampler's sample and slice table",
     ),
     (
         "plugin_sandbox/child.rs",

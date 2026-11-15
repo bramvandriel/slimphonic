@@ -136,6 +136,7 @@ Paths are relative to `src/`.
 | `app_transport/device_lost_tests.rs` | Test-only: the watchdog's rebuild after a backend reports its output device gone, on the fake backend. |
 | `app_undo.rs` | App-level undo/redo: the snapshot types and the snapshot, push and restore machinery. |
 | `app_undo/effect_chain_undo_tests.rs` | Test-only: effect-chain add, remove and reorder as undo steps, on a track and on Master. |
+| `app_undo/slice_table_undo_tests.rs` | Test-only: the Sampler's slice table through the app (`edit_slice_table`): read back, one undo step per edit or drag, no voice cut, the onsets. |
 | `app_undo/clip_history_tests.rs` | Test-only: an undo checkpoint holds clip content without the editor histories, and a restore gives untouched clips their history back. |
 | `app_web_catalog.rs` | The plugin catalogue's session model: catalogue, one `InstallJob` per entry, `status_of`; also in `src/web_catalog/CLAUDE.md`. |
 | `app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`; no network. |
