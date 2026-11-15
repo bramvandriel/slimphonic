@@ -326,6 +326,40 @@ fn a_reversed_slice_plays_forward_until_the_mirror_is_installed() {
     assert!(plays_reversed(&l), "reversed after: {}", l[100]);
 }
 
+/// A reversed slice struck while a Playback voice still fades from the switch into Slicer
+/// mode plays forward even with the mirror installed: Playback's loop, still held for that
+/// voice, would wrap a read in the mirror back into the loop.
+#[test]
+fn a_reversed_slice_plays_forward_while_a_playback_voice_holds_its_loop() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = sampler(
+        &ramp_pcm(),
+        &[
+            (PARAM_LOOP_MODE, 1.0),
+            (PARAM_LOOP_START, 0.25),
+            (PARAM_LOOP_END, 0.75),
+        ],
+    );
+    assert!(set_settings(&plugin, &divisions_reversed(4, &[1])));
+    let block = |events: &[clap_test_host::TimedEvent]| {
+        let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+        plugin.process_events(None, &mut l, &mut r, &EventList::new(events));
+    };
+    block(&[On(0, 60, 1.0)]);
+    block(&[Param(0, PARAM_MODE, 1.0)]);
+    offer_requested_build(&plugin);
+    block(&[On(0, BASE + 1, 1.0)]);
+    let audio = audio_of(&plugin);
+    assert!(audio.has_mirror(), "the mirrored build is installed");
+    assert_eq!(
+        audio.voice_pool.active_voice_count(),
+        2,
+        "the Playback voice fades"
+    );
+    let len = audio.sample_frames() as f64;
+    assert!(playhead(&plugin).unwrap() < len, "the slice plays forward");
+}
+
 /// A Slicer whose stretch lands while a note sounds (no tempo until `tempo`), the note started
 /// in the first block.
 fn stretch_lands_under(key: i16) -> (TestPlugin, f64, f64, usize, usize) {

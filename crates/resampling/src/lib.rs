@@ -1425,9 +1425,10 @@ impl VoicePool {
         }
     }
 
-    /// Whether any voice has its own end (a slice's, [`Self::note_on_slice`]).
-    pub fn any_voice_has_end(&self) -> bool {
-        self.voices.iter().any(|v| v.end.is_some())
+    /// Whether any voice has its own end (a slice's, [`Self::note_on_slice`]) when `with_end`,
+    /// or any has none when not: which kind of voice still sounds.
+    pub fn any_voice_with_end(&self, with_end: bool) -> bool {
+        self.voices.iter().any(|v| v.end.is_some() == with_end)
     }
 
     /// The voices with their own end whose playhead is at or past `frame`: those not fading

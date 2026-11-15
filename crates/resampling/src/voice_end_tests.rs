@@ -313,7 +313,7 @@ fn fade_out_ends_from_fades_only_slice_voices_at_or_past_the_frame() {
     pool.note_on_slice(60, 0, 1.0, flat(), 1.0, span(50.0, Some(100.0), 1));
     pool.note_on_slice(61, 1, 1.0, flat(), 1.0, span(150.0, Some(180.0), 1));
     pool.note_on_at(62, 2, 1.0, flat(), 160.0, 1.0);
-    assert!(pool.any_voice_has_end());
+    assert!(pool.any_voice_with_end(true) && pool.any_voice_with_end(false));
     assert!(pool.fade_out_ends_from(100.0, 4));
     let mut out = vec![0.0f32; 40];
     pool.render(&source[..], InterpolationQuality::None, &mut out);
@@ -323,7 +323,7 @@ fn fade_out_ends_from_fades_only_slice_voices_at_or_past_the_frame() {
         !pool.fade_out_ends_from(100.0, 4),
         "none left past the frame"
     );
-    assert!(pool.any_voice_has_end(), "the forward slice is left");
+    assert!(pool.any_voice_with_end(true), "the forward slice is left");
 }
 
 #[test]

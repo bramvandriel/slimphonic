@@ -53,14 +53,16 @@ impl AudioState {
     /// A slice's `(start, end)` in frames of the playing asset: its start, and its end (the
     /// next slice's start) or, under Play Through, Play End. A reversed slice `[a, b)` is the
     /// ordinary span `[2L - b, 2L - a)` in the installed build's mirror (until it has one, the
-    /// slice plays forward); under Play Through it plays on backwards to Play Start.
+    /// slice plays forward, and so it does while Playback voices still hold Playback's
+    /// settings, whose play end and loop would cut or wrap it there); under Play Through it
+    /// plays on backwards to Play Start.
     pub(crate) fn slice_span(&self, params: &Params, slice: &PlayedSlice) -> (f64, f64) {
         let frames = self.sample_frames();
         let frame =
             |p: f32| (f64::from(self.played_fraction(p.clamp(0.0, 1.0))) * frames as f64).round();
         let through = params.play_through.get() >= 0.5;
         let play = || self.markers(params).regions(frames).0;
-        if slice.reverse && self.has_mirror() {
+        if slice.reverse && self.has_mirror() && self.plays_as_slicer(params) {
             let mirror = |f: f64| 2.0 * frames as f64 - f;
             let end = if through {
                 play().start as f64
@@ -77,13 +79,24 @@ impl AudioState {
         (frame(slice.start), end)
     }
 
-    /// Loop settings and play region in real frames of the playing asset. In Slicer mode none:
-    /// no loop, no pool-wide play end; each slice voice carries its own end. Back in Playback
-    /// mode the same while a slice voice still fades out (the Mode change's fade), so none is
-    /// cut at Play End or wrapped into the loop, the mirror's included.
+    /// Whether the pool plays by Slicer mode's settings. The Mode param decides, except while
+    /// voices struck in the other mode still sound (each fading since the Mode change): then
+    /// the settings follow them, so none is cut or jumps inside that fade. Only a slice voice
+    /// has its own end. A voice struck meanwhile plays by those settings until they are gone.
+    pub(crate) fn plays_as_slicer(&self, params: &Params) -> bool {
+        if params.slicer_mode() {
+            !self.voice_pool.any_voice_with_end(false)
+        } else {
+            self.voice_pool.any_voice_with_end(true)
+        }
+    }
+
+    /// Loop settings and play region in real frames of the playing asset. As Slicer
+    /// ([`Self::plays_as_slicer`]) none: no loop, no pool-wide play end; each slice voice
+    /// carries its own end, the mirror's included.
     pub(crate) fn loop_settings(&self, params: &Params) -> LoopSettings {
         let frame_count = self.sample_frames();
-        if frame_count == 0 || params.slicer_mode() || self.voice_pool.any_voice_has_end() {
+        if frame_count == 0 || self.plays_as_slicer(params) {
             return LoopSettings::default();
         }
         let mode = loop_mode_from_param(params.loop_mode.get());

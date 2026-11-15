@@ -6,7 +6,8 @@
 use super::*;
 use crate::handoff_tests::{shaped_pcm, SERIAL};
 use crate::slice_play_tests::{
-    audio_of, divisions, fade_out_frames, fade_slope, largest_step, level_pcm, render, slicer, BASE,
+    audio_of, divisions, fade_out_frames, fade_slope, largest_step, level_pcm, ramp_at, ramp_pcm,
+    render, sampler, slicer, BASE,
 };
 use crate::slices_tests::set_settings;
 use clap_test_host::TestPlugin;
@@ -134,6 +135,51 @@ fn a_mode_change_fades_every_voice_both_ways() {
         _ => vec![],
     });
     assert_faded(&l, mode_fade);
+}
+
+/// Into Slicer mode, a Playback voice looping past its loop end fades on its loop: Slicer's
+/// settings (no loop, no play end) would make it jump to the linear audio at its raw playhead
+/// (block 160, raw frame 40 960 against the looped 16 960), or cut it once that raw playhead
+/// is past the asset (block 200, raw frame 51 200).
+#[test]
+fn a_playback_voice_looping_past_its_loop_end_fades_on_its_loop_into_slicer_mode() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mode_fade = (notes::MODE_FADE_SECS * 48_000.0).round() as usize;
+    // The ramp's peak falling over the Mode fade, plus the ramp's own rise per frame.
+    let slope = 0.9 / mode_fade as f32 * 1.01 + 0.8 / 48_000.0;
+    for switch_block in [160usize, 200] {
+        let plugin = sampler(
+            &ramp_pcm(),
+            &[
+                (PARAM_LOOP_MODE, 1.0),
+                (PARAM_LOOP_START, 0.25),
+                (PARAM_LOOP_END, 0.75),
+            ],
+        );
+        let (l, _) = render(&plugin, switch_block + 12, |b| match b {
+            0 => vec![On(0, 60, 1.0)],
+            b if b == switch_block => vec![Param(0, PARAM_MODE, 1.0)],
+            _ => vec![],
+        });
+        let switch = switch_block * 256;
+        // The loop is 12 000..36 000: the raw playhead wraps once at 36 000.
+        let looped = 12_000 + (switch - 1 - 36_000) as u32;
+        assert!(
+            (l[switch - 1] - ramp_at(looped)).abs() < 1e-3,
+            "looping before the switch"
+        );
+        let step = largest_step(&l, switch - 100..switch + mode_fade + 100);
+        assert!(step <= slope, "a step of {step} against the fade's {slope}");
+        assert!(
+            (l[switch] - ramp_at(looped + 1)).abs() < 0.01,
+            "the first faded frame still reads the loop"
+        );
+        assert!(
+            l[switch + mode_fade..].iter().all(|&s| s == 0.0),
+            "silent after the fade"
+        );
+        assert_eq!(audio_of(&plugin).voice_pool.active_voice_count(), 0);
+    }
 }
 
 #[test]
