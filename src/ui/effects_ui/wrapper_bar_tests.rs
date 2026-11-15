@@ -422,6 +422,13 @@ mod gui_scale {
     /// own panel, never beside these pills). Returns the scale pill's, the
     /// keyboard pill's and the knob's rects.
     fn native_bar(width: f32) -> [egui::Rect; 4] {
+        let rects = native_bar_items(width, false);
+        [rects[0], rects[1], rects[2], rects[3]]
+    }
+
+    /// `native_bar`, with the Latch pill after the keyboard pill when `latch` (a MIDI
+    /// effect's bar): every item's rect, left to right.
+    fn native_bar_items(width: f32, latch: bool) -> Vec<egui::Rect> {
         let slot = probe_effect_slot(
             "Fx",
             probe_controls_from([("Drive", 0.0, 1.0, 0.5), ("Mix", 0.0, 1.0, 0.5)]),
@@ -457,6 +464,9 @@ mod gui_scale {
                                 keyboard_pill(ui, true, BarLayer::Plain, true, egui::Color32::RED)
                                     .unwrap()
                                     .rect;
+                            let latch = latch.then(|| {
+                                latch_pill(ui, BarLayer::Plain, true, egui::Color32::RED).rect
+                            });
                             ui.add_space(WRAPPER_BAR_GAP);
                             let undo_start = ui.cursor().left();
                             super::super::super::widgets::undo_redo_request(ui, true, true, false);
@@ -478,7 +488,12 @@ mod gui_scale {
                                 )
                                 .inner
                                 .expect("the Mix knob");
-                            rects = Some([pill.rect, keys, undo, knob]);
+                            rects = Some(
+                                [Some(pill.rect), Some(keys), latch, Some(undo), Some(knob)]
+                                    .into_iter()
+                                    .flatten()
+                                    .collect::<Vec<_>>(),
+                            );
                         });
                     });
                 },
@@ -555,6 +570,32 @@ mod gui_scale {
                 assert!(keyboard_pill(ui, false, BarLayer::Plain, false, accent).is_none());
             });
         });
+    }
+
+    /// The Latch pill is the standard borderless pill reading "Latch", lit in the wrapper's
+    /// accent while Latch is on.
+    #[test]
+    fn the_latch_pill_is_borderless_and_lights_in_the_accent_while_latch_is_on() {
+        let accent = egui::Color32::from_rgb(200, 40, 90);
+        for latch in [false, true] {
+            crate::ui::panel_probe::assert_pills_are_borderless(1, |ui| {
+                latch_pill(ui, BarLayer::Plain, latch, accent);
+            });
+            let shapes = crate::ui::panel_probe::painted_shapes(|ui| {
+                latch_pill(ui, BarLayer::Plain, latch, accent);
+            });
+            let mut texts = Vec::new();
+            let mut lit = false;
+            for shape in &shapes {
+                crate::ui::panel_probe::walk(shape, &mut |shape| match shape {
+                    egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                    egui::Shape::Rect(r) => lit |= r.fill == accent,
+                    _ => {}
+                });
+            }
+            assert_eq!(texts, ["Latch"]);
+            assert_eq!(lit, latch, "accent only while Latch is on");
+        }
     }
 
     /// The whole effect window: its bar shows the keyboard pill on every tab, and a click
@@ -1332,22 +1373,24 @@ mod gui_scale {
     }
 
     /// The narrowest width at which the bar's items keep a 4 pt gap, measured whole points up
-    /// from the left; `MIN_WRAPPER_WIDTH` (a bar's measured need plus slack) must cover it.
+    /// from the left, without and with the Latch pill (an audio effect's bar, a MIDI
+    /// effect's); `MIN_WRAPPER_WIDTH` (a bar's measured need plus slack) must cover both.
     #[test]
     fn the_narrowest_wrapper_holds_its_bar_without_overlap() {
-        let fits = |w: f32| {
-            let [pill, keys, undo, knob] = native_bar(w);
-            [(pill, keys), (keys, undo), (undo, knob)]
-                .iter()
-                .all(|(l, r)| l.right() + 4.0 <= r.left())
-        };
-        let needed = (200..800)
-            .find(|w| fits(*w as f32))
-            .expect("some width fits");
-        assert!(
-            MIN_WRAPPER_WIDTH >= needed as f32 + 8.0,
-            "the bar needs {needed} pt, the floor is {MIN_WRAPPER_WIDTH}"
-        );
+        for latch in [false, true] {
+            let fits = |w: f32| {
+                native_bar_items(w, latch)
+                    .windows(2)
+                    .all(|pair| pair[0].right() + 4.0 <= pair[1].left())
+            };
+            let needed = (200..800)
+                .find(|w| fits(*w as f32))
+                .expect("some width fits");
+            assert!(
+                MIN_WRAPPER_WIDTH >= needed as f32 + 8.0,
+                "the bar needs {needed} pt (Latch pill: {latch}), the floor is {MIN_WRAPPER_WIDTH}"
+            );
+        }
     }
 }
 

@@ -1886,12 +1886,17 @@ impl SlimphonicApp {
                 if fed.pressed && !fed.repeat && !fed.chord {
                     let note =
                         computer_keyboard::note_for_physical_key(fed.key, self.keyboard_layout());
-                    if let Some(note) = self.computer_keys.keyboard_held_notes.press(fed.key, note)
-                    {
-                        self.midi.keyboard().note_on(note, 100);
-                    }
+                    self.midi.keyboard().press(
+                        &mut self.computer_keys.keyboard_held_notes,
+                        fed.key,
+                        note,
+                    );
                 } else if !fed.pressed {
-                    self.computer_keys.keyboard_held_notes.release(fed.key, now);
+                    self.midi.keyboard().release(
+                        &mut self.computer_keys.keyboard_held_notes,
+                        fed.key,
+                        now,
+                    );
                 }
             }
             for note in self.computer_keys.keyboard_held_notes.due_offs(now) {

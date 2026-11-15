@@ -30,6 +30,7 @@ use super::list_click::list_click;
 use super::missing_plugin_ui::{
     failed_notice, missing_menu_items, missing_panel, missing_slot_body, not_responding_notice,
 };
+use super::play_helpers_ui::PlayHelpersAction;
 use super::plugin_facts::{draw_facts_line, plugin_facts_memo, PluginFacts};
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{

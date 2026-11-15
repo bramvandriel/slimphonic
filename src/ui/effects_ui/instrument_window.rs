@@ -33,6 +33,8 @@ struct InstrumentWindowFrame<'a> {
     prefs: &'a crate::plugin_prefs::PluginPrefs,
     /// Where the computer keyboard's notes are recorded as held (device 1).
     keyboard: &'a crate::midi::KeyboardNotes,
+    /// The Play helpers' Latch, for the bar's Latch pill.
+    latch: bool,
     /// The song is playing (a Groovebox step click then sounds nothing).
     transport_playing: bool,
     /// The running Groovebox Play: its track, where it is in the pattern, its slot.
@@ -58,6 +60,8 @@ struct WindowOutcome {
     gui_scale_picked: Option<Option<u16>>,
     /// The keyboard pill's new state, saved for the plugin after the loop.
     keys_to_plugin_picked: Option<bool>,
+    /// The Latch pill's new state, the Play helpers' Latch.
+    latch_picked: Option<bool>,
     /// The Generic tab's Reload and sleep checkbox.
     head_actions: GenericHeadActions,
     /// A missing plugin's button pressed in the window.
@@ -98,6 +102,7 @@ fn draw_instrument_window(
         catalog_revision,
         prefs,
         keyboard,
+        latch,
         claim_devices: _,
         sample_rate,
         transport_playing,
@@ -280,6 +285,7 @@ fn draw_instrument_window(
     let embedded_gui = &mut track.view.embedded_gui;
     let gui_hidden_since = &mut track.view.gui_hidden_since;
     let mut keys_to_plugin_picked = None;
+    let mut latch_picked = None;
     let mut head_actions = GenericHeadActions::default();
     let mut missing_action: Option<MissingAction> = None;
     let wrapper_keyboard_held_notes = &mut track.view.wrapper_keyboard_held_notes;
@@ -459,6 +465,9 @@ fn draw_instrument_window(
                     if pill.clicked() {
                         keys_to_plugin_picked = Some(!keys_to_plugin);
                     }
+                }
+                if latch_pill(ui, layer, latch, accent).clicked() {
+                    latch_picked = Some(!latch);
                 }
                 external_window_button(
                     ctx,
@@ -689,6 +698,7 @@ fn draw_instrument_window(
     }
     outcome.gui_scale_picked = gui_scale_picked;
     outcome.keys_to_plugin_picked = keys_to_plugin_picked;
+    outcome.latch_picked = latch_picked;
     outcome.head_actions = head_actions;
     outcome.missing_action = missing_action;
     outcome.groovebox = groovebox_out;
@@ -751,6 +761,7 @@ impl SlimphonicApp {
         // The scale and keyboard pills' picks, saved after the loop.
         let mut scale_picks = Vec::new();
         let mut keys_picks = Vec::new();
+        let mut latch_pick = None;
         let mut claim_actions = Vec::new();
         // The Generic head's picks, applied after the loop.
         let mut reload_tracks = Vec::new();
@@ -780,6 +791,7 @@ impl SlimphonicApp {
             catalog_revision: self.web_catalog.revision(),
             prefs: &self.web_catalog.prefs,
             keyboard: self.midi.keyboard(),
+            latch: self.play_helpers.latch(),
             transport_playing: self.playing,
             groovebox_play: self.groovebox_play.as_ref().and_then(|p| {
                 let (position, slot) = self.groovebox_play_state(p.track_id)?;
@@ -813,6 +825,7 @@ impl SlimphonicApp {
             if let Some(on) = outcome.keys_to_plugin_picked {
                 keys_picks.push((track.slot.handle().and_then(|h| h.source.key()), on));
             }
+            latch_pick = outcome.latch_picked.or(latch_pick);
             if outcome.head_actions.reload {
                 reload_tracks.push(track.id);
             }
@@ -872,6 +885,9 @@ impl SlimphonicApp {
         }
         for (key, on) in keys_picks {
             self.apply_keys_to_plugin_pick(key, on);
+        }
+        if let Some(on) = latch_pick {
+            self.apply_play_helpers_action(PlayHelpersAction::Latch(on));
         }
         for action in claim_actions {
             self.apply_claim_action(action);

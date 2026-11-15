@@ -241,6 +241,18 @@ macro_rules! keys_trace {
 /// repeat rate; 30 ms of extra release latency is inaudible.
 pub const RELEASE_GRACE_SECS: f64 = 0.03;
 
+/// What a key press means for its note (`HeldKeys::press`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyPress {
+    /// A new note to start.
+    Start(u8),
+    /// The press half of an auto-repeat release+press pair: the key's note
+    /// never stopped, and the key is down again.
+    Resume(u8),
+    /// A repeat of a key already sounding, or a key with no note.
+    Ignored,
+}
+
 /// The keys currently sounding a note, for both keyboard-as-MIDI paths
 /// (the main window's egui events and an embedded plugin GUI's raw X11
 /// events). Each key remembers the exact note it sent, so a release
@@ -253,29 +265,42 @@ pub struct HeldKeys {
 }
 
 impl HeldKeys {
-    /// A key went down: the note to start, or `None` if this key is
-    /// already sounding -- a repeat, or the press half of an auto-repeat
-    /// release+press pair, which cancels that pending release instead.
-    pub fn press(&mut self, key: Key, note: Option<u8>) -> Option<u8> {
-        if self.releasing.remove(&key).is_some() || self.held.contains_key(&key) {
-            crate::keys_trace!("press {key:?}: already sounding, ignored");
-            return None;
+    /// A key went down: a note to start, or the press half of an
+    /// auto-repeat release+press pair, which cancels that pending release.
+    pub fn press(&mut self, key: Key, note: Option<u8>) -> KeyPress {
+        if self.releasing.remove(&key).is_some() {
+            crate::keys_trace!("press {key:?}: release cancelled, still sounding");
+            return self
+                .held
+                .get(&key)
+                .map_or(KeyPress::Ignored, |&n| KeyPress::Resume(n));
         }
-        let note = note?;
+        if self.held.contains_key(&key) {
+            crate::keys_trace!("press {key:?}: already sounding, ignored");
+            return KeyPress::Ignored;
+        }
+        let Some(note) = note else {
+            return KeyPress::Ignored;
+        };
         self.held.insert(key, note);
         crate::keys_trace!("press {key:?}: note on {note}");
-        Some(note)
+        KeyPress::Start(note)
     }
 
     /// A key went up at `now` (seconds, any monotonic clock): its
-    /// note-off waits for `RELEASE_GRACE_SECS` (see `due_offs`).
-    pub fn release(&mut self, key: Key, now: f64) {
-        if self.held.contains_key(&key) {
-            self.releasing.entry(key).or_insert(now);
-            crate::keys_trace!("release {key:?}: off after the grace period");
-        } else {
+    /// note-off waits for `RELEASE_GRACE_SECS` (see `due_offs`). The note
+    /// whose key just went up, once per release.
+    pub fn release(&mut self, key: Key, now: f64) -> Option<u8> {
+        let Some(&note) = self.held.get(&key) else {
             crate::keys_trace!("release {key:?}: not held, ignored");
+            return None;
+        };
+        if self.releasing.contains_key(&key) {
+            return None;
         }
+        self.releasing.insert(key, now);
+        crate::keys_trace!("release {key:?}: off after the grace period");
+        Some(note)
     }
 
     /// The notes whose release has outlasted the grace period by `now`,
@@ -329,7 +354,7 @@ mod held_keys_tests {
     #[test]
     fn a_plain_press_and_release_starts_and_ends_the_note() {
         let mut keys = HeldKeys::default();
-        assert_eq!(keys.press(Key::A, Some(60)), Some(60));
+        assert_eq!(keys.press(Key::A, Some(60)), KeyPress::Start(60));
         keys.release(Key::A, 1.0);
         assert!(keys.due_offs(1.0).is_empty(), "not before the grace period");
         assert!(keys.has_pending_release());
@@ -342,11 +367,15 @@ mod held_keys_tests {
     #[test]
     fn auto_repeat_release_press_pairs_do_not_retrigger() {
         let mut keys = HeldKeys::default();
-        assert_eq!(keys.press(Key::A, Some(60)), Some(60));
+        assert_eq!(keys.press(Key::A, Some(60)), KeyPress::Start(60));
         let mut t = 0.5;
         for _ in 0..20 {
             keys.release(Key::A, t);
-            assert_eq!(keys.press(Key::A, Some(60)), None, "no retrigger");
+            assert_eq!(
+                keys.press(Key::A, Some(60)),
+                KeyPress::Resume(60),
+                "no retrigger"
+            );
             t += 0.033;
             assert!(keys.due_offs(t).is_empty(), "no note-off while held");
         }
@@ -357,9 +386,9 @@ mod held_keys_tests {
     #[test]
     fn a_flagged_repeat_press_is_ignored_and_unmapped_keys_do_nothing() {
         let mut keys = HeldKeys::default();
-        assert_eq!(keys.press(Key::A, Some(60)), Some(60));
-        assert_eq!(keys.press(Key::A, Some(60)), None);
-        assert_eq!(keys.press(Key::Num1, None), None);
+        assert_eq!(keys.press(Key::A, Some(60)), KeyPress::Start(60));
+        assert_eq!(keys.press(Key::A, Some(60)), KeyPress::Ignored);
+        assert_eq!(keys.press(Key::Num1, None), KeyPress::Ignored);
         keys.release(Key::Num1, 0.0);
         assert!(!keys.has_pending_release());
     }

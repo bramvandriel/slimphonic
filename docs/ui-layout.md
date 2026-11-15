@@ -434,7 +434,10 @@ conversation, not ad hoc descriptions like "the left panel":
   row (a pick lives only with its rope). A vocoder shows both. The Mixer is unchanged:
   the rope is the route, dimmed at gain 0, and erasing it clears the pick.
   The bar holds the same contents on every tab: the tabs, then (for a plugin with a native GUI at
-  all) the "Size: auto" pill and the keyboard pill, the external-window and retry buttons, an
+  all) the "Size: auto" pill and the keyboard pill, then on an instrument's or a MIDI effect's
+  wrapper the Latch pill (`latch_pill`: the Play helpers' one Latch, the MIDI dialog's, lit in
+  the owner's accent, a click switching it through `PlayHelpersAction::Latch`; not on an audio
+  effect, which never hears the notes), the external-window and retry buttons, an
   effect's pickers and Mix knob, and always undo/redo; a pick made while the Native tab is
   not shown only stores the choice. An instrument's "Claim MIDI: [summary]" dropdown is not in
   the bar: it sits on the Generic tab's own row under "Reload plugin" (`draw_generic_panel`'s
@@ -508,7 +511,7 @@ conversation, not ad hoc descriptions like "the left panel":
   A docked native GUI is an X11 child window over the wrapper's GL surface, so an egui
   popup or tooltip below the bar would draw under it, unseen: while one is docked the
   bar's scale picker, sidechain list, right-click plugin menu (at the click, submenus
-  flattened as in egui's) and hover texts (scale pill, keyboard pill, sidechain dropdown,
+  flattened as in egui's) and hover texts (scale pill, keyboard pill, Latch pill, sidechain dropdown,
   Mix knob) draw in a small borderless, always-on-top OS window of their own
   (`wrapper_overlay`: `BarLayer`, `bar_picker`/`overlay_list` over `PickerItem` rows,
   `hover_text`; an area in the window when viewports are embedded, as in tests), which

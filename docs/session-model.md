@@ -158,8 +158,9 @@ Paths are relative to `src/`.
 | `midi.rs` | Several MIDI inputs via `midir`: `MidiManager` (one connection per enabled device, hotplug poll, the computer keyboard as device 1), the divert of linked CCs, per-device activity text (no `//!` head). |
 | `midi/devices.rs` | The device registry: stable `DeviceId`s, indices never reused, enabled defaults, the pure hotplug diff; outputs are entries too (`Direction`), one id rule for both. |
 | `midi/note_sender.rs` | MIDI out: `NoteMessage` and the ring/thread that send notes, CCs and program changes to an output port by stable id, releasing held notes on stop. |
-| `midi/held.rs` | Which notes are down per device and channel and the tracks each went to, so a note-off follows its note-on. |
+| `midi/held.rs` | Which notes are down per device and channel and the tracks each went to, so a note-off follows its note-on; Latch's latched notes and keys down. |
 | `midi/held/tests.rs` | Test-only: the instrument channel a held note-on used comes back from its note-off and from a release. |
+| `midi/latch_tests.rs` | Test-only: Latch through the MIDI handler and the computer keyboard, the exact on/off sequence each track receives. |
 | `midi/mpe.rs` | `MpeInput`, per device and pure: MPE zones and RPN tracking turn member-channel bend, pressure and CC74 into note expressions; poly aftertouch into pressure on a plain device. |
 | `midi/mpe/tests.rs` | Test-only: the MPE rules, and the handler end to end on a recording track. |
 | `midi/routing.rs` | Where a live event goes: `LiveRoutes` (pool and claims, built per frame), the MIDI thread's pure `route`. |
@@ -1022,7 +1023,23 @@ tracks through one route table, never through a per-device target list.
   after a focus or claim change; a note-off with no record is dropped. An
   unplugged device's chord is closed at the next hotplug poll
   (`MidiManager::poll_hotplug`, once a frame, throttled: idle, or 250 ms
-  while a take runs).
+  while a take runs). Every live note-on and note-off goes through
+  `LiveTargets::start_note` / `end_note`, every off through `send_offs`.
+- **Latch** (Play helpers) lives in the same table, under the same lock: the
+  GUI's `PlayHelpersAction::Latch` sets `MidiManager::set_latch` beside
+  `PlayHelpers::latch`. With Latch on, a key let go marks its note latched
+  instead of ending it. A press while none of that device's keys is down (an
+  entry whose key is down, counted over every channel, so an MPE key counts
+  once) first ends the device's latched notes; a press while one is down ends
+  only its own key's latched note, then plays. Switching Latch off ends the
+  latched notes, not the keys still down. A focus change, Stop and an unplug
+  end latched notes as they end held ones (`release_pool_notes` keeps a
+  claimed device's), and an unplug's removed entries count as up. The
+  computer keyboard lifts a key at `HeldKeys::release`, before its graced
+  note-off, so a quick release-then-press replaces the chord, and an
+  auto-repeat release+press pair (`KeyPress::Resume`) puts it down again. A
+  latched note's off is sent, and so captured by a take, when it ends; the
+  sustain pedal passes raw and can stack with Latch.
 - **Devices.** `midi/devices.rs`: a `DeviceId` is the port name minus its
   trailing client:port numbers (` #2` for an identical twin), so it
   survives a replug; the registry hands out stable indices (never reused

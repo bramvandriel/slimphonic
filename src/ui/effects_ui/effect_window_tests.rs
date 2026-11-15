@@ -42,6 +42,22 @@ mod wrapper_one_bar {
         app
     }
 
+    /// An app whose first track holds the fake effect on its MIDI effects chain, the
+    /// editor open.
+    fn midi_effect_app() -> SlimphonicApp {
+        let (processor, controls) = fake_effect(state_with_gui(false), "Fake");
+        let slot =
+            effects::EffectSlot::new("Fake".to_string(), fake_source(), controls, processor, None);
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_empty_instrument_track();
+        app.tracks[idx]
+            .track
+            .midi_effects
+            .edit(|chain| chain.push(slot.clone()));
+        slot.show_editor.store(true, Ordering::Relaxed);
+        app
+    }
+
     /// An app whose first track holds the fake instrument, its editor open on `tab`.
     fn instrument_app(gui: bool, tab: crate::WrapperTab) -> SlimphonicApp {
         let (instrument, controls) = fake_instrument(state_with_gui(gui), "Fake", 64);
@@ -165,6 +181,89 @@ mod wrapper_one_bar {
                 "Claim MIDI left the bar: {:?}",
                 bars[0]
             );
+        });
+    }
+
+    /// Latch acts on the notes an instrument or a MIDI effect hears, so their wrappers show
+    /// the pill on every tab, native GUI or not; an audio effect's wrapper does not.
+    #[test]
+    fn the_latch_pill_is_on_instrument_and_midi_effect_wrappers_only() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            crate::headless_frame::draw_viewports_in_the_frame(&ctx);
+            type Draw = fn(&mut SlimphonicApp, &egui::Context);
+            let cases: [(&str, SlimphonicApp, Draw, bool); 5] = [
+                (
+                    "instrument, native GUI",
+                    instrument_app(true, crate::WrapperTab::Native),
+                    draw_instruments,
+                    true,
+                ),
+                (
+                    "instrument, no GUI",
+                    instrument_app(false, crate::WrapperTab::Generic),
+                    draw_instruments,
+                    true,
+                ),
+                ("MIDI effect", midi_effect_app(), draw_effects, true),
+                (
+                    "audio effect, native GUI",
+                    effect_app(true, crate::WrapperTab::Native),
+                    draw_effects,
+                    false,
+                ),
+                (
+                    "audio effect, no GUI",
+                    effect_app(false, crate::WrapperTab::Generic),
+                    draw_effects,
+                    false,
+                ),
+            ];
+            for (name, mut app, draw, shown) in cases {
+                let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw);
+                let bar = bar_labels(&out);
+                assert_eq!(bar.contains(&"Latch".to_string()), shown, "{name}: {bar:?}");
+            }
+        });
+    }
+
+    /// The wrapper's pill is the MIDI dialog's Latch: a click switches the one state, which
+    /// the MIDI thread and the dialog follow, and the pill lights with it.
+    #[test]
+    fn the_wrapper_s_latch_pill_switches_the_one_latch() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            crate::headless_frame::draw_viewports_in_the_frame(&ctx);
+            let mut app = instrument_app(false, crate::WrapperTab::Generic);
+            let mut time = 1.0;
+            let mut frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+                time += 0.01;
+                let input = egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                crate::headless_frame::run_frame(&ctx, input, |ui| {
+                    draw_instruments(app, &ui.ctx().clone())
+                })
+            };
+            frame(&mut app, vec![]);
+            let out = frame(&mut app, vec![]);
+            let pill = text_rect(&out, "Latch").expect("the Latch pill").center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos: pill,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            for on in [true, false] {
+                frame(&mut app, vec![egui::Event::PointerMoved(pill)]);
+                frame(&mut app, vec![button(true)]);
+                frame(&mut app, vec![button(false)]);
+                assert_eq!(app.play_helpers.latch(), on);
+                assert_eq!(app.midi.latch(), on, "the MIDI thread's copy");
+                assert_eq!(app.play_helpers_view().latch, on, "the dialog's pill");
+            }
         });
     }
 
@@ -512,6 +611,7 @@ mod wrapper_consistency {
                         facts,
                         None,
                         EffectWindowKeys::default(),
+                        false,
                     );
                 },
             ));
@@ -1251,6 +1351,7 @@ mod bar_mix_knob_undo {
                         &PluginFacts::default(),
                         None,
                         EffectWindowKeys::default(),
+                        false,
                     );
                 });
             }

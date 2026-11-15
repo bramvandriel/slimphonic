@@ -1,4 +1,4 @@
-//! The plugin wrapper window's bar: tab strip, window sizing, the GUI scale and keyboard pills, the external-window button, the editor retry pill and their pick appliers.
+//! The plugin wrapper window's bar: tab strip, window sizing, the GUI scale, keyboard and Latch pills, the external-window button, the editor retry pill and their pick appliers.
 
 use super::*;
 
@@ -375,6 +375,27 @@ pub(super) fn keyboard_pill(
     ))
 }
 
+/// The wrapper bar's Latch pill: the Play helpers' one Latch, the MIDI dialog's,
+/// shown and switched here too. On instrument and MIDI-effect wrappers, the ones
+/// whose plugin hears the latched notes, on every tab. Lit in the wrapper's
+/// `accent`, as the keyboard pill. Whether it was clicked this frame.
+pub(super) fn latch_pill(
+    ui: &mut egui::Ui,
+    layer: BarLayer,
+    latch: bool,
+    accent: egui::Color32,
+) -> egui::Response {
+    use super::super::play_helpers_ui::{LATCH_HOVER, LATCH_LABEL};
+    let width = super::super::widgets::pill_width_for(ui, &[LATCH_LABEL]);
+    let response = ui
+        .scope(|ui| {
+            ui.visuals_mut().selection.bg_fill = accent;
+            super::super::widgets::button_pill(ui, LATCH_LABEL, latch, width)
+        })
+        .inner;
+    super::super::wrapper_overlay::hover_text(response, layer, LATCH_HOVER)
+}
+
 /// Plays a frame's grabbed letters and digits (`RoutedKeys::notes`) where the
 /// computer keyboard goes (`held_table` routes them as device 1), through its
 /// mapping (`keyboard`: root, scale and octave). They are raw X11 events from the plugin GUI's own connection,
@@ -390,11 +411,9 @@ pub(super) fn play_grabbed_keys(
     for &(key, pressed) in notes {
         if pressed {
             let note = crate::computer_keyboard::note_for_physical_key(key, keyboard);
-            if let Some(note) = held.press(key, note) {
-                held_table.note_on(note, 100);
-            }
+            held_table.press(held, key, note);
         } else {
-            held.release(key, now);
+            held_table.release(held, key, now);
         }
     }
     for note in held.due_offs(now) {
@@ -437,10 +456,10 @@ fn wrapper_chrome() -> egui::Vec2 {
 }
 
 /// The narrowest wrapper window: the widest bar a wrapper draws without overlap (tabs, "Size:
-/// 125 %", the keys pill, the Mix knob and undo/redo), measured at 440 pt by
-/// `the_narrowest_wrapper_holds_its_bar_without_overlap`, plus slack for the pickers and buttons
-/// that come and go.
-pub(in crate::ui) const MIN_WRAPPER_WIDTH: f32 = 450.0;
+/// 125 %", the keys pill, a MIDI effect's Latch pill, the Mix knob and undo/redo), measured at
+/// 510 pt by `the_narrowest_wrapper_holds_its_bar_without_overlap`, plus slack for the pickers
+/// and buttons that come and go.
+pub(in crate::ui) const MIN_WRAPPER_WIDTH: f32 = 520.0;
 
 /// The wrapper bar's button for a plugin whose GUI is a window of its own
 /// (`NativeGui::external_window`): it opens and closes that window, and

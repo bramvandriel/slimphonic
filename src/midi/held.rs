@@ -21,15 +21,31 @@ pub(crate) struct Released {
     pub handles: Vec<Arc<TrackHandle>>,
 }
 
+/// One held note: where it went, and whether its key is still down.
+struct Held {
+    instrument_channel: u8,
+    handles: Vec<Arc<TrackHandle>>,
+    /// The key is physically down. The computer keyboard lifts it before
+    /// its note-off, which waits out the release grace.
+    down: bool,
+    /// Its key is up and Latch keeps it sounding until the device's next
+    /// press from no key down.
+    latched: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct HeldNotes {
-    held: HashMap<Key, (u8, Vec<Arc<TrackHandle>>)>,
+    held: HashMap<Key, Held>,
+    /// The Play helpers' Latch: a key let go leaves its note sounding.
+    latch: bool,
 }
 
 impl HeldNotes {
     /// Records a note-on that went to `handles`; a repeated note-on adds the
     /// tracks it reached this time. `instrument_channel` is the channel the
-    /// instrument received it on, which the note-off must reuse.
+    /// instrument received it on, which the note-off must reuse. Returns the
+    /// latched notes this press replaces, whose offs go before its on: all of
+    /// the device's when none of its keys is down, else this key's own.
     pub(crate) fn note_on(
         &mut self,
         device: u16,
@@ -37,27 +53,78 @@ impl HeldNotes {
         note: u8,
         instrument_channel: u8,
         handles: &[Arc<TrackHandle>],
-    ) {
-        let entry = self.held.entry((device, channel, note)).or_default();
-        entry.0 = instrument_channel;
+    ) -> Vec<Released> {
+        let key = (device, channel, note);
+        let replaced = if self.keys_down(device) == 0 {
+            self.take_where(|k, held| k.0 == device && held.latched)
+        } else {
+            self.take_where(|k, held| *k == key && held.latched)
+        };
+        let entry = self.held.entry(key).or_insert_with(|| Held {
+            instrument_channel,
+            handles: Vec::new(),
+            down: true,
+            latched: false,
+        });
+        entry.instrument_channel = instrument_channel;
+        entry.down = true;
         for handle in handles {
-            if !entry.1.iter().any(|h| Arc::ptr_eq(h, handle)) {
-                entry.1.push(handle.clone());
+            if !entry.handles.iter().any(|h| Arc::ptr_eq(h, handle)) {
+                entry.handles.push(handle.clone());
+            }
+        }
+        replaced
+    }
+
+    /// The key went up: the note to end now, or `None` when it was not held
+    /// or Latch keeps it sounding.
+    pub(crate) fn note_off(&mut self, device: u16, channel: u8, note: u8) -> Option<Released> {
+        let key = (device, channel, note);
+        self.key_up(device, channel, note);
+        if self.held.get(&key)?.latched {
+            return None;
+        }
+        self.take_where(|k, _| *k == key).pop()
+    }
+
+    /// The key went up before its note-off is due (the computer keyboard's
+    /// release grace): it no longer counts as down, and Latch marks it now.
+    pub(crate) fn key_up(&mut self, device: u16, channel: u8, note: u8) {
+        if let Some(held) = self.held.get_mut(&(device, channel, note)) {
+            if held.down {
+                held.down = false;
+                held.latched = self.latch;
             }
         }
     }
 
-    /// The instrument channel and tracks the matching note-on went to (none
-    /// if it was not held).
-    pub(crate) fn note_off(
-        &mut self,
-        device: u16,
-        channel: u8,
-        note: u8,
-    ) -> (u8, Vec<Arc<TrackHandle>>) {
+    /// The key went down again inside its release grace (an auto-repeat
+    /// release+press pair): it counts as down and is no longer latched.
+    pub(crate) fn key_down_again(&mut self, device: u16, channel: u8, note: u8) {
+        if let Some(held) = self.held.get_mut(&(device, channel, note)) {
+            held.down = true;
+            held.latched = false;
+        }
+    }
+
+    /// Switches Latch; switching it off returns the latched notes to end
+    /// (a key still down keeps sounding).
+    pub(crate) fn set_latch(&mut self, on: bool) -> Vec<Released> {
+        self.latch = on;
+        if on {
+            Vec::new()
+        } else {
+            self.take_where(|_, held| held.latched)
+        }
+    }
+
+    /// The device's keys physically down, over every channel: an MPE
+    /// controller's key counts once, on its own member channel.
+    fn keys_down(&self, device: u16) -> usize {
         self.held
-            .remove(&(device, channel, note))
-            .unwrap_or_default()
+            .iter()
+            .filter(|(key, held)| key.0 == device && held.down)
+            .count()
     }
 
     /// The instrument channel and tracks a held note went to, leaving it held
@@ -68,10 +135,13 @@ impl HeldNotes {
         channel: u8,
         note: u8,
     ) -> Option<(u8, Vec<Arc<TrackHandle>>)> {
-        self.held.get(&(device, channel, note)).cloned()
+        self.held
+            .get(&(device, channel, note))
+            .map(|held| (held.instrument_channel, held.handles.clone()))
     }
 
-    /// Takes every note `device` holds, on any channel.
+    /// Takes every note `device` holds, on any channel, latched or not; its
+    /// keys then count as up.
     pub(crate) fn release_device(&mut self, device: u16) -> Vec<Released> {
         self.release_where(|key| key.0 == device)
     }
@@ -81,20 +151,35 @@ impl HeldNotes {
     }
 
     pub(crate) fn release_where(&mut self, pick: impl Fn(&Key) -> bool) -> Vec<Released> {
-        let keys: Vec<Key> = self.held.keys().filter(|k| pick(k)).copied().collect();
+        self.take_where(|key, _| pick(key))
+    }
+
+    /// The one way a note leaves the table: removed and returned to end.
+    fn take_where(&mut self, pick: impl Fn(&Key, &Held) -> bool) -> Vec<Released> {
+        let mut keys: Vec<Key> = self
+            .held
+            .iter()
+            .filter(|(k, held)| pick(k, held))
+            .map(|(k, _)| *k)
+            .collect();
+        // Lowest key first, whatever the map's order: a chord ends the same way every time.
+        keys.sort_unstable();
         keys.into_iter()
             .filter_map(|key| {
-                self.held
-                    .remove(&key)
-                    .map(|(instrument_channel, handles)| Released {
-                        device: key.0,
-                        channel: key.1,
-                        note: key.2,
-                        instrument_channel,
-                        handles,
-                    })
+                self.held.remove(&key).map(|held| Released {
+                    device: key.0,
+                    channel: key.1,
+                    note: key.2,
+                    instrument_channel: held.instrument_channel,
+                    handles: held.handles,
+                })
             })
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn latch(&self) -> bool {
+        self.latch
     }
 
     #[cfg(test)]

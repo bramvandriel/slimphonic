@@ -14,7 +14,10 @@ const GRID_ASSIST_HOVER: &str = "Keys played just before a grid line or its cent
 const STRENGTH_HOVER: &str =
     "How far a recorded note moves to the grid line it was played for (0% = as played)";
 const STRENGTH_INACTIVE: &str = "Strength works with Grid assist on";
-const LATCH_HOVER: &str = "Notes stay held after you let go, until you play the next ones";
+/// The Latch pill's label, here and on the plugin wrappers' bar.
+pub(crate) const LATCH_LABEL: &str = "Latch";
+pub(crate) const LATCH_HOVER: &str =
+    "Notes stay held after you let go, until you play the next ones";
 
 const STRENGTH_KNOB: KnobSize = KnobSize::M;
 const STRENGTH_FORMAT: KnobFormat = KnobFormat::Percent {
@@ -60,6 +63,8 @@ impl SlimphonicApp {
             }
             PlayHelpersAction::Latch(on) => {
                 self.play_helpers.set_latch(on);
+                // The MIDI thread's copy, beside the held notes it acts on.
+                self.midi.set_latch(on);
                 Ok(())
             }
         };
@@ -131,7 +136,7 @@ pub(crate) fn draw_play_helpers(
         });
     });
     line(ui, |ui| {
-        if pill_toggle(ui, "Latch", view.latch)
+        if pill_toggle(ui, LATCH_LABEL, view.latch)
             .on_hover_text(LATCH_HOVER)
             .clicked()
         {

@@ -13,6 +13,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use crate::audio::TrackHandle;
+use crate::computer_keyboard::{HeldKeys, KeyPress};
 use crate::live_events::LiveSource;
 use crate::settings::WriteKind;
 pub(crate) use devices::{
@@ -101,8 +102,9 @@ impl LiveTargets {
 }
 
 impl LiveTargets {
-    /// Sends the note-offs for `released` to the tracks each note went to.
-    fn send_offs(released: Vec<Released>) {
+    /// Sends the note-offs for `released` to the tracks each note went to:
+    /// every note-off of live input, a key's own or a release's, goes here.
+    fn send_offs(released: impl IntoIterator<Item = Released>) {
         for note in released {
             let source = LiveSource {
                 device: note.device,
@@ -132,6 +134,34 @@ impl LiveTargets {
     fn release_device(&mut self, device: u16) {
         Self::send_offs(self.held.release_device(device));
     }
+
+    /// A key down: records it, ends the latched notes it replaces, and returns
+    /// where its note-on goes, each target tagged with its source.
+    fn start_note(
+        &mut self,
+        device: u16,
+        channel: u8,
+        note: u8,
+        instrument_channel: u8,
+    ) -> Vec<(Arc<TrackHandle>, LiveSource)> {
+        let routed: Vec<_> = routing::route(&self.routes, device, channel).collect();
+        let handles: Vec<_> = routed.iter().map(|(track, _)| track.clone()).collect();
+        Self::send_offs(
+            self.held
+                .note_on(device, channel, note, instrument_channel, &handles),
+        );
+        routed
+    }
+
+    /// A key up: its note ends where it started, unless Latch keeps it.
+    fn end_note(&mut self, device: u16, channel: u8, note: u8) {
+        Self::send_offs(self.held.note_off(device, channel, note));
+    }
+
+    /// Switches Latch; off ends the latched notes.
+    fn set_latch(&mut self, on: bool) {
+        Self::send_offs(self.held.set_latch(on));
+    }
 }
 
 /// How fast the hotplug poll runs while idle, and while a take runs (a
@@ -147,24 +177,14 @@ pub struct KeyboardNotes {
 }
 
 impl KeyboardNotes {
-    const SOURCE: LiveSource = LiveSource {
-        device: KEYBOARD_INDEX,
-        channel: 0,
-        record_lane: None,
-        bypass_midi_effects: false,
-    };
-
     /// A key down, routed as device 1: to the pool, or to the tracks that
     /// claim the computer keyboard.
     pub fn note_on(&self, note: u8, velocity: u8) {
-        let mut targets = self.targets.lock_ignore_poison();
-        let routed: Vec<_> = routing::route(&targets.routes, KEYBOARD_INDEX, 0).collect();
-        let handles: Vec<_> = routed.iter().map(|(track, _)| track.clone()).collect();
-        crate::keys_trace!(
-            "KeyboardNotes::note_on {note} to {} track(s)",
-            handles.len()
-        );
-        targets.held.note_on(KEYBOARD_INDEX, 0, note, 0, &handles);
+        let routed = self
+            .targets
+            .lock_ignore_poison()
+            .start_note(KEYBOARD_INDEX, 0, note, 0);
+        crate::keys_trace!("KeyboardNotes::note_on {note} to {} track(s)", routed.len());
         for (track, source) in routed {
             track.note_on_from(source, note, velocity);
         }
@@ -178,20 +198,44 @@ impl KeyboardNotes {
             .collect()
     }
 
+    /// A key's note-off is due (its release grace is over, or the keyboard
+    /// lets go of every key): ends the note unless Latch keeps it.
     pub fn note_off(&self, note: u8) {
         let mut targets = self.targets.lock_ignore_poison();
-        let (instrument_channel, handles) = targets.held.note_off(KEYBOARD_INDEX, 0, note);
         crate::keys_trace!(
-            "KeyboardNotes::note_off {note} to {} track(s){}",
-            handles.len(),
-            if handles.is_empty() {
-                " (no held record: dropped)"
-            } else {
-                ""
+            "KeyboardNotes::note_off {note}{}",
+            match targets.held.tracks_of(KEYBOARD_INDEX, 0, note) {
+                None => " (no held record: dropped)",
+                Some(_) => "",
             }
         );
-        for track in handles {
-            track.note_off_on_channel(Self::SOURCE, note, instrument_channel);
+        targets.end_note(KEYBOARD_INDEX, 0, note);
+    }
+
+    /// A computer key went down on a path that tracks its keys in `held`: starts
+    /// its note, or keeps the one an auto-repeat pair would have cut.
+    pub fn press(&self, held: &mut HeldKeys, key: egui::Key, note: Option<u8>) {
+        match held.press(key, note) {
+            KeyPress::Start(note) => self.note_on(note, 100),
+            KeyPress::Resume(note) => {
+                self.targets
+                    .lock_ignore_poison()
+                    .held
+                    .key_down_again(KEYBOARD_INDEX, 0, note)
+            }
+            KeyPress::Ignored => {}
+        }
+    }
+
+    /// A computer key went up at `now`: its note-off waits out the release
+    /// grace (`HeldKeys::due_offs`), but the key stops counting as down at
+    /// once, so a press inside the grace replaces a latched chord.
+    pub fn release(&self, held: &mut HeldKeys, key: egui::Key, now: f64) {
+        if let Some(note) = held.release(key, now) {
+            self.targets
+                .lock_ignore_poison()
+                .held
+                .key_up(KEYBOARD_INDEX, 0, note);
         }
     }
 }
@@ -329,6 +373,18 @@ impl MidiManager {
     /// Ends every note a device still holds, at the top bar's Stop.
     pub(crate) fn release_held_notes(&self) {
         self.targets.lock_ignore_poison().release_held();
+    }
+
+    /// The Play helpers' Latch (`PlayHelpersAction::Latch`): taken by the MIDI
+    /// thread under the same lock as its notes; off ends the latched notes.
+    pub(crate) fn set_latch(&self, on: bool) {
+        self.targets.lock_ignore_poison().set_latch(on);
+    }
+
+    /// Test hook: the MIDI thread's Latch.
+    #[cfg(test)]
+    pub(crate) fn latch(&self) -> bool {
+        self.targets.lock_ignore_poison().held.latch()
     }
 
     pub(crate) fn devices(&self) -> &DeviceRegistry {
@@ -717,21 +773,11 @@ fn handle_midi_message(
                 velocity,
                 channel,
             } => {
-                let routed: Vec<_> = routing::route(&targets.routes, device, channel).collect();
-                let handles: Vec<_> = routed.iter().map(|(track, _)| track.clone()).collect();
-                targets
-                    .held
-                    .note_on(device, channel, note, channel, &handles);
-                for (track, source) in routed {
+                for (track, source) in targets.start_note(device, channel, note, channel) {
                     track.note_on_on_channel(source, note, velocity, channel);
                 }
             }
-            MpeOut::NoteOff { note, channel } => {
-                let (instrument_channel, handles) = targets.held.note_off(device, channel, note);
-                for track in handles {
-                    track.note_off_on_channel(source, note, instrument_channel);
-                }
-            }
+            MpeOut::NoteOff { note, channel } => targets.end_note(device, channel, note),
             // To the tracks the note started on, not through a fresh route.
             MpeOut::Expression {
                 note,
@@ -768,27 +814,13 @@ fn pass_through(targets: &mut LiveTargets, device: u16, msg: ParsedMidi, ctx: &e
         data1: note,
         data2: velocity,
     } = msg;
-    let source = LiveSource {
-        device,
-        channel,
-        record_lane: None,
-        bypass_midi_effects: false,
-    };
     match status {
         0x90 if velocity > 0 => {
-            let routed: Vec<_> = routing::route(&targets.routes, device, channel).collect();
-            let handles: Vec<_> = routed.iter().map(|(track, _)| track.clone()).collect();
-            targets.held.note_on(device, channel, note, 0, &handles);
-            for (track, source) in routed {
+            for (track, source) in targets.start_note(device, channel, note, 0) {
                 track.note_on_from(source, note, velocity);
             }
         }
-        0x80 | 0x90 => {
-            let (instrument_channel, handles) = targets.held.note_off(device, channel, note);
-            for track in handles {
-                track.note_off_on_channel(source, note, instrument_channel);
-            }
-        }
+        0x80 | 0x90 => targets.end_note(device, channel, note),
         // Pitch bend: LSB then MSB into the 14-bit range.
         0xE0 => {
             for (track, source) in routing::route(&targets.routes, device, channel) {
@@ -817,6 +849,9 @@ fn pass_through(targets: &mut LiveTargets, device: u16, msg: ParsedMidi, ctx: &e
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod latch_tests;
 
 #[cfg(test)]
 mod tests {

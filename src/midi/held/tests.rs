@@ -5,9 +5,9 @@ fn the_instrument_channel_of_a_note_on_comes_back_from_its_note_off() {
     let mut held = HeldNotes::default();
     let track = TrackHandle::new(1);
     held.note_on(2, 5, 60, 3, std::slice::from_ref(&track));
-    let (channel, handles) = held.note_off(2, 5, 60);
-    assert_eq!(channel, 3);
-    assert_eq!(handles.len(), 1);
+    let released = held.note_off(2, 5, 60).unwrap();
+    assert_eq!(released.instrument_channel, 3);
+    assert_eq!(released.handles.len(), 1);
     assert!(held.is_empty());
 }
 

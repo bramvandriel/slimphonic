@@ -52,6 +52,8 @@ pub(super) fn draw_effect_editor_window(
     // The user's scale for this plugin's native GUI (`native_gui_scale`).
     gui_scale_choice: Option<u16>,
     keys: EffectWindowKeys,
+    // The Play helpers' Latch, for the Latch pill a MIDI effect's bar shows.
+    latch: bool,
 ) -> EffectWindowOutcome {
     if !slot.show_editor.load(Ordering::Relaxed) {
         return EffectWindowOutcome::default();
@@ -110,6 +112,7 @@ pub(super) fn draw_effect_editor_window(
     let native_shown = effective_tab == crate::WrapperTab::Native && gui_supported;
     let mut gui_scale_picked = None;
     let mut keys_to_plugin_picked = None;
+    let mut latch_picked = None;
     let mut head_actions = GenericHeadActions::default();
     let mut missing_action: Option<MissingAction> = None;
     let mut new_slot_source: Option<(SlotInput, u64)> = None;
@@ -189,6 +192,10 @@ pub(super) fn draw_effect_editor_window(
                     if pill.clicked() {
                         keys_to_plugin_picked = Some(!keys.to_plugin);
                     }
+                }
+                // A MIDI effect's chain has no owner: its plugin hears the latched notes.
+                if owner.is_none() && latch_pill(ui, layer, latch, accent).clicked() {
+                    latch_picked = Some(!latch);
                 }
                 external_window_button(ctx, ui, &access, &slot.display_name);
                 editor_retry_pill(ui, Some(slot.source.path()));
@@ -377,6 +384,7 @@ pub(super) fn draw_effect_editor_window(
         space_toggled,
         gui_scale_picked,
         keys_to_plugin_picked,
+        latch_picked,
         head_actions,
         missing_action,
         new_slot_source,
@@ -422,6 +430,8 @@ pub(super) struct EffectWindowOutcome {
     gui_scale_picked: Option<Option<u16>>,
     /// The keyboard pill's new state, saved for the plugin by the caller.
     keys_to_plugin_picked: Option<bool>,
+    /// The Latch pill's new state, the Play helpers' Latch.
+    latch_picked: Option<bool>,
     /// The Generic tab's Reload and sleep checkbox.
     head_actions: GenericHeadActions,
     /// A missing plugin's button pressed in the window.
@@ -453,6 +463,8 @@ impl SlimphonicApp {
         // The scale and keyboard pills' picks, saved after the loops.
         let mut scale_picks = Vec::new();
         let mut keys_picks = Vec::new();
+        let mut latch_pick = None;
+        let latch = self.play_helpers.latch();
         // The Generic head's picks, applied after the loops.
         let mut reload_slots = Vec::new();
         let mut missing_actions: Vec<(MissingTarget, MissingAction)> = Vec::new();
@@ -521,6 +533,7 @@ impl SlimphonicApp {
                             .key()
                             .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                         keys_for(slot),
+                        latch,
                     );
                     space_toggled |= outcome.space_toggled;
                     if let Some(pick) = outcome.gui_scale_picked {
@@ -529,6 +542,7 @@ impl SlimphonicApp {
                     if let Some(on) = outcome.keys_to_plugin_picked {
                         keys_picks.push((slot.source.key(), on));
                     }
+                    latch_pick = outcome.latch_picked.or(latch_pick);
                     if outcome.head_actions.reload {
                         reload_slots.push((chain_id, slot.id));
                     }
@@ -599,6 +613,7 @@ impl SlimphonicApp {
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                     keys_for(slot),
+                    latch,
                 );
                 space_toggled |= outcome.space_toggled;
                 if let Some(pick) = outcome.gui_scale_picked {
@@ -650,6 +665,9 @@ impl SlimphonicApp {
         }
         for (key, on) in keys_picks {
             self.apply_keys_to_plugin_pick(key, on);
+        }
+        if let Some(on) = latch_pick {
+            self.apply_play_helpers_action(PlayHelpersAction::Latch(on));
         }
         for (key, on, readouts) in sleep_picks {
             self.apply_may_sleep_pick(key, on, &readouts);
