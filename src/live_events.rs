@@ -180,6 +180,65 @@ pub struct BlockCapture<'a> {
     /// Where captured events go; `None` captures nothing (a block rendered
     /// outside the engine).
     pub sink: Option<CaptureSink<'a>>,
+    /// How long this block's live note-ons are held back (`hold_frames`).
+    pub hold: HoldRule,
+}
+
+/// The rule that holds a live note-on back before it sounds (Play helpers' Grid assist). A
+/// normal build has none yet, so nothing is held; a test sets one on the thread that runs the
+/// callback (`set_test_hold`), read once per block where the block's `BlockCapture` is built.
+#[derive(Clone, Copy)]
+pub struct HoldRule {
+    #[cfg(test)]
+    test: Option<TestRule>,
+}
+
+/// Test-only: the frames a note-on at a block offset is held.
+#[cfg(test)]
+type TestRule = fn(u32) -> u32;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOLD: std::cell::Cell<Option<TestRule>> = const { std::cell::Cell::new(None) };
+}
+
+/// Test-only: the rule every block built on this thread from now on holds by (`None`: no rule).
+#[cfg(test)]
+pub fn set_test_hold(rule: Option<TestRule>) {
+    TEST_HOLD.with(|cell| cell.set(rule));
+}
+
+impl HoldRule {
+    /// No rule: what a block rendered outside the engine carries.
+    #[cfg(test)]
+    pub const NONE: HoldRule = HoldRule {
+        #[cfg(test)]
+        test: None,
+    };
+
+    /// The rule of a block the callback builds on this thread.
+    pub fn current() -> Self {
+        Self {
+            #[cfg(test)]
+            test: TEST_HOLD.with(std::cell::Cell::get),
+        }
+    }
+
+    /// A rule holding a note-on at offset `o` for `rule(o)` frames.
+    #[cfg(test)]
+    pub fn test(rule: TestRule) -> Self {
+        Self { test: Some(rule) }
+    }
+
+    #[cfg(test)]
+    fn rule(&self) -> Option<TestRule> {
+        self.test
+    }
+
+    #[cfg(not(test))]
+    fn rule(&self) -> Option<fn(u32) -> u32> {
+        None
+    }
 }
 
 /// The engine-wide capture queue and the counter for a push that finds it
@@ -209,6 +268,7 @@ impl BlockCapture<'_> {
         frame_clock: 0,
         playing: false,
         sink: None,
+        hold: HoldRule::NONE,
     };
 
     /// The song sample under frame `offset` of the block: after a wrap
@@ -222,6 +282,17 @@ impl BlockCapture<'_> {
 
     pub fn beat_at(&self, offset: u32) -> f64 {
         self.song.beat_at_frame(self.song_sample_at(offset) as f64)
+    }
+
+    /// Whether this block has a rule that may hold a live note-on back.
+    pub fn holds(&self) -> bool {
+        self.hold.rule().is_some()
+    }
+
+    /// The frames a live note-on arriving at frame `offset` of the block is held back; 0
+    /// sounds it at once.
+    pub fn hold_frames(&self, offset: u32) -> u32 {
+        self.hold.rule().map_or(0, |rule| rule(offset))
     }
 
     /// Audio thread: hands a delivered, recordable event to the recorder.

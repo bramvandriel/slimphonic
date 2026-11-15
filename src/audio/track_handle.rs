@@ -1185,8 +1185,10 @@ impl TrackHandle {
             // Under the lock, so no block sends to the new instrument
             // believing it already has the old one's controller values.
             self.forget_sent_controllers();
-            // Nor any key the MIDI effects stage held on the old one.
+            // Nor any key the MIDI effects stage held on the old one, nor a live key still held
+            // back for it.
             self.midi_held.request_forget();
+            self.midi_held.delays.hold.line.request_clear();
             std::mem::replace(&mut *guard, instrument)
         };
         *self.readouts.lock_ignore_poison() = facts.readouts;
@@ -1483,52 +1485,100 @@ impl TrackHandle {
     /// Hands every queued live event to `instrument`, each at the offset
     /// `timing` gives its arrival time (a fixed one-block delay, see
     /// `LiveTiming`) — the audio thread's own per-block step, also used by
-    /// `render_for_test`.
+    /// `render_for_test`. A live note-on the block's rule holds back
+    /// (`BlockCapture::hold_frames`) comes out later; `dropouts` counts what its line refuses.
     pub(crate) fn drain_live_events(
         &self,
         instrument: &mut dyn Instrument,
         timing: &crate::live_events::LiveTiming,
         capture: &crate::live_events::BlockCapture,
+        dropouts: &DropoutCounters,
     ) {
-        self.drain_live_events_filtered(instrument, timing, capture, false);
+        self.drain_live_events_filtered(instrument, timing, capture, dropouts, false);
     }
 
     /// `drain_live_events`; with `releases_only` (a muted track) every event still reaches
-    /// `capture` but only note-offs reach the instrument, so a note held before the mute ends
-    /// and nothing queued fires on unmute.
+    /// `capture` but only note-offs reach the instrument, at once, so a note held before the
+    /// mute ends and nothing queued fires on unmute.
+    ///
+    /// The one place the live hold acts (`midi_stage::LiveHold`): while it is engaged (a rule
+    /// this block, or notes still held) every event goes through its line, in one pass a block
+    /// even with no new event, so a held note sounds on its due frame; otherwise each goes out
+    /// at once. A source with no device (the piano roll's keys, a pad, a clip played alone) is
+    /// never held. The recorder gets every event at its arrival, before the line.
     pub(crate) fn drain_live_events_filtered(
         &self,
         instrument: &mut dyn Instrument,
         timing: &crate::live_events::LiveTiming,
         capture: &crate::live_events::BlockCapture,
+        dropouts: &DropoutCounters,
         releases_only: bool,
     ) {
-        use crate::live_events::LiveEvent;
-        while let Some((event, t_ns, source)) = self.live_events.pop_timed() {
-            let offset = timing.offset(t_ns);
-            capture.capture(event, source, self.id, offset);
-            let tap = event.tap(offset, source.tap_flags());
-            if releases_only && tap.kind != crate::note_log::TapKind::NoteOff {
-                continue;
+        let hold = &self.midi_held.delays.hold;
+        if releases_only || !hold.engaged(capture.holds()) {
+            while let Some((tap, _)) = self.pop_live_tap(timing, capture) {
+                hold.sent_at_once(&tap);
+                if releases_only && tap.kind != crate::note_log::TapKind::NoteOff {
+                    continue;
+                }
+                tap.send(instrument);
             }
-            // The producer already latched `controller_override`, so the clip-bound lane stays
-            // quiet for the rest of the pass; forgetting its last send makes it re-assert once
-            // that ends.
-            match event {
-                LiveEvent::PitchBend(_) => self.sent_controllers[CONTROLLER_SLOTS - 1]
-                    .store(CONTROLLER_UNSENT, Ordering::Relaxed),
-                LiveEvent::ControlChange { cc, .. } => self.sent_controllers[(cc & 0x7f) as usize]
-                    .store(CONTROLLER_UNSENT, Ordering::Relaxed),
-                _ => {}
-            }
-            tap.send(instrument);
+            return;
         }
+        let block = super::midi_stage::LineBlock {
+            start: capture.frame_clock,
+            frames: timing.frames,
+            // Every event here is live, which a seek keeps.
+            seeked: false,
+        };
+        hold.line.pass_with(
+            &block,
+            dropouts,
+            |push| {
+                while let Some((tap, source)) = self.pop_live_tap(timing, capture) {
+                    let held = if tap.kind == crate::note_log::TapKind::NoteOn && source.device != 0
+                    {
+                        capture.hold_frames(tap.offset_frames)
+                    } else {
+                        0
+                    };
+                    hold.push(push, tap, held, block.start);
+                }
+            },
+            |event| event.send(instrument),
+        );
+    }
+
+    /// The next queued live event, dated by `timing` and handed to `capture` at its arrival,
+    /// as a `TapEvent` with its source's flags.
+    fn pop_live_tap(
+        &self,
+        timing: &crate::live_events::LiveTiming,
+        capture: &crate::live_events::BlockCapture,
+    ) -> Option<(crate::note_log::TapEvent, crate::live_events::LiveSource)> {
+        use crate::live_events::LiveEvent;
+        let (event, t_ns, source) = self.live_events.pop_timed()?;
+        let offset = timing.offset(t_ns);
+        capture.capture(event, source, self.id, offset);
+        // The producer already latched `controller_override`, so the clip-bound lane stays
+        // quiet for the rest of the pass; forgetting its last send makes it re-assert once
+        // that ends.
+        match event {
+            LiveEvent::PitchBend(_) => self.sent_controllers[CONTROLLER_SLOTS - 1]
+                .store(CONTROLLER_UNSENT, Ordering::Relaxed),
+            LiveEvent::ControlChange { cc, .. } => self.sent_controllers[(cc & 0x7f) as usize]
+                .store(CONTROLLER_UNSENT, Ordering::Relaxed),
+            _ => {}
+        }
+        Some((event.tap(offset, source.tap_flags()), source))
     }
 
     /// Audio thread, for a block that plays no live input (a render, a frozen track): the
-    /// queued live events are dropped.
-    pub(super) fn discard_live_events(&self) {
+    /// queued live events are dropped, and what the live hold still holds back ends, its
+    /// offs to `sink` at frame 0.
+    pub(super) fn discard_live_events(&self, sink: Option<&mut dyn Instrument>) {
         self.live_events.discard_all();
+        self.midi_held.delays.hold.release_into(sink);
     }
 
     /// A live pitch wheel from `midi::handle_midi_message`. Takes pitch
@@ -1768,6 +1818,7 @@ impl TrackHandle {
                 instrument.as_mut(),
                 &crate::live_events::LiveTiming::IMMEDIATE,
                 &crate::live_events::BlockCapture::NONE,
+                &DropoutCounters::default(),
             );
             let transport = crate::instrument::TransportInfo {
                 tempo_bpm: 120.0,

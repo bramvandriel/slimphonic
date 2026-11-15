@@ -186,6 +186,21 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
   sound and drop its note-ons; a seek drops held-back ons of the song before it; a chain that
   stops running flushes its line at frame 0. The note log is written after the chain and carries
   its lateness (above).
+- **The live hold** (`StageDelays::hold`, a `LiveHold`: a third `NoteDelayLine` and a shift
+  per (channel, key)). Play helpers' Grid assist holds a live note-on back until its target;
+  the rule is `BlockCapture::hold_frames` (a normal build has none yet, so nothing is held). It
+  acts in one place, `TrackHandle::drain_live_events_filtered`, before the MIDI effects and
+  every route (a Group's drain in the pre-pass, a member's own line behind a latent Group chain
+  adds to it). While a block has a rule or the line holds something, every popped event goes
+  through the line in one `pass_with` (it runs with an empty ring too, so a held note sounds on
+  its due frame): a note-on by the rule, noting the shift it got (later behind a queued event
+  of its key, so a re-press waits behind the earlier note), its off and its expressions by that
+  shift, controllers and pitch bend at once. A source with no device is never held. Otherwise
+  every event goes at once and a note-on sets its key's shift to 0, so no stale shift delays a
+  later off. The recorder gets every event at its arrival, before the line. Stop, panic, reset,
+  mute, render and freeze (`discard_live_events`) send what the line holds that ends sound at
+  frame 0 and drop its ons; an instrument swap clears it; a seek and a loop wrap flush nothing
+  (every event in it is live). A full line refuses the note-on and counts it; its off goes at once.
 - **A Group's chain: the pre-pass.** A Group with instruments below it has a MIDI chain too.
   While it runs, `app_midi::note_sink` sends the Group's notes (its clips, takes, patterns, Play,
   live keys, clip play, the audition) to the Group itself; while it is empty or off, straight to

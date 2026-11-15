@@ -317,7 +317,7 @@ fn insert(queue: &mut Vec<Delayed>, mut d: Delayed) -> Option<u64> {
     Some(d.due)
 }
 
-/// A track's two delay lines (`NoteDelayLine`).
+/// A track's three delay lines (`NoteDelayLine`).
 pub(super) struct StageDelays {
     /// A Group member's own notes (its clips and keys), by the Group chain's latency, before
     /// they meet the Group's output, which that chain delayed as much.
@@ -325,6 +325,9 @@ pub(super) struct StageDelays {
     /// The notes that go around this track's MIDI chain (`BYPASS`), by the chain's latency,
     /// before they merge with its output.
     pub(super) bypass: NoteDelayLine,
+    /// The live keys held back until they are due (Play helpers), before anything else hears
+    /// them.
+    pub(super) hold: LiveHold,
 }
 
 impl StageDelays {
@@ -332,25 +335,114 @@ impl StageDelays {
         Self {
             own: NoteDelayLine::new(),
             bypass: NoteDelayLine::new(),
+            hold: LiveHold::new(),
         }
     }
 
-    /// Whether either line holds something.
+    fn lines(&self) -> [&NoteDelayLine; 3] {
+        [&self.own, &self.bypass, &self.hold.line]
+    }
+
+    /// Whether any line holds something.
     pub(super) fn is_queued(&self) -> bool {
-        self.own.is_queued() || self.bypass.is_queued()
+        self.lines().iter().any(|line| line.is_queued())
     }
 
     /// A muted, frozen or reset track, holding `instrument`: each line's releases to it at
     /// frame 0, the rest dropped (`NoteDelayLine::release`). A busy line is left to the next
     /// block (muted, frozen) or to the `CLEAR` a reset also asks for.
     pub(super) fn release_into(&self, mut instrument: Option<&mut dyn Instrument>) {
-        for line in [&self.own, &self.bypass] {
+        for line in self.lines() {
             line.release(|event| {
                 if let Some(instrument) = instrument.as_deref_mut() {
                     event.replay(instrument, event.is_live());
                 }
             });
         }
+    }
+}
+
+/// A track's live keys held back until they are due (Play helpers' Grid assist), with the shift
+/// each key's last note-on got, so its off and its per-note expressions follow by as much and
+/// the note keeps its length. Touched only by the live ring's consumer
+/// (`TrackHandle::drain_live_events_filtered`), so loads and stores, never a read-modify-write.
+pub(super) struct LiveHold {
+    pub(super) line: NoteDelayLine,
+    /// Per (channel, key) in `held_index`'s layout: the frames the key's last note-on came out
+    /// later than it arrived; 0 when it sounded at once or was refused.
+    shift: [AtomicU32; 16 * 128],
+}
+
+impl LiveHold {
+    fn new() -> Self {
+        Self {
+            line: NoteDelayLine::new(),
+            shift: std::array::from_fn(|_| AtomicU32::new(0)),
+        }
+    }
+
+    fn shift_of(&self, event: &TapEvent) -> &AtomicU32 {
+        &self.shift[held_index(event.channel, event.key)]
+    }
+
+    /// Whether this block's live events go through the line: a rule holds note-ons (`rule`),
+    /// or the line still holds some.
+    pub(super) fn engaged(&self, rule: bool) -> bool {
+        rule || self.line.is_queued()
+    }
+
+    /// `event` goes out at once, the line not engaged: a note-on's key has no shift, so a
+    /// shift left by a path that never read it (Stop, a mute, a render) cannot delay its off.
+    pub(super) fn sent_at_once(&self, event: &TapEvent) {
+        if event.kind == TapKind::NoteOn {
+            self.shift_of(event).store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// Pushes `event` (arrived at `start` plus its offset) into the line through `push`: a
+    /// note-on `held` frames late, noting the shift the line answered (later behind a queued
+    /// event of its key); an off by its key's shift, which it ends; an expression by its key's
+    /// shift; a controller or a pitch bend at once, so the due order keeps them in time order
+    /// with the notes.
+    pub(super) fn push(
+        &self,
+        push: &mut dyn FnMut(TapEvent, u32) -> Option<u64>,
+        event: TapEvent,
+        held: u32,
+        start: u64,
+    ) {
+        let shift = self.shift_of(&event);
+        match event.kind {
+            TapKind::NoteOn => {
+                let arrival = start + u64::from(event.offset_frames);
+                // A refused note-on never sounds, so its off goes out undelayed.
+                let got = push(event, held).map_or(0, |due| {
+                    u32::try_from(due.saturating_sub(arrival)).unwrap_or(u32::MAX)
+                });
+                shift.store(got, Ordering::Relaxed);
+            }
+            TapKind::NoteOff => {
+                let delay = shift.load(Ordering::Relaxed);
+                shift.store(0, Ordering::Relaxed);
+                push(event, delay);
+            }
+            TapKind::Expression(_) => {
+                push(event, shift.load(Ordering::Relaxed));
+            }
+            TapKind::ControlChange | TapKind::PitchBend => {
+                push(event, 0);
+            }
+        }
+    }
+
+    /// A block that plays no live input (a render, a frozen track): what the line holds back
+    /// ends, its releases to `sink` at frame 0, its note-ons dropped.
+    pub(super) fn release_into(&self, mut sink: Option<&mut dyn Instrument>) {
+        self.line.release(|event| {
+            if let Some(sink) = sink.as_deref_mut() {
+                event.send(sink);
+            }
+        });
     }
 }
 
@@ -614,14 +706,15 @@ impl HeldNotes {
     /// The instrument was reset (Stop, a panic, back from a freeze): its own reset silenced
     /// it, the bypass path's keys are forgotten, and the chain's are ended explicitly at the
     /// next block that holds it (a reset alone did not silence every plugin). Nothing held back
-    /// may sound after it: both delay lines are emptied.
+    /// may sound after it: every delay line is emptied.
     pub(super) fn instrument_reset(&self) {
         self.stage_stops();
         self.clear_group_keys();
         // On a Group, its output's notes end with the reset, unsent.
         self.sounding.forget();
-        self.delays.own.request_clear();
-        self.delays.bypass.request_clear();
+        for line in self.delays.lines() {
+            line.request_clear();
+        }
     }
 
     /// GUI: the instrument was replaced or restarted, so it holds nothing.

@@ -56,6 +56,7 @@ impl Rig {
                 queue: &self.queue,
                 dropped: &self.dropped,
             }),
+            hold: crate::live_events::HoldRule::NONE,
         }
     }
 
@@ -71,7 +72,12 @@ fn drain(track: &TrackHandle, capture: &BlockCapture) {
         frames: 2048,
     };
     let mut slot = track.instrument.lock_for_test();
-    track.drain_live_events(slot.as_mut().unwrap().as_mut(), &timing, capture);
+    track.drain_live_events(
+        slot.as_mut().unwrap().as_mut(),
+        &timing,
+        capture,
+        &crate::audio::DropoutCounters::default(),
+    );
 }
 
 fn note(n: u8) -> LiveEvent {

@@ -70,6 +70,7 @@ pub(super) fn render_tracks(
                 queue: &shared.captured,
                 dropped: &dropouts.midi_capture_dropped,
             }),
+            hold: crate::live_events::HoldRule::current(),
         },
     };
     let shape = parallel::BlockShape {
@@ -297,9 +298,14 @@ fn feed_track_notes(
 ) {
     let clock = ctx.clock;
     if clock.rendering {
-        track.discard_live_events();
+        track.discard_live_events(Some(instrument));
     } else if live {
-        track.drain_live_events(instrument, &clock.live_timing, &ctx.capture);
+        track.drain_live_events(
+            instrument,
+            &clock.live_timing,
+            &ctx.capture,
+            &ctx.shared.dropouts,
+        );
     }
     if clock.is_playing {
         schedule_block(
@@ -510,6 +516,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                         instrument.as_mut(),
                         &live_timing,
                         capture,
+                        dropouts,
                         true,
                     );
                 } else {
@@ -742,7 +749,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             // Not rendered, but it gets what a muted track's does: pending
             // parameters, its live events dropped. The clips' notes still
             // reach the log, so a MIDI route from this track follows the song.
-            track.discard_live_events();
+            track.discard_live_events(slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument));
             if let Some(instrument) = slot.as_mut() {
                 instrument.deliver_pending_params();
             }

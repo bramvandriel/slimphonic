@@ -24,6 +24,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/graph_model.rs` | Test-only: a list-scheduling model of the track graph on several threads, fed with measured per-track costs. |
 | `audio/bus_routing_tests/midi_stage_tests.rs` | Test-only: a track's MIDI effects stage in the callback: transposed notes at their offsets, slot order, the pass-through slots, bypass-flagged events merged, live flags, missed locks, the log after the chain (no instrument, frozen), mute, no allocation, parallel equals serial. |
 | `audio/bus_routing_tests/midi_stage_tests/group_chain_tests.rs` | Test-only: a Group's MIDI chain in the pre-pass: its output on every member at the written offsets, once per block, before the member's own chain, live keys recorded once as played, the path switch, mute, freeze, missed locks, a member back from a mute or a freeze chasing the Group's sounding notes, no allocation, parallel equals serial. |
+| `audio/bus_routing_tests/live_hold_tests.rs` | Test-only: the live hold in the drain by a test rule: a held note's off and expressions shifted alike, controllers not, at-once and deviceless sources, no stale shift, a held note sounding with no new key, a same-key re-press, a missed lock, Stop, panic, reset, seek, wrap, mute, freeze, render, a swap, each route, the recorder's beat, a full line, no allocation, parallel equals serial. |
 | `audio/bus_routing_tests/midi_capture_tests.rs` | Test-only: the audio-thread capture of live MIDI events for the recorder (lane and song beat). |
 | `audio/bus_routing_tests/note_expression_tests.rs` | Test-only: placed notes' expressions and release velocity on their way to the instrument. |
 | `audio/bus_routing_tests/automation_tests.rs` | Test-only: automation through the callback: clip-bound lanes, user overrides, plugin-parameter targets, knob tapers. |
@@ -61,7 +62,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `note_input.rs` | `NoteInput`: a slot's cross-block delay queue that puts incoming notes on the slot's own clock, and the held notes it must end. |
 | `audio/bus_routing_tests/note_log_tests.rs` | Test-only: the per-track note log: contents, gating, a missed lock, overflow, no allocation. |
 | `audio/bus_routing_tests/note_alignment_tests.rs` | Test-only: a vocoder-shaped fake behind latency gets audio, sidechain and notes in the same frame; stop, mute, route, latency and bypass end held notes. |
-| `audio/midi_stage.rs` | A track's MIDI effects stage: the block's notes collected, split on `BYPASS`, run through the MIDI chain (`EffectChain::process_notes`), merged and replayed into the instrument and the note log; `MidiStageScratch`, one per task scratch; `NoteDelayLine`, the per-track queues that hold notes going around a latent chain (bypassing notes, a Group member's own notes) back by its latency; `SoundingNotes`, a Group's record of its output's sounding notes, which a member back from a mute or a freeze chases. |
+| `audio/midi_stage.rs` | A track's MIDI effects stage: the block's notes collected, split on `BYPASS`, run through the MIDI chain (`EffectChain::process_notes`), merged and replayed into the instrument and the note log; `MidiStageScratch`, one per task scratch; `NoteDelayLine`, the per-track queues that hold notes going around a latent chain (bypassing notes, a Group member's own notes) back by its latency, and `LiveHold`, the third, holding live note-ons back for Play helpers with a shift per key their offs and expressions follow; `SoundingNotes`, a Group's record of its output's sounding notes, which a member back from a mute or a freeze chases. |
 | `audio/clip_player.rs` | The clip player: `ClipSchedule`, `ScheduledClip`, `play_block`, the per-track `PlayerState`; a Sample or Recording track's clips played by the engine. |
 | `audio/frozen.rs` | `FrozenAudio`: a rendered buffer a frozen track plays at its dry or wet tap, with `copy_block`. |
 | `audio/track_render.rs` | One or more tracks' dry or wet signal rendered to song-aligned files, and `crop_track_render` (the base of Freeze and Bake). |
@@ -317,7 +318,8 @@ A track's notes pass its MIDI effects chain before the instrument (`audio/midi_s
 `docs/audio-engine.md`, "The MIDI effects stage"): the stage runs under the instrument lock,
 since the live-key ring has one consumer; `HeldNotes` keeps two bits per key (the chain's
 output, a `BYPASS` note) and force-ends the chain's keys wherever its plugins stop being called;
-`NoteDelayLine` holds notes that go around a latent chain back by its latency. A Group's chain
+`NoteDelayLine` holds notes that go around a latent chain back by its latency, and a third
+line, `StageDelays::hold`, holds live note-ons back before the chain (`TrackHandle::drain_live_events_filtered`). A Group's chain
 runs once per block in the pre-pass before the graph (`track_mix::run_group_chains`, into
 `group_out`), and `app_midi::note_sink` has two answers: the Group while its chain runs
 (`TrackHandle::midi_effects_run`, the audio thread's own `midi_stage::runs`), else the members.

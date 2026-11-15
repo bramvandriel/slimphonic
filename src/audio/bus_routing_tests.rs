@@ -726,6 +726,7 @@ mod graph_parallel_tests;
 mod hardware_bus_tests;
 mod input_stage_tests;
 mod latency_tests;
+mod live_hold_tests;
 mod loop_range_tests;
 mod metering_tests;
 mod midi_capture_tests;

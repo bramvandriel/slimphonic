@@ -217,6 +217,7 @@ fn live_events_reach_the_instrument_at_their_arrival_offsets() {
         slot.as_mut().unwrap().as_mut(),
         &timing,
         &crate::live_events::BlockCapture::NONE,
+        &crate::audio::DropoutCounters::default(),
     );
     drop(slot);
     assert_eq!(
@@ -380,6 +381,7 @@ fn the_live_event_drain_marks_events_live() {
         &mut seen,
         &crate::live_events::LiveTiming::IMMEDIATE,
         &crate::live_events::BlockCapture::NONE,
+        &crate::audio::DropoutCounters::default(),
     );
     assert_eq!(
         seen.0,
@@ -600,11 +602,11 @@ fn a_loop_wrap_a_seek_and_a_render_stop_end_a_bypassing_note_with_the_flag() {
 
 /// Every call an instrument gets, as a `TapEvent` whose `flags` are the ones
 /// `set_event_flags` set at the time, with the call's `live`.
-type Calls = Arc<Mutex<Vec<(TapEvent, bool)>>>;
+pub(super) type Calls = Arc<Mutex<Vec<(TapEvent, bool)>>>;
 
-struct CallRecorder {
-    calls: Calls,
-    flags: u8,
+pub(super) struct CallRecorder {
+    pub(super) calls: Calls,
+    pub(super) flags: u8,
 }
 
 impl CallRecorder {
@@ -781,6 +783,7 @@ fn drained(
         slot.as_mut().unwrap().as_mut(),
         &LIVE_TIMING,
         &crate::live_events::BlockCapture::NONE,
+        &crate::audio::DropoutCounters::default(),
         releases_only,
     );
     drop(slot);

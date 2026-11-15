@@ -9,7 +9,9 @@ const GROUP: u64 = 100;
 
 /// A Group (no instrument, to Master) whose notes `members` play: each member's audio routed
 /// into it, each linked as the GUI's `stage_routes` links a Group's first instruments.
-fn group_of(members: &[&Arc<TrackHandle>]) -> Arc<TrackHandle> {
+pub(in crate::audio::bus_routing_tests) fn group_of(
+    members: &[&Arc<TrackHandle>],
+) -> Arc<TrackHandle> {
     let group = TrackHandle::new(GROUP);
     group.set_input_gain(100.0);
     group.set_output_gain(100.0);

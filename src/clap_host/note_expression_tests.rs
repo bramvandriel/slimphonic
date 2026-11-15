@@ -333,6 +333,7 @@ fn live_events_on_channel_3_reach_the_plugin_on_channel_3_and_the_expression_is_
             slot.as_mut().unwrap().as_mut(),
             &LiveTiming::IMMEDIATE,
             &BlockCapture::NONE,
+            &crate::audio::DropoutCounters::default(),
         );
         render(slot.as_mut().unwrap());
     }

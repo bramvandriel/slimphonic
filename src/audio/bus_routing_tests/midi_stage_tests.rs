@@ -12,7 +12,7 @@ use clap_abi::{CLAP_AUDIO_PORT_IS_MAIN, CLAP_NOTE_DIALECT_CLAP};
 
 const BLOCK: usize = 256;
 
-fn placed(pitch: u8, start_frame: u32, length_frames: u32) -> PlacedMidiNote {
+pub(super) fn placed(pitch: u8, start_frame: u32, length_frames: u32) -> PlacedMidiNote {
     PlacedMidiNote {
         note: pitch,
         start_beat: start_frame as f32 / 24_000.0,
@@ -133,7 +133,7 @@ fn tracked_track(id: u64) -> (Arc<TrackHandle>, Heard) {
     (track, heard)
 }
 
-fn playing(tracks: Vec<Arc<TrackHandle>>) -> MixHarness {
+pub(super) fn playing(tracks: Vec<Arc<TrackHandle>>) -> MixHarness {
     let harness = MixHarness::new(tracks);
     harness.playing.store(true, Ordering::Relaxed);
     harness
@@ -237,7 +237,11 @@ impl Instrument for PitchTone {
 
 /// One track playing notes through `chain` (each slot built fresh), with a
 /// listener, into a harness of its own.
-fn tone_track(id: u64, notes: Vec<PlacedMidiNote>, chain: &[Arc<EffectSlot>]) -> Arc<TrackHandle> {
+pub(super) fn tone_track(
+    id: u64,
+    notes: Vec<PlacedMidiNote>,
+    chain: &[Arc<EffectSlot>],
+) -> Arc<TrackHandle> {
     let track = TrackHandle::new(id);
     track.set_instrument(Some(Box::new(PitchTone::new())));
     track.set_input_gain(100.0);
@@ -2018,4 +2022,4 @@ fn the_committed_arpeggiatores_rate_automated_to_1_8_steps_on_its_grid_from_the_
         [0, 6_000, 12_000, 15_000, 18_000, 21_000]
     );
 }
-mod group_chain_tests;
+pub(super) mod group_chain_tests;
