@@ -40,6 +40,10 @@ const POLY_LABEL: &str = "Poly";
 const PLAY_THROUGH_LABEL: &str = "Play through";
 const WHITE_KEYS_LABEL: &str = "White keys only";
 const BASE_LABEL: &str = "Base";
+const SELECT_A_SLICE: &str = "Select a slice";
+const REVERSE_LABEL: &str = "Reverse";
+const GAIN_LABEL: &str = "Gain";
+const PITCH_LABEL: &str = "Pitch";
 /// The base key shown before the plugin has resolved one: C3, where its own rule starts.
 const BASE_KEY_FALLBACK: u8 = 48;
 
@@ -61,6 +65,11 @@ pub(crate) enum SliceEdit {
     Delete(sample_asset::Slice),
     /// A manual point placed.
     Add(f32),
+    /// A slice's gain in dB, pitch in semitones, or reverse; a proposal becomes a manual point
+    /// in place (D1).
+    Gain(sample_asset::Slice, f32),
+    Pitch(sample_asset::Slice, f32),
+    Reverse(sample_asset::Slice, bool),
 }
 
 impl SliceEdit {
@@ -82,8 +91,32 @@ impl SliceEdit {
             Self::Add(position) => {
                 table.add_point(position);
             }
+            Self::Gain(slice, db) => {
+                table.set_slice_gain(&as_stored(table, slice), db);
+            }
+            Self::Pitch(slice, semitones) => {
+                table.set_slice_pitch(&as_stored(table, slice), semitones);
+            }
+            Self::Reverse(slice, on) => {
+                table.set_slice_reverse(&as_stored(table, slice), on);
+            }
         }
     }
+}
+
+/// `slice` as the table holds it now: a knob drag's first step makes a proposal manual, and
+/// the plugin's resolve that says so may come a pass after the drag's next step.
+fn as_stored(table: &SliceTable, slice: sample_asset::Slice) -> sample_asset::Slice {
+    let manual = slice.manual || manual_point(table, slice.start).is_some();
+    sample_asset::Slice { manual, ..slice }
+}
+
+/// The table's manual point at `position`, where a slice's settings live.
+fn manual_point(table: &SliceTable, position: f32) -> Option<&sample_asset::ManualPoint> {
+    table
+        .manual_points()
+        .iter()
+        .find(|m| m.position == position)
 }
 
 /// A slice table edit and where it stands in its gesture (`SlimphonicApp::edit_slice_table`).
@@ -136,6 +169,22 @@ impl SliceView {
         }
     }
 
+    /// A slice's gain in dB, pitch in semitones and reverse, as the table holds them: on its
+    /// manual point, at once after an edit (the resolved slice follows a pass later); a
+    /// proposal has none.
+    fn settings(&self, slice: &sample_asset::Slice) -> (f32, f32, bool) {
+        manual_point(&self.table, slice.start)
+            .map_or((0.0, 0.0, false), |m| (m.gain_db, m.pitch, m.reverse))
+    }
+
+    /// The timing readout for slice `number`'s point at `point`, or none without a length or
+    /// a tempo.
+    pub(super) fn timing_readout(&self, number: usize, point: f32) -> Option<String> {
+        let (share, secs) =
+            sixteenth_offset(point, self.play_start, self.sample_secs, self.sample_bpm)?;
+        Some(timing_text(number, share, secs))
+    }
+
     /// The first slice's key as the plugin resolved it.
     fn base_key(&self) -> u8 {
         self.slices
@@ -156,6 +205,48 @@ impl SliceView {
             self.play_end,
         )
     }
+}
+
+/// Sixteenths in a quarter note, the beat `time.rs` counts in.
+const SIXTEENTHS_PER_QUARTER: f32 = 4.0;
+/// Within this share of a sixteenth a point reads as on it.
+const ON_THE_SIXTEENTH: f32 = 0.005;
+
+/// How far whole-sample fraction `point` lies from the nearest sixteenth at `sample_bpm`,
+/// counted from Play Start as Beats lays its grid: the share of a sixteenth (negative: early)
+/// and the same in seconds. None without a length or a tempo.
+pub(super) fn sixteenth_offset(
+    point: f32,
+    play_start: f32,
+    sample_secs: f32,
+    sample_bpm: f32,
+) -> Option<(f32, f32)> {
+    if !(sample_secs > 0.0 && sample_bpm > 0.0) {
+        return None;
+    }
+    let secs = (point - play_start) * sample_secs;
+    let sixteenths = crate::time::beat_at_seconds_f32(secs, sample_bpm) * SIXTEENTHS_PER_QUARTER;
+    let share = sixteenths - sixteenths.round();
+    let off = crate::time::seconds_at_beat_f32(share / SIXTEENTHS_PER_QUARTER, sample_bpm);
+    Some((share, off))
+}
+
+/// "Slice 5: 12 % late (15 ms)", "Slice 5: on the sixteenth": a percentage of a sixteenth,
+/// milliseconds second.
+pub(super) fn timing_text(number: usize, share: f32, secs: f32) -> String {
+    if share.abs() < ON_THE_SIXTEENTH {
+        return format!("Slice {number}: on the sixteenth");
+    }
+    let side = if share > 0.0 { "late" } else { "early" };
+    let percent = (share.abs() * 100.0).round();
+    let ms = secs.abs() * 1000.0;
+    // Under 10 ms a whole number would read 0 ms at a fast tempo.
+    let ms = if ms < 10.0 {
+        format!("{ms:.1}")
+    } else {
+        format!("{ms:.0}")
+    };
+    format!("Slice {number}: {percent} % {side} ({ms} ms)")
 }
 
 /// A strength mark's height at full strength, as a share of the plot's: the peaks stay
@@ -316,6 +407,8 @@ impl SliceEditing {
 /// A point on the move. It follows the pointer, not its line's widget: once the table has the
 /// move, the line is redrawn from the plugin's next resolve.
 struct SliceDrag {
+    /// Its number in slice order: it stays between its neighbours, so the number holds.
+    number: usize,
     /// The slice as the table holds it now: after the first step, a manual point at the last
     /// position sent.
     slice: sample_asset::Slice,
@@ -332,6 +425,9 @@ pub(super) struct WaveformEdits {
     pub actions: Vec<SliceAction>,
     /// The key of the slice pressed on, held while the press lasts, as a strip key is.
     pub held_key: Option<u8>,
+    /// The point dragged, or else the one whose line is under the pointer: its number in
+    /// slice order and its stored start, for the info strip's timing readout.
+    pub pointed: Option<(usize, f32)>,
 }
 
 /// The slices' gestures on the waveform, in `ui` over the plot and before the play markers,
@@ -382,6 +478,9 @@ pub(super) fn edit_on_waveform(
             )
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
             .on_hover_text(line_hover(i + 1, &scheme));
+        if response.hovered() {
+            out.pointed = Some((i + 1, s.slice.start));
+        }
         if response.clicked() {
             state.selected = Some(s.slice.start);
         }
@@ -392,6 +491,7 @@ pub(super) fn edit_on_waveform(
             let after = shown.get(n + 1).map_or(view.play_end, |a| a.1.slice.start);
             let pressed_at = ui.input(|i| i.pointer.press_origin()).map_or(x, |p| p.x);
             state.drag = Some(SliceDrag {
+                number: i + 1,
                 slice: s.slice,
                 grab: frac_at(pressed_at) - s.slice.start,
                 room: before + pixel..=after - pixel,
@@ -458,6 +558,9 @@ pub(super) fn edit_on_waveform(
             _ => state.drag = None,
         }
     }
+    if let Some(drag) = &state.drag {
+        out.pointed = Some((drag.number, drag.slice.start));
+    }
 
     let (down, at, origin) = pointer;
     if down && area.is_pointer_button_down_on() {
@@ -521,14 +624,14 @@ pub(super) fn slicer_row(
     let width = |i: usize| widths.map(|w| w[i]);
     let rects = [
         slicing_pane(ui, p, view, height, width(0), &out),
-        slice_pane(ui, view, height, width(1)),
+        slice_pane(ui, p, view, height, width(1), &out),
         play_pane(ui, p, view, height, width(2), &out),
     ];
     (rects, out.into_inner())
 }
 
-/// The method pills stacked, then the chosen method's controls in a column as wide as the
-/// widest method's, so the pane keeps its width whatever the method.
+/// The method pills stacked, then the chosen method's controls in a
+/// column as wide as the widest method's, so the pane keeps its width whatever the method.
 fn slicing_pane(
     ui: &mut egui::Ui,
     p: &Panes,
@@ -630,7 +733,7 @@ fn method_controls(
                     KnobFormat::Percent {
                         hundred_percent_at: 1.0,
                     },
-                    "Sensitivity: higher finds softer hits",
+                    "Sensitivity: how many of the hits found become slices, strongest first",
                 );
                 if let Some((sensitivity, gesture)) = sensitivity {
                     let knobs = SliceKnobs {
@@ -741,15 +844,77 @@ fn grid_dropdown(ui: &mut egui::Ui, salt: usize, view: &SliceView, out: &Sink) {
     }
 }
 
-/// The selected slice's settings; until then, how to pick one.
-fn slice_pane(ui: &mut egui::Ui, view: &SliceView, height: f32, width: Option<f32>) -> egui::Rect {
-    titled_pane(ui, "Slice", height, width, |ui| match view.selected() {
-        Some((i, _)) => {
-            ui.label(format!("Slice {}", i + 1));
-        }
-        None => {
-            ui.weak("Select a slice");
-        }
+/// The selected slice's name, Reverse, and its Gain and Pitch knobs on the floor; with no
+/// selection "Select a slice" and the same controls inactive, so the pane keeps its size.
+fn slice_pane(
+    ui: &mut egui::Ui,
+    p: &Panes,
+    view: &SliceView,
+    height: f32,
+    width: Option<f32>,
+    out: &Sink,
+) -> egui::Rect {
+    titled_pane(ui, "Slice", height, width, |ui| {
+        let selected = view.selected();
+        match selected {
+            Some((i, _)) => ui.label(format!("Slice {}", i + 1)),
+            None => ui.weak(SELECT_A_SLICE),
+        };
+        let slice = selected.map(|(_, s)| s.slice);
+        let (gain, pitch, reverse) = slice.map_or((0.0, 0.0, false), |s| view.settings(&s));
+        let state = WidgetState::active_if(slice.is_some());
+        widget_state_scope_why(ui, state, SELECT_A_SLICE, |ui| {
+            let w = pill_width_for(ui, &[REVERSE_LABEL]);
+            let response = button_pill(ui, REVERSE_LABEL, reverse, w)
+                .on_hover_text("Reverse: this slice plays backwards, from its end to its start");
+            if let Some(slice) = slice.filter(|_| response.clicked()) {
+                push(
+                    out,
+                    SliceEdit::Reverse(slice, !reverse),
+                    GestureEdge::Instant,
+                );
+            }
+            on_floor(ui, p, |ui, floor_salt, _| {
+                ui.horizontal(|ui| {
+                    let gain = value_knob(
+                        ui,
+                        egui::Id::new((p.salt, floor_salt, "slice_gain")),
+                        GAIN_LABEL,
+                        gain,
+                        sample_asset::SLICE_GAIN_DB_RANGE,
+                        0.0,
+                        KnobFormat::Raw {
+                            decimals: 1,
+                            suffix: " dB",
+                        },
+                        "Gain: this slice's level",
+                    );
+                    if let Some(((db, gesture), slice)) = gain.zip(slice) {
+                        push(out, SliceEdit::Gain(slice, db), gesture);
+                    }
+                    // Whole semitones, as the Tune pane's Step; Fine has no per-slice twin.
+                    let pitch_knob = IntKnob {
+                        id: egui::Id::new((p.salt, floor_salt, "slice_pitch")),
+                        min: *sample_asset::SLICE_PITCH_RANGE.start() as i32,
+                        max: *sample_asset::SLICE_PITCH_RANGE.end() as i32,
+                        default: 0,
+                        suffix: " st",
+                        signed: true,
+                        hover: "Pitch: this slice transposed, in semitones",
+                        accent: ui.visuals().selection.bg_fill,
+                        size: SLICE_KNOB,
+                        value_in_centre: false,
+                    };
+                    let width = knob_width(ui, PITCH_LABEL, SLICE_KNOB);
+                    let (changed, _) = knob_column(ui, PITCH_LABEL, width, |ui| {
+                        pitch_knob.show(ui, pitch.round() as i32)
+                    });
+                    if let Some(((semitones, gesture), slice)) = changed.zip(slice) {
+                        push(out, SliceEdit::Pitch(slice, semitones as f32), gesture);
+                    }
+                });
+            });
+        });
     })
     .0
 }

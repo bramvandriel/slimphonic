@@ -233,10 +233,30 @@ impl Rig {
         self.idle();
     }
 
-    /// The knob under `label`, dragged up by `dy` points.
+    /// The knob under `label` (the last drawn of that name), dragged up by `dy` points.
     fn turn(&mut self, label: &str, dy: f32) {
-        let knob = knob_under(&self.shapes, self.at(label)).center();
+        self.turn_under(self.at(label), dy);
+    }
+
+    fn turn_under(&mut self, label: egui::Rect, dy: f32) {
+        let knob = knob_under(&self.shapes, label).center();
         self.drag(knob, egui::vec2(0.0, -dy));
+    }
+
+    /// The topmost `label` drawn: the Output pane's "Gain" over the Slice pane's.
+    fn at_top(&self, label: &str) -> egui::Rect {
+        let mut found: Option<egui::Rect> = None;
+        for s in &self.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    if t.galley.text() == label && found.is_none_or(|f| rect.top() < f.top()) {
+                        found = Some(rect);
+                    }
+                }
+            });
+        }
+        found.unwrap_or_else(|| panic!("no {label:?} drawn"))
     }
 
     fn key(&mut self, key: egui::Key) {
@@ -637,11 +657,11 @@ fn the_windows_ctrl_z_undoes_knob_and_slice_edits_newest_first() {
         let gain = |rig: &Rig| rig.control("Output Gain").value.get();
         let sensitivity = |rig: &Rig| rig.table().knobs().sensitivity;
         let (g0, s0) = (gain(&rig), sensitivity(&rig));
-        rig.turn("Gain", 30.0);
+        rig.turn_under(rig.at_top("Gain"), 30.0);
         let g1 = gain(&rig);
         rig.turn("Sensitivity", 40.0);
         let s1 = sensitivity(&rig);
-        rig.turn("Gain", 30.0);
+        rig.turn_under(rig.at_top("Gain"), 30.0);
         let g2 = gain(&rig);
         assert!(g0 != g1 && g1 != g2 && s0 != s1, "{g0} {g1} {g2} {s0} {s1}");
 
@@ -1519,4 +1539,305 @@ fn a_slice_lines_hover_names_the_schemes_delete_gesture() {
         menu.contains("Shift+right-click deletes it, right-click opens its menu"),
         "{menu}"
     );
+}
+
+// --- the Slice pane and the timing readout (S7b) --------------------------------------
+
+impl Rig {
+    /// Divisions of 4 with slice 3 (from 0.5) selected by a click on its region.
+    fn third_selected(tag: &str) -> Self {
+        let mut rig = Self::slicer(tag);
+        rig.edit(divisions(4));
+        rig.click_at(rig.on_plot(0.6, 0.5));
+        assert_eq!(rig.selected(), Some(0.5));
+        rig
+    }
+
+    /// The table's manual point at `position`.
+    fn manual_at(&self, position: f32) -> Option<sample_asset::ManualPoint> {
+        let table = self.table();
+        table
+            .manual_points()
+            .iter()
+            .find(|m| m.position == position)
+            .copied()
+    }
+
+    /// Where the Slice pane's controls, the next pane and the strip under them are drawn.
+    fn slice_pane_place(&self) -> [egui::Rect; 5] {
+        ["Reverse", "Gain", "Pitch", "PLAY", "C2"].map(|label| self.at(label))
+    }
+
+    fn texts_starting(&self, prefix: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for s in &self.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text().starts_with(prefix) {
+                        found.push(t.galley.text().to_string());
+                    }
+                }
+            });
+        }
+        found
+    }
+}
+
+/// A Reverse click on a computed slice makes it a manual point in place, drawn in the manual
+/// colour, and the selection stays on it.
+#[test]
+fn a_setting_on_a_proposal_makes_it_manual_and_keeps_the_selection() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::third_selected("proposal");
+        assert!(!rig.slices().slices[2].slice.manual);
+        rig.click_text("Reverse");
+        let point = rig.manual_at(0.5).expect("a manual point in place");
+        assert!(point.reverse);
+        assert_eq!(rig.table().suppressed(), [0.5]);
+        assert!(rig.slices().slices[2].slice.manual);
+        assert_eq!(rig.selected(), Some(0.5));
+        assert!(rig.has("Slice 3"));
+        rig.click_at(rig.on_plot(0.9, 0.5));
+        let plot = rig.plot();
+        let manual = full_lines(&rig.shapes, plot, theme::palette().slice_manual);
+        let x = plot.left() + rig.slices().slices[2].played_start * plot.width();
+        assert!(
+            manual.iter().any(|l| (l - x).abs() < 0.5),
+            "{manual:?} at {x}"
+        );
+    });
+}
+
+/// Reverse flips the selected slice and back; the waveform shows the reversed slice's
+/// number after the arrow.
+#[test]
+fn reverse_toggles_the_slice_and_the_waveform_shows_the_reversed_cue() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::third_selected("reverse");
+        let cue = format!("{}3", crate::ui::icons::COMES_FROM);
+        assert!(!rig.has(&cue));
+        rig.click_text("Reverse");
+        assert!(rig.slices().slices[2].slice.reverse);
+        assert!(rig.has(&cue));
+        rig.click_text("Reverse");
+        assert!(!rig.slices().slices[2].slice.reverse);
+        assert!(!rig.has(&cue));
+    });
+}
+
+/// Gain and Pitch set the selected slice, Pitch in whole semitones; a double-click puts
+/// each back to its default, 0 dB and 0 semitones (the knobs' own reset: a right-click
+/// types a value, as on every knob).
+#[test]
+fn the_slice_knobs_set_gain_and_whole_semitones_and_a_double_click_resets_each() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::third_selected("knobs");
+        rig.turn("Gain", 30.0);
+        rig.turn("Pitch", 30.0);
+        let point = rig.manual_at(0.5).unwrap();
+        assert!(point.gain_db > 0.0, "{point:?}");
+        assert!(point.pitch > 0.0 && point.pitch.fract() == 0.0, "{point:?}");
+        assert_eq!(rig.slices().slices[2].slice.gain_db, point.gain_db);
+        for label in ["Gain", "Pitch"] {
+            let knob = knob_under(&rig.shapes, rig.at(label)).center();
+            rig.double_click_at(knob);
+        }
+        let point = rig.manual_at(0.5).unwrap();
+        assert_eq!((point.gain_db, point.pitch), (0.0, 0.0));
+    });
+}
+
+/// With no slice selected the pane says so and its controls change nothing; selecting a
+/// slice leaves the pane its size.
+#[test]
+fn the_slice_controls_are_inert_with_no_selection_and_the_pane_keeps_its_size() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("inert");
+        rig.edit(divisions(4));
+        assert!(rig.has("Select a slice"));
+        let empty = rig.slice_pane_place();
+        let before = rig.table();
+        rig.turn("Gain", 30.0);
+        rig.turn("Pitch", 30.0);
+        rig.click_text("Reverse");
+        assert_eq!(rig.table(), before);
+        rig.click_at(rig.on_plot(0.6, 0.5));
+        assert!(rig.has("Slice 3"));
+        assert_eq!(rig.slice_pane_place(), empty);
+    });
+}
+
+/// A knob drag is one undo step, and the window's Ctrl+Z takes back the newest first, the
+/// proposal coming back with the last.
+#[test]
+fn a_slice_knob_drag_is_one_undo_step_and_the_windows_ctrl_z_undoes_it() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::third_selected("knob_undo");
+        let original = rig.table();
+        let steps = rig.steps();
+        rig.turn("Gain", 30.0);
+        assert_eq!(rig.steps(), steps + 1);
+        let after_gain = rig.table();
+        rig.turn("Pitch", 30.0);
+        assert_eq!(rig.steps(), steps + 2);
+        rig.key(egui::Key::Z);
+        assert_eq!(rig.table(), after_gain);
+        rig.key(egui::Key::Z);
+        assert_eq!(rig.table(), original);
+    });
+}
+
+/// The info strip names the pointed-at point's distance from the nearest sixteenth (two
+/// seconds at 120 BPM: a sixteenth is 125 ms), also mid-drag, and goes back to the file name
+/// when no point is pointed at.
+#[test]
+fn the_timing_readout_says_on_late_or_early_with_the_percentage_and_milliseconds() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("readout");
+        rig.edit(|table| {
+            table.set_method(SliceMethod::Manual, &[]);
+            for at in [0.25, 0.5075, 0.7375] {
+                table.add_point(at);
+            }
+        });
+        let name = rig.wav.file_name().unwrap().to_string_lossy().into_owned();
+        let hover = |rig: &mut Rig, at: f32| {
+            rig.frame(vec![egui::Event::PointerMoved(rig.on_plot(at, 0.75))]);
+            rig.idle();
+        };
+        for (at, text) in [
+            (0.25, "Slice 2: on the sixteenth"),
+            (0.5075, "Slice 3: 12 % late (15 ms)"),
+            (0.7375, "Slice 4: 20 % early (25 ms)"),
+        ] {
+            hover(&mut rig, at);
+            assert!(rig.has(text), "{text}: {:?}", rig.texts_starting("Slice"));
+            assert!(!rig.has(&name));
+        }
+        hover(&mut rig, 0.4);
+        assert!(rig.texts_starting("Slice 2:").is_empty());
+        assert!(rig.has(&name));
+
+        let from = rig.on_plot(0.5075, 0.75);
+        rig.frame(vec![egui::Event::PointerMoved(from)]);
+        rig.frame(vec![button(from, true)]);
+        for step in 1..=3 {
+            let at = from + egui::vec2(4.0 * step as f32, 0.0);
+            rig.frame(vec![egui::Event::PointerMoved(at)]);
+        }
+        let mid = rig.texts_starting("Slice 3: ");
+        assert!(
+            mid.iter()
+                .any(|t| t.ends_with(" ms)") || t.ends_with("sixteenth")),
+            "{mid:?}"
+        );
+        rig.frame(vec![button(from + egui::vec2(12.0, 0.0), false)]);
+    });
+}
+
+/// The pure readout at several tempos, sixteenths counted from Play Start as Beats counts.
+#[test]
+fn the_sixteenth_offset_counts_from_play_start_at_any_tempo() {
+    let close = |got: Option<(f32, f32)>, share: f32, secs: f32| {
+        let (s, t) = got.unwrap();
+        assert!(
+            (s - share).abs() < 1e-3 && (t - secs).abs() < 1e-5,
+            "{got:?}"
+        );
+    };
+    // 120 BPM over 2 s: a sixteenth is 125 ms, 1/16 of the sample.
+    close(slice_pane::sixteenth_offset(0.5, 0.0, 2.0, 120.0), 0.0, 0.0);
+    close(
+        slice_pane::sixteenth_offset(0.5075, 0.0, 2.0, 120.0),
+        0.12,
+        0.015,
+    );
+    // 90 BPM over 4 s: a sixteenth is 1/6 s, 1/24 of the sample; Play Start at 0.1 shifts
+    // the grid off the sample's start.
+    let quarter_of_one = 0.25 / 24.0;
+    close(
+        slice_pane::sixteenth_offset(0.1 + quarter_of_one, 0.1, 4.0, 90.0),
+        0.25,
+        1.0 / 24.0,
+    );
+    close(
+        slice_pane::sixteenth_offset(0.1 - quarter_of_one, 0.1, 4.0, 90.0),
+        -0.25,
+        -1.0 / 24.0,
+    );
+    close(
+        slice_pane::sixteenth_offset(0.1 + 3.0 / 24.0, 0.1, 4.0, 90.0),
+        0.0,
+        0.0,
+    );
+    // 174 BPM over 1 s: 40 % of a sixteenth late is 34.5 ms.
+    let sixteenth = 60.0 / 174.0 / 4.0;
+    close(
+        slice_pane::sixteenth_offset(3.4 * sixteenth, 0.0, 1.0, 174.0),
+        0.4,
+        0.4 * sixteenth,
+    );
+    // Nearest is either side: 60 % late of one is 40 % early of the next.
+    close(
+        slice_pane::sixteenth_offset(2.6 * sixteenth, 0.0, 1.0, 174.0),
+        -0.4,
+        -0.4 * sixteenth,
+    );
+    assert_eq!(slice_pane::sixteenth_offset(0.5, 0.0, 0.0, 120.0), None);
+    assert_eq!(slice_pane::sixteenth_offset(0.5, 0.0, 2.0, 0.0), None);
+
+    assert_eq!(
+        slice_pane::timing_text(5, 0.004, 0.0005),
+        "Slice 5: on the sixteenth"
+    );
+    assert_eq!(
+        slice_pane::timing_text(5, 0.12, 0.015),
+        "Slice 5: 12 % late (15 ms)"
+    );
+    assert_eq!(
+        slice_pane::timing_text(5, -0.3, -0.0375),
+        "Slice 5: 30 % early (38 ms)"
+    );
+    assert_eq!(
+        slice_pane::timing_text(2, 0.02, 0.0012),
+        "Slice 2: 2 % late (1.2 ms)"
+    );
+}
+
+/// In Slicer mode Grid stands beside the mode toggle and is the Loop pane's Grid: one state,
+/// set in either mode, and one pill on screen at a time.
+#[test]
+fn the_grid_pill_works_in_slicer_mode_and_is_playbacks_grid() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::plain("grid");
+        let snap = |rig: &Rig| {
+            rig.app.tracks[rig.idx]
+                .view
+                .sampler_waveform_cache
+                .snap_to_grid
+        };
+        let grids = |rig: &Rig| {
+            rig.texts_starting("Grid")
+                .iter()
+                .filter(|t| *t == "Grid")
+                .count()
+        };
+        rig.control("Loop Mode").value.set(1.0);
+        rig.idle();
+        assert_eq!(grids(&rig), 1);
+        rig.click_text("Grid");
+        assert!(snap(&rig));
+        rig.click_text("Slicer");
+        assert_eq!(grids(&rig), 1);
+        let grid = rig.at("Grid");
+        assert!(
+            grid.top() < rig.at("SLICING").top(),
+            "beside the mode toggle"
+        );
+        rig.click_text("Grid");
+        assert!(!snap(&rig));
+        rig.click_text("Playback");
+        rig.click_text("Grid");
+        assert!(snap(&rig));
+    });
 }

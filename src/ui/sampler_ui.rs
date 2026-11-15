@@ -548,7 +548,7 @@ fn draw_panel(
             meter,
         );
 
-        mode_toggle(ui, &p);
+        let grid_clicked = mode_toggle(ui, &p, cache.snap_to_grid);
         // A switch this frame draws its row at once.
         let selected = cache.slice_edit.selected;
         if p.slicer() != view.is_some() {
@@ -571,7 +571,10 @@ fn draw_panel(
                     let row =
                         slice_pane::slicer_row(ui, &p, view, sizes.bottom_height, Some(&widths));
                     slice_actions.extend(row.1);
-                    return LoopClicks::default();
+                    return LoopClicks {
+                        grid: grid_clicked,
+                        ..LoopClicks::default()
+                    };
                 }
                 let bottom = sizes.stretched(&sizes.bottom);
                 keys_pane(ui, &p, sizes.bottom_height, Some(bottom[0]));
@@ -606,22 +609,32 @@ fn draw_panel(
 /// Playback | Slicer under the waveform, the Mode param. The Slicer needs a sample. The
 /// whole-sample Reverse plays only in Playback (the Slicer reverses per slice), so with it on
 /// a switch flips Play Start and Play End, in the same undo step, to keep the same audio
-/// selected (plan 4.3).
-fn mode_toggle(ui: &mut egui::Ui, p: &Panes) {
+/// selected (plan 4.3). In Slicer mode the Grid snap (`grid`), which Playback keeps in its
+/// Loop pane, stands beside them: whether it was clicked.
+fn mode_toggle(ui: &mut egui::Ui, p: &Panes, grid: bool) -> bool {
     let Some(mode) = p.control("Mode") else {
-        return;
+        return false;
     };
     let was_slicer = p.slicer();
     let w = pill_width_for(ui, &["Playback", "Slicer"]);
-    ui.horizontal(|ui| {
-        control_choice_pill(ui, mode, 0, "Playback", w)
-            .on_hover_text("Playback: every key plays the sample, from Root");
-        let state = WidgetState::active_if(p.has_sample || was_slicer);
-        widget_state_scope_why(ui, state, "Slicer: load a sample first", |ui| {
-            control_choice_pill(ui, mode, 1, "Slicer", w)
-                .on_hover_text("Slicer: the sample cut into slices, each on its own key");
-        });
-    });
+    let grid_clicked = ui
+        .horizontal(|ui| {
+            control_choice_pill(ui, mode, 0, "Playback", w)
+                .on_hover_text("Playback: every key plays the sample, from Root");
+            let state = WidgetState::active_if(p.has_sample || was_slicer);
+            widget_state_scope_why(ui, state, "Slicer: load a sample first", |ui| {
+                control_choice_pill(ui, mode, 1, "Slicer", w)
+                    .on_hover_text("Slicer: the sample cut into slices, each on its own key");
+            });
+            if !was_slicer {
+                return false;
+            }
+            ui.add_space(COLUMN_GAP);
+            let w = pill_width_for(ui, &[GRID_LABEL]);
+            let active = WidgetState::active_if(p.has_sample);
+            widget_state_scope(ui, active, |ui| grid_pill(ui, grid, w).clicked())
+        })
+        .inner;
     if p.slicer() != was_slicer && p.is_on("Reverse") {
         if let (Some(start), Some(end)) = (p.control("Play Start"), p.control("Play End")) {
             let (s, e) = (start.value.get(), end.value.get());
@@ -629,6 +642,7 @@ fn mode_toggle(ui: &mut egui::Ui, p: &Panes) {
             crate::parameters::apply_user_edit(end, 1.0 - s);
         }
     }
+    grid_clicked
 }
 
 /// The Status bar line for what the Slicer's last resolve could not play: slices past the 64
@@ -1111,12 +1125,7 @@ fn loop_pane(
             let w = pill_width_for(ui, &[GRID_LABEL, START_ZERO_LABEL, END_ZERO_LABEL]);
             column(ui, w, floor, |ui| {
                 widget_state_scope(ui, loop_on, |ui| {
-                    clicks.grid = button_pill(ui, GRID_LABEL, snap_to_grid, w)
-                        .on_hover_text(
-                            "Snap dragged loop markers to the nearest beat of the tempo grid \
-                             (independent of the main window's Snap to Grid)",
-                        )
-                        .clicked();
+                    clicks.grid = grid_pill(ui, snap_to_grid, w).clicked();
                 });
                 widget_state_scope(ui, snaps_on, |ui| {
                     clicks.start_to_zero = button_pill(ui, START_ZERO_LABEL, false, w)
@@ -1163,6 +1172,15 @@ fn loop_pane(
         clicks
     });
     (rect, clicks)
+}
+
+/// The panel's Grid snap (`WaveformCache::snap_to_grid`), in Playback's Loop pane and beside
+/// the mode toggle in Slicer mode: one state, one pill.
+fn grid_pill(ui: &mut egui::Ui, on: bool, width: f32) -> egui::Response {
+    button_pill(ui, GRID_LABEL, on, width).on_hover_text(
+        "Grid: snap dragged markers and slice points to the nearest beat of the tempo grid \
+         (independent of the main window's Snap to Grid)",
+    )
 }
 
 /// A top-down column `width` wide and `height` tall (`0.0`: its content's height), for a
@@ -1411,14 +1429,19 @@ fn draw_display(
     let repitch = p.stretching() && p.is_on("Keyboard Tracking") && !p.is_on("Keys Keep Tempo");
     // Stretched, the unstretched waveform's beats are the sample's own.
     let grid_bpm = grid_tempo(p.stretching(), sample_bpm, tempo_bpm);
-    info_strip(
-        ui,
-        sample_path.filter(|_| cache.asset.is_some()),
-        Some(&tempo_text),
+    // Its room now, its text once the slices' gestures have said which point is pointed at.
+    let strip = InfoStrip {
+        rect: ui
+            .allocate_exact_size(
+                egui::vec2(width, ui.text_style_height(&egui::TextStyle::Body)),
+                egui::Sense::hover(),
+            )
+            .0,
+        path: sample_path.filter(|_| cache.asset.is_some()),
+        bars_tempo: tempo_text,
         repitch,
         total_secs,
-        width,
-    );
+    };
     let view = WaveView::begin(
         ui,
         width,
@@ -1474,6 +1497,7 @@ fn draw_display(
         p.control("Play Start"),
         p.control("Play End"),
     ) else {
+        strip.paint(ui, None);
         return slice_pane::WaveformEdits::default();
     };
     let frame_count = cache
@@ -1706,6 +1730,11 @@ fn draw_display(
         cache.raw_drag = None;
     }
 
+    let readout = slices
+        .zip(edits.pointed)
+        .and_then(|((view, _), (number, at))| view.timing_readout(number, at));
+    strip.paint(ui, readout.as_deref());
+
     // A live playhead from the plugin's playhead extension; repaint
     // continuously while a voice is active.
     if let Some(position) = playhead {
@@ -1832,39 +1861,40 @@ fn tempo_label(bpm: f32, bars: Option<f64>) -> String {
     }
 }
 
-/// One text line `width` wide over the waveform: the file name left, then
-/// the bars and tempo (if any) and its length right; reserved empty with
-/// nothing loaded.
-fn info_strip(
-    ui: &mut egui::Ui,
-    path: Option<&Path>,
-    bars_tempo: Option<&str>,
+/// One text line over the waveform: the file name left (in Slicer mode the timing readout
+/// in its place while a slice point is pointed at or dragged), then the bars and tempo and
+/// the length right; empty with nothing loaded.
+struct InfoStrip<'a> {
+    rect: egui::Rect,
+    path: Option<&'a Path>,
+    bars_tempo: String,
     repitch: bool,
     total_secs: f32,
-    width: f32,
-) {
-    let height = ui.text_style_height(&egui::TextStyle::Body);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let Some(path) = path else {
-        return;
-    };
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let color = ui.visuals().text_color();
-    let length = format!("{total_secs:.2} s");
-    let length_width = text_width(ui, &length, egui::TextStyle::Body);
-    ui.painter().text(
-        rect.right_center(),
-        egui::Align2::RIGHT_CENTER,
-        length,
-        font.clone(),
-        color,
-    );
-    let mut taken = length_width;
-    if let Some(label) = bars_tempo {
+}
+
+impl InfoStrip<'_> {
+    fn paint(&self, ui: &egui::Ui, readout: Option<&str>) {
+        let rect = self.rect;
+        let Some(path) = self.path else {
+            return;
+        };
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let color = ui.visuals().text_color();
+        let length = format!("{:.2} s", self.total_secs);
+        let length_width = text_width(ui, &length, egui::TextStyle::Body);
+        ui.painter().text(
+            rect.right_center(),
+            egui::Align2::RIGHT_CENTER,
+            length,
+            font.clone(),
+            color,
+        );
+        let label = &self.bars_tempo;
+        let mut taken = length_width;
         let label_width = text_width(ui, label, egui::TextStyle::Body);
         // The repitch note follows the tempo in the weak colour.
         let mut label_right = length_width + 12.0;
-        if repitch {
+        if self.repitch {
             let note_width = text_width(ui, REPITCH_NOTE, egui::TextStyle::Body);
             ui.painter().text(
                 rect.right_center() - egui::vec2(label_right, 0.0),
@@ -1884,13 +1914,21 @@ fn info_strip(
             color,
         );
         taken += label_width + 12.0;
+        // The name (or the readout) cut to the room left of them.
+        let left = match readout {
+            Some(readout) => readout.to_string(),
+            None => path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(left, font, color);
+        job.wrap =
+            egui::text::TextWrapping::truncate_at_width((rect.width() - taken - 8.0).max(0.0));
+        let galley = ui.painter().layout_job(job);
+        ui.painter().galley(rect.left_top(), galley, color);
     }
-    // The name cut to the room left of them.
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut job = egui::text::LayoutJob::simple_singleline(name.into_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((width - taken - 8.0).max(0.0));
-    let galley = ui.painter().layout_job(job);
-    ui.painter().galley(rect.left_top(), galley, color);
 }
 
 /// The panel's whole size, laid out once headless on the probe controls
