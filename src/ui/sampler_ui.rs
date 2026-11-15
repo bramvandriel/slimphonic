@@ -1,10 +1,10 @@
 //! The bundled Sampler's dedicated editor panel, in titled panes: a
-//! "Browse for Sample" pill; a row ENVELOPE | PITCH | OUTPUT; the
-//! waveform view (info strip, dim original trace, edit-applied trace on
-//! top, loop markers and crossfade, playhead, envelope overlay, tempo
-//! grid, scrollbar); a row SAMPLE | LOOP | STRETCH. Every pane of a row
-//! is as tall as the row's tallest, knobs on its floor, and both rows end
-//! level with the display, so the panel never changes size. Every control
+//! "Browse for Sample" pill; the sample's own row SAMPLE | TUNE | STRETCH |
+//! ENVELOPE | OUTPUT; the waveform view (info strip, dim original trace,
+//! edit-applied trace on top, loop markers and crossfade, playhead, envelope
+//! overlay, tempo grid, scrollbar); the playback row KEYS | LOOP | DIRECTION.
+//! Every pane of a row is as tall as the row's tallest, knobs on its floor,
+//! and both rows end level with the display, so the panel never changes size. Every control
 //! reads/writes the same `EffectControl` atomics as the generic panel,
 //! looked up by exact param name. Zoom/pan reuse `ui/timeline.rs`'s
 //! helpers with seconds as the unit.
@@ -110,11 +110,15 @@ const LOOP_MODE_LABELS: [&str; 4] = ["Off", "Forward", "Ping-Pong", "Fwd + relea
 const UNTIL_RELEASE_HINT: &str =
     "Fwd + release: loop forward while the key is held; on release play on past the loop to \
      the end";
-/// The space between a pane's columns (Pitch, Loop), on top of the item spacing.
+/// The space between a pane's columns (Loop's), on top of the item spacing.
 const COLUMN_GAP: f32 = 12.0;
-/// The Sample pane's toggles: (param, pill label, hover), two per row.
-const SAMPLE_TOGGLES: [(&str, &str, &str); 4] = [
-    ("Reverse", "Reverse", "Play the sample backwards"),
+/// The Sample pane's toggles: (param, pill label, hover), one column.
+const SAMPLE_TOGGLES: [(&str, &str, &str); 3] = [
+    (
+        "Normalize",
+        "Normalize",
+        "Peak-normalize to -0.1 dBFS (a stored RMS setting reads as on until toggled)",
+    ),
     (
         "Swap Stereo",
         "Swap L/R",
@@ -124,11 +128,6 @@ const SAMPLE_TOGGLES: [(&str, &str, &str); 4] = [
         "Remove DC Offset",
         "Remove DC",
         "Remove DC Offset: centre the waveform on zero",
-    ),
-    (
-        "Normalize",
-        "Normalize",
-        "Peak-normalize to -0.1 dBFS (a stored RMS setting reads as on until toggled)",
     ),
 ];
 const GRID_LABEL: &str = "Grid";
@@ -399,9 +398,9 @@ impl Panes<'_> {
 /// controls (never the live ones: StyleGuide section 14), and the width
 /// both rows and the display share.
 struct RowSizes {
-    top: [f32; 3],
+    top: Vec<f32>,
     top_height: f32,
-    bottom: [f32; 3],
+    bottom: Vec<f32>,
     bottom_height: f32,
     width: f32,
 }
@@ -421,34 +420,35 @@ impl RowSizes {
             detect_clicked: Default::default(),
         };
         let top = [
+            sample_pane(&mut probe, &p, 0.0, None),
+            tune_pane(&mut probe, &p, 0.0, None),
+            stretch_pane(&mut probe, &p, 0.0, None),
             envelope_pane(&mut probe, &p, 0.0, None),
-            pitch_pane(&mut probe, &p, 0.0, None),
             output_pane(&mut probe, &p, 0.0, None),
         ];
         let bottom = [
-            sample_pane(&mut probe, &p, 0.0, None),
+            keys_pane(&mut probe, &p, 0.0, None),
             loop_pane(&mut probe, &p, 0.0, None, false).0,
-            stretch_pane(&mut probe, &p, 0.0, None),
+            direction_pane(&mut probe, &p, 0.0, None),
         ];
-        let widths = |rects: [egui::Rect; 3]| rects.map(|r| r.width());
-        let height = |rects: [egui::Rect; 3]| {
+        let widths = |rects: &[egui::Rect]| rects.iter().map(|r| r.width()).collect::<Vec<_>>();
+        let height = |rects: &[egui::Rect]| {
             rects.iter().map(|r| r.height()).fold(0.0, f32::max) + PUSH_TO_FLOOR_SLACK
         };
-        let row_width = |w: [f32; 3]| w.iter().sum::<f32>() + 2.0 * PANEL_ROW_GAP;
-        let (top_w, bottom_w) = (widths(top), widths(bottom));
+        let row_width = |w: &[f32]| w.iter().sum::<f32>() + (w.len() - 1) as f32 * PANEL_ROW_GAP;
+        let (top_w, bottom_w) = (widths(&top), widths(&bottom));
         Self {
+            width: row_width(&top_w).max(row_width(&bottom_w)).ceil(),
             top: top_w,
-            top_height: height(top),
+            top_height: height(&top),
             bottom: bottom_w,
-            bottom_height: height(bottom),
-            width: row_width(top_w).max(row_width(bottom_w)).ceil(),
+            bottom_height: height(&bottom),
         }
     }
 
     /// A row's pane widths with its last pane stretched to `width`.
-    fn stretched(&self, widths: [f32; 3]) -> [f32; 3] {
-        let w = stretch_last(&widths, self.width, PANEL_ROW_GAP);
-        [w[0], w[1], w[2]]
+    fn stretched(&self, widths: &[f32]) -> Vec<f32> {
+        stretch_last(widths, self.width, PANEL_ROW_GAP)
     }
 }
 
@@ -486,15 +486,14 @@ fn draw_panel(
             detect_clicked: Default::default(),
         };
 
-        let top = sizes.stretched(sizes.top);
+        let top = sizes.stretched(&sizes.top);
         ui.horizontal(|ui| {
-            envelope_pane(ui, &p, sizes.top_height, Some(top[0]));
-            pitch_pane(ui, &p, sizes.top_height, Some(top[1]));
-            output_pane(ui, &p, sizes.top_height, Some(top[2]));
+            sample_pane(ui, &p, sizes.top_height, Some(top[0]));
+            tune_pane(ui, &p, sizes.top_height, Some(top[1]));
+            stretch_pane(ui, &p, sizes.top_height, Some(top[2]));
+            envelope_pane(ui, &p, sizes.top_height, Some(top[3]));
+            output_pane(ui, &p, sizes.top_height, Some(top[4]));
         });
-        if p.detect_clicked.get() {
-            start_detect(cache, handle);
-        }
 
         draw_display(
             ui,
@@ -507,10 +506,10 @@ fn draw_panel(
             meter,
         );
 
-        let bottom = sizes.stretched(sizes.bottom);
+        let bottom = sizes.stretched(&sizes.bottom);
         let clicks = ui
             .horizontal(|ui| {
-                sample_pane(ui, &p, sizes.bottom_height, Some(bottom[0]));
+                keys_pane(ui, &p, sizes.bottom_height, Some(bottom[0]));
                 let clicks = loop_pane(
                     ui,
                     &p,
@@ -519,10 +518,13 @@ fn draw_panel(
                     cache.snap_to_grid,
                 )
                 .1;
-                stretch_pane(ui, &p, sizes.bottom_height, Some(bottom[2]));
+                direction_pane(ui, &p, sizes.bottom_height, Some(bottom[2]));
                 clicks
             })
             .inner;
+        if p.detect_clicked.get() {
+            start_detect(cache, handle);
+        }
         apply_loop_clicks(&p, cache, clicks);
         // The keys at the panel's foot (Bram, 2026-10-31), under the panes.
         let strip = draw_strip(ui, &p, sizes.width);
@@ -706,108 +708,159 @@ fn knob(
 
 /// Each pane below is `height` tall (`0.0`: its content's height) and
 /// `width` wide (`None`: its content's width); each returns its rect.
-fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
-    // No "Envelope" control: the envelope always applies, with no switch.
-    let on = p.control("Envelope").is_none() || p.is_on("Envelope");
-    let cluster = |ui: &mut egui::Ui| {
-        on_floor(ui, p, |ui, salt, p| {
-            let Some(indices) = adsr_indices(&p.handle.controls) else {
-                return;
-            };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
-                draw_adsr_knob_cluster(
-                    ui,
-                    p.handle,
-                    &indices,
-                    salt,
-                    AdsrLabels::Full,
-                    SAMPLER_KNOB_WIDTH_FACTOR,
-                );
-            });
-        });
-    };
-    let Some(ctrl) = p.control("Envelope") else {
-        return titled_pane(ui, "Envelope", height, width, cluster).0;
-    };
-    let (rect, switch, ()) = titled_pane_with_switch(ui, "Envelope", on, height, width, cluster);
-    if switch.clicked() {
-        crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-    }
-    switch.on_hover_text(
-        "Enables AHDSR envelope shaping; off plays the entire sample at full level \
-         regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping never \
-         chokes it early)",
-    );
-    rect
+///
+/// Normalize, Swap L/R and Remove DC: one column.
+fn sample_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
+    titled_pane(ui, "Sample", height, width, |ui| {
+        let labels = SAMPLE_TOGGLES.map(|(_, label, _)| label);
+        let w = pill_width_for(ui, &labels);
+        for (name, label, hover) in SAMPLE_TOGGLES {
+            if let Some(c) = p.control(name) {
+                toggle_pill(ui, c, label, w).on_hover_text(hover);
+            }
+        }
+    })
+    .0
 }
 
-/// Two columns on the floor: Key track, Root and Detect stacked, the two pills as wide as
-/// the Root row; then Step (the Coarse Tune) and Fine, label-left rows of the small knob,
-/// their bottom level with Detect's.
-fn pitch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
-    titled_pane(ui, "Pitch", height, width, |ui| {
+/// Step (the Coarse Tune) over Fine, label-left rows of the small knob on the floor.
+fn tune_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
+    titled_pane(ui, "Tune", height, width, |ui| {
         on_floor(ui, p, |ui, salt, p| {
-            ui.horizontal_top(|ui| {
-                let keys = ui
-                    .vertical(|ui| pitch_key_column(ui, salt, p))
-                    .response
-                    .rect;
-                ui.add_space(COLUMN_GAP);
-                ui.vertical(|ui| {
-                    let size = KnobSize::S;
-                    let rows = 2.0 * size.px() + ui.spacing().item_spacing.y;
-                    ui.add_space((keys.height() - rows).max(0.0));
-                    let w = label_knob_row_width(ui, &["Step", "Fine"], size);
-                    for (name, label, key, format) in [
-                        ("Coarse Tune", "Step", "coarse", STEP_FORMAT),
-                        ("Fine Tune", "Fine", "fine", FINE_FORMAT),
-                    ] {
-                        if let Some(c) = p.control(name) {
-                            // Bipolar: untouched reads as no arc at 0, the way Pan does.
-                            label_knob_row_with(ui, label, (salt, key), c, size, format, w, true);
-                        }
-                    }
-                });
-            });
+            let size = KnobSize::S;
+            let w = label_knob_row_width(ui, &["Step", "Fine"], size);
+            for (name, label, key, format) in [
+                ("Coarse Tune", "Step", "coarse", STEP_FORMAT),
+                ("Fine Tune", "Fine", "fine", FINE_FORMAT),
+            ] {
+                if let Some(c) = p.control(name) {
+                    // Bipolar: untouched reads as no arc at 0, the way Pan does.
+                    label_knob_row_with(ui, label, (salt, key), c, size, format, w, true);
+                }
+            }
         });
     })
     .0
 }
 
-/// Key track, Root and Detect stacked; the pills take the Root row's width, measured on an
-/// invisible copy of the row.
-fn pitch_key_column(ui: &mut egui::Ui, salt: usize, p: &Panes) {
-    let tracking_ctrl = p.control("Keyboard Tracking");
-    // The plugin ignores Root while Key track is off.
-    let tracking = tracking_ctrl.is_none_or(|c| c.value.get() >= 0.5);
-    let root = p.control("Root Key");
-    let row_w = match root {
-        Some(root) => {
-            let mut probe = invisible_probe(ui, ("sampler_root_row", salt));
-            root_readout(&mut probe, root, tracking);
-            probe.min_rect().width()
-        }
-        None => pill_width_for(ui, &["Key track", DETECT_LABEL]),
+/// The switch in the heading, the AHDSR cluster, then Delay, all on the floor. Start Delay
+/// applies with the envelope off too, so it never draws inside the switch's inactive scope:
+/// the content keeps an invisible copy's room for it, and the live knob draws over that
+/// room once the pane is done, after (so above) the scope's cover.
+fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
+    // No "Envelope" control: the envelope always applies, with no switch.
+    let on = p.control("Envelope").is_none() || p.is_on("Envelope");
+    let delay_room = std::cell::RefCell::new(None);
+    let content = |ui: &mut egui::Ui| {
+        on_floor(ui, p, |ui, salt, p| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
+                if let Some(indices) = adsr_indices(&p.handle.controls) {
+                    draw_adsr_knob_cluster(
+                        ui,
+                        p.handle,
+                        &indices,
+                        salt,
+                        AdsrLabels::Full,
+                        SAMPLER_KNOB_WIDTH_FACTOR,
+                    );
+                }
+                if let Some(delay) = p.control("Start Delay") {
+                    let mut probe = invisible_probe(ui, ("sampler_delay_room", salt));
+                    delay_knob(&mut probe, (salt, "delay_room"), delay);
+                    let size = probe.min_rect().size();
+                    // Placed as `knob_column` places a knob's column, so the knob drawn
+                    // into it lines up with the cluster's.
+                    let room = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(size.x, ui.available_height()),
+                            egui::Layout::top_down(egui::Align::Center),
+                            |ui| ui.allocate_exact_size(size, egui::Sense::hover()).0,
+                        )
+                        .inner;
+                    // The layout and spacing, not the whole style: in here the visuals are
+                    // the switch's inactive ones.
+                    *delay_room.borrow_mut() = Some((room, *ui.layout(), ui.spacing().clone()));
+                }
+            });
+        });
     };
-    if let Some(c) = tracking_ctrl {
-        toggle_pill(ui, c, "Key track", row_w).on_hover_text(
-            "Keyboard Tracking: each key plays the sample transposed from Root; off, every key \
-             plays it at its own pitch",
-        );
+    let rect = match p.control("Envelope") {
+        None => titled_pane(ui, "Envelope", height, width, content).0,
+        Some(ctrl) => {
+            let (rect, switch, ()) =
+                titled_pane_with_switch(ui, "Envelope", on, height, width, content);
+            if switch.clicked() {
+                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
+            }
+            switch.on_hover_text(
+                "Enables AHDSR envelope shaping; off plays the entire sample at full level \
+                 regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping never \
+                 chokes it early)",
+            );
+            rect
+        }
+    };
+    if let (Some((room, layout, spacing)), Some(delay)) =
+        (delay_room.into_inner(), p.control("Start Delay"))
+    {
+        // A child, not a scope: the row's cursor has already passed this pane.
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(layout));
+        *child.spacing_mut() = spacing;
+        delay_knob(&mut child, (p.salt, "delay"), delay);
     }
-    let Some(root) = root else {
-        return;
-    };
-    root_readout(ui, root, tracking);
-    widget_state_scope(ui, WidgetState::active_if(p.has_sample), |ui| {
-        let response = button_pill(ui, DETECT_LABEL, p.detecting, row_w).on_hover_text(
-            "Detect: estimate the sample's pitch and set Root and Fine so it plays in tune",
-        );
-        if response.clicked() && p.has_sample && !p.detecting {
-            p.detect_clicked.set(true);
+    rect
+}
+
+/// Delay: the note's start delay, on Hold's knob over 0..1 s.
+fn delay_knob(ui: &mut egui::Ui, salt: impl std::hash::Hash, delay: &effects::EffectControl) {
+    knob(
+        ui,
+        "Delay",
+        salt,
+        delay,
+        KnobSize::L,
+        KnobFormat::SecondsFromMs,
+    );
+}
+
+/// Key track, Root and Detect stacked under the title; the pills take the Root row's width,
+/// measured on an invisible copy of the row.
+fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
+    titled_pane(ui, "Keys", height, width, |ui| {
+        let salt = p.salt;
+        let tracking_ctrl = p.control("Keyboard Tracking");
+        // The plugin ignores Root while Key track is off.
+        let tracking = tracking_ctrl.is_none_or(|c| c.value.get() >= 0.5);
+        let root = p.control("Root Key");
+        let row_w = match root {
+            Some(root) => {
+                let mut probe = invisible_probe(ui, ("sampler_root_row", salt));
+                root_readout(&mut probe, root, tracking);
+                probe.min_rect().width()
+            }
+            None => pill_width_for(ui, &["Key track", DETECT_LABEL]),
+        };
+        if let Some(c) = tracking_ctrl {
+            toggle_pill(ui, c, "Key track", row_w).on_hover_text(
+                "Keyboard Tracking: each key plays the sample transposed from Root; off, every \
+                 key plays it at its own pitch",
+            );
         }
-    });
+        let Some(root) = root else {
+            return;
+        };
+        root_readout(ui, root, tracking);
+        widget_state_scope(ui, WidgetState::active_if(p.has_sample), |ui| {
+            let response = button_pill(ui, DETECT_LABEL, p.detecting, row_w).on_hover_text(
+                "Detect: estimate the sample's pitch and set Root and Fine so it plays in tune",
+            );
+            if response.clicked() && p.has_sample && !p.detecting {
+                p.detect_clicked.set(true);
+            }
+        });
+    })
+    .0
 }
 
 /// The Root Key as a note name ("C4") you drag in semitones; a double-click
@@ -857,8 +910,7 @@ fn parse_note_name(text: &str) -> Option<u8> {
     (0..=127u8).find(|n| crate::midi_clip::note_name_in_key(*n, None).eq_ignore_ascii_case(text))
 }
 
-/// Delay (the note's start delay, Hold's knob over 0..1 s) and Gain, the big
-/// knobs, on the floor at the pane's right edge.
+/// Gain, the big knob, on the floor at the pane's right edge.
 fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Output", height, width, |ui| {
         // The content's own width so far, before the floor row adds to it.
@@ -866,28 +918,11 @@ fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) ->
         let inner = width.map(|w| w - super::widgets::pane_horizontal_margins());
         on_floor(ui, p, |ui, salt, p| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
                 let Some(gain) = p.control("Output Gain") else {
                     return;
                 };
-                let delay = p.control("Start Delay");
                 let gain_w = knob_width(ui, "Gain", KnobSize::L);
-                let knobs_w = match delay {
-                    Some(_) => knob_width(ui, "Delay", KnobSize::L) + ADSR_KNOB_SPACING + gain_w,
-                    None => gain_w,
-                };
-                let row = inner.unwrap_or(content_width).max(knobs_w);
-                ui.add_space(row - knobs_w);
-                if let Some(delay) = delay {
-                    knob(
-                        ui,
-                        "Delay",
-                        (salt, "delay"),
-                        delay,
-                        KnobSize::L,
-                        KnobFormat::SecondsFromMs,
-                    );
-                }
+                ui.add_space((inner.unwrap_or(content_width) - gain_w).max(0.0));
                 knob(ui, "Gain", (salt, "gain"), gain, KnobSize::L, db_format(1));
             });
         });
@@ -895,15 +930,12 @@ fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) ->
     .0
 }
 
-/// Reverse, Swap L/R, Remove DC and Normalize: one column.
-fn sample_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
-    titled_pane(ui, "Sample", height, width, |ui| {
-        let labels = SAMPLE_TOGGLES.map(|(_, label, _)| label);
-        let w = pill_width_for(ui, &labels);
-        for (name, label, hover) in SAMPLE_TOGGLES {
-            if let Some(c) = p.control(name) {
-                toggle_pill(ui, c, label, w).on_hover_text(hover);
-            }
+/// Whole-sample Reverse, a playback setting: the Slicer reverses per slice.
+fn direction_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
+    titled_pane(ui, "Direction", height, width, |ui| {
+        if let Some(c) = p.control("Reverse") {
+            toggle_pill(ui, c, "Reverse", pill_width_for(ui, &["Reverse"]))
+                .on_hover_text("Play the sample backwards");
         }
     })
     .0
@@ -1019,6 +1051,13 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
                         .suffix(" BPM")
                 })
                 .on_hover_text("Sample Tempo: the tempo the sample was made at (drag to change)");
+            });
+            // Halve and double under the field they act on, so the pane stays narrow enough
+            // for five panes in the row.
+            ui.horizontal(|ui| {
+                ui.add_space(
+                    text_width(ui, "Tempo", egui::TextStyle::Body) + ui.spacing().item_spacing.x,
+                );
                 let current = tempo.value.get();
                 if button_pill(ui, HALVE_LABEL, false, pill_w)
                     .on_hover_text("Halve the tempo")
@@ -1996,8 +2035,35 @@ mod panel_tests {
                 .partial_cmp(&(b.top().round(), b.left()))
                 .unwrap()
         });
-        assert_eq!(plates.len(), 6, "{plates:?}");
+        assert_eq!(plates.len(), TOP_PANES + 3, "{plates:?}");
         plates
+    }
+
+    /// Panes in the top row; `plates` lists them first.
+    const TOP_PANES: usize = 5;
+    /// The plates' indices, top row then the playback row.
+    const SAMPLE: usize = 0;
+    const TUNE: usize = 1;
+    const STRETCH: usize = 2;
+    const ENVELOPE: usize = 3;
+    const OUTPUT: usize = 4;
+    const KEYS: usize = 5;
+    const LOOP: usize = 6;
+    const DIRECTION: usize = 7;
+
+    /// The colour `label`'s text is drawn in.
+    fn text_colour(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Color32 {
+        let mut colour = None;
+        for s in shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text() == label {
+                        colour = Some(t.override_text_color.unwrap_or(t.fallback_color));
+                    }
+                }
+            });
+        }
+        colour.unwrap_or_else(|| panic!("no text {label:?}"))
     }
 
     /// The waveform plot's frame.
@@ -2081,21 +2147,78 @@ mod panel_tests {
     }
 
     #[test]
-    fn the_headings_read_envelope_pitch_output_then_sample_loop_stretch() {
+    fn the_headings_read_sample_tune_stretch_envelope_output_then_keys_loop_direction() {
         let shapes = Harness::new().shapes();
-        for row in [
-            ["ENVELOPE", "PITCH", "OUTPUT"],
-            ["SAMPLE", "LOOP", "STRETCH"],
-        ] {
-            let rects = row.map(|t| text(&shapes, t));
-            assert!(rects[0].right() < rects[1].left(), "{row:?}");
-            assert!(rects[1].right() < rects[2].left(), "{row:?}");
+        let rows: [&[&str]; 2] = [
+            &["SAMPLE", "TUNE", "STRETCH", "ENVELOPE", "OUTPUT"],
+            &["KEYS", "LOOP", "DIRECTION"],
+        ];
+        for row in rows {
+            let rects: Vec<_> = row.iter().map(|t| text(&shapes, t)).collect();
+            for pair in rects.windows(2) {
+                assert!(pair[0].right() < pair[1].left(), "{row:?}");
+            }
             assert!(rects.iter().all(|r| (r.top() - rects[0].top()).abs() < 0.5));
         }
         let wave = waveform_frame(&shapes);
         assert!(text(&shapes, "ENVELOPE").bottom() < wave.top());
-        assert!(text(&shapes, "SAMPLE").top() > wave.bottom());
-        assert!(text(&shapes, BROWSE_LABEL).bottom() < text(&shapes, "ENVELOPE").top());
+        assert!(text(&shapes, "KEYS").top() > wave.bottom());
+        assert!(text(&shapes, BROWSE_LABEL).bottom() < text(&shapes, "SAMPLE").top());
+    }
+
+    /// Every control's label (a pill's or a knob's) sits in its own pane and nowhere else:
+    /// the sample's row Sample | Tune | Stretch | Envelope | Output, the playback row Keys |
+    /// Loop | Direction.
+    #[test]
+    fn each_pane_holds_exactly_its_controls() {
+        let mut h = Harness::loaded();
+        h.set("Stretch", 1.0);
+        let shapes = h.shapes();
+        let plates = plates(&shapes);
+        let panes: [(usize, &[&str]); 8] = [
+            (SAMPLE, &["Normalize", "Swap L/R", "Remove DC"]),
+            (TUNE, &["Step", "Fine"]),
+            (
+                STRETCH,
+                &[
+                    "Tempo",
+                    HALVE_LABEL,
+                    DOUBLE_LABEL,
+                    "Bars",
+                    "Keep onsets",
+                    "Keys keep tempo",
+                ],
+            ),
+            (
+                ENVELOPE,
+                &["Attack", "Hold", "Decay", "Sustain", "Release", "Delay"],
+            ),
+            (OUTPUT, &["Gain"]),
+            (KEYS, &["Key track", "Root", DETECT_LABEL]),
+            (
+                LOOP,
+                &[
+                    GRID_LABEL,
+                    START_ZERO_LABEL,
+                    END_ZERO_LABEL,
+                    "Off",
+                    "Forward",
+                    "Ping-Pong",
+                    "Fwd + release",
+                    "Xfade",
+                ],
+            ),
+            (DIRECTION, &["Reverse"]),
+        ];
+        for (pane, labels) in panes {
+            for label in labels {
+                let at = text(&shapes, label).center();
+                let holders: Vec<_> = (0..plates.len())
+                    .filter(|i| plates[*i].contains(at))
+                    .collect();
+                assert_eq!(holders, [pane], "{label}");
+            }
+        }
     }
 
     /// Each row's panes are one height, and both rows start and end where
@@ -2104,7 +2227,9 @@ mod panel_tests {
     #[test]
     fn each_rows_panes_are_one_height_and_the_rows_end_level_with_the_display() {
         for loaded in [false, true] {
-            for (envelope, loop_mode, tracking) in [(1.0, 0.0, 1.0), (0.0, 1.0, 0.0)] {
+            for (envelope, loop_mode, tracking, stretch) in
+                [(1.0, 0.0, 1.0, 0.0), (0.0, 1.0, 0.0, 1.0)]
+            {
                 let mut h = if loaded {
                     Harness::loaded()
                 } else {
@@ -2113,10 +2238,11 @@ mod panel_tests {
                 h.set("Envelope", envelope);
                 h.set("Loop Mode", loop_mode);
                 h.set("Keyboard Tracking", tracking);
+                h.set("Stretch", stretch);
                 let shapes = h.shapes();
                 let plates = plates(&shapes);
                 let wave = waveform_frame(&shapes);
-                for row in plates.chunks(3) {
+                for row in [&plates[..TOP_PANES], &plates[TOP_PANES..]] {
                     for pane in row {
                         assert!((pane.height() - row[0].height()).abs() < 0.5, "{row:?}");
                         assert!((pane.top() - row[0].top()).abs() < 0.5, "{row:?}");
@@ -2125,12 +2251,13 @@ mod panel_tests {
                         (row[0].left() - wave.left()).abs() < 0.5,
                         "{row:?} {wave:?}"
                     );
+                    let last = row[row.len() - 1];
                     assert!(
-                        (row[2].right() - wave.right()).abs() < 0.5,
+                        (last.right() - wave.right()).abs() < 0.5,
                         "{row:?} {wave:?}"
                     );
                 }
-                assert!(plates[0].bottom() < wave.top() && wave.bottom() < plates[3].top());
+                assert!(plates[0].bottom() < wave.top() && wave.bottom() < plates[KEYS].top());
             }
         }
     }
@@ -2139,7 +2266,7 @@ mod panel_tests {
     /// inner right edge, level with the title.
     fn envelope_switch_point(shapes: &[egui::epaint::ClippedShape]) -> egui::Pos2 {
         egui::pos2(
-            plates(shapes)[0].right() - PANE_RIGHT_MARGIN - 2.0,
+            plates(shapes)[ENVELOPE].right() - PANE_RIGHT_MARGIN - 2.0,
             text(shapes, "ENVELOPE").center().y,
         )
     }
@@ -2158,7 +2285,7 @@ mod panel_tests {
         );
         h.click(hit);
         assert_eq!(h.get("Envelope"), 0.0);
-        h.click(egui::pos2(plates(&shapes)[0].right() + 3.0, hit.y));
+        h.click(egui::pos2(plates(&shapes)[ENVELOPE].right() + 3.0, hit.y));
         assert_eq!(
             h.get("Envelope"),
             0.0,
@@ -2172,13 +2299,25 @@ mod panel_tests {
         for t in ["None", "Cubic", "Sinc", "On"] {
             assert!(find_text(&shapes, t).is_none(), "{t}");
         }
-        assert!(find_text(&shapes, "Gain").is_some());
+        let output = plates(&shapes)[OUTPUT];
+        let mut faces = 0;
+        for s in &shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Circle(c) = shape {
+                    if c.fill == egui::Color32::BLACK && output.contains(c.center) {
+                        faces += 1;
+                    }
+                }
+            });
+        }
+        assert_eq!(faces, 1, "one knob");
+        assert!(output.contains(text(&shapes, "Gain").center()));
     }
 
     #[test]
     fn the_sample_toggles_stack_in_one_column() {
         let shapes = Harness::new().shapes();
-        let rects = ["Reverse", "Swap L/R", "Remove DC", "Normalize"].map(|t| text(&shapes, t));
+        let rects = ["Normalize", "Swap L/R", "Remove DC"].map(|t| text(&shapes, t));
         for pair in rects.windows(2) {
             assert!(
                 (pair[0].center().x - pair[1].center().x).abs() < 0.5,
@@ -2193,7 +2332,7 @@ mod panel_tests {
     #[test]
     fn the_loop_pane_stacks_its_buttons_and_modes_with_xfade_right_of_them() {
         let shapes = Harness::new().shapes();
-        let pane = plates(&shapes)[4];
+        let pane = plates(&shapes)[LOOP];
         let buttons = [GRID_LABEL, START_ZERO_LABEL, END_ZERO_LABEL].map(|t| pill(&shapes, t));
         let modes = ["Off", "Forward", "Ping-Pong", "Fwd + release"].map(|t| pill(&shapes, t));
         for column in [&buttons[..], &modes[..]] {
@@ -2251,24 +2390,25 @@ mod panel_tests {
         }
     }
 
+    /// The top row is as tall as its tallest content, the Stretch pane's five lines: no
+    /// selector row over a knob row anywhere.
     #[test]
-    fn the_top_row_is_lower_than_before() {
+    fn the_top_row_is_no_taller_than_the_stretch_pane_needs() {
         let shapes = Harness::new().shapes();
         let plates = plates(&shapes);
         assert!(
             find_text(&shapes, "On").is_none(),
             "no pill row in the top row"
         );
-        // Pitch (a selector row over a knob row) is no taller than the rest.
-        let env = plates[0];
-        assert!(env.height() < 140.0, "{env:?}");
+        let env = plates[ENVELOPE];
+        assert!(env.height() < 160.0, "{env:?}");
     }
 
     /// Gain is Output's rightmost knob, and a big one.
     #[test]
     fn gain_is_the_rightmost_and_biggest_knob_of_output() {
         let shapes = Harness::new().shapes();
-        let output = plates(&shapes)[2];
+        let output = plates(&shapes)[OUTPUT];
         let gain = knob_under(&shapes, text(&shapes, "Gain"));
         assert!(output.contains(gain.center()));
         let mut faces = Vec::new();
@@ -2297,8 +2437,8 @@ mod panel_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let mut cache = WaveformCache::default();
-        // Browse, Key track, Detect, 4 sample, 4 loop modes, Grid, Start→0, End→0
-        // (the Envelope power switch is not a pill).
+        // Browse, 3 sample, Key track, Detect, 4 loop modes, Grid, Start→0, End→0, Reverse
+        // (the power switches are not pills, the Stretch pane's are inactive).
         crate::ui::panel_probe::assert_pills_are_borderless(14, |ui| {
             draw_panel(
                 ui,
@@ -2312,8 +2452,7 @@ mod panel_tests {
         });
     }
 
-    /// The top row's big knobs share one floor, and Xfade sits on the Loop
-    /// pane's.
+    /// The top row's big knobs and Fine share one floor, and Xfade sits on the Loop pane's.
     #[test]
     fn the_knobs_sit_on_their_panes_floors() {
         let shapes = Harness::new().shapes();
@@ -2326,12 +2465,15 @@ mod panel_tests {
         }
         let plates = plates(&shapes);
         assert!(
-            (hold - floor(plates[0])).abs() <= 0.5,
+            (hold - floor(plates[ENVELOPE])).abs() <= 0.5,
             "{hold} vs {plates:?}"
         );
+        let fine = knob_beside(&shapes, text(&shapes, "Fine")).expect("the Fine knob");
+        let fine = knob_rect(fine, KnobSize::S).bottom();
+        assert!((fine - hold).abs() <= 0.5, "Fine {fine} vs Hold {hold}");
         let xfade = bottom("Xfade", KnobSize::M);
         assert!(
-            (xfade - floor(plates[4])).abs() <= 0.5,
+            (xfade - floor(plates[LOOP])).abs() <= 0.5,
             "{xfade} vs {plates:?}"
         );
     }
@@ -2625,9 +2767,9 @@ mod panel_tests {
     }
 
     /// The Envelope pane shows no Lin | Exp pills (the curve, Lin by default, is on the
-    /// Generic tab); the Delay knob, which drags like Hold, sits in Output left of Gain.
+    /// Generic tab); the Delay knob, which drags like Hold, ends the cluster right of Release.
     #[test]
-    fn the_envelope_has_no_curve_pills_and_output_has_a_delay_knob() {
+    fn the_envelope_has_no_curve_pills_and_ends_in_the_delay_knob() {
         let mut h = Harness::new();
         let shapes = h.shapes();
         for t in ["Lin", "Exp"] {
@@ -2635,16 +2777,36 @@ mod panel_tests {
         }
         assert_eq!(h.get("Envelope Curve"), 0.0, "Lin by default");
         let delay = text(&shapes, "Delay");
-        let output = plates(&shapes)[2];
-        assert!(output.contains(delay.center()), "Delay is in Output");
+        assert!(plates(&shapes)[ENVELOPE].contains(delay.center()));
         assert!(
-            delay.center().x < text(&shapes, "Gain").center().x,
-            "left of Gain"
+            delay.left() > text(&shapes, "Release").right(),
+            "right of Release"
         );
         let knob = knob_under(&shapes, delay).center();
         h.drag(knob, egui::vec2(0.0, -40.0));
         let moved = h.get("Start Delay");
         assert!(moved > 0.0 && moved < 1_000.0, "{moved}");
+    }
+
+    /// Start Delay applies whether the envelope is on or off: with the switch off the
+    /// cluster is inert and drawn inactive while Delay drags and is drawn as Gain is.
+    #[test]
+    fn with_envelope_off_delay_stays_live_and_active() {
+        let mut h = Harness::new();
+        let active = text_colour(&h.shapes(), "Hold");
+        h.set("Envelope", 0.0);
+        let shapes = h.shapes();
+        let inactive = text_colour(&shapes, "Hold");
+        assert_ne!(inactive, active, "the cluster greys");
+        assert_eq!(text_colour(&shapes, "Delay"), active, "Delay does not");
+        assert_eq!(text_colour(&shapes, "Gain"), active);
+        let hold = knob_under(&shapes, text(&shapes, "Hold")).center();
+        h.drag(hold, egui::vec2(0.0, -40.0));
+        assert_eq!(h.get("Hold"), 0.0, "inert");
+        let delay = knob_under(&shapes, text(&shapes, "Delay")).center();
+        h.drag(delay, egui::vec2(0.0, -40.0));
+        assert!(h.get("Start Delay") > 0.0, "live");
+        assert_eq!(h.get("Envelope"), 0.0);
     }
 
     /// A fresh bundled Sampler's envelope falls linearly: its Envelope Curve reads Lin.
@@ -2675,7 +2837,7 @@ mod panel_tests {
         }
     }
 
-    /// The Pitch pane's Root readout and the strip's C4 label (the root,
+    /// The Keys pane's Root readout and the strip's C4 label (the root,
     /// drawn lower), in that order.
     fn c4_readout_and_strip(shapes: &[egui::epaint::ClippedShape]) -> (egui::Pos2, egui::Pos2) {
         let mut found = Vec::new();
@@ -2716,14 +2878,12 @@ mod panel_tests {
         assert_eq!(h.get("Root Key"), 67.0);
     }
 
-    /// Pitch's left column stacks Key track, Root and Detect on one left edge, the two pills
-    /// as wide as the Root row; right of it past a gap, Step (the Coarse Tune) over Fine,
-    /// label-left rows of the small knob, each centred on its line, Fine and Detect on the
-    /// pane's floor.
+    /// Keys stacks Key track, Root and Detect on one left edge under the title, the two
+    /// pills as wide as the Root row.
     #[test]
-    fn the_pitch_pane_stacks_key_track_root_and_detect_beside_step_and_fine() {
+    fn the_keys_pane_stacks_key_track_root_and_detect_as_wide_as_the_root_row() {
         let shapes = Harness::new().shapes();
-        let pane = plates(&shapes)[1];
+        let pane = plates(&shapes)[KEYS];
         let (key_track, detect) = (pill(&shapes, "Key track"), pill(&shapes, DETECT_LABEL));
         let root_label = text(&shapes, "Root");
         let readout = c4_readout_and_strip(&shapes).0;
@@ -2738,9 +2898,23 @@ mod panel_tests {
                 (pill.width() - root_w).abs() < 0.5,
                 "{pill:?} vs Root row {root_w}"
             );
+            assert!(pane.contains_rect(pill));
         }
         assert!(key_track.bottom() < root_box.top() && root_box.bottom() < detect.top());
         assert!((root_label.center().y - root_box.center().y).abs() < 0.5);
+        let modes_top = pill(&shapes, "Off").top();
+        assert!(
+            (key_track.top() - modes_top).abs() < 0.5,
+            "under the title, as Loop's columns"
+        );
+    }
+
+    /// Tune holds Step (the Coarse Tune) over Fine, label-left rows of the small knob, each
+    /// centred on its line, Fine on the pane's floor.
+    #[test]
+    fn the_tune_pane_holds_step_over_fine_on_its_floor() {
+        let shapes = Harness::new().shapes();
+        let pane = plates(&shapes)[TUNE];
         let (step, fine) = (text(&shapes, "Step"), text(&shapes, "Fine"));
         let step_knob = knob_beside(&shapes, step).expect("the Step knob");
         let fine_knob = knob_beside(&shapes, fine).expect("the Fine knob");
@@ -2749,11 +2923,7 @@ mod panel_tests {
                 (label.center().y - knob.center().y).abs() < 0.5,
                 "{label:?} {knob:?}"
             );
-            assert!(
-                label.left() >= detect.right() + COLUMN_GAP,
-                "{label:?} {detect:?}"
-            );
-            assert!(pane.contains(knob.center()));
+            assert!(pane.contains(knob.center()) && pane.contains(label.center()));
         }
         assert!((step.left() - fine.left()).abs() < 0.5);
         assert!((step_knob.center().x - fine_knob.center().x).abs() < 0.5);
@@ -2767,10 +2937,6 @@ mod panel_tests {
         assert!(
             (fine_bottom - floor(pane)).abs() <= 0.5,
             "{fine_bottom} vs {pane:?}"
-        );
-        assert!(
-            (detect.bottom() - floor(pane)).abs() <= 0.5,
-            "{detect:?} vs {pane:?}"
         );
         assert!(find_text(&shapes, "Coarse").is_none());
     }
@@ -2796,11 +2962,12 @@ mod panel_tests {
     fn the_measured_size_is_the_drawn_size_in_every_state() {
         use crate::ui::panel_probe::{probe_frame, MEASURED_SIZE_SAFETY_MARGIN};
         let measured = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        let states: [(bool, &[(&str, f32)]); 4] = [
+        let states: [(bool, &[(&str, f32)]); 5] = [
             (false, &[]),
             (true, &[]),
             (true, &[("Envelope", 0.0), ("Loop Mode", 2.0)]),
             (false, &[("Keyboard Tracking", 0.0), ("Loop Mode", 3.0)]),
+            (true, &[("Stretch", 1.0), ("Sample Tempo", 40.0)]),
         ];
         for (loaded, settings) in states {
             let mut h = if loaded {
@@ -2931,7 +3098,7 @@ mod panel_tests {
     fn stretch_switch_pos(h: &mut Harness) -> egui::Pos2 {
         let shapes = h.shapes();
         let heading = text(&shapes, "STRETCH");
-        let plate = plates(&shapes)[5];
+        let plate = plates(&shapes)[STRETCH];
         egui::pos2(plate.right() - 12.0, heading.center().y)
     }
 
