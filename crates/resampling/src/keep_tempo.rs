@@ -189,7 +189,7 @@ impl VoicePool {
     }
 
     /// The oldest voice `eligible` accepts, removed; whether there was one.
-    fn steal_oldest_where(&mut self, eligible: impl Fn(&Voice) -> bool) -> bool {
+    pub(crate) fn steal_oldest_where(&mut self, eligible: impl Fn(&Voice) -> bool) -> bool {
         let oldest = (self.voices.iter().enumerate())
             .filter(|(_, v)| eligible(v))
             .min_by_key(|(_, v)| v.age)

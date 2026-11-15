@@ -1,0 +1,545 @@
+//! Voice ends, fades and fading steals (the Slicer's voices), and the proof that a pool using
+//! none of them renders bit for bit as before they existed.
+
+use super::*;
+
+const RATE: f32 = 48_000.0;
+
+fn noise(seed: u32, len: usize) -> Vec<f32> {
+    let mut seed = seed;
+    (0..len)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+        })
+        .collect()
+}
+
+/// FNV-1a over the output's bits: one number standing for a whole render.
+fn fold_bits(hash: &mut u64, samples: &[f32]) {
+    for s in samples {
+        for b in s.to_bits().to_le_bytes() {
+            *hash ^= b as u64;
+            *hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+/// Every existing pool feature in one run: ratios above and below 1, start frames, gains,
+/// tune, pan, a delay, a filter, gated and ungated note-offs, a fade-out, a lowered limit, steals
+/// on a full pool, a retime and finished voices; cubic reads a band-limited copy above ratio 1.
+fn old_feature_render(quality: InterpolationQuality, bank: bool, stereo: bool) -> u64 {
+    let raw = noise(7, 30_000);
+    let right = noise(11, 30_000);
+    let limited = band_limited_copy(&raw[..], anti_alias_cutoff_hz(2.3, RATE), RATE);
+    let mut pool = VoicePool::new(6, RATE);
+    if bank {
+        pool.set_sinc_bank(Some(Arc::new(SincBank::new(8))));
+    }
+    let short = AdsrParams {
+        attack_secs: 0.002,
+        decay_secs: 0.01,
+        sustain_level: 0.6,
+        release_secs: 0.02,
+        ..AdsrParams::default()
+    };
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut out_l = vec![0.0f32; 64];
+    let mut out_r = vec![0.0f32; 64];
+    let mut finished = Vec::with_capacity(16);
+    for block in 0..240usize {
+        match block {
+            0 => {
+                pool.note_on_at(60, 1, 0.7, short, 100.0, 0.8);
+                pool.note_on_at(64, 2, 1.0, AdsrParams::default(), 0.0, 1.0);
+                pool.tune_newest(64, 1.01);
+                pool.pan_newest(64, (0.9, 0.4));
+            }
+            3 => {
+                pool.note_on_at(67, 3, 1.5, short, 2_000.0, 0.5);
+                pool.delay_newest(67, 37);
+                let coeffs = BiquadCoeffs::from_params(
+                    &FilterParams {
+                        kind: FilterKind::LowPass,
+                        freq_hz: 3_000.0,
+                        gain_db: 0.0,
+                        q: biquad::BUTTERWORTH_Q,
+                    },
+                    RATE,
+                );
+                pool.filter_newest(67, VoiceFilter::new(&[coeffs]));
+            }
+            8 => pool.note_off(60, true),
+            12 => pool.note_off(64, false),
+            20 => {
+                for n in 0..7u8 {
+                    pool.note_on_at(
+                        70 + n,
+                        10 + n as i64,
+                        0.9 + n as f32 * 0.1,
+                        short,
+                        50.0,
+                        0.3,
+                    );
+                }
+            }
+            40 => pool.fade_out(72, 100),
+            55 => pool.set_active_limit(3),
+            60 => pool.retime(|f, _| f, |f| f * 1.25 + 3.0),
+            70 => {
+                pool.set_active_limit(6);
+                pool.note_on_at(48, 30, 2.3, AdsrParams::default(), 10.0, 0.9);
+            }
+            90 => pool.note_off_where(true, |n, _| n >= 70),
+            _ => {}
+        }
+        out_l.fill(0.0);
+        out_r.fill(0.0);
+        let src: &[f32] = if quality == InterpolationQuality::Cubic {
+            &limited
+        } else {
+            &raw
+        };
+        finished.clear();
+        if stereo {
+            pool.render_stereo_and_collect_finished(
+                src,
+                &right[..],
+                quality,
+                &mut out_l,
+                &mut out_r,
+                &mut finished,
+            );
+        } else {
+            pool.render_and_collect_finished(src, quality, &mut out_l, &mut finished);
+        }
+        fold_bits(&mut hash, &out_l);
+        fold_bits(&mut hash, &out_r);
+        for (n, id) in &finished {
+            hash ^= (*n as u64) << 32 | *id as u64;
+        }
+    }
+    hash
+}
+
+/// [`old_feature_render`]'s hashes, pinned from the code before voice ends and fading steals
+/// existed (master `9b0e25ae`).
+const OLD_RENDERS: [(InterpolationQuality, bool, bool, u64); 5] = [
+    (
+        InterpolationQuality::Cubic,
+        false,
+        false,
+        0xcd75_3ba6_5636_a727,
+    ),
+    (
+        InterpolationQuality::Cubic,
+        false,
+        true,
+        0x8879_c993_0b23_5835,
+    ),
+    (
+        InterpolationQuality::Sinc,
+        true,
+        false,
+        0xdeec_8777_ebc3_2b9e,
+    ),
+    (
+        InterpolationQuality::Sinc,
+        true,
+        true,
+        0xcc32_2d1c_7bfe_5e4e,
+    ),
+    (
+        InterpolationQuality::Sinc,
+        false,
+        true,
+        0xbb3b_6027_88a3_2e47,
+    ),
+];
+
+#[test]
+fn a_pool_without_ends_fades_or_fading_steals_renders_bit_for_bit_as_before() {
+    for (quality, bank, stereo, pinned) in OLD_RENDERS {
+        let got = old_feature_render(quality, bank, stereo);
+        assert_eq!(
+            got, pinned,
+            "{quality:?} bank {bank} stereo {stereo}: {got:#018x}"
+        );
+    }
+}
+
+/// Full level once the envelope's shortest attack (a few ms) is over: tests that measure a
+/// fade render a warm-up block first.
+fn flat() -> AdsrParams {
+    AdsrParams {
+        delay_secs: 0.0,
+        fall: Fall::Linear,
+        attack_secs: 0.0,
+        hold_secs: 0.0,
+        decay_secs: 0.0,
+        sustain_level: 1.0,
+        release_secs: 0.0,
+        ..AdsrParams::default()
+    }
+}
+
+fn span(start_frame: f64, end_frame: Option<f64>, end_fade_frames: usize) -> VoiceSpan {
+    VoiceSpan {
+        start_frame,
+        end_frame,
+        end_fade_frames,
+        fade_in_frames: 0,
+        tune: 1.0,
+    }
+}
+
+/// The largest sample-to-sample difference.
+fn largest_step(out: &[f32]) -> f32 {
+    out.windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+/// 1.0 up to `loud` frames, silence after: a voice started in the silent part adds nothing,
+/// so the output is the older voices' fades alone.
+fn loud_then_silent(loud: usize, len: usize) -> Vec<f32> {
+    (0..len).map(|i| if i < loud { 1.0 } else { 0.0 }).collect()
+}
+
+#[test]
+fn a_voice_with_an_end_is_silent_at_its_end_frame_and_finished_after_it() {
+    let source: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.05).sin() * 0.8).collect();
+    let (start, end, fade, ratio, tune) = (300.0, 2_000.5, 48usize, 1.1f32, 1.2f32);
+    let run = |end_frame: Option<f64>| {
+        let mut pool = VoicePool::new(2, RATE);
+        let mut slice = span(start, end_frame, fade);
+        slice.tune = tune;
+        pool.note_on_slice(60, 0, ratio, flat(), 1.0, slice);
+        let mut out = vec![0.0f32; 2_000];
+        pool.render(&source[..], InterpolationQuality::Cubic, &mut out);
+        (out, pool.active_voice_count())
+    };
+    let (open, _) = run(None);
+    let (ended, voices) = run(Some(end));
+    let speed = (ratio * tune) as f64;
+    let silent_from = ((end - start) / speed).ceil() as usize;
+    assert!(
+        ended[silent_from..].iter().all(|&v| v == 0.0),
+        "silent from the end frame on"
+    );
+    assert_eq!(voices, 0, "finished once it reached its end");
+    let fade_from = silent_from - fade - 1;
+    assert_eq!(
+        ended[..fade_from],
+        open[..fade_from],
+        "untouched before its fade"
+    );
+    assert!(ended[silent_from - 1].abs() > 0.0, "sounding up to the end");
+    // The fade adds at most its own slope (full level over `fade` frames) to the signal's.
+    let bound = largest_step(&open[..silent_from]) + 0.8 / fade as f32 + 1e-6;
+    let step = largest_step(&ended[fade_from..=silent_from]);
+    assert!(step <= bound, "step {step} over {bound}");
+    assert!(step > 0.0);
+}
+
+#[test]
+fn a_fade_in_ramps_a_new_voice_up_from_silence() {
+    let source = [1.0f32; 100];
+    let run = |fade_in_frames| {
+        let mut pool = VoicePool::new(1, RATE);
+        let mut slice = span(0.0, None, 1);
+        slice.fade_in_frames = fade_in_frames;
+        pool.note_on_slice(60, 0, 1.0, flat(), 1.0, slice);
+        let mut out = vec![0.0f32; 6];
+        pool.render(&source[..], InterpolationQuality::None, &mut out);
+        out
+    };
+    let (plain, faded) = (run(0), run(4));
+    for (i, ramp) in [0.0, 0.25, 0.5, 0.75, 1.0, 1.0].into_iter().enumerate() {
+        assert_eq!(faded[i], plain[i] * ramp, "{faded:?} against {plain:?}");
+    }
+}
+
+#[test]
+fn retime_maps_a_voice_end_with_the_playhead() {
+    let source = [1.0f32; 2_000];
+    let mut pool = VoicePool::new(1, RATE);
+    pool.note_on_slice(60, 0, 1.0, flat(), 1.0, span(100.0, Some(150.0), 1));
+    pool.retime(|f, _| f, |f| f * 2.0);
+    let mut out = vec![0.0f32; 120];
+    pool.render(&source[..], InterpolationQuality::None, &mut out);
+    // Playhead 200, end 300: a hundred frames (the first silent, the retime's fade-in).
+    assert!(out[1..100].iter().all(|&v| v > 0.0), "{:?}", &out[95..105]);
+    assert!(out[100..].iter().all(|&v| v == 0.0), "{:?}", &out[95..105]);
+    assert_eq!(pool.active_voice_count(), 0);
+}
+
+#[test]
+fn a_voice_whose_end_retime_puts_behind_its_playhead_ends_silently() {
+    let source = [1.0f32; 2_000];
+    let mut pool = VoicePool::new(1, RATE);
+    pool.note_on_slice(60, 0, 1.0, flat(), 1.0, span(90.0, Some(100.0), 1));
+    // A map that moves the end's region below the playhead's.
+    pool.retime(|f, _| f, |f| if f < 95.0 { f } else { f - 20.0 });
+    let mut out = vec![0.0f32; 16];
+    pool.render(&source[..], InterpolationQuality::None, &mut out);
+    // Every retimed voice starts this render at 0 (its fade-in), so ending here adds no step.
+    assert!(out.iter().all(|&v| v == 0.0));
+    assert_eq!(pool.active_voice_count(), 0);
+}
+
+#[test]
+fn fade_out_all_and_fade_out_where_fade_what_they_pick_and_never_lengthen_a_fade() {
+    let source = [1.0f32; 1_000];
+    let mut pool = VoicePool::new(4, RATE);
+    for (note, id) in [(60, 1), (60, 2), (62, 3)] {
+        pool.note_on(note, id, 1.0, flat(), 1.0);
+    }
+    let mut warm = vec![0.0f32; 400];
+    pool.render(&source[..], InterpolationQuality::None, &mut warm);
+    pool.fade_out_where(|n, _| n == 99, 8);
+    assert!(
+        pool.voices.iter().all(|v| !v.is_fading_out()),
+        "a pick matching none"
+    );
+    pool.fade_out_where(|n, _| n == 60, 4);
+    let fading: Vec<i64> = (pool.voices.iter().filter(|v| v.is_fading_out()))
+        .map(|v| v.note_id)
+        .collect();
+    assert_eq!(fading, [1, 2], "a pick matching several");
+    pool.fade_out_all(100);
+    let mut out = vec![0.0f32; 6];
+    pool.render(&source[..], InterpolationQuality::None, &mut out);
+    // Voices 1 and 2 keep their 4-frame fade; 3 takes the 100-frame one.
+    let expected = [3.0, 1.5 + 0.99, 1.0 + 0.98, 0.5 + 0.97, 0.96, 0.95];
+    for (got, want) in out.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-6, "{out:?}");
+    }
+    assert_eq!(pool.active_voice_count(), 1);
+}
+
+#[test]
+fn a_fading_steal_has_no_step_where_a_cut_has_one() {
+    let source = loud_then_silent(5_000, 10_000);
+    let steps = |fading: Option<usize>| {
+        let mut pool = VoicePool::with_fading_room(2, RATE);
+        pool.set_fading_steals(fading);
+        pool.note_on(60, 0, 1.0, flat(), 0.5);
+        pool.note_on(61, 1, 1.0, flat(), 0.5);
+        let mut warm = vec![0.0f32; 400];
+        pool.render(&source[..], InterpolationQuality::None, &mut warm);
+        let mut out = vec![0.0f32; 64];
+        pool.render(&source[..], InterpolationQuality::None, &mut out);
+        // Starts in the silence: the output is what the steal does to the older voices.
+        pool.note_on_at(62, 2, 1.0, flat(), 6_000.0, 1.0);
+        let mut after = vec![0.0f32; 64];
+        pool.render(&source[..], InterpolationQuality::None, &mut after);
+        let mut joined = out;
+        joined.extend_from_slice(&after);
+        (
+            largest_step(&joined),
+            joined[127],
+            pool.active_voice_count(),
+        )
+    };
+    let (step, settled, voices) = steps(Some(32));
+    assert!(step <= 0.5 / 32.0 + 1e-6, "step {step}");
+    assert_eq!(
+        (settled, voices),
+        (0.5, 2),
+        "the oldest faded out, the newer one kept"
+    );
+    let (cut, _, _) = steps(None);
+    assert_eq!(cut, 0.5, "without fading steals the oldest is cut");
+}
+
+/// Plays a 128-note chord whose voices read the silence of [`loud_then_silent`].
+fn silent_chord(pool: &mut VoicePool, id_base: i64, check: &mut impl FnMut(&VoicePool)) {
+    for k in 0..128u8 {
+        pool.note_on_at(k, id_base + k as i64, 1.0, flat(), 6_000.0, 1.0);
+        check(pool);
+    }
+}
+
+#[test]
+fn three_128_note_chords_on_one_frame_allocate_nothing_and_cut_no_heard_voice() {
+    let source = loud_then_silent(5_000, 10_000);
+    let mut pool = VoicePool::with_fading_room(128, RATE);
+    pool.set_fading_steals(Some(96));
+    let storage = pool.voices.as_ptr();
+    let room = pool.voices.capacity();
+    let mut worst_sounding = 0;
+    let mut worst_len = 0;
+    let mut check = |p: &VoicePool| {
+        worst_sounding = worst_sounding.max(p.sounding_count());
+        worst_len = worst_len.max(p.voices.len());
+    };
+    let events = || alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count();
+    let before = events();
+    // A chord heard for a block, its voices summing to 1.0.
+    for k in 0..128u8 {
+        pool.note_on(k, k as i64, 1.0, flat(), 1.0 / 128.0);
+    }
+    let mut warm = [0.0f32; 400];
+    pool.render(&source[..], InterpolationQuality::None, &mut warm);
+    let mut first = [0.0f32; 64];
+    pool.render(&source[..], InterpolationQuality::None, &mut first);
+    // Two more chords on one frame: the second fades the heard one, the third replaces the
+    // second, which nobody heard.
+    silent_chord(&mut pool, 1_000, &mut check);
+    silent_chord(&mut pool, 2_000, &mut check);
+    let mut after = [0.0f32; 128];
+    pool.render(&source[..], InterpolationQuality::None, &mut after);
+    assert_eq!(events(), before, "no allocation or free");
+    assert_eq!(
+        (pool.voices.as_ptr(), pool.voices.capacity()),
+        (storage, room)
+    );
+    assert!(worst_sounding <= 128, "{worst_sounding} sounding");
+    assert!(worst_len <= room, "{worst_len} stored");
+    let ids = |range: std::ops::Range<i64>| {
+        (pool.voices.iter())
+            .filter(|v| range.contains(&v.note_id))
+            .count()
+    };
+    assert_eq!(ids(2_000..3_000), 128, "the last chord sounds");
+    assert_eq!(ids(1_000..2_000), 0, "the unheard chord was replaced");
+    // The heard chord faded out (96 frames) rather than being cut.
+    let mut joined = first.to_vec();
+    joined.extend_from_slice(&after);
+    let step = largest_step(&joined);
+    assert!(step <= 1.0 / 96.0 + 1e-5, "step {step}");
+    assert!(after[90] > 0.0 && after[96..].iter().all(|v| v.abs() < 1e-6));
+    assert_eq!(pool.active_voice_count(), 128);
+}
+
+#[test]
+fn a_lowered_limit_fades_the_excess() {
+    let source = [1.0f32; 2_000];
+    let mut pool = VoicePool::with_fading_room(6, RATE);
+    pool.set_fading_steals(Some(10));
+    for n in 0..6u8 {
+        pool.note_on(60 + n, n as i64, 1.0, flat(), 1.0);
+    }
+    let mut warm = vec![0.0f32; 400];
+    pool.render(&source[..], InterpolationQuality::None, &mut warm);
+    let mut out = vec![0.0f32; 4];
+    pool.render(&source[..], InterpolationQuality::None, &mut out);
+    pool.set_active_limit(2);
+    let fading: Vec<i64> = (pool.voices.iter().filter(|v| v.is_fading_out()))
+        .map(|v| v.note_id)
+        .collect();
+    assert_eq!(fading, [0, 1, 2, 3], "the oldest four fade");
+    let mut faded = vec![0.0f32; 16];
+    pool.render(&source[..], InterpolationQuality::None, &mut faded);
+    out.extend_from_slice(&faded);
+    assert!(largest_step(&out) <= 4.0 / 10.0 + 1e-5, "{out:?}");
+    assert_eq!(pool.active_voice_count(), 2);
+    pool.set_active_limit(100);
+    assert_eq!(
+        pool.active_limit(),
+        6,
+        "never above the polyphony it was built for"
+    );
+}
+
+#[test]
+fn a_full_storage_cuts_the_oldest_fading_voice() {
+    let source = [1.0f32; 2_000];
+    let mut out = vec![0.0f32; 4];
+    // Room for two sounding and two fading voices; a 1000-frame fade keeps them stored.
+    let mut pool = VoicePool::with_fading_room(2, RATE);
+    pool.set_fading_steals(Some(1_000));
+    for id in 0..4 {
+        pool.note_on(60, id, 1.0, flat(), 1.0);
+        pool.render(&source[..], InterpolationQuality::None, &mut out);
+    }
+    pool.note_on(60, 4, 1.0, flat(), 1.0);
+    let held: Vec<(i64, bool)> = (pool.voices.iter())
+        .map(|v| (v.note_id, v.is_fading_out()))
+        .collect();
+    assert_eq!(held, [(1, true), (2, true), (3, false), (4, false)]);
+    // The oldest fading voice goes, not the oldest voice: here a picked fade left voice 0
+    // sounding and the newer 1..3 fading.
+    let mut picked = VoicePool::with_fading_room(2, RATE);
+    picked.set_fading_steals(Some(1_000));
+    picked.note_on(60, 0, 1.0, flat(), 1.0);
+    for id in 1..4 {
+        picked.note_on(60, id, 1.0, flat(), 1.0);
+        picked.render(&source[..], InterpolationQuality::None, &mut out);
+        picked.fade_out_where(|_, i| i == id, 1_000);
+    }
+    picked.note_on(60, 4, 1.0, flat(), 1.0);
+    let ids: Vec<i64> = picked.voices.iter().map(|v| v.note_id).collect();
+    assert_eq!(ids, [0, 2, 3, 4]);
+    // A pool without the room: every fading steal falls back to a cut.
+    let mut tight = VoicePool::new(2, RATE);
+    tight.set_fading_steals(Some(1_000));
+    for id in 0..3 {
+        tight.note_on(60, id, 1.0, flat(), 1.0);
+        tight.render(&source[..], InterpolationQuality::None, &mut out);
+    }
+    let ids: Vec<i64> = tight.voices.iter().map(|v| v.note_id).collect();
+    assert_eq!(ids, [1, 2]);
+}
+
+#[test]
+fn without_fading_steals_a_pool_with_fading_room_cuts_as_before() {
+    let mut pool = VoicePool::with_fading_room(2, RATE);
+    let source = [1.0f32; 100];
+    let mut out = vec![0.0f32; 4];
+    for id in 0..3 {
+        pool.note_on(60, id, 1.0, flat(), 1.0);
+        pool.render(&source[..], InterpolationQuality::None, &mut out);
+    }
+    let ids: Vec<i64> = pool.voices.iter().map(|v| v.note_id).collect();
+    assert_eq!(ids, [1, 2], "the oldest cut on a full pool");
+    pool.set_active_limit(1);
+    assert_eq!(pool.voices.len(), 1, "a lowered limit cuts");
+    assert!(pool.voices.iter().all(|v| !v.is_fading_out()));
+}
+
+/// The worst block a slice pool meets: a 128-note chord heard, then two more on one frame, all
+/// inside one 256-frame block (note-ons and render), with fading steals on.
+#[test]
+#[ignore = "benchmark: run in release"]
+fn bench_three_128_note_chords_with_fading_steals() {
+    let source = noise(9, 96_000);
+    let mut pool = VoicePool::with_fading_room(128, RATE);
+    pool.set_sinc_bank(Some(Arc::new(SincBank::new(8))));
+    pool.set_fading_steals(Some(96));
+    let mut out = vec![0.0f32; 256];
+    let mut times = Vec::with_capacity(200);
+    let mut note_ons = Vec::with_capacity(200);
+    for round in 0..200 {
+        pool.reset();
+        for k in 0..128u8 {
+            pool.note_on(k, k as i64, 1.0, flat(), 1.0 / 128.0);
+        }
+        pool.render(&source[..], InterpolationQuality::Sinc, &mut out);
+        let started = std::time::Instant::now();
+        for chord in 1..3i64 {
+            for k in 0..128u8 {
+                let id = chord * 1_000 + k as i64;
+                pool.note_on_slice(k, id, 1.0, flat(), 0.5, span(round as f64, Some(9e4), 96));
+            }
+        }
+        note_ons.push(started.elapsed().as_secs_f64() * 1e6);
+        pool.render(&source[..], InterpolationQuality::Sinc, &mut out);
+        times.push(started.elapsed().as_secs_f64() * 1e6);
+        std::hint::black_box(&out);
+    }
+    times.sort_by(f64::total_cmp);
+    note_ons.sort_by(f64::total_cmp);
+    println!(
+        "[bench] three 128-note chords on one frame, sinc, fading steals: median {:.1} us, \
+         worst {:.1} us (256 note-ons and one 256-frame block of 256 voices); the note-ons \
+         alone: median {:.1} us, worst {:.1} us",
+        times[times.len() / 2],
+        times[times.len() - 1],
+        note_ons[note_ons.len() / 2],
+        note_ons[note_ons.len() - 1]
+    );
+}

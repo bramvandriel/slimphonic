@@ -9,10 +9,14 @@
 //! Export, built on the same [`SincKernel`] the take drift correction uses.
 
 pub mod batch;
+#[cfg(test)]
+mod bench;
 mod keep_tempo;
 #[cfg(test)]
 mod keep_tempo_tests;
 mod sinc_kernel;
+#[cfg(test)]
+mod voice_end_tests;
 
 pub use batch::{convert, output_len, SampleRateConverter};
 pub use keep_tempo::{
@@ -611,6 +615,33 @@ pub struct Voice {
     filter: Option<VoiceFilter>,
     /// Keys-keep-tempo state; `None` for a tape-style voice.
     kt: Option<keep_tempo::KeepTempoVoice>,
+    /// Where the voice stops before the source does (a slice's end); `None` plays on.
+    end: Option<VoiceEnd>,
+    /// Whether a block has rendered it: a fading steal removes a voice nobody heard yet
+    /// outright, since cutting nothing is silent and keeps its room for the new voice.
+    heard: bool,
+}
+
+/// A voice's own end: silent at `frame` (a source frame), its level falling linearly to 0 over
+/// the last `fade` output frames before it. The ramp follows the playhead's distance to the
+/// end, so a retune or a retime keeps it landing on the end frame.
+#[derive(Clone, Copy, Debug)]
+struct VoiceEnd {
+    frame: f64,
+    fade: u32,
+}
+
+impl VoiceEnd {
+    /// The source frames the fade covers at `ratio`.
+    fn fade_span(&self, ratio: f32) -> f64 {
+        self.fade as f64 * ratio as f64
+    }
+
+    /// The level at `playhead`: 1 before the fade, 0 at the end.
+    #[inline]
+    fn gain(&self, playhead: f64, ratio: f32) -> f32 {
+        ((self.frame - playhead) / self.fade_span(ratio)).clamp(0.0, 1.0) as f32
+    }
 }
 
 impl Voice {
@@ -643,6 +674,8 @@ impl Voice {
             wait_frames: 0,
             filter: None,
             kt: None,
+            end: None,
+            heard: false,
         }
     }
 
@@ -688,9 +721,29 @@ impl Voice {
         g
     }
 
+    /// [`Self::fade_gain`] times the end's ramp, for a voice read at its playhead (a
+    /// keep-tempo voice has no end). Without an end the same value, bit for bit.
+    #[inline]
+    fn frame_gain(&mut self) -> f32 {
+        let fade = self.fade_gain();
+        match self.end {
+            Some(end) => fade * end.gain(self.playhead, self.ratio()),
+            None => fade,
+        }
+    }
+
     /// Whether a fade-out is ending the voice.
     pub fn is_fading_out(&self) -> bool {
         self.fade_out_len > 0
+    }
+
+    /// Whether the voice is on its way out: a fade-out, or the fade before its end. What a
+    /// fading steal and its limit do not count.
+    fn is_ending(&self) -> bool {
+        self.is_fading_out()
+            || self
+                .end
+                .is_some_and(|end| end.frame - self.playhead < end.fade_span(self.ratio()))
     }
 
     fn faded_out(&self) -> bool {
@@ -703,6 +756,12 @@ impl Voice {
     }
 
     pub fn is_finished(&self, source_len: usize) -> bool {
+        self.played_out(source_len) || self.past_end()
+    }
+
+    /// Finished by the envelope, a fade-out or the source, whatever its own end.
+    #[inline]
+    fn played_out(&self, source_len: usize) -> bool {
         match &self.kt {
             // The source ending is not the end: its tail is still in the stretcher.
             Some(kt) => self.envelope.is_finished() || kt.drain == Some(0) || self.faded_out(),
@@ -712,6 +771,13 @@ impl Voice {
                     || self.faded_out()
             }
         }
+    }
+
+    /// At or past its own end (only [`VoicePool::note_on_slice`] gives one, never to a
+    /// keep-tempo voice).
+    #[inline]
+    fn past_end(&self) -> bool {
+        self.end.is_some_and(|end| self.playhead >= end.frame)
     }
 
     /// The raw playhead in source frames, for a GUI playhead marker.
@@ -789,7 +855,7 @@ impl Voice {
                 Some(filter) => filter.process(raw, 0.0).0,
                 None => raw,
             };
-            *slot += raw * self.envelope.advance() * self.gain * self.fade_gain();
+            *slot += raw * self.envelope.advance() * self.gain * self.frame_gain();
             self.playhead += self.ratio() as f64;
         }
     }
@@ -820,7 +886,7 @@ impl Voice {
                 Some(filter) => filter.process(raw_l, raw_r),
                 None => (raw_l, raw_r),
             };
-            let env = self.envelope.advance() * self.fade_gain();
+            let env = self.envelope.advance() * self.frame_gain();
             out_l[i] += raw_l * env * self.gain * self.pan_gains.0;
             out_r[i] += raw_r * env * self.gain * self.pan_gains.1;
             self.playhead += self.ratio() as f64;
@@ -936,10 +1002,32 @@ impl VoiceFilter {
 /// The fade-in a retimed voice gets.
 const RETIME_FADE_SECS: f32 = 0.005;
 
+/// What a slice's note-on sets beyond [`VoicePool::note_on_at`], so one call starts the
+/// voice whole, with no search for it afterwards.
+#[derive(Clone, Copy, Debug)]
+pub struct VoiceSpan {
+    /// The source frame the playhead starts at.
+    pub start_frame: f64,
+    /// The source frame the voice is silent at and ends; `None` plays on to the source's end.
+    pub end_frame: Option<f64>,
+    /// Output frames of the fade down to `end_frame` (at least 1).
+    pub end_fade_frames: usize,
+    /// Output frames of the ramp up from silence at the start; 0 is none.
+    pub fade_in_frames: usize,
+    /// The note's own tuning as a ratio on top of the trigger's, as [`VoicePool::tune_newest`].
+    pub tune: f32,
+}
+
 /// Fixed-capacity polyphony with oldest-voice stealing.
 pub struct VoicePool {
     voices: Vec<Voice>,
+    /// How many voices may sound at once.
     capacity: usize,
+    /// The highest `capacity` may go: the polyphony the pool was built for.
+    limit_max: usize,
+    /// Output frames a steal or a lowered limit fades a voice over; `None` cuts, as a pool
+    /// always did.
+    fading_steals: Option<usize>,
     sample_rate: f32,
     next_age: u64,
     sinc_bank: Option<Arc<SincBank>>,
@@ -949,14 +1037,43 @@ pub struct VoicePool {
 
 impl VoicePool {
     pub fn new(capacity: usize, sample_rate: f32) -> Self {
+        Self::with_storage(capacity, capacity, sample_rate)
+    }
+
+    /// A pool for `capacity` sounding voices with the storage for as many fading ones, so a
+    /// fading steal (see [`Self::set_fading_steals`]) has room and never cuts: at most the
+    /// active limit sounds, and the fading voices add to that only for their fade's length.
+    /// Storage still fills when more than the limit's worth of heard voices are stolen within
+    /// one fade; then the oldest fading voice is cut (the fallback, see `make_room`).
+    pub fn with_fading_room(capacity: usize, sample_rate: f32) -> Self {
+        Self::with_storage(capacity, capacity.saturating_mul(2), sample_rate)
+    }
+
+    fn with_storage(capacity: usize, storage: usize, sample_rate: f32) -> Self {
+        let voices = Vec::with_capacity(storage);
+        // A plain pool may go up to all of its storage, as it always could.
+        let limit_max = if storage == capacity {
+            voices.capacity()
+        } else {
+            capacity
+        };
         Self {
-            voices: Vec::with_capacity(capacity),
+            voices,
             capacity,
+            limit_max,
+            fading_steals: None,
             sample_rate,
             next_age: 0,
             sinc_bank: None,
             kt: None,
         }
+    }
+
+    /// Whether a steal on a full pool and a lowered limit fade the oldest sounding voice over
+    /// `frames` output frames (`Some`) or cut the oldest voice (`None`, the default). A field
+    /// write, so a plugin may set it at any block start.
+    pub fn set_fading_steals(&mut self, frames: Option<usize>) {
+        self.fading_steals = frames;
     }
 
     /// The precomputed kernels Sinc voices read; without one they compute the kernel per
@@ -984,10 +1101,65 @@ impl VoicePool {
 
     /// Caps how many voices may sound at once, up to the capacity the pool
     /// was built with (so it never reallocates). Voices past the new limit
-    /// are stopped, oldest first.
+    /// are stopped, oldest first: cut, or with fading steals faded (only the
+    /// voices not already fading count then).
     pub fn set_active_limit(&mut self, limit: usize) {
-        self.capacity = limit.clamp(1, self.voices.capacity().max(1));
-        while self.voices.len() > self.capacity {
+        self.capacity = limit.clamp(1, self.limit_max.max(1));
+        match self.fading_steals {
+            None => {
+                while self.voices.len() > self.capacity {
+                    self.steal_oldest();
+                }
+            }
+            Some(frames) => {
+                // Each pass fades or removes one sounding voice: bounded by the storage.
+                while self.sounding_count() > self.capacity {
+                    self.fade_oldest_sounding(frames);
+                }
+            }
+        }
+    }
+
+    /// The voices not on their way out.
+    fn sounding_count(&self) -> usize {
+        self.voices.iter().filter(|v| !v.is_ending()).count()
+    }
+
+    /// Fades the oldest voice not already ending over `frames`, or removes it if no block has
+    /// rendered it yet.
+    fn fade_oldest_sounding(&mut self, frames: usize) {
+        let oldest = (self.voices.iter().enumerate())
+            .filter(|(_, v)| !v.is_ending())
+            .min_by_key(|(_, v)| v.age)
+            .map(|(i, _)| i);
+        let Some(i) = oldest else {
+            return;
+        };
+        if self.voices[i].heard {
+            self.voices[i].fade_out(frames);
+        } else {
+            let voice = self.voices.remove(i);
+            Self::recycle(&mut self.kt, voice);
+        }
+    }
+
+    /// Makes room for one more voice. Each step is one pass over the voices, so a block of
+    /// many note-ons costs O(voices) per note-on.
+    fn make_room(&mut self) {
+        let Some(frames) = self.fading_steals else {
+            if self.voices.len() >= self.capacity {
+                self.steal_oldest();
+            }
+            return;
+        };
+        if self.sounding_count() >= self.capacity {
+            self.fade_oldest_sounding(frames);
+        }
+        // The fallback when the storage is full anyway (a pool without fading room, or more
+        // than the limit's worth of heard voices stolen within one fade): the oldest fading
+        // voice is cut, the furthest down its fade; if none fades, the oldest.
+        if self.voices.len() >= self.voices.capacity() && !self.steal_oldest_where(Voice::is_ending)
+        {
             self.steal_oldest();
         }
     }
@@ -1026,6 +1198,11 @@ impl VoicePool {
             v.release_ahead = v.release_ahead.map(|d| d * slope);
             if let Some(kt) = v.kt.as_mut() {
                 kt.lag *= slope;
+            }
+            // The same map: an end the map puts at or behind the playhead ends the voice at
+            // the next render, at the silent first frame of the fade-in below.
+            if let Some(end) = v.end.as_mut() {
+                end.frame = map(resolve(end.frame, None));
             }
             // A stretcher's own windowing hides the jump.
             if !v.is_stretching() {
@@ -1068,12 +1245,60 @@ impl VoicePool {
         start_frame: f64,
         gain: f32,
     ) {
-        if self.voices.len() >= self.capacity {
-            self.steal_oldest();
+        self.push_voice(
+            note,
+            note_id,
+            playback_ratio,
+            envelope_params,
+            start_frame,
+            gain,
+        );
+    }
+
+    /// A slice's note-on: [`Self::note_on_at`] with `span`'s end, fade-in and tuning set on the
+    /// new voice in the same call.
+    pub fn note_on_slice(
+        &mut self,
+        note: u8,
+        note_id: i64,
+        playback_ratio: f32,
+        envelope_params: AdsrParams,
+        gain: f32,
+        span: VoiceSpan,
+    ) {
+        let voice = self.push_voice(
+            note,
+            note_id,
+            playback_ratio,
+            envelope_params,
+            span.start_frame,
+            gain,
+        );
+        voice.end = span.end_frame.map(|frame| VoiceEnd {
+            frame,
+            fade: span.end_fade_frames.clamp(1, u32::MAX as usize) as u32,
+        });
+        if span.fade_in_frames > 0 {
+            voice.fade_in(span.fade_in_frames);
         }
+        voice.tune_factor = span.tune.max(0.0);
+    }
+
+    /// Makes room, then starts a voice; returns it.
+    fn push_voice(
+        &mut self,
+        note: u8,
+        note_id: i64,
+        playback_ratio: f32,
+        envelope_params: AdsrParams,
+        start_frame: f64,
+        gain: f32,
+    ) -> &mut Voice {
+        self.make_room();
         let envelope = AdsrEnvelope::new(envelope_params, self.sample_rate);
         let age = self.next_age;
         self.next_age += 1;
+        let at = self.voices.len();
         self.voices.push(Voice::new(
             note,
             note_id,
@@ -1083,6 +1308,7 @@ impl VoicePool {
             start_frame,
             gain,
         ));
+        &mut self.voices[at]
     }
 
     /// The newest voice of `note` plays at `factor` times its trigger's ratio, replacing any
@@ -1173,8 +1399,20 @@ impl VoicePool {
     /// ends it: an exclusive group's silencing without a click. No
     /// allocation.
     pub fn fade_out(&mut self, note: u8, frames: usize) {
+        self.fade_out_where(|n, _| n == note, frames);
+    }
+
+    /// Fades every voice out over `frames` output frames, then ends it (a Mono slice's cut).
+    pub fn fade_out_all(&mut self, frames: usize) {
+        self.fade_out_where(|_, _| true, frames);
+    }
+
+    /// Fades every voice whose `(note, note_id)` `pick` accepts out over `frames` output
+    /// frames, then ends it: a wildcard note-off or a host's choke without a click. A voice
+    /// already fading keeps the shorter fade ([`Voice::fade_out`]). No allocation.
+    pub fn fade_out_where(&mut self, pick: impl Fn(u8, i64) -> bool, frames: usize) {
         for voice in &mut self.voices {
-            if voice.note == note {
+            if pick(voice.note, voice.note_id) {
                 voice.fade_out(frames);
             }
         }
@@ -1192,11 +1430,7 @@ impl VoicePool {
     /// Fades the voices of `note` whose id `pick` accepts out over `frames`
     /// output frames, then ends them (a voice limit's steal). No allocation.
     pub fn fade_out_ids(&mut self, note: u8, pick: impl Fn(i64) -> bool, frames: usize) {
-        for voice in &mut self.voices {
-            if voice.note == note && pick(voice.note_id) {
-                voice.fade_out(frames);
-            }
-        }
+        self.fade_out_where(|n, id| n == note && pick(id), frames);
     }
 
     /// Immediately removes every voice matching `note`, no release tail:
@@ -1275,12 +1509,13 @@ impl VoicePool {
     }
 
     /// Drops the voices that finished, appending each one's
-    /// `(note, note_id)` to `finished` if given. Never allocates for the
-    /// pool itself; `finished` grows only past its capacity.
+    /// `(note, note_id)` to `finished` if given, and marks the others heard
+    /// (every render ends here). Never allocates for the pool itself;
+    /// `finished` grows only past its capacity.
     fn drop_finished(&mut self, source_len: usize, mut finished: Option<&mut Vec<(u8, i64)>>) {
         let mut i = 0;
         while i < self.voices.len() {
-            let v = &self.voices[i];
+            let v = &mut self.voices[i];
             if v.is_finished(source_len) {
                 if let Some(finished) = finished.as_mut() {
                     finished.push((v.note, v.note_id));
@@ -1288,6 +1523,7 @@ impl VoicePool {
                 let voice = self.voices.remove(i);
                 Self::recycle(&mut self.kt, voice);
             } else {
+                v.heard = true;
                 i += 1;
             }
         }
