@@ -1181,14 +1181,21 @@ impl VoicePool {
     /// Moves every voice to the same musical place in a re-timed source.
     /// `resolve(raw frame, release anchor)` turns a raw playhead or anchor
     /// (a looping voice's runs past the end) into the frame the source
-    /// really reads; `map` then takes that frame of the old source to the
-    /// new one. A voice's anchor resolves without one. Each voice fades in
+    /// really reads; `map(frame, here)` then takes that frame of the old source to the
+    /// new one, `here` being the voice's own resolved playhead, so a source made of regions
+    /// that map apart (a sample and its mirror) maps a voice's anchor and end by the region
+    /// its playhead is in. A voice's anchor resolves without one. Each voice fades in
     /// over 5 ms to hide the jump (a stretched one does not: its stretcher windows it).
     /// No allocation.
-    pub fn retime(&mut self, resolve: impl Fn(f64, Option<i64>) -> f64, map: impl Fn(f64) -> f64) {
+    pub fn retime(
+        &mut self,
+        resolve: impl Fn(f64, Option<i64>) -> f64,
+        map: impl Fn(f64, f64) -> f64,
+    ) {
         let fade = (RETIME_FADE_SECS * self.sample_rate).round() as usize;
         for v in &mut self.voices {
             let here = resolve(v.playhead, v.release_started_at);
+            let map = |frame: f64| map(frame, here);
             // Distances ahead of the playhead stretch with the map.
             let slope = map(here + 1.0) - map(here);
             v.playhead = map(here);
@@ -1416,6 +1423,27 @@ impl VoicePool {
                 voice.fade_out(frames);
             }
         }
+    }
+
+    /// Whether any voice has its own end (a slice's, [`Self::note_on_slice`]).
+    pub fn any_voice_has_end(&self) -> bool {
+        self.voices.iter().any(|v| v.end.is_some())
+    }
+
+    /// The voices with their own end whose playhead is at or past `frame`: those not fading
+    /// out yet fade over `frames` output frames, a running fade is kept. Whether there are any,
+    /// so a caller can keep their source alive until they are gone. No allocation.
+    pub fn fade_out_ends_from(&mut self, frame: f64, frames: usize) -> bool {
+        let mut any = false;
+        for voice in &mut self.voices {
+            if voice.end.is_some() && voice.playhead >= frame {
+                any = true;
+                if !voice.is_fading_out() {
+                    voice.fade_out(frames);
+                }
+            }
+        }
+        any
     }
 
     /// The caller's ids (`note_on`'s `note_id`) of `note`'s voices that are
@@ -1843,7 +1871,7 @@ mod tests {
         pool.note_on_at(60, 0, 1.0, sustained_params(), 100.0, 1.0);
         pool.note_on_at(62, 1, 1.0, sustained_params(), 40.0, 1.0);
         pool.note_off(62, false);
-        pool.retime(|f, _| f, |f| f * 0.5);
+        pool.retime(|f, _| f, |f, _| f * 0.5);
         let heads: Vec<(f64, Option<i64>)> = pool
             .voices
             .iter()
@@ -1857,7 +1885,7 @@ mod tests {
         let mut pool = VoicePool::new(1, 1000.0);
         pool.note_on_at(60, 0, 1.0, sustained_params(), 250.0, 1.0);
         // The source loops over 0..100: raw 250 reads frame 50.
-        pool.retime(|f, _| f.rem_euclid(100.0), |f| f * 2.0);
+        pool.retime(|f, _| f.rem_euclid(100.0), |f, _| f * 2.0);
         assert_eq!(pool.voices[0].playhead(), 100.0);
     }
 
@@ -1866,7 +1894,7 @@ mod tests {
         let source = [1.0f32; 2000];
         let mut pool = VoicePool::new(1, 1000.0);
         pool.note_on_at(60, 0, 1.0, sustained_params(), 0.0, 1.0);
-        pool.retime(|f, _| f, |f| f + 10.0);
+        pool.retime(|f, _| f, |f, _| f + 10.0);
         let mut out = vec![0.0f32; 10];
         pool.render(&source[..], InterpolationQuality::None, &mut out);
         // 5 ms at 1 kHz is 5 frames: 0, .2, .4, .6, .8, then full.

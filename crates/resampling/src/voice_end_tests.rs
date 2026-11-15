@@ -87,7 +87,7 @@ fn old_feature_render(quality: InterpolationQuality, bank: bool, stereo: bool) -
             }
             40 => pool.fade_out(72, 100),
             55 => pool.set_active_limit(3),
-            60 => pool.retime(|f, _| f, |f| f * 1.25 + 3.0),
+            60 => pool.retime(|f, _| f, |f, _| f * 1.25 + 3.0),
             70 => {
                 pool.set_active_limit(6);
                 pool.note_on_at(48, 30, 2.3, AdsrParams::default(), 10.0, 0.9);
@@ -267,7 +267,7 @@ fn retime_maps_a_voice_end_with_the_playhead() {
     let source = [1.0f32; 2_000];
     let mut pool = VoicePool::new(1, RATE);
     pool.note_on_slice(60, 0, 1.0, flat(), 1.0, span(100.0, Some(150.0), 1));
-    pool.retime(|f, _| f, |f| f * 2.0);
+    pool.retime(|f, _| f, |f, _| f * 2.0);
     let mut out = vec![0.0f32; 120];
     pool.render(&source[..], InterpolationQuality::None, &mut out);
     // Playhead 200, end 300: a hundred frames (the first silent, the retime's fade-in).
@@ -276,13 +276,63 @@ fn retime_maps_a_voice_end_with_the_playhead() {
     assert_eq!(pool.active_voice_count(), 0);
 }
 
+/// Two regions that map apart (the forward frames double, the mirror's move to 1000 on): a
+/// voice's end goes by the region its playhead is in, even an end on the border of the two.
+#[test]
+fn retime_maps_a_voice_end_by_the_region_of_its_playhead() {
+    let source = [1.0f32; 2_000];
+    let mut pool = VoicePool::new(2, RATE);
+    pool.note_on_slice(60, 0, 1.0, flat(), 1.0, span(50.0, Some(100.0), 1));
+    pool.note_on_slice(61, 1, 1.0, flat(), 1.0, span(150.0, Some(180.0), 1));
+    pool.retime(
+        |f, _| f,
+        |f, here| if here >= 100.0 { 1_000.0 + f } else { f * 2.0 },
+    );
+    // Forward: playhead 100, end 200 (by its own frame the end would go to 1100). Mirror:
+    // playhead 1150, end 1180.
+    let mut out = vec![0.0f32; 30];
+    pool.render(&source[..], InterpolationQuality::None, &mut out);
+    assert_eq!(
+        pool.active_voice_count(),
+        1,
+        "the mirror voice ended at 1180"
+    );
+    let mut out = vec![0.0f32; 70];
+    pool.render(&source[..], InterpolationQuality::None, &mut out);
+    assert_eq!(
+        pool.active_voice_count(),
+        0,
+        "the forward voice ended at 200"
+    );
+}
+
+#[test]
+fn fade_out_ends_from_fades_only_slice_voices_at_or_past_the_frame() {
+    let source = [1.0f32; 2_000];
+    let mut pool = VoicePool::new(3, RATE);
+    pool.note_on_slice(60, 0, 1.0, flat(), 1.0, span(50.0, Some(100.0), 1));
+    pool.note_on_slice(61, 1, 1.0, flat(), 1.0, span(150.0, Some(180.0), 1));
+    pool.note_on_at(62, 2, 1.0, flat(), 160.0, 1.0);
+    assert!(pool.any_voice_has_end());
+    assert!(pool.fade_out_ends_from(100.0, 4));
+    let mut out = vec![0.0f32; 40];
+    pool.render(&source[..], InterpolationQuality::None, &mut out);
+    // The mirror slice fades out in 4 frames; the forward slice and the plain voice play on.
+    assert_eq!(pool.active_voice_count(), 2);
+    assert!(
+        !pool.fade_out_ends_from(100.0, 4),
+        "none left past the frame"
+    );
+    assert!(pool.any_voice_has_end(), "the forward slice is left");
+}
+
 #[test]
 fn a_voice_whose_end_retime_puts_behind_its_playhead_ends_silently() {
     let source = [1.0f32; 2_000];
     let mut pool = VoicePool::new(1, RATE);
     pool.note_on_slice(60, 0, 1.0, flat(), 1.0, span(90.0, Some(100.0), 1));
     // A map that moves the end's region below the playhead's.
-    pool.retime(|f, _| f, |f| if f < 95.0 { f } else { f - 20.0 });
+    pool.retime(|f, _| f, |f, _| if f < 95.0 { f } else { f - 20.0 });
     let mut out = vec![0.0f32; 16];
     pool.render(&source[..], InterpolationQuality::None, &mut out);
     // Every retimed voice starts this render at 0 (its fade-in), so ending here adds no step.

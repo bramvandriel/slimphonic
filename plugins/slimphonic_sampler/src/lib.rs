@@ -263,6 +263,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             onsets: Mutex::new(Default::default()),
             #[cfg(test)]
             detector_runs: AtomicU64::new(0),
+            #[cfg(test)]
+            worker_builds: AtomicU64::new(0),
         }),
         worker_thread: OnceLock::new(),
         worker: Mutex::new(None),
@@ -635,6 +637,8 @@ mod handoff_tests;
 mod keep_tempo_tests;
 #[cfg(test)]
 mod loop_tests;
+#[cfg(test)]
+mod mirror_tests;
 #[cfg(test)]
 mod slice_listen_tests;
 #[cfg(test)]

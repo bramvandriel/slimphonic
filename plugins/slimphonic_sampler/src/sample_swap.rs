@@ -4,7 +4,7 @@
 //! nor the derive worker (`derive`) nor resolving (`slices`).
 
 use crate::derive::lock;
-use crate::derive::Derived;
+use crate::derive::{build_derived, DeriveRequest, Derived, RATIO_ONE};
 use crate::params::{Params, MAX_POLYPHONY};
 use crate::slices::PlayedSlices;
 use crate::{AudioState, Shared};
@@ -24,8 +24,8 @@ pub(crate) struct SamplerSwap {
     pub(crate) voice_pool: VoicePool,
     /// The new `AudioState::asset_generation`.
     pub(crate) generation: u64,
-    /// `None` on the way in; on the way back, the derived data built for
-    /// the replaced asset, freed with it on the main thread.
+    /// On the way in, a Slicer's mirrored build (`None` in Playback mode); on the way back,
+    /// the derived data built for the replaced asset, freed with it on the main thread.
     pub(crate) derived: Option<Box<Derived>>,
     /// The table resolved for this sample, so a note in the first block plays its slices; on
     /// the way back, the table it replaced.
@@ -123,6 +123,23 @@ impl Shared {
             self.derive.find_onsets(generation);
         }
         let slices = self.resolve_slices(generation, &asset);
+        // A Slicer has its mirror from its first block (and an export's), so a reversed slice
+        // is reversed from frame 0 (C3): unstretched, since the song's tempo is the audio
+        // thread's to know; a stretch is asked for at the first block's end as on any build.
+        let slicer_request = DeriveRequest {
+            generation,
+            toggles: self.params.edit_toggles(),
+            cutoff_hz: None,
+            ratio_q: RATIO_ONE,
+            keep_onsets: false,
+            slicer_mode: true,
+        };
+        // Unstretched, so never abandoned.
+        let derived = if self.params.slicer_mode() {
+            build_derived(slicer_request, &asset, &|| false).map(Box::new)
+        } else {
+            None
+        };
         #[cfg(test)]
         LIVE_SWAPS.fetch_add(1, Ordering::Relaxed);
         self.swap.offer(Box::new(SamplerSwap {
@@ -134,7 +151,7 @@ impl Shared {
                 self.params.keep_tempo_active(),
             ),
             generation,
-            derived: None,
+            derived,
             slices,
             superseded_slices: None,
         }));

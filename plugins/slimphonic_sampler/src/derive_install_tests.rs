@@ -29,6 +29,7 @@ fn request(generation: u64, normalize: bool) -> DeriveRequest {
         cutoff_hz: None,
         ratio_q: RATIO_ONE,
         keep_onsets: false,
+        slicer_mode: false,
     }
 }
 
@@ -99,6 +100,7 @@ fn padded_build(audio: &AudioState, params: &Params, asset_frames: usize) -> Box
             cutoff_hz: None,
             ratio_q: RATIO_ONE,
             keep_onsets: false,
+            slicer_mode: false,
         },
         asset: SampleAsset::new(raw.channels, raw.sample_rate, data),
         sample_frames: raw.frame_count(),

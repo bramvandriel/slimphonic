@@ -81,6 +81,8 @@ pub(crate) struct DeriveRequest {
     pub(crate) ratio_q: u32,
     /// Keep each onset's attack unstretched; `false` whenever not stretched.
     pub(crate) keep_onsets: bool,
+    /// Built in Slicer mode: the asset carries the mirror (C3), so a Mode change rebuilds.
+    pub(crate) slicer_mode: bool,
 }
 
 /// `DeriveRequest::ratio_q` for a ratio of 1, and the range a stretch
@@ -101,7 +103,9 @@ pub(crate) struct BandLimited {
 /// A finished build, handed to `process` through `DeriveShared::results`.
 pub(crate) struct Derived {
     pub(crate) request: DeriveRequest,
-    /// The edit-applied asset, caches computed.
+    /// The edit-applied asset, caches computed. Built in Slicer mode it is the sample (frames
+    /// `0..L`) followed by its mirror (`L..2L`, the same frames backwards), and so are the
+    /// band-limited copies: a reversed slice is an ordinary one played forward in the mirror.
     pub(crate) asset: SampleAsset,
     /// The sample's own length in frames (L), after edits and stretch: what every fraction of
     /// the sample becomes frames of, never `asset`'s length.
@@ -110,6 +114,43 @@ pub(crate) struct Derived {
     /// Where the unstretched frames landed in `asset`; `None` when not
     /// stretched.
     pub(crate) map: Option<TimeMap>,
+}
+
+impl Derived {
+    /// Whether `asset` carries the mirror: every build made in Slicer mode, none other.
+    pub(crate) fn mirrored(&self) -> bool {
+        self.request.slicer_mode
+    }
+}
+
+/// `asset` followed by its frames backwards, as a new asset with no edits: the mirror
+/// appended. Made after edits, stretch and band-limiting, which never see the mirror.
+pub(crate) fn with_mirror(asset: &SampleAsset) -> SampleAsset {
+    let channels = usize::from(asset.channels.max(1));
+    let forward = asset.raw_data();
+    let mut data = Vec::with_capacity(forward.len() * 2);
+    data.extend_from_slice(forward);
+    for frame in forward.chunks_exact(channels).rev() {
+        data.extend_from_slice(frame);
+    }
+    #[cfg(test)]
+    LIVE_MIRRORS.fetch_add(1, Ordering::Relaxed);
+    SampleAsset::new(asset.channels, asset.sample_rate, data)
+}
+
+/// Mirrored assets alive (each band copy counts), so a test can prove they are freed.
+#[cfg(test)]
+pub(crate) static LIVE_MIRRORS: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(test)]
+impl Drop for Derived {
+    fn drop(&mut self) {
+        if self.mirrored() {
+            let assets = 1 + if self.band.is_some() { 2 } else { 0 };
+            LIVE_MIRRORS.fetch_sub(assets, Ordering::Relaxed);
+        }
+    }
 }
 
 pub(crate) fn build_band_limited_asset(
@@ -165,12 +206,15 @@ pub(crate) fn build_derived(
         let stretched = stretch_offline(&input, ratio, &onsets, newer_request_waiting)?;
         asset = SampleAsset::new(asset.channels, asset.sample_rate, stretched.samples);
         map = Some(stretched.map);
-    } else if !asset.edits_are_identity() {
+    } else if !asset.edits_are_identity() || request.slicer_mode {
         // The installed asset reads raw: the audio thread's interpolators then take the
-        // contiguous fast path instead of applying the edits per sample.
+        // contiguous fast path instead of applying the edits per sample. A mirror is made of
+        // the baked frames.
         asset = SampleAsset::new(asset.channels, asset.sample_rate, bake_edits(&asset));
     }
-    let band = request.cutoff_hz.map(|cutoff_hz| {
+    // The filters are causal: each copy is filtered forward, then mirrored, never the
+    // mirrored buffer filtered.
+    let mut band = request.cutoff_hz.map(|cutoff_hz| {
         let right = if asset.channels >= 2 { 1 } else { 0 };
         let rate = asset.sample_rate as f32;
         BandLimited {
@@ -179,9 +223,17 @@ pub(crate) fn build_derived(
             right: build_band_limited_asset(&asset, right, cutoff_hz, rate),
         }
     });
+    let sample_frames = asset.frame_count();
+    if request.slicer_mode {
+        asset = with_mirror(&asset);
+        if let Some(band) = band.as_mut() {
+            band.left = with_mirror(&band.left);
+            band.right = with_mirror(&band.right);
+        }
+    }
     Some(Derived {
         request,
-        sample_frames: asset.frame_count(),
+        sample_frames,
         asset,
         band,
         map,
@@ -219,6 +271,9 @@ pub(crate) struct DeriveShared {
     /// Detector runs, so a test can tell whether a load paid for one.
     #[cfg(test)]
     pub(crate) detector_runs: AtomicU64,
+    /// Builds the worker started, so a test can tell an edit started none.
+    #[cfg(test)]
+    pub(crate) worker_builds: AtomicU64,
 }
 
 /// The ranked onsets of one generation of the raw sample, and the generation the worker is
@@ -329,6 +384,8 @@ pub(crate) fn derive_worker(shared: Arc<DeriveShared>, host: WorkerHost) {
         match source {
             Some((generation, asset)) if generation == request.generation => {
                 let waiting = || lock(&shared.request).is_some();
+                #[cfg(test)]
+                shared.worker_builds.fetch_add(1, Ordering::Relaxed);
                 if let Some(derived) = build_derived(request, &asset, &waiting) {
                     shared.results.offer(Box::new(derived));
                 }

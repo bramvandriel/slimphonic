@@ -1,6 +1,7 @@
 //! A listening file for Bram (run by hand): a break sliced by Onsets through the real plugin
 //! code, played slice by slice, rearranged, and at 1.3 times its tempo with and without
-//! Stretch, in Mono and in Poly, written to `~/.cache/slimphonic/live/slicer-listen/`.
+//! Stretch, in Mono and in Poly, and in order with two slices reversed, written to
+//! `~/.cache/slimphonic/live/slicer-listen/`.
 //!
 //! `SLIMPHONIC_SLICER_BREAK=<a WAV of two bars at 120 BPM> cargo test --quiet slicer_listening
 //! -- --ignored --nocapture`; without it a synthesised two-bar break of kick, snare and hats.
@@ -8,7 +9,7 @@
 use super::*;
 use crate::handoff_tests::{shaped_pcm, state_with_path};
 use crate::slice_play_tests::{audio_of, render};
-use crate::slices_tests::slices_ext;
+use crate::slices_tests::{get_settings, set_settings, slices_ext};
 use clap_test_host::TestPlugin;
 use clap_test_host::TimedEvent::{self, On};
 use std::time::{Duration, Instant};
@@ -69,6 +70,8 @@ fn sliced_break(params: &[(u32, f64)]) -> TestPlugin {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!slices(&plugin).1, "the onsets were found");
+    // Onsets found at the load leave the loop above unrun: a block installs the sample.
+    render(&plugin, 1, |_| vec![]);
     plugin
 }
 
@@ -92,6 +95,37 @@ fn slices(plugin: &TestPlugin) -> (Vec<(f32, i16)>, bool) {
         .map(|s| (s.start, s.key as i16))
         .collect();
     (list, info.provisional)
+}
+
+/// Reverses the slices numbered `which` (from 0) through the slices extension.
+fn reverse_slices(plugin: &TestPlugin, which: &[usize]) {
+    let ext = slices_ext(plugin);
+    let mut info = ClapSamplerSlicesInfo::default();
+    let mut out = [ClapSamplerSlice::default(); CLAP_SAMPLER_MAX_SLICES as usize];
+    // SAFETY: `out` holds the capacity passed.
+    assert!(unsafe {
+        (ext.get_slices)(
+            plugin.ptr(),
+            &mut info,
+            out.as_mut_ptr(),
+            CLAP_SAMPLER_MAX_SLICES,
+        )
+    });
+    let mut table = sample_asset::SliceTable::from_bytes(&get_settings(plugin)).0;
+    for &i in which {
+        let s = out[i];
+        let slice = sample_asset::Slice {
+            start: s.point,
+            end: s.end,
+            key: u8::try_from(s.key).ok(),
+            gain_db: s.gain_db,
+            pitch: s.pitch,
+            reverse: s.reverse,
+            manual: s.manual,
+        };
+        assert!(table.set_slice_reverse(&slice, true), "slice {i} reversed");
+    }
+    assert!(set_settings(plugin, &table.to_bytes()));
 }
 
 /// Slot `j` of the break plays slice `order(j)`, at the slot's time divided by `speed`.
@@ -185,5 +219,12 @@ fn slicer_listening_files() {
             write_wav(&path, &out);
             println!("{} ({} slices)", path.display(), slices(&plugin).0.len());
         }
+        // The second and fourth slices backwards, the rest forward, in order.
+        let plugin = sliced_break(&[(PARAM_SLICE_VOICES, voices)]);
+        reverse_slices(&plugin, &[1, 3]);
+        let out = play(&plugin, 1.0, |j| j);
+        let path = dir.join(format!("reversed-{voices_name}.wav"));
+        write_wav(&path, &out);
+        println!("{}", path.display());
     }
 }

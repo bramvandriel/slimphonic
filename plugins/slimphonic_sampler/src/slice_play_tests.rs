@@ -9,7 +9,7 @@ use clap_test_host::{EventList, TestPlugin, TimedEvent};
 use sample_asset::{SliceMethod, SliceTable, SLICE_FADE_OUT_SECS};
 
 /// Stereo noise, the same every run: left and right differ.
-fn noise_pcm(frames: u32) -> Vec<u8> {
+pub(crate) fn noise_pcm(frames: u32) -> Vec<u8> {
     let mut bytes = frames.to_le_bytes().to_vec();
     let mut seed = 0x2468_ace1u32;
     for _ in 0..frames * 2 {
@@ -21,7 +21,7 @@ fn noise_pcm(frames: u32) -> Vec<u8> {
 }
 
 /// A Sampler holding `pcm` with `params` set, installed by two silent blocks.
-fn sampler(pcm: &[u8], params: &[(u32, f64)]) -> TestPlugin {
+pub(crate) fn sampler(pcm: &[u8], params: &[(u32, f64)]) -> TestPlugin {
     let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
     plugin.flush_values(params);
     assert!(plugin.load(pcm));
@@ -59,7 +59,12 @@ fn hash(samples: &[f32]) -> u64 {
 /// Cubic only keys at or below the root (band copies arrive from a worker at a time that
 /// varies), on Sinc keys above it too.
 fn playback_hash(interpolation: f64, keys: [i16; 4]) -> u64 {
-    let plugin = sampler(
+    playback_render_hash(&playback_sampler(interpolation), keys)
+}
+
+/// The Sampler `playback_hash` renders with.
+pub(crate) fn playback_sampler(interpolation: f64) -> TestPlugin {
+    sampler(
         &noise_pcm(24_000),
         &[
             (PARAM_INTERP_QUALITY, interpolation),
@@ -74,8 +79,12 @@ fn playback_hash(interpolation: f64, keys: [i16; 4]) -> u64 {
             (PARAM_PLAY_END, 0.9),
             (PARAM_START_DELAY, 1.0),
         ],
-    );
-    let (l, r) = render(&plugin, 120, |block| match block {
+    )
+}
+
+/// `playback_hash`'s render of `plugin`.
+pub(crate) fn playback_render_hash(plugin: &TestPlugin, keys: [i16; 4]) -> u64 {
+    let (l, r) = render(plugin, 120, |block| match block {
         0 => vec![On(10, keys[0], 0.9), On(100, keys[1], 0.5)],
         3 => vec![On(7, keys[2], 0.7), On(200, keys[3], 1.0)],
         8 => vec![Off(30, keys[0]), Off(31, keys[1])],
@@ -138,11 +147,11 @@ pub(crate) fn level_pcm() -> Vec<u8> {
 }
 
 /// A rising ramp from 0.1 to 0.9 over a second.
-fn ramp_at(frame: u32) -> f32 {
+pub(crate) fn ramp_at(frame: u32) -> f32 {
     0.1 + 0.8 * frame as f32 / 48_000.0
 }
 
-fn ramp_pcm() -> Vec<u8> {
+pub(crate) fn ramp_pcm() -> Vec<u8> {
     shaped_pcm(48_000, ramp_at)
 }
 

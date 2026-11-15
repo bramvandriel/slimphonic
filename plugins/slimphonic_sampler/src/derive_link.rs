@@ -8,24 +8,52 @@ use crate::derive::{
 use crate::params::Params;
 use crate::{AudioState, Shared};
 use resampling::{anti_alias_cutoff_hz, InterpolationQuality};
-use sample_asset::LoopedSampleSource;
+use sample_asset::{LoopedSampleSource, SLICE_FADE_OUT_SECS};
 use std::sync::TryLockError;
 #[cfg(test)]
 use {crate::derive::INSTALLED_BUILDS, std::sync::atomic::Ordering};
 
 impl AudioState {
     /// What `process` renders with now: the edit toggles, the band-limit
-    /// cutoff, the stretch ratio and whether it keeps onsets.
-    pub(crate) fn current_key(&self) -> (EditToggles, Option<f32>, u32, bool) {
+    /// cutoff, the stretch ratio, whether it keeps onsets and whether it carries the mirror.
+    pub(crate) fn current_key(&self) -> (EditToggles, Option<f32>, u32, bool, bool) {
         match &self.derived {
             Some(d) => (
                 d.request.toggles,
                 d.band.as_ref().map(|b| b.cutoff_hz),
                 d.request.ratio_q,
                 d.request.keep_onsets,
+                d.mirrored(),
             ),
-            None => (EditToggles::of(&self.asset.edits), None, RATIO_ONE, false),
+            None => (
+                EditToggles::of(&self.asset.edits),
+                None,
+                RATIO_ONE,
+                false,
+                false,
+            ),
         }
+    }
+
+    /// Whether the installed build carries the mirror.
+    pub(crate) fn has_mirror(&self) -> bool {
+        self.derived.as_ref().is_some_and(|d| d.mirrored())
+    }
+
+    /// Back in Playback mode, a build without the mirror waits while a slice voice still
+    /// plays in the mirror (each has been fading since the Mode change; one that is not gets
+    /// the slice fade-out), so no voice reads past the new asset: the old build is retired
+    /// only once they are gone.
+    fn mirror_still_playing(&mut self) -> bool {
+        let (Some(installed), Some(wanted)) = (&self.derived, self.requested) else {
+            return false;
+        };
+        if !installed.mirrored() || wanted.slicer_mode {
+            return false;
+        }
+        let from = installed.sample_frames as f64;
+        let frames = self.fade_frames(SLICE_FADE_OUT_SECS);
+        self.voice_pool.fade_out_ends_from(from, frames)
     }
 
     /// The stretch ratio the params and the song tempo call for, in
@@ -47,6 +75,9 @@ impl Shared {
     /// the one last asked for, for the installed asset; otherwise hands it
     /// straight back, unused. No allocation, no free.
     pub(crate) fn install_derived(&self, audio: &mut AudioState) {
+        if audio.mirror_still_playing() {
+            return;
+        }
         let results = &self.derive.results;
         let Some(new) = results.take() else {
             return;
@@ -60,10 +91,14 @@ impl Shared {
                 audio.installed_builds += 1;
             }
             // A voice already sounding keeps its musical place in the new
-            // length: old frame to unstretched frame to new frame.
+            // length: old frame to unstretched frame to new frame. A voice in the mirror
+            // (only ever onto a build with one, see `mirror_still_playing`) keeps its place
+            // there: frame f is the sample's 2L - f.
             let old_map = audio.derived.as_ref().and_then(|d| d.map.as_ref());
-            if audio.sample_frames() != new.sample_frames || old_map != new.map.as_ref() {
+            let (old_len, new_len) = (audio.sample_frames() as f64, new.sample_frames as f64);
+            if old_len != new_len || old_map != new.map.as_ref() {
                 let new_map = new.map.as_ref();
+                let old_mirror = audio.has_mirror();
                 let loop_settings = audio.loop_settings(&self.params);
                 let looped = LoopedSampleSource {
                     asset: audio.derived.as_ref().map_or(&*audio.asset, |d| &d.asset),
@@ -72,9 +107,16 @@ impl Shared {
                 };
                 audio.voice_pool.retime(
                     |raw, anchor| looped.wrapped_index(raw.round() as i64, anchor) as f64,
-                    |frame| {
-                        let unstretched = old_map.map_or(frame, |m| m.unmap_frame(frame));
-                        new_map.map_or(unstretched, |m| m.map_frame(unstretched))
+                    |frame, here| {
+                        let forward = |frame: f64| {
+                            let unstretched = old_map.map_or(frame, |m| m.unmap_frame(frame));
+                            new_map.map_or(unstretched, |m| m.map_frame(unstretched))
+                        };
+                        if old_mirror && here >= old_len {
+                            2.0 * new_len - forward(2.0 * old_len - frame)
+                        } else {
+                            forward(frame)
+                        }
                     },
                 );
             }
@@ -83,6 +125,10 @@ impl Shared {
             }
         } else {
             results.retire(new);
+        }
+        // The worker frees what was retired now, not at its next build: a mirror is large.
+        if let Some(worker) = self.worker_thread.get() {
+            worker.unpark();
         }
     }
 
@@ -93,7 +139,8 @@ impl Shared {
     /// stopping don't trigger a rebuild. A busy request slot retries next
     /// block.
     pub(crate) fn request_derive(&self, audio: &mut AudioState, quality: InterpolationQuality) {
-        let (have_toggles, have_cutoff, have_ratio, have_onsets) = audio.current_key();
+        let have = audio.current_key();
+        let have_cutoff = have.1;
         let needed_cutoff = if quality == InterpolationQuality::Cubic {
             audio
                 .voice_pool
@@ -112,9 +159,16 @@ impl Shared {
             cutoff_hz: needed_cutoff.or(have_cutoff),
             ratio_q,
             keep_onsets: ratio_q != RATIO_ONE && self.params.keep_onsets.get() >= 0.5,
+            slicer_mode: self.params.slicer_mode(),
         };
-        let have = (have_toggles, have_cutoff, have_ratio, have_onsets);
-        if (want.toggles, want.cutoff_hz, want.ratio_q, want.keep_onsets) == have {
+        let wanted = (
+            want.toggles,
+            want.cutoff_hz,
+            want.ratio_q,
+            want.keep_onsets,
+            want.slicer_mode,
+        );
+        if wanted == have {
             // Already rendering it; a build still in flight is now stale.
             audio.requested = None;
             return;

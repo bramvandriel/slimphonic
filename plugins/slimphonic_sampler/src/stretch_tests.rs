@@ -377,6 +377,7 @@ fn the_derived_asset_reads_raw() {
         cutoff_hz: None,
         ratio_q: RATIO_ONE,
         keep_onsets: false,
+        slicer_mode: false,
     };
     let derived = build_derived(request, &source, &|| false).unwrap();
     assert!(derived.asset.edits_are_identity());
@@ -405,6 +406,7 @@ fn a_stale_build_is_aborted() {
         cutoff_hz: None,
         ratio_q: 853,
         keep_onsets: false,
+        slicer_mode: false,
     };
     assert!(build_derived(request, &source, &|| true).is_none());
     assert!(build_derived(request, &source, &|| false).is_some());

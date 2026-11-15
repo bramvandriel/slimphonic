@@ -51,13 +51,26 @@ impl AudioState {
     }
 
     /// A slice's `(start, end)` in frames of the playing asset: its start, and its end (the
-    /// next slice's start) or, under Play Through, Play End.
+    /// next slice's start) or, under Play Through, Play End. A reversed slice `[a, b)` is the
+    /// ordinary span `[2L - b, 2L - a)` in the installed build's mirror (until it has one, the
+    /// slice plays forward); under Play Through it plays on backwards to Play Start.
     pub(crate) fn slice_span(&self, params: &Params, slice: &PlayedSlice) -> (f64, f64) {
         let frames = self.sample_frames();
         let frame =
             |p: f32| (f64::from(self.played_fraction(p.clamp(0.0, 1.0))) * frames as f64).round();
-        let end = if params.play_through.get() >= 0.5 {
-            self.markers(params).regions(frames).0.end as f64
+        let through = params.play_through.get() >= 0.5;
+        let play = || self.markers(params).regions(frames).0;
+        if slice.reverse && self.has_mirror() {
+            let mirror = |f: f64| 2.0 * frames as f64 - f;
+            let end = if through {
+                play().start as f64
+            } else {
+                frame(slice.start)
+            };
+            return (mirror(frame(slice.end)), mirror(end));
+        }
+        let end = if through {
+            play().end as f64
         } else {
             frame(slice.end)
         };
@@ -65,10 +78,12 @@ impl AudioState {
     }
 
     /// Loop settings and play region in real frames of the playing asset. In Slicer mode none:
-    /// no loop, no pool-wide play end; each slice voice carries its own end.
+    /// no loop, no pool-wide play end; each slice voice carries its own end. Back in Playback
+    /// mode the same while a slice voice still fades out (the Mode change's fade), so none is
+    /// cut at Play End or wrapped into the loop, the mirror's included.
     pub(crate) fn loop_settings(&self, params: &Params) -> LoopSettings {
         let frame_count = self.sample_frames();
-        if frame_count == 0 || params.slicer_mode() {
+        if frame_count == 0 || params.slicer_mode() || self.voice_pool.any_voice_has_end() {
             return LoopSettings::default();
         }
         let mode = loop_mode_from_param(params.loop_mode.get());

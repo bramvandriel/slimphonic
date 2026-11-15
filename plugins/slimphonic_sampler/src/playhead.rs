@@ -19,6 +19,7 @@ unsafe extern "C" fn sampler_playhead_get(
         if frame_count == 0 {
             return false;
         }
+        let asset_frames = inst.render_asset().frame_count();
         let loop_settings = inst.loop_settings(params);
         let source = LoopedSampleSource {
             asset: inst.render_asset(),
@@ -26,11 +27,18 @@ unsafe extern "C" fn sampler_playhead_get(
             loop_settings,
         };
         let wrapped = source.wrapped_index(raw_playhead.round() as i64, release_anchor);
-        if wrapped < 0 || wrapped as usize >= frame_count {
+        if wrapped < 0 || wrapped as usize >= asset_frames {
             // Past the sample's real end (an UntilRelease tail that's fully
             // played out) — no meaningful position to show.
             return false;
         }
+        // Only a mirror reaches past L: its frame f is the sample's 2L - f, so a reversed slice
+        // runs right to left over the frames the forward one covers.
+        let wrapped = if wrapped as usize >= frame_count {
+            2 * frame_count as i64 - wrapped
+        } else {
+            wrapped
+        };
         if out_position.is_null() {
             return false;
         }

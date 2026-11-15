@@ -122,7 +122,7 @@ fn a_retime_inside_the_lead_across_a_loop_wrap_releases_at_the_mapped_place() {
 
     // The source doubles in length; the playhead, wrapped on the way, lands at the mapped
     // frame and the anchor stays `ahead` frames (doubled) in front of it.
-    pool.retime(|raw, _| raw.rem_euclid(100.0), |f| f * 2.0);
+    pool.retime(|raw, _| raw.rem_euclid(100.0), |f, _| f * 2.0);
     let mapped = (head.rem_euclid(100.0) * 2.0).round();
     assert_eq!(pool.voices[0].playhead(), mapped);
     let after = UntilRelease { loop_len: 200 };
