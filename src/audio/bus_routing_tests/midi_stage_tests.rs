@@ -1614,6 +1614,151 @@ fn a_full_delay_line_drops_and_counts_and_allocates_nothing() {
     assert_eq!(dropouts.graph_buffer_miss.load(Ordering::Relaxed), 0);
 }
 
+/// What a line sends block by block from `start`, each event with the output frame it came
+/// out at, until it is empty.
+fn line_output(
+    line: &midi_stage::NoteDelayLine,
+    dropouts: &DropoutCounters,
+    mut block_start: u64,
+) -> Vec<(TapEvent, u64)> {
+    let mut sent = Vec::new();
+    while line.is_queued() {
+        let block = midi_stage::LineBlock {
+            start: block_start,
+            frames: BLOCK,
+            seeked: false,
+        };
+        line.pass(std::iter::empty(), 0, &block, dropouts, |e| {
+            sent.push((e, block_start + u64::from(e.offset_frames)))
+        });
+        block_start += BLOCK as u64;
+    }
+    sent
+}
+
+#[test]
+fn a_line_given_its_events_through_pass_with_at_one_delay_sends_what_pass_sends_and_answers_each_due(
+) {
+    let dropouts = DropoutCounters::default();
+    let events: Vec<TapEvent> = (0..40)
+        .map(|i| {
+            let kind = [TapKind::NoteOn, TapKind::NoteOff, TapKind::ControlChange][i % 3];
+            TapEvent::new(kind, 60 + (i % 5) as u8, 0, 90.0, (i * 6) as u32)
+        })
+        .collect();
+    let block = |start| midi_stage::LineBlock {
+        start,
+        frames: BLOCK,
+        seeked: false,
+    };
+    let (by_pass, by_pass_with) = (
+        midi_stage::NoteDelayLine::new(),
+        midi_stage::NoteDelayLine::new(),
+    );
+    let mut first = Vec::new();
+    by_pass.pass(events.iter().copied(), 300, &block(1000), &dropouts, |e| {
+        first.push(e)
+    });
+    let mut second = Vec::new();
+    let mut dues = Vec::new();
+    by_pass_with.pass_with(
+        &block(1000),
+        &dropouts,
+        |push| {
+            for &event in &events {
+                dues.push(push(event, 300));
+            }
+        },
+        |e| second.push(e),
+    );
+    assert_eq!(first, second, "the block itself");
+    let rest = line_output(&by_pass, &dropouts, 1000 + BLOCK as u64);
+    assert_eq!(
+        rest,
+        line_output(&by_pass_with, &dropouts, 1000 + BLOCK as u64),
+        "the blocks after"
+    );
+    // Every key's events keep their order and nothing waits behind another: each is due where
+    // it was asked to be, and comes out there.
+    let asked: Vec<_> = events
+        .iter()
+        .map(|e| Some(1300 + u64::from(e.offset_frames)))
+        .collect();
+    assert_eq!(dues, asked);
+    let came_out: Vec<_> = rest.iter().map(|&(_, frame)| Some(frame)).collect();
+    assert_eq!(came_out, asked);
+}
+
+#[test]
+fn pass_with_answers_the_frame_each_event_comes_out_at_a_pulled_one_later_and_a_refused_one_none() {
+    let line = midi_stage::NoteDelayLine::new();
+    let dropouts = DropoutCounters::default();
+    let block = midi_stage::LineBlock {
+        start: 0,
+        frames: BLOCK,
+        seeked: false,
+    };
+    let on = TapEvent::new(TapKind::NoteOn, 60, 0, 90.0, 10);
+    // Asked for frame 30, but its key's on is due at 610: it waits behind it.
+    let pulled = TapEvent::new(TapKind::NoteOff, 60, 0, 0.0, 20);
+    let other = TapEvent::new(TapKind::NoteOn, 64, 0, 90.0, 20);
+    let bend = TapEvent::new(TapKind::PitchBend, 0, 0, 9000.0, 40);
+    let mut dues = Vec::new();
+    let mut out = Vec::new();
+    line.pass_with(
+        &block,
+        &dropouts,
+        |push| {
+            for (event, delay) in [(on, 600), (pulled, 10), (other, 10), (bend, 0)] {
+                dues.push((event, push(event, delay)));
+            }
+        },
+        |e| out.push((e, u64::from(e.offset_frames))),
+    );
+    assert_eq!(
+        dues.iter().map(|&(_, due)| due).collect::<Vec<_>>(),
+        [Some(610), Some(610), Some(30), Some(40)]
+    );
+    out.extend(line_output(&line, &dropouts, BLOCK as u64));
+    let came_out: Vec<_> = out
+        .iter()
+        .map(|&(event, frame)| {
+            let pushed = dues
+                .iter()
+                .find(|(e, _)| (e.kind, e.key) == (event.kind, event.key))
+                .expect("a pushed event");
+            (pushed.1, Some(frame))
+        })
+        .collect();
+    assert!(
+        came_out.iter().all(|(due, frame)| due == frame),
+        "{came_out:?}"
+    );
+    assert_eq!(out.len(), 4);
+
+    // A full line refuses a note-on and answers none; it never comes out.
+    let full = midi_stage::NoteDelayLine::new();
+    let mut answers = Vec::new();
+    full.pass_with(
+        &block,
+        &dropouts,
+        |push| {
+            for i in 0..midi_stage::NOTE_DELAY_ROOM {
+                let event =
+                    TapEvent::new(TapKind::NoteOn, (i % 128) as u8, (i / 128) as u8, 90.0, 0);
+                answers.push(push(event, 10_000));
+            }
+        },
+        |_| {},
+    );
+    let refused = answers.iter().filter(|due| due.is_none()).count();
+    assert_eq!(refused, 256, "the room kept for releases");
+    assert_eq!(
+        answers.iter().flatten().count(),
+        line_output(&full, &dropouts, 0).len()
+    );
+}
+
 /// A MIDI effect's audio output is not heard: a slot writing a loud signal (a constant tone
 /// plus the held note's level) on a stereo, a mono or an eight-channel output port adds
 /// nothing to the track's audio, which is bit for bit a track without a chain playing the

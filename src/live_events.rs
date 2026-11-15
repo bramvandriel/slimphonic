@@ -74,6 +74,58 @@ impl LiveEvent {
             | LiveEvent::ControlChange { .. } => EventClass::Expression,
         }
     }
+
+    /// The event as the note log's `TapEvent` at `offset` with `flags`: the one shape the drain
+    /// hands on. A note-on of velocity 0 is the note-off it means (as `class` reads it).
+    pub fn tap(&self, offset: u32, flags: u8) -> crate::note_log::TapEvent {
+        use crate::note_log::{TapEvent, TapKind};
+        let (kind, key, channel, a) = match *self {
+            LiveEvent::NoteOn {
+                note,
+                velocity: 0,
+                channel,
+            }
+            | LiveEvent::NoteOff { note, channel } => (TapKind::NoteOff, note, channel, 0.0),
+            LiveEvent::NoteOn {
+                note,
+                velocity,
+                channel,
+            } => (TapKind::NoteOn, note, channel, f32::from(velocity)),
+            LiveEvent::NoteOffVelocity {
+                note,
+                velocity,
+                channel,
+            } => (TapKind::NoteOff, note, channel, f32::from(velocity)),
+            LiveEvent::NoteExpression {
+                note,
+                channel,
+                kind,
+                value,
+            } => (TapKind::Expression(kind), note, channel, value),
+            LiveEvent::PitchBend(value) => (TapKind::PitchBend, 0, 0, f32::from(value)),
+            LiveEvent::ControlChange { cc, value } => {
+                (TapKind::ControlChange, cc, 0, f32::from(value))
+            }
+        };
+        TapEvent {
+            flags,
+            ..TapEvent::new(kind, key, channel, a, offset)
+        }
+    }
+}
+
+impl LiveSource {
+    /// The `TapEvent` flags of an event from this source: played live, around the MIDI effects
+    /// when the source bypasses them.
+    pub fn tap_flags(&self) -> u8 {
+        use crate::note_log::TapEvent;
+        TapEvent::LIVE
+            | if self.bypass_midi_effects {
+                TapEvent::BYPASS
+            } else {
+                0
+            }
+    }
 }
 
 /// Who produced a live event, for the recorder. `device` 0 is "not

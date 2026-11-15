@@ -1507,57 +1507,28 @@ impl TrackHandle {
         while let Some((event, t_ns, source)) = self.live_events.pop_timed() {
             let offset = timing.offset(t_ns);
             capture.capture(event, source, self.id, offset);
-            if releases_only
-                && !matches!(
-                    event,
-                    LiveEvent::NoteOff { .. } | LiveEvent::NoteOffVelocity { .. }
-                )
-            {
+            let tap = event.tap(offset, source.tap_flags());
+            if releases_only && tap.kind != crate::note_log::TapKind::NoteOff {
                 continue;
             }
-            // A clip played alone whose "MIDI effects" box is off: around the chain.
-            let bypass = source.bypass_midi_effects;
-            if bypass {
-                instrument.set_event_flags(crate::note_log::TapEvent::BYPASS);
-            }
+            // The producer already latched `controller_override`, so the clip-bound lane stays
+            // quiet for the rest of the pass; forgetting its last send makes it re-assert once
+            // that ends.
             match event {
-                LiveEvent::NoteOn {
-                    note,
-                    velocity,
-                    channel,
-                } => instrument.note_on_at(note, velocity, channel, offset, true),
-                LiveEvent::NoteOff { note, channel } => {
-                    instrument.note_off_at(note, 0, channel, offset, true)
-                }
-                LiveEvent::NoteOffVelocity {
-                    note,
-                    velocity,
-                    channel,
-                } => instrument.note_off_at(note, velocity, channel, offset, true),
-                LiveEvent::NoteExpression {
-                    note,
-                    channel,
-                    kind,
-                    value,
-                } => instrument.note_expression_at(note, channel, -1, kind, value, offset, true),
-                // The producer already latched `controller_override`, so the
-                // clip-bound lane stays quiet for the rest of the pass;
-                // forgetting its last send makes it re-assert once that ends.
-                LiveEvent::PitchBend(value) => {
-                    instrument.pitch_bend_at(value, 0, offset, true);
-                    self.sent_controllers[CONTROLLER_SLOTS - 1]
-                        .store(CONTROLLER_UNSENT, Ordering::Relaxed);
-                }
-                LiveEvent::ControlChange { cc, value } => {
-                    instrument.control_change_at(cc, value, 0, offset, true);
-                    self.sent_controllers[(cc & 0x7f) as usize]
-                        .store(CONTROLLER_UNSENT, Ordering::Relaxed);
-                }
+                LiveEvent::PitchBend(_) => self.sent_controllers[CONTROLLER_SLOTS - 1]
+                    .store(CONTROLLER_UNSENT, Ordering::Relaxed),
+                LiveEvent::ControlChange { cc, .. } => self.sent_controllers[(cc & 0x7f) as usize]
+                    .store(CONTROLLER_UNSENT, Ordering::Relaxed),
+                _ => {}
             }
-            if bypass {
-                instrument.set_event_flags(0);
-            }
+            tap.send(instrument);
         }
+    }
+
+    /// Audio thread, for a block that plays no live input (a render, a frozen track): the
+    /// queued live events are dropped.
+    pub(super) fn discard_live_events(&self) {
+        self.live_events.discard_all();
     }
 
     /// A live pitch wheel from `midi::handle_midi_message`. Takes pitch

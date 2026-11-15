@@ -162,40 +162,70 @@ impl NoteDelayLine {
         }
     }
 
-    /// One block: `events` (time order, offsets into the block) go in `delay` frames late, and
-    /// what falls due in this block comes out through `out`, in due order with offsets into it.
-    /// After a seek (`LineBlock::seeked`) the queued note-ons of the song before it are dropped (their offs still come;
-    /// a held live key is no song time and keeps its on). A busy queue (a scheduling bug) passes
-    /// `events` undelayed and counts `graph_buffer_miss`.
+    /// One block: `events` (time order, offsets into the block) go in `delay` frames late; see
+    /// `pass_with`.
     pub(super) fn pass(
         &self,
         events: impl Iterator<Item = TapEvent>,
         delay: u32,
         block: &LineBlock,
         dropouts: &DropoutCounters,
+        out: impl FnMut(TapEvent),
+    ) {
+        self.pass_with(
+            block,
+            dropouts,
+            |push| {
+                for event in events {
+                    push(event, delay);
+                }
+            },
+            out,
+        );
+    }
+
+    /// One block: `push` hands the line its events (time order, offsets into the block), each
+    /// through the pusher it is given with its own delay in frames; the pusher answers the
+    /// output frame the event is due at, later than asked when a queued event of its key is
+    /// due later, `None` when refused. Then what falls due in this block comes out through
+    /// `out`, in due order with offsets into it. After a seek (`LineBlock::seeked`) the queued
+    /// note-ons of the song before it are dropped (their offs still come; a held live key is no
+    /// song time and keeps its on). A busy queue (a scheduling bug) passes the pushed events
+    /// undelayed, due where they arrive, and counts `graph_buffer_miss`. The pusher is a
+    /// `&mut dyn FnMut` so a caller can push from a loop of its own without allocating.
+    pub(super) fn pass_with(
+        &self,
+        block: &LineBlock,
+        dropouts: &DropoutCounters,
+        push: impl FnOnce(&mut dyn FnMut(TapEvent, u32) -> Option<u64>),
         mut out: impl FnMut(TapEvent),
     ) {
-        let Ok(mut queue) = self.queue.try_lock_ignore_poison() else {
-            DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
-            events.for_each(out);
-            return;
-        };
-        self.apply_actions(&mut queue);
         let LineBlock {
             start,
             frames,
             seeked,
         } = *block;
+        let Ok(mut queue) = self.queue.try_lock_ignore_poison() else {
+            DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
+            push(&mut |event, _| {
+                out(event);
+                Some(start + u64::from(event.offset_frames))
+            });
+            return;
+        };
+        self.apply_actions(&mut queue);
         if seeked {
             queue.retain(|d| d.event.kind != TapKind::NoteOn || d.event.is_live());
         }
         let mut dropped = 0;
-        for event in events {
+        push(&mut |event, delay| {
             let due = start + u64::from(event.offset_frames) + u64::from(delay);
-            if !insert(&mut queue, Delayed { due, event }) {
+            let due = insert(&mut queue, Delayed { due, event });
+            if due.is_none() {
                 dropped += 1;
             }
-        }
+            due
+        });
         let end = start + frames as u64;
         let ready = queue.iter().take_while(|d| d.due < end).count();
         for d in queue.drain(..ready) {
@@ -259,16 +289,16 @@ fn ends_sound(event: &TapEvent) -> bool {
 }
 
 /// Puts `d` into `queue` (due order) after every event due at or before it, never before a
-/// queued event of its own key (it is then due with that one); `false` when the room for its
-/// class is gone.
-fn insert(queue: &mut Vec<Delayed>, mut d: Delayed) -> bool {
+/// queued event of its own key (it is then due with that one); the frame it is due at, `None`
+/// when the room for its class is gone.
+fn insert(queue: &mut Vec<Delayed>, mut d: Delayed) -> Option<u64> {
     let room = match crate::note_input::class_of_tap(&d.event) {
         crate::note_input::EventClass::Release => NOTE_DELAY_ROOM,
         crate::note_input::EventClass::Note => DELAY_NOTE_ROOM,
         crate::note_input::EventClass::Expression => DELAY_EXPRESSION_ROOM,
     };
     if queue.len() >= room.min(queue.capacity()) {
-        return false;
+        return None;
     }
     let key = note_key(&d.event);
     let mut at = queue.len();
@@ -284,7 +314,7 @@ fn insert(queue: &mut Vec<Delayed>, mut d: Delayed) -> bool {
         at += 1;
     }
     queue.insert(at, d);
-    true
+    Some(d.due)
 }
 
 /// A track's two delay lines (`NoteDelayLine`).

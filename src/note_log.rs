@@ -110,6 +110,14 @@ impl TapEvent {
         }
     }
 
+    /// Hands the event to `instrument` with its flags: `LIVE` as the call's `live`, the rest
+    /// (`BYPASS`, `GROUP`) through `send_flagged`, so a `RecordingSink` keeps them.
+    pub fn send(&self, instrument: &mut dyn Instrument) {
+        send_flagged(instrument, self.flags & !Self::LIVE, |sink| {
+            self.replay(sink, self.is_live())
+        });
+    }
+
     /// Three raw MIDI bytes at `offset_frames` as an event: a note on or off, a controller or
     /// a pitch bend; `None` for any other message.
     pub fn from_midi(data: [u8; 3], offset_frames: u32) -> Option<Self> {

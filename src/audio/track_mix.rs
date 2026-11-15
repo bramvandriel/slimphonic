@@ -297,7 +297,7 @@ fn feed_track_notes(
 ) {
     let clock = ctx.clock;
     if clock.rendering {
-        track.live_events.discard_all();
+        track.discard_live_events();
     } else if live {
         track.drain_live_events(instrument, &clock.live_timing, &ctx.capture);
     }
@@ -730,11 +730,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                     seeked,
                 },
                 dropouts,
-                |event| {
-                    note_log::send_flagged(instrument, event.flags & !TapEvent::LIVE, |sink| {
-                        event.replay(sink, event.is_live())
-                    })
-                },
+                |event| event.send(instrument),
             );
         } else {
             feed_track_notes(track, ctx, instrument, live, rechase, note_offs, note_ons);
@@ -746,7 +742,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             // Not rendered, but it gets what a muted track's does: pending
             // parameters, its live events dropped. The clips' notes still
             // reach the log, so a MIDI route from this track follows the song.
-            track.live_events.discard_all();
+            track.discard_live_events();
             if let Some(instrument) = slot.as_mut() {
                 instrument.deliver_pending_params();
             }

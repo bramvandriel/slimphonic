@@ -595,3 +595,314 @@ fn a_loop_wrap_a_seek_and_a_render_stop_end_a_bypassing_note_with_the_flag() {
         "every event of a bypassing note bypasses: {sent:?}"
     );
 }
+
+// ---- Every live event kind reaches the instrument as the drain sends it ----
+
+/// Every call an instrument gets, as a `TapEvent` whose `flags` are the ones
+/// `set_event_flags` set at the time, with the call's `live`.
+type Calls = Arc<Mutex<Vec<(TapEvent, bool)>>>;
+
+struct CallRecorder {
+    calls: Calls,
+    flags: u8,
+}
+
+impl CallRecorder {
+    /// `event` (no note id) as the call got it, with the flags set at the time.
+    fn record(&mut self, event: TapEvent, live: bool) {
+        let flags = self.flags;
+        self.calls
+            .lock_ignore_poison()
+            .push((TapEvent { flags, ..event }, live));
+    }
+}
+
+impl crate::instrument::Instrument for CallRecorder {
+    fn note_on(&mut self, note: u8, velocity: u8) {
+        self.note_on_at(note, velocity, 0, 0, false);
+    }
+    fn note_off(&mut self, note: u8) {
+        self.note_off_at(note, 0, 0, 0, false);
+    }
+    fn note_on_at(&mut self, note: u8, velocity: u8, channel: u8, at: u32, live: bool) {
+        let a = f32::from(velocity);
+        self.record(TapEvent::new(TapKind::NoteOn, note, channel, a, at), live);
+    }
+    fn note_off_at(&mut self, note: u8, velocity: u8, channel: u8, at: u32, live: bool) {
+        let a = f32::from(velocity);
+        self.record(TapEvent::new(TapKind::NoteOff, note, channel, a, at), live);
+    }
+    fn note_expression_at(
+        &mut self,
+        note: u8,
+        channel: u8,
+        note_id: i32,
+        kind: NoteExpressionKind,
+        value: f32,
+        at: u32,
+        live: bool,
+    ) {
+        let event = TapEvent::new(TapKind::Expression(kind), note, channel, value, at);
+        self.record(TapEvent { note_id, ..event }, live);
+    }
+    fn set_event_flags(&mut self, flags: u8) {
+        self.flags = flags;
+    }
+    fn control_change_at(&mut self, cc: u8, value: u8, channel: u8, at: u32, live: bool) {
+        let a = f32::from(value);
+        self.record(
+            TapEvent::new(TapKind::ControlChange, cc, channel, a, at),
+            live,
+        );
+    }
+    fn pitch_bend_at(&mut self, value: u16, channel: u8, at: u32, live: bool) {
+        let a = f32::from(value);
+        self.record(TapEvent::new(TapKind::PitchBend, 0, channel, a, at), live);
+    }
+    fn render(
+        &mut self,
+        _: &mut [f32],
+        _: usize,
+        _: u32,
+        _: f32,
+        _: f32,
+        _: &crate::instrument::TransportInfo,
+    ) {
+    }
+    fn reset(&mut self) {}
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+fn recorded_track() -> (Arc<TrackHandle>, Calls) {
+    let calls = Calls::default();
+    let track = TrackHandle::new(1);
+    track.set_instrument(Some(Box::new(CallRecorder {
+        calls: calls.clone(),
+        flags: 0,
+    })));
+    (track, calls)
+}
+
+const PREV_BLOCK_NS: u64 = 5_000_000_000;
+
+/// 1 ms is 48 frames at 48 kHz.
+const LIVE_TIMING: crate::live_events::LiveTiming = crate::live_events::LiveTiming {
+    prev_block_start_ns: PREV_BLOCK_NS,
+    sample_rate: 48_000,
+    frames: 512,
+};
+
+/// Every `LiveEvent` kind, `ms` milliseconds into the previous block, and the call the
+/// instrument gets for it (`flags` none, `a` the velocity or value).
+fn every_live_kind() -> Vec<(crate::live_events::LiveEvent, u32, TapEvent)> {
+    use crate::live_events::LiveEvent;
+    let expression = |kind: NoteExpressionKind, value: f32, ms: u32| {
+        (
+            LiveEvent::NoteExpression {
+                note: 60,
+                channel: 3,
+                kind,
+                value,
+            },
+            ms,
+            TapEvent::new(TapKind::Expression(kind), 60, 3, value, ms * 48),
+        )
+    };
+    vec![
+        (
+            LiveEvent::NoteOn {
+                note: 60,
+                velocity: 100,
+                channel: 3,
+            },
+            1,
+            TapEvent::new(TapKind::NoteOn, 60, 3, 100.0, 48),
+        ),
+        expression(NoteExpressionKind::Pan, 0.25, 2),
+        expression(NoteExpressionKind::Tuning, -1.5, 2),
+        expression(NoteExpressionKind::Pressure, 0.75, 3),
+        expression(NoteExpressionKind::Brightness, 0.6, 3),
+        (
+            LiveEvent::PitchBend(9000),
+            4,
+            TapEvent::new(TapKind::PitchBend, 0, 0, 9000.0, 192),
+        ),
+        (
+            LiveEvent::ControlChange { cc: 1, value: 5 },
+            5,
+            TapEvent::new(TapKind::ControlChange, 1, 0, 5.0, 240),
+        ),
+        (
+            LiveEvent::NoteOffVelocity {
+                note: 60,
+                velocity: 64,
+                channel: 3,
+            },
+            6,
+            TapEvent::new(TapKind::NoteOff, 60, 3, 64.0, 288),
+        ),
+        (
+            LiveEvent::NoteOn {
+                note: 62,
+                velocity: 80,
+                channel: 0,
+            },
+            7,
+            TapEvent::new(TapKind::NoteOn, 62, 0, 80.0, 336),
+        ),
+        (
+            LiveEvent::NoteOff {
+                note: 62,
+                channel: 0,
+            },
+            8,
+            TapEvent::new(TapKind::NoteOff, 62, 0, 0.0, 384),
+        ),
+    ]
+}
+
+/// `events` pushed from a source bypassing the MIDI effects when `bypass`, drained into the
+/// track's instrument (only the releases when `releases_only`).
+fn drained(
+    events: &[(crate::live_events::LiveEvent, u32, TapEvent)],
+    bypass: bool,
+    releases_only: bool,
+) -> Vec<(TapEvent, bool)> {
+    let (track, calls) = recorded_track();
+    let source = crate::live_events::LiveSource::clip_alone(bypass);
+    for &(event, ms, _) in events {
+        let t_ns = PREV_BLOCK_NS + u64::from(ms) * 1_000_000;
+        track.live_events.push_at(event, t_ns, source);
+    }
+    let mut slot = track.instrument.lock_for_test();
+    track.drain_live_events_filtered(
+        slot.as_mut().unwrap().as_mut(),
+        &LIVE_TIMING,
+        &crate::live_events::BlockCapture::NONE,
+        releases_only,
+    );
+    drop(slot);
+    let calls = calls.lock_ignore_poison().clone();
+    calls
+}
+
+fn expected(
+    events: &[(crate::live_events::LiveEvent, u32, TapEvent)],
+    bypass: bool,
+    keep: impl Fn(&TapEvent) -> bool,
+) -> Vec<(TapEvent, bool)> {
+    let flags = if bypass { TapEvent::BYPASS } else { 0 };
+    events
+        .iter()
+        .map(|&(_, _, call)| TapEvent { flags, ..call })
+        .filter(|call| keep(call))
+        .map(|call| (call, true))
+        .collect()
+}
+
+#[test]
+fn every_live_event_kind_reaches_the_instrument_live_at_its_offset_with_its_values_and_the_bypass_flag_only_when_its_source_bypasses(
+) {
+    let events = every_live_kind();
+    for bypass in [false, true] {
+        assert_eq!(
+            drained(&events, bypass, false),
+            expected(&events, bypass, |_| true),
+            "bypass: {bypass}"
+        );
+        assert_eq!(
+            drained(&events, bypass, true),
+            expected(&events, bypass, |call| call.kind == TapKind::NoteOff),
+            "a muted track's drain, bypass: {bypass}"
+        );
+    }
+}
+
+#[test]
+fn a_live_note_on_with_velocity_0_reaches_the_instrument_as_a_note_off_muted_or_not() {
+    use crate::live_events::LiveEvent;
+    let events = [(
+        LiveEvent::NoteOn {
+            note: 64,
+            velocity: 0,
+            channel: 2,
+        },
+        2,
+        TapEvent::new(TapKind::NoteOff, 64, 2, 0.0, 96),
+    )];
+    for (bypass, releases_only) in [(false, false), (true, false), (false, true)] {
+        assert_eq!(
+            drained(&events, bypass, releases_only),
+            expected(&events, bypass, |_| true),
+            "bypass: {bypass}, muted: {releases_only}"
+        );
+    }
+}
+
+/// Every live event kind through a track's MIDI effects stage (one slot echoing notes
+/// untransposed, nothing else), from a source going through it and from one going around it:
+/// what the instrument gets and what the track's note log holds, pinned from the drain as it
+/// sends them.
+#[test]
+fn every_live_event_kind_through_a_midi_stage_reaches_the_instrument_and_the_log_as_pinned_with_and_without_bypass(
+) {
+    let events = every_live_kind();
+    let through = |bypass: bool| {
+        let (track, calls) = recorded_track();
+        track.set_note_listeners(1);
+        track
+            .midi_effects
+            .edit(|s| s.push(super::midi_stage_tests::transposer(0)));
+        let source = crate::live_events::LiveSource::clip_alone(bypass);
+        for &(event, ms, _) in &events {
+            track.live_events.push_at(event, u64::from(ms), source);
+        }
+        let harness = MixHarness::new(vec![track.clone()]);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.render_block();
+        let calls = calls.lock_ignore_poison().clone();
+        (calls, track.note_out.contents())
+    };
+    // The first block knows no previous one: every event lands on frame 0. The stage hands its
+    // instrument no flags; its log keeps them.
+    let at_0 = |calls: Vec<(TapEvent, bool)>| -> Vec<(TapEvent, bool)> {
+        calls
+            .into_iter()
+            .map(|(call, live)| {
+                (
+                    TapEvent {
+                        offset_frames: 0,
+                        ..call
+                    },
+                    live,
+                )
+            })
+            .collect()
+    };
+    let flagged = |calls: Vec<(TapEvent, bool)>, flags: u8| -> Vec<TapEvent> {
+        calls
+            .into_iter()
+            .map(|(call, _)| TapEvent { flags, ..call })
+            .collect()
+    };
+    let around = at_0(expected(&events, false, |_| true));
+    let (heard, log) = through(true);
+    assert_eq!(heard, around, "around the chain");
+    assert_eq!(
+        log,
+        flagged(around.clone(), TapEvent::LIVE | TapEvent::BYPASS),
+        "around the chain, logged"
+    );
+    let notes = at_0(expected(&events, false, |call| {
+        matches!(call.kind, TapKind::NoteOn | TapKind::NoteOff)
+    }));
+    let (heard, log) = through(false);
+    assert_eq!(heard, notes, "through the chain, which echoes only notes");
+    assert_eq!(
+        log,
+        flagged(notes, TapEvent::LIVE),
+        "through the chain, logged"
+    );
+}
