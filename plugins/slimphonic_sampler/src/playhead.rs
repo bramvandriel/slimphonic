@@ -15,7 +15,7 @@ unsafe extern "C" fn sampler_playhead_get(
         let Some((raw_playhead, release_anchor)) = inst.voice_pool.newest_voice_playhead() else {
             return false;
         };
-        let frame_count = inst.render_asset().frame_count();
+        let frame_count = inst.sample_frames();
         if frame_count == 0 {
             return false;
         }

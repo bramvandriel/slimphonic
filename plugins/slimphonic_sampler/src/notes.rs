@@ -84,11 +84,7 @@ impl AudioState {
         let envelope = params.envelope_params();
         // Read once at note-on; a later change doesn't move a playing
         // voice.
-        let start_frame = self
-            .markers(params)
-            .regions(self.render_asset().frame_count())
-            .0
-            .start as f64;
+        let start_frame = self.markers(params).regions(self.sample_frames()).0.start as f64;
         if params.keep_tempo_active() {
             // The playhead moves by the sample-rate ratio alone, whatever the key.
             let tempo_speed = self.asset.sample_rate as f32 / self.sample_rate as f32;

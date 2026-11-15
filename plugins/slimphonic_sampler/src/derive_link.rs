@@ -62,8 +62,7 @@ impl Shared {
             // A voice already sounding keeps its musical place in the new
             // length: old frame to unstretched frame to new frame.
             let old_map = audio.derived.as_ref().and_then(|d| d.map.as_ref());
-            let old_len = audio.render_asset().frame_count();
-            if old_len != new.asset.frame_count() || old_map != new.map.as_ref() {
+            if audio.sample_frames() != new.sample_frames || old_map != new.map.as_ref() {
                 let new_map = new.map.as_ref();
                 let loop_settings = audio.loop_settings(&self.params);
                 let looped = LoopedSampleSource {

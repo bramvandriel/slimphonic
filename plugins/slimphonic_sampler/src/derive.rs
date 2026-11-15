@@ -103,6 +103,9 @@ pub(crate) struct Derived {
     pub(crate) request: DeriveRequest,
     /// The edit-applied asset, caches computed.
     pub(crate) asset: SampleAsset,
+    /// The sample's own length in frames (L), after edits and stretch: what every fraction of
+    /// the sample becomes frames of, never `asset`'s length.
+    pub(crate) sample_frames: usize,
     pub(crate) band: Option<BandLimited>,
     /// Where the unstretched frames landed in `asset`; `None` when not
     /// stretched.
@@ -178,6 +181,7 @@ pub(crate) fn build_derived(
     });
     Some(Derived {
         request,
+        sample_frames: asset.frame_count(),
         asset,
         band,
         map,

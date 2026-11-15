@@ -30,6 +30,14 @@ impl AudioState {
         self.derived.as_ref().map_or(&*self.asset, |d| &d.asset)
     }
 
+    /// The playing sample's own length in frames (L), which every fraction of it is taken of:
+    /// the installed build's, else the raw asset's.
+    pub(crate) fn sample_frames(&self) -> usize {
+        self.derived
+            .as_ref()
+            .map_or(self.asset.frame_count(), |d| d.sample_frames)
+    }
+
     /// The marker params as fractions, clamped against the playing asset
     /// (a fixed CLAP range can't depend on which sample is loaded).
     pub(crate) fn markers(&self, params: &Params) -> MarkerSet {
@@ -39,13 +47,13 @@ impl AudioState {
             loop_start: self.played_fraction(params.loop_start.get()),
             loop_end: self.played_fraction(params.loop_end.get()),
         }
-        .clamped(self.render_asset().frame_count())
+        .clamped(self.sample_frames())
     }
 
     /// A slice's `(start, end)` in frames of the playing asset: its start, and its end (the
     /// next slice's start) or, under Play Through, Play End.
     pub(crate) fn slice_span(&self, params: &Params, slice: &PlayedSlice) -> (f64, f64) {
-        let frames = self.render_asset().frame_count();
+        let frames = self.sample_frames();
         let frame =
             |p: f32| (f64::from(self.played_fraction(p.clamp(0.0, 1.0))) * frames as f64).round();
         let end = if params.play_through.get() >= 0.5 {
@@ -59,7 +67,7 @@ impl AudioState {
     /// Loop settings and play region in real frames of the playing asset. In Slicer mode none:
     /// no loop, no pool-wide play end; each slice voice carries its own end.
     pub(crate) fn loop_settings(&self, params: &Params) -> LoopSettings {
-        let frame_count = self.render_asset().frame_count();
+        let frame_count = self.sample_frames();
         if frame_count == 0 || params.slicer_mode() {
             return LoopSettings::default();
         }
