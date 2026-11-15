@@ -105,46 +105,32 @@ fn attack_of(mono: &[f32], lo: usize, hi: usize) -> usize {
     (lo..hi).find(|&j| mono[j].abs() >= threshold).unwrap_or(lo)
 }
 
+/// One candidate onset and how clearly it stands out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RankedOnset {
+    pub frame: usize,
+    /// `(flux - median) / max_flux` at its peak, in `0.0..=1.0`: 1 is the sample's
+    /// clearest change.
+    pub strength: f32,
+}
+
 /// The onset frames of `mono`, ascending.
 pub fn detect(mono: &[f32], sample_rate: u32, config: &Config) -> Vec<usize> {
-    let (frame, hop) = (config.frame, config.hop);
-    if mono.is_empty() || hop == 0 || !frame.is_power_of_two() {
+    let Some(flux) = flux_of(mono, config) else {
         return Vec::new();
-    }
-    let flux = spectral_flux(mono, config);
+    };
     let max_flux = flux.iter().copied().fold(0.0f32, f32::max);
     let margin = (1.0 - config.sensitivity.clamp(0.0, 1.0)) * 0.5 * max_flux;
-    let floor = MIN_FLUX_PER_BIN * (frame / 2 + 1) as f32;
     let spacing = (config.min_spacing_secs * sample_rate as f32).round() as usize;
 
     let mut onsets: Vec<usize> = Vec::new();
-    for i in 1..flux.len() {
-        let f = flux[i];
-        if f < floor || f <= median_around(&flux, i) + margin {
+    for i in peaks(&flux, config) {
+        if flux[i] <= median_around(&flux, i) + margin {
             continue;
         }
-        let lo = i.saturating_sub(PEAK_RADIUS);
-        let hi = (i + PEAK_RADIUS + 1).min(flux.len());
-        // Ties go to the earliest frame.
-        let is_peak = (lo..hi).all(|j| if j < i { flux[j] < f } else { flux[j] <= f });
-        if !is_peak {
+        let Some(onset) = attack_near(mono, i, config, onsets.last().map_or(0, |o| o + 1)) else {
             continue;
-        }
-        // The first window that holds the hit starts here; the attack is
-        // in it, or just before it.
-        let start = i * hop;
-        let from = start
-            .saturating_sub(hop)
-            .max(onsets.last().map_or(0, |o| o + 1));
-        let to = (start + frame).min(mono.len());
-        if from >= to {
-            continue;
-        }
-        let peak_at = (start.min(to - 1)..to)
-            .max_by(|&a, &b| mono[a].abs().total_cmp(&mono[b].abs()))
-            .unwrap_or(from)
-            .max(from);
-        let onset = attack_of(mono, from, peak_at + 1);
+        };
         if onsets
             .last()
             .is_none_or(|&last| onset >= last + spacing.max(1))
@@ -153,6 +139,70 @@ pub fn detect(mono: &[f32], sample_rate: u32, config: &Config) -> Vec<usize> {
         }
     }
     onsets
+}
+
+/// Every candidate onset of `mono`, ascending by frame, each with its strength: the
+/// peaks `detect` considers at sensitivity 1, with no spacing, so a caller filters them
+/// by its own threshold and spacing without running the detector again. Reads only
+/// `config`'s `frame` and `hop`. Not `detect`'s base: `detect` searches each attack after
+/// the onset it last kept and keeps the earlier of two close ones, which no filter of this
+/// list rebuilds.
+pub fn detect_ranked(mono: &[f32], config: &Config) -> Vec<RankedOnset> {
+    let Some(flux) = flux_of(mono, config) else {
+        return Vec::new();
+    };
+    let max_flux = flux.iter().copied().fold(0.0f32, f32::max);
+    let mut ranked: Vec<RankedOnset> = Vec::new();
+    for i in peaks(&flux, config) {
+        let above = flux[i] - median_around(&flux, i);
+        if above <= 0.0 {
+            continue;
+        }
+        let after = ranked.last().map_or(0, |o| o.frame + 1);
+        if let Some(frame) = attack_near(mono, i, config, after) {
+            ranked.push(RankedOnset {
+                frame,
+                strength: (above / max_flux).min(1.0),
+            });
+        }
+    }
+    ranked
+}
+
+/// The spectral flux of `mono`, or None when `config` cannot analyse it.
+fn flux_of(mono: &[f32], config: &Config) -> Option<Vec<f32>> {
+    (!mono.is_empty() && config.hop != 0 && config.frame.is_power_of_two())
+        .then(|| spectral_flux(mono, config))
+}
+
+/// The flux frames that are local maxima above the noise floor (ties go to the earliest).
+fn peaks<'a>(flux: &'a [f32], config: &Config) -> impl Iterator<Item = usize> + 'a {
+    let floor = MIN_FLUX_PER_BIN * (config.frame / 2 + 1) as f32;
+    (1..flux.len()).filter(move |&i| {
+        let f = flux[i];
+        let lo = i.saturating_sub(PEAK_RADIUS);
+        let hi = (i + PEAK_RADIUS + 1).min(flux.len());
+        f >= floor && (lo..hi).all(|j| if j < i { flux[j] < f } else { flux[j] <= f })
+    })
+}
+
+/// The attack of the hit whose flux peaks at window `i`, searched from no earlier than
+/// `after`; None when the search window is empty.
+fn attack_near(mono: &[f32], i: usize, config: &Config, after: usize) -> Option<usize> {
+    let (frame, hop) = (config.frame, config.hop);
+    // The first window that holds the hit starts here; the attack is in it, or just
+    // before it.
+    let start = i * hop;
+    let from = start.saturating_sub(hop).max(after);
+    let to = (start + frame).min(mono.len());
+    if from >= to {
+        return None;
+    }
+    let peak_at = (start.min(to - 1)..to)
+        .max_by(|&a, &b| mono[a].abs().total_cmp(&mono[b].abs()))
+        .unwrap_or(from)
+        .max(from);
+    Some(attack_of(mono, from, peak_at + 1))
 }
 
 #[cfg(test)]
@@ -293,5 +343,91 @@ mod tests {
     fn mono_of_averages_the_channels() {
         assert_eq!(mono_of(&[1.0, 3.0, -2.0, 0.0], 2), vec![2.0, -1.0]);
         assert_eq!(mono_of(&[0.5, 0.25], 1), vec![0.5, 0.25]);
+    }
+
+    /// A click every `gap` frames from `first`, the `k`-th at `amp(k)`, over a noise floor.
+    fn clicks(len: usize, first: usize, gap: usize, amp: impl Fn(usize) -> f32) -> Vec<f32> {
+        let mut buf = noise_floor(len);
+        for (k, at) in (first..len).step_by(gap).enumerate() {
+            let mut click = vec![0.0; 144];
+            add_click(&mut click, 0);
+            for (j, s) in click.iter().enumerate() {
+                if let Some(b) = buf.get_mut(at + j) {
+                    *b += s * amp(k);
+                }
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn ranked_onsets_rank_a_loud_click_over_a_soft_one() {
+        // Soft at 0.5 s, loud at 1.5 s.
+        let buf = clicks(RATE as usize * 2, 24_000, 48_000, |k| [0.15, 1.0][k]);
+        let ranked = detect_ranked(&buf, &Config::DEFAULT);
+        let near = |at: usize| {
+            ranked
+                .iter()
+                .find(|o| o.frame.abs_diff(at) <= 256)
+                .unwrap_or_else(|| panic!("no onset near {at}: {ranked:?}"))
+        };
+        let (soft, loud) = (near(24_000), near(72_000));
+        assert!(loud.strength > soft.strength, "{ranked:?}");
+        assert!(soft.frame < loud.frame, "ascending by frame");
+    }
+
+    #[test]
+    fn ranked_strengths_lie_in_0_to_1_and_frames_ascend() {
+        let buf = clicks(RATE as usize * 5, 4800, 24_000, |k| 0.1 + 0.1 * k as f32);
+        let ranked = detect_ranked(&buf, &Config::DEFAULT);
+        assert!(ranked.len() >= 8, "{ranked:?}");
+        assert!(ranked.iter().all(|o| o.strength > 0.0 && o.strength <= 1.0));
+        assert!(ranked.windows(2).all(|w| w[0].frame < w[1].frame));
+    }
+
+    #[test]
+    fn ranked_finds_every_onset_detect_finds_at_full_sensitivity() {
+        let buf = clicks(RATE as usize * 5, 4800, 24_000, |_| 0.9);
+        let config = Config {
+            sensitivity: 1.0,
+            min_spacing_secs: 0.0,
+            ..Config::DEFAULT
+        };
+        let ranked: Vec<usize> = detect_ranked(&buf, &config)
+            .iter()
+            .map(|o| o.frame)
+            .collect();
+        assert_eq!(ranked, detect(&buf, RATE, &config));
+    }
+
+    #[test]
+    fn ranked_silence_or_less_than_one_window_finds_none() {
+        assert!(detect_ranked(&vec![0.0; 48_000], &Config::DEFAULT).is_empty());
+        assert!(detect_ranked(&[], &Config::DEFAULT).is_empty());
+        let short = clicks(Config::DEFAULT.frame - 1, 10, 100, |_| 1.0);
+        assert!(detect_ranked(&short, &Config::DEFAULT).is_empty());
+    }
+
+    /// The detector's cost per minute of audio, on a minute of clicks over noise (the
+    /// slicer runs it where a sample arrives): `cargo test --release -- --ignored
+    /// --nocapture time_per_minute` in this crate, with `powerprofilesctl get` noted.
+    #[test]
+    #[ignore]
+    fn time_per_minute_of_audio() {
+        let mut buf = clicks(RATE as usize * 60, 4800, 12_000, |k| {
+            0.2 + (k % 4) as f32 * 0.2
+        });
+        let mut n = Noise(3);
+        for s in &mut buf {
+            *s += n.next(0.02);
+        }
+        let runs = 5;
+        let started = std::time::Instant::now();
+        let mut found = 0;
+        for _ in 0..runs {
+            found = std::hint::black_box(detect_ranked(&buf, &Config::DEFAULT)).len();
+        }
+        let per_minute = started.elapsed() / runs;
+        println!("detect_ranked: {per_minute:?} per minute of 48 kHz mono audio ({found} onsets)");
     }
 }
