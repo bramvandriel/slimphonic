@@ -4,9 +4,14 @@
 //! `data`, never touched, plus [`SampleEdits`] applied at read time via
 //! [`SampleAsset::read_edited`]), [`LoopSettings`]/[`LoopMode`] +
 //! [`LoopedSampleSource`] (implementing `resampling::PlaybackSource`
-//! with loop wrapping and crossfades), and [`snap_to_zero_crossing`].
+//! with loop wrapping and crossfades), the zero-crossing search
+//! ([`zero_crossing_near`], [`snap_to_zero_crossing`]), and the Slicer's
+//! [`SliceTable`].
 
 use resampling::PlaybackSource;
+
+mod slice_table;
+pub use slice_table::*;
 
 /// Which offline measurement `SampleEdits::normalize`'s cached gain
 /// targets.
@@ -363,6 +368,34 @@ pub fn equal_power_crossfade_gains(t: f32) -> (f32, f32) {
     (angle.cos(), angle.sin())
 }
 
+/// Which way a zero-crossing search looks from its point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrossingSearch {
+    /// Each distance later first, then earlier: the nearest either way (a marker snap).
+    Outward,
+    /// Only earlier: a slice start never moves into its own attack.
+    Backward,
+}
+
+/// The zero crossing nearest `from` in `samples` less `dc_offset` (0 for none), within
+/// `window` frames the way `search` looks: a frame whose sample and the one before it
+/// differ in sign, or either is zero. `from` when none is inside the window.
+pub fn zero_crossing_near(
+    samples: &[f32],
+    dc_offset: f32,
+    from: usize,
+    window: usize,
+    search: CrossingSearch,
+) -> usize {
+    crossing_near(
+        samples.len() as i64,
+        |i| samples[i as usize] - dc_offset,
+        from,
+        window,
+        search,
+    )
+}
+
 /// Searches outward from `from` (up to `search_radius`) for the nearest
 /// zero crossing on `channel`, reading through [`SampleAsset::read_edited`]
 /// so it snaps to what's heard. Returns `from` if none qualifies.
@@ -372,23 +405,40 @@ pub fn snap_to_zero_crossing(
     from: usize,
     search_radius: usize,
 ) -> usize {
-    let n = asset.frame_count() as i64;
+    crossing_near(
+        asset.frame_count() as i64,
+        |i| asset.read_edited(channel, i),
+        from,
+        search_radius,
+        CrossingSearch::Outward,
+    )
+}
+
+/// The one search behind [`zero_crossing_near`] and [`snap_to_zero_crossing`] over `n`
+/// frames that `read` gives.
+fn crossing_near(
+    n: i64,
+    read: impl Fn(i64) -> f32,
+    from: usize,
+    radius: usize,
+    search: CrossingSearch,
+) -> usize {
     let crosses = |i: i64| -> bool {
         // Out-of-range reads are silence, which would look like a crossing
         // at every edge; require both taps in range.
         if i - 1 < 0 || i >= n {
             return false;
         }
-        let a = asset.read_edited(channel, i - 1);
-        let b = asset.read_edited(channel, i);
+        let a = read(i - 1);
+        let b = read(i);
         a == 0.0 || b == 0.0 || a.signum() != b.signum()
     };
     if crosses(from as i64) {
         return from;
     }
-    for r in 1..=search_radius as i64 {
+    for r in 1..=radius as i64 {
         let hi = from as i64 + r;
-        if hi >= 0 && crosses(hi) {
+        if search == CrossingSearch::Outward && crosses(hi) {
             return hi as usize;
         }
         let lo = from as i64 - r;
@@ -1073,6 +1123,54 @@ mod tests {
     fn snap_to_zero_crossing_returns_from_unchanged_if_none_in_range() {
         let asset = mono_asset(&[1.0, 1.0, 1.0, 1.0, 1.0], 1000);
         assert_eq!(snap_to_zero_crossing(&asset, 0, 2, 1), 2);
+    }
+
+    #[test]
+    fn a_backward_search_never_returns_a_later_frame() {
+        // Crossings at 3 and 8; from 6 the nearest is 8, but backward finds 3.
+        let samples = [1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 1.0, 1.0];
+        let back = |from, window| {
+            zero_crossing_near(&samples, 0.0, from, window, CrossingSearch::Backward)
+        };
+        assert_eq!(back(6, 5), 3);
+        assert_eq!(
+            zero_crossing_near(&samples, 0.0, 6, 5, CrossingSearch::Outward),
+            8
+        );
+        let mut seed = 3u32;
+        let noise: Vec<f32> = (0..2000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+            })
+            .collect();
+        for from in (0..2100).step_by(7) {
+            let found = zero_crossing_near(&noise, 0.0, from, 144, CrossingSearch::Backward);
+            assert!(found <= from, "{found} after {from}");
+        }
+    }
+
+    #[test]
+    fn no_crossing_inside_the_window_leaves_the_point_where_it_is() {
+        let samples = [1.0, -1.0, -1.0, -1.0, -1.0, -1.0];
+        // The crossing at 1 is four frames back from 5.
+        let back = |window| zero_crossing_near(&samples, 0.0, 5, window, CrossingSearch::Backward);
+        assert_eq!(back(3), 5);
+        assert_eq!(back(4), 1);
+        assert_eq!(back(0), 5);
+    }
+
+    #[test]
+    fn the_dc_offset_is_removed_before_the_search() {
+        // A wave around 0.5: no crossing of zero, but crossings of its offset.
+        let samples = [0.8, 0.8, 0.2, 0.2, 0.8];
+        let back = |dc| zero_crossing_near(&samples, dc, 4, 4, CrossingSearch::Backward);
+        assert_eq!(back(0.0), 4);
+        assert_eq!(back(0.5), 4, "4 itself crosses the offset");
+        assert_eq!(
+            zero_crossing_near(&samples, 0.5, 3, 4, CrossingSearch::Backward),
+            2
+        );
     }
 
     // --- equal-power crossfade -----------------------------------------------
