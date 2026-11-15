@@ -418,9 +418,8 @@ mod gui_scale {
 
     /// The effect wrapper's bar with a native GUI shown, `width` wide: the tabs,
     /// the scale pill, the keyboard pill and the Mix knob flush right, as
-    /// `draw_effect_editor_window` lays them out (undo/redo shows only with our
-    /// own panel, never beside these pills). Returns the scale pill's, the
-    /// keyboard pill's and the knob's rects.
+    /// `draw_effect_editor_window` lays them out, undo/redo between the pills and the knob.
+    /// Returns the scale pill's, the keyboard pill's, undo/redo's and the knob's rects.
     fn native_bar(width: f32) -> [egui::Rect; 4] {
         let rects = native_bar_items(width, false);
         [rects[0], rects[1], rects[2], rects[3]]
@@ -507,7 +506,7 @@ mod gui_scale {
     /// inside the bar's height.
     #[test]
     fn the_scale_pill_keyboard_pill_and_mix_knob_do_not_overlap_in_a_narrow_wrapper() {
-        let width = wrapper_size_for_native((480, 320), 1.5).x;
+        let width = wrapper_size_for_native((480, 320), 1.5, false).x;
         let [pill, keys, undo, knob] = native_bar(width);
         for (left, right) in [(pill, keys), (keys, undo), (undo, knob)] {
             assert!(left.right() + 4.0 <= right.left(), "{left:?} {right:?}");
@@ -1373,10 +1372,16 @@ mod gui_scale {
     }
 
     /// The narrowest width at which the bar's items keep a 4 pt gap, measured whole points up
-    /// from the left, without and with the Latch pill (an audio effect's bar, a MIDI
-    /// effect's); `MIN_WRAPPER_WIDTH` (a bar's measured need plus slack) must cover both.
+    /// from the left, without and with the Latch pill (an audio effect's bar, a MIDI effect's
+    /// with its Mix knob): each wrapper's own minimum (`min_wrapper_width`, the bar's measured
+    /// need plus slack) covers it, and a wrapper without the pill stays at 450.
     #[test]
     fn the_narrowest_wrapper_holds_its_bar_without_overlap() {
+        assert_eq!(
+            min_wrapper_width(false),
+            450.0,
+            "audio effects keep their minimum"
+        );
         for latch in [false, true] {
             let fits = |w: f32| {
                 native_bar_items(w, latch)
@@ -1386,10 +1391,12 @@ mod gui_scale {
             let needed = (200..800)
                 .find(|w| fits(*w as f32))
                 .expect("some width fits");
+            let floor = min_wrapper_width(latch);
             assert!(
-                MIN_WRAPPER_WIDTH >= needed as f32 + 8.0,
-                "the bar needs {needed} pt (Latch pill: {latch}), the floor is {MIN_WRAPPER_WIDTH}"
+                floor >= needed as f32 + 8.0,
+                "the bar needs {needed} pt (Latch pill: {latch}), the floor is {floor}"
             );
+            assert!(fits(floor), "Latch pill: {latch}");
         }
     }
 }

@@ -240,6 +240,7 @@ pub(super) fn draw_instrument_panel(
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::InnerSize(wrapper_window_size(
                         wanted,
+                        INSTRUMENT_SHOWS_LATCH,
                     )));
             }
             *groovebox.out = Some(out);
@@ -261,6 +262,7 @@ pub(super) fn draw_instrument_panel(
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::InnerSize(wrapper_window_size(
                         content,
+                        INSTRUMENT_SHOWS_LATCH,
                     )));
             }
             // Keep the readouts live while notes sound, even with the

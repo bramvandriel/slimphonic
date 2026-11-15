@@ -204,14 +204,16 @@ pub(super) fn schedule_native_gui_service(
 /// A plugin wrapper viewport's builder: its title plus the app id that lets
 /// `EmbeddedPluginGui::try_dock` find its X11 window
 /// (`embedded_gui::wrapper_app_id`). Both wrappers start from this.
+/// `shows_latch`: its bar has the Latch pill, which sets its narrowest width.
 pub(in crate::ui) fn plugin_wrapper_builder(
     viewport_id: egui::ViewportId,
     title: impl Into<String>,
+    shows_latch: bool,
 ) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title(title)
         .with_app_id(crate::embedded_gui::wrapper_app_id(viewport_id))
-        .with_min_inner_size([MIN_WRAPPER_WIDTH, WRAPPER_BAR_HEIGHT])
+        .with_min_inner_size([min_wrapper_width(shows_latch), WRAPPER_BAR_HEIGHT])
 }
 
 /// Draws a plugin's embedded native GUI (Native tab) or falls back to
@@ -250,6 +252,8 @@ pub(in crate::ui) fn draw_native_gui_or_fallback(
     any_gui_destroyed_at: Option<f64>,
     overflow_hint_salt: impl std::hash::Hash,
     slot_label: &str,
+    // The bar has the Latch pill: the window's narrowest width (`min_wrapper_width`).
+    shows_latch: bool,
     draw_fallback: impl FnOnce(&mut egui::Ui),
 ) {
     if !active_tab_is_native {
@@ -302,7 +306,7 @@ pub(in crate::ui) fn draw_native_gui_or_fallback(
                 // literal on later frames doesn't fight a manual resize
                 // (egui only reacts to a changed value).
                 let ppp = ctx.pixels_per_point();
-                let target = wrapper_size_for_native(native_size, ppp);
+                let target = wrapper_size_for_native(native_size, ppp, shows_latch);
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
             }
         }
@@ -372,6 +376,7 @@ pub(in crate::ui) fn draw_native_gui_or_fallback(
                 (w, h),
                 max_native_size(ctx),
                 ppp,
+                shows_latch,
             )));
         }
 

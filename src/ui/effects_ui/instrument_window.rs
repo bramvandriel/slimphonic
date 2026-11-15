@@ -184,7 +184,8 @@ fn draw_instrument_window(
         None
     };
     let default_size = if let Some(native_size) = native_size_hint {
-        let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
+        let v =
+            wrapper_size_for_native(native_size, ctx.pixels_per_point(), INSTRUMENT_SHOWS_LATCH);
         [v.x, v.y]
     } else if gui_supported {
         // No size reported: a reasonable guess, corrected by
@@ -196,20 +197,21 @@ fn draw_instrument_window(
                 // Sized from `measure_panel_size`'s real layout pass.
                 let content =
                     super::super::triadic_synth_ui::measure_panel_size(handle, &track.track);
-                wrapper_window_size(content).into()
+                wrapper_window_size(content, INSTRUMENT_SHOWS_LATCH).into()
             }
             Some(BundledInstrumentKind::Sampler) => {
                 let content = super::super::sampler_ui::measure_panel_size();
-                wrapper_window_size(content).into()
+                wrapper_window_size(content, INSTRUMENT_SHOWS_LATCH).into()
             }
             Some(BundledInstrumentKind::DrumKit) => {
                 // The Drum Kit's panel, from its layout constants.
                 let content = super::super::drumkit_ui::measure_panel_size();
-                wrapper_window_size(content).into()
+                wrapper_window_size(content, INSTRUMENT_SHOWS_LATCH).into()
             }
             Some(BundledInstrumentKind::Groovebox) => match &track.groovebox {
                 Some(pattern) => wrapper_window_size(
                     super::super::groovebox_ui::window_content_size(pattern, meter),
+                    INSTRUMENT_SHOWS_LATCH,
                 )
                 .into(),
                 None => generic_default,
@@ -220,7 +222,7 @@ fn draw_instrument_window(
                     super::super::luthier_ui::workshop_on(ctx, Arc::as_ptr(handle) as usize);
                 let content =
                     super::super::luthier_ui::measure_panel_size(&handle.controls, workshop);
-                wrapper_window_size(content).into()
+                wrapper_window_size(content, INSTRUMENT_SHOWS_LATCH).into()
             }
             None => generic_default,
         }
@@ -229,13 +231,16 @@ fn draw_instrument_window(
     };
     // `with_drag_and_drop(true)`: off by default per viewport, needed
     // for the Drum Kit's pad drag-and-drop.
-    let mut builder =
-        plugin_wrapper_builder(viewport_id, format!("{} — {}", track.name, slot_label))
-            .with_visible(super::super::window_placement::wrapper_wanted_visible(
-                ctx,
-                editor_visible_now,
-            ))
-            .with_drag_and_drop(true);
+    let mut builder = plugin_wrapper_builder(
+        viewport_id,
+        format!("{} — {}", track.name, slot_label),
+        INSTRUMENT_SHOWS_LATCH,
+    )
+    .with_visible(super::super::window_placement::wrapper_wanted_visible(
+        ctx,
+        editor_visible_now,
+    ))
+    .with_drag_and_drop(true);
     if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
     {
         builder = builder.with_inner_size(default_size);
@@ -540,6 +545,7 @@ fn draw_instrument_window(
                             any_gui_destroyed_at,
                             viewport_id,
                             &slot_label,
+                            INSTRUMENT_SHOWS_LATCH,
                             |ui| {
                                 head_actions = draw_instrument_panel(
                                     ui,

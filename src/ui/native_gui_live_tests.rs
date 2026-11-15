@@ -270,7 +270,7 @@ impl eframe::App for LiveApp {
         });
         let viewport_id = egui::ViewportId::from_hash_of("native_gui_live_wrapper");
         let wrapper_visible = !matches!(self.phase, Phase::Hidden | Phase::Done);
-        let mut builder = plugin_wrapper_builder(viewport_id, "Synth — Vital")
+        let mut builder = plugin_wrapper_builder(viewport_id, "Synth — Vital", true)
             .with_inner_size([900.0, 700.0])
             .with_visible(wrapper_visible);
         if self.frame == 1 {
@@ -299,6 +299,7 @@ impl eframe::App for LiveApp {
                     None,
                     "live",
                     "Vital",
+                    true,
                     |ui| {
                         ui.label("fallback");
                     },
@@ -1026,10 +1027,10 @@ fn native_gui_live_create_at_scale_two_keeps_physical_size() {
         .flatten()
         .expect("Vital creates its GUI");
     eprintln!("Vital reports {size:?} physical pixels at scale 2");
-    let wrapper = wrapper_size_for_native(size, 2.0);
+    let wrapper = wrapper_size_for_native(size, 2.0, true);
     assert_eq!(
         wrapper,
-        wrapper_window_size(egui::vec2(size.0 as f32 / 2.0, size.1 as f32 / 2.0))
+        wrapper_window_size(egui::vec2(size.0 as f32 / 2.0, size.1 as f32 / 2.0), true,)
     );
 }
 
@@ -1122,7 +1123,7 @@ fn wrapper_sizes_live() {
                 if let Some(r) = reported {
                     eprintln!(
                         "[sizes] {label}: wrapper_size_for_native {:?} points",
-                        wrapper_size_for_native(r, ppp)
+                        wrapper_size_for_native(r, ppp, false)
                     );
                 }
                 let max = max_native_size(ctx);
@@ -1140,10 +1141,10 @@ fn wrapper_sizes_live() {
             let default = owner
                 .with_native_gui(|gui| gui.create_fitted(ppp, max_native_size(ctx)))
                 .flatten()
-                .map(|n| wrapper_size_for_native(n, ppp))
+                .map(|n| wrapper_size_for_native(n, ppp, false))
                 .unwrap_or(egui::vec2(900.0, 700.0));
             let viewport_id = egui::ViewportId::from_hash_of(("sizes_wrapper", self.current));
-            let builder = plugin_wrapper_builder(viewport_id, "sizes")
+            let builder = plugin_wrapper_builder(viewport_id, "sizes", false)
                 .with_inner_size(default)
                 .with_position([100.0, 100.0]);
             let embedded = &mut self.embedded;
@@ -1165,6 +1166,7 @@ fn wrapper_sizes_live() {
                         None,
                         "sizes",
                         &label,
+                        false,
                         |ui| {
                             ui.label("fallback");
                         },

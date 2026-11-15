@@ -6,7 +6,10 @@ use super::*;
 /// Measured panels lay out inside a probe `CentralPanel`, so its margin
 /// is added back once here; otherwise the real window insets the content
 /// a second time (~12px too small, `StyleGuideAndTips.md` section 5, step 5).
-pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
+pub(super) fn dedicated_effect_window_size(
+    kind: effects::BundledEffectKind,
+    shows_latch: bool,
+) -> [f32; 2] {
     use effects::BundledEffectKind as K;
     let content = match kind {
         // The EQ graph stretches to a fixed width; only height is measured.
@@ -24,7 +27,7 @@ pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> 
         K::TransientShaper => super::super::transient_shaper_ui::measure_panel_size(),
         K::Arpeggiatore => super::super::arpeggiatore_ui::measure_panel_size(),
     };
-    wrapper_window_size(content).into()
+    wrapper_window_size(content, shows_latch).into()
 }
 
 /// One effect slot's editor window: a control per parameter, writing the
@@ -68,6 +71,8 @@ pub(super) fn draw_effect_editor_window(
     // decided before the viewport opens.
     let access = NativeGuiAccess(&**slot, Some(slot.source.path()));
     let gui_supported = access.gui_supported();
+    // A MIDI effect's chain has no owner: its plugin hears the latched notes.
+    let shows_latch = owner.is_none();
     let first_tab = wrapper_first_tab(gui_supported, bundled.is_some());
     let effective_tab = slot
         .wrapper_tab
@@ -87,17 +92,17 @@ pub(super) fn draw_effect_editor_window(
         None
     };
     let size = if let Some(native_size) = native_size_hint {
-        let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
+        let v = wrapper_size_for_native(native_size, ctx.pixels_per_point(), shows_latch);
         [v.x, v.y]
     } else if gui_supported {
         [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
     } else if let Some(kind) = bundled {
-        dedicated_effect_window_size(kind)
+        dedicated_effect_window_size(kind, shows_latch)
     } else {
         // Room for a name column beside the generic list's slider column.
         [420.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
-    let mut builder = plugin_wrapper_builder(viewport_id, slot.display_name.clone());
+    let mut builder = plugin_wrapper_builder(viewport_id, slot.display_name.clone(), shows_latch);
     if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
     {
         builder = builder.with_inner_size(size);
@@ -193,8 +198,7 @@ pub(super) fn draw_effect_editor_window(
                         keys_to_plugin_picked = Some(!keys.to_plugin);
                     }
                 }
-                // A MIDI effect's chain has no owner: its plugin hears the latched notes.
-                if owner.is_none() && latch_pill(ui, layer, latch, accent).clicked() {
+                if shows_latch && latch_pill(ui, layer, latch, accent).clicked() {
                     latch_picked = Some(!latch);
                 }
                 external_window_button(ctx, ui, &access, &slot.display_name);
@@ -270,6 +274,7 @@ pub(super) fn draw_effect_editor_window(
                     any_gui_destroyed_at,
                     viewport_id,
                     &slot.display_name,
+                    shows_latch,
                     |ui| {
                         use effects::BundledEffectKind as K;
                         if let Some(kind) = bundled_panel {
