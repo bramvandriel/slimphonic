@@ -903,9 +903,9 @@ fn manual_and_computed_points_draw_in_their_colours_at_their_played_starts_numbe
     });
 }
 
-/// In Onsets each onset is a mark on the plot's floor as tall as its strength, dimmed under
-/// Sensitivity by the table's rule; a Sensitivity change re-dims them from the same onsets;
-/// Divisions draws none.
+/// In Onsets each onset is a mark on the plot's floor as tall as its strength, dimmed exactly
+/// when Sensitivity leaves it out of the slices; a Sensitivity change re-dims them from the
+/// same onsets; Divisions draws none.
 #[test]
 fn a_strength_mark_follows_its_strength_and_dims_under_sensitivity() {
     crate::settings::with_temp_config_home(|| {
@@ -917,10 +917,7 @@ fn a_strength_mark_follows_its_strength_and_dims_under_sensitivity() {
         rig.click_text("Slicer");
         assert_eq!(rig.table().method(), SliceMethod::Onsets);
         let onsets = rig.wait_for_onsets();
-        let mut strengths: Vec<f32> = onsets.iter().map(|o| o.strength).collect();
-        strengths.sort_by(f32::total_cmp);
-        let (weakest, strongest) = (strengths[0], strengths[strengths.len() - 1]);
-        assert!(strongest - weakest > 0.1, "{onsets:?}");
+        assert!(onsets.len() >= 2, "{onsets:?}");
         let plot = waveform_frame(&rig.shapes);
         let bright = theme::palette().onset_tick;
         let dim = bright.gamma_multiply(slice_pane::BELOW_SENSITIVITY_DIM);
@@ -936,14 +933,11 @@ fn a_strength_mark_follows_its_strength_and_dims_under_sensitivity() {
             }
             marks
         };
-        // A threshold between the weakest and the strongest, at most the law's 0.5:
-        // (1 - s) * 0.5 = their midpoint.
-        let between = 1.0 - (weakest + strongest.min(0.5));
-        assert!(weakest < 0.5 && (0.0..1.0).contains(&between), "{onsets:?}");
-        for sensitivity in [between, 1.0] {
+        for sensitivity in [0.0, 1.0] {
             rig.edit(knobs(|k| k.sensitivity = sensitivity));
             let drawn = marks(&rig);
             assert_eq!(drawn.len(), onsets.len(), "{drawn:?}");
+            let starts: Vec<f32> = rig.slices().slices.iter().map(|s| s.slice.start).collect();
             for o in &onsets {
                 let x = plot.left() + o.position * plot.width();
                 let (_, height, dimmed) = *drawn
@@ -955,10 +949,15 @@ fn a_strength_mark_follows_its_strength_and_dims_under_sensitivity() {
                     (height - o.strength * full).abs() < 0.25,
                     "{height} for {o:?}"
                 );
-                let passes = sample_asset::passes_sensitivity(o.strength, sensitivity);
-                assert_eq!(dimmed, !passes, "{o:?} at sensitivity {sensitivity}");
+                // A bright mark is a slice, a dim one is none: the clicks lie far apart, so
+                // Min length drops none of them.
+                assert_eq!(
+                    dimmed,
+                    !starts.contains(&o.position),
+                    "{o:?} at sensitivity {sensitivity}: {starts:?}"
+                );
             }
-            if sensitivity == between {
+            if sensitivity == 0.0 {
                 assert!(drawn.iter().any(|m| m.2) && drawn.iter().any(|m| !m.2));
             }
         }

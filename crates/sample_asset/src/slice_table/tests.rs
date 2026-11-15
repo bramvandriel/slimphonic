@@ -86,8 +86,9 @@ fn onsets_keep_play_start_and_those_passing_sensitivity_the_stronger_of_two_clos
         onset(0.3, 0.1),
         onset(0.5, 0.6),
     ];
-    // Sensitivity 0.5: a strength above 0.25 passes.
-    assert!(close(&starts(&whole(&t, &onsets)), &[0.0, 0.103, 0.5]));
+    // Sensitivity 0.5 keeps the square root of four, the two strongest: 0.103 and its
+    // weaker neighbour, which Min length drops.
+    assert!(close(&starts(&whole(&t, &onsets)), &[0.0, 0.103]));
     with_knobs(&mut t, |k| k.sensitivity = 1.0);
     assert!(close(&starts(&whole(&t, &onsets)), &[0.0, 0.103, 0.3, 0.5]));
     with_knobs(&mut t, |k| k.min_length_ms = 5.0);
@@ -95,6 +96,142 @@ fn onsets_keep_play_start_and_those_passing_sensitivity_the_stronger_of_two_clos
         &starts(&whole(&t, &onsets)),
         &[0.0, 0.1, 0.103, 0.3, 0.5]
     ));
+}
+
+/// Onset sets of three shapes, each onset 0.01 (100 ms) or more from the next: a break
+/// (sixteen hits near 1 at eighths, noise peaks near 0 between them), strengths spread
+/// evenly, and a long noisy take of 60 onsets, all under the 64-slice cap.
+fn three_signals() -> [Vec<OnsetPoint>; 3] {
+    let break_ = (0..32)
+        .map(|i| {
+            let hit = i % 2 == 0;
+            let strength = if hit {
+                0.4 + 0.6 * ((i * 7) % 16) as f32 / 16.0
+            } else {
+                0.001 + 0.03 * ((i * 5) % 16) as f32 / 16.0
+            };
+            onset(0.02 + i as f32 * 0.025, strength)
+        })
+        .collect();
+    let even = (0..30)
+        .map(|i| {
+            onset(
+                0.03 + i as f32 * 0.03,
+                0.05 + 0.9 * ((i * 11) % 30) as f32 / 30.0,
+            )
+        })
+        .collect();
+    let mut seed = 7u32;
+    let noisy = (0..60)
+        .map(|i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let strength = ((seed >> 8) as f32 / 16_777_216.0).powi(3);
+            onset(0.01 + i as f32 * 0.011, strength)
+        })
+        .collect();
+    [break_, even, noisy]
+}
+
+#[test]
+fn raising_sensitivity_never_removes_a_slice_on_three_signals() {
+    for onsets in three_signals() {
+        let mut t = table(SliceMethod::Onsets);
+        let mut before: Vec<f32> = Vec::new();
+        for step in 0..=100 {
+            with_knobs(&mut t, |k| k.sensitivity = step as f32 / 100.0);
+            let now = starts(&whole(&t, &onsets));
+            assert!(
+                before.iter().all(|s| now.contains(s)),
+                "at {step}%: {before:?} -> {now:?}"
+            );
+            before = now;
+        }
+    }
+}
+
+#[test]
+fn sensitivity_zero_keeps_play_start_and_the_strongest_one_every_onset() {
+    for onsets in three_signals() {
+        let mut t = table(SliceMethod::Onsets);
+        with_knobs(&mut t, |k| k.sensitivity = 0.0);
+        // The strongest; of equals, the earliest.
+        let strongest = onsets
+            .iter()
+            .min_by(|a, b| b.strength.total_cmp(&a.strength))
+            .unwrap();
+        assert!(close(
+            &starts(&whole(&t, &onsets)),
+            &[0.0, strongest.position]
+        ));
+        with_knobs(&mut t, |k| k.sensitivity = 1.0);
+        let every: Vec<f32> = [0.0]
+            .into_iter()
+            .chain(onsets.iter().map(|o| o.position))
+            .collect();
+        assert!(close(&starts(&whole(&t, &onsets)), &every));
+    }
+}
+
+#[test]
+fn the_default_sensitivity_keeps_the_square_root_of_the_onsets_the_strongest() {
+    let [break_, _, noisy] = three_signals();
+    let t = table(SliceMethod::Onsets);
+    assert_eq!(t.knobs().sensitivity, 0.5);
+    // 32 onsets: round(5.66) = 6, all hits, no noise peak.
+    let r = whole(&t, &break_);
+    assert_eq!(r.slices.len(), 1 + 6, "{r:?}");
+    assert!(r.slices[1..].iter().all(|s| {
+        let o = break_.iter().find(|o| o.position == s.start).unwrap();
+        o.strength >= 0.4
+    }));
+    // 60 onsets: round(7.75) = 8.
+    assert_eq!(whole(&t, &noisy).slices.len(), 1 + 8);
+}
+
+#[test]
+fn sensitivity_counts_the_onsets_inside_the_play_region_only() {
+    let [break_, ..] = three_signals();
+    let mut t = table(SliceMethod::Onsets);
+    with_knobs(&mut t, |k| k.sensitivity = 0.5);
+    let (start, end) = (0.2, 0.6);
+    let inside: Vec<&OnsetPoint> = break_
+        .iter()
+        .filter(|o| (start..end).contains(&o.position))
+        .collect();
+    let passing = t.passing_onsets(&break_, start, end);
+    let kept = (inside.len() as f32).sqrt().round() as usize;
+    assert_eq!(passing.iter().filter(|&&p| p).count(), kept);
+    for (o, passes) in break_.iter().zip(&passing) {
+        assert!(
+            !passes || (start..end).contains(&o.position),
+            "{o:?} outside passes"
+        );
+    }
+    // What passes is what resolve plays past Play Start.
+    let r = t.resolve(&break_, SECS, BPM, start, end);
+    let played: Vec<f32> = break_
+        .iter()
+        .zip(&passing)
+        .filter(|(_, &p)| p)
+        .map(|(o, _)| o.position)
+        .collect();
+    assert!(close(&starts(&r)[1..], &played), "{r:?} {played:?}");
+}
+
+#[test]
+fn equally_strong_onsets_pass_earlier_first() {
+    let onsets = [
+        onset(0.3, 0.5),
+        onset(0.1, 0.5),
+        onset(0.2, 0.5),
+        onset(0.4, 0.5),
+    ];
+    let t = table(SliceMethod::Onsets);
+    assert_eq!(
+        t.passing_onsets(&onsets, 0.0, 1.0),
+        [false, true, true, false],
+        "two of four, the earliest"
+    );
 }
 
 #[test]

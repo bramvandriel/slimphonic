@@ -203,7 +203,7 @@ impl SliceView {
 }
 
 /// The slices over the waveform: the sounding slice's faint fill; in Onsets every onset's
-/// strength mark, dimmed under Sensitivity by the table's own rule; then each slice's
+/// strength mark, dimmed unless it passes Sensitivity by the table's own rule; then each slice's
 /// numbered line at its played start, the snapped position the audio uses. Drawn only:
 /// the play markers drawn after keep their drags.
 pub(super) fn draw_on_waveform(
@@ -218,11 +218,13 @@ pub(super) fn draw_on_waveform(
         wave.region(ui, s.played_start, s.slice.end, fill);
     }
     if view.table.method() == SliceMethod::Onsets {
-        let sensitivity = view.table.knobs().sensitivity;
+        let passing = view
+            .table
+            .passing_onsets(onsets, view.play_start, view.play_end);
         let full = wave.rect.height() * STRENGTH_MARK_SHARE;
-        for onset in onsets {
+        for (onset, passes) in onsets.iter().zip(passing) {
             let color = theme::palette().onset_tick;
-            let color = if sample_asset::passes_sensitivity(onset.strength, sensitivity) {
+            let color = if passes {
                 color
             } else {
                 color.gamma_multiply(BELOW_SENSITIVITY_DIM)

@@ -91,10 +91,16 @@ fn divisions(count: u8) -> Vec<u8> {
     table_with(SliceMethod::Divisions, |k| k.count = count)
 }
 
+/// Onsets at full Sensitivity: every burst a slice.
+fn every_onset() -> Vec<u8> {
+    table_with(SliceMethod::Onsets, |k| k.sensitivity = 1.0)
+}
+
 #[test]
 fn a_slicer_mode_sampler_in_onsets_has_its_slices_before_the_first_block() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = sampler();
+    assert!(set_settings(&plugin, &every_onset()));
     plugin.flush_values(&[(PARAM_MODE, 1.0)]);
     assert!(plugin.load(&bursts_pcm()));
     assert_eq!(detector_runs(&plugin), 1, "found at the load");
@@ -237,6 +243,7 @@ fn a_sample_tempo_change_re_resolves_beats_once() {
 fn a_provisional_table_writes_no_base_key_the_first_complete_one_does() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = sampler();
+    assert!(set_settings(&plugin, &every_onset()));
     assert!(plugin.load(&bursts_pcm()));
     block(&plugin, &[]);
     let base_key = |plugin: &TestPlugin| SliceTable::from_bytes(&get_settings(plugin)).0.base_key();
@@ -419,4 +426,105 @@ fn installing_a_table_in_process_neither_allocates_nor_frees() {
     assert_eq!(alloc_counter::thread_alloc_count(), allocs, "no allocation");
     assert_eq!(alloc_counter::thread_free_count(), frees, "no free");
     assert_eq!(audio_of(&plugin).slices.len(), 8, "installed in that block");
+}
+
+/// Two bars of a drum break at 120 BPM, 4 s at 48 kHz, as `key_tempo_test`'s generator
+/// makes one: a pitch-swept kick on 1 and 3 (and the "and" of 3 in bar 2), a noise and
+/// tone snare on 2 and 4, closed hats on the eighths, the last one open.
+fn break_pcm() -> Vec<u8> {
+    const BEAT: f32 = 24_000.0;
+    const SR: f32 = 48_000.0;
+    let mut out = vec![0.0f32; 8 * BEAT as usize];
+    let mut seed = 7u32;
+    let mut noise = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / 8_388_608.0 - 1.0
+    };
+    let mut add = |at: f32, secs: f32, voice: &mut dyn FnMut(f32) -> f32| {
+        let at = (at * BEAT) as usize;
+        for i in 0..(secs * SR) as usize {
+            let v = voice(i as f32 / SR);
+            if let Some(o) = out.get_mut(at + i) {
+                *o += v;
+            }
+        }
+    };
+    for bar in 0..2 {
+        let b0 = bar as f32 * 4.0;
+        let kicks: &[f32] = if bar == 1 {
+            &[0.0, 2.0, 2.5]
+        } else {
+            &[0.0, 2.0]
+        };
+        for &k in kicks {
+            let mut phase = 0.0f32;
+            add(b0 + k, 0.45, &mut |t| {
+                phase += std::f32::consts::TAU * (45.0 + 110.0 * (-t * 30.0).exp()) / SR;
+                phase.sin() * (-t * 7.0).exp()
+            });
+        }
+        for s in [1.0, 3.0] {
+            let mut lp = 0.0f32;
+            add(b0 + s, 0.35, &mut |t| {
+                lp += 0.5 * (noise() - lp);
+                0.55 * lp * (-t * 18.0).exp()
+                    + 0.4 * (std::f32::consts::TAU * 185.0 * t).sin() * (-t * 25.0).exp()
+            });
+        }
+        for e in 0..8 {
+            let open = bar == 1 && e == 7;
+            let (decay, secs) = if open { (9.0, 0.4) } else { (60.0, 0.08) };
+            let mut prev = 0.0f32;
+            add(b0 + e as f32 * 0.5, secs, &mut |t| {
+                let n = noise();
+                let hp = n - prev;
+                prev = n;
+                0.22 * hp * (-t * decay).exp()
+            });
+        }
+    }
+    let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    shaped_pcm(out.len() as u32, |i| out[i as usize] * 0.89 / peak)
+}
+
+/// The Sensitivity knob's whole travel on a break: from Play Start and the strongest hit to
+/// every onset, never fewer as it rises, and in the middle about eight hits.
+#[test]
+fn sensitivity_sweeps_a_break_from_its_strongest_hit_to_every_onset() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = sampler();
+    plugin.flush_values(&[(PARAM_MODE, 1.0)]);
+    assert!(plugin.load(&break_pcm()));
+    let count = |sensitivity: f32| {
+        let table = table_with(SliceMethod::Onsets, |k| k.sensitivity = sensitivity);
+        assert!(set_settings(&plugin, &table));
+        plugin.on_main_thread();
+        let (info, slices) = get_slices(&plugin);
+        assert!(!info.provisional);
+        (info.count, slices)
+    };
+    let counts: Vec<u32> = [0.0, 0.25, 0.5, 0.75, 1.0]
+        .iter()
+        .map(|&s| count(s).0)
+        .collect();
+    assert_eq!(counts[0], 2, "Play Start and the strongest hit");
+    assert!(counts.windows(2).all(|w| w[0] < w[1]), "{counts:?}");
+    let onsets = get_onsets(&plugin) as u32;
+    assert!(
+        counts[4] > 16 && counts[4] <= onsets + 1,
+        "{counts:?} of {onsets} onsets"
+    );
+
+    // The default keeps eight of the hits (measured: 2, 4, 8, 19, 32 over the travel), each
+    // within a tenth of an eighth of its own, no noise peak between them.
+    let (default, slices) = count(SliceKnobs::DEFAULT.sensitivity);
+    println!(
+        "{:?}",
+        slices.iter().map(|s| s.point * 16.0).collect::<Vec<_>>()
+    );
+    assert!((8..=12).contains(&default), "{default}");
+    for s in &slices {
+        let eighths = s.point * 16.0;
+        assert!((eighths - eighths.round()).abs() < 0.1, "{eighths} eighths");
+    }
 }

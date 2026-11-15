@@ -36,10 +36,6 @@ const BASE_KEY_FIRST: u8 = 48;
 const STRIP_LOWEST: u8 = 24;
 const STRIP_HIGHEST: u32 = 96;
 
-/// `detect`'s law for Sensitivity: an onset passes when its strength is above
-/// `(1 - sensitivity) * SENSITIVITY_SPAN`.
-const SENSITIVITY_SPAN: f32 = 0.5;
-
 /// How the computed points are made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SliceMethod {
@@ -110,15 +106,17 @@ pub struct SliceKnobs {
     pub count: u8,
     /// Beats: the grid.
     pub grid: BeatGrid,
-    /// Onsets: `0.0..=1.0`, 1 keeps the most onsets.
+    /// Onsets: `0.0..=1.0`, 0 keeps the strongest onset, 1 every one
+    /// ([`SliceTable::passing_onsets`]).
     pub sensitivity: f32,
     /// Onsets: of two onsets closer than this, the weaker goes.
     pub min_length_ms: f32,
 }
 
 impl SliceKnobs {
-    /// Sensitivity as `onsets::detect`'s default; Min length 50 ms keeps sixteenths up to
-    /// 300 BPM and thirty-seconds to 150 while dropping a hit's own flam or ring.
+    /// Sensitivity in the middle keeps the square root of the onsets (eight slices on a
+    /// two-bar break); Min length 50 ms keeps sixteenths up to 300 BPM and thirty-seconds to 150
+    /// while dropping a hit's own flam or ring.
     pub const DEFAULT: Self = Self {
         count: 16,
         grid: BeatGrid::Sixteenth,
@@ -240,14 +238,7 @@ struct Region {
 impl Region {
     /// None for an empty region or a sample of no length.
     fn new(sample_secs: f32, play_start: f32, play_end: f32) -> Option<Self> {
-        let fraction = |v: f32, default: f32| {
-            f64::from(if v.is_nan() {
-                default
-            } else {
-                v.clamp(0.0, 1.0)
-            })
-        };
-        let (start, end) = (fraction(play_start, 0.0), fraction(play_end, 1.0));
+        let (start, end) = play_bounds(play_start, play_end);
         let secs = f64::from(sample_secs);
         (end > start && secs.is_finite() && secs > 0.0).then_some(Self { start, end, secs })
     }
@@ -255,6 +246,18 @@ impl Region {
     fn contains(&self, p: f64) -> bool {
         (self.start..self.end).contains(&p)
     }
+}
+
+/// Play Start and Play End as fractions in `0.0..=1.0`, a NaN at its default.
+fn play_bounds(play_start: f32, play_end: f32) -> (f64, f64) {
+    let fraction = |v: f32, default: f32| {
+        f64::from(if v.is_nan() {
+            default
+        } else {
+            v.clamp(0.0, 1.0)
+        })
+    };
+    (fraction(play_start, 0.0), fraction(play_end, 1.0))
 }
 
 /// A computed point and its rank for the cut at [`MAX_SLICES`]: the higher stays.
@@ -403,6 +406,43 @@ impl SliceTable {
         }
     }
 
+    /// Which of `onsets` pass Sensitivity, one flag each: of the `n` onsets inside the play
+    /// region, the `round(n ^ sensitivity)` strongest (of two equally strong, the earlier).
+    /// A rank, not a strength threshold: detected strengths bunch (a break's hits near 1,
+    /// the noise between them near 0), so a threshold left most of the knob's travel doing
+    /// nothing; this way 0 keeps the strongest, 1 every onset, and each quarter of the travel
+    /// multiplies the count by the same factor. The one rule `resolve` cuts by and the panel
+    /// dims the other onsets' marks by.
+    pub fn passing_onsets(
+        &self,
+        onsets: &[OnsetPoint],
+        play_start: f32,
+        play_end: f32,
+    ) -> Vec<bool> {
+        let (start, end) = play_bounds(play_start, play_end);
+        self.passing_in(onsets, start, end)
+    }
+
+    fn passing_in(&self, onsets: &[OnsetPoint], start: f64, end: f64) -> Vec<bool> {
+        let inside = |o: &OnsetPoint| {
+            o.strength.is_finite() && (start..end).contains(&f64::from(o.position))
+        };
+        let mut ranked: Vec<usize> = (0..onsets.len()).filter(|&i| inside(&onsets[i])).collect();
+        ranked.sort_by(|&a, &b| {
+            let (a, b) = (&onsets[a], &onsets[b]);
+            b.strength
+                .total_cmp(&a.strength)
+                .then(a.position.total_cmp(&b.position))
+        });
+        let n = ranked.len();
+        let kept = (n as f64).powf(f64::from(self.knobs.sensitivity)).round() as usize;
+        let mut passing = vec![false; onsets.len()];
+        for &i in ranked.iter().take(kept.clamp(n.min(1), n)) {
+            passing[i] = true;
+        }
+        passing
+    }
+
     /// Whether `knobs` would give more slices than [`MAX_SLICES`] in this table's method over
     /// this region (the panel greys such a Count or grid).
     pub fn exceeds_max(
@@ -479,17 +519,21 @@ impl SliceTable {
         region: Region,
         min_length: f64,
     ) -> Vec<Computed> {
-        let sensitivity = self.knobs.sensitivity;
+        let passing = self.passing_in(onsets, region.start, region.end);
         let mut candidates: Vec<Computed> = onsets
             .iter()
-            .filter(|o| passes_sensitivity(o.strength, sensitivity))
-            .map(|o| Computed {
+            .zip(passing)
+            .filter(|(_, passes)| *passes)
+            .map(|(o, _)| Computed {
                 position: f64::from(o.position),
                 rank: f64::from(o.strength),
             })
-            .filter(|c| region.contains(c.position))
             .collect();
-        candidates.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+        candidates.sort_by(|a, b| {
+            b.rank
+                .total_cmp(&a.rank)
+                .then(a.position.total_cmp(&b.position))
+        });
         let mut kept = vec![Computed {
             position: region.start,
             rank: f64::INFINITY,
@@ -634,12 +678,6 @@ impl SliceTable {
         }
         true
     }
-}
-
-/// Whether an onset of `strength` becomes a point at `sensitivity` in Onsets: the one rule
-/// `resolve` cuts by and the panel dims the weaker onsets by.
-pub fn passes_sensitivity(strength: f32, sensitivity: f32) -> bool {
-    strength.is_finite() && strength > (1.0 - sensitivity) * SENSITIVITY_SPAN
 }
 
 fn fraction_ok(p: f32) -> bool {
