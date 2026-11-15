@@ -168,7 +168,7 @@ Paths are relative to `src/`.
 | `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (release velocity, per-note expressions), `LowerLane`, clip-bound automation lanes, note naming; the clip's `performance` and `midi_effects` (`midi_performance.rs`) and its Protect root cache (`root_flags`); `ExpandedNote` with its `source`, `pass`, `step` and `added`. |
 | `midi_file.rs` | A minimal Standard MIDI File codec (`write_smf`, `read_smf`) for round-tripping clip notes (release velocity in the note-off) as real `.mid` files. |
 | `midi_links.rs` | Controller links, the pure half: CC reading (absolute or three relative encodings), percent per message, the last-moved CC tracker. |
-| `midi_take.rs` | A MIDI take and its pure rules: when it starts, bar bounds, the clip lane a controller feeds, naming. |
+| `midi_take.rs` | A MIDI take and its pure rules: when it starts, bar bounds, the clip lane a controller feeds, naming, the record Strength's move (`RecordQuantize`). |
 | `midi_sync.rs` | External tempo/transport sync over MIDI clock: sync modes and settings (`SyncMode`, `MidiSyncSettings`). |
 | `midi_sync/clock_out.rs` | Audio-thread half of "Send MIDI clock": which messages a block produces, on which frame, into a fixed ring. |
 | `midi_sync/follow.rs` | "Follow MIDI clock": a midir input measuring tempo and queueing transport commands for the GUI thread. |

@@ -13,6 +13,10 @@ Guards that can trip a change: `docs/guards.md`.
 - A fake VST3 plugin: `vst3_host/fake_plugin.rs`, `vst3_host/lifecycle_tests.rs::fake_instrument`.
 - Read a track's published notes: `TrackHandle::published_curved_notes()` (`src/audio/track_handle.rs`).
 - Drive a track's live event queue: `TrackHandle::drain_live_events` (`src/audio/track_handle.rs`).
+- A live event on a known frame in the mix harness: `live_events.push_at(event, 1, source)` lands on the next block's frame 0, `push_at(event, u64::MAX, source)` on its last frame (not in the harness's first block, which has no block before it to time against); `push`/`push_from` stamp the wall clock, so their offset varies (`press_first`/`press_last`, `src/audio/bus_routing_tests/live_hold_tests.rs`).
+- The live hold with a fixed rule instead of the grid: `live_events::set_test_hold(Some(rule))` for blocks built on this thread (reset it in a `Drop`, as `live_hold_tests.rs`'s `Rule`), `HoldRule::test(rule)` for one `BlockCapture`; with the real grid, `grid_rig(division)`, `key_at` and `notes_over` in the same file.
+- A render in the mix harness: `harness.render.enter_with_taps(&[], 64)` (`src/audio/render.rs`).
+- A take track in a test: `TrackHandle::set_drain_monitor(true)` (its input stage drops the live audio input).
 - Put a MIDI effect on a track in a test: engine side `track.midi_effects.edit(|s| s.push(transposer(12)))` with `transposer` from `src/audio/bus_routing_tests/midi_stage_tests.rs` (the fake CLAP plugin echoing every note transposed: `FakeState::note_output`, `echo_notes`, `echo_transpose`); app side `add_effect_to_chain_at(&handle.midi_effects, &plugin, None)` and `EffectChainId::TrackMidi(id)` (`src/app_tracks/midi_effects_chain_tests.rs`).
 - Build a MIDI take: `MidiTake::start(...)`, then `close_open_notes(end)` (`src/midi_take.rs`).
 - Hold a note from a UI key or strip: `step_strip_key` (`src/app_clip_preview.rs`).

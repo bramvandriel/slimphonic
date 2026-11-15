@@ -86,10 +86,11 @@ Letters are chronological. **Done** (`plans/done/`):
   same dB every moment, to -78 dB at the stage time, sfizz's curve; a Decay
   reaches a sustain above that sooner, `decay_stage_secs`; at least 10 ms,
   `MIN_EXP_STAGE_SECS`, so a zero Release doesn't click); the Attack stays
-  linear. Exponential is the default of the Sampler (its Envelope pane's
-  Lin | Exp pills), the Drum Kit and Groovebox pads' own envelopes and every
-  SFZ layer; Run and Gate keep their linear ramps, the Triadic Synth stays
-  linear. The Sampler's Delay knob (Hold's knob over 0..1 s) is the start
+  linear. Exponential is the default of the Drum Kit and Groovebox pads' own
+  envelopes and every SFZ layer; the Sampler's Envelope Curve parameter
+  (Lin or Exp, on the Generic tab, its panel has no pills for it) defaults
+  to Lin since 2026-11-15 (Bram); Run and Gate keep their linear ramps, the
+  Triadic Synth stays linear. The Sampler's Delay knob (Hold's knob over 0..1 s) is the start
   delay, not the envelope delay. The Sampler's state is version 5 (version 4
   loads, the two new params at their defaults). Voice limits (Bram, same day): a layer's
   `note_polyphony` caps the hits of its pad and `polyphony` the hits of
@@ -2454,7 +2455,7 @@ Added the same evening: a `manual-link` entry
   draw anew after Print without Arp; a flat Print leaves clip-bound automation lanes as they are
   although the trim and the loop change. Left: chord names in the piano roll and a chord track
   (the rest of `crates/chords`). The MIDI effects chain itself (plan 2) is the next entry.
-- **20261113. MIDI effects, Arpeggiatore and LibreArp** (`plans/20261113.MidiEffects.md` v04, plan
+- **20261113. MIDI effects, Arpeggiatore and LibreArp** (`plans/done/20261113.MidiEffects.md` v04, plan
   2 of 3; reviewed twice; built 2026-11-14). The ask: plugins that take notes and give notes,
   stacked before the instrument, ours (Arpeggiatore) and third-party alike. Decided (Bram): the
   Filters & Effects pane becomes **MIDI and audio effects**, a narrow MIDI block at its left, a
@@ -2518,3 +2519,78 @@ Added the same evening: a `manual-link` entry
   (`x86_64-pc-windows-msvc`, as its neighbours have); the catalogue's `linux.json` signature for
   the TeAr and LibreArp regeneration (the catalogue repo's two commits wait for Bram's minisign
   key before they are pushed).
+  Closed 2026-11-15: the two suspected note-off defects around a muted MIDI chain are not defects
+  (`4cc98e9a`, tests only: a bypassing note across a mute ends as on a chainless track; a stray
+  off for a dropped on reaches only keys the mute ends anyway); "Group path: chase" shipped
+  (`b7b918b1`, with `0b50a7b6` for a muted member's bypassing notes); the open points settled
+  (`3aff9351`): a MIDI-chain slot's parameters are automation targets like an audio slot's (its
+  lane read where its notes are, behind the MIDI slots before it), a MIDI effect's audio output
+  is never heard, and a slot taking notes from a track behind a latent chain gets them with that
+  track's audio. The benchmark of the chase and the bypass fix (`bench_mix_callback*`,
+  power-saver, three alternating rounds) showed no measurable cost: both builds swing 466..486 µs
+  per 256-frame block. Knowingly left: on a member behind a Group's latent chain, the member's
+  own MIDI chain gets a transport and automation early by the Group chain's latency, and an
+  instrument's automation is read at the playhead even behind a latent MIDI chain (both only
+  with a sandboxed MIDI effect); the same key from a Group and its member (on, on, off, on)
+  waits for Bram's choice (a union for every overlap, a union across sources only, or leave it).
+  The Play helpers (plan 3) are the next entry.
+- **20261113. Play helpers** (`plans/done/20261113.PlayHelpers.md` v05, plan 3 of 3; reviewed
+  twice, unit 4 redesigned and reviewed once more; built 2026-11-14/15). The ask: help for
+  playing MIDI live, to the grid and with held chords. Decided (Bram, 2026-11-13): the helpers
+  are DAW-wide, in a Play helpers group at the bottom of the MIDI dialog (Top menu), since they
+  shape what is recorded and so belong to the player, not an instrument. **Grid assist** follows
+  the Top menu's grid (1/1 .. 1/12 of a beat, no setting of its own) with four fixed zones per
+  step: a key in the first third is late for the step, from a third to the half early for the
+  step's centre, from the half to two thirds late for the centre, in the last third early for the
+  next step; live, an early key is held until its target and a late one sounds at once. The
+  **record Strength** (0..100 %) moves a recorded note that far towards the same target; the take
+  as played stays one undo step away. **Latch** keeps the last notes sounding after the keys are
+  let go until the next ones are played, with a Latch pill on the plugin wrapper mirroring the one
+  state. With Grid assist off nothing is held and nothing is quantized. Mechanism as built: one
+  pure rule, `src/grid_assist.rs` (`step_at` on `SnapGrid`'s own lines through
+  `span_edit::lines_around`, so 7/8 at one beat has the short step 3..3.5; `target`, `held`,
+  `target_beat`, `recorded_shift`), which the live hold and the record quantize both call, so
+  what is heard and what is recorded agree. The live hold is a third `NoteDelayLine`
+  (`StageDelays::hold`, a `LiveHold` with a shift per (channel, key) that a note's off and
+  expressions follow), acting in the one live drain, `TrackHandle::drain_live_events_filtered`,
+  before the MIDI effects and every route; the plan's `InstrumentSlot` queue was dropped after a
+  fact check against plan 2's code (v05: the line already sat outside the instrument lock, on
+  every track, surviving a swap). Every live event first reaches its sink on one path
+  (`LiveEvent::tap`, `TapEvent::send`). The grid reaches the audio thread as one atomic,
+  `EngineShared::grid_assist` (the division while on, 0 off), and the swing through one store,
+  `src/song_swing.rs`, read by the callback once per block and by the CLAP swing extension; the
+  callback builds `GridHold` into `BlockCapture::grid` while the transport plays, and
+  `begin_block` exports the pass's cycle so a downbeat played just before the loop or the song
+  turns sounds on its first frame. Latch lives in the MIDI thread's held table, per device; the
+  offs of a latched chord a key press replaces carry `LiveSource::latch_release`, and the hold
+  times them as that press, so with Grid assist on the old chord ends on the frame the new one
+  starts, offs first. The record Strength moves a take's notes where they are read
+  (`midi_take::RecordQuantize`: `running_take_notes` and the clips made on Stop), never where
+  they are stored; Stop makes the clips as played in one undo step and the moved notes in a
+  second, pushed only when a note moved. Shipped (master hashes): U1 `bd14f9af` (the rule), U2
+  `5eb2ee4a` (the group and its settings), U3 `bd764b8e` (Latch, the wrapper pill) and
+  `304ff289` (the wrapper's minimum width per bar, 520 with the pill), U4a `832931a6` (one live
+  path), U4b `060a6f24` (the hold by a test rule), U4c `d7bc9658` (Grid assist audible), U4d
+  `2c18d4a6` (Latch with the hold), U5 `773b26a7` (record Strength), U6 (these docs). Decided
+  during the build (2026-11-15; Q1 and Q2 on the recommended answers, Bram's to overrule): a
+  same key pressed again within a step waits behind the earlier note, both sounding in order
+  with their lengths; a seek and a loop wrap do not drop a held note (it sounds at most a step
+  later); a full hold line (past 768 notes) refuses a note-on and counts it, its off going at
+  once; the Latch pill shows on instrument and MIDI-effect wrappers, not on audio effects, which
+  never hear the notes; a device's keys down are derived from its held entries (an MPE key counts
+  once), not kept as a count; Strength defaults to 100 %, Grid assist to off, both saved per
+  machine in `settings.json`, Latch starts off and is never saved; a live note-on of velocity 0
+  reaches the instrument as the note-off it means. Built otherwise than the plan says: the record
+  Strength moves only a note's start, so its length and its expression offsets stand. Benchmark
+  (`bench_mix_callback`, power-saver): with Grid assist off no measurable cost (475.5 against
+  474.5 µs per block); on, with a key on every track every block, +14 µs, 1.6 %
+  (`bench_mix_callback_grid_assist`). Accepted: a tempo-map install does not remap a held note's
+  due frame (off the new grid by at most a step times the tempo change); a latch release's offs
+  and the new on are separate pushes, so a block boundary between them has them judged at
+  different offsets; in a take that did not wrap, a note early for the clip's end lands on the
+  end; a chord rolled across a zone edge splits, each tone following its own zone; a grid change
+  during a take may be heard on the old grid and made on the new one. Account:
+  `docs/audio-engine.md`, "The live hold" and "Grid assist's rule"; `docs/session-model.md`,
+  Latch, the Play helpers group and "The record Strength"; `docs/ui-layout.md`, the MIDI dialog
+  and the wrapper bar. Not in the plan: scale lock for hardware keyboards, Capture. Left for
+  Bram, by feel with a keyboard: Latch, the live hold and the record Strength.

@@ -1750,9 +1750,10 @@ fn read_adsr_params(handle: &InstrumentHandle) -> Option<resampling::AdsrParams>
     let get = |name: &str| find_control(&handle.controls, name).map(|c| c.value.get());
     Some(resampling::AdsrParams {
         delay_secs: 0.0,
+        // A missing Envelope Curve reads as the plugin's default, Lin.
         fall: match get("Envelope Curve") {
-            Some(v) if v < 0.5 => resampling::Fall::Linear,
-            _ => resampling::Fall::Exponential,
+            Some(v) if v >= 0.5 => resampling::Fall::Exponential,
+            _ => resampling::Fall::Linear,
         },
         attack_secs: get("Attack")? / 1000.0,
         attack_tension: get("Attack Tension")?,

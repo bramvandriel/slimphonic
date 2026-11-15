@@ -35,6 +35,10 @@ and the UI are strictly separated.
   its menu or by dragging a grip in its lower corner.
 - MIDI generators: the Schrittmacher, an 8-row step sequencer, is a
   clip you drag onto an instrument lane like any MIDI clip.
+- MIDI effects (CLAP and VST3, the bundled Arpeggiatore among them) stack before a
+  track's instrument and take clip notes and live keys alike.
+- Play helpers for live MIDI: Grid assist holds an early key until the grid, record
+  Strength moves a take's notes towards it (one Undo away), and Latch holds a chord.
 - Track-bound and clip-bound automation, sample-accurate note delivery,
   plugin delay compensation, an oversampled master clipper.
 - External hardware in and out: an Output Bus sends a mix or MIDI notes to a
