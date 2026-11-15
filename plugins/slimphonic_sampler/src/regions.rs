@@ -1,8 +1,9 @@
 //! Which stretch of the playing sample a note plays and loops: the marker params as fractions
-//! of the (possibly stretched) asset, the play region and loop in frames.
-//! Owns no voices; a start frame goes to `VoicePool::note_on_at`.
+//! of the (possibly stretched) asset, the play region and loop in frames, and a slice's span.
+//! Owns no voices; a start frame goes to `VoicePool::note_on_at`, a span to `note_on_slice`.
 
 use crate::params::{loop_mode_from_param, Params};
+use crate::slices::PlayedSlice;
 use crate::AudioState;
 use sample_asset::{LoopSettings, MarkerSet, SampleAsset};
 
@@ -41,10 +42,25 @@ impl AudioState {
         .clamped(self.render_asset().frame_count())
     }
 
-    /// Loop settings and play region in real frames of the playing asset.
+    /// A slice's `(start, end)` in frames of the playing asset: its start, and its end (the
+    /// next slice's start) or, under Play Through, Play End.
+    pub(crate) fn slice_span(&self, params: &Params, slice: &PlayedSlice) -> (f64, f64) {
+        let frames = self.render_asset().frame_count();
+        let frame =
+            |p: f32| (f64::from(self.played_fraction(p.clamp(0.0, 1.0))) * frames as f64).round();
+        let end = if params.play_through.get() >= 0.5 {
+            self.markers(params).regions(frames).0.end as f64
+        } else {
+            frame(slice.end)
+        };
+        (frame(slice.start), end)
+    }
+
+    /// Loop settings and play region in real frames of the playing asset. In Slicer mode none:
+    /// no loop, no pool-wide play end; each slice voice carries its own end.
     pub(crate) fn loop_settings(&self, params: &Params) -> LoopSettings {
         let frame_count = self.render_asset().frame_count();
-        if frame_count == 0 {
+        if frame_count == 0 || params.slicer_mode() {
             return LoopSettings::default();
         }
         let mode = loop_mode_from_param(params.loop_mode.get());

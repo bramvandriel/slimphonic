@@ -408,6 +408,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             params.set_value(id, value);
         }
         shared.request_resolve_if_stale();
+        // Slicer mode: a steal or a lowered Polyphony fades over the slice fade-out (C2).
+        let fading_steals = params
+            .slicer_mode()
+            .then(|| inst.fade_frames(sample_asset::SLICE_FADE_OUT_SECS));
+        inst.voice_pool.set_fading_steals(fading_steals);
         let mut order = 0u32;
         for (time, event) in note_events(proc.in_events) {
             let pending = match event {
@@ -611,6 +616,8 @@ mod handoff_tests;
 mod keep_tempo_tests;
 #[cfg(test)]
 mod loop_tests;
+#[cfg(test)]
+mod slice_play_tests;
 #[cfg(test)]
 mod slices_tests;
 #[cfg(test)]

@@ -106,19 +106,12 @@ pub(crate) struct PlayedSlices {
 }
 
 impl PlayedSlices {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "slice note-ons read it (unit S4c)")
-    )]
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.count
     }
 
     /// The slice `key` plays, if any.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "slice note-ons read it (unit S4c)")
-    )]
     pub(crate) fn for_key(&self, key: u8) -> Option<&PlayedSlice> {
         let index = *self.by_key.get(usize::from(key))?;
         self.slices[..self.count].get(usize::from(index))

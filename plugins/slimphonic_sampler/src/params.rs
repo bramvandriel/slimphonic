@@ -250,9 +250,12 @@ impl Params {
         self.mode.get() >= 0.5
     }
 
-    /// Keys keep tempo only works on a stretched sample.
+    /// Keys keep tempo only works on a stretched sample, and never in Slicer mode: a slice
+    /// voice starts through the pool's own playhead, so the latency is 0 there. A Mode change
+    /// moves the latency without a gate (C9): `sync_latency` publishes it and the host restarts
+    /// in its per-frame pass, so the 5 ms Mode fade has normally finished by then.
     pub(crate) fn keep_tempo_active(&self) -> bool {
-        self.stretch.get() >= 0.5 && self.keys_keep_tempo.get() >= 0.5
+        self.stretch.get() >= 0.5 && self.keys_keep_tempo.get() >= 0.5 && !self.slicer_mode()
     }
 
     /// How many voices may sound at once, from `PARAM_POLYPHONY`.
@@ -301,10 +304,11 @@ impl Params {
         }
     }
 
-    /// The edit toggles as the params currently set them.
+    /// The edit toggles as the params currently set them. The whole-sample Reverse belongs to
+    /// Playback mode (B4): every reader (the load, the build, what is installed) follows this.
     pub(crate) fn edit_toggles(&self) -> EditToggles {
         EditToggles {
-            reverse: self.reverse.get() >= 0.5,
+            reverse: self.reverse.get() >= 0.5 && !self.slicer_mode(),
             swap_stereo: self.swap_stereo.get() >= 0.5,
             remove_dc_offset: self.remove_dc.get() >= 0.5,
             normalize: normalize_mode_from_param(self.normalize_mode.get()),

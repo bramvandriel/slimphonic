@@ -1,11 +1,14 @@
 //! Note events inside a block: the bucketed `Pending` events, which voices an address names,
-//! starting, releasing and choking voices, the playback ratio of a key, and the `NOTE_END`
-//! events sent back. Owns no rendering (`render`) and no markers (`regions`).
+//! starting (a sample in Playback mode, a key's slice in Slicer mode), releasing and choking
+//! voices, the playback ratio of a key, and the `NOTE_END` events sent back. Owns no rendering
+//! (`render`) and no markers (`regions`).
 
 use crate::params::Params;
 use crate::AudioState;
 use clap_abi::*;
 use clap_plugin_support::NoteMatch;
+use resampling::VoiceSpan;
+use sample_asset::{SLICE_FADE_IN_SECS, SLICE_FADE_OUT_SECS};
 
 /// One bucketed event within a block, kept in event-order alongside its
 /// own sample offset (`AudioState::segments`) so the block renders
@@ -42,42 +45,19 @@ impl AudioState {
                 note_id,
                 velocity,
             } => {
-                let ratio = self.playback_ratio_for_note(params, key as i32);
-                let envelope = params.envelope_params();
-                // Read once at note-on; a later change doesn't move a playing
-                // voice.
-                let start_frame = self
-                    .markers(params)
-                    .regions(self.render_asset().frame_count())
-                    .0
-                    .start as f64;
-                if params.keep_tempo_active() {
-                    // The playhead moves by the sample-rate ratio alone, whatever the key.
-                    let tempo_speed = self.asset.sample_rate as f32 / self.sample_rate as f32;
-                    self.voice_pool.note_on_keep_tempo(
-                        key,
-                        note_id,
-                        ratio,
-                        envelope,
-                        start_frame,
-                        velocity,
-                        tempo_speed,
-                    );
+                if params.slicer_mode() {
+                    if !self.slice_on(params, key, note_id, velocity) {
+                        return;
+                    }
                 } else {
-                    self.voice_pool.note_on_at(
-                        key,
-                        note_id,
-                        ratio,
-                        envelope,
-                        start_frame,
-                        velocity,
-                    );
+                    self.sample_on(params, key, note_id, velocity);
                 }
                 let delay = params.start_delay_frames(self.sample_rate);
                 if delay > 0 {
                     self.voice_pool.delay_newest(key, delay);
                 }
             }
+            Pending::NoteOff(note) if params.slicer_mode() => self.slice_off(params, note),
             // Ungated whenever Envelope is off, so a note-off never chokes the
             // sample early; the release point is still recorded for
             // `LoopMode::UntilRelease`.
@@ -90,14 +70,96 @@ impl AudioState {
         }
     }
 
+    /// Playback mode's note-on: the sample from Play Start, at the key's pitch.
+    fn sample_on(&mut self, params: &Params, key: u8, note_id: i64, velocity: f32) {
+        let ratio = self.playback_ratio_for_note(params, key as i32);
+        let envelope = params.envelope_params();
+        // Read once at note-on; a later change doesn't move a playing
+        // voice.
+        let start_frame = self
+            .markers(params)
+            .regions(self.render_asset().frame_count())
+            .0
+            .start as f64;
+        if params.keep_tempo_active() {
+            // The playhead moves by the sample-rate ratio alone, whatever the key.
+            let tempo_speed = self.asset.sample_rate as f32 / self.sample_rate as f32;
+            self.voice_pool.note_on_keep_tempo(
+                key,
+                note_id,
+                ratio,
+                envelope,
+                start_frame,
+                velocity,
+                tempo_speed,
+            );
+        } else {
+            self.voice_pool
+                .note_on_at(key, note_id, ratio, envelope, start_frame, velocity);
+        }
+    }
+
+    /// Slicer mode's note-on: `key`'s slice, if it has one, from its start to its own end
+    /// (never the pool's: Slicer mode sets none) with the slice fades, at the sample's own
+    /// pitch plus Step, Fine and the slice's pitch (Root and Key track do not apply), at the
+    /// velocity times the slice's gain. Always through the pool's playhead, never a
+    /// stretcher (`keep_tempo_active` is false here). `false` for a key without a slice.
+    fn slice_on(&mut self, params: &Params, key: u8, note_id: i64, velocity: f32) -> bool {
+        let Some(slice) = self.slices.for_key(key).copied() else {
+            return false;
+        };
+        let (start_frame, end_frame) = self.slice_span(params, &slice);
+        let span = VoiceSpan {
+            start_frame,
+            end_frame: Some(end_frame),
+            end_fade_frames: self.fade_frames(SLICE_FADE_OUT_SECS),
+            fade_in_frames: self.fade_frames(SLICE_FADE_IN_SECS),
+            tune: (slice.pitch / 12.0).exp2(),
+        };
+        let ratio = self.tuned_ratio(params, key as i32, false);
+        self.voice_pool.note_on_slice(
+            key,
+            note_id,
+            ratio,
+            params.envelope_params(),
+            velocity * slice.gain,
+            span,
+        );
+        true
+    }
+
+    /// Slicer mode's note-off: One-shot ignores it; Gate releases through the envelope's
+    /// Release, or with the Envelope switch off fades over the slice fade-out.
+    fn slice_off(&mut self, params: &Params, note: NoteMatch) {
+        if params.slice_trigger.get() < 0.5 {
+            return;
+        }
+        if params.envelope_active.get() >= 0.5 {
+            self.voice_pool.note_off_where(true, addressed(note));
+        } else {
+            let frames = self.fade_frames(SLICE_FADE_OUT_SECS);
+            self.voice_pool.fade_out_where(addressed(note), frames);
+        }
+    }
+
+    /// `secs` in output frames, at least one.
+    pub(crate) fn fade_frames(&self, secs: f32) -> usize {
+        (f64::from(secs) * self.sample_rate).round().max(1.0) as usize
+    }
+
     /// The tuning ratio combined with the ratio between the asset's native
     /// rate and the session rate, so a 44.1kHz sample in a 48kHz session
     /// isn't ~9% sharp. `resampling` is deliberately rate-agnostic.
     pub(crate) fn playback_ratio_for_note(&self, params: &Params, key: i32) -> f32 {
+        self.tuned_ratio(params, key, params.keyboard_tracking.get() >= 0.5)
+    }
+
+    /// The sample's own pitch, plus Step and Fine, plus `key` from Root when `tracking`.
+    fn tuned_ratio(&self, params: &Params, key: i32, tracking: bool) -> f32 {
         let tuning_ratio = resampling::playback_ratio(
             key,
             params.root_key.get().round() as i32,
-            params.keyboard_tracking.get() >= 0.5,
+            tracking,
             params.coarse_tune.get().round(),
             params.fine_tune.get(),
         );
