@@ -147,11 +147,8 @@ impl SnapGrid {
             return self.in_quarters().next_point_after(beat * self.scale) / self.scale;
         }
         let pos = (beat + self.offset) as f64 + MIN_UNSNAPPED_SPAN as f64;
-        let step = self.step() as f64;
-        let grid = ((pos / step).floor() + 1.0) * step;
-        let bar = self.bar();
-        let bar_line = ((pos / bar).floor() + 1.0) * bar;
-        grid.min(bar_line) as f32 - self.offset
+        let (_, after) = lines_around(pos, self.step() as f64, self.bar());
+        after as f32 - self.offset
     }
 
     /// The last snap point strictly before `beat`.
@@ -166,6 +163,41 @@ impl SnapGrid {
         let bar_line = ((pos / bar).ceil() - 1.0) * bar;
         grid.max(bar_line) as f32 - self.offset
     }
+}
+
+/// The grid's lines around `pos` (quarters from the grid's beat 0): the
+/// line at or before it and the first line strictly after it, where the
+/// lines are the multiples of `step` and of `bar`. Both the snap grid and
+/// Grid assist's steps (`grid_assist::step_at`) find their lines here.
+pub(crate) fn lines_around(pos: f64, step: f64, bar: f64) -> (f64, f64) {
+    let at_or_before = line_at_or_before(pos, step).max(line_at_or_before(pos, bar));
+    let after = line_after(pos, step).min(line_after(pos, bar));
+    (at_or_before, after)
+}
+
+/// The largest multiple of `spacing` at or before `pos`.
+fn line_at_or_before(pos: f64, spacing: f64) -> f64 {
+    let k = index_at_or_before(pos, spacing);
+    k * spacing
+}
+
+/// The smallest multiple of `spacing` strictly after `pos`.
+fn line_after(pos: f64, spacing: f64) -> f64 {
+    let k = index_at_or_before(pos, spacing) + 1.0;
+    k * spacing
+}
+
+/// The `k` of the last line `k * spacing` at or before `pos`. The quotient
+/// `pos / spacing` can round across an integer (a line `3 * (1/3)` divides
+/// back to just under 3), so the line itself, as the product it is, decides.
+fn index_at_or_before(pos: f64, spacing: f64) -> f64 {
+    let mut k = (pos / spacing).floor();
+    if k * spacing > pos {
+        k -= 1.0;
+    } else if (k + 1.0) * spacing <= pos {
+        k += 1.0;
+    }
+    k
 }
 
 /// `beat` on the nearest grid or bar line of `grid` when `enabled`, else

@@ -147,6 +147,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `settings.rs` | App-level settings persisted across restarts, independent of any project. | `docs/session-model.md` |
 | `sndfile.rs` | The system libsndfile, dlopened: Export's FLAC, MP3 and Ogg encoder; the only file that names it. | `docs/session-model.md` |
 | `swing.rs` | The project's swing: the warp of song beats applied to the notes handed to the engine, and its inverse for recorded notes. | `docs/session-model.md` |
+| `grid_assist.rs` | Grid assist's one rule, pure: the song-grid step holding a beat (`SnapGrid`'s lines, through `span_edit::lines_around`), its four zones (target and hold) and a recorded note's move by Strength; the live hold and the record quantize both call it. | `docs/session-model.md` |
+| `grid_assist/tests.rs` | Test-only: every zone edge, every grid of `GRID_OPTIONS` in four meters against `span_edit::snap`, the short step beside a 7/8 bar line, Strength 0/50/100 %, no allocation. | `docs/session-model.md` |
 | `span_edit.rs` | Time-span editing shared by clips and piano-roll notes: grid snapping, minimum length, moving one edge. | `docs/session-model.md` |
 | `take_drift.rs` | Drift correction for takes on the cpal and libpulse path (a JACK input is on the output's clock and has none). | `src/audio_input/CLAUDE.md` |
 | `take_timing.rs` | Frame-stamped take timing: exact start and stop frames on the capture device's own clock. | `src/audio_input/CLAUDE.md` |

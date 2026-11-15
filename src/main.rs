@@ -82,6 +82,7 @@ mod env_switch;
 mod export_pipeline;
 mod fd_waker;
 mod frame_watchdog;
+mod grid_assist;
 mod hardware_latency;
 mod headless_frame;
 mod instrument;
