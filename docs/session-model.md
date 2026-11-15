@@ -1039,7 +1039,9 @@ tracks through one route table, never through a per-device target list.
   note-off, so a quick release-then-press replaces the chord, and an
   auto-repeat release+press pair (`KeyPress::Resume`) puts it down again. A
   latched note's off is sent, and so captured by a take, when it ends; the
-  sustain pedal passes raw and can stack with Latch.
+  sustain pedal passes raw and can stack with Latch. The offs of the latched
+  notes a press replaces carry `LiveSource::latch_release` (`Released`), so
+  Grid assist's hold times them with that press (`docs/audio-engine.md`).
 - **Devices.** `midi/devices.rs`: a `DeviceId` is the port name minus its
   trailing client:port numbers (` #2` for an identical twin), so it
   survives a replug; the registry hands out stable indices (never reused

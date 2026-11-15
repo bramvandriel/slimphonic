@@ -31,6 +31,7 @@ fn recorded_on(lane: u64) -> LiveSource {
         channel: 0,
         record_lane: Some(lane),
         bypass_midi_effects: false,
+        latch_release: false,
     }
 }
 

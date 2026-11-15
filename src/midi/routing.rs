@@ -96,6 +96,7 @@ impl Destination {
                 channel: 0,
                 record_lane,
                 bypass_midi_effects: false,
+                latch_release: false,
             },
         }
     }
@@ -164,6 +165,7 @@ pub(crate) fn route(
             channel: channel0,
             record_lane: dest.source.record_lane,
             bypass_midi_effects: false,
+            latch_release: false,
         };
         (dest.handle.clone(), source)
     };

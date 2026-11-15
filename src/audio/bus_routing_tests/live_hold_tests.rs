@@ -1084,6 +1084,109 @@ fn a_key_early_for_the_grid_sounds_at_once_while_stopped_counting_in_or_with_gri
     }
 }
 
+// ---- Latch with Grid assist: a press's latch release is timed with the press ----
+
+/// The offs of a latched chord a key press replaced (`LiveSource::latch_release`).
+const RELEASE: LiveSource = LiveSource {
+    latch_release: true,
+    ..KEYS
+};
+
+/// Sounds C and E on beat 1.0, a line, so at once; then, with the playhead on `beat`, their
+/// latch release and G on the first frame of the next block: that block's first output frame
+/// and the notes heard over the next 6 blocks.
+fn latch_release_at(rig: &Rig, track: &TrackHandle, calls: &Calls, beat: f64) -> (u64, Vec<Heard>) {
+    rig.harness.post_seek(1.0);
+    press_first(track, on(60), KEYS);
+    press_first(track, on(64), KEYS);
+    let start = rig.blocks.get() * BLOCK;
+    let chord = notes_over(rig, calls, 2);
+    assert!(
+        chord.len() == 2
+            && chord
+                .iter()
+                .all(|&(kind, _, at)| kind == TapKind::NoteOn && at == start),
+        "the chord sounds at once: {chord:?}"
+    );
+    rig.harness.post_seek(beat);
+    press_first(track, off(60), RELEASE);
+    press_first(track, off(64), RELEASE);
+    press_first(track, on(67), KEYS);
+    let start = rig.blocks.get() * BLOCK;
+    (start, notes_over(rig, calls, 6))
+}
+
+/// The chord's two offs, then G's on, all on `frame`, as `key + shift` (a MIDI chain's).
+fn chord_replaced_on(frame: u64, shift: u8) -> [Heard; 3] {
+    [
+        (TapKind::NoteOff, 60 + shift, frame),
+        (TapKind::NoteOff, 64 + shift, frame),
+        (TapKind::NoteOn, 67 + shift, frame),
+    ]
+}
+
+#[test]
+fn a_latch_releases_offs_and_the_new_key_sound_together_offs_first_held_early_at_once_late_and_off()
+{
+    // 1.2 is early for 1.25, 1 200 frames on; 1.15 is late for 1.125.
+    let (track, calls, rig) = grid_rig(4);
+    let (start, heard) = latch_release_at(&rig, &track, &calls, 1.2);
+    assert_eq!(heard, chord_replaced_on(start + 1200, 0), "early");
+    let (track, calls, rig) = grid_rig(4);
+    let (start, heard) = latch_release_at(&rig, &track, &calls, 1.15);
+    assert_eq!(heard, chord_replaced_on(start, 0), "late");
+    let (track, calls, rig) = grid_rig(4);
+    rig.harness.grid_assist.store(0, Ordering::Relaxed);
+    let (start, heard) = latch_release_at(&rig, &track, &calls, 1.2);
+    assert_eq!(heard, chord_replaced_on(start, 0), "assist off");
+}
+
+/// An arpeggiator between the keys and the instrument never sees an empty chord: the old keys
+/// end on the frame the new one starts, in the one call the effect gets for it.
+#[test]
+fn through_a_midi_chain_the_effect_gets_a_latch_releases_offs_and_the_new_key_on_one_frame() {
+    let (track, calls, rig) = grid_rig(4);
+    track.midi_effects.edit(|s| s.push(transposer(12)));
+    rig.render();
+    let (start, heard) = latch_release_at(&rig, &track, &calls, 1.2);
+    assert_eq!(heard, chord_replaced_on(start + 1200, 12));
+}
+
+/// The release ends its key's shift as an ordinary off does: an off of that key later, with
+/// no note-on between to rewrite it, is not delayed by the held note's shift.
+#[test]
+fn a_latch_releases_off_ends_its_keys_shift_so_a_later_off_of_that_key_is_not_delayed() {
+    let (track, calls, rig) = grid_rig(4);
+    let (start, heard) = key_at(&rig, &track, &calls, 1.2, 6);
+    assert_eq!(heard, [(TapKind::NoteOn, 60, start + 1200)]);
+    for source in [RELEASE, KEYS] {
+        // Late for 1.125: the release goes at once rather than 1 200 frames on.
+        rig.harness.post_seek(1.15);
+        press_first(&track, off(60), source);
+        let start = rig.blocks.get() * BLOCK;
+        assert_eq!(
+            notes_over(&rig, &calls, 6),
+            [(TapKind::NoteOff, 60, start)],
+            "{source:?}"
+        );
+    }
+}
+
+/// Switching Latch off, Stop, an unplug and a focus change send unflagged offs: the hold
+/// times them by their key's shift, never as a press.
+#[test]
+fn an_off_not_from_a_latch_release_goes_out_at_once_even_early_for_the_grid() {
+    let (track, calls, rig) = grid_rig(4);
+    rig.harness.post_seek(1.0);
+    press_first(&track, on(60), KEYS);
+    let start = rig.blocks.get() * BLOCK;
+    assert_eq!(notes_over(&rig, &calls, 2), [(TapKind::NoteOn, 60, start)]);
+    rig.harness.post_seek(1.2);
+    press_first(&track, off(60), KEYS);
+    let start = rig.blocks.get() * BLOCK;
+    assert_eq!(notes_over(&rig, &calls, 6), [(TapKind::NoteOff, 60, start)]);
+}
+
 /// The rule the next block of `shared` gets, as `render_tracks` builds it.
 fn block_grid(shared: &EngineShared) -> Option<GridHold> {
     let mut routing = RoutingScratch::new();
@@ -1188,7 +1291,9 @@ fn grid_assist_with_swing_allocates_nothing_while_it_holds_keys_on_several_track
             if n.is_multiple_of(2) {
                 press_first(track, on(key), KEYS);
             } else {
-                press_last(track, off(key - 1), KEYS);
+                // Every other off is a latch release, timed as a press.
+                let source = if n % 4 == 1 { RELEASE } else { KEYS };
+                press_last(track, off(key - 1), source);
             }
         }
         harness.render_into(scratch);

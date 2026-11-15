@@ -195,7 +195,13 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
   through the line in one `pass_with` (it runs with an empty ring too, so a held note sounds on
   its due frame): a note-on by the rule, noting the shift it got (later behind a queued event
   of its key, so a re-press waits behind the earlier note), its off and its expressions by that
-  shift, controllers and pitch bend at once. A source with no device is never held. Otherwise
+  shift, controllers and pitch bend at once. A latch release's off (`LiveSource::latch_release`,
+  the latched notes a key press replaced) is timed as a note-on at its offset, ending its
+  key's shift, so with Latch and Grid assist on the old chord ends on the frame the new key
+  starts, its offs first (the line keeps push order at one frame), and a MIDI effect never
+  sees an empty chord between them. Accepted: the offs and the new on are separate pushes, so
+  a block boundary between them has them judged at different offsets (rarely a different
+  zone). A source with no device is never held. Otherwise
   every event goes at once and a note-on sets its key's shift to 0, so no stale shift delays a
   later off. The recorder gets every event at its arrival, before the line. Stop, panic, reset,
   mute, render and freeze (`discard_live_events`) send what the line holds that ends sound at

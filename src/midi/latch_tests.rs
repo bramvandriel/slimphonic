@@ -337,3 +337,74 @@ fn a_latched_note_s_off_is_stamped_when_it_is_sent() {
     );
     assert!(stamp > released_by, "{stamp} after {released_by}");
 }
+
+/// Drains what `track` was sent since the last call, each note with its source's
+/// `latch_release`.
+fn heard_flagged(track: &TrackHandle) -> Vec<(Heard, bool)> {
+    std::iter::from_fn(|| track.pop_live_event_timed())
+        .filter_map(|(event, _, source)| match event {
+            LiveEvent::NoteOn { note, .. } => Some((On(note), source.latch_release)),
+            LiveEvent::NoteOff { note, .. } => Some((Off(note), source.latch_release)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The live hold times a latch release's offs with the press that sent them (Grid assist):
+/// the press from no key down that replaces the chord, and a latched key pressed again.
+#[test]
+fn the_offs_of_the_latched_notes_a_press_replaces_carry_the_latch_release_flag() {
+    let (track, targets) = rig(true);
+    down(&targets, C);
+    down(&targets, E);
+    up(&targets, C);
+    down(&targets, C);
+    assert_eq!(
+        heard_flagged(&track),
+        [
+            (On(C), false),
+            (On(E), false),
+            (Off(C), true),
+            (On(C), false)
+        ],
+        "a latched key pressed again"
+    );
+    up(&targets, C);
+    up(&targets, E);
+    down(&targets, D);
+    assert_eq!(
+        heard_flagged(&track),
+        [(Off(C), true), (Off(E), true), (On(D), false)],
+        "a press from no key down"
+    );
+}
+
+#[test]
+fn the_offs_of_latch_off_stop_an_unplug_a_focus_change_and_a_plain_release_are_not_flagged() {
+    type End = fn(&Mutex<LiveTargets>);
+    let ends: [(&str, End); 5] = [
+        ("latch off", |t| t.lock_ignore_poison().set_latch(false)),
+        ("stop", |t| t.lock_ignore_poison().release_held()),
+        ("unplug", |t| t.lock_ignore_poison().release_device(PAD)),
+        ("focus", |t| set_routes(t, pool_of(Vec::new()))),
+        ("release with latch off", |t| {
+            t.lock_ignore_poison().set_latch(false);
+            up(t, E);
+        }),
+    ];
+    for (end, run) in ends {
+        let (track, targets) = rig(true);
+        down(&targets, C);
+        down(&targets, E);
+        up(&targets, C);
+        heard(&track);
+        run(&targets);
+        let offs = heard_flagged(&track);
+        assert!(!offs.is_empty(), "{end}");
+        assert!(
+            offs.iter()
+                .all(|&(note, flag)| matches!(note, Off(_)) && !flag),
+            "{end}: {offs:?}"
+        );
+    }
+}

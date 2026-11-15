@@ -19,6 +19,8 @@ pub(crate) struct Released {
     /// The channel the instrument received the note-on on.
     pub instrument_channel: u8,
     pub handles: Vec<Arc<TrackHandle>>,
+    /// Ended by a key press that replaces it (Latch), so its off is timed with that press.
+    pub latch_release: bool,
 }
 
 /// One held note: where it went, and whether its key is still down.
@@ -45,7 +47,8 @@ impl HeldNotes {
     /// tracks it reached this time. `instrument_channel` is the channel the
     /// instrument received it on, which the note-off must reuse. Returns the
     /// latched notes this press replaces, whose offs go before its on: all of
-    /// the device's when none of its keys is down, else this key's own.
+    /// the device's when none of its keys is down, else this key's own. They
+    /// are marked `latch_release`, so the live hold times them with the on.
     pub(crate) fn note_on(
         &mut self,
         device: u16,
@@ -55,11 +58,14 @@ impl HeldNotes {
         handles: &[Arc<TrackHandle>],
     ) -> Vec<Released> {
         let key = (device, channel, note);
-        let replaced = if self.keys_down(device) == 0 {
+        let mut replaced = if self.keys_down(device) == 0 {
             self.take_where(|k, held| k.0 == device && held.latched)
         } else {
             self.take_where(|k, held| *k == key && held.latched)
         };
+        for released in &mut replaced {
+            released.latch_release = true;
+        }
         let entry = self.held.entry(key).or_insert_with(|| Held {
             instrument_channel,
             handles: Vec::new(),
@@ -172,6 +178,7 @@ impl HeldNotes {
                     note: key.2,
                     instrument_channel: held.instrument_channel,
                     handles: held.handles,
+                    latch_release: false,
                 })
             })
             .collect()

@@ -142,6 +142,10 @@ pub struct LiveSource {
     /// The event goes around the track's MIDI effects, straight to the instrument: set only
     /// by a clip played alone whose "MIDI effects" box is off (`MidiEffects::Bypass`).
     pub bypass_midi_effects: bool,
+    /// A note-off ending a latched note because a key press replaces it (Latch): the live
+    /// hold times it as that press's note-on, so the old chord ends on the frame the new one
+    /// starts. Set only by `LiveTargets::send_offs` for a `Released` that says so.
+    pub latch_release: bool,
 }
 
 impl LiveSource {
@@ -150,6 +154,7 @@ impl LiveSource {
         channel: 0,
         record_lane: None,
         bypass_midi_effects: false,
+        latch_release: false,
     };
 
     /// No device, its events bypassing the MIDI effects when `bypass`: a clip played alone.

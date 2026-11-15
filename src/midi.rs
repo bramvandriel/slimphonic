@@ -111,6 +111,7 @@ impl LiveTargets {
                 channel: note.channel,
                 record_lane: None,
                 bypass_midi_effects: false,
+                latch_release: note.latch_release,
             };
             for track in &note.handles {
                 track.note_off_on_channel(source, note.note, note.instrument_channel);
@@ -762,6 +763,7 @@ fn handle_midi_message(
         channel,
         record_lane: None,
         bypass_midi_effects: false,
+        latch_release: false,
     };
     let mpe_on = targets.routes.mpe_devices.contains(&device);
     let outs = targets.mpe.entry(device).or_default().process(msg, mpe_on);
@@ -960,6 +962,7 @@ mod tests {
             channel: 3,
             record_lane: None,
             bypass_midi_effects: false,
+            latch_release: false,
         };
         assert!(routed.iter().all(|(_, source)| *source == expected));
         assert_eq!(parse_message(&[0x90, 60]), None, "too short");
@@ -1175,6 +1178,7 @@ mod tests {
             channel: 2,
             record_lane: None,
             bypass_midi_effects: false,
+            latch_release: false,
         };
         assert_eq!(sources.len(), 2);
         assert!(sources.iter().all(|(_, source)| *source == expected));

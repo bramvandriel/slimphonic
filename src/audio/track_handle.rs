@@ -1536,12 +1536,13 @@ impl TrackHandle {
             dropouts,
             |push| {
                 while let Some((tap, source)) = self.pop_live_tap(timing, capture) {
-                    let held = if tap.kind == crate::note_log::TapKind::NoteOn && source.device != 0
-                    {
-                        capture.hold_frames(tap.offset_frames)
-                    } else {
-                        0
+                    // A latch release's off is timed as the press that replaced its chord.
+                    let ruled = match tap.kind {
+                        crate::note_log::TapKind::NoteOn => source.device != 0,
+                        crate::note_log::TapKind::NoteOff => source.latch_release,
+                        _ => false,
                     };
+                    let held = ruled.then(|| capture.hold_frames(tap.offset_frames));
                     hold.push(push, tap, held, block.start);
                 }
             },

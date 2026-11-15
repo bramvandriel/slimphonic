@@ -399,16 +399,18 @@ impl LiveHold {
         }
     }
 
-    /// Pushes `event` (arrived at `start` plus its offset) into the line through `push`: a
-    /// note-on `held` frames late, noting the shift the line answered (later behind a queued
-    /// event of its key); an off by its key's shift, which it ends; an expression by its key's
-    /// shift; a controller or a pitch bend at once, so the due order keeps them in time order
-    /// with the notes.
+    /// Pushes `event` (arrived at `start` plus its offset) into the line through `push`. `held`
+    /// is the rule's delay for an event the rule times (`Some`: a device's note-on, a latch
+    /// release's off). A note-on goes `held` frames late (0 when `None`), noting the shift the
+    /// line answered (later behind a queued event of its key); an off by `held`, else by its
+    /// key's shift, ending that shift either way; an expression by its key's shift; a
+    /// controller or a pitch bend at once, so the due order keeps them in time order with the
+    /// notes.
     pub(super) fn push(
         &self,
         push: &mut dyn FnMut(TapEvent, u32) -> Option<u64>,
         event: TapEvent,
-        held: u32,
+        held: Option<u32>,
         start: u64,
     ) {
         let shift = self.shift_of(&event);
@@ -416,7 +418,7 @@ impl LiveHold {
             TapKind::NoteOn => {
                 let arrival = start + u64::from(event.offset_frames);
                 // A refused note-on never sounds, so its off goes out undelayed.
-                let got = push(event, held).map_or(0, |due| {
+                let got = push(event, held.unwrap_or(0)).map_or(0, |due| {
                     u32::try_from(due.saturating_sub(arrival)).unwrap_or(u32::MAX)
                 });
                 shift.store(got, Ordering::Relaxed);
@@ -424,7 +426,7 @@ impl LiveHold {
             TapKind::NoteOff => {
                 let delay = shift.load(Ordering::Relaxed);
                 shift.store(0, Ordering::Relaxed);
-                push(event, delay);
+                push(event, held.unwrap_or(delay));
             }
             TapKind::Expression(_) => {
                 push(event, shift.load(Ordering::Relaxed));
