@@ -22,7 +22,7 @@ mod int_knob;
 pub(crate) use inline_rename::{
     rename_popup_rect, rename_shortcut_pressed, select_all_text, InlineRename, RenameEvent,
 };
-pub(crate) use int_knob::IntKnob;
+pub(crate) use int_knob::{drag_gesture_edge, IntKnob};
 
 mod buttons;
 mod control_widgets;

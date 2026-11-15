@@ -989,10 +989,6 @@ impl SlimphonicApp {
     /// state naming the sample it plays without cutting a voice. A drag sends `Begin` on its
     /// first change and `Continue` after, folded into that step (as a Groovebox edit). An edit
     /// that changes nothing pushes nothing. Whether the table changed.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
-    )]
     pub(crate) fn edit_slice_table(
         &mut self,
         track_id: u64,
@@ -1019,6 +1015,36 @@ impl SlimphonicApp {
         self.stash_outgoing_instrument_state(idx);
         // A Sampler takes every table `SliceTable` writes.
         self.tracks[idx].track.set_sampler_slice_table(&table)
+    }
+
+    /// One Slicer edit from track `track_id`'s Sampler panel, as `edit_slice_table` makes it,
+    /// and its place in the window's undo order, so the window's Ctrl+Z finds it. Into Manual,
+    /// the slices the Sampler plays now become manual points (B21).
+    pub(crate) fn apply_slice_action(
+        &mut self,
+        track_id: u64,
+        action: crate::ui::sampler_ui::SliceAction,
+    ) {
+        use crate::ui::sampler_ui::SliceEdit;
+        let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
+            return;
+        };
+        let shown: Vec<sample_asset::Slice> = match action.edit {
+            SliceEdit::Method(sample_asset::SliceMethod::Manual) => self.tracks[idx]
+                .track
+                .sampler_slices()
+                .map(|s| s.slices.into_iter().map(|s| s.slice).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let changed = self.edit_slice_table(track_id, action.gesture, |table| {
+            action.edit.apply(table, &shown)
+        });
+        if changed && action.gesture != crate::edit_history::GestureEdge::Continue {
+            self.tracks[idx]
+                .window_lanes
+                .record(crate::edit_history::UndoLane::App);
+        }
     }
 
     /// Makes the track list and the effect chains match `snapshot`. A
@@ -1369,12 +1395,31 @@ impl SlimphonicApp {
         self.debug_check_hierarchy();
     }
 
-    /// Whether the step `step` would take changes track `track_id`'s Groovebox pattern.
-    pub(crate) fn top_step_changes_groovebox(
-        &self,
+    /// A plugin window's undo or redo of an app step (a Groovebox's pattern, a Sampler's slice
+    /// table): taken only while the newest app step is one of this track's window, so it never
+    /// reaches an edit made elsewhere since.
+    pub(crate) fn step_window_app_undo(
+        &mut self,
         track_id: u64,
         step: crate::edit_history::UndoStep,
-    ) -> bool {
+    ) {
+        if !self.top_step_is_the_windows(track_id, step) {
+            self.status.warn(
+                "The newest change was made outside this window: undo it in the main window."
+                    .to_string(),
+            );
+            return;
+        }
+        match step {
+            crate::edit_history::UndoStep::Undo => self.undo(),
+            crate::edit_history::UndoStep::Redo => self.redo(),
+        }
+    }
+
+    /// Whether the step `step` would take belongs to track `track_id`'s plugin window: it
+    /// changes the track's Groovebox pattern or carries its instrument's whole state (a slice
+    /// table edit, a Groovebox row that emptied its pad).
+    fn top_step_is_the_windows(&self, track_id: u64, step: crate::edit_history::UndoStep) -> bool {
         let stack = match step {
             crate::edit_history::UndoStep::Undo => &self.undo.undo_stack,
             crate::edit_history::UndoStep::Redo => &self.undo.redo_stack,
@@ -1385,7 +1430,9 @@ impl SlimphonicApp {
         let current = self.tracks.iter().find(|t| t.id == track_id);
         let saved = top.tracks.iter().find(|t| t.id == track_id);
         match (current, saved) {
-            (Some(current), Some(saved)) => current.groovebox != saved.groovebox,
+            (Some(current), Some(saved)) => {
+                current.groovebox != saved.groovebox || saved.instrument_state.is_some()
+            }
             _ => false,
         }
     }

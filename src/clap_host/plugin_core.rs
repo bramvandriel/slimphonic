@@ -141,10 +141,6 @@ pub(crate) struct ClapPluginCore {
     /// Slimphonic's own extensions, `None` on every other plugin.
     pub(super) drumkit_pad_ext: Option<*const ClapPluginDrumkitPad>,
     pub(super) sampler_playhead_ext: Option<*const ClapPluginSamplerPlayhead>,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
-    )]
     pub(super) sampler_slices_ext: Option<*const ClapPluginSamplerSlices>,
     pub(super) dynamics_meter_ext: Option<*const ClapPluginDynamicsMeter>,
     pub(super) envelope_phase_ext: Option<*const ClapPluginEnvelopePhase>,

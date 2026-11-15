@@ -23,6 +23,72 @@ pub(crate) enum GestureEdge {
     Continue,
 }
 
+/// The two histories a plugin window's edits go to: the window's own parameter undo (its
+/// knobs and pills) and app undo (a Groovebox's pattern, a Sampler's slice table).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum UndoLane {
+    Params,
+    App,
+}
+
+/// The order of a window's edits across both histories, so its Ctrl+Z undoes the newest
+/// edit, a knob or an app step, and Ctrl+Y redoes in the same order.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct UndoLanes {
+    undo: Vec<UndoLane>,
+    redo: Vec<UndoLane>,
+}
+
+/// As deep as app undo.
+const MAX_LANES: usize = 50;
+
+impl UndoLanes {
+    /// A new edit in `lane`: nothing is left to redo.
+    pub(crate) fn record(&mut self, lane: UndoLane) {
+        self.undo.push(lane);
+        if self.undo.len() > MAX_LANES {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub(crate) fn can(&self, step: UndoStep) -> bool {
+        match step {
+            UndoStep::Undo => !self.undo.is_empty(),
+            UndoStep::Redo => !self.redo.is_empty(),
+        }
+    }
+
+    /// The history `step` acts on, moved over for the opposite step.
+    pub(crate) fn take(&mut self, step: UndoStep) -> Option<UndoLane> {
+        let (from, to) = match step {
+            UndoStep::Undo => (&mut self.undo, &mut self.redo),
+            UndoStep::Redo => (&mut self.redo, &mut self.undo),
+        };
+        let lane = from.pop()?;
+        to.push(lane);
+        Some(lane)
+    }
+}
+
+/// A window's undo or redo `step`, whichever button or key asked: the newest edit of the two
+/// histories is undone, a knob through the window's parameter undo (done here), an app step
+/// by app undo (the step returned, for `SlimphonicApp::step_window_app_undo`). `lanes` is
+/// `None` for a window whose edits are all parameters: its parameter undo alone.
+pub(crate) fn take_window_step(
+    step: UndoStep,
+    lanes: Option<&mut UndoLanes>,
+    param_undo: &mut crate::param_undo::ParamUndo,
+    controls: &[crate::effects::EffectControl],
+    state: &dyn crate::param_undo::StateAccess,
+) -> Option<UndoStep> {
+    if lanes.and_then(|lanes| lanes.take(step)) == Some(UndoLane::App) {
+        return Some(step);
+    }
+    param_undo.step(step, controls, Some(state));
+    None
+}
+
 thread_local! {
     /// Counts every undo step made, undone or redone on the GUI thread, by any history
     /// (the app's, a piano roll's, a plugin window's). A thread-local so no history needs a
@@ -168,5 +234,19 @@ mod tests {
             oldest = Some(v);
         }
         assert_eq!(oldest, Some(10), "the first ten fell off the front");
+    }
+    #[test]
+    fn the_lanes_undo_newest_first_and_a_new_edit_ends_redo() {
+        let mut lanes = UndoLanes::default();
+        lanes.record(UndoLane::Params);
+        lanes.record(UndoLane::App);
+        assert_eq!(lanes.take(UndoStep::Undo), Some(UndoLane::App));
+        assert_eq!(lanes.take(UndoStep::Undo), Some(UndoLane::Params));
+        assert_eq!(lanes.take(UndoStep::Undo), None);
+        assert_eq!(lanes.take(UndoStep::Redo), Some(UndoLane::Params));
+        lanes.record(UndoLane::App);
+        assert!(!lanes.can(UndoStep::Redo), "a new edit drops the redo");
+        assert_eq!(lanes.take(UndoStep::Undo), Some(UndoLane::App));
+        assert_eq!(lanes.take(UndoStep::Undo), Some(UndoLane::Params));
     }
 }

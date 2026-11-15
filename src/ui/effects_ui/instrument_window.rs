@@ -73,8 +73,11 @@ struct WindowOutcome {
     groovebox: Option<super::super::groovebox_ui::GrooveboxOutput>,
     /// Space in a Groovebox window: Groovebox Play.
     groovebox_space: bool,
-    /// The Groovebox window's undo or redo of a pattern edit (app undo).
-    groovebox_step: Option<crate::edit_history::UndoStep>,
+    /// The window's undo or redo of an app step: a Groovebox's pattern edit or a Sampler's
+    /// slice table edit.
+    app_step: Option<crate::edit_history::UndoStep>,
+    /// The Sampler's slice table edits, applied by the app after the loop.
+    slice_actions: Vec<super::super::sampler_ui::SliceAction>,
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -261,12 +264,18 @@ fn draw_instrument_window(
     };
     track.view.param_undo.bind(controls);
     let param_undo = &mut track.view.param_undo;
-    // A Groovebox window's Ctrl+Z undoes its newest edit, a knob (this history) or a
-    // step (app undo, applied after the loop): `UndoLanes` keeps their order.
+    // A Groovebox's or a Sampler's window's Ctrl+Z undoes its newest edit, a knob (this
+    // history) or a pattern step or slice table edit (app undo, applied after the loop):
+    // `UndoLanes` keeps their order.
     let is_groovebox = track.groovebox.is_some();
+    let has_app_lane = is_groovebox
+        || track
+            .slot
+            .handle()
+            .is_some_and(|h| h.plugin_id() == crate::BUNDLED_SAMPLER_ID);
     let track_id = track.id;
-    let groovebox_lanes = &mut track.groovebox_lanes;
-    let mut groovebox_step = None;
+    let window_lanes = &mut track.window_lanes;
+    let mut app_step = None;
     let mut undo_step = None;
     let native_shown = effective_tab == crate::WrapperTab::Native && gui_supported;
     let mut gui_scale_picked = None;
@@ -495,20 +504,20 @@ fn draw_instrument_window(
                     undo_step = super::super::widgets::undo_redo_request(
                         ui,
                         param_undo.can_undo()
-                            || (is_groovebox
-                                && groovebox_lanes.can(crate::edit_history::UndoStep::Undo)),
+                            || (has_app_lane
+                                && window_lanes.can(crate::edit_history::UndoStep::Undo)),
                         param_undo.can_redo()
-                            || (is_groovebox
-                                && groovebox_lanes.can(crate::edit_history::UndoStep::Redo)),
+                            || (has_app_lane
+                                && window_lanes.can(crate::edit_history::UndoStep::Redo)),
                         !ctx.egui_wants_keyboard_input(),
                     );
                 }
             });
         });
         if let Some(step) = undo_step {
-            groovebox_step = crate::app_groovebox::take_window_step(
+            app_step = crate::edit_history::take_window_step(
                 step,
-                is_groovebox.then_some(&mut *groovebox_lanes),
+                has_app_lane.then_some(&mut *window_lanes),
                 param_undo,
                 controls,
                 &preset_host,
@@ -602,8 +611,8 @@ fn draw_instrument_window(
             param_undo.record_bar_before(before, ctx.input(|i| i.time));
         }
         absorb_edits(ctx, param_undo, edits, controls);
-        if is_groovebox && param_undo.pushed() > pushed_before {
-            groovebox_lanes.record(crate::app_groovebox::UndoLane::Params);
+        if has_app_lane && param_undo.pushed() > pushed_before {
+            window_lanes.record(crate::edit_history::UndoLane::Params);
         }
         if let Some(status) = preset_host.status.take() {
             outcome.status = Some(status);
@@ -708,7 +717,8 @@ fn draw_instrument_window(
     outcome.head_actions = head_actions;
     outcome.missing_action = missing_action;
     outcome.groovebox = groovebox_out;
-    outcome.groovebox_step = groovebox_step;
+    outcome.app_step = app_step;
+    outcome.slice_actions = std::mem::take(&mut sampler_out.slice_actions);
     outcome
 }
 
@@ -776,7 +786,8 @@ impl SlimphonicApp {
         let mut one_core_picks = Vec::new();
         let mut sandbox_picks = Vec::new();
         let mut groovebox_outputs = Vec::new();
-        let mut groovebox_steps = Vec::new();
+        let mut app_steps = Vec::new();
+        let mut slice_actions = Vec::new();
         let mut groovebox_space = None;
         let claim_devices = claim_devices(self.midi.devices());
         let frame = InstrumentWindowFrame {
@@ -841,9 +852,10 @@ impl SlimphonicApp {
             if let Some(out) = outcome.groovebox {
                 groovebox_outputs.push((track.id, out));
             }
-            if let Some(step) = outcome.groovebox_step {
-                groovebox_steps.push((track.id, step));
+            if let Some(step) = outcome.app_step {
+                app_steps.push((track.id, step));
             }
+            slice_actions.extend(outcome.slice_actions.into_iter().map(|a| (track.id, a)));
             if outcome.groovebox_space {
                 groovebox_space = Some(track.id);
             }
@@ -880,8 +892,11 @@ impl SlimphonicApp {
         if let Some(id) = groovebox_space {
             self.toggle_groovebox_play(id);
         }
-        for (id, step) in groovebox_steps {
-            self.step_groovebox_pattern(id, step);
+        for (id, step) in app_steps {
+            self.step_window_app_undo(id, step);
+        }
+        for (id, action) in slice_actions {
+            self.apply_slice_action(id, action);
         }
         for (id, out) in groovebox_outputs {
             self.apply_groovebox_output(id, out);

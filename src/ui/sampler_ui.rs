@@ -2,9 +2,11 @@
 //! "Browse for Sample" pill; the sample's own row SAMPLE | TUNE | STRETCH |
 //! ENVELOPE | OUTPUT; the waveform view (info strip, dim original trace,
 //! edit-applied trace on top, loop markers and crossfade, playhead, envelope
-//! overlay, tempo grid, scrollbar); the playback row KEYS | LOOP | DIRECTION.
+//! overlay, tempo grid, scrollbar); the Playback | Slicer toggle; the lower
+//! row in two versions of one measured height, Playback's KEYS | LOOP |
+//! DIRECTION and the Slicer's SLICING | SLICE | PLAY (`slice_pane`).
 //! Every pane of a row is as tall as the row's tallest, knobs on its floor,
-//! and both rows end level with the display, so the panel never changes size. Every control
+//! and the rows end level with the display, so the panel never changes size. Every control
 //! reads/writes the same `EffectControl` atomics as the generic panel,
 //! looked up by exact param name. Zoom/pan reuse `ui/timeline.rs`'s
 //! helpers with seconds as the unit.
@@ -18,17 +20,24 @@ use eframe::egui;
 
 use crate::effects::find_control;
 
+mod slice_pane;
+#[cfg(test)]
+mod slicer_tests;
+pub(crate) use slice_pane::{SliceAction, SliceEdit};
+
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
     adsr_indices, button_pill, compute_waveform_peaks_rms_with, compute_waveform_peaks_with,
-    control_drag_value, control_pills, db_format, draw_adsr_knob_cluster,
-    envelope_curve_overlay_ui, envelope_curve_points, inactive_look, indexed_pills,
-    label_knob_row_width, label_knob_row_with, labeled_knob_control_sized, percent_of_control,
-    piano_strip, pill_width_for, pill_width_tight, push_to_floor, stretch_last, text_width,
-    titled_pane, titled_pane_with_switch, toggle_pill, waveform_peaks_ui, waveform_playhead_ui,
-    waveform_region_ui, waveform_rms_ui, waveform_scrollbar, widget_state_scope, AdsrLabels,
-    BrowseDialog, KnobFormat, KnobSize, MarkerBand, WaveView, WidgetState, ADSR_KNOB_SPACING,
-    FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
+    control_choice_pill, control_drag_value, control_pills, db_format, drag_gesture_edge,
+    draw_adsr_knob_cluster, dropdown, envelope_curve_overlay_ui, envelope_curve_points,
+    inactive_look, indexed_pills, knob_column, knob_ui_face, label_knob_row_width,
+    label_knob_row_with, labeled_knob_control_sized, percent_of_control, piano_strip,
+    pill_width_for, pill_width_tight, push_to_floor, stretch_last, text_width, titled_pane,
+    titled_pane_with_switch, toggle_pill, waveform_peaks_ui, waveform_playhead_ui,
+    waveform_region_ui, waveform_rms_ui, waveform_scrollbar, widget_state_scope,
+    widget_state_scope_why, AdsrLabels, BrowseDialog, DropdownOpts, IntKnob, KnobFace, KnobFormat,
+    KnobSize, MarkerBand, WaveView, WidgetState, ADSR_KNOB_SPACING, FINE_FORMAT, PANEL_ROW_GAP,
+    PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 
@@ -64,10 +73,12 @@ pub(crate) struct WaveformCache {
     /// The pitch detection running on its own thread, if any; dropped
     /// when the sample changes.
     detect: Option<OneShot<Option<pitch_detect::Detected>>>,
-    /// Where the hits are, as fractions of the whole sample, for the
-    /// markers' snap; found on a thread of its own per load or edit.
-    onsets: Vec<f32>,
-    onsets_rx: Option<OneShot<Vec<f32>>>,
+    /// The plugin's onsets of this sample (`TrackHandle::sampler_onsets`), for the markers'
+    /// snap; `None` until it has found them, asked again each frame till then.
+    onsets: Option<Vec<sample_asset::OnsetPoint>>,
+    /// The Slicer's dropped and keyless slice counts the Status bar last said, so each
+    /// change is said once.
+    said_slice_counts: (usize, usize),
 }
 
 /// Peak buckets per view; enough for a full-width panel.
@@ -78,6 +89,17 @@ const ZERO_CROSSING_SEARCH_RADIUS: usize = 2000;
 /// Half the width of a marker's grab zone (`waveform_marker_in_band`'s handle
 /// size); the loop body drag starts outside it.
 const MARKER_GRAB_HALF_WIDTH: f32 = 8.0;
+/// How often the panel asks the plugin again for onsets it is still finding.
+const ONSETS_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+/// Play Start, Play End and Sample Tempo in Slicer mode (B29): the plugin slices again on its
+/// main thread, so their automation lands a moment after the value.
+const SLICER_AUTOMATION_LAG: &str =
+    "In Slicer mode its automation takes effect a moment late: the slices follow on the \
+     plugin's next pass";
+/// Keys keep tempo's hover in Slicer mode, where `keep_tempo_active` is always false.
+const KEYS_KEEP_TEMPO_SLICER: &str =
+    "Not in Slicer mode: every slice plays at the sample's own tempo, or fitted to the song's \
+     while Stretch is on";
 /// How near (px) an onset must be for a dragged marker to take it.
 const ONSET_SNAP_PX: f32 = 6.0;
 /// The onset ticks drawn at the plot's top edge while a marker is dragged.
@@ -169,7 +191,8 @@ fn current_edits_snapshot(handle: &InstrumentHandle) -> EditsSnapshot {
     let flag =
         |name: &str| find_control(&handle.controls, name).is_some_and(|c| c.value.get() >= 0.5);
     EditsSnapshot {
-        reverse: flag("Reverse"),
+        // The plugin plays a Slicer forward (`Params::edit_toggles`), so it is drawn so.
+        reverse: flag("Reverse") && !flag("Mode"),
         swap_stereo: flag("Swap Stereo"),
         remove_dc: flag("Remove DC Offset"),
         normalize_mode: find_control(&handle.controls, "Normalize")
@@ -205,8 +228,7 @@ fn ensure_waveform_cache(
     if &cache.path != sample_path {
         cache.path = sample_path.clone();
         cache.detect = None;
-        cache.onsets.clear();
-        cache.onsets_rx = None;
+        cache.onsets = None;
         cache.asset = sample_path.as_ref().and_then(|path| {
             match crate::audio::load_audio_file_resampled(path, WAVEFORM_DECODE_SAMPLE_RATE) {
                 Ok(buffer) => Some(sample_asset::SampleAsset::new(
@@ -227,15 +249,6 @@ fn ensure_waveform_cache(
         cache.applied_view = None;
     }
 
-    // A lost search keeps the old onsets and frees the slot.
-    match cache.onsets_rx.as_ref().map(OneShot::poll) {
-        Some(JobPoll::Done(found)) => {
-            cache.onsets = found;
-            cache.onsets_rx = None;
-        }
-        Some(JobPoll::Lost) => cache.onsets_rx = None,
-        Some(JobPoll::Pending) | None => {}
-    }
     let Some(asset) = cache.asset.as_mut() else {
         return;
     };
@@ -249,9 +262,6 @@ fn ensure_waveform_cache(
     asset.edits.remove_dc_offset = snapshot.remove_dc;
     asset.edits.normalize = normalize_mode_from_index(snapshot.normalize_mode);
     asset.recompute_caches();
-    if cache.applied_edits != Some(snapshot) {
-        cache.onsets_rx = start_onsets(asset);
-    }
 
     // Bucket both traces over the visible range, clamped to the asset's
     // bounds so a stale view can't panic.
@@ -283,28 +293,19 @@ fn ensure_waveform_cache(
     cache.applied_view = Some(view);
 }
 
-/// Finds the onsets of the asset as the voice plays it (edits applied) on
-/// a thread of its own; the result is fractions of the whole sample.
-fn start_onsets(asset: &sample_asset::SampleAsset) -> Option<OneShot<Vec<f32>>> {
-    let asset = asset.clone();
-    OneShot::spawn("sampler-onsets", None, move || {
-        let frames = asset.frame_count();
-        let channels = usize::from(asset.channels).max(1);
-        let mono: Vec<f32> = (0..frames)
-            .map(|i| {
-                (0..channels)
-                    .map(|c| asset.read_edited(c, i as i64))
-                    .sum::<f32>()
-                    / channels as f32
-            })
-            .collect();
-        let found = onsets::detect(&mono, asset.sample_rate, &onsets::Config::DEFAULT);
-        found
-            .into_iter()
-            .map(|f| f as f32 / frames.max(1) as f32)
-            .collect()
-    })
-    .ok()
+/// The plugin's onsets as the markers snap to them: fractions of the sample as drawn, mirrored
+/// while the whole-sample Reverse plays it backwards.
+fn snap_onsets(onsets: &[sample_asset::OnsetPoint], reversed: bool) -> Vec<f32> {
+    onsets
+        .iter()
+        .map(|o| {
+            if reversed {
+                1.0 - o.position
+            } else {
+                o.position
+            }
+        })
+        .collect()
 }
 
 /// Picks a sample file inside the open Browse dialog: the Drum Kit's
@@ -325,8 +326,10 @@ pub(crate) struct SamplerPanelOutput {
     /// The piano strip key the mouse is holding, for the caller to play
     /// through the track (it owns the held-note state).
     pub held_strip_key: Option<u8>,
-    /// What a finished Detect found, for the Status bar.
+    /// What a finished Detect found, or what the Slicer left out, for the Status bar.
     pub status: Option<String>,
+    /// The Slicer's table edits, for the app to apply after the window loop.
+    pub slice_actions: Vec<SliceAction>,
 }
 
 /// Draws the panel.
@@ -388,6 +391,20 @@ impl Panes<'_> {
         self.is_on("Stretch")
     }
 
+    /// The Mode param: Slicer.
+    fn slicer(&self) -> bool {
+        self.is_on("Mode")
+    }
+
+    /// `hover`, with the Slicer's automation lag said in Slicer mode (B29).
+    fn slicer_lag(&self, hover: &str) -> String {
+        if self.slicer() {
+            format!("{hover}. {SLICER_AUTOMATION_LAG}")
+        } else {
+            hover.to_string()
+        }
+    }
+
     fn loop_on(&self) -> bool {
         self.control("Loop Mode")
             .is_some_and(|c| c.value.get().round() as i32 != 0)
@@ -400,7 +417,9 @@ impl Panes<'_> {
 struct RowSizes {
     top: Vec<f32>,
     top_height: f32,
+    /// Playback's lower row and the Slicer's; `bottom_height` is the taller of the two.
     bottom: Vec<f32>,
+    slicer: Vec<f32>,
     bottom_height: f32,
     width: f32,
 }
@@ -431,18 +450,24 @@ impl RowSizes {
             loop_pane(&mut probe, &p, 0.0, None, false).0,
             direction_pane(&mut probe, &p, 0.0, None),
         ];
+        let view = slice_pane::SliceView::probe(&p);
+        let slicer = slice_pane::slicer_row(&mut probe, &p, &view, 0.0, None).0;
         let widths = |rects: &[egui::Rect]| rects.iter().map(|r| r.width()).collect::<Vec<_>>();
         let height = |rects: &[egui::Rect]| {
             rects.iter().map(|r| r.height()).fold(0.0, f32::max) + PUSH_TO_FLOOR_SLACK
         };
         let row_width = |w: &[f32]| w.iter().sum::<f32>() + (w.len() - 1) as f32 * PANEL_ROW_GAP;
-        let (top_w, bottom_w) = (widths(&top), widths(&bottom));
+        let (top_w, bottom_w, slicer_w) = (widths(&top), widths(&bottom), widths(&slicer));
         Self {
-            width: row_width(&top_w).max(row_width(&bottom_w)).ceil(),
+            width: row_width(&top_w)
+                .max(row_width(&bottom_w))
+                .max(row_width(&slicer_w))
+                .ceil(),
             top: top_w,
             top_height: height(&top),
             bottom: bottom_w,
-            bottom_height: height(&bottom),
+            slicer: slicer_w,
+            bottom_height: height(&bottom).max(height(&slicer)),
         }
     }
 
@@ -469,6 +494,13 @@ fn draw_panel(
     let status = poll_detect(cache, handle);
     if cache.detect.is_some() {
         ui.ctx().request_repaint();
+    }
+    // Asking starts the plugin's search; until it answers, ask again on a later frame.
+    if cache.onsets.is_none() && cache.asset.is_some() {
+        cache.onsets = track.sampler_onsets();
+        if cache.onsets.is_none() {
+            ui.ctx().request_repaint_after(ONSETS_POLL);
+        }
     }
     let salt = Arc::as_ptr(handle) as usize;
     let scope = ui.scope(|ui| {
@@ -506,9 +538,23 @@ fn draw_panel(
             meter,
         );
 
-        let bottom = sizes.stretched(&sizes.bottom);
+        mode_toggle(ui, &p);
+        // Read after the toggle, so a switch draws its row at once.
+        let view = p.slicer().then(|| slice_pane::SliceView::read(track, &p));
+        let slice_status = view
+            .as_ref()
+            .and_then(|v| slice_status(cache, v.slices.as_ref()));
+        let mut slice_actions = Vec::new();
         let clicks = ui
             .horizontal(|ui| {
+                if let Some(view) = &view {
+                    let widths = sizes.stretched(&sizes.slicer);
+                    let row =
+                        slice_pane::slicer_row(ui, &p, view, sizes.bottom_height, Some(&widths));
+                    slice_actions = row.1;
+                    return LoopClicks::default();
+                }
+                let bottom = sizes.stretched(&sizes.bottom);
                 keys_pane(ui, &p, sizes.bottom_height, Some(bottom[0]));
                 let clicks = loop_pane(
                     ui,
@@ -531,10 +577,66 @@ fn draw_panel(
         SamplerPanelOutput {
             browse: picked,
             held_strip_key: strip,
-            status,
+            status: status.or(slice_status),
+            slice_actions,
         }
     });
     (scope.response.rect.size(), scope.inner)
+}
+
+/// Playback | Slicer under the waveform, the Mode param. The Slicer needs a sample. The
+/// whole-sample Reverse plays only in Playback (the Slicer reverses per slice), so with it on
+/// a switch flips Play Start and Play End, in the same undo step, to keep the same audio
+/// selected (plan 4.3).
+fn mode_toggle(ui: &mut egui::Ui, p: &Panes) {
+    let Some(mode) = p.control("Mode") else {
+        return;
+    };
+    let was_slicer = p.slicer();
+    let w = pill_width_for(ui, &["Playback", "Slicer"]);
+    ui.horizontal(|ui| {
+        control_choice_pill(ui, mode, 0, "Playback", w)
+            .on_hover_text("Playback: every key plays the sample, from Root");
+        let state = WidgetState::active_if(p.has_sample || was_slicer);
+        widget_state_scope_why(ui, state, "Slicer: load a sample first", |ui| {
+            control_choice_pill(ui, mode, 1, "Slicer", w)
+                .on_hover_text("Slicer: the sample cut into slices, each on its own key");
+        });
+    });
+    if p.slicer() != was_slicer && p.is_on("Reverse") {
+        if let (Some(start), Some(end)) = (p.control("Play Start"), p.control("Play End")) {
+            let (s, e) = (start.value.get(), end.value.get());
+            crate::parameters::apply_user_edit(start, 1.0 - e);
+            crate::parameters::apply_user_edit(end, 1.0 - s);
+        }
+    }
+}
+
+/// The Status bar line for what the Slicer's last resolve could not play: slices past the 64
+/// it plays, slices above key 127. Each count is said when it changes to one above zero,
+/// once, not every frame.
+fn slice_status(
+    cache: &mut WaveformCache,
+    slices: Option<&crate::clap_host::SamplerSlices>,
+) -> Option<String> {
+    let slices = slices?;
+    let counts = (slices.over_max, slices.keys_over_127);
+    let said = std::mem::replace(&mut cache.said_slice_counts, counts);
+    let mut lines = Vec::new();
+    if counts.0 != said.0 && counts.0 > 0 {
+        lines.push(format!(
+            "Slicer: {} slices past the {} it plays were left out",
+            counts.0,
+            sample_asset::MAX_SLICES
+        ));
+    }
+    if counts.1 != said.1 && counts.1 > 0 {
+        lines.push(format!(
+            "Slicer: {} slices lie above key 127 and have no key: lower the base key",
+            counts.1
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join(". "))
 }
 
 /// Mixes the play region of the cached sample to mono and detects its
@@ -870,25 +972,8 @@ fn root_readout(ui: &mut egui::Ui, root: &effects::EffectControl, active: bool) 
     let response = ui
         .horizontal(|ui| {
             ui.label("Root");
-            // As wide for "C4" as for "G#-1", so dragging never widens the pane's content.
-            let widest = (0..12u8)
-                .map(|n| {
-                    text_width(
-                        ui,
-                        &crate::midi_clip::note_name_in_key(n, None),
-                        egui::TextStyle::Button,
-                    )
-                })
-                .fold(0.0, f32::max);
-            ui.spacing_mut().interact_size.x = widest + 2.0 * ui.spacing().button_padding.x;
-            super::widgets::control_drag_value(ui, root, active, |drag| {
-                drag.speed(0.1)
-                    .range(min..=max)
-                    .custom_formatter(|v, _| {
-                        crate::midi_clip::note_name_in_key(v.round().clamp(0.0, 127.0) as u8, None)
-                    })
-                    .custom_parser(|text| parse_note_name(text).map(f64::from))
-            })
+            ui.spacing_mut().interact_size.x = note_field_width(ui);
+            super::widgets::control_drag_value(ui, root, active, |drag| note_drag(drag, min..=max))
         })
         .inner;
     if response.double_clicked() {
@@ -899,6 +984,34 @@ fn root_readout(ui: &mut egui::Ui, root: &effects::EffectControl, active: bool) 
         "Root: the note that plays the sample at its own pitch (drag to change, \
          double-click for C4)",
     );
+}
+
+/// A note field's width: as wide for "C4" as for "G#-1", so dragging never widens its pane.
+fn note_field_width(ui: &egui::Ui) -> f32 {
+    let widest = (0..12u8)
+        .map(|n| {
+            text_width(
+                ui,
+                &crate::midi_clip::note_name_in_key(n, None),
+                egui::TextStyle::Button,
+            )
+        })
+        .fold(0.0, f32::max);
+    widest + 2.0 * ui.spacing().button_padding.x
+}
+
+/// A field over a MIDI note in `range`, shown as its name and typed as a name or a number:
+/// the Root readout and the Slicer's base key.
+fn note_drag(
+    drag: egui::DragValue<'_>,
+    range: std::ops::RangeInclusive<f32>,
+) -> egui::DragValue<'_> {
+    drag.speed(0.1)
+        .range(range)
+        .custom_formatter(|v, _| {
+            crate::midi_clip::note_name_in_key(v.round().clamp(0.0, 127.0) as u8, None)
+        })
+        .custom_parser(|text| parse_note_name(text).map(f64::from))
 }
 
 /// "C4", "f#3" or a bare MIDI number.
@@ -1040,38 +1153,7 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
     let on = p.stretching();
     let content = |ui: &mut egui::Ui| {
         if let Some(tempo) = p.control("Sample Tempo") {
-            let (min, max) = (tempo.min(), tempo.max());
-            let pill_w = pill_width_tight(ui, &[HALVE_LABEL, DOUBLE_LABEL]);
-            ui.horizontal(|ui| {
-                ui.label("Tempo");
-                control_drag_value(ui, tempo, true, |drag| {
-                    drag.speed(0.1)
-                        .range(min..=max)
-                        .fixed_decimals(1)
-                        .suffix(" BPM")
-                })
-                .on_hover_text("Sample Tempo: the tempo the sample was made at (drag to change)");
-            });
-            // Halve and double under the field they act on, so the pane stays narrow enough
-            // for five panes in the row.
-            ui.horizontal(|ui| {
-                ui.add_space(
-                    text_width(ui, "Tempo", egui::TextStyle::Body) + ui.spacing().item_spacing.x,
-                );
-                let current = tempo.value.get();
-                if button_pill(ui, HALVE_LABEL, false, pill_w)
-                    .on_hover_text("Halve the tempo")
-                    .clicked()
-                {
-                    crate::parameters::apply_user_edit(tempo, (current / 2.0).clamp(min, max));
-                }
-                if button_pill(ui, DOUBLE_LABEL, false, pill_w)
-                    .on_hover_text("Double the tempo")
-                    .clicked()
-                {
-                    crate::parameters::apply_user_edit(tempo, (current * 2.0).clamp(min, max));
-                }
-            });
+            sample_tempo_rows(ui, p, tempo);
             ui.horizontal(|ui| {
                 ui.label("Bars");
                 bars_field(ui, p, tempo);
@@ -1093,8 +1175,7 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
             .on_hover_text("Keep drum hits sharp: each hit plays unstretched");
         }
         if let Some(keys) = p.control("Keys Keep Tempo") {
-            // Only a stretched sample has a tempo to keep.
-            widget_state_scope(ui, WidgetState::active_if(on), |ui| {
+            let pill = |ui: &mut egui::Ui| {
                 toggle_pill(
                     ui,
                     keys,
@@ -1102,7 +1183,13 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
                     pill_width_for(ui, &["Keys keep tempo"]),
                 )
                 .on_hover_text(KEYS_KEEP_TEMPO_HINT);
-            });
+            };
+            if p.slicer() {
+                widget_state_scope_why(ui, WidgetState::Inactive, KEYS_KEEP_TEMPO_SLICER, pill);
+            } else {
+                // Only a stretched sample has a tempo to keep.
+                widget_state_scope(ui, WidgetState::active_if(on), pill);
+            }
         }
     };
     let Some(ctrl) = p.control("Stretch") else {
@@ -1117,6 +1204,43 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
          with pitch, tape style, unless Keys keep tempo is on",
     );
     rect
+}
+
+/// The Sample Tempo field with halve and double under it (for a tempo found an octave off):
+/// the Stretch pane's and the Slicer's Beats, which counts its grid in this tempo.
+fn sample_tempo_rows(ui: &mut egui::Ui, p: &Panes, tempo: &effects::EffectControl) {
+    let (min, max) = (tempo.min(), tempo.max());
+    let pill_w = pill_width_tight(ui, &[HALVE_LABEL, DOUBLE_LABEL]);
+    ui.horizontal(|ui| {
+        ui.label("Tempo");
+        control_drag_value(ui, tempo, true, |drag| {
+            drag.speed(0.1)
+                .range(min..=max)
+                .fixed_decimals(1)
+                .suffix(" BPM")
+        })
+        .on_hover_text(
+            p.slicer_lag("Sample Tempo: the tempo the sample was made at (drag to change)"),
+        );
+    });
+    // Halve and double under the field they act on, so the pane stays narrow enough for five
+    // panes in the row.
+    ui.horizontal(|ui| {
+        ui.add_space(text_width(ui, "Tempo", egui::TextStyle::Body) + ui.spacing().item_spacing.x);
+        let current = tempo.value.get();
+        if button_pill(ui, HALVE_LABEL, false, pill_w)
+            .on_hover_text("Halve the tempo")
+            .clicked()
+        {
+            crate::parameters::apply_user_edit(tempo, (current / 2.0).clamp(min, max));
+        }
+        if button_pill(ui, DOUBLE_LABEL, false, pill_w)
+            .on_hover_text("Double the tempo")
+            .clicked()
+        {
+            crate::parameters::apply_user_edit(tempo, (current * 2.0).clamp(min, max));
+        }
+    });
 }
 
 /// Switching a loop on while it still spans the whole sample and the play
@@ -1406,10 +1530,14 @@ fn draw_display(
     } else {
         0.0
     };
+    let onsets = snap_onsets(
+        cache.onsets.as_deref().unwrap_or_default(),
+        p.is_on("Reverse") && !p.slicer(),
+    );
     // Only while a marker is held: where it would snap to.
     if cache.raw_drag.is_some() {
         let tick = colors.onset_tick;
-        for &onset in &cache.onsets {
+        for &onset in &onsets {
             let at = view.visible_frac_of(onset);
             if (0.0..=1.0).contains(&at) {
                 let x = plot_rect.left() + at * plot_rect.width();
@@ -1424,7 +1552,7 @@ fn draw_display(
         }
     }
     let sources = SnapSources {
-        onsets: &cache.onsets,
+        onsets: &onsets,
         onset_radius_frac: ONSET_SNAP_PX * secs_per_px_frac,
         grid: cache.snap_to_grid.then_some((total_secs, grid_bpm)),
         zero: cache.asset.as_ref(),
@@ -1454,7 +1582,7 @@ fn draw_display(
         play_start_id,
         set.play_start,
         play_color,
-        "Play Start (drag)",
+        &p.slicer_lag("Play Start (drag)"),
         MarkerBand::Upper,
     ) {
         next.play_start = drag(play_start_id, set.play_start, dragged).min(set.play_end - gap);
@@ -1465,7 +1593,7 @@ fn draw_display(
         play_end_id,
         set.play_end,
         play_color,
-        "Play End (drag)",
+        &p.slicer_lag("Play End (drag)"),
         MarkerBand::Upper,
     ) {
         next.play_end = drag(play_end_id, set.play_end, dragged).max(set.play_start + gap);
@@ -1787,6 +1915,10 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Keys Keep Tempo", 0.0, 1.0, 0.0),
         ("Envelope Curve", 0.0, 1.0, 0.0),
         ("Start Delay", 0.0, 1_000.0, 0.0),
+        ("Slice Trigger", 0.0, 1.0, 0.0),
+        ("Slice Voices", 0.0, 1.0, 0.0),
+        ("Play Through", 0.0, 1.0, 0.0),
+        ("Mode", 0.0, 1.0, 0.0),
     ])
 }
 
@@ -1892,10 +2024,10 @@ mod panel_tests {
     }
 
     /// A Sampler panel in a big window, driven frame by frame.
-    struct Harness {
+    pub(super) struct Harness {
         ctx: egui::Context,
-        handle: Arc<InstrumentHandle>,
-        track: Arc<crate::audio::TrackHandle>,
+        pub(super) handle: Arc<InstrumentHandle>,
+        pub(super) track: Arc<crate::audio::TrackHandle>,
         cache: WaveformCache,
         picker: SamplePicker,
         time: f64,
@@ -1905,7 +2037,7 @@ mod panel_tests {
     }
 
     impl Harness {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self {
                 ctx: crate::fonts::context(),
                 handle: probe_handle(),
@@ -1920,7 +2052,7 @@ mod panel_tests {
 
         /// With a synthetic one-second stereo sample "loaded": the handle
         /// names it and the cache holds it, so nothing is decoded.
-        fn loaded() -> Self {
+        pub(super) fn loaded() -> Self {
             let mut h = Self::new();
             let path = PathBuf::from("/nonexistent/a_sample.wav");
             *h.handle.sample_path.lock_ignore_poison() = Some(path.clone());
@@ -1933,21 +2065,24 @@ mod panel_tests {
             h
         }
 
-        fn set(&self, name: &str, value: f32) {
+        pub(super) fn set(&self, name: &str, value: f32) {
             find_control(&self.handle.controls, name)
                 .unwrap()
                 .value
                 .set(value);
         }
 
-        fn get(&self, name: &str) -> f32 {
+        pub(super) fn get(&self, name: &str) -> f32 {
             find_control(&self.handle.controls, name)
                 .unwrap()
                 .value
                 .get()
         }
 
-        fn run(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Option<PathBuf>) {
+        pub(super) fn run(
+            &mut self,
+            events: Vec<egui::Event>,
+        ) -> (egui::FullOutput, Option<PathBuf>) {
             self.time += 0.05;
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -2012,13 +2147,13 @@ mod panel_tests {
                 .center()
         }
 
-        fn shapes(&mut self) -> Vec<egui::epaint::ClippedShape> {
+        pub(super) fn shapes(&mut self) -> Vec<egui::epaint::ClippedShape> {
             self.run(Vec::new()).0.shapes
         }
 
         /// A click at `at`: a hover, then the press and the release on
         /// frames of their own (StyleGuide 8). What the frames picked.
-        fn click(&mut self, at: egui::Pos2) -> Option<PathBuf> {
+        pub(super) fn click(&mut self, at: egui::Pos2) -> Option<PathBuf> {
             let mut picked = self.run(vec![egui::Event::PointerMoved(at)]).1;
             for pressed in [true, false] {
                 picked = picked.or(self.run(vec![button(at, pressed)]).1);
@@ -2038,7 +2173,7 @@ mod panel_tests {
         }
     }
 
-    fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+    pub(super) fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
         egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
@@ -2047,13 +2182,13 @@ mod panel_tests {
         }
     }
 
-    fn text(shapes: &[egui::epaint::ClippedShape], t: &str) -> egui::Rect {
+    pub(super) fn text(shapes: &[egui::epaint::ClippedShape], t: &str) -> egui::Rect {
         find_text(shapes, t).unwrap_or_else(|| panic!("no text {t:?}"))
     }
 
     /// The pane plates (accent-filled, taller than a pill), top row first,
     /// each row left to right.
-    fn plates(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
+    pub(super) fn plates(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
         let accent = crate::fonts::context()
             .global_style()
             .visuals
@@ -2106,7 +2241,7 @@ mod panel_tests {
     }
 
     /// The waveform plot's frame.
-    fn waveform_frame(shapes: &[egui::epaint::ClippedShape]) -> egui::Rect {
+    pub(super) fn waveform_frame(shapes: &[egui::epaint::ClippedShape]) -> egui::Rect {
         let mut frame = None;
         for s in shapes {
             walk(&s.shape, &mut |shape| {
@@ -2125,7 +2260,10 @@ mod panel_tests {
     }
 
     /// The knob face (the black disc) nearest under `label`.
-    fn knob_under(shapes: &[egui::epaint::ClippedShape], label: egui::Rect) -> egui::Rect {
+    pub(super) fn knob_under(
+        shapes: &[egui::epaint::ClippedShape],
+        label: egui::Rect,
+    ) -> egui::Rect {
         let mut best: Option<egui::Rect> = None;
         for s in shapes {
             walk(&s.shape, &mut |shape| {
@@ -2476,19 +2614,26 @@ mod panel_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let mut cache = WaveformCache::default();
-        // Browse, 3 sample, Key track, Detect, 4 loop modes, Grid, Start→0, End→0, Reverse
-        // (the power switches are not pills, the Stretch pane's are inactive).
-        crate::ui::panel_probe::assert_pills_are_borderless(14, |ui| {
-            draw_panel(
-                ui,
-                &handle,
-                &track,
-                &mut cache,
-                120.0,
-                Default::default(),
-                |_, _| None,
-            );
-        });
+        // Browse, 3 sample, Playback, Slicer, then Key track, Detect, 4 loop modes, Grid,
+        // Start→0, End→0, Reverse; or the 4 methods, One-shot, Gate, Mono, Poly, Play through,
+        // White keys only (the power switches are not pills, the Stretch pane's are inactive).
+        for (mode, pills) in [(0.0, 16), (1.0, 16)] {
+            find_control(&handle.controls, "Mode")
+                .unwrap()
+                .value
+                .set(mode);
+            crate::ui::panel_probe::assert_pills_are_borderless(pills, |ui| {
+                draw_panel(
+                    ui,
+                    &handle,
+                    &track,
+                    &mut cache,
+                    120.0,
+                    Default::default(),
+                    |_, _| None,
+                );
+            });
+        }
     }
 
     /// The top row's big knobs and Fine share one floor, and Xfade sits on the Loop pane's.
@@ -2525,7 +2670,7 @@ mod panel_tests {
 
     /// `marker_at` at `height` of the plot: play markers grab in the upper
     /// half, loop markers in the lower.
-    fn marker_at_height(
+    pub(super) fn marker_at_height(
         shapes: &[egui::epaint::ClippedShape],
         frac: f32,
         height: f32,
@@ -2685,41 +2830,6 @@ mod panel_tests {
         );
         assert!(h.get("Loop Start") >= 0.3, "{}", h.get("Loop Start"));
         assert_eq!(h.get("Play Start"), 0.3);
-    }
-
-    #[test]
-    fn marker_snap_lands_on_a_detected_onset() {
-        let mut h = Harness::loaded();
-        // Clicks at 0.3 and 0.7 of the one-second sample.
-        let mut samples = vec![0.0f32; 96_000];
-        for at in [14_400usize, 33_600] {
-            for k in 0..144 {
-                let s = if k % 2 == 0 { 0.9 } else { -0.9 } * (1.0 - k as f32 / 144.0);
-                samples[(at + k) * 2] = s;
-                samples[(at + k) * 2 + 1] = s;
-            }
-        }
-        h.cache.asset = Some(sample_asset::SampleAsset::new(2, 48_000, samples));
-        let mut shapes = h.shapes();
-        for _ in 0..200 {
-            if !h.cache.onsets.is_empty() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            shapes = h.shapes();
-        }
-        assert_eq!(h.cache.onsets.len(), 2, "{:?}", h.cache.onsets);
-        // 4 px short of the second click (the grab point sits 3 px in): inside the onset radius.
-        let plot = waveform_frame(&shapes);
-        let from = marker_at_height(&shapes, 0.0, 0.25);
-        let target = plot.left() + 0.7 * plot.width() - 1.0;
-        h.drag(from, egui::vec2(target - from.x, 0.0));
-        let hop = 256.0 / 48_000.0;
-        assert!(
-            (h.get("Play Start") - 0.7).abs() <= hop,
-            "{}",
-            h.get("Play Start")
-        );
     }
 
     #[test]

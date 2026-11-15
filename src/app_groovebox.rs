@@ -6,75 +6,9 @@
 //! brings the sample back.
 
 use crate::edit_history::GestureEdge;
-use crate::edit_history::UndoStep;
+use crate::edit_history::UndoLane;
 use crate::midi_generator::groovebox::Groovebox;
 use crate::{SlimphonicApp, Track};
-
-/// The two histories a Groovebox window's edits go to: the window's own parameter undo
-/// (the pads' knobs and pills) and app undo (the pattern).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum UndoLane {
-    Params,
-    Pattern,
-}
-
-/// The order of the window's edits across both histories, so its Ctrl+Z undoes the newest
-/// edit, a knob or a step, and Ctrl+Y redoes in the same order (D4a).
-#[derive(Clone, Default, Debug)]
-pub(crate) struct UndoLanes {
-    undo: Vec<UndoLane>,
-    redo: Vec<UndoLane>,
-}
-
-/// As deep as app undo.
-const MAX_LANES: usize = 50;
-
-impl UndoLanes {
-    /// A new edit in `lane`: nothing is left to redo.
-    pub(crate) fn record(&mut self, lane: UndoLane) {
-        self.undo.push(lane);
-        if self.undo.len() > MAX_LANES {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
-    }
-
-    pub(crate) fn can(&self, step: UndoStep) -> bool {
-        match step {
-            UndoStep::Undo => !self.undo.is_empty(),
-            UndoStep::Redo => !self.redo.is_empty(),
-        }
-    }
-
-    /// The history `step` acts on, moved over for the opposite step.
-    pub(crate) fn take(&mut self, step: UndoStep) -> Option<UndoLane> {
-        let (from, to) = match step {
-            UndoStep::Undo => (&mut self.undo, &mut self.redo),
-            UndoStep::Redo => (&mut self.redo, &mut self.undo),
-        };
-        let lane = from.pop()?;
-        to.push(lane);
-        Some(lane)
-    }
-}
-
-/// The window's undo or redo `step`, whichever button or key asked: the newest edit of the
-/// two histories is undone, a knob through the window's parameter undo (done here), a step
-/// by app undo (the pattern step returned, for `step_groovebox_pattern`). `lanes` is `None`
-/// for a window that is not a Groovebox's: its parameter undo alone.
-pub(crate) fn take_window_step(
-    step: UndoStep,
-    lanes: Option<&mut UndoLanes>,
-    param_undo: &mut crate::param_undo::ParamUndo,
-    controls: &[crate::effects::EffectControl],
-    state: &dyn crate::param_undo::StateAccess,
-) -> Option<UndoStep> {
-    if lanes.and_then(|lanes| lanes.take(step)) == Some(UndoLane::Pattern) {
-        return Some(step);
-    }
-    param_undo.step(step, controls, Some(state));
-    None
-}
 
 /// Gives `track` its pattern when its instrument is the Groovebox (keeping one it already
 /// has: an undo or a load sets it first) and drops it otherwise.
@@ -117,24 +51,7 @@ impl SlimphonicApp {
         } else {
             self.push_app_undo();
             self.tracks[idx].groovebox = Some(groovebox);
-            self.tracks[idx].groovebox_lanes.record(UndoLane::Pattern);
-        }
-    }
-
-    /// The Groovebox window's undo or redo of a pattern edit: taken only while the newest
-    /// app step is one that changes this track's pattern, so it never reaches an edit made
-    /// elsewhere since.
-    pub(crate) fn step_groovebox_pattern(&mut self, track_id: u64, step: UndoStep) {
-        if !self.top_step_changes_groovebox(track_id, step) {
-            self.status.warn(
-                "The newest change was made outside the Groovebox: undo it in the main window."
-                    .to_string(),
-            );
-            return;
-        }
-        match step {
-            UndoStep::Undo => self.undo(),
-            UndoStep::Redo => self.redo(),
+            self.tracks[idx].window_lanes.record(UndoLane::App);
         }
     }
 
@@ -287,7 +204,7 @@ impl SlimphonicApp {
         self.push_app_undo();
         self.stash_outgoing_instrument_state(idx);
         self.tracks[idx].groovebox = Some(init);
-        self.tracks[idx].groovebox_lanes.record(UndoLane::Pattern);
+        self.tracks[idx].window_lanes.record(UndoLane::App);
         self.tracks[idx].track.with_clap_main_thread(|main| {
             for pad in 0..crate::midi_generator::groovebox::MAX_ROWS {
                 main.clear_drum_pad(pad as u32);
@@ -311,7 +228,7 @@ impl SlimphonicApp {
         self.push_app_undo();
         self.stash_outgoing_instrument_state(idx);
         self.tracks[idx].groovebox = Some(groovebox);
-        self.tracks[idx].groovebox_lanes.record(UndoLane::Pattern);
+        self.tracks[idx].window_lanes.record(UndoLane::App);
         self.tracks[idx]
             .track
             .with_clap_main_thread(|main| main.clear_drum_pad(pad as u32));
@@ -321,6 +238,7 @@ impl SlimphonicApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::edit_history::UndoStep;
     use std::path::PathBuf;
 
     fn drumkit() -> PathBuf {
@@ -514,21 +432,6 @@ mod tests {
     }
 
     #[test]
-    fn the_lanes_undo_newest_first_and_a_new_edit_ends_redo() {
-        let mut lanes = UndoLanes::default();
-        lanes.record(UndoLane::Params);
-        lanes.record(UndoLane::Pattern);
-        assert_eq!(lanes.take(UndoStep::Undo), Some(UndoLane::Pattern));
-        assert_eq!(lanes.take(UndoStep::Undo), Some(UndoLane::Params));
-        assert_eq!(lanes.take(UndoStep::Undo), None);
-        assert_eq!(lanes.take(UndoStep::Redo), Some(UndoLane::Params));
-        lanes.record(UndoLane::Pattern);
-        assert!(!lanes.can(UndoStep::Redo), "a new edit drops the redo");
-        assert_eq!(lanes.take(UndoStep::Undo), Some(UndoLane::Pattern));
-        assert_eq!(lanes.take(UndoStep::Undo), Some(UndoLane::Params));
-    }
-
-    #[test]
     fn the_window_undoes_and_redoes_its_own_pattern_edit_but_not_a_newer_one_elsewhere() {
         let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
         let id = app.tracks[idx].id;
@@ -536,20 +439,20 @@ mod tests {
         g.pattern_mut().rows[0].steps[0] = 100;
         app.apply_groovebox_edit(id, g, GestureEdge::Instant);
         assert_eq!(
-            app.tracks[idx].groovebox_lanes.take(UndoStep::Undo),
-            Some(UndoLane::Pattern)
+            app.tracks[idx].window_lanes.take(UndoStep::Undo),
+            Some(UndoLane::App)
         );
         let step0 = |app: &SlimphonicApp| {
             app.tracks[idx].groovebox.as_ref().unwrap().pattern().rows[0].steps[0]
         };
-        app.step_groovebox_pattern(id, UndoStep::Undo);
+        app.step_window_app_undo(id, UndoStep::Undo);
         assert_eq!(step0(&app), 0);
-        app.step_groovebox_pattern(id, UndoStep::Redo);
+        app.step_window_app_undo(id, UndoStep::Redo);
         assert_eq!(step0(&app), 100);
 
         app.push_app_undo();
         app.tracks[idx].name = "Renamed".to_string();
-        app.step_groovebox_pattern(id, UndoStep::Undo);
+        app.step_window_app_undo(id, UndoStep::Undo);
         assert_eq!(
             step0(&app),
             100,
@@ -559,7 +462,7 @@ mod tests {
         assert!(app
             .status
             .text()
-            .is_some_and(|m| m.contains("outside the Groovebox")));
+            .is_some_and(|m| m.contains("outside this window")));
     }
 
     #[test]

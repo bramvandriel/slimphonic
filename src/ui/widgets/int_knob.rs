@@ -68,21 +68,31 @@ impl IntKnob<'_> {
         )
         .on_hover_text(self.hover);
         let new = (raw.round() as i32).clamp(self.min, self.max);
-        let dragging = response.dragged();
-        let was_open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
-        let edit = (new != value).then(|| {
-            let edge = match (dragging, was_open) {
-                (false, _) => GestureEdge::Instant,
-                (true, false) => GestureEdge::Begin,
-                (true, true) => GestureEdge::Continue,
-            };
-            (new, edge)
-        });
-        ui.memory_mut(|m| {
-            m.data.insert_temp(raw_id, raw);
-            m.data
-                .insert_temp(open_id, dragging && (was_open || edit.is_some()));
-        });
+        let edit = drag_gesture_edge(ui, open_id, response.dragged(), new != value)
+            .map(|edge| (new, edge));
+        ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
         (edit, response.rect)
     }
+}
+
+/// The undo edge of a value a widget changed this frame (`changed`), `None` when it did not:
+/// a drag is `Begin` on its first changing frame and `Continue` after (a drag frame that
+/// changes nothing opens nothing), anything else (a click, a typed value, a reset) `Instant`.
+/// `open_id` keeps the drag open between frames.
+pub(crate) fn drag_gesture_edge(
+    ui: &egui::Ui,
+    open_id: egui::Id,
+    dragging: bool,
+    changed: bool,
+) -> Option<GestureEdge> {
+    let was_open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
+    ui.memory_mut(|m| {
+        m.data
+            .insert_temp(open_id, dragging && (was_open || changed))
+    });
+    changed.then_some(match (dragging, was_open) {
+        (false, _) => GestureEdge::Instant,
+        (true, false) => GestureEdge::Begin,
+        (true, true) => GestureEdge::Continue,
+    })
 }

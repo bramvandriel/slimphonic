@@ -1099,8 +1099,9 @@ struct Track {
     /// The Groovebox's pattern, exactly while the instrument is the Groovebox
     /// (`app_groovebox::sync_groovebox`).
     groovebox: Option<midi_generator::groovebox::Groovebox>,
-    /// Which history each of the Groovebox window's undo steps lives in.
-    groovebox_lanes: app_groovebox::UndoLanes,
+    /// Which history each of its plugin window's undo steps lives in (a Groovebox's pattern
+    /// and a Sampler's slice table are app steps, the knobs the window's own).
+    window_lanes: edit_history::UndoLanes,
     /// Set while the track plays a rendered file instead of its plugins.
     frozen: Option<Frozen>,
     /// Declared last on purpose: fields drop in order, and the plugin's native GUI
@@ -1231,7 +1232,7 @@ impl Track {
             latency_trim: 0.0,
             latency_measured_for: None,
             groovebox: None,
-            groovebox_lanes: Default::default(),
+            window_lanes: Default::default(),
             frozen: None,
             view: app_state::TrackView::new(),
         }

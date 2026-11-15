@@ -3,7 +3,7 @@
 
 use super::test_geometry::get;
 use super::*;
-use crate::app_groovebox::UndoLane;
+use crate::edit_history::UndoLane;
 use crate::live_events::LiveEvent;
 use crate::midi_generator::groovebox::FIRST_PAD_NOTE;
 use crate::SlimphonicApp;
@@ -124,7 +124,7 @@ impl Window {
             crate::param_undo::GestureInput::from_ctx(&self.ctx),
         );
         if track.view.param_undo.pushed() > pushed_before {
-            track.groovebox_lanes.record(UndoLane::Params);
+            track.window_lanes.record(UndoLane::Params);
         }
         self.app.apply_groovebox_output(id, out);
     }

@@ -1729,10 +1729,6 @@ impl TrackHandle {
 
     /// The bundled Sampler's slice table settings, through its main-thread half; `None` for
     /// another instrument.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
-    )]
     pub fn sampler_slice_table(&self) -> Option<sample_asset::SliceTable> {
         self.with_clap_main_thread(|main| main.sampler_slice_table())
             .flatten()
@@ -1740,20 +1736,12 @@ impl TrackHandle {
 
     /// Sets the bundled Sampler's slice table settings (no undo step: the app's
     /// `edit_slice_table` makes one); whether it took.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
-    )]
     pub fn set_sampler_slice_table(&self, table: &sample_asset::SliceTable) -> bool {
         self.with_clap_main_thread(|main| main.set_sampler_slice_table(table))
             .unwrap_or(false)
     }
 
     /// The bundled Sampler's resolved slices; `None` for another instrument.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
-    )]
     pub fn sampler_slices(&self) -> Option<crate::clap_host::SamplerSlices> {
         self.with_clap_main_thread(|main| main.sampler_slices())
             .flatten()
@@ -1761,10 +1749,6 @@ impl TrackHandle {
 
     /// The bundled Sampler's ranked onsets; `None` for another instrument and while they are
     /// being found (asking starts that).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
-    )]
     pub fn sampler_onsets(&self) -> Option<Vec<sample_asset::OnsetPoint>> {
         self.with_clap_main_thread(|main| main.sampler_onsets())
             .flatten()

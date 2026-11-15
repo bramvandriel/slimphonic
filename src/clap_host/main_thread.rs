@@ -896,10 +896,6 @@ impl ClapMainThread {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
-)]
 impl ClapMainThread {
     /// The Sampler's slice table settings (`com.slimphonic.sampler.slices`); `None` for other
     /// plugins. What the plugin holds is whole, so a read never drops a value.
@@ -1006,10 +1002,6 @@ impl ClapMainThread {
 
 /// One slice the Sampler plays: what an edit names (`slice.start` is the stored or computed
 /// point) and where it starts playing.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
-)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SamplerSlice {
     pub slice: sample_asset::Slice,
@@ -1018,10 +1010,6 @@ pub struct SamplerSlice {
 }
 
 /// The Sampler's last resolve: its slices, ascending, and the counts the panel reports.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Slicer panel calls it (unit S6a)")
-)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SamplerSlices {
     pub slices: Vec<SamplerSlice>,
