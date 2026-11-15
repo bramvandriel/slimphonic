@@ -3,6 +3,23 @@
 use super::*;
 use crate::note_log::{TapEvent, TapKind};
 
+/// Grid assist's rule for this block: the published division and swing with the block's meter
+/// and cycle, read here once on the callback. None while stopped (a count-in included) or
+/// rendering, and while Grid assist is off.
+pub(super) fn grid_hold(
+    shared: &EngineShared,
+    clock: &BlockClock,
+) -> Option<crate::live_events::GridHold> {
+    let division = shared.grid_assist.load(Ordering::Relaxed);
+    (division > 0 && clock.is_playing && !clock.rendering).then(|| crate::live_events::GridHold {
+        division,
+        num: clock.transport.time_sig_num,
+        den: clock.transport.time_sig_den,
+        swing: crate::song_swing::current(),
+        cycle: clock.cycle,
+    })
+}
+
 /// Renders every track in `plan_routing`'s order, then does what needs the
 /// finished tracks: the sum into Master and the render's stems.
 #[allow(clippy::too_many_arguments)]
@@ -70,6 +87,7 @@ pub(super) fn render_tracks(
                 queue: &shared.captured,
                 dropped: &dropouts.midi_capture_dropped,
             }),
+            grid: grid_hold(shared, clock),
             hold: crate::live_events::HoldRule::current(),
         },
     };

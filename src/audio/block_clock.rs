@@ -40,6 +40,11 @@ pub(super) struct BlockClock<'a> {
     pub(super) loop_start: u64,
     /// Where the next block starts (`WrapPlan::next_playhead`).
     pub(super) next_playhead: u64,
+    /// The pass this block plays, `(start, end)` in song beats, when the transport wraps at
+    /// its end (playing, no take running on past it, not parking there for clip play): at
+    /// `end` song time goes on from `start`. `None` when it does not wrap. The live hold's
+    /// grid (`GridHold::cycle`) plays a target at or past `end` where the song wraps.
+    pub(super) cycle: Option<(f64, f64)>,
     /// Where this block's song time starts (see `begin_block`).
     pub(super) effective_base: u64,
     /// A render runs (`render.rs`).
@@ -227,7 +232,8 @@ pub(super) fn begin_block<'a>(
     // with the playhead parked on the end this pass heads for. A block that
     // starts on the end plays nothing; a block that crosses it plays on
     // (up to one block) and parks at the end.
-    if is_playing && plan.wrap_at.is_some() && stop_at_loop_end.load(Ordering::Relaxed) {
+    let parks_at_loop_end = stop_at_loop_end.load(Ordering::Relaxed);
+    if is_playing && plan.wrap_at.is_some() && parks_at_loop_end {
         let end = if routing_scratch.wrap_to_range {
             loop_samples.end
         } else {
@@ -332,6 +338,10 @@ pub(super) fn begin_block<'a>(
     } else {
         (loop_samples.start_beats, loop_samples.song_end_beats)
     };
+    // The same pass as the plugins' loop above (`wrap_plan`'s end: the range end once latched,
+    // or after a wrap at the block's first frame; else the song end), only where it wraps.
+    let cycle = (is_playing && !no_wrap && !parks_at_loop_end)
+        .then_some((loop_start_beats, loop_end_beats));
     let transport = crate::instrument::TransportInfo {
         tempo_bpm: song.bpm_at(song_pos_beats) as f32,
         tempo_inc,
@@ -375,6 +385,7 @@ pub(super) fn begin_block<'a>(
         wrap_at,
         loop_start: plan.loop_start,
         next_playhead: plan.next_playhead,
+        cycle,
         effective_base,
         rendering,
         stop_offset: stop_offset.flatten(),

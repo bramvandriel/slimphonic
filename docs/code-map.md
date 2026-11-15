@@ -146,6 +146,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `selection.rs` | The generic `IdSelection<Id>`: ids in click order, an anchor, and the four click rules shared with `track_selection::ClickMods`; used by the clip selection. | `docs/session-model.md` |
 | `settings.rs` | App-level settings persisted across restarts, independent of any project. | `docs/session-model.md` |
 | `sndfile.rs` | The system libsndfile, dlopened: Export's FLAC, MP3 and Ogg encoder; the only file that names it. | `docs/session-model.md` |
+| `song_swing.rs` | The song's swing as the GUI last published it, the one store its readers off the GUI thread share: the audio callback (Grid assist, once per block) and the `com.slimphonic.swing` CLAP extension; withheld in a sandbox child. | `src/audio/CLAUDE.md` |
 | `swing.rs` | The project's swing: the warp of song beats applied to the notes handed to the engine, and its inverse for recorded notes. | `docs/session-model.md` |
 | `grid_assist.rs` | Grid assist's one rule, pure: the song-grid step holding a beat (`SnapGrid`'s lines, through `span_edit::lines_around`), its four zones (target and hold) and a recorded note's move by Strength; the live hold and the record quantize both call it. | `docs/session-model.md` |
 | `grid_assist/tests.rs` | Test-only: every zone edge, every grid of `GRID_OPTIONS` in four meters against `span_edit::snap`, the short step beside a 7/8 bar line, Strength 0/50/100 %, no allocation. | `docs/session-model.md` |

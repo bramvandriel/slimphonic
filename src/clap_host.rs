@@ -42,8 +42,6 @@ mod plugin_core;
 mod restart;
 mod scan;
 mod sleep;
-mod song_swing;
-pub(crate) use song_swing::{publish_song_swing, withhold_song_swing};
 
 pub use effect::*;
 use events::*;

@@ -24,7 +24,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/graph_model.rs` | Test-only: a list-scheduling model of the track graph on several threads, fed with measured per-track costs. |
 | `audio/bus_routing_tests/midi_stage_tests.rs` | Test-only: a track's MIDI effects stage in the callback: transposed notes at their offsets, slot order, the pass-through slots, bypass-flagged events merged, live flags, missed locks, the log after the chain (no instrument, frozen), mute, no allocation, parallel equals serial. |
 | `audio/bus_routing_tests/midi_stage_tests/group_chain_tests.rs` | Test-only: a Group's MIDI chain in the pre-pass: its output on every member at the written offsets, once per block, before the member's own chain, live keys recorded once as played, the path switch, mute, freeze, missed locks, a member back from a mute or a freeze chasing the Group's sounding notes, no allocation, parallel equals serial. |
-| `audio/bus_routing_tests/live_hold_tests.rs` | Test-only: the live hold in the drain by a test rule: a held note's off and expressions shifted alike, controllers not, at-once and deviceless sources, no stale shift, a held note sounding with no new key, a same-key re-press, a missed lock, Stop, panic, reset, seek, wrap, mute, freeze, render, a swap, each route, the recorder's beat, a full line, no allocation, parallel equals serial. |
+| `audio/bus_routing_tests/live_hold_tests.rs` | Test-only: the live hold in the drain by a test rule: a held note's off and expressions shifted alike, controllers not, at-once and deviceless sources, no stale shift, a held note sounding with no new key, a same-key re-press, a missed lock, Stop, panic, reset, seek, wrap, mute, freeze, render, a swap, each route, the recorder's beat, a full line, no allocation, parallel equals serial; then by the real grid: every zone straight and swung in 4/4 and 7/8, the cycle at a loop range, the song end and with a take running, a key after a wrap, never held while stopped, counting in, rendering or off, a held key's length, no allocation with swing, parallel equals serial. |
 | `audio/bus_routing_tests/midi_capture_tests.rs` | Test-only: the audio-thread capture of live MIDI events for the recorder (lane and song beat). |
 | `audio/bus_routing_tests/note_expression_tests.rs` | Test-only: placed notes' expressions and release velocity on their way to the instrument. |
 | `audio/bus_routing_tests/automation_tests.rs` | Test-only: automation through the callback: clip-bound lanes, user overrides, plugin-parameter targets, knob tapers. |
@@ -49,7 +49,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/render.rs` | Offline rendering, Export's core: the live engine pumped at full speed on an `OfflineStream` into a temporary 32-bit float WAV of the master. |
 | `audio/metronome.rs` | The master bus's metronome click generator, where its clicks fall in a block, and `render_metronome`/`render_click` (the click mixed onto the output). |
 | `audio/automation.rs` | Track-bound and clip-bound automation per block: `apply_track_automation` (Absolute lanes move the knob, Add and Multiply lanes stamp the heard value), `slot_input_latency`, `send_clip_automation`. |
-| `audio/block_clock.rs` | `BlockClock`, `begin_block` (pending Stop/seek, transport, loop wrap), `heard_lateness`, `rescale_ratio`. |
+| `audio/block_clock.rs` | `BlockClock`, `begin_block` (pending Stop/seek, transport, loop wrap, the pass's `cycle` when it wraps), `heard_lateness`, `rescale_ratio`. |
 | `audio/import_resample.rs` | Import-time resampling (`resample_stereo_sinc`, `StreamingResampler`) and the `load_audio_file_resampled*` loaders. |
 | `audio/import_resample/tests.rs` | Test-only: every supported audio format decodes and resamples from `test_fixtures/`. |
 | `audio/latency_compensation.rs` | Plugin-delay compensation arithmetic (`compute_latency_compensation_into`), pure. |
@@ -57,7 +57,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/routing.rs` | `plan_routing` (master ramp, edges, order, compensation, output sizing), `copy_sidechain_tap`, `copy_note_log`. |
 | `audio/scratch.rs` | The per-callback scratch: `CallbackScratch`, `PhaseTimes`, `TaskScratch`, `RoutingScratch` and their reserved sizes. |
 | `audio/hardware_bus.rs` | Hardware Buses in the callback: `HardwareBlock` (the backend's extra-output buffers and when the block is heard), the write of an Audio Output Bus's post-fader sum into its slots, the forward of roped notes to a MIDI Output Bus's queue, the latency measurement's ping write (`play_ping`). |
-| `audio/track_mix.rs` | `render_tracks`, `GraphCtx`, `render_track` and `render_master`: one block's tracks and master stage. |
+| `audio/track_mix.rs` | `render_tracks`, `GraphCtx`, `render_track` and `render_master`: one block's tracks and master stage; `grid_hold`, the block's Grid assist rule. |
 | `note_log.rs` | `TapEvent`, `RecordingSink`: the per-block log of the notes a track sends, for effects that take its MIDI. |
 | `note_input.rs` | `NoteInput`: a slot's cross-block delay queue that puts incoming notes on the slot's own clock, and the held notes it must end. |
 | `audio/bus_routing_tests/note_log_tests.rs` | Test-only: the per-track note log: contents, gating, a missed lock, overflow, no allocation. |
@@ -101,7 +101,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio_backend/worker_context.rs` | `WorkerContext`: what a backend hands the engine so the thread pool's workers can join and leave the stream's real-time class. |
 | `audio_backend/worker_context/tests.rs` | The priority-hint tests: a zero hint keeps the role constants, a set one is requested exactly. |
 | `audio_backend/mod.rs` | The backend seam: `AudioBackend`, `Process`, `DuplexBlock`, `StreamEvents`; nothing else names a platform audio API. `audio_backend/worker_context.rs`: the `WorkerContext` a stream hands the pool's workers to join (and leave) on their own threads. |
-| `live_events.rs` | `LiveEvent`, `LiveEventQueue`, `LiveTiming`: wait-free ring delivering live note/controller events to the audio thread; `LiveSource` tags each event with its device, channel and recording lane, and `BlockCapture`/`CapturedEvent` date it for the MIDI recorder. |
+| `live_events.rs` | `LiveEvent`, `LiveEventQueue`, `LiveTiming`: wait-free ring delivering live note/controller events to the audio thread; `LiveSource` tags each event with its device, channel and recording lane, and `BlockCapture`/`CapturedEvent` date it for the MIDI recorder; `GridHold`, Grid assist's rule for the live hold (`BlockCapture::hold_frames`). |
 | `lock.rs` | `LockIgnorePoison`, `AudioMutex`, `StructuralGuard`: poison-tolerant locks; `try_lock_audio` versus `lock_structural`. |
 | `loop_range.rs` | `LoopRange`, `SongLoop`, `TransportStart`: the song's loop range as a placed clip with no content. |
 | `metering.rs` | Allocation-free peak, RMS, A-weighted and momentary-LUFS measurement, plus VU ballistics. |
@@ -165,7 +165,10 @@ graph" below):
   `// not a tempo bound: <why>`); the played tempo of a map is kept within a quarter of the
   range's start and four times its end (`tempo_map::PLAYED_BPM_FLOOR`/`CEILING`).
 - Every value the audio thread reads live (volume, pan, mute, ...)
-  is a plain atomic owned by `TrackHandle` or `EngineShared`. A value the GUI writes and the
+  is a plain atomic owned by `TrackHandle` or `EngineShared`, but one: the song's swing,
+  which the callback reads once per block for Grid assist from `song_swing.rs`'s store
+  (`song_swing::current`, two relaxed loads), because the `com.slimphonic.swing` CLAP extension
+  reads the same store from a plugin's `process` and has no engine handle to find it on. A value the GUI writes and the
   audio thread reads (volume, pan, the master levels, `cpu_load`) is an `AtomicF32`
   (`atomic_value.rs`); a value the audio thread writes for itself or the GUI (the level and
   `last_*_gain` readings, latencies) is an `AtomicU32`/`AtomicBool` holding an `f32` by its

@@ -1,8 +1,9 @@
 //! The live hold (`midi_stage::LiveHold`) in `TrackHandle::drain_live_events_filtered`: a live
 //! note-on the block's rule holds back comes out later, its off and its per-note expressions
 //! by as much, so the note keeps its length; controllers and pitch bend are never delayed; with
-//! no rule and nothing held every event goes out at once, as before. The rule is the test's
-//! (`live_events::set_test_hold`, `HoldRule::test`): a normal build has none yet.
+//! no rule and nothing held every event goes out at once, as before. The rule is first the
+//! test's (`live_events::set_test_hold`, `HoldRule::test`), then Grid assist's own
+//! (`live_events::GridHold`), published as `EngineShared::grid_assist`.
 //! 120 BPM at 48 kHz.
 
 use super::midi_stage_tests::group_chain_tests::group_of;
@@ -10,7 +11,7 @@ use super::midi_stage_tests::{note_delay_slot, playing, tone_track, transposer, 
 use super::note_timing_tests::{CallRecorder, Calls};
 use super::*;
 use crate::live_events::{
-    set_test_hold, BlockCapture, HoldRule, LiveEvent, LiveSource, LiveTiming,
+    set_test_hold, BlockCapture, GridHold, HoldRule, LiveEvent, LiveSource, LiveTiming,
 };
 use crate::midi_clip::NoteExpressionKind;
 use crate::note_log::TapKind;
@@ -734,6 +735,528 @@ fn the_parallel_graph_matches_the_serial_mix_bit_for_bit_with_held_keys_on_sever
     };
     let pool = Arc::new(crate::thread_pool::ThreadPool::with_workers(3));
     for seed in 0..6 {
+        let serial = digest(&build(seed), seed);
+        assert!(serial.iter().any(|&s| s != 0), "seed {seed} plays");
+        for k in 0..=3 {
+            let rig = build(seed);
+            rig.0.enable_graph_for_test(pool.clone(), 3, Some(k));
+            assert_eq!(digest(&rig, seed), serial, "seed {seed} k {k}");
+        }
+    }
+}
+
+// ---- Grid assist: the real rule (`GridHold`) ----
+
+fn grid(division: u32, num: u32, den: u32, swing: ::swing::Swing) -> GridHold {
+    GridHold {
+        division,
+        num,
+        den,
+        swing,
+        cycle: None,
+    }
+}
+
+/// A grid and its keys: (division, meter, [(a key's beat, what is expected of it)]).
+type GridCase<T> = (u32, (u32, u32), &'static [(f64, T)]);
+
+/// The song frame of `beat`, as the block's clock rounds it.
+fn frame_of(beat: f64) -> u64 {
+    BlockCapture::NONE.song.frame_at_beat(beat) as u64
+}
+
+/// The frames `grid` holds a key on song frame `at`, arriving 100 frames into its block.
+fn waits_at(grid: GridHold, at: u64) -> u32 {
+    BlockCapture {
+        base_sample: at - 100,
+        grid: Some(grid),
+        ..BlockCapture::NONE
+    }
+    .hold_frames(100)
+}
+
+/// `waits_at` for a key on song beat `beat`.
+fn waits(grid: GridHold, beat: f64) -> u32 {
+    waits_at(grid, frame_of(beat))
+}
+
+/// The song's swing, published for this test thread until dropped.
+struct Swung;
+
+impl Swung {
+    fn set(amount: f32) -> Self {
+        crate::song_swing::publish_song_swing(
+            ::swing::Swing::STRAIGHT.with_amount(amount).unwrap(),
+        );
+        Swung
+    }
+}
+
+impl Drop for Swung {
+    fn drop(&mut self) {
+        crate::song_swing::reset_song_swing_for_test();
+    }
+}
+
+#[test]
+fn every_zone_holds_a_key_early_for_the_centre_or_the_next_step_until_it_and_sounds_a_late_one_at_once(
+) {
+    let straight = ::swing::Swing::STRAIGHT;
+    // (division, meter, [(key's beat, frames held)]): a step of 6 000 frames at division 4,
+    // 24 000 at division 1. On a line or on the centre a key is on its target.
+    let cases: [GridCase<u32>; 4] = [
+        (
+            4,
+            (4, 4),
+            &[
+                (1.0, 0),
+                (1.05, 0),
+                (1.1, 600),
+                (1.125, 0),
+                (1.15, 0),
+                (1.2, 1200),
+            ],
+        ),
+        (
+            1,
+            (4, 4),
+            &[
+                (2.0, 0),
+                (2.2, 0),
+                (2.4, 2400),
+                (2.5, 0),
+                (2.6, 0),
+                (2.8, 4800),
+            ],
+        ),
+        (
+            4,
+            (7, 8),
+            &[
+                (3.25, 0),
+                (3.3, 0),
+                (3.35, 600),
+                (3.375, 0),
+                (3.4, 0),
+                (3.45, 1200),
+            ],
+        ),
+        (
+            1,
+            (7, 8),
+            &[
+                (1.0, 0),
+                (1.2, 0),
+                (1.4, 2400),
+                (1.5, 0),
+                (1.6, 0),
+                (1.8, 4800),
+            ],
+        ),
+    ];
+    for (division, (num, den), keys) in cases {
+        let rule = grid(division, num, den, straight);
+        for &(beat, held) in keys {
+            assert_eq!(
+                waits(rule, beat),
+                held,
+                "1/{division} in {num}/{den} at {beat}"
+            );
+        }
+    }
+}
+
+#[test]
+fn beside_a_7_8_bar_line_the_short_steps_have_their_own_centres_and_zones() {
+    // At division 1 the bar line at 3.5 cuts [3, 4) into two half-beat steps.
+    let rule = grid(1, 7, 8, ::swing::Swing::STRAIGHT);
+    for (beat, held) in [
+        (3.1, 0),
+        (3.2, 1200),
+        (3.25, 0),
+        (3.3, 0),
+        (3.4, 2400),
+        (3.5, 0),
+        (3.6, 0),
+        (3.7, 1200),
+        (3.8, 0),
+        (3.9, 2400),
+    ] {
+        assert_eq!(waits(rule, beat), held, "at {beat}");
+    }
+}
+
+#[test]
+fn with_swing_the_zone_is_judged_on_the_beat_as_written_and_an_early_key_waits_for_the_swung_line()
+{
+    let swing = ::swing::Swing::STRAIGHT.with_amount(66.0).unwrap();
+    let clock = BlockCapture::NONE.song;
+    // (division, meter, [(the key's beat as written, the target it is held for)]).
+    let cases: [GridCase<Option<f64>>; 4] = [
+        (
+            4,
+            (4, 4),
+            &[
+                (1.05, None),
+                (1.1, Some(1.125)),
+                (1.15, None),
+                (1.2, Some(1.25)),
+                (1.3, None),
+                (1.35, Some(1.375)),
+                (1.4, None),
+                (1.45, Some(1.5)),
+            ],
+        ),
+        (
+            1,
+            (4, 4),
+            &[(2.2, None), (2.4, Some(2.5)), (2.6, None), (2.8, Some(3.0))],
+        ),
+        (
+            4,
+            (7, 8),
+            &[
+                (3.35, Some(3.375)),
+                (3.4, None),
+                (3.45, Some(3.5)),
+                (3.6, Some(3.625)),
+                (3.7, Some(3.75)),
+            ],
+        ),
+        (
+            1,
+            (7, 8),
+            &[
+                (3.2, Some(3.25)),
+                (3.3, None),
+                (3.4, Some(3.5)),
+                (3.7, Some(3.75)),
+            ],
+        ),
+    ];
+    for (division, (num, den), keys) in cases {
+        let rule = grid(division, num, den, swing);
+        let bar = crate::time_signature::TimeSignature::new(num, den).quarters_per_bar();
+        let warp = |beat: f64| swing.warp(beat, bar, |b| clock.bpm_at(b));
+        for &(written, target) in keys {
+            let at = frame_of(warp(written));
+            let held = target.map_or(0, |t| (clock.frame_at_beat(warp(t)) - at as i64) as u32);
+            assert_eq!(
+                waits_at(rule, at),
+                held,
+                "1/{division} in {num}/{den} at {written}"
+            );
+        }
+    }
+    // Straight, 1.32 is late for the line at 1.25; swung, that line plays at 1.33, so the key
+    // is early for it and waits 0.01 beat.
+    assert_eq!(waits(grid(4, 4, 4, ::swing::Swing::STRAIGHT), 1.32), 0);
+    assert_eq!(waits(grid(4, 4, 4, swing), 1.32), 240);
+}
+
+#[test]
+fn a_key_after_the_wrap_inside_a_block_is_judged_in_the_new_pass_and_one_before_it_in_the_old() {
+    let capture = BlockCapture {
+        // The loop [0, 2) turns 100 frames into the block.
+        base_sample: frame_of(2.0) - 100,
+        wrap_at: Some(100),
+        loop_start_sample: 0,
+        grid: Some(GridHold {
+            cycle: Some((0.0, 2.0)),
+            ..grid(4, 4, 4, ::swing::Swing::STRAIGHT)
+        }),
+        ..BlockCapture::NONE
+    };
+    // 50 frames before the wrap: early for the downbeat, which is the wrap.
+    assert_eq!(capture.hold_frames(50), 50);
+    // At beat 0.2 of the new pass: early for 0.25.
+    assert_eq!(capture.hold_frames(100 + 4800), 1200);
+}
+
+/// A playing rig with Grid assist at `division` and one recording track, one block in.
+fn grid_rig(division: u32) -> (Arc<TrackHandle>, Calls, Rig) {
+    let (track, calls) = recording(1);
+    let rig = Rig::new(vec![track.clone()]);
+    rig.harness.grid_assist.store(division, Ordering::Relaxed);
+    rig.render();
+    (track, calls, rig)
+}
+
+/// Puts the playhead on `beat` and plays key 60 on the first frame of the next block: that
+/// block's first output frame and the notes heard over `blocks` blocks.
+fn key_at(
+    rig: &Rig,
+    track: &TrackHandle,
+    calls: &Calls,
+    beat: f64,
+    blocks: usize,
+) -> (u64, Vec<Heard>) {
+    rig.harness.post_seek(beat);
+    press_first(track, on(60), KEYS);
+    let start = rig.blocks.get() * BLOCK;
+    (start, notes_over(rig, calls, blocks))
+}
+
+/// The song sample the next block starts on.
+fn playhead(rig: &Rig) -> u64 {
+    rig.harness.playhead_samples.load(Ordering::Relaxed)
+}
+
+#[test]
+fn a_downbeat_played_just_before_the_loop_turns_sounds_on_the_loop_starts_frame() {
+    let (track, calls, rig) = grid_rig(4);
+    rig.harness.song_end_beats.set(16.0);
+    rig.harness.loop_range.store(0.0, 2.0);
+    // 1.95 is early for 2.0, the loop's end: the loop turns 1 200 frames on.
+    let (start, heard) = key_at(&rig, &track, &calls, 1.95, 5);
+    assert_eq!(heard, [(TapKind::NoteOn, 60, start + 1200)]);
+    assert_eq!(
+        playhead(&rig),
+        5 * BLOCK - 1200,
+        "the song turned to 0 on that frame"
+    );
+}
+
+#[test]
+fn with_no_loop_range_a_downbeat_played_before_the_song_end_sounds_on_the_wrap() {
+    let (track, calls, rig) = grid_rig(4);
+    rig.harness.song_end_beats.set(4.0);
+    let (start, heard) = key_at(&rig, &track, &calls, 3.95, 5);
+    assert_eq!(heard, [(TapKind::NoteOn, 60, start + 1200)]);
+    assert_eq!(
+        playhead(&rig),
+        5 * BLOCK - 1200,
+        "the song turned to 0 on that frame"
+    );
+}
+
+#[test]
+fn a_target_past_the_loop_end_sounds_on_the_wrap_and_with_an_audio_take_running_on_its_own_frame() {
+    for take in [false, true] {
+        let (track, calls, rig) = grid_rig(1);
+        rig.harness.song_end_beats.set(16.0);
+        // The range ends off the grid, at 1.9; 1.8 is early for the line at 2.0.
+        rig.harness.loop_range.store(0.0, 1.9);
+        rig.harness.audio_take.store(take, Ordering::Relaxed);
+        let (start, heard) = key_at(&rig, &track, &calls, 1.8, 20);
+        let (held, playhead_after) = if take {
+            // Nothing wraps: the target is simply 2.0's frame.
+            (4800, frame_of(1.8) + 20 * BLOCK)
+        } else {
+            // On the wrap at 1.9, 2 400 frames on.
+            (2400, 20 * BLOCK - 2400)
+        };
+        assert_eq!(heard, [(TapKind::NoteOn, 60, start + held)], "take {take}");
+        assert_eq!(playhead(&rig), playhead_after, "take {take}");
+    }
+}
+
+#[test]
+fn a_key_held_by_the_grid_keeps_its_length_at_its_off() {
+    let (track, calls, rig) = grid_rig(4);
+    let (start, heard) = key_at(&rig, &track, &calls, 1.2, 6);
+    assert_eq!(heard, [(TapKind::NoteOn, 60, start + 1200)]);
+    press_first(&track, off(60), KEYS);
+    let off_block = rig.blocks.get() * BLOCK;
+    assert_eq!(
+        notes_over(&rig, &calls, 6),
+        [(TapKind::NoteOff, 60, off_block + 1200)]
+    );
+}
+
+#[test]
+fn a_key_early_for_the_grid_sounds_at_once_while_stopped_counting_in_or_with_grid_assist_off() {
+    type Setup = fn(&MixHarness);
+    let states: [(&str, Setup); 3] = [
+        ("stopped", |h| h.playing.store(false, Ordering::Relaxed)),
+        ("counting in", |h| {
+            h.playing.store(false, Ordering::Relaxed);
+            h.count_in_target_samples.store(96_000, Ordering::Relaxed);
+        }),
+        ("off", |h| h.grid_assist.store(0, Ordering::Relaxed)),
+    ];
+    for (state, setup) in states {
+        let (track, calls, rig) = grid_rig(4);
+        setup(&rig.harness);
+        // 1.2 is early for 1.25.
+        let (start, heard) = key_at(&rig, &track, &calls, 1.2, 3);
+        assert_eq!(heard, [(TapKind::NoteOn, 60, start)], "{state}");
+    }
+}
+
+/// The rule the next block of `shared` gets, as `render_tracks` builds it.
+fn block_grid(shared: &EngineShared) -> Option<GridHold> {
+    let mut routing = RoutingScratch::new();
+    let clock = begin_block(shared, &mut routing, 48_000, 256, 0, &FLAT_120, false);
+    crate::audio::track_mix::grid_hold(shared, &clock)
+}
+
+#[test]
+fn a_block_has_a_grid_only_while_playing_not_rendering_and_with_grid_assist_on() {
+    let _swing = Swung::set(60.0);
+    let assisted = || {
+        let shared = EngineShared::new(1);
+        shared.playing.store(true, Ordering::Relaxed);
+        shared.grid_assist.store(4, Ordering::Relaxed);
+        shared.time_sig_num.store(7, Ordering::Relaxed);
+        shared.time_sig_den.store(8, Ordering::Relaxed);
+        shared.song_end_beats.set(14.0);
+        shared
+    };
+    assert_eq!(
+        block_grid(&assisted()),
+        Some(GridHold {
+            division: 4,
+            num: 7,
+            den: 8,
+            swing: crate::song_swing::current(),
+            cycle: Some((0.0, 14.0)),
+        })
+    );
+    assert_eq!(crate::song_swing::current().amount, 60.0);
+    type Setup = fn(&EngineShared);
+    let states: [(&str, Setup); 4] = [
+        ("stopped", |s| s.playing.store(false, Ordering::Relaxed)),
+        ("counting in", |s| {
+            s.playing.store(false, Ordering::Relaxed);
+            s.count_in_target_samples.store(96_000, Ordering::Relaxed);
+        }),
+        ("rendering", |s| s.render.enter_with_taps(&[], 64)),
+        ("off", |s| s.grid_assist.store(0, Ordering::Relaxed)),
+    ];
+    for (state, setup) in states {
+        let shared = assisted();
+        setup(&shared);
+        assert_eq!(block_grid(&shared), None, "{state}");
+    }
+}
+
+#[test]
+fn the_block_clock_exports_the_cycle_exactly_when_the_transport_wraps() {
+    type Setup = fn(&EngineShared);
+    type Cycle = Option<(f64, f64)>;
+    let cases: [(&str, Setup, Cycle); 6] = [
+        ("a latched range", |s| s.post_seek(1.0), Some((0.0, 2.0))),
+        ("past the range", |s| s.post_seek(3.0), Some((0.0, 16.0))),
+        (
+            "no range",
+            |s| s.loop_range.store(f32::NAN, f32::NAN),
+            Some((0.0, 16.0)),
+        ),
+        (
+            "an audio take",
+            |s| s.audio_take.store(true, Ordering::Relaxed),
+            None,
+        ),
+        (
+            "clip play parking at the end",
+            |s| s.stop_at_loop_end.store(true, Ordering::Relaxed),
+            None,
+        ),
+        (
+            "stopped",
+            |s| s.playing.store(false, Ordering::Relaxed),
+            None,
+        ),
+    ];
+    for (case, setup, cycle) in cases {
+        let shared = EngineShared::new(1);
+        shared.playing.store(true, Ordering::Relaxed);
+        shared.song_end_beats.set(16.0);
+        shared.loop_range.store(0.0, 2.0);
+        setup(&shared);
+        let mut routing = RoutingScratch::new();
+        let clock = begin_block(&shared, &mut routing, 48_000, 256, 0, &FLAT_120, false);
+        assert_eq!(clock.cycle, cycle, "{case}");
+    }
+}
+
+#[test]
+fn grid_assist_with_swing_allocates_nothing_while_it_holds_keys_on_several_tracks() {
+    let _swing = Swung::set(66.0);
+    let tracks = [
+        tone_track(1, Vec::new(), &[]),
+        tone_track(2, Vec::new(), &[transposer(12)]),
+    ];
+    let harness = playing(tracks.to_vec());
+    harness.grid_assist.store(12, Ordering::Relaxed);
+    let mut scratch = BlockScratch::new(BLOCK as usize);
+    let mut held = false;
+    let mut block = |scratch: &mut BlockScratch, n: u64| {
+        for track in &tracks {
+            let key = 40 + (n % 40) as u8;
+            if n.is_multiple_of(2) {
+                press_first(track, on(key), KEYS);
+            } else {
+                press_last(track, off(key - 1), KEYS);
+            }
+        }
+        harness.render_into(scratch);
+        held |= tracks
+            .iter()
+            .any(|t| t.midi_held.delays.hold.line.is_queued());
+    };
+    for n in 0..8 {
+        block(&mut scratch, n);
+    }
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for n in 8..208 {
+        block(&mut scratch, n);
+    }
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after, "(allocations, frees) over 200 blocks");
+    assert!(held, "the grid held keys");
+}
+
+#[test]
+fn the_parallel_graph_matches_the_serial_mix_bit_for_bit_with_keys_held_by_the_swung_grid() {
+    let _swing = Swung::set(62.0);
+    let build = |seed: u64| {
+        let tracks: Vec<_> = (0..5u64)
+            .map(|i| {
+                let chain: Vec<_> = (0..(seed + i) % 2).map(|_| transposer(5)).collect();
+                let track = tone_track(i + 1, Vec::new(), &chain);
+                track.set_output_gain(50.0 + 10.0 * i as f32);
+                track
+            })
+            .collect();
+        tracks[0].set_route_targets(vec![(tracks[3].clone(), 70.0)]);
+        let harness = playing(tracks.clone());
+        harness.grid_assist.store(12, Ordering::Relaxed);
+        (harness, tracks)
+    };
+    let digest = |(harness, tracks): &(MixHarness, Vec<Arc<TrackHandle>>), seed: u64| {
+        let mut out = Vec::new();
+        let mut held = false;
+        for block in 0..24u64 {
+            for (i, track) in tracks.iter().enumerate() {
+                let key = 40 + ((seed + block + i as u64) % 24) as u8;
+                match (block + i as u64) % 3 {
+                    0 => press_first(track, on(key), KEYS),
+                    1 => press_last(track, on(key), KEYS),
+                    _ => {
+                        for key in 40..64 {
+                            press_first(track, off(key), KEYS);
+                        }
+                    }
+                }
+            }
+            out.extend(harness.render_frames(256));
+            held |= tracks
+                .iter()
+                .any(|t| t.midi_held.delays.hold.line.is_queued());
+        }
+        assert!(held, "seed {seed}: the grid held keys");
+        out.iter().map(|s| s.to_bits()).collect::<Vec<_>>()
+    };
+    let pool = Arc::new(crate::thread_pool::ThreadPool::with_workers(3));
+    for seed in 0..4 {
         let serial = digest(&build(seed), seed);
         assert!(serial.iter().any(|&s| s != 0), "seed {seed} plays");
         for k in 0..=3 {

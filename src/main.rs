@@ -150,6 +150,7 @@ mod sample_preview;
 mod selection;
 mod settings;
 mod sndfile;
+mod song_swing;
 #[cfg(test)]
 mod source_audit;
 mod span_edit;

@@ -180,12 +180,59 @@ pub struct BlockCapture<'a> {
     /// Where captured events go; `None` captures nothing (a block rendered
     /// outside the engine).
     pub sink: Option<CaptureSink<'a>>,
-    /// How long this block's live note-ons are held back (`hold_frames`).
+    /// Grid assist this block (`hold_frames`): `Some` only while the transport plays, no
+    /// render runs and Grid assist is on.
+    pub grid: Option<GridHold>,
+    /// How long this block's live note-ons are held back (`hold_frames`) with no grid: a
+    /// test's rule.
     pub hold: HoldRule,
 }
 
-/// The rule that holds a live note-on back before it sounds (Play helpers' Grid assist). A
-/// normal build has none yet, so nothing is held; a test sets one on the thread that runs the
+/// Grid assist's rule for one block: a live key played early for a grid line or for a step's
+/// centre is held until that target (`grid_assist::held`); a late one sounds at once. Built
+/// once per block on the callback from what the GUI published (`EngineShared::grid_assist`,
+/// `song_swing::current`) and the block's clock, so the graph's workers read only this copy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridHold {
+    /// The Top menu's grid, in steps per quarter (`GRID_OPTIONS`).
+    pub division: u32,
+    /// The meter, whose bar lines are grid lines too.
+    pub num: u32,
+    pub den: u32,
+    /// The song's swing: the zone is judged on the beat as written (`unwarp`), the target
+    /// held until it plays swung (`warp`), as a recorded note is stored and played back.
+    pub swing: ::swing::Swing,
+    /// The pass the block plays, `(start, end)` in song beats, when the transport wraps at
+    /// `end` (`BlockClock::cycle`): a target at or past `end` sounds where the song wraps, on
+    /// `start`.
+    pub cycle: Option<(f64, f64)>,
+}
+
+impl GridHold {
+    /// The frames a key at song sample `at` (song beat `beat`) waits for its target on `song`.
+    fn frames(&self, song: &crate::tempo_map::SongClock, at: u64, beat: f64) -> u32 {
+        use crate::grid_assist;
+        let meter = crate::time_signature::TimeSignature::new(self.num, self.den);
+        let bar = meter.quarters_per_bar();
+        let bpm_at = |b| song.bpm_at(b);
+        let written = self.swing.unwarp(beat, bar, bpm_at);
+        if !grid_assist::held(grid_assist::position_in_step(written, self.division, meter)) {
+            return 0;
+        }
+        let target = grid_assist::target_beat(written, self.division, meter);
+        let mut plays = self.swing.warp(target, bar, bpm_at);
+        // Past the wrap the song goes on from the cycle's start: the target there sounds at
+        // the wrap's frame, `end`'s.
+        if let Some((_, end)) = self.cycle {
+            plays = plays.min(end);
+        }
+        let frames = song.frame_at_beat(plays) - at as i64;
+        frames.clamp(0, i64::from(u32::MAX)) as u32
+    }
+}
+
+/// A test's rule for holding a live note-on back, for a block with no grid (Grid assist's own
+/// rule is `GridHold`). A normal build has none; a test sets one on the thread that runs the
 /// callback (`set_test_hold`), read once per block where the block's `BlockCapture` is built.
 #[derive(Clone, Copy)]
 pub struct HoldRule {
@@ -268,6 +315,7 @@ impl BlockCapture<'_> {
         frame_clock: 0,
         playing: false,
         sink: None,
+        grid: None,
         hold: HoldRule::NONE,
     };
 
@@ -286,13 +334,21 @@ impl BlockCapture<'_> {
 
     /// Whether this block has a rule that may hold a live note-on back.
     pub fn holds(&self) -> bool {
-        self.hold.rule().is_some()
+        self.grid.is_some() || self.hold.rule().is_some()
     }
 
     /// The frames a live note-on arriving at frame `offset` of the block is held back; 0
-    /// sounds it at once.
+    /// sounds it at once. Judged on the beat the recorder dates the key with (`beat_at`), so
+    /// a key after a wrap inside the block is judged in the new pass.
     pub fn hold_frames(&self, offset: u32) -> u32 {
-        self.hold.rule().map_or(0, |rule| rule(offset))
+        match self.grid {
+            Some(grid) => grid.frames(
+                &self.song,
+                self.song_sample_at(offset),
+                self.beat_at(offset),
+            ),
+            None => self.hold.rule().map_or(0, |rule| rule(offset)),
+        }
     }
 
     /// Audio thread: hands a delivered, recordable event to the recorder.

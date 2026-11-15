@@ -1809,14 +1809,16 @@ struct SongSwing;
 
 impl SongSwing {
     fn set(amount: f32) -> Self {
-        crate::clap_host::publish_song_swing(::swing::Swing::STRAIGHT.with_amount(amount).unwrap());
+        crate::song_swing::publish_song_swing(
+            ::swing::Swing::STRAIGHT.with_amount(amount).unwrap(),
+        );
         Self
     }
 }
 
 impl Drop for SongSwing {
     fn drop(&mut self) {
-        crate::clap_host::publish_song_swing(::swing::Swing::STRAIGHT);
+        crate::song_swing::publish_song_swing(::swing::Swing::STRAIGHT);
     }
 }
 

@@ -188,7 +188,7 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
   its lateness (above).
 - **The live hold** (`StageDelays::hold`, a `LiveHold`: a third `NoteDelayLine` and a shift
   per (channel, key)). Play helpers' Grid assist holds a live note-on back until its target;
-  the rule is `BlockCapture::hold_frames` (a normal build has none yet, so nothing is held). It
+  the rule is `BlockCapture::hold_frames`. It
   acts in one place, `TrackHandle::drain_live_events_filtered`, before the MIDI effects and
   every route (a Group's drain in the pre-pass, a member's own line behind a latent Group chain
   adds to it). While a block has a rule or the line holds something, every popped event goes
@@ -201,6 +201,23 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
   mute, render and freeze (`discard_live_events`) send what the line holds that ends sound at
   frame 0 and drop its ons; an instrument swap clears it; a seek and a loop wrap flush nothing
   (every event in it is live). A full line refuses the note-on and counts it; its off goes at once.
+- **Grid assist's rule** (`live_events::GridHold`, in `BlockCapture::grid`). The GUI publishes
+  one atomic, `EngineShared::grid_assist` (the Top menu's division while the MIDI dialog's Grid
+  assist is on, 0 when off; `publish_midi_notes`, stored when it changes); `render_tracks` reads
+  it once per block with the song's swing (`song_swing::current`, the one store the CLAP swing
+  extension reads too) into `GridHold`, which is `Some` only while the transport plays (not
+  counting in) and no render runs. A key is dated on the beat the recorder gets
+  (`BlockCapture::beat_at`, after a wrap inside the block in the new pass); its zone is judged
+  on that beat un-swung (`Swing::unwarp`) by `grid_assist::held`, a late key gets 0, an early
+  one waits for its target (`grid_assist::target_beat`) swung again (`Swing::warp`), the frames
+  from its song sample to the target's through the block's `SongClock`. The cycle: when the
+  block's transport wraps (`begin_block` exports `BlockClock::cycle`, `(start, end)` of the
+  pass as `wrap_plan` ends it: the range end once latched, else the song end; `None` while a
+  take runs on past the end or clip play parks there), a target at or past `end` sounds on the
+  wrap's frame, `frame(end)`, where the song goes on from `start`, so a downbeat played just
+  before the loop turns sounds on the loop's first frame. Accepted: a tempo-map install does
+  not remap a held key's due frame (it lands off the new grid by at most a step times the
+  tempo change), and a seek does not drop a held key (it sounds at most a step later).
 - **A Group's chain: the pre-pass.** A Group with instruments below it has a MIDI chain too.
   While it runs, `app_midi::note_sink` sends the Group's notes (its clips, takes, patterns, Play,
   live keys, clip play, the audition) to the Group itself; while it is empty or off, straight to

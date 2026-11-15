@@ -641,3 +641,27 @@ fn a_clip_whose_midi_effects_box_is_off_publishes_its_notes_as_bypassing_and_a_t
     app.publish_midi_notes(4.0);
     assert_eq!(bypasses(&app, idx), [(0.0, true), (4.0, false)]);
 }
+
+#[test]
+fn grid_assist_and_the_top_menus_grid_reach_the_engine_on_the_next_publish() {
+    crate::settings::with_temp_config_home(|| {
+        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        let published = |app: &SlimphonicApp| app.audio.as_ref().unwrap().grid_assist();
+        app.grid_division = 4;
+        app.play_helpers.set_grid_assist(false).unwrap();
+        app.publish_midi_notes(4.0);
+        assert_eq!(published(&app), 0, "off");
+        app.play_helpers.set_grid_assist(true).unwrap();
+        assert_eq!(published(&app), 0, "not before the next publish");
+        app.publish_midi_notes(4.0);
+        assert_eq!(published(&app), 4, "on: the Top menu's grid");
+        app.grid_division = 12;
+        app.publish_midi_notes(4.0);
+        assert_eq!(published(&app), 12, "the grid changed");
+        app.play_helpers.set_grid_assist(false).unwrap();
+        app.publish_midi_notes(4.0);
+        assert_eq!(published(&app), 0, "off again");
+    });
+}

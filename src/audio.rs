@@ -329,6 +329,10 @@ pub(crate) struct EngineShared {
     midi_clock_out_enabled: AtomicBool,
     /// Off for playback; see `render.rs`.
     render: RenderMode,
+    /// Grid assist: the Top menu's grid division (steps per quarter) while the MIDI dialog's
+    /// Grid assist is on, 0 while it is off. Written by the GUI when it changes
+    /// (`publish_midi_notes`), read once per block into the live hold's rule (`GridHold`).
+    grid_assist: AtomicU32,
     /// How late the latest path into Master is, in samples, as the last
     /// block's delay compensation worked it out: with the master chain's
     /// latency, what a render trims off its start.
@@ -466,6 +470,7 @@ impl EngineShared {
             midi_clock_out: Arc::new(crate::midi_sync::clock_out::ClockOutQueue::new()),
             midi_clock_out_enabled: AtomicBool::new(false),
             render: RenderMode::new(),
+            grid_assist: AtomicU32::new(0),
             master_path_latency: AtomicU32::new(0),
             graph_cap: AtomicU32::new(0),
             graph_workers_peak: AtomicU32::new(0),
@@ -1281,6 +1286,21 @@ impl AudioEngine {
             seen.set(Some((generation, now)));
         }
         (now, republished)
+    }
+
+    /// GUI: Grid assist's division, 0 for off (`EngineShared::grid_assist`); stored only when
+    /// it changed.
+    pub(crate) fn set_grid_assist(&self, division: u32) {
+        let grid = &self.shared.grid_assist;
+        if grid.load(Ordering::Relaxed) != division {
+            grid.store(division, Ordering::Relaxed);
+        }
+    }
+
+    /// Grid assist's division as the GUI last published it, 0 for off.
+    #[cfg(test)]
+    pub(crate) fn grid_assist(&self) -> u32 {
+        self.shared.grid_assist.load(Ordering::Relaxed)
     }
 
     /// The most workers the mixer may use, as the GUI last set it.

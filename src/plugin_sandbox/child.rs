@@ -145,7 +145,7 @@ struct Kept {
 /// The child's whole life; the exit code for `main`.
 pub(super) fn run(config: &serde_json::Value) -> i32 {
     // No song here: a plugin asking for its swing plays straight.
-    crate::clap_host::withhold_song_swing();
+    crate::song_swing::withhold_song_swing();
     let parent = config["parent"].as_u64().unwrap_or(0) as u32;
     let memory_len = config["memory_len"].as_u64().unwrap_or(0) as usize;
     if !crate::platform::process::die_with_parent(parent) {

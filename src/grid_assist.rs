@@ -27,9 +27,6 @@
 //! thread may call it. The loop end is the callers' rule (a target on the
 //! loop end plays at the loop start): they get the target beat and map it.
 
-// Grid assist's callers arrive in units 4 (the live hold) and 5 (the record quantize).
-#![cfg_attr(not(test), allow(dead_code))]
-
 use crate::span_edit;
 use crate::time_signature::TimeSignature;
 
@@ -100,6 +97,8 @@ pub(crate) fn target_beat(beat: f64, division: u32, meter: TimeSignature) -> f64
 /// A recorded note's start moved towards its target by `strength`
 /// (`0.0..=1.0`): at 0 the start as played, bit for bit, at 1 exactly the
 /// target, in between that share of the way.
+// The record quantize (the Play helpers plan's unit 5) is its caller.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn recorded(start: f64, division: u32, meter: TimeSignature, strength: f64) -> f64 {
     // Both ends are returned as they are, not through the blend, whose
     // rounding could miss either by an ulp.
@@ -115,6 +114,7 @@ pub(crate) fn recorded(start: f64, division: u32, meter: TimeSignature, strength
 
 /// How far `recorded` moves a note's start; its end moves by the same
 /// amount, so the note keeps its length.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn recorded_shift(
     start: f64,
     division: u32,

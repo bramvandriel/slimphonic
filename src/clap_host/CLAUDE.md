@@ -27,7 +27,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/external_window_tests.rs` | Test-only: a floating-only `clap.gui` gets its own window through `NativeGui`, proven with `fake_plugin`. |
 | `clap_host/fake_plugin.rs` | Test-only: a CLAP plugin written in the test (refusals, call counts, fds, dirty state, curves, restarts), made via a fake factory. |
 | `clap_host/gui.rs` | `ClapGui`: the `clap.gui` and `clap.timer-support` embedding state shared by effects and instruments. |
-| `clap_host/host_ext.rs` | Every `clap_host` callback and host extension this host exposes, and the host-side state they read and write. |
+| `clap_host/host_ext.rs` | Every `clap_host` callback and host extension this host exposes, and the host-side state they read and write (`com.slimphonic.swing` reads `crate::song_swing`). |
 | `clap_host/host_ext/run_loop.rs` | `clap.timer-support` and `clap.posix-fd-support`: the plugin's timers and fds joining its run loop. |
 | `clap_host/host_ext/unoffered.rs` | `UnofferedAsks`: host extensions a plugin asked for that this host does not offer, logged once per instance and id. |
 | `clap_host/ildaeil_tests.rs` | Test-only: Ildaeil's exception to the init path (`library::init_path`), plus a live check against the real Ildaeil. |
@@ -50,8 +50,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/host_call_tests.rs` | Test-only: the plugin's host callbacks counted in `PluginReadouts::host_calls`. |
 | `clap_host/sleep.rs` | `AudioSleep`: maps the process status onto the sleep rules (`stop_processing`, `start_processing`) for the audio halves. |
 | `clap_host/sleep_tests.rs` | Test-only: when a plugin sleeps, what wakes it, stop/start pairing, nothing lost, against the fake plugin. |
-| `clap_host/song_swing.rs` | `com.slimphonic.swing`, host side: the song's swing the GUI publishes each frame (`publish_song_swing`, from `publish_midi_notes`) for a bundled note effect; straight until the first publish, withheld in a sandbox child (`withhold_song_swing`). |
-| `clap_host/song_swing_tests.rs` | Test-only: `com.slimphonic.swing` against `fake_plugin`: the song's swing and its next publish read in process, nothing offered where withheld, no allocation. |
+| `clap_host/song_swing_tests.rs` | Test-only: `com.slimphonic.swing` against `fake_plugin`: the song's swing (`crate::song_swing`) and its next publish read in process, nothing offered where withheld, no allocation. |
 | `clap_host/state_dirty_tests.rs` | Test-only: `clap.state`'s `mark_dirty` host side: counted in the dirty epoch, not during host loads or off the main thread. |
 | `clap_host/stop_tests.rs` | Test-only: what a Stop's reset sends a hosted synth: every held note's own note-off (fake plugin), and live (ignored) that Firefly Synth 2, Vital and Surge XT go silent. |
 | `clap_host/thread_check_tests.rs` | Test-only: `clap.thread-check` host side (which threads count as the audio thread) and that the draft `clap.scratch-memory` is not offered. |

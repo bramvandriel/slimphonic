@@ -3,6 +3,7 @@
 
 use super::fake_plugin::{FakeFactory, FakeState};
 use super::*;
+use crate::song_swing::{publish_song_swing, withhold_song_swing};
 
 /// The swing a plugin hosted on `host` reads through the extension; `None` when absent.
 fn read_swing(host: *const ClapHost) -> Option<ClapSwing> {
@@ -17,7 +18,7 @@ fn read_swing(host: *const ClapHost) -> Option<ClapSwing> {
 
 #[test]
 fn an_in_process_plugin_gets_the_songs_swing_and_sees_the_guis_next_publish() {
-    super::song_swing::reset_song_swing_for_test();
+    crate::song_swing::reset_song_swing_for_test();
     let state = Arc::new(FakeState::default());
     let _core = FakeFactory::new(state.clone()).load("Fake").unwrap();
     let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
@@ -41,7 +42,7 @@ fn an_in_process_plugin_gets_the_songs_swing_and_sees_the_guis_next_publish() {
 /// Before the GUI's first publish the swing reads straight, as a new song is.
 #[test]
 fn before_the_first_publish_the_swing_is_straight() {
-    super::song_swing::reset_song_swing_for_test();
+    crate::song_swing::reset_song_swing_for_test();
     let state = Arc::new(FakeState::default());
     let _core = FakeFactory::new(state.clone()).load("Fake").unwrap();
     assert_eq!(read_swing(state.host()), Some(ClapSwing::STRAIGHT));
@@ -51,20 +52,20 @@ fn before_the_first_publish_the_swing_is_straight() {
 /// null and plays straight, whatever was published.
 #[test]
 fn a_sandbox_child_withholds_the_swing() {
-    super::song_swing::reset_song_swing_for_test();
+    crate::song_swing::reset_song_swing_for_test();
     let state = Arc::new(FakeState::default());
     let _core = FakeFactory::new(state.clone()).load("Fake").unwrap();
     withhold_song_swing();
     publish_song_swing(::swing::Swing::STRAIGHT.with_amount(70.0).unwrap());
     assert!(offered_extension(b"com.slimphonic.swing").is_null());
     assert_eq!(read_swing(state.host()), None);
-    super::song_swing::reset_song_swing_for_test();
+    crate::song_swing::reset_song_swing_for_test();
 }
 
 /// The plugin may call `get` from `process`: two atomic loads, nothing allocated.
 #[test]
 fn reading_the_swing_allocates_nothing() {
-    super::song_swing::reset_song_swing_for_test();
+    crate::song_swing::reset_song_swing_for_test();
     let state = Arc::new(FakeState::default());
     let _core = FakeFactory::new(state.clone()).load("Fake").unwrap();
     publish_song_swing(::swing::Swing::STRAIGHT.with_amount(60.0).unwrap());

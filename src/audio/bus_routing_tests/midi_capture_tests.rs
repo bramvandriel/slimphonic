@@ -56,6 +56,7 @@ impl Rig {
                 queue: &self.queue,
                 dropped: &self.dropped,
             }),
+            grid: None,
             hold: crate::live_events::HoldRule::NONE,
         }
     }

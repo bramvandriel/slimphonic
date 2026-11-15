@@ -8,7 +8,7 @@
 //! The warp itself (pairs of sixteenths from each bar line, Feel in milliseconds on top) is
 //! `crates/swing`, shared with the bundled note effects; this module gives it the song's
 //! meter and tempo map and applies it to the app's notes. A bundled plugin hears the same
-//! value through the host's `com.slimphonic.swing` extension (`clap_host/song_swing.rs`).
+//! value through the host's `com.slimphonic.swing` extension, from the one store `song_swing.rs`.
 //!
 //! Feel (Bram, 2026-10-31: swing and feel are the whole timing model; accent is out,
 //! humanize and push/drag are solved elsewhere) is in the code and not on the knob yet, so

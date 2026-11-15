@@ -332,7 +332,16 @@ impl SlimphonicApp {
     /// with any of them builds and compares as before.
     pub(crate) fn publish_midi_notes(&self, beats_per_bar: f32) {
         // The swing the notes get below, for a bundled note effect that swings its own.
-        crate::clap_host::publish_song_swing(*self.swing);
+        crate::song_swing::publish_song_swing(*self.swing);
+        // Grid assist holds early live keys to the Top menu's grid (`live_events::GridHold`).
+        if let Some(audio) = &self.audio {
+            let division = if self.play_helpers.grid_assist() {
+                self.grid_division
+            } else {
+                0
+            };
+            audio.set_grid_assist(division);
+        }
         // The instruments a Groovebox Play has taken play none of their Group's MIDI chain
         // output either: the Group's clips are in it (`clip_destinations_left`).
         let taken = self.pattern_taken_instruments();

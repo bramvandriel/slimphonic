@@ -39,6 +39,75 @@ fn bench_mix_callback_one_midi_slot_each() {
     );
 }
 
+/// `bench_mix_callback` with live keys on every track, in batches that alternate within one
+/// process: Grid assist off, then on (division 4, swing 62 %), so its cost is the difference of
+/// the medians. Each block a key goes down on half the tracks and up on the other half.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback_grid_assist() {
+    crate::song_swing::publish_song_swing(::swing::Swing::STRAIGHT.with_amount(62.0).unwrap());
+    let tracks = bench_song_tracks(TrackHandle::new);
+    let harness = MixHarness::new(tracks.clone());
+    harness.song_end_beats.set(8.0f32);
+    harness.playing.store(true, Ordering::Relaxed);
+    let keys = crate::live_events::LiveSource {
+        device: 1,
+        ..crate::live_events::LiveSource::NONE
+    };
+    let mut scratch = BlockScratch::new(256);
+    let mut n = 0u64;
+    const BATCH: usize = 1000;
+    let mut batch = |division: u32| {
+        harness.grid_assist.store(division, Ordering::Relaxed);
+        let start = std::time::Instant::now();
+        for _ in 0..BATCH {
+            for (i, track) in tracks.iter().enumerate() {
+                let note = 48 + ((n + i as u64) % 24) as u8;
+                let event = if (n + i as u64).is_multiple_of(2) {
+                    crate::live_events::LiveEvent::NoteOn {
+                        note,
+                        velocity: 100,
+                        channel: 0,
+                    }
+                } else {
+                    crate::live_events::LiveEvent::NoteOff {
+                        note: note - 1,
+                        channel: 0,
+                    }
+                };
+                track.live_events.push_at(event, 1, keys);
+            }
+            n += 1;
+            harness.render_into(&mut scratch);
+        }
+        start.elapsed().as_secs_f64() * 1e6 / BATCH as f64
+    };
+    for _ in 0..2 {
+        batch(0);
+        batch(4);
+    }
+    let (mut off, mut on) = (Vec::new(), Vec::new());
+    for _ in 0..9 {
+        off.push(batch(0));
+        on.push(batch(4));
+    }
+    off.sort_by(|a, b| a.total_cmp(b));
+    on.sort_by(|a, b| a.total_cmp(b));
+    println!(
+        "[bench] mix_callback grid assist, 8 TriadicSynth tracks + 1 Reverb, a key per track \
+         per block: off {:.2} µs, on {:.2} µs per 256-frame block (median of 9 interleaved x \
+         {BATCH}; spread off {:.2}..{:.2}, on {:.2}..{:.2}); lost blocks: {:?}",
+        off[4],
+        on[4],
+        off[0],
+        off[8],
+        on[0],
+        on[8],
+        harness.dropouts.snapshot()
+    );
+    crate::song_swing::reset_song_swing_for_test();
+}
+
 /// `bench_song_tracks` with `setup` run on each of its tracks, 256-frame blocks: prints the
 /// median per block of 7 batches of 1000 on a `[bench] mix_callback, <label>` line.
 fn bench_song(label: &str, setup: impl Fn(&TrackHandle)) {

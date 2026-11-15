@@ -886,6 +886,27 @@ static HOST_PRESET_LOAD: ClapHostPresetLoad = ClapHostPresetLoad {
     loaded: host_preset_load_loaded,
 };
 
+/// `com.slimphonic.swing`: the song's swing (`crate::song_swing`), which a bundled note effect
+/// may read from `process`.
+unsafe extern "C" fn host_swing_get(_host: *const ClapHost, out: *mut ClapSwing) -> bool {
+    #[cfg(test)]
+    crate::lock::test_counters::note_plugin_code();
+    clap_abi::ffi_guard(false, || {
+        if out.is_null() {
+            return false;
+        }
+        let swing = crate::song_swing::current();
+        *out = ClapSwing {
+            amount: swing.amount,
+            feel_ms: swing.feel_ms,
+        };
+        true
+    })
+}
+static HOST_SWING: ClapHostSwing = ClapHostSwing {
+    get: host_swing_get,
+};
+
 pub(super) unsafe extern "C" fn clap_host_get_extension(
     host: *const ClapHost,
     id: *const c_char,
@@ -942,7 +963,8 @@ pub(super) fn offered_extension(id: &[u8]) -> *const c_void {
             &HOST_STATE_PATHS as *const ClapHostStatePaths as *const c_void
         }
         // Null in a sandbox child, which has no song.
-        b"com.slimphonic.swing" => super::song_swing::extension(),
+        b"com.slimphonic.swing" if crate::song_swing::withheld() => std::ptr::null(),
+        b"com.slimphonic.swing" => &HOST_SWING as *const ClapHostSwing as *const c_void,
         b"clap.voice-info" | b"clap.voice-info.draft/0" => {
             &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void
         }
