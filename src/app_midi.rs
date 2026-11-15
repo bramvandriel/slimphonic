@@ -16,6 +16,63 @@ use crate::{midi_clip, midi_file, DragPayload, MidiClipInstance, SlimphonicApp, 
 #[cfg(test)]
 use eframe::egui;
 
+/// What "To MIDI clip" reads from a Sampler in Slicer mode (`ui/sampler_ui/slice_pane.rs`):
+/// the slices it plays, ascending, and what places them in time. Positions are fractions of
+/// the sample, as the slice table's.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SliceClipSource {
+    pub slices: Vec<sample_asset::Slice>,
+    pub play_start: f32,
+    pub play_end: f32,
+    pub sample_secs: f32,
+    pub sample_bpm: f32,
+}
+
+impl SliceClipSource {
+    /// Beats of the Sample Tempo from Play Start to whole-sample fraction `at`.
+    fn beat_of(&self, at: f32) -> f32 {
+        crate::time::beat_at_seconds_f32((at - self.play_start) * self.sample_secs, self.sample_bpm)
+    }
+
+    /// The play region in beats of the Sample Tempo: one pass of the clip.
+    pub(crate) fn region_beats(&self) -> f32 {
+        self.beat_of(self.play_end)
+    }
+}
+
+/// One note per slice that has a key: its key, its start in beats of the Sample Tempo from
+/// Play Start (so the first slice is at beat 0), its length up to the next slice (the last
+/// up to Play End), velocity 100, not quantised. A reversed slice gets its ordinary note: the
+/// Sampler reverses it. Also how many slices were left out for having no key.
+pub(crate) fn slice_clip_notes(source: &SliceClipSource) -> (Vec<midi_clip::MidiNote>, usize) {
+    let mut keyless = 0;
+    let notes = source
+        .slices
+        .iter()
+        .filter_map(|slice| {
+            let Some(note) = slice.key else {
+                keyless += 1;
+                return None;
+            };
+            let start_beat = source.beat_of(slice.start);
+            let end_beat = source.beat_of(slice.end.min(source.play_end));
+            Some(midi_clip::MidiNote {
+                id: 0,
+                note,
+                start_beat,
+                length_beats: (end_beat - start_beat).max(0.0),
+                velocity: SLICE_NOTE_VELOCITY,
+                release_velocity: midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
+            })
+        })
+        .collect();
+    (notes, keyless)
+}
+
+/// A slice clip's notes all play at this velocity (plan 4.6).
+const SLICE_NOTE_VELOCITY: u8 = 100;
+
 /// Suffixes tried, in order, when a MIDI clip name collides ("Bass 2").
 const NAME_SUFFIXES: &str = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -624,6 +681,75 @@ impl SlimphonicApp {
         id
     }
 
+    /// A new library clip of `notes` named `name` (made unique), placed on track `idx` at
+    /// `anchor` for exactly one pass of `pass_beats` (its loop), as one undo step; its piano
+    /// roll stays closed. Returns the placement's id.
+    pub(crate) fn place_new_midi_clip(
+        &mut self,
+        idx: usize,
+        name: String,
+        notes: Vec<midi_clip::MidiNote>,
+        anchor: f32,
+        pass_beats: f32,
+    ) -> Option<u64> {
+        self.as_one_undo_step(|app| {
+            let id = app.push_library_midi_clip(name, notes, Vec::new());
+            if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
+                clip.set_loop_markers(0.0, pass_beats);
+            }
+            app.create_midi_instance(idx, id, anchor);
+            // Exactly one pass, whatever the clip's bar-rounded length.
+            let instance = app.tracks.get_mut(idx)?.midi_instances.last_mut()?;
+            instance.length = crate::clip_placement::PlacementLength::Pinned(pass_beats);
+            Some(instance.id)
+        })
+    }
+
+    /// "To MIDI clip" from track `track_id`'s Sampler in Slicer mode (plan 4.6): one note per
+    /// slice (`slice_clip_notes`) in a clip "<sample stem> slices" on the Sampler's own track
+    /// at the bar under the playhead, one pass of the play region, selected, one undo step; the
+    /// Sampler window stays open. Slices with no key are left out and the Status bar says how
+    /// many. A clip already there stays: the new one lies over it, as a dropped clip does.
+    pub(crate) fn slices_to_midi_clip(&mut self, track_id: u64, source: &SliceClipSource) {
+        use crate::lock::LockIgnorePoison;
+        let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
+            return;
+        };
+        let (notes, keyless) = slice_clip_notes(source);
+        if notes.is_empty() {
+            self.status
+                .warn("To MIDI clip: no slice has a key: lower the base key".to_string());
+            return;
+        }
+        let stem = self.tracks[idx]
+            .slot
+            .handle()
+            .and_then(|h| h.sample_path.lock_ignore_poison().clone())
+            .and_then(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "Sampler".to_string());
+        let anchor = self.floor_to_bar(self.playhead_beats.max(0.0));
+        let name = format!("{stem} slices");
+        let Some(instance) =
+            self.place_new_midi_clip(idx, name, notes, anchor, source.region_beats())
+        else {
+            return;
+        };
+        self.clip_selection
+            .single(crate::app_clips::SelectedClipInstance::on_track(
+                track_id,
+                crate::ClipKind::Midi,
+                instance,
+            ));
+        if keyless > 0 {
+            self.status.warn(format!(
+                "To MIDI clip: {keyless} slices above key 127 have no key and were left out"
+            ));
+        } else if let Some(clip) = self.midi_library.last() {
+            self.status
+                .info(format!("Placed {} on the track.", clip.name));
+        }
+    }
+
     /// Opens `id`'s piano roll (the Clips browser's "activate") through
     /// `open_editor`, which closes every other editor.
     /// `from` is the placement (track id, instance id) the editor was
@@ -1108,6 +1234,9 @@ mod publish_notes_tests;
 
 #[cfg(test)]
 mod claim_tests;
+
+#[cfg(test)]
+mod slice_clip_tests;
 
 #[cfg(test)]
 mod midi_clip_naming_tests {

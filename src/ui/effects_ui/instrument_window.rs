@@ -78,6 +78,8 @@ struct WindowOutcome {
     app_step: Option<crate::edit_history::UndoStep>,
     /// The Sampler's slice table edits, applied by the app after the loop.
     slice_actions: Vec<super::super::sampler_ui::SliceAction>,
+    /// The Sampler's "To MIDI clip", placed by the app after the loop.
+    slice_clip: Option<crate::app_midi::SliceClipSource>,
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -719,6 +721,7 @@ fn draw_instrument_window(
     outcome.groovebox = groovebox_out;
     outcome.app_step = app_step;
     outcome.slice_actions = std::mem::take(&mut sampler_out.slice_actions);
+    outcome.slice_clip = sampler_out.slice_clip.take();
     outcome
 }
 
@@ -788,6 +791,7 @@ impl SlimphonicApp {
         let mut groovebox_outputs = Vec::new();
         let mut app_steps = Vec::new();
         let mut slice_actions = Vec::new();
+        let mut slice_clips = Vec::new();
         let mut groovebox_space = None;
         let claim_devices = claim_devices(self.midi.devices());
         let frame = InstrumentWindowFrame {
@@ -856,6 +860,7 @@ impl SlimphonicApp {
                 app_steps.push((track.id, step));
             }
             slice_actions.extend(outcome.slice_actions.into_iter().map(|a| (track.id, a)));
+            slice_clips.extend(outcome.slice_clip.map(|c| (track.id, c)));
             if outcome.groovebox_space {
                 groovebox_space = Some(track.id);
             }
@@ -897,6 +902,9 @@ impl SlimphonicApp {
         }
         for (id, action) in slice_actions {
             self.apply_slice_action(id, action);
+        }
+        for (id, source) in slice_clips {
+            self.slices_to_midi_clip(id, &source);
         }
         for (id, out) in groovebox_outputs {
             self.apply_groovebox_output(id, out);

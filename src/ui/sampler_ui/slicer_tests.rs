@@ -1841,3 +1841,58 @@ fn the_grid_pill_works_in_slicer_mode_and_is_playbacks_grid() {
         assert!(snap(&rig));
     });
 }
+
+// --- To MIDI clip (S8) ------------------------------------------------------------------
+
+/// "To MIDI clip" places the slices as a selected clip on the Sampler's own track, named
+/// after the sample, and the Sampler window stays open.
+#[test]
+fn to_midi_clip_places_the_slices_on_the_samplers_track_and_keeps_the_window_open() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("to_clip");
+        rig.edit(divisions(8));
+        rig.click_text("To MIDI clip");
+        let track = &rig.app.tracks[rig.idx];
+        assert!(track.view.show_editor, "the Sampler window stays open");
+        let [placed] = track.midi_instances.as_slice() else {
+            panic!("{:?}", track.midi_instances.len());
+        };
+        let clip = rig.app.midi_library.last().unwrap();
+        assert_eq!(placed.midi_id, clip.id);
+        let stem = rig.wav.file_stem().unwrap().to_string_lossy().into_owned();
+        assert_eq!(clip.name, format!("{stem} slices"));
+        assert_eq!(clip.notes.len(), 8);
+        assert!(!clip.show_piano_roll, "no piano roll opens");
+        assert_eq!(rig.app.clip_selection.len(), 1);
+    });
+}
+
+/// The window's Ctrl+Z leaves the clip to the main window, as after the Groovebox's Bake
+/// MIDI: the newest app step is not the window's, so it says so and changes nothing.
+#[test]
+fn the_windows_ctrl_z_leaves_the_clip_to_the_main_window() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::third_selected("to_clip_undo");
+        rig.click_text("Reverse");
+        let reversed = rig.table();
+        rig.click_text("To MIDI clip");
+        assert_eq!(rig.app.tracks[rig.idx].midi_instances.len(), 1);
+        rig.key(egui::Key::Z);
+        assert_eq!(rig.app.tracks[rig.idx].midi_instances.len(), 1);
+        assert_eq!(rig.table(), reversed);
+        assert!(rig
+            .app
+            .status
+            .text()
+            .is_some_and(|m| m.contains("outside this window")));
+    });
+}
+
+/// The hover says what Stretch means for the clip, in the state it is in.
+#[test]
+fn to_midi_clips_hover_says_what_stretch_means_for_the_clip() {
+    assert!(slice_pane::to_midi_clip_hover(true)
+        .ends_with("With Stretch on it plays the loop at any song tempo"));
+    assert!(slice_pane::to_midi_clip_hover(false)
+        .ends_with("With Stretch off it plays the loop only at the sample's own tempo"));
+}

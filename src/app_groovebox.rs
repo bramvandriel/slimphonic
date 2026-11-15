@@ -136,17 +136,7 @@ impl SlimphonicApp {
                 || self.floor_to_bar(self.playhead_beats.max(0.0)),
                 |p| p.anchor,
             );
-        self.as_one_undo_step(|app| {
-            let id = app.push_library_midi_clip(name.clone(), notes, Vec::new());
-            if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
-                clip.set_loop_markers(0.0, pattern_beats);
-            }
-            app.create_midi_instance(idx, id, anchor);
-            // Exactly one pass, whatever the clip's bar-rounded length.
-            if let Some(instance) = app.tracks[idx].midi_instances.last_mut() {
-                instance.length = crate::clip_placement::PlacementLength::Pinned(pattern_beats);
-            }
-        });
+        self.place_new_midi_clip(idx, name.clone(), notes, anchor, pattern_beats);
         if !self.playing {
             let end = anchor + pattern_beats;
             self.playhead_beats = end;

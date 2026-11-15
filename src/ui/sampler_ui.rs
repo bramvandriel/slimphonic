@@ -332,6 +332,8 @@ pub(crate) struct SamplerPanelOutput {
     pub status: Option<String>,
     /// The Slicer's table edits, for the app to apply after the window loop.
     pub slice_actions: Vec<SliceAction>,
+    /// "To MIDI clip": the slices for the app to place as a clip after the window loop.
+    pub slice_clip: Option<crate::app_midi::SliceClipSource>,
 }
 
 /// Draws the panel.
@@ -453,7 +455,7 @@ impl RowSizes {
             direction_pane(&mut probe, &p, 0.0, None),
         ];
         let view = slice_pane::SliceView::probe(&p);
-        let slicer = slice_pane::slicer_row(&mut probe, &p, &view, 0.0, None).0;
+        let slicer = slice_pane::slicer_row(&mut probe, &p, &view, 0.0, None).rects;
         let widths = |rects: &[egui::Rect]| rects.iter().map(|r| r.width()).collect::<Vec<_>>();
         let height = |rects: &[egui::Rect]| {
             rects.iter().map(|r| r.height()).fold(0.0, f32::max) + PUSH_TO_FLOOR_SLACK
@@ -564,13 +566,15 @@ fn draw_panel(
             .as_ref()
             .and_then(|v| slice_status(cache, v.slices.as_ref()));
         let mut slice_actions = waveform.actions;
+        let mut slice_clip = None;
         let clicks = ui
             .horizontal(|ui| {
                 if let Some(view) = &view {
                     let widths = sizes.stretched(&sizes.slicer);
                     let row =
                         slice_pane::slicer_row(ui, &p, view, sizes.bottom_height, Some(&widths));
-                    slice_actions.extend(row.1);
+                    slice_actions.extend(row.actions);
+                    slice_clip = row.to_midi_clip;
                     return LoopClicks {
                         grid: grid_clicked,
                         ..LoopClicks::default()
@@ -601,6 +605,7 @@ fn draw_panel(
             held_strip_key: strip.or(waveform.held_key),
             status: status.or(slice_status),
             slice_actions,
+            slice_clip,
         }
     });
     (scope.response.rect.size(), scope.inner)

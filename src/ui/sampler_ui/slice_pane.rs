@@ -44,6 +44,7 @@ const SELECT_A_SLICE: &str = "Select a slice";
 const REVERSE_LABEL: &str = "Reverse";
 const GAIN_LABEL: &str = "Gain";
 const PITCH_LABEL: &str = "Pitch";
+const TO_MIDI_CLIP_LABEL: &str = "To MIDI clip";
 /// The base key shown before the plugin has resolved one: C3, where its own rule starts.
 const BASE_KEY_FALLBACK: u8 = 48;
 
@@ -175,6 +176,18 @@ impl SliceView {
     fn settings(&self, slice: &sample_asset::Slice) -> (f32, f32, bool) {
         manual_point(&self.table, slice.start)
             .map_or((0.0, 0.0, false), |m| (m.gain_db, m.pitch, m.reverse))
+    }
+
+    /// What "To MIDI clip" builds its notes from: the slices shown, the play region, the
+    /// sample's length and tempo.
+    fn clip_source(&self) -> crate::app_midi::SliceClipSource {
+        crate::app_midi::SliceClipSource {
+            slices: self.shown().map(|(_, s)| s.slice).collect(),
+            play_start: self.play_start,
+            play_end: self.play_end,
+            sample_secs: self.sample_secs,
+            sample_bpm: self.sample_bpm,
+        }
     }
 
     /// The timing readout for slice `number`'s point at `point`, or none without a length or
@@ -611,23 +624,32 @@ fn push(out: &Sink, edit: SliceEdit, gesture: GestureEdge) {
     out.borrow_mut().push(SliceAction { edit, gesture });
 }
 
-/// The row's three panes, `height` tall and `widths` wide (`None`: their content's), and
-/// what they asked for.
+/// What the Slicer's row drew and asked for.
+pub(super) struct SlicerRow {
+    pub rects: [egui::Rect; 3],
+    pub actions: Vec<SliceAction>,
+    /// "To MIDI clip" was clicked: the slices to place, for the app after the window loop.
+    pub to_midi_clip: Option<crate::app_midi::SliceClipSource>,
+}
+
+/// The row's three panes, `height` tall and `widths` wide (`None`: their content's).
 pub(super) fn slicer_row(
     ui: &mut egui::Ui,
     p: &Panes,
     view: &SliceView,
     height: f32,
     widths: Option<&[f32]>,
-) -> ([egui::Rect; 3], Vec<SliceAction>) {
+) -> SlicerRow {
     let out = Sink::default();
     let width = |i: usize| widths.map(|w| w[i]);
-    let rects = [
-        slicing_pane(ui, p, view, height, width(0), &out),
-        slice_pane(ui, p, view, height, width(1), &out),
-        play_pane(ui, p, view, height, width(2), &out),
-    ];
-    (rects, out.into_inner())
+    let slicing = slicing_pane(ui, p, view, height, width(0), &out);
+    let slice = slice_pane(ui, p, view, height, width(1), &out);
+    let (play, to_midi_clip) = play_pane(ui, p, view, height, width(2), &out);
+    SlicerRow {
+        rects: [slicing, slice, play],
+        actions: out.into_inner(),
+        to_midi_clip: to_midi_clip.then(|| view.clip_source()),
+    }
 }
 
 /// The method pills stacked, then the chosen method's controls in a
@@ -919,8 +941,20 @@ fn slice_pane(
     .0
 }
 
-/// One-shot | Gate and Mono | Poly in pairs; Play through, White keys only and the base key
-/// in a column right of them.
+/// "To MIDI clip"'s hover: whether the clip keeps time at any song tempo, which Stretch decides.
+pub(super) fn to_midi_clip_hover(stretching: bool) -> &'static str {
+    if stretching {
+        "To MIDI clip: a clip that plays the slices in order, placed on this track at the bar \
+         under the playhead. With Stretch on it plays the loop at any song tempo"
+    } else {
+        "To MIDI clip: a clip that plays the slices in order, placed on this track at the bar \
+         under the playhead. With Stretch off it plays the loop only at the sample's own tempo"
+    }
+}
+
+/// One-shot | Gate and Mono | Poly in pairs with "To MIDI clip" under them; Play through,
+/// White keys only and the base key in a column right of them. Also whether "To MIDI clip"
+/// was clicked.
 fn play_pane(
     ui: &mut egui::Ui,
     p: &Panes,
@@ -928,8 +962,9 @@ fn play_pane(
     height: f32,
     width: Option<f32>,
     out: &Sink,
-) -> egui::Rect {
+) -> (egui::Rect, bool) {
     titled_pane(ui, "Play", height, width, |ui| {
+        let mut to_midi_clip = false;
         ui.horizontal_top(|ui| {
             let w = pill_width_for(ui, &[ONE_SHOT_LABEL, GATE_LABEL, MONO_LABEL, POLY_LABEL]);
             let pairs = [
@@ -952,7 +987,8 @@ fn play_pane(
                     ],
                 ),
             ];
-            column(ui, 2.0 * w + ui.spacing().item_spacing.x, 0.0, |ui| {
+            let pairs_w = 2.0 * w + ui.spacing().item_spacing.x;
+            column(ui, pairs_w, 0.0, |ui| {
                 for (name, pills) in pairs {
                     let Some(ctrl) = p.control(name) else {
                         continue;
@@ -963,6 +999,14 @@ fn play_pane(
                         }
                     });
                 }
+                let has_slices = view.shown().next().is_some();
+                let state = WidgetState::active_if(has_slices);
+                widget_state_scope_why(ui, state, "To MIDI clip: no slices yet", |ui| {
+                    to_midi_clip = button_pill(ui, TO_MIDI_CLIP_LABEL, false, pairs_w)
+                        .on_hover_text(to_midi_clip_hover(p.stretching()))
+                        .clicked()
+                        && has_slices;
+                });
             });
             ui.add_space(COLUMN_GAP);
             let w = pill_width_for(ui, &[PLAY_THROUGH_LABEL, WHITE_KEYS_LABEL]);
@@ -981,8 +1025,8 @@ fn play_pane(
                 base_key_field(ui, p, view, out);
             });
         });
+        to_midi_clip
     })
-    .0
 }
 
 /// The first slice's key as a note name, the Root readout's field over the table: a drag or
