@@ -218,7 +218,9 @@ A track's MIDI effects chain (`TrackHandle::midi_effects`, the engine side in
 `docs/audio-engine.md`, "The MIDI effects stage") is an ordinary `EffectChain` whose role is
 `effects::EffectRole::Midi`; the role is the chain's, handed to the format's load. Its slots have
 no sidechain and no MIDI source, may have no audio output (the buffer is left as it was), and
-load kept awake. After each `process` the stage calls `Effect::take_notes(&mut NoteList)`: the
+load kept awake. A MIDI effect's audio output is not heard: the stage's silent scratch takes it
+and drops it. Its parameters are automation targets like an audio slot's, read where its notes
+are (behind the MIDI slots before it, `slot_input_latency`). After each `process` the stage calls `Effect::take_notes(&mut NoteList)`: the
 notes that call sent, with their offsets, into a preallocated list; `has_note_output` says
 whether there can be any, and a slot without one passes its input through.
 - **CLAP:** `clap.note-ports` is asked for outputs too; `out_events_try_push` reads a per-call

@@ -295,6 +295,93 @@ fn a_midi_chain_slots_parameter_is_polled_automatable_and_its_target_survives_sa
     });
 }
 
+/// The Automation targets dialog's tree lists a MIDI-chain slot's parameters like an audio
+/// slot's, under its track's name and its plugin's (no heading of its own), for a track and
+/// for a Group alike; an Automation track linked to the track is offered its slot, not the
+/// Group's.
+#[test]
+fn a_midi_chain_slots_parameters_are_listed_under_its_track_and_plugin_on_a_track_and_a_group_and_offered_to_a_linked_automation_track(
+) {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, track_id) = app_with_bus();
+        let group_idx = app.add_group_track();
+        let group_id = app.tracks[group_idx].id;
+        let mut slots = Vec::new();
+        for id in [track_id, group_id] {
+            let chain = &handle(&app, id).midi_effects;
+            app.add_effect_to_chain(chain, &gate());
+            slots.push(chain.snapshot()[0].clone());
+        }
+        let linked = app.add_automation_for(track_id, false).expect("offered");
+        assert_eq!(
+            app.tracks
+                .iter()
+                .find(|t| t.id == linked)
+                .unwrap()
+                .linked_to,
+            Some(track_id)
+        );
+        let params = crate::parameters::list_parameters(&app.tracks, None);
+        let of_slot = |track: u64, slot: u64| -> Vec<&crate::parameters::Parameter> {
+            params
+                .iter()
+                .filter(|p| {
+                    let ParameterId::PluginParam(owner, _) = p.id;
+                    owner == ParameterOwner::TrackEffect(track, slot)
+                })
+                .collect()
+        };
+        for (id, slot) in [(track_id, &slots[0]), (group_id, &slots[1])] {
+            let listed = of_slot(id, slot.id);
+            assert!(!listed.is_empty(), "the slot's parameters are listed");
+            let name = &app.tracks.iter().find(|t| t.id == id).unwrap().name;
+            assert!(listed
+                .iter()
+                .all(|p| &p.element == name && p.plugin == "Gate"));
+        }
+        let offered = crate::ui::automation_targets_ui::offered_params(&params, Some(track_id));
+        let owners: Vec<ParameterOwner> = offered
+            .iter()
+            .map(|p| {
+                let ParameterId::PluginParam(owner, _) = p.id;
+                owner
+            })
+            .collect();
+        assert!(owners.contains(&ParameterOwner::TrackEffect(track_id, slots[0].id)));
+        assert!(!owners.contains(&ParameterOwner::TrackEffect(group_id, slots[1].id)));
+    });
+}
+
+/// Removing a MIDI-chain slot disconnects the Automation track's target on it, named in its
+/// lost targets as for a removed audio slot; undo brings the target back, redo takes it again.
+#[test]
+fn removing_a_midi_chain_slot_disconnects_its_automation_target_and_undo_and_redo_follow() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, track_id) = app_with_bus();
+        let chain = &handle(&app, track_id).midi_effects;
+        app.add_effect_to_chain(chain, &gate());
+        let slot = chain.snapshot()[0].clone();
+        let target = ParameterId::PluginParam(ParameterOwner::TrackEffect(track_id, slot.id), 0);
+        let auto = app.add_automation_track();
+        assert!(app.tracks[auto].add_automation_target(target));
+
+        app.remove_effect(EffectChainId::TrackMidi(track_id), slot.id);
+        assert!(app.tracks[auto].automation_targets.is_empty());
+        assert_eq!(app.tracks[auto].lost_targets.len(), 1);
+        for round in 0..2 {
+            app.undo();
+            assert_eq!(
+                app.tracks[auto].automation_targets,
+                [target],
+                "round {round}"
+            );
+            assert!(app.tracks[auto].lost_targets.is_empty());
+            app.redo();
+            assert!(app.tracks[auto].automation_targets.is_empty());
+        }
+    });
+}
+
 /// A restart a plugin on the MIDI chain asks for is run by the per-frame
 /// pass; `all_effect_slots` lists the slot; removing the track takes the
 /// slot out of every list and undo brings it back with its state.

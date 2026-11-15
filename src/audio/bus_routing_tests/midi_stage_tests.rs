@@ -53,6 +53,15 @@ fn slot_of(
 /// note sent back `semitones` higher. `note_output` false: it takes notes
 /// but declares no output.
 fn fake_midi_fx(semitones: i32, note_output: bool) -> (Arc<FakeState>, Arc<EffectSlot>) {
+    fake_midi_fx_out(semitones, note_output, 2)
+}
+
+/// `fake_midi_fx` with an audio output port of `out_channels`.
+fn fake_midi_fx_out(
+    semitones: i32,
+    note_output: bool,
+    out_channels: u32,
+) -> (Arc<FakeState>, Arc<EffectSlot>) {
     let state = Arc::new(FakeState::default());
     {
         let mut answers = state.answers.lock_ignore_poison();
@@ -63,7 +72,7 @@ fn fake_midi_fx(semitones: i32, note_output: bool) -> (Arc<FakeState>, Arc<Effec
         .note_dialects
         .store(CLAP_NOTE_DIALECT_CLAP, Ordering::Relaxed);
     *state.ports_in.lock_ignore_poison() = vec![(2, CLAP_AUDIO_PORT_IS_MAIN)];
-    *state.ports_out.lock_ignore_poison() = vec![(2, CLAP_AUDIO_PORT_IS_MAIN)];
+    *state.ports_out.lock_ignore_poison() = vec![(out_channels, CLAP_AUDIO_PORT_IS_MAIN)];
     state.note_output.store(note_output, Ordering::Relaxed);
     state.echo_notes.store(true, Ordering::Relaxed);
     state.echo_transpose.store(semitones, Ordering::Relaxed);
@@ -1605,6 +1614,34 @@ fn a_full_delay_line_drops_and_counts_and_allocates_nothing() {
     assert_eq!(dropouts.graph_buffer_miss.load(Ordering::Relaxed), 0);
 }
 
+/// A MIDI effect's audio output is not heard: a slot writing a loud signal (a constant tone
+/// plus the held note's level) on a stereo, a mono or an eight-channel output port adds
+/// nothing to the track's audio, which is bit for bit a track without a chain playing the
+/// transposed note, and its notes still reach the instrument and the log.
+#[test]
+fn a_midi_effects_loud_audio_output_adds_nothing_to_the_tracks_audio_and_its_notes_still_come_out()
+{
+    let render = |chain: &[Arc<EffectSlot>], pitch: u8| {
+        let track = tone_track(1, vec![placed(pitch, 100, 300)], chain);
+        let harness = playing(vec![track.clone()]);
+        (0..3)
+            .map(|_| (harness.render_block(), logged(&track)))
+            .collect::<Vec<_>>()
+    };
+    let plain = render(&[], 72);
+    assert!(plain[0].0.iter().any(|s| *s != 0.0), "the instrument plays");
+    assert_eq!(plain[0].1, [(72, true, 100)]);
+    for out_channels in [2, 1, 8] {
+        let (state, slot) = fake_midi_fx_out(12, true, out_channels);
+        state.set_tone(0.9);
+        assert_eq!(render(&[slot], 60), plain, "{out_channels} output channels");
+        assert!(
+            state.processes.load(Ordering::Relaxed) >= 3,
+            "the plugin ran"
+        );
+    }
+}
+
 // ---- The committed Arpeggiatore on a MIDI chain ----
 
 /// The bundled Arpeggiatore, loaded from its committed `.clap` into a slot.
@@ -1642,7 +1679,12 @@ fn arpeggiated_c_e_g(blocks: usize) -> Vec<(u64, u8)> {
     for key in [60, 64, 67] {
         track.note_on(key, 100);
     }
-    let harness = playing(vec![track]);
+    note_ons(&playing(vec![track]), &notes, blocks)
+}
+
+/// Renders `blocks` blocks from the song's start: each note-on the instrument got,
+/// `(frame, key)`.
+fn note_ons(harness: &MixHarness, notes: &Heard, blocks: usize) -> Vec<(u64, u8)> {
     let mut ons = Vec::new();
     for block in 0..blocks {
         harness.render_block();
@@ -1786,6 +1828,49 @@ fn the_committed_arpeggiatore_plays_swung_steps_with_the_songs_swing() {
     assert_eq!(
         arpeggiated_c_e_g(21_000 / BLOCK),
         [(0, 60), (7_920, 64), (12_000, 67), (19_920, 60)]
+    );
+}
+
+/// The Arpeggiatore's Rate automated: an Add lane on the MIDI-chain slot's Rate, from half a
+/// beat in, up from 1/4 to 1/8, is heard by the plugin from the first block that
+/// starts inside the clip, and the steps follow on the 1/8 grid from there (the step on the
+/// half beat itself still at 1/4); the knob keeps its own value. (An Absolute lane holds its
+/// first value before its clip, so it would turn the Rate from the start.)
+#[test]
+fn the_committed_arpeggiatores_rate_automated_to_1_8_steps_on_its_grid_from_the_first_block_inside_the_clip(
+) {
+    use super::adjust_tests::lane;
+    use crate::automation::ClipMode;
+    use crate::parameters::{ParameterId, ParameterOwner};
+    let slot = arpeggiatore();
+    let index = slot
+        .controls
+        .iter()
+        .position(|c| c.has_name("Rate"))
+        .expect("a Rate param");
+    let rate = slot.controls[index].clone();
+    let start = rate.value.get();
+    // 1/8 is the grid's sixth entry (1/1, 1/2, 1/3, 1/4, 1/6, 1/8, 1/12): that far in knob
+    // travel above the Add lane's neutral 50 %.
+    let percent = 50.0 + (5.0 - start) / (rate.max() - rate.min()) * 100.0;
+    let (track, notes) = tracked_track(1);
+    track.midi_effects.edit(|s| s.push(slot.clone()));
+    track.note_on(60, 100);
+    let harness = playing(vec![track]);
+    harness.automation_tracks.publish(vec![lane(
+        ParameterId::PluginParam(ParameterOwner::TrackEffect(1, slot.id), index),
+        ClipMode::Add,
+        (0.5, 4.0),
+        percent,
+    )]);
+    let ons = note_ons(&harness, &notes, 22_000 / BLOCK);
+    assert_eq!(rate.value.get(), start, "the knob keeps its value");
+    let heard = rate.heard.at(harness.last_serial()).expect("stamped");
+    assert!((heard - 5.0).abs() < 1e-3, "heard at 1/8, got {heard}");
+    // 1/4 is 6,000 frames, 1/8 3,000; the block of 12,032 is the first inside the clip.
+    assert_eq!(
+        ons.iter().map(|&(frame, _)| frame).collect::<Vec<_>>(),
+        [0, 6_000, 12_000, 15_000, 18_000, 21_000]
     );
 }
 mod group_chain_tests;

@@ -7,9 +7,9 @@ use crate::automation::{AutomationPoint, ClipMode, PlacedAutomationClip, PlacedA
 use crate::effects::{EffectControl, NoopEffect};
 use crate::parameters::{ParameterId, ParameterOwner};
 
-const BEAT: usize = 24_000;
+pub(super) const BEAT: usize = 24_000;
 
-fn effect_target(slot_id: u64, index: usize) -> ParameterId {
+pub(super) fn effect_target(slot_id: u64, index: usize) -> ParameterId {
     ParameterId::PluginParam(ParameterOwner::TrackEffect(1, slot_id), index)
 }
 
@@ -18,7 +18,7 @@ fn strip_target(track_id: u64, index: usize) -> ParameterId {
 }
 
 /// A lane of `mode` with one clip over beats `start..start + length`, flat at `percent`.
-fn lane(
+pub(super) fn lane(
     target: ParameterId,
     mode: ClipMode,
     (start, length): (f32, f32),
@@ -41,12 +41,12 @@ fn lane(
     .with_mode(mode)
 }
 
-fn long(target: ParameterId, mode: ClipMode, percent: f32) -> PlacedAutomationTrack {
+pub(super) fn long(target: ParameterId, mode: ClipMode, percent: f32) -> PlacedAutomationTrack {
     lane(target, mode, (0.0, 400.0), percent)
 }
 
 /// A 0..100 linear control that starts at 20.
-fn control(name: &str) -> EffectControl {
+pub(super) fn control(name: &str) -> EffectControl {
     EffectControl::new(
         name.to_string(),
         Arc::new(AtomicF32::new(20.0)),
@@ -75,7 +75,7 @@ fn assert_close(got: Option<f32>, want: f32, what: &str) {
     assert!((got - want).abs() < 1e-3, "{what}: {got} against {want}");
 }
 
-fn heard(harness: &MixHarness, control: &EffectControl) -> Option<f32> {
+pub(super) fn heard(harness: &MixHarness, control: &EffectControl) -> Option<f32> {
     control.heard.at(harness.last_serial())
 }
 

@@ -265,7 +265,8 @@ fn with_target(
 
 /// How late the audio is at the input of the effect slot a parameter
 /// belongs to (0 for anything that is not a slot): the track's instrument
-/// and incoming paths, its sidechain wait, and the slots before it.
+/// and incoming paths, its sidechain wait, and the slots before it; on the
+/// MIDI chain, the MIDI slots before it.
 pub(super) fn slot_input_latency(
     shared: &EngineShared,
     tracks: &[Arc<TrackHandle>],
@@ -287,6 +288,9 @@ pub(super) fn slot_input_latency(
             tracks[i]
                 .effects
                 .latency_before_slot(slot_id, base)
+                // A MIDI-chain slot's notes are late by the slots before it only, as the
+                // transport the stage hands it is.
+                .or_else(|| tracks[i].midi_effects.latency_before_slot(slot_id, 0))
                 .unwrap_or(0)
         }
         crate::parameters::ParameterOwner::MasterEffect(slot_id) => shared

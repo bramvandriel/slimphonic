@@ -146,6 +146,17 @@ fn rig_behind(
     notes: Vec<PlacedMidiNote>,
     midi_chain: &[Arc<EffectSlot>],
 ) -> Rig {
+    rig_in_group(before_latency, notes, midi_chain, None)
+}
+
+/// `rig_behind`; with `group_chain`, the source also plays the notes of a Group (id 100, no
+/// instrument) whose MIDI chain that is, and `notes` are the Group's.
+fn rig_in_group(
+    before_latency: u32,
+    notes: Vec<PlacedMidiNote>,
+    midi_chain: &[Arc<EffectSlot>],
+    group_chain: Option<&[Arc<EffectSlot>]>,
+) -> Rig {
     let source = chain_track(1, vec![latency_slot(SOURCE_LATENCY)]);
     source
         .midi_effects
@@ -153,7 +164,20 @@ fn rig_behind(
     source.set_instrument(Some(Box::new(NoteImpulse {
         on_frames: Vec::with_capacity(16),
     })));
-    source.set_midi_notes(notes);
+    let group = group_chain.map(|chain| {
+        let group = TrackHandle::new(100);
+        group.set_is_group(true);
+        group.set_routes_to_master(true);
+        group
+            .midi_effects
+            .edit(|slots| slots.extend(chain.iter().cloned()));
+        source.set_note_group(Some(&group));
+        group
+    });
+    match &group {
+        Some(group) => group.set_midi_notes(notes),
+        None => source.set_midi_notes(notes),
+    }
     source.set_note_listeners(1);
     let before = latency_slot(before_latency);
     let seen = Arc::new(Mutex::new(Seen::default()));
@@ -171,7 +195,9 @@ fn rig_behind(
     let receiver = chain_track(2, vec![before.clone(), vocoder.clone()]);
     source.set_route_targets(vec![(receiver.clone(), 100.0)]);
     source.set_routes_to_master(false);
-    let harness = MixHarness::new(vec![source.clone(), receiver.clone()]);
+    let mut tracks = vec![source.clone(), receiver.clone()];
+    tracks.extend(group);
+    let harness = MixHarness::new(tracks);
     harness.playing.store(true, Ordering::Relaxed);
     Rig {
         harness,
@@ -537,6 +563,34 @@ fn a_slot_taking_notes_from_a_track_whose_midi_chain_delays_64_frames_gets_each_
         "the note-on, not 64 frames after"
     );
     assert_eq!(seen.offs, vec![FIRST + 6000 + late], "the note-off");
+}
+
+/// A source playing a Group's notes behind the Group's 64-frame MIDI chain, with or without a
+/// 64-frame chain of its own: the slot takes each note with the source's audio, the log's
+/// lateness being both chains' as the audio's is.
+#[test]
+fn a_slot_taking_notes_from_a_group_member_behind_the_groups_latent_chain_and_its_own_gets_each_with_its_audio(
+) {
+    use super::midi_stage_tests::{note_delay_slot, NOTE_DELAY};
+    for own in [0u32, 1] {
+        let own_chain: Vec<_> = (0..own).map(|_| note_delay_slot()).collect();
+        let rig = rig_in_group(
+            1024,
+            vec![placed(FIRST, 6000)],
+            &own_chain,
+            Some(&[note_delay_slot()]),
+        );
+        rig.run(60);
+        let seen = rig.seen.lock_ignore_poison();
+        let late = ((1 + own) * NOTE_DELAY + SOURCE_LATENCY + 1024) as u64;
+        assert_eq!(seen.audio_onset, Some(FIRST + late), "the audio, own {own}");
+        assert_eq!(seen.ons, vec![FIRST + late], "the note-on, own {own}");
+        assert_eq!(
+            seen.offs,
+            vec![FIRST + 6000 + late],
+            "the note-off, own {own}"
+        );
+    }
 }
 
 /// A MIDI chain of no latency changes nothing a listening slot gets: the same frames as from a

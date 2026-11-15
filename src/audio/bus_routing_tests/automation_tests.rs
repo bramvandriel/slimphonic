@@ -634,3 +634,103 @@ fn automating_the_real_triadic_synth_turns_its_knobs() {
         );
     }
 }
+
+// ---- A slot on a MIDI effects chain: found by its id like an audio slot ----
+
+/// A slot on a track's MIDI chain and one on a Group's are targets like any audio slot: an
+/// Absolute lane moves the knob, Add and Multiply lanes stamp the heard value and leave it.
+#[test]
+fn absolute_add_and_multiply_lanes_reach_a_slot_on_a_tracks_midi_chain_and_on_a_groups() {
+    use super::adjust_tests::{control, effect_target, heard, long};
+    use crate::automation::ClipMode;
+    for is_group in [false, true] {
+        let (abs, add, mul) = (control("Absolute"), control("Add"), control("Multiply"));
+        let slot = super::sync_latency_tests::slot_of(
+            Box::new(crate::effects::NoopEffect),
+            0,
+            vec![abs.clone(), add.clone(), mul.clone()],
+        );
+        let track = TrackHandle::new(1);
+        track.set_is_group(is_group);
+        track.midi_effects.edit(|s| s.push(slot.clone()));
+        let harness = MixHarness::new(vec![track]);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.automation_tracks.publish(vec![
+            long(effect_target(slot.id, 0), ClipMode::Absolute, 50.0),
+            long(effect_target(slot.id, 1), ClipMode::Add, 80.0),
+            long(effect_target(slot.id, 2), ClipMode::Multiply, 75.0),
+        ]);
+        harness.render_frames(64);
+        assert_eq!(abs.value.get(), 50.0, "Absolute, group {is_group}");
+        assert_eq!(
+            heard(&harness, &add),
+            Some(50.0),
+            "20 + 30, group {is_group}"
+        );
+        let product = heard(&harness, &mul).expect("Multiply stamped");
+        assert!(
+            (product - 20.0 * 2f32.powf(0.5)).abs() < 1e-3,
+            "group {is_group}"
+        );
+        assert_eq!(
+            (add.value.get(), mul.value.get()),
+            (20.0, 20.0),
+            "knobs untouched"
+        );
+    }
+}
+
+/// A MIDI-chain slot's lane is read where its notes are: behind the MIDI slots before it (as
+/// the transport the stage hands it is), and never behind the track's audio chain or the
+/// MIDI chain's own total, which delay the audio after the instrument.
+#[test]
+fn a_midi_chain_slots_lane_lands_behind_the_midi_slots_before_it_and_not_behind_the_audio_chain() {
+    use super::adjust_tests::{control, effect_target, heard, lane, BEAT};
+    use super::sync_latency_tests::{chain_track, latency_slot, slot_of};
+    use crate::automation::ClipMode;
+    let (front, back) = (control("Front"), control("Back"));
+    let noop = |c: &crate::effects::EffectControl| {
+        slot_of(Box::new(crate::effects::NoopEffect), 0, vec![c.clone()])
+    };
+    let (front_slot, back_slot) = (noop(&front), noop(&back));
+    let track = chain_track(1, vec![latency_slot(256)]);
+    track.midi_effects.edit(|s| {
+        s.extend([front_slot.clone(), latency_slot(512), back_slot.clone()]);
+    });
+    let harness = MixHarness::new(vec![track]);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness.automation_tracks.publish(vec![
+        lane(
+            effect_target(front_slot.id, 0),
+            ClipMode::Add,
+            (1.0, 2.0),
+            100.0,
+        ),
+        lane(
+            effect_target(back_slot.id, 0),
+            ClipMode::Add,
+            (1.0, 2.0),
+            100.0,
+        ),
+    ]);
+    let (mut first_front, mut first_back) = (None, None);
+    for block in 0..(BEAT + 2048) / 64 {
+        harness.render_frames(64);
+        if first_front.is_none() && heard(&harness, &front).is_some() {
+            first_front = Some(block);
+        }
+        if first_back.is_none() && heard(&harness, &back).is_some() {
+            first_back = Some(block);
+        }
+    }
+    assert_eq!(
+        first_front,
+        Some(BEAT / 64),
+        "the first MIDI slot: on the beat"
+    );
+    assert_eq!(
+        first_back,
+        Some((BEAT + 512).div_ceil(64)),
+        "behind the 512 frames of the MIDI slot before it"
+    );
+}
