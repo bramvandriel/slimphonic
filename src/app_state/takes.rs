@@ -105,16 +105,26 @@ impl Takes {
     }
 
     /// The notes of the running takes as placed notes for the audio
-    /// thread, so what pass one recorded is heard in pass two. A note
-    /// still held has no end yet and waits.
-    pub(crate) fn running_take_notes(&self, lane: u64) -> Vec<crate::audio::PlacedMidiNote> {
+    /// thread, so what pass one recorded is heard in pass two, moved by
+    /// `quantize` as the clip made on Stop will be. A note still held has
+    /// no end yet and waits.
+    pub(crate) fn running_take_notes(
+        &self,
+        lane: u64,
+        quantize: Option<midi_take::RecordQuantize>,
+    ) -> Vec<crate::audio::PlacedMidiNote> {
         let Some(take) = self.midi_takes.get(&lane) else {
             return Vec::new();
+        };
+        let origin = take.start_bar_beat;
+        let start = |start| match quantize {
+            Some(quantize) => quantize.start(start, origin, take.wrapped_range()),
+            None => start,
         };
         take.closed_notes()
             .map(|n| crate::audio::PlacedMidiNote {
                 note: n.note,
-                start_beat: take.start_bar_beat + n.start_beat,
+                start_beat: origin + start(n.start_beat),
                 length_beats: n.length_beats.max(MIN_NOTE_BEATS),
                 velocity: n.velocity,
                 release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,

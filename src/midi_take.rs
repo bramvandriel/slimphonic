@@ -279,11 +279,56 @@ impl MidiTake {
         self.close_open_notes(range.1 - self.start_bar_beat);
     }
 
+    /// The loop range the take wrapped at, `None` before its first wrap.
+    pub fn wrapped_range(&self) -> Option<(f32, f32)> {
+        self.range.filter(|_| self.wrapped)
+    }
+
     /// The clip's `(start, end)` in song beats, given the stop beat.
     pub fn bounds(&self, stop_beat: f64, beats_per_bar: f32) -> (f32, f32) {
-        match self.range.filter(|_| self.wrapped) {
+        match self.wrapped_range() {
             Some((start, end)) => overdub_bounds(start, end, beats_per_bar),
             None => take_bounds(self.first_event_beat, stop_beat, beats_per_bar),
+        }
+    }
+}
+
+/// Grid assist's record quantize (the Play helpers' Strength): where a recorded note is kept.
+/// It is applied where a take's notes are read (the running take heard in the next pass, the
+/// clips made on Stop), never where they are stored, so the take as played stays one Undo away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RecordQuantize {
+    /// The Top menu's grid, in steps per quarter.
+    pub division: u32,
+    pub meter: crate::time_signature::TimeSignature,
+    /// How far a note moves towards its target, `0.0..=1.0`.
+    pub strength: f64,
+}
+
+impl RecordQuantize {
+    /// The start of a note that starts `start` beats into content placed at song beat
+    /// `origin`, moved towards its grid target (`grid_assist::recorded_shift`, judged on the
+    /// song beat as written). Callers move only the start: the length stands and expression
+    /// points, offsets from the start, go with it.
+    ///
+    /// `range` is the loop range the take wrapped at. A note played inside it that the move
+    /// takes out of it lands where the loop plays that moment, as the playhead wraps: a target
+    /// on the range end is the range start (the live hold sounds it there too), one before
+    /// the range start is that far before its end.
+    pub fn start(&self, start: f32, origin: f32, range: Option<(f32, f32)>) -> f32 {
+        let played = f64::from(origin) + f64::from(start);
+        let mut shift =
+            crate::grid_assist::recorded_shift(played, self.division, self.meter, self.strength);
+        if let Some((from, to)) = range.map(|(s, e)| (f64::from(s), f64::from(e))) {
+            let kept = played + shift;
+            if to > from && (from..to).contains(&played) && !(from..to).contains(&kept) {
+                shift = from + (kept - from).rem_euclid(to - from) - played;
+            }
+        }
+        if shift == 0.0 {
+            start
+        } else {
+            start + shift as f32
         }
     }
 }

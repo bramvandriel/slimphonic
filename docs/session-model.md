@@ -81,7 +81,8 @@ Paths are relative to `src/`.
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. |
 | `app_midi/claim_tests.rs` | Test-only: devices, claims and pool routing through the real app (two devices, pads to a Drum Kit, reconnect, save/load, undo). |
 | `app_midi_links.rs` | Controller links on the session: the mailbox drained per frame into knob moves, the Latch automation recorder. |
-| `app_midi_record.rs` | MIDI recording, GUI side: captured events become per-track takes that Stop turns into clips in one undo step. |
+| `app_midi_record.rs` | MIDI recording, GUI side: captured events become per-track takes that Stop turns into clips in one undo step, then the record Strength's second step (`record_quantize`). |
+| `app_midi_record/record_quantize_tests.rs` | Test-only: the record Strength through the recorder: every zone on two grids and meters, the second undo step, the running take, the loop ends, expressions, two lanes. |
 | `app_midi/group_chain_tests.rs` | Test-only: the note sink: a Group whose MIDI chain runs takes its clips' notes, live keys, clip play and the audition; an empty or switched-off chain publishes as before; the first sixteen instruments are linked. |
 | `app_midi/destination_tests.rs` | Test-only: the MIDI destination reaching the same instruments from every site, on a single track and a Group. |
 | `app_midi/publish_notes_tests.rs` | Test-only: `publish_midi_notes` builds only when an input changed (note edit, instance, loop, generator, tempo, swing, meter, group, library, new handle, take) and once for 64 tracks over many frames. |
@@ -1087,6 +1088,21 @@ An audio take and a MIDI take are one concept with two media:
 | Stop | Asynchronous finish (the writer closes), one undo step per take | Synchronous `finish_recording`, one undo step for every take and automation clip together |
 | Loop | Never wraps | Overdubs inside the range the take started in; no wrap once an audio take runs or when it started outside the range |
 | Row | The armed pulse (`RowCtx::will_record`), then the growing take box, for both media | |
+
+**The record Strength** (Play helpers, `midi_take::RecordQuantize`). A MIDI take keeps its notes
+as played; the Strength moves them where they are read, with `grid_assist::recorded_shift` on
+the beat as written (un-swung) against the Top menu's grid from song beat 0. Its two readers:
+`running_take_notes` (the take heard in the next loop pass, on the current grid) and the clips
+made on Stop. `finish_recording` makes those clips as played in its one undo step, then
+`quantize_recorded_clips` moves their notes in a second step, pushed only when at least one note
+moved; the Status line names the takes once, adding "on the grid at N % (Undo: as played)". One
+Undo gives the take as played, a second removes it. Only the start moves: the length stands and
+the expression points (offsets from the start) go with it. In a take that wrapped, a note the
+move takes out of the loop range lands where the loop plays that moment: a target on the range
+end is the range start (the live hold sounds it there), one before an off-grid range start lies
+as far before the range end. With Grid assist off or the Strength at 0 nothing moves and Stop
+stays one step. A grid change during a take may be heard on the old grid in the next pass and
+made on the new one (accepted).
 
 **A take from a track.** A Recording track's input (`AudioInputBinding::origin`) is either a
 sound-card source (`InputOrigin::Device`) or the audio one rope into it delivers

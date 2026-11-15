@@ -7,11 +7,20 @@
 use crate::app_inputs::record_now_settles;
 use crate::live_events::{CapturedEvent, LiveEvent};
 use crate::midi_clip::{MidiAutomationTarget, MidiNote};
-use crate::midi_take::{wants_midi_take, MidiTake};
+use crate::midi_take::{wants_midi_take, MidiTake, RecordQuantize};
 use crate::{automation, AutomationClipInstance, SlimphonicApp};
 
 /// Shortest note a take keeps: a release in the same tick as its press.
 pub(crate) const MIN_NOTE_BEATS: f32 = 1.0 / 960.0;
+
+/// A clip `finish_midi_take` made, and what the record quantize reads it by.
+struct MadeClip {
+    midi_id: u64,
+    /// The song beat of the clip's content beat 0 (a new clip has no trim).
+    origin: f32,
+    /// The loop range its take wrapped at (`MidiTake::wrapped_range`).
+    range: Option<(f32, f32)>,
+}
 
 impl SlimphonicApp {
     /// Every event the audio thread captured since the last call, oldest
@@ -236,7 +245,8 @@ impl SlimphonicApp {
 
     /// Turns the takes on `lanes` into library clips placed on their
     /// tracks, as one undo step together with whatever else a Stop or
-    /// punch-out finishes, and says what was made. `announce_nothing`: the
+    /// punch-out finishes, then moves their notes by the record Strength in
+    /// a second step, and says what was made in one line. `announce_nothing`: the
     /// Stop or punch-out of a recording session, which says "Nothing
     /// recorded" when it produced nothing at all.
     pub(crate) fn finish_recording(&mut self, lanes: Vec<u64>, announce_nothing: bool) {
@@ -252,13 +262,15 @@ impl SlimphonicApp {
         });
         let beats_per_bar = self.bar_beats();
         let mut names = Vec::new();
+        let mut made = Vec::new();
         let mut automation_clips = 0;
         let mut warnings = Vec::new();
         self.push_app_undo();
         self.within_last_undo_step(|app| {
             for take in takes {
-                if let Some(name) = app.finish_midi_take(take, beats_per_bar) {
+                if let Some((name, clip)) = app.finish_midi_take(take, beats_per_bar) {
                     names.push(name);
+                    made.push(clip);
                 }
             }
             (automation_clips, warnings) = app.finish_automation_takes();
@@ -271,6 +283,12 @@ impl SlimphonicApp {
             return;
         }
         let mut line = names.join(", ");
+        if let Some(strength) = self.quantize_recorded_clips(&made) {
+            line.push_str(&format!(
+                " on the grid at {:.0} % (Undo: as played)",
+                strength * 100.0
+            ));
+        }
         if automation_clips > 0 {
             if !line.is_empty() {
                 line.push_str(", ");
@@ -287,11 +305,64 @@ impl SlimphonicApp {
         self.status.info(line);
     }
 
+    /// The record quantize while Grid assist is on and the Strength moves notes: the Top
+    /// menu's grid and the project's meter.
+    pub(crate) fn record_quantize(&self) -> Option<RecordQuantize> {
+        let strength = f64::from(self.play_helpers.strength());
+        (self.play_helpers.grid_assist() && strength > 0.0).then(|| RecordQuantize {
+            division: self.grid_division,
+            meter: self.time_sig(),
+            strength,
+        })
+    }
+
+    /// The Strength's own undo step after a Stop: the clips just made, as played, get their
+    /// notes moved by the record quantize, so one Undo brings back the take as played.
+    /// Pushed only when a note moved; returns the Strength then.
+    fn quantize_recorded_clips(&mut self, made: &[MadeClip]) -> Option<f64> {
+        let quantize = self.record_quantize()?;
+        let moved: Vec<(u64, Vec<f32>)> = made
+            .iter()
+            .filter_map(|clip| {
+                let notes = &self
+                    .midi_library
+                    .iter()
+                    .find(|c| c.id == clip.midi_id)?
+                    .notes;
+                let starts: Vec<f32> = notes
+                    .iter()
+                    .map(|n| quantize.start(n.start_beat, clip.origin, clip.range))
+                    .collect();
+                let any = notes.iter().zip(&starts).any(|(n, s)| n.start_beat != *s);
+                any.then_some((clip.midi_id, starts))
+            })
+            .collect();
+        if moved.is_empty() {
+            return None;
+        }
+        self.as_one_undo_step(|app| {
+            for (id, starts) in moved {
+                if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
+                    for (note, start) in clip.notes_mut().iter_mut().zip(starts) {
+                        note.start_beat = start;
+                    }
+                }
+            }
+        });
+        Some(quantize.strength)
+    }
+
     /// One take into a library clip, placed at its start on its track.
-    /// Returns the clip's name; `None` if its track is gone.
-    fn finish_midi_take(&mut self, mut take: MidiTake, beats_per_bar: f32) -> Option<String> {
+    /// Returns the clip's name and what the record quantize needs of it;
+    /// `None` if its track is gone.
+    fn finish_midi_take(
+        &mut self,
+        mut take: MidiTake,
+        beats_per_bar: f32,
+    ) -> Option<(String, MadeClip)> {
         let track_idx = self.tracks.iter().position(|t| t.id == take.lane)?;
         let (start, end) = take.bounds(take.last_beat, beats_per_bar);
+        let range = take.wrapped_range();
         let length = end - start;
         let stop_relative = take.last_beat as f32 - take.start_bar_beat;
         take.close_open_notes(stop_relative);
@@ -334,7 +405,12 @@ impl SlimphonicApp {
                 inst.placement.length = crate::clip_placement::PlacementLength::Pinned(length);
             }
         }
-        Some(clip_name)
+        let made = MadeClip {
+            midi_id,
+            origin: start,
+            range,
+        };
+        Some((clip_name, made))
     }
 
     /// One recorded controller as a clip-bound lane: a library automation
@@ -378,6 +454,9 @@ pub(crate) fn midi_lane_will_record(is_target: bool, record_on: bool, record_now
 pub(crate) fn overdub_label_shown(midi_take: bool, loop_active: bool, audio_take: bool) -> bool {
     midi_take && loop_active && !audio_take
 }
+
+#[cfg(test)]
+mod record_quantize_tests;
 
 #[cfg(test)]
 mod midi_record_tests {

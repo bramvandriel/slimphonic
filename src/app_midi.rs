@@ -449,10 +449,11 @@ impl SlimphonicApp {
         placements.finish();
         // A running take sounds like a placed clip, so pass one is heard in
         // pass two. Track order keeps the published list stable.
+        let quantize = self.record_quantize();
         for track in &self.tracks {
             let notes: Vec<_> = self
                 .takes
-                .running_take_notes(track.id)
+                .running_take_notes(track.id, quantize)
                 .into_iter()
                 .map(crate::audio::CurvedNote::plain)
                 .collect();
