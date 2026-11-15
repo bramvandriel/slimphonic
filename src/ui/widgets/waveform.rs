@@ -154,6 +154,27 @@ pub(crate) fn waveform_playhead_ui(
     );
 }
 
+/// A draggable marker's line; a slice line is thinner, read beside the markers.
+const MARKER_LINE_WIDTH: f32 = 1.5;
+const SLICE_LINE_WIDTH: f32 = 1.0;
+
+/// A vertical marker line at `x`, the plot's full height: every marker and slice line.
+fn marker_line(
+    painter: &egui::Painter,
+    plot_rect: egui::Rect,
+    x: f32,
+    width: f32,
+    color: egui::Color32,
+) {
+    painter.line_segment(
+        [
+            egui::pos2(x, plot_rect.top()),
+            egui::pos2(x, plot_rect.bottom()),
+        ],
+        egui::Stroke::new(width, color), // line, not a border: a marker on the waveform
+    );
+}
+
 /// Which part of the plot height a marker can be grabbed in. Two markers
 /// that coincide take one band each; the line is full height either way.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -221,13 +242,7 @@ pub(crate) fn waveform_marker_in_band(
     } else {
         color
     };
-    painter.line_segment(
-        [
-            egui::pos2(x, plot_rect.top()),
-            egui::pos2(x, plot_rect.bottom()),
-        ],
-        egui::Stroke::new(1.5f32, stroke_color), // line, not a border: the waveform
-    );
+    marker_line(painter, plot_rect, x, MARKER_LINE_WIDTH, stroke_color);
     let y = if band == MarkerBand::Upper {
         plot_rect.top()
     } else {
@@ -1047,6 +1062,62 @@ impl WaveView {
             self.scroll_secs,
             self.visible_secs,
         );
+    }
+
+    /// The plot's x of a whole-sample fraction, if it is in view.
+    pub(crate) fn x_of(&self, whole_frac: f32) -> Option<f32> {
+        let visible = self.visible_frac_of(whole_frac);
+        Self::in_view(visible).then(|| self.rect.left() + visible * self.rect.width())
+    }
+
+    /// A shaded band between two whole-sample fractions.
+    pub(crate) fn region(&self, ui: &mut egui::Ui, from: f32, to: f32, color: egui::Color32) {
+        let (from, to) = (self.visible_frac_of(from), self.visible_frac_of(to));
+        waveform_region_ui(ui, self.rect, from, to, color);
+    }
+
+    /// A short mark `height` tall at whole-sample fraction `whole_frac`, hanging from the
+    /// plot's top (`Upper`) or standing on its bottom (`Lower`), if it is in view.
+    pub(crate) fn tick(
+        &self,
+        ui: &egui::Ui,
+        whole_frac: f32,
+        edge: MarkerBand,
+        height: f32,
+        color: egui::Color32,
+    ) {
+        let visible = self.visible_frac_of(whole_frac);
+        if !(0.0..=1.0).contains(&visible) {
+            return;
+        }
+        let x = self.rect.left() + visible * self.rect.width();
+        let (from, to) = match edge {
+            MarkerBand::Upper => (self.rect.top(), self.rect.top() + height),
+            MarkerBand::Lower => (self.rect.bottom(), self.rect.bottom() - height),
+        };
+        ui.painter().line_segment(
+            [egui::pos2(x, from), egui::pos2(x, to)],
+            egui::Stroke::new(1.0_f32, color),
+        );
+    }
+
+    /// A slice line at whole-sample fraction `whole_frac` with `label` beside its top, one
+    /// text row down so it clears the tempo grid's bar numbers; drawn only, never grabbed.
+    /// Its x, if it is in view.
+    pub(crate) fn slice_line(
+        &self,
+        ui: &egui::Ui,
+        whole_frac: f32,
+        label: &str,
+        color: egui::Color32,
+    ) -> Option<f32> {
+        let x = self.x_of(whole_frac)?;
+        let painter = ui.painter().with_clip_rect(self.rect);
+        marker_line(&painter, self.rect, x, SLICE_LINE_WIDTH, color);
+        let galley = painter.layout_no_wrap(label.to_owned(), crate::fonts::small_font(), color);
+        let at = egui::pos2(x + 2.0, self.rect.top() + 1.0 + galley.size().y);
+        painter.galley(at, galley, color);
+        Some(x)
     }
 
     /// A draggable marker at whole-sample fraction `whole_frac`, grabbed

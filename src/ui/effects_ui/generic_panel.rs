@@ -749,6 +749,7 @@ pub(super) fn draw_generic_panel(
                 super::super::sampler_ui::STRIP_RANGE,
                 None,
                 false,
+                &|_| None,
             )
             .held;
         }

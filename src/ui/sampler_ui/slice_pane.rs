@@ -1,8 +1,9 @@
-//! The Sampler's Slicer lower row, Slicing | Slice | Play (`plans/20261115.Slicer.md` 4.4).
-//! A read-only view of the plugin's slice table in, `SliceAction`s out: the table is plugin
-//! state, so the app applies an edit after the window loop as one undo step per gesture. The
-//! Play pane's pills are params, written in place into the window's own parameter undo, as
-//! every other control of the panel.
+//! The Sampler's Slicer lower row, Slicing | Slice | Play (`plans/20261115.Slicer.md` 4.4),
+//! and the slices over the waveform and on the piano strip. A read-only view of the plugin's
+//! slice table in, `SliceAction`s out: the table is plugin state, so the app applies an edit
+//! after the window loop as one undo step per gesture. The Play pane's pills are params,
+//! written in place into the window's own parameter undo, as every other control of the
+//! panel.
 
 use super::*;
 use crate::edit_history::GestureEdge;
@@ -127,6 +128,112 @@ impl SliceView {
             self.play_start,
             self.play_end,
         )
+    }
+}
+
+/// A strength mark's height at full strength, as a share of the plot's: the peaks stay
+/// readable above the marks.
+const STRENGTH_MARK_SHARE: f32 = 0.25;
+/// An onset under Sensitivity keeps its mark at this share of its colour.
+pub(super) const BELOW_SENSITIVITY_DIM: f32 = 0.3;
+/// The sounding slice's fill over the waveform, a share of its line's colour.
+pub(super) const SOUNDING_FILL: f32 = 0.15;
+/// How far a key that holds a slice is tinted toward the slice's colour; the sounding
+/// slice's key further.
+pub(super) const KEY_TINT: f32 = 0.3;
+pub(super) const SOUNDING_KEY_TINT: f32 = 0.7;
+
+/// A slice's line colour: computed in the onsets' colour, manual in its own.
+pub(super) fn slice_color(slice: &sample_asset::Slice) -> egui::Color32 {
+    let colors = theme::palette();
+    if slice.manual {
+        colors.slice_manual
+    } else {
+        colors.onset_tick
+    }
+}
+
+/// A slice's label over its line: its number in slice order, a reversed one marked.
+fn slice_label(number: usize, reverse: bool) -> String {
+    if reverse {
+        format!("{}{number}", crate::ui::icons::COMES_FROM)
+    } else {
+        number.to_string()
+    }
+}
+
+impl SliceView {
+    /// The slices drawn, with their index in slice order: those whose point lies in the
+    /// play region (4.8: a point outside it is kept, not played). The plugin's resolve
+    /// leaves those out too, but a Play Start or End just moved reaches it a pass later.
+    pub(super) fn shown(
+        &self,
+    ) -> impl Iterator<Item = (usize, &crate::clap_host::SamplerSlice)> + '_ {
+        let region = self.play_start..self.play_end;
+        self.slices
+            .iter()
+            .flat_map(|s| s.slices.iter().enumerate())
+            .filter(move |(_, s)| region.contains(&s.slice.start))
+    }
+
+    /// The slice the playhead is in, from its played start to its end; a reversed slice's
+    /// playhead comes mapped back, running from its end down to its start.
+    pub(super) fn sounding(&self, playhead: Option<f32>) -> Option<usize> {
+        let at = playhead?;
+        self.shown()
+            .filter(|(_, s)| s.played_start <= at && at <= s.slice.end)
+            .last()
+            .map(|(i, _)| i)
+    }
+
+    /// The strip's tint for `note`: toward the colour of the slice it holds, by how far.
+    pub(super) fn key_tint(
+        &self,
+        note: u8,
+        sounding: Option<usize>,
+    ) -> Option<(egui::Color32, f32)> {
+        let (i, s) = self.shown().find(|(_, s)| s.slice.key == Some(note))?;
+        let share = if Some(i) == sounding {
+            SOUNDING_KEY_TINT
+        } else {
+            KEY_TINT
+        };
+        Some((slice_color(&s.slice), share))
+    }
+}
+
+/// The slices over the waveform: the sounding slice's faint fill; in Onsets every onset's
+/// strength mark, dimmed under Sensitivity by the table's own rule; then each slice's
+/// numbered line at its played start, the snapped position the audio uses. Drawn only:
+/// the play markers drawn after keep their drags.
+pub(super) fn draw_on_waveform(
+    ui: &mut egui::Ui,
+    wave: &WaveView,
+    view: &SliceView,
+    onsets: &[sample_asset::OnsetPoint],
+    sounding: Option<usize>,
+) {
+    if let Some((_, s)) = view.shown().find(|(i, _)| Some(*i) == sounding) {
+        let fill = slice_color(&s.slice).gamma_multiply(SOUNDING_FILL);
+        wave.region(ui, s.played_start, s.slice.end, fill);
+    }
+    if view.table.method() == SliceMethod::Onsets {
+        let sensitivity = view.table.knobs().sensitivity;
+        let full = wave.rect.height() * STRENGTH_MARK_SHARE;
+        for onset in onsets {
+            let color = theme::palette().onset_tick;
+            let color = if sample_asset::passes_sensitivity(onset.strength, sensitivity) {
+                color
+            } else {
+                color.gamma_multiply(BELOW_SENSITIVITY_DIM)
+            };
+            let height = onset.strength.clamp(0.0, 1.0) * full;
+            wave.tick(ui, onset.position, MarkerBand::Lower, height, color);
+        }
+    }
+    for (i, s) in view.shown() {
+        let label = slice_label(i + 1, s.slice.reverse);
+        wave.slice_line(ui, s.played_start, &label, slice_color(&s.slice));
     }
 }
 

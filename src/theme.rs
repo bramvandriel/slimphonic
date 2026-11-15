@@ -31,6 +31,7 @@ struct RawPalette {
     loop_point: String,
     onset_tick: String,
     play_marker: String,
+    slice_manual: String,
     tracks_separator: String,
 
     daw_panel_fill: String,
@@ -65,10 +66,13 @@ pub struct Palette {
     pub selection_fill: Color32,
     pub ghost_note: Color32,
     pub loop_point: Color32,
-    /// The Sampler's detected-onset ticks while a marker is dragged.
+    /// The Sampler's detected onsets: their ticks while a marker is dragged, their strength
+    /// marks in the Slicer's Onsets method, and the Slicer's computed slice lines.
     pub onset_tick: Color32,
     /// The Sampler's Play Start and Play End markers.
     pub play_marker: Color32,
+    /// The Slicer's manual slice lines, the user's own points beside the computed ones.
+    pub slice_manual: Color32,
     /// The Tracks pane's header/lane split (`ui::tracks`).
     pub tracks_separator: Color32,
 
@@ -114,6 +118,7 @@ fn load() -> Palette {
         loop_point: hex_to_color32(&raw.loop_point),
         onset_tick: hex_to_color32(&raw.onset_tick),
         play_marker: hex_to_color32(&raw.play_marker),
+        slice_manual: hex_to_color32(&raw.slice_manual),
         tracks_separator: hex_to_color32(&raw.tracks_separator),
 
         daw_panel_fill: hex_to_color32(&raw.daw_panel_fill),
@@ -365,6 +370,22 @@ mod tests {
             hue.min(360.0 - hue) < 25.0,
             "still a blue: hue moved by {hue}"
         );
+    }
+
+    /// The Slicer's manual lines read apart from its computed ones and from every other line
+    /// on the waveform: the play and loop markers and the playhead.
+    #[test]
+    fn the_manual_slice_colour_stands_apart_from_every_waveform_line() {
+        let manual = oklch(palette().slice_manual);
+        for (name, other) in [
+            ("computed slice", palette().onset_tick),
+            ("play marker", palette().play_marker),
+            ("loop marker", palette().loop_point),
+            ("playhead", palette().playhead),
+        ] {
+            let hue = (manual.hue.into_degrees() - oklch(other).hue.into_degrees()).abs();
+            assert!(hue.min(360.0 - hue) > 45.0, "{name}: hue only {hue} apart");
+        }
     }
 
     #[test]

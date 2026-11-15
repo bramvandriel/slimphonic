@@ -71,6 +71,9 @@ fn key_at(local: egui::Vec2, range: &RangeInclusive<u8>, width: f32, height: f32
 
 /// Draws the strip `width` x `height` over `range` with `root` (if the strip has one) filled in
 /// the accent and named; without one a right-click does nothing. `dimmed` greys it (it still plays and sets the root).
+/// `key_tint` blends a key toward a colour by a share (the Sampler's slice keys); a held or
+/// hovered key still shows over it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn piano_strip(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -79,6 +82,7 @@ pub(crate) fn piano_strip(
     range: RangeInclusive<u8>,
     root: Option<u8>,
     dimmed: bool,
+    key_tint: &dyn Fn(u8) -> Option<(egui::Color32, f32)>,
 ) -> PianoStripResponse {
     let rect = ui
         .allocate_exact_size(egui::vec2(width, height), egui::Sense::hover())
@@ -120,7 +124,8 @@ pub(crate) fn piano_strip(
             egui::pos2(rect.left() + a, rect.top()),
             egui::pos2(rect.left() + b, bottom),
         );
-        let base = if black { BLACK_KEY } else { WHITE_KEY };
+        let plain = if black { BLACK_KEY } else { WHITE_KEY };
+        let base = key_tint(note).map_or(plain, |(c, share)| plain.lerp_to_gamma(c, share));
         let lit = out.held == Some(note) || hover_key == Some(note);
         let fill = if Some(note) == root {
             accent
@@ -210,7 +215,16 @@ mod tests {
                     ui.add_space(ORIGIN.y - ui.cursor().top());
                     ui.horizontal(|ui| {
                         ui.add_space(ORIGIN.x - ui.cursor().left());
-                        out = piano_strip(ui, egui::Id::new("strip"), W, H, RANGE, Some(60), false);
+                        out = piano_strip(
+                            ui,
+                            egui::Id::new("strip"),
+                            W,
+                            H,
+                            RANGE,
+                            Some(60),
+                            false,
+                            &|_| None,
+                        );
                     });
                 });
             });

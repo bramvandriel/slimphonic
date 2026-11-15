@@ -479,10 +479,10 @@ impl SliceTable {
         region: Region,
         min_length: f64,
     ) -> Vec<Computed> {
-        let threshold = (1.0 - self.knobs.sensitivity) * SENSITIVITY_SPAN;
+        let sensitivity = self.knobs.sensitivity;
         let mut candidates: Vec<Computed> = onsets
             .iter()
-            .filter(|o| o.strength.is_finite() && o.strength > threshold)
+            .filter(|o| passes_sensitivity(o.strength, sensitivity))
             .map(|o| Computed {
                 position: f64::from(o.position),
                 rank: f64::from(o.strength),
@@ -634,6 +634,12 @@ impl SliceTable {
         }
         true
     }
+}
+
+/// Whether an onset of `strength` becomes a point at `sensitivity` in Onsets: the one rule
+/// `resolve` cuts by and the panel dims the weaker onsets by.
+pub fn passes_sensitivity(strength: f32, sensitivity: f32) -> bool {
+    strength.is_finite() && strength > (1.0 - sensitivity) * SENSITIVITY_SPAN
 }
 
 fn fraction_ok(p: f32) -> bool {

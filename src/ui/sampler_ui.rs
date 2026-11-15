@@ -527,10 +527,15 @@ fn draw_panel(
             output_pane(ui, &p, sizes.top_height, Some(top[4]));
         });
 
+        // One read of each per frame: the display, the lower row and the strip share them.
+        let playhead = track.sampler_playhead();
+        let mut view = p.slicer().then(|| slice_pane::SliceView::read(track, &p));
+        let sounding = view.as_ref().and_then(|v| v.sounding(playhead));
         draw_display(
             ui,
             &p,
-            track.sampler_playhead(),
+            playhead,
+            view.as_ref().map(|v| (v, sounding)),
             cache,
             sample_path.as_deref(),
             sizes.width,
@@ -539,8 +544,10 @@ fn draw_panel(
         );
 
         mode_toggle(ui, &p);
-        // Read after the toggle, so a switch draws its row at once.
-        let view = p.slicer().then(|| slice_pane::SliceView::read(track, &p));
+        // A switch this frame draws its row at once.
+        if p.slicer() != view.is_some() {
+            view = p.slicer().then(|| slice_pane::SliceView::read(track, &p));
+        }
         let slice_status = view
             .as_ref()
             .and_then(|v| slice_status(cache, v.slices.as_ref()));
@@ -573,7 +580,7 @@ fn draw_panel(
         }
         apply_loop_clicks(&p, cache, clicks);
         // The keys at the panel's foot (Bram, 2026-10-31), under the panes.
-        let strip = draw_strip(ui, &p, sizes.width);
+        let strip = draw_strip(ui, &p, sizes.width, view.as_ref().map(|v| (v, sounding)));
         SamplerPanelOutput {
             browse: picked,
             held_strip_key: strip,
@@ -712,12 +719,20 @@ pub(crate) fn apply_detected_root(
 }
 
 /// The piano strip at the panel's foot: a left-click plays (the key held,
-/// returned), a right-click writes Root Key. Dimmed while Key track is off,
-/// but still live: the root is stored either way.
-fn draw_strip(ui: &mut egui::Ui, p: &Panes, width: f32) -> Option<u8> {
+/// returned), a right-click writes Root Key. In Playback dimmed while Key track is off,
+/// but still live: the root is stored either way. In Slicer mode (`slices` and the sounding
+/// one) the keys that hold a slice are tinted, the sounding slice's more.
+fn draw_strip(
+    ui: &mut egui::Ui,
+    p: &Panes,
+    width: f32,
+    slices: Option<(&slice_pane::SliceView, Option<usize>)>,
+) -> Option<u8> {
     let root = p.control("Root Key");
     let current = root.map_or(ROOT_DEFAULT, |c| c.value.get()).round() as u8;
+    // Key track is Playback's: a slice plays at its own pitch in Slicer mode.
     let tracking = p.control("Keyboard Tracking").is_none() || p.is_on("Keyboard Tracking");
+    let tint = |note: u8| slices.and_then(|(view, sounding)| view.key_tint(note, sounding));
     let out = piano_strip(
         ui,
         egui::Id::new((p.salt, "piano_strip")),
@@ -725,7 +740,8 @@ fn draw_strip(ui: &mut egui::Ui, p: &Panes, width: f32) -> Option<u8> {
         STRIP_HEIGHT,
         STRIP_RANGE,
         Some(current),
-        !tracking,
+        !tracking && slices.is_none(),
+        &tint,
     );
     if let (Some(root), Some(note)) = (root, out.set_root) {
         crate::parameters::apply_user_edit(root, f32::from(note));
@@ -1351,13 +1367,15 @@ fn marker_snap(frac: f32, sources: &SnapSources, mods_free: bool) -> f32 {
 
 /// The info strip (file name, length), the waveform `width` wide (the
 /// original dimmed, edited on top, dimmed again outside the play region),
-/// the play and loop markers and crossfade region, the envelope overlay, a playhead, and the scrollbar. Loop
+/// the play and loop markers and crossfade region, the envelope overlay, a playhead, and the scrollbar;
+/// in Slicer mode the slices (`slices`, the sounding one). Loop
 /// params are `0.0..=1.0` fractions of the sample, the plot's own x-axis.
 #[allow(clippy::too_many_arguments)]
 fn draw_display(
     ui: &mut egui::Ui,
     p: &Panes,
     playhead: Option<f32>,
+    slices: Option<(&slice_pane::SliceView, Option<usize>)>,
     cache: &mut WaveformCache,
     sample_path: Option<&Path>,
     width: f32,
@@ -1470,6 +1488,11 @@ fn draw_display(
         (grey, grey.gamma_multiply(0.3))
     };
 
+    // Under the dimming, which then covers the strength marks outside the play region too.
+    if let Some((slices, sounding)) = slices.filter(|_| !cache.raw_peaks.is_empty()) {
+        let onsets = cache.onsets.as_deref().unwrap_or_default();
+        slice_pane::draw_on_waveform(ui, &view, slices, onsets, sounding);
+    }
     // What lies outside the play region never sounds: dimmed over the peaks.
     if !cache.raw_peaks.is_empty() {
         let dim = ui.visuals().panel_fill.gamma_multiply(0.55);
@@ -1536,19 +1559,9 @@ fn draw_display(
     );
     // Only while a marker is held: where it would snap to.
     if cache.raw_drag.is_some() {
-        let tick = colors.onset_tick;
         for &onset in &onsets {
-            let at = view.visible_frac_of(onset);
-            if (0.0..=1.0).contains(&at) {
-                let x = plot_rect.left() + at * plot_rect.width();
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(x, plot_rect.top()),
-                        egui::pos2(x, plot_rect.top() + ONSET_TICK_HEIGHT),
-                    ],
-                    egui::Stroke::new(1.0_f32, tick),
-                );
-            }
+            let tick = colors.onset_tick;
+            view.tick(ui, onset, MarkerBand::Upper, ONSET_TICK_HEIGHT, tick);
         }
     }
     let sources = SnapSources {

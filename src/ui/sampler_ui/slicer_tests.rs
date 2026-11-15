@@ -9,6 +9,7 @@ use super::panel_tests::{
 use super::*;
 use crate::edit_history::GestureEdge;
 use crate::ui::panel_probe::find_text;
+use crate::ui::widgets::{is_black_key, BLACK_KEY, WHITE_KEY};
 use crate::SlimphonicApp;
 use sample_asset::{BeatGrid, SliceMethod, SliceTable};
 
@@ -113,6 +114,8 @@ struct Rig {
     time: f64,
     modifiers: egui::Modifiers,
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// The last frame's repaint request (an embedded window's is the root's).
+    repaint_delay: std::time::Duration,
 }
 
 impl Rig {
@@ -136,6 +139,7 @@ impl Rig {
             time: 1.0,
             modifiers: egui::Modifiers::NONE,
             shapes: Vec::new(),
+            repaint_delay: std::time::Duration::MAX,
         };
         rig.idle();
         rig
@@ -174,6 +178,7 @@ impl Rig {
             app.any_gui_destroyed_at = Some(1.0);
             app.draw_instrument_windows(&ctx);
         });
+        self.repaint_delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         self.shapes = out.shapes;
     }
 
@@ -296,6 +301,50 @@ impl Rig {
         }
         best.unwrap_or_else(|| panic!("nothing right of {label:?}"))
     }
+}
+
+impl Rig {
+    /// The panel's copy of the plugin's onsets, once found: blocks render meanwhile, as the
+    /// plugin's search answers on a later pass.
+    fn wait_for_onsets(&mut self) -> Vec<sample_asset::OnsetPoint> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let cached = self.app.tracks[self.idx]
+                .view
+                .sampler_waveform_cache
+                .onsets
+                .clone();
+            if let Some(onsets) = cached {
+                return onsets;
+            }
+            assert!(std::time::Instant::now() < deadline, "never found");
+            self.render(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.idle();
+        }
+    }
+
+    /// `blocks` blocks of 256 frames through the track.
+    fn render(&self, blocks: usize) {
+        for _ in 0..blocks {
+            let mut out = vec![0.0f32; 512];
+            self.app.tracks[self.idx]
+                .track
+                .render_for_test(&mut out, 2, 48_000, 1.0, 1.0);
+        }
+    }
+}
+
+/// Two seconds of silence with a decaying click of `level` at each `(fraction, level)`.
+fn clicks(at: &[(f32, f32)]) -> Vec<f32> {
+    let mut samples = vec![0.0f32; 96_000];
+    for &(fraction, level) in at {
+        let at = (fraction * 96_000.0) as usize;
+        for k in 0..144 {
+            samples[at + k] = if k % 2 == 0 { level } else { -level } * (1.0 - k as f32 / 144.0);
+        }
+    }
+    samples
 }
 
 impl Drop for Rig {
@@ -552,32 +601,8 @@ fn the_status_bar_says_each_left_out_count_once_per_change() {
 #[test]
 fn the_playback_marker_snap_reads_the_plugins_onsets_mirrored_under_reverse() {
     crate::settings::with_temp_config_home(|| {
-        // Clicks at 0.2 and 0.6 of two seconds.
-        let mut samples = vec![0.0f32; 96_000];
-        for at in [19_200usize, 57_600] {
-            for k in 0..144 {
-                samples[at + k] = if k % 2 == 0 { 0.9 } else { -0.9 } * (1.0 - k as f32 / 144.0);
-            }
-        }
-        let mut rig = Rig::new("snap", &samples);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let onsets = loop {
-            let cached = rig.app.tracks[rig.idx]
-                .view
-                .sampler_waveform_cache
-                .onsets
-                .clone();
-            if let Some(onsets) = cached {
-                break onsets;
-            }
-            assert!(std::time::Instant::now() < deadline, "never found");
-            let mut out = vec![0.0f32; 512];
-            rig.app.tracks[rig.idx]
-                .track
-                .render_for_test(&mut out, 2, 48_000, 1.0, 1.0);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            rig.idle();
-        };
+        let mut rig = Rig::new("snap", &clicks(&[(0.2, 0.9), (0.6, 0.9)]));
+        let onsets = rig.wait_for_onsets();
         let nearest = |to: f32| {
             onsets
                 .iter()
@@ -640,5 +665,528 @@ fn the_windows_ctrl_z_undoes_knob_and_slice_edits_newest_first() {
         assert_eq!((gain(&rig), sensitivity(&rig)), (g1, s1));
         rig.key(egui::Key::Y);
         assert_eq!((gain(&rig), sensitivity(&rig)), (g2, s1));
+    });
+}
+
+/// Every vertical line drawn in `color`: its x, top and bottom.
+fn lines_in(shapes: &[egui::epaint::ClippedShape], color: egui::Color32) -> Vec<(f32, f32, f32)> {
+    let mut lines = Vec::new();
+    for s in shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+            if let egui::Shape::LineSegment { points, stroke } = shape {
+                if stroke.color == color && points[0].x == points[1].x {
+                    let (a, b) = (points[0].y, points[1].y);
+                    lines.push((points[0].x, a.min(b), a.max(b)));
+                }
+            }
+        });
+    }
+    lines
+}
+
+/// The x of every full-height line in `color` across the plot.
+fn full_lines(
+    shapes: &[egui::epaint::ClippedShape],
+    plot: egui::Rect,
+    color: egui::Color32,
+) -> Vec<f32> {
+    lines_in(shapes, color)
+        .into_iter()
+        .filter(|(_, top, bottom)| (bottom - top - plot.height()).abs() < 0.5)
+        .map(|(x, ..)| x)
+        .collect()
+}
+
+/// Every text drawn in `color`.
+fn texts_in(
+    shapes: &[egui::epaint::ClippedShape],
+    color: egui::Color32,
+) -> Vec<(String, egui::Rect)> {
+    let mut texts = Vec::new();
+    for s in shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                if t.override_text_color.unwrap_or(t.fallback_color) == color {
+                    let rect = t.galley.rect.translate(t.pos.to_vec2());
+                    texts.push((t.galley.text().to_string(), rect));
+                }
+            }
+        });
+    }
+    texts
+}
+
+/// The full-height fills over the plot in `color`.
+fn fills_in(
+    shapes: &[egui::epaint::ClippedShape],
+    plot: egui::Rect,
+    color: egui::Color32,
+) -> Vec<egui::Rect> {
+    let mut fills = Vec::new();
+    for s in shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Rect(r) = shape {
+                if r.fill == color && (r.rect.height() - plot.height()).abs() < 0.5 {
+                    fills.push(r.rect);
+                }
+            }
+        });
+    }
+    fills
+}
+
+/// The piano strip's keys as drawn: each note of `STRIP_RANGE` and its fill. The strip is
+/// the lowest row of white-key-tall rects; whites are drawn in note order, then blacks.
+fn strip_keys(
+    shapes: &[egui::epaint::ClippedShape],
+) -> std::collections::BTreeMap<u8, egui::Color32> {
+    let mut rects = Vec::new();
+    for s in shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Rect(r) = shape {
+                if r.fill != egui::Color32::TRANSPARENT {
+                    rects.push((r.rect, r.fill));
+                }
+            }
+        });
+    }
+    let top = rects
+        .iter()
+        .filter(|(r, _)| r.height() == STRIP_HEIGHT)
+        .map(|(r, _)| r.top())
+        .fold(f32::MIN, f32::max);
+    let row = |black: bool| {
+        let mut keys: Vec<(egui::Rect, egui::Color32)> = rects
+            .iter()
+            .copied()
+            .filter(|(r, _)| r.top() == top && (r.height() < STRIP_HEIGHT) == black)
+            .filter(|(r, _)| r.height() > STRIP_HEIGHT * 0.5)
+            .collect();
+        keys.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
+        keys
+    };
+    let mut keys = std::collections::BTreeMap::new();
+    for black in [false, true] {
+        let notes: Vec<u8> = STRIP_RANGE.filter(|n| is_black_key(*n) == black).collect();
+        let drawn = row(black);
+        assert_eq!(drawn.len(), notes.len(), "the strip's keys, black {black}");
+        for (note, (_, fill)) in notes.into_iter().zip(drawn) {
+            keys.insert(note, fill);
+        }
+    }
+    keys
+}
+
+fn divisions(count: u8) -> impl FnOnce(&mut SliceTable) {
+    move |table| {
+        table.set_method(SliceMethod::Divisions, &[]);
+        let mut knobs = table.knobs();
+        knobs.count = count;
+        table.set_knobs(knobs);
+    }
+}
+
+/// The plugin's resolve leaves out a point past Play End a pass later than the panel sees
+/// Play End move: the panel draws only what lies in the region it shows, and the sounding
+/// slice is one of those.
+#[test]
+fn a_point_outside_the_play_region_is_not_shown_nor_sounding() {
+    let slice = |start: f32, end: f32| crate::clap_host::SamplerSlice {
+        slice: sample_asset::Slice {
+            start,
+            end,
+            key: None,
+            gain_db: 0.0,
+            pitch: 0.0,
+            reverse: false,
+            manual: false,
+        },
+        played_start: start,
+    };
+    let view = slice_pane::SliceView {
+        table: SliceTable::default(),
+        slices: Some(crate::clap_host::SamplerSlices {
+            slices: vec![slice(0.0, 0.5), slice(0.5, 0.9), slice(0.9, 1.0)],
+            ..Default::default()
+        }),
+        sample_secs: 2.0,
+        sample_bpm: 120.0,
+        play_start: 0.0,
+        play_end: 0.75,
+    };
+    let shown: Vec<usize> = view.shown().map(|(i, _)| i).collect();
+    assert_eq!(shown, [0, 1]);
+    assert_eq!(view.sounding(Some(0.6)), Some(1));
+    assert_eq!(view.sounding(Some(0.95)), None);
+    assert_eq!(view.sounding(None), None);
+}
+
+/// Computed and manual points draw as full-height lines in their two colours at their played
+/// starts (a tone's zero crossings pull those off the points), numbered in slice order; a
+/// point past Play End is not drawn; Playback draws none.
+#[test]
+fn manual_and_computed_points_draw_in_their_colours_at_their_played_starts_numbered_in_order() {
+    crate::settings::with_temp_config_home(|| {
+        // A quarter second, so the crossings' few frames are pixels.
+        let tone: Vec<f32> = (0..12_000)
+            .map(|i| (i as f32 / 48_000.0 * 317.3 * std::f32::consts::TAU).sin() * 0.5)
+            .collect();
+        let mut rig = Rig::new("lines", &tone);
+        rig.control("Sample Tempo").value.set(120.0);
+        rig.click_text("Slicer");
+        rig.edit(divisions(4));
+        rig.edit(|t| {
+            t.add_point(0.6);
+        });
+        let slices = rig.slices().slices;
+        let points: Vec<(f32, bool)> = slices
+            .iter()
+            .map(|s| (s.slice.start, s.slice.manual))
+            .collect();
+        assert_eq!(
+            points,
+            [(0.0, false), (0.25, false), (0.6, true), (0.75, false)]
+        );
+        let plot = waveform_frame(&rig.shapes);
+        let x_of = |frac: f32| plot.left() + frac * plot.width();
+        assert!(
+            slices
+                .iter()
+                .any(|s| (x_of(s.played_start) - x_of(s.slice.start)).abs() > 1.0),
+            "a crossing moved a start by more than a pixel: {slices:?}"
+        );
+        let colors = theme::palette();
+        for (i, s) in slices.iter().enumerate() {
+            let color = if s.slice.manual {
+                colors.slice_manual
+            } else {
+                colors.onset_tick
+            };
+            let x = x_of(s.played_start);
+            let lines = full_lines(&rig.shapes, plot, color);
+            assert!(
+                lines.iter().any(|l| (l - x).abs() < 0.25),
+                "slice {i} at {x}: {lines:?}"
+            );
+            let number = (i + 1).to_string();
+            let texts = texts_in(&rig.shapes, color);
+            let (_, rect) = texts
+                .iter()
+                .find(|(t, _)| *t == number)
+                .unwrap_or_else(|| panic!("no {number} in its colour: {texts:?}"));
+            assert!(
+                (rect.left() - x - 2.0).abs() < 0.5,
+                "{number} beside its line"
+            );
+            assert!(rect.top() > plot.top() && rect.bottom() < plot.center().y);
+        }
+        assert_eq!(full_lines(&rig.shapes, plot, colors.onset_tick).len(), 3);
+        assert_eq!(full_lines(&rig.shapes, plot, colors.slice_manual).len(), 1);
+
+        rig.control("Play End").value.set(0.7);
+        rig.idle();
+        let lines = full_lines(&rig.shapes, plot, colors.onset_tick);
+        assert_eq!(
+            lines.len(),
+            2,
+            "the point at 0.75 is past Play End: {lines:?}"
+        );
+        assert!(!texts_in(&rig.shapes, colors.onset_tick)
+            .iter()
+            .any(|(t, _)| t == "4"));
+
+        rig.click_text("Playback");
+        for color in [colors.onset_tick, colors.slice_manual] {
+            assert!(full_lines(&rig.shapes, plot, color).is_empty());
+            assert!(texts_in(&rig.shapes, color).is_empty());
+        }
+    });
+}
+
+/// In Onsets each onset is a mark on the plot's floor as tall as its strength, dimmed under
+/// Sensitivity by the table's rule; a Sensitivity change re-dims them from the same onsets;
+/// Divisions draws none.
+#[test]
+fn a_strength_mark_follows_its_strength_and_dims_under_sensitivity() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new(
+            "strength",
+            &clicks(&[(0.15, 0.9), (0.4, 0.05), (0.65, 0.01), (0.85, 0.002)]),
+        );
+        rig.control("Sample Tempo").value.set(120.0);
+        rig.click_text("Slicer");
+        assert_eq!(rig.table().method(), SliceMethod::Onsets);
+        let onsets = rig.wait_for_onsets();
+        let mut strengths: Vec<f32> = onsets.iter().map(|o| o.strength).collect();
+        strengths.sort_by(f32::total_cmp);
+        let (weakest, strongest) = (strengths[0], strengths[strengths.len() - 1]);
+        assert!(strongest - weakest > 0.1, "{onsets:?}");
+        let plot = waveform_frame(&rig.shapes);
+        let bright = theme::palette().onset_tick;
+        let dim = bright.gamma_multiply(slice_pane::BELOW_SENSITIVITY_DIM);
+        // The marks on the floor in either look: (x, height, dimmed).
+        let marks = |rig: &Rig| {
+            let mut marks = Vec::new();
+            for (color, dimmed) in [(bright, false), (dim, true)] {
+                for (x, top, bottom) in lines_in(&rig.shapes, color) {
+                    if (bottom - plot.bottom()).abs() < 0.5 && bottom - top < plot.height() - 0.5 {
+                        marks.push((x, bottom - top, dimmed));
+                    }
+                }
+            }
+            marks
+        };
+        // A threshold between the weakest and the strongest, at most the law's 0.5:
+        // (1 - s) * 0.5 = their midpoint.
+        let between = 1.0 - (weakest + strongest.min(0.5));
+        assert!(weakest < 0.5 && (0.0..1.0).contains(&between), "{onsets:?}");
+        for sensitivity in [between, 1.0] {
+            rig.edit(knobs(|k| k.sensitivity = sensitivity));
+            let drawn = marks(&rig);
+            assert_eq!(drawn.len(), onsets.len(), "{drawn:?}");
+            for o in &onsets {
+                let x = plot.left() + o.position * plot.width();
+                let (_, height, dimmed) = *drawn
+                    .iter()
+                    .find(|m| (m.0 - x).abs() < 0.25)
+                    .unwrap_or_else(|| panic!("no mark at {x}: {drawn:?}"));
+                let full = plot.height() * 0.25;
+                assert!(
+                    (height - o.strength * full).abs() < 0.25,
+                    "{height} for {o:?}"
+                );
+                let passes = sample_asset::passes_sensitivity(o.strength, sensitivity);
+                assert_eq!(dimmed, !passes, "{o:?} at sensitivity {sensitivity}");
+            }
+            if sensitivity == between {
+                assert!(drawn.iter().any(|m| m.2) && drawn.iter().any(|m| !m.2));
+            }
+        }
+        let cached = &rig.app.tracks[rig.idx].view.sampler_waveform_cache.onsets;
+        assert_eq!(
+            cached.as_ref(),
+            Some(&onsets),
+            "the same onsets, no new detection"
+        );
+
+        rig.edit(set_method(SliceMethod::Divisions));
+        assert!(marks(&rig).is_empty(), "no marks in Divisions");
+    });
+}
+
+/// The keys that hold a slice are tinted toward its colour, the rest plain; they follow
+/// White keys only and a base key change.
+#[test]
+fn the_keys_that_hold_a_slice_are_tinted_and_follow_white_keys_and_the_base_key() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("strip");
+        rig.edit(divisions(4));
+        let root = rig.control("Root Key").value.get().round() as u8;
+        let tint = theme::palette().onset_tick;
+        let check = |rig: &Rig| {
+            let keys: Vec<u8> = rig
+                .slices()
+                .slices
+                .iter()
+                .filter_map(|s| s.slice.key)
+                .collect();
+            assert_eq!(keys.len(), 4);
+            assert!(!keys.contains(&root), "{keys:?} against the root {root}");
+            for (note, fill) in strip_keys(&rig.shapes) {
+                if note == root {
+                    continue;
+                }
+                let plain = if is_black_key(note) {
+                    BLACK_KEY
+                } else {
+                    WHITE_KEY
+                };
+                let expected = if keys.contains(&note) {
+                    plain.lerp_to_gamma(tint, slice_pane::KEY_TINT)
+                } else {
+                    plain
+                };
+                assert_eq!(fill, expected, "key {note}, slices on {keys:?}");
+            }
+            keys
+        };
+        let chromatic = check(&rig);
+        assert!(chromatic.iter().any(|k| is_black_key(*k)), "{chromatic:?}");
+        rig.click_text("White keys only");
+        let white = check(&rig);
+        assert!(white.iter().all(|k| !is_black_key(*k)), "{white:?}");
+        rig.edit(|t| t.set_base_key(Some(72)));
+        assert_eq!(check(&rig)[0], 72);
+    });
+}
+
+/// The slice the playhead is in is lit, its region over the waveform and its key: a forward
+/// slice as its playhead runs right, a reversed one as its playhead runs left over its own
+/// region (the playhead extension maps the mirror back).
+#[test]
+fn the_lit_slice_follows_the_playhead_also_reversed() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("lit");
+        rig.edit(divisions(4));
+        let slices = rig.slices().slices;
+        rig.edit(|t| {
+            t.set_slice_reverse(&slices[1].slice, true);
+        });
+        let slices = rig.slices().slices;
+        assert!(slices[1].slice.reverse);
+        let plot = waveform_frame(&rig.shapes);
+        let x_of = |frac: f32| plot.left() + frac * plot.width();
+        // The reversed slice is manual now, so a fill in either colour counts.
+        let lit_fills = |rig: &Rig| {
+            let colors = theme::palette();
+            [colors.onset_tick, colors.slice_manual]
+                .into_iter()
+                .flat_map(|c| {
+                    fills_in(
+                        &rig.shapes,
+                        plot,
+                        c.gamma_multiply(slice_pane::SOUNDING_FILL),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        // The playhead the panel draws and the one lit region: both inside slice `i`, its
+        // key lit on the strip.
+        let lit_at = |rig: &mut Rig, i: usize| -> f32 {
+            rig.render(6);
+            rig.idle();
+            let playhead = rig.app.tracks[rig.idx]
+                .track
+                .sampler_playhead()
+                .expect("a voice");
+            let color = slice_pane::slice_color(&slices[i].slice);
+            let fills = fills_in(
+                &rig.shapes,
+                plot,
+                color.gamma_multiply(slice_pane::SOUNDING_FILL),
+            );
+            assert_eq!(fills.len(), 1, "one lit slice: {fills:?}");
+            let s = &slices[i];
+            assert!((fills[0].left() - x_of(s.played_start)).abs() < 0.25);
+            assert!((fills[0].right() - x_of(s.slice.end)).abs() < 0.25);
+            let x = x_of(playhead);
+            let heads = lines_in(&rig.shapes, theme::palette().playhead);
+            assert!(heads.iter().any(|h| (h.0 - x).abs() < 0.25), "{heads:?}");
+            assert!(
+                fills[0].left() <= x && x <= fills[0].right(),
+                "{x} in {:?}",
+                fills[0]
+            );
+            let key = s.slice.key.unwrap();
+            let plain = if is_black_key(key) {
+                BLACK_KEY
+            } else {
+                WHITE_KEY
+            };
+            assert_eq!(
+                strip_keys(&rig.shapes)[&key],
+                plain.lerp_to_gamma(color, slice_pane::SOUNDING_KEY_TINT)
+            );
+            playhead
+        };
+        let track = rig.app.tracks[rig.idx].track.clone();
+        let quiet = |rig: &mut Rig| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while track.sampler_playhead().is_some() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the voice never ended"
+                );
+                rig.render(16);
+            }
+            rig.idle();
+        };
+
+        track.note_on(slices[2].slice.key.unwrap(), 127);
+        let (a, b) = (lit_at(&mut rig, 2), lit_at(&mut rig, 2));
+        assert!(b > a, "forward: {a} then {b}");
+        track.note_off(slices[2].slice.key.unwrap());
+        quiet(&mut rig);
+
+        // The mirror comes with the Slicer's build on the worker; a reversed slice plays
+        // forward until it is installed.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let key = slices[1].slice.key.unwrap();
+            track.note_on(key, 127);
+            let (a, b) = (lit_at(&mut rig, 1), lit_at(&mut rig, 1));
+            track.note_off(key);
+            quiet(&mut rig);
+            if b < a {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never played backwards"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            lit_fills(&rig).is_empty(),
+            "nothing lit once the voice is gone"
+        );
+    });
+}
+
+/// With slice lines on the plot, Play Start and Play End drag as before: the first slice's
+/// line on Play Start does not take its drag.
+#[test]
+fn play_start_and_play_end_still_drag_with_slice_lines_on_screen() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("markers");
+        rig.edit(divisions(4));
+        let plot = waveform_frame(&rig.shapes);
+        let lines = full_lines(&rig.shapes, plot, theme::palette().onset_tick);
+        assert!(
+            lines.iter().any(|x| (x - plot.left()).abs() < 0.5),
+            "{lines:?}"
+        );
+        rig.drag(
+            marker_at_height(&rig.shapes, 0.0, 0.25),
+            egui::vec2(60.0, 0.0),
+        );
+        let start = rig.control("Play Start").value.get();
+        assert!(start > 0.05 && start < 0.2, "{start}");
+        rig.drag(
+            marker_at_height(&rig.shapes, 1.0, 0.25) - egui::vec2(8.0, 0.0),
+            egui::vec2(-60.0, 0.0),
+        );
+        assert!(rig.control("Play End").value.get() < 0.95);
+    });
+}
+
+/// With slices drawn the waveform and the strip keep their place in both modes, and in
+/// Slicer mode with nothing sounding the panel asks for no repaint.
+#[test]
+fn slices_on_screen_keep_the_panels_size_and_ask_no_repaint_while_silent() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("size", &clicks(&[(0.2, 0.9), (0.6, 0.5)]));
+        rig.control("Sample Tempo").value.set(120.0);
+        rig.wait_for_onsets();
+        let place = |rig: &Rig| {
+            let keys = strip_keys(&rig.shapes).len();
+            (
+                waveform_frame(&rig.shapes),
+                rig.at("Browse for Sample"),
+                keys,
+                rig.at("C2"),
+            )
+        };
+        let playback = place(&rig);
+        rig.click_text("Slicer");
+        rig.edit(divisions(8));
+        assert!(!full_lines(&rig.shapes, playback.0, theme::palette().onset_tick).is_empty());
+        assert_eq!(place(&rig), playback);
+        rig.idle();
+        assert!(
+            rig.repaint_delay > std::time::Duration::from_secs(1),
+            "{:?}",
+            rig.repaint_delay
+        );
     });
 }
