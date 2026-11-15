@@ -1072,20 +1072,9 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
                     crate::parameters::apply_user_edit(tempo, (current * 2.0).clamp(min, max));
                 }
             });
-            // Fixed width, so a longer count never resizes the pane.
-            let bars_w = text_width(ui, "000.00", egui::TextStyle::Body);
-            let bars = sample_bars(p.region_secs(), tempo.value.get(), p.quarters_per_bar);
             ui.horizontal(|ui| {
                 ui.label("Bars");
-                ui.allocate_ui_with_layout(
-                    egui::vec2(bars_w, ui.spacing().interact_size.y),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        if let Some(bars) = bars {
-                            ui.label(format_bars(bars));
-                        }
-                    },
-                );
+                bars_field(ui, p, tempo);
                 // What Stretch does now: the sample's length times this. The
                 // render starts on its own when Stretch or a tempo changes.
                 if on {
@@ -1583,6 +1572,56 @@ fn stretch_note(sample_bpm: f32, song_bpm: f32) -> (String, String) {
             ),
         )
     }
+}
+
+/// The Bars field: the play region's length in bars at the Sample Tempo (B27). A value
+/// sets the tempo that makes the region that many bars, refused when that tempo is out of the
+/// param's range; a right-click puts back the tempo a fresh load gives the file. Inactive
+/// while the region is empty (and, as the whole pane, while Stretch is off).
+fn bars_field(ui: &mut egui::Ui, p: &Panes, tempo: &effects::EffectControl) {
+    let region_secs = p.region_secs();
+    let bars = sample_bars(region_secs, tempo.value.get(), p.quarters_per_bar);
+    let set_tempo = |bpm: f64| {
+        let bpm = bpm as f32;
+        if (tempo.min()..=tempo.max()).contains(&bpm) {
+            crate::parameters::apply_user_edit(tempo, bpm);
+        }
+    };
+    // Fixed width, so a longer count never resizes the pane.
+    let width = text_width(ui, "000.00", egui::TextStyle::Body);
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size.x = width;
+            super::widgets::derived_drag_value(
+                ui,
+                bars.unwrap_or(0.0),
+                bars.is_some(),
+                1.0,
+                |drag| {
+                    drag.speed(0.05)
+                        .custom_formatter(|bars, _| format_bars(bars))
+                },
+                |bars| {
+                    let quarters = bars * p.quarters_per_bar;
+                    set_tempo(crate::time::bpm_spanning(quarters, f64::from(region_secs)));
+                },
+            )
+        })
+        .inner;
+    if bars.is_some() && response.secondary_clicked() {
+        let path = p.handle.sample_path.lock_ignore_poison().clone();
+        let bpm = crate::app_samples::load_tempo_of(
+            path.as_deref(),
+            f64::from(region_secs),
+            f64::from(p.song_bpm),
+            p.quarters_per_bar,
+        );
+        crate::parameters::apply_user_edit(tempo, (bpm as f32).clamp(tempo.min(), tempo.max()));
+    }
+    response.on_hover_text(
+        "Bars: the play region's length at the Sample Tempo (drag for whole bars, type any \
+         length; right-click: the tempo the file loaded with)",
+    );
 }
 
 fn grid_tempo(stretching: bool, sample_bpm: f32, song_bpm: f32) -> f32 {
@@ -2958,6 +2997,173 @@ mod panel_tests {
 
     /// `measure_panel_size` is the drawn panel's size, which no toggle or
     /// sample changes.
+    /// A loaded sample of `secs`, the Sample Tempo at `bpm`, Stretch on (off, the pane is
+    /// inactive): the Bars field's rig.
+    fn bars_rig(secs: f32, bpm: f32) -> Harness {
+        let mut h = Harness::loaded();
+        let frames = (48_000.0 * secs) as usize;
+        let samples = (0..frames * 2)
+            .map(|i| (i as f32 * 0.01).sin() * 0.5)
+            .collect();
+        h.cache.asset = Some(sample_asset::SampleAsset::new(2, 48_000, samples));
+        h.set("Sample Tempo", bpm);
+        h.set("Stretch", 1.0);
+        h
+    }
+
+    /// The Bars field: just right of its label.
+    fn bars_pos(h: &mut Harness) -> egui::Pos2 {
+        text(&h.shapes(), "Bars").right_center() + egui::vec2(10.0, 0.0)
+    }
+
+    fn bars_now(h: &Harness, secs: f32) -> f64 {
+        sample_bars(secs, h.get("Sample Tempo"), 4.0).unwrap()
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        [true, false]
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .to_vec()
+    }
+
+    /// Clicks the Bars field, clears it and types `typed`, then Enter.
+    fn type_bars(h: &mut Harness, typed: &str) {
+        let at = bars_pos(h);
+        h.click(at);
+        for _ in 0..8 {
+            h.run(key(egui::Key::Backspace));
+        }
+        h.run(vec![egui::Event::Text(typed.to_string())]);
+        h.run(key(egui::Key::Enter));
+        h.run(Vec::new());
+    }
+
+    #[test]
+    fn a_drag_on_bars_from_1_97_lands_on_2_bars_as_one_undo_step() {
+        use crate::param_undo::{GestureInput, ParamUndo};
+        // Four seconds of 4/4 at 118.2 BPM is 1.97 bars.
+        let mut h = bars_rig(4.0, 118.2);
+        assert!((bars_now(&h, 4.0) - 1.97).abs() < 1e-4);
+        assert!(
+            find_text(&h.shapes(), "1.97").is_some(),
+            "the true value shows"
+        );
+        let controls = h.handle.controls.clone();
+        let mut undo = ParamUndo::default();
+        undo.bind(&controls);
+        let from = bars_pos(&mut h);
+        let mut frames = vec![
+            (vec![egui::Event::PointerMoved(from)], false),
+            (vec![button(from, true)], true),
+        ];
+        for step in 1..=4 {
+            let at = from + egui::vec2(2.5 * step as f32, 0.0);
+            frames.push((vec![egui::Event::PointerMoved(at)], true));
+        }
+        frames.push((vec![button(from + egui::vec2(10.0, 0.0), false)], false));
+        frames.push((Vec::new(), false));
+        for (events, pointer_down) in frames {
+            let now = h.time;
+            undo.frame(
+                &controls,
+                GestureInput {
+                    pointer_down,
+                    now,
+                    ..Default::default()
+                },
+                || {
+                    h.run(events);
+                },
+            );
+        }
+        assert!((h.get("Sample Tempo") - 120.0).abs() < 1e-3);
+        assert!(
+            (bars_now(&h, 4.0) - 2.0).abs() < 1e-6,
+            "the region is two bars"
+        );
+        assert_eq!(undo.pushed(), 1);
+        assert!(undo.undo(&controls, None));
+        assert!((h.get("Sample Tempo") - 118.2).abs() < 1e-3);
+    }
+
+    #[test]
+    fn typing_half_a_bar_sets_the_tempo_that_makes_the_region_two_beats() {
+        // One second at 240 BPM is one bar; half a bar is 120 BPM.
+        let mut h = bars_rig(1.0, 240.0);
+        type_bars(&mut h, "0.5");
+        assert!((h.get("Sample Tempo") - 120.0).abs() < 1e-3);
+        assert!((bars_now(&h, 1.0) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bars_value_whose_tempo_is_out_of_range_is_refused() {
+        // One second at 120 BPM is half a bar: ten bars would need 2400 BPM, a tenth 24.
+        for typed in ["10", "0.1", "0", "-1"] {
+            let mut h = bars_rig(1.0, 120.0);
+            type_bars(&mut h, typed);
+            assert_eq!(h.get("Sample Tempo"), 120.0, "{typed}");
+            assert!(
+                find_text(&h.shapes(), "0.5").is_some(),
+                "{typed}: the old value shows"
+            );
+        }
+    }
+
+    #[test]
+    fn right_clicking_bars_puts_back_the_load_tempo_acid_first() {
+        use crate::app_samples::wav_meta_tests::wav_with_acid;
+        let acid = wav_with_acid("bars_acid", 2.4, Some(90.0));
+        let plain = wav_with_acid("bars_plain", 2.4, None);
+        let mut found = Vec::new();
+        for path in [&acid, &plain] {
+            // 2.4 s estimates 100 BPM at the song's 120 (one bar); the ACID file says 90.
+            let mut h = bars_rig(2.4, 150.0);
+            *h.handle.sample_path.lock_ignore_poison() = Some(path.clone());
+            let at = bars_pos(&mut h);
+            h.run(vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                h.run(vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            found.push(h.get("Sample Tempo"));
+        }
+        std::fs::remove_file(&acid).ok();
+        std::fs::remove_file(&plain).ok();
+        assert_eq!(found[0], 90.0, "the ACID tempo first");
+        assert!(
+            (found[1] - 100.0).abs() < 0.01,
+            "else the estimate: {}",
+            found[1]
+        );
+    }
+
+    #[test]
+    fn bars_is_inactive_with_stretch_off_or_without_a_play_region() {
+        let mut off = bars_rig(1.0, 120.0);
+        off.set("Stretch", 0.0);
+        type_bars(&mut off, "1");
+        assert_eq!(off.get("Sample Tempo"), 120.0, "Stretch off: inert");
+        let mut empty = bars_rig(1.0, 120.0);
+        empty.set("Play End", empty.get("Play Start"));
+        type_bars(&mut empty, "1");
+        assert_eq!(empty.get("Sample Tempo"), 120.0, "no play region: inert");
+        let mut none = Harness::new();
+        none.set("Stretch", 1.0);
+        let at = bars_pos(&mut none);
+        none.drag(at, egui::vec2(40.0, 0.0));
+        assert_eq!(none.get("Sample Tempo"), 120.0, "no sample: inert");
+    }
+
     #[test]
     fn the_measured_size_is_the_drawn_size_in_every_state() {
         use crate::ui::panel_probe::{probe_frame, MEASURED_SIZE_SAFETY_MARGIN};

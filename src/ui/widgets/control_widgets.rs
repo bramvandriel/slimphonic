@@ -1,7 +1,8 @@
 //! Widgets bound to one plugin param: choice pills and pill rows, on/off
-//! pills, a note selector and a drag value. Each reads the
-//! param, draws, and writes a click through `parameters::apply_user_edit`,
-//! so every panel's toggle latches automation the same way.
+//! pills, a note selector and a drag value, plus a drag value for a value
+//! derived from params. Each reads the param, draws, and writes a click
+//! through `parameters::apply_user_edit`, so every panel's toggle latches
+//! automation the same way.
 
 use eframe::egui;
 
@@ -172,5 +173,33 @@ pub(crate) fn control_drag_value(
         ui.add(configure(egui::DragValue::new(&mut value)))
     });
     commit_control_edit(ctrl, &response, before, value);
+    response
+}
+
+/// A value derived from params, not one itself (the Sampler's Bars), as an
+/// `egui::DragValue` shaped by `configure`, active or inactive as
+/// [`control_drag_value`]. A drag lands on whole multiples of `drag_step`; a
+/// typed value is taken as typed. `set` gets the user's value and writes the
+/// params it derives from (through `parameters::apply_user_edit`, so a
+/// gesture is one undo step) or refuses it: the field reads the old value
+/// again on the next frame.
+pub(crate) fn derived_drag_value(
+    ui: &mut egui::Ui,
+    value: f64,
+    enabled: bool,
+    drag_step: f64,
+    configure: impl FnOnce(egui::DragValue<'_>) -> egui::DragValue<'_>,
+    set: impl FnOnce(f64),
+) -> egui::Response {
+    let mut edited = value;
+    let response = super::widget_state_scope(ui, super::WidgetState::active_if(enabled), |ui| {
+        ui.add(configure(egui::DragValue::new(&mut edited)))
+    });
+    if response.dragged() {
+        edited = (edited / drag_step).round() * drag_step;
+    }
+    if response.changed() && edited != value {
+        set(edited);
+    }
     response
 }

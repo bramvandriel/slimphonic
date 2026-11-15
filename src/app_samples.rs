@@ -942,11 +942,8 @@ fn apply_wav_meta(
     applied
 }
 
-/// Sets the Sampler's Sample Tempo for a fresh drop: the ACID chunk's tempo
-/// when it has one and the file is not a one-shot (returned, for the Status
-/// bar), else what `tempo_estimate` makes of the play region at the song's
-/// tempo and meter (a long recording or no estimate: the song's tempo, so
-/// Stretch does nothing until the user says otherwise).
+/// Sets the Sampler's Sample Tempo for a fresh drop to `load_tempo`'s, and returns it when
+/// it is the file's own (for the Status bar).
 fn set_sample_tempo(
     controls: &[crate::effects::EffectControl],
     meta: Option<&wav_meta::WavMeta>,
@@ -955,26 +952,42 @@ fn set_sample_tempo(
     beats_per_bar: f64,
 ) -> Option<f64> {
     use crate::effects::find_control;
-    use crate::parameters::apply_user_edit;
-    let set = |bpm: f64| {
-        if let Some(control) = find_control(controls, "Sample Tempo") {
-            apply_user_edit(control, bpm as f32);
-        }
-    };
     let value =
         |name: &str, default: f32| find_control(controls, name).map_or(default, |c| c.value.get());
     let play = f64::from((value("Play End", 1.0) - value("Play Start", 0.0)).clamp(0.0, 1.0));
     let region_secs = frames as f64 / f64::from(rate.max(1)) * play;
-    match sample_tempo_from_meta(meta, region_secs, song_bpm, beats_per_bar) {
-        Some((bpm, from_file)) => {
-            set(f64::from(bpm));
-            from_file.then_some(f64::from(bpm))
-        }
-        None => {
-            set(song_bpm);
-            None
-        }
+    let (bpm, from_file) = load_tempo(meta, region_secs, song_bpm, beats_per_bar);
+    if let Some(control) = find_control(controls, "Sample Tempo") {
+        crate::parameters::apply_user_edit(control, bpm as f32);
     }
+    from_file.then_some(bpm)
+}
+
+/// The Sample Tempo a fresh load gives a sample whose play region lasts `region_secs`:
+/// `sample_tempo_from_meta`'s, else the song's tempo, so Stretch does nothing until the user
+/// says otherwise. The flag is true for the file's own (ACID) tempo.
+fn load_tempo(
+    meta: Option<&wav_meta::WavMeta>,
+    region_secs: f64,
+    song_bpm: f64,
+    beats_per_bar: f64,
+) -> (f64, bool) {
+    sample_tempo_from_meta(meta, region_secs, song_bpm, beats_per_bar)
+        .map_or((song_bpm, false), |(bpm, from_file)| {
+            (f64::from(bpm), from_file)
+        })
+}
+
+/// `load_tempo` for the sample file at `path` (none: the song's tempo), which the Sampler's
+/// Bars field puts back on a right-click.
+pub(crate) fn load_tempo_of(
+    path: Option<&Path>,
+    region_secs: f64,
+    song_bpm: f64,
+    beats_per_bar: f64,
+) -> f64 {
+    let meta = path.and_then(|path| read_wav_meta(path).ok().flatten());
+    load_tempo(meta.as_ref(), region_secs, song_bpm, beats_per_bar).0
 }
 
 /// A sample's tempo: the ACID chunk's when it has one and the file is not a one-shot,
@@ -1718,7 +1731,7 @@ mod playback_tests;
 mod rename_undo_tests;
 
 #[cfg(test)]
-mod wav_meta_tests {
+pub(crate) mod wav_meta_tests {
     use super::*;
     use eframe::egui;
 
@@ -1836,7 +1849,11 @@ mod wav_meta_tests {
 
     /// A mono float WAV of `secs` at 48 kHz, plus an `acid` chunk when
     /// `acid_tempo` is given.
-    fn wav_with_acid(name: &str, secs: f32, acid_tempo: Option<f32>) -> std::path::PathBuf {
+    pub(crate) fn wav_with_acid(
+        name: &str,
+        secs: f32,
+        acid_tempo: Option<f32>,
+    ) -> std::path::PathBuf {
         let path =
             std::env::temp_dir().join(format!("slimphonic_test_{name}_{}.wav", std::process::id()));
         let samples: Vec<f32> = (0..(48_000.0 * secs) as usize)
@@ -1929,6 +1946,27 @@ mod wav_meta_tests {
         std::fs::remove_file(&wav).ok();
         // The ACID chunk still reads; the format chunk is reported, not indexed.
         assert_eq!(tempo, Some(100.0));
+    }
+
+    /// The tempo a fresh load gives a file, which the Sampler's Bars field puts back: the
+    /// ACID tempo first, else the estimate over the region, else the song's tempo.
+    #[test]
+    fn the_load_tempo_is_the_acid_tempo_then_the_estimate_then_the_songs() {
+        let acid = wav_with_acid("load_tempo_acid", 2.4, Some(90.0));
+        let plain = wav_with_acid("load_tempo_plain", 2.4, None);
+        let of = |path: Option<&Path>, secs| load_tempo_of(path, secs, 120.0, 4.0);
+        let found = [
+            of(Some(&acid), 2.4),
+            of(Some(&plain), 2.4),
+            of(None, 2.4),
+            of(Some(&plain), 600.0),
+        ];
+        std::fs::remove_file(&acid).ok();
+        std::fs::remove_file(&plain).ok();
+        assert_eq!(found[0], 90.0, "the file's own tempo, not the estimate");
+        assert!((found[1] - 100.0).abs() < 0.01, "{}", found[1]);
+        assert!((found[2] - 100.0).abs() < 0.01, "no file: the estimate");
+        assert_eq!(found[3], 120.0, "a long recording: the song's tempo");
     }
 
     #[test]
