@@ -28,7 +28,7 @@ effort/impact estimate (format below). Nothing is changed until he picks items, 
 - The next wave starts only on Bram's word.
 - The only file the review writes is the counting table (below).
 
-## The three shapes to look for
+## The four shapes to look for
 
 1. **The same question, answered in several ways.**
    - Look for a behaviour gated by a role flag or an exception: `&& !x.is_y()`, an
@@ -63,6 +63,35 @@ effort/impact estimate (format below). Nothing is changed until he picks items, 
    - Each resource that does these steps differently is a candidate, and so is each one that
      forgets a step.
 
+4. **A concept that has no home.** The first three shapes are found by looking for something
+   written more than once. This one is an absence: the code is not duplicated, it reuses what
+   exists, and a concept still has no single place that owns it. Reading for duplication
+   passes it every time. Look for:
+   - **A closed set that exists only in its uses.** Its members appear as literals inside
+     conditions (a list of names, numbers, ids or variants written into a predicate), so the
+     code can ask "is this one of them?" but nothing can list them, show them to the user or
+     hand them to another part. The fix is one type with one table.
+   - **A category that exists only as the leftover.** A classification whose answers are a
+     few named cases plus "other" (`_ =>`, `else`, `None`, an `Other` variant), while some
+     feature elsewhere treats a member of "other" as a thing of its own. That member is a
+     missing case, and every caller of the classification is wrong about it without knowing.
+   - **Shared knowledge that lives with its first user.** A helper several areas depend on,
+     still sitting in the file of the feature that needed it first, so its other callers
+     reach across layers and the next caller writes its own because it does not look there.
+   - **Two descriptions of one fact that nothing keeps equal.** A list of what is accepted
+     beside the code that actually accepts it; a table of names beside the match that
+     handles them. They agree today by care alone.
+   - **The same kind of comparison done by different rules.** Two checks over one domain
+     that differ in a detail nobody chose (case, trimming, rounding, inclusive or exclusive
+     bounds): the sign that each was written alone.
+
+   Precedent (2026-11-16): file kinds. Audio and MIDI files each had one predicate with many
+   callers, which read as good reuse; kit files had a private, case-sensitive check in the
+   Drum Kit; a dropped file was "audio, MIDI or other"; the audio extensions were an inline
+   list beside a decoder with its own idea of what it reads. No review flagged it. It
+   surfaced when Bram dropped an `.sfz` on a plugin window and the app tried to decode it as
+   a sample.
+
 Plus one lens that is not about re-use: **comprehension.** Flag:
 - one concept with several names (take and recording, slot and plugin, channel and track);
 - a protocol that exists only as booleans and comments, not as a named state enum;
@@ -93,6 +122,17 @@ remembered. Many remembered places means the concept is scattered. Concepts to t
   field.
 - **UI:** a widget kind, a panel, a context-menu entry shared by kinds, a way of telling the user
   something.
+
+### The enumeration test and the home test
+
+Two questions for every concept the area knows, cheap to ask and aimed at the fourth shape:
+- **Can the code list it?** Name the set (the kinds of file the app opens, the reasons a
+  stream is rebuilt, the gestures a lane takes, the units a knob shows). If the only way to
+  learn its members is to read the conditions that test for them, the set has no home.
+- **Does it live where its callers would look?** For each helper with callers in more than one
+  area, name the file it is in. If that file belongs to one of the callers rather than to the
+  concept, it is a candidate; so is a classification whose "everything else" answer is being
+  told apart again somewhere downstream.
 
 ### Behaviour tables
 
@@ -133,6 +173,15 @@ Patterns:
 - **Repeated variant lists:** `(\w+Kind|\w+Format|\w+Window)::\w+ \| (\w+Kind|\w+Format|\w+Window)::`.
   This catches `matches!` and match arms alike. Flag the same set of variants in more than one
   file.
+- **Sets written into conditions** (the fourth shape):
+  - literals tested in a predicate: `\[("[^"]+", *){2,}` and `matches!\([^,]+, *"[^"]+" *\|`,
+    and `Some\("[^"]+"\) *\|`; keep those inside a function whose name asks a question
+    (`is_`, `supports_`, `accepts_`, `kind_of`);
+  - classifications with a leftover: enums with an `Other`/`Unknown`/`None`-like variant,
+    each with the places that match on it; flag a variant list that some other file
+    extends with a check of its own;
+  - one domain compared two ways: `eq_ignore_ascii_case` in one file and `==` in another on
+    the same kind of value (extensions, names, ids), `trim()` on one side only.
 - **Single-kind fields:** fields of `Track` (`main.rs`) or of any other struct that are only
   meaningful for one kind (read under a kind check everywhere they are read).
 - **Real-time patterns:**
@@ -211,7 +260,7 @@ Use the `Agent` tool with a fresh general-purpose agent: never a fork, and never
 the code. The brief holds:
 - the area and its files;
 - the counting pass's rows for that area;
-- the three shapes and the comprehension lens;
+- the four shapes and the comprehension lens;
 - the extension tests and tables that apply to the area;
 - the real-time rule below, if the area is on the audio path;
 - the evidence format below;
@@ -220,12 +269,13 @@ the code. The brief holds:
 - "under 600 words plus the findings".
 
 Ask "where does the code answer the same question, run the same back-and-forth, or manage the
-same lifecycle in more than one way?" Do not ask "find duplication": that question yields
-copy-paste lists, not missing abstractions.
+same lifecycle in more than one way?" and "which concept here has no single place that owns
+it?" Do not ask "find duplication": that question yields copy-paste lists, not missing
+abstractions, and it passes a concept that is reused but homeless.
 
 ## Evidence format (per finding)
 
-- **What:** one sentence naming the shape (question / back-and-forth / lifecycle /
+- **What:** one sentence naming the shape (question / back-and-forth / lifecycle / no home /
   comprehension).
 - **Where:** every site as `file:line`, and the count.
 - **Leaks or bugs it explains:** concrete, with a scenario; or "none".
