@@ -107,6 +107,12 @@ conversation, not ad hoc descriptions like "the left panel":
   and its Enter adds a row only when an arrow chose it since the text last changed and since the box
   gained focus (`BrowserFilters::chosen_from_box`); otherwise Enter applies the query at once and the
   box keeps the keyboard. Editing a Filter box's text clears that tab's selection.
+  Every Browser row that is a folder on disk (a sample library's heading and its folders, an
+  Online libraries service row, a folder of the Clips tab's `.mid` browser) has "Open Folder" in
+  its right-click menu (`open_folder_entry`): the system's file manager shows it
+  (`web_catalog::tools::show_folder`: `xdg-open`, not egui's `open_url`, whose `webbrowser` would
+  hand a `file://` folder to the web browser); inactive while the folder does not exist, a failure
+  to start the opener a Status bar line. The plugin tabs' groups are categories, not folders.
   A From web row whose plugin is installed (an update waiting) drags onto a track like
   Instruments/Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,
   plugins, grouped }` per section, `Grouping { labels, group_of }` per tab (Effects: CLAP

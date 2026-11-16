@@ -34,7 +34,7 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | `src/web_catalog/probe_tests.rs` | Test-only: `probe.rs` (no `//!` head). |
 | `src/web_catalog/refresh.rs` | The signed catalogue refresh: fetch `linux.json` + `.minisig`, verify against Bram's key, validate, cache, re-verify the cache at start. |
 | `src/web_catalog/refresh_tests.rs` | Test-only: `refresh.rs` against a fake `curl` and fixtures signed once by a throwaway key (`testdata/catalog_refresh/`). |
-| `src/web_catalog/tools.rs` | The one place that spawns external programs (`curl`, `tar`, `unzip`, `ar`, `7z`), every argument and output bounded; also the long-lived web child and the sandbox's plugin host child (`spawn_plugin_host`). |
+| `src/web_catalog/tools.rs` | The one place that spawns external programs (`curl`, `tar`, `unzip`, `ar`, `7z`), every argument and output bounded; also the long-lived web child, the sandbox's plugin host child (`spawn_plugin_host`) and the file manager showing a folder (`show_folder`, never waited for). |
 | `src/web_catalog/tools_tests.rs` | Test-only: `tools.rs` argv, validation, parsers and `run()` against fake tools and real archives. |
 | `src/web_catalog/worker.rs` | The thread installs and uninstalls run on: requests in, replies out, no app state; no egui. |
 

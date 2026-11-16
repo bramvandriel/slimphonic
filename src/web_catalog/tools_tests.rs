@@ -1084,3 +1084,15 @@ fn candidate_names_for_the_three_systems() {
         ["7z.exe", "7z.cmd", "7z.bat"]
     );
 }
+
+#[test]
+fn a_folder_opens_in_each_systems_file_manager() {
+    assert_eq!(file_manager_program(Os::Linux), "xdg-open");
+    assert_eq!(file_manager_program(Os::MacOs), "open");
+    assert_eq!(file_manager_program(Os::Windows), "explorer");
+    assert_eq!(Tool::FileManager.program(), "xdg-open");
+    assert!(
+        !Tool::ALL.contains(&Tool::FileManager),
+        "not a catalogue tool"
+    );
+}

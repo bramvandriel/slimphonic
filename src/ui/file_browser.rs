@@ -499,6 +499,30 @@ fn rename_hint() -> String {
     crate::controls::current().describe(crate::controls::Intention::Rename)
 }
 
+/// The entry every Browser folder row's right-click menu has.
+pub(crate) const OPEN_FOLDER_ENTRY: &str = "Open Folder";
+
+/// A folder row's "Open Folder" menu entry: shows `dir` in the system's file manager
+/// (`tools::show_folder`), a failure on the Status bar. Inactive while the folder does not
+/// exist (gone, or an online library with nothing downloaded yet).
+pub(in crate::ui) fn open_folder_entry(
+    ui: &mut egui::Ui,
+    dir: &Path,
+    status: &mut crate::app_state::StatusLine,
+) {
+    // not a pill: menu entry
+    let entry = ui
+        .add_enabled(dir.is_dir(), egui::Button::new(OPEN_FOLDER_ENTRY))
+        .on_hover_text("Show this folder in your file manager")
+        .on_disabled_hover_text("This folder does not exist (yet).");
+    if entry.clicked() {
+        if let Err(e) = crate::web_catalog::tools::show_folder(dir) {
+            status.error(format!("Could not open {}: {e}.", dir.display()));
+        }
+        ui.close();
+    }
+}
+
 #[cfg(test)]
 mod clips_tab_tests;
 
@@ -510,6 +534,9 @@ mod file_browser_tests;
 
 #[cfg(test)]
 mod navigation_tests;
+
+#[cfg(test)]
+mod open_folder_tests;
 
 #[cfg(test)]
 mod pickers_tests;

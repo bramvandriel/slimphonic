@@ -243,6 +243,9 @@ impl SlimphonicApp {
                         self.midi_browser.current_dir = dir.clone();
                         *select = Some(dir.clone());
                     }
+                    response.context_menu_until_closed(|ui| {
+                        open_folder_entry(ui, dir, &mut self.status);
+                    });
                 }
                 if dirs.is_empty() && files.is_empty() {
                     ui.weak("Nothing here.");

@@ -21,6 +21,8 @@
 //!
 //! A third, `spawn_plugin_host`, starts the sandbox's plugin host child (our own binary, a
 //! socket as its fd 0, the shared memory sent over it, the environment inherited).
+//!
+//! A fourth, `show_folder`, hands a folder to the system's file manager and does not wait.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -78,6 +80,8 @@ pub(crate) enum Tool {
     Pkexec,
     /// This executable, re-run as the plugin probe child. Not in `ALL`: it is always present.
     SelfExe,
+    /// The desktop's opener, which shows a folder in the file manager. Not in `ALL`.
+    FileManager,
 }
 
 impl Tool {
@@ -92,7 +96,18 @@ impl Tool {
             Tool::SevenZ => "7z",
             Tool::Pkexec => "pkexec",
             Tool::SelfExe => "slimphonic",
+            Tool::FileManager => file_manager_program(Os::CURRENT),
         }
+    }
+}
+
+/// The program that opens a folder in the user's file manager. Not egui's `open_url`: its
+/// `webbrowser` hands a `file://` folder to the web browser, not the file manager.
+pub(crate) fn file_manager_program(os: Os) -> &'static str {
+    match os {
+        Os::Linux => "xdg-open",
+        Os::MacOs => "open",
+        Os::Windows => "explorer",
     }
 }
 
@@ -1165,6 +1180,41 @@ pub(crate) fn spawn_inheriting(program: &Path, args: &[OsString]) -> std::io::Re
     cmd.args(args);
     crate::platform::process::in_own_process_group(&mut cmd);
     cmd.spawn()
+}
+
+/// Shows `dir` in the system's file manager. The opener may live as long as the window it
+/// opens, so it is not waited for here: a thread of its own reaps it. Stdio is `/dev/null`,
+/// the environment inherited (the opener needs the user's display and session bus).
+#[cfg(not(test))]
+pub(crate) fn show_folder(dir: &Path) -> Result<(), ToolError> {
+    let program = which(Tool::FileManager).ok_or(ToolError::NotFound(Tool::FileManager))?;
+    let mut cmd = Command::new(program);
+    cmd.arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = spawn_retrying(&mut cmd)?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// Tests never open a window: the folder is recorded on this thread instead
+/// (`take_shown_folders`).
+#[cfg(test)]
+pub(crate) fn show_folder(dir: &Path) -> Result<(), ToolError> {
+    SHOWN_FOLDERS.with(|shown| shown.borrow_mut().push(dir.to_path_buf()));
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static SHOWN_FOLDERS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The folders `show_folder` was asked for on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn take_shown_folders() -> Vec<PathBuf> {
+    SHOWN_FOLDERS.with(|shown| std::mem::take(&mut *shown.borrow_mut()))
 }
 
 /// A plugin host child (`plugin_sandbox/`): our own binary running one hosted plugin. Dropping

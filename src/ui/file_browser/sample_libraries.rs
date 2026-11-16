@@ -387,6 +387,7 @@ impl SlimphonicApp {
                             .start(child.clone(), name.clone());
                         ui.close();
                     }
+                    open_folder_entry(ui, child, &mut self.status);
                 });
                 response
             });

@@ -11,9 +11,10 @@ use super::effects_ui::{
     draw_native_gui_or_fallback, plugin_wrapper_builder, wrapper_bar_panel, wrapper_bar_strip,
     PluginGuiAccess, WRAPPER_BAR_GAP,
 };
+use super::file_browser::open_folder_entry;
 use super::widgets::{
     back_forward_pair, checkbox_ui, flat_field, pill_button, pill_button_enabled, pill_toggle,
-    widget_state_scope_why, WidgetState,
+    widget_state_scope_why, MenuUntilClosedExt, WidgetState,
 };
 use super::wrapper_overlay::{hover_text, BarLayer};
 use crate::app_online_libraries::{tilde, OnlineLibraries};
@@ -727,6 +728,9 @@ impl crate::SlimphonicApp {
                             tilde(&folder)
                         ),
                     };
+                    header.inner.context_menu_until_closed(|ui| {
+                        open_folder_entry(ui, &folder, &mut self.status);
+                    });
                     if header.inner.on_hover_text(hover).clicked() && unavailable.is_none() {
                         let mut state =
                             egui::collapsing_header::CollapsingState::load_with_default_open(

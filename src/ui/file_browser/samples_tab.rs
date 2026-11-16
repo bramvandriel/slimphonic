@@ -143,6 +143,7 @@ impl SlimphonicApp {
                                         self.sample_dir_cache.rescan(&root);
                                         ui.close();
                                     }
+                                    open_folder_entry(ui, &root, &mut self.status);
                                 });
                                 if rename_click(ui, ListClick::of(&header), &header) {
                                     self.renames
