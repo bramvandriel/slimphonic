@@ -780,7 +780,7 @@ impl crate::SlimphonicApp {
         let monitor = ctx.input(|i| i.viewport().monitor_size);
         let (w, h) = default_content_size(monitor, 1.0);
         let size = egui::vec2(w as f32, h as f32);
-        let builder = plugin_wrapper_builder(viewport, "Online libraries", false)
+        let builder = plugin_wrapper_builder(viewport, "Online libraries")
             .with_inner_size(size)
             .with_resizable(true);
         let builder = self.window_placements.place(builder, key, viewport, size);
@@ -847,7 +847,6 @@ fn draw_window_frame(
                 destroyed_at,
                 "online_libraries",
                 "Online libraries",
-                false,
                 |ui| {
                     settings_edit = draw_settings(ui, &mut online_cell.lock_ignore_poison());
                 },

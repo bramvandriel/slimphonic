@@ -2593,4 +2593,6 @@ Added the same evening: a `manual-link` entry
   `docs/audio-engine.md`, "The live hold" and "Grid assist's rule"; `docs/session-model.md`,
   Latch, the Play helpers group and "The record Strength"; `docs/ui-layout.md`, the MIDI dialog
   and the wrapper bar. Not in the plan: scale lock for hardware keyboards, Capture. Left for
-  Bram, by feel with a keyboard: Latch, the live hold and the record Strength.
+  Bram, by feel with a keyboard: Latch, the live hold and the record Strength. On 2026-11-16 the
+  wrapper's Latch pill was removed at Bram's wish, and every wrapper's minimum width is 450 again;
+  Latch is switched in the MIDI dialog.

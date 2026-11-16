@@ -44,7 +44,7 @@ impl Rig {
         );
         let slot = handle.midi_effects.snapshot()[0].clone();
         slot.show_editor.store(true, Ordering::Relaxed);
-        let size = dedicated_effect_window_size(effects::BundledEffectKind::Arpeggiatore, true);
+        let size = dedicated_effect_window_size(effects::BundledEffectKind::Arpeggiatore);
         let mut rig = Self {
             ctx,
             _app: app,
@@ -96,7 +96,6 @@ impl Rig {
                     &PluginFacts::default(),
                     None,
                     EffectWindowKeys::default(),
-                    false,
                 );
             });
             let mut texts = Vec::new();
@@ -428,7 +427,7 @@ fn the_panel_fits_its_window_at_the_measured_size() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new();
         let measured = super::super::arpeggiatore_ui::measure_panel_size();
-        assert_eq!(rig.screen.size(), wrapper_window_size(measured, true));
+        assert_eq!(rig.screen.size(), wrapper_window_size(measured));
         let gate = rig.knob_under("Gate");
         for r in [
             gate,

@@ -200,9 +200,11 @@ fn latch_switches_and_is_never_saved() {
         let mut rig = Rig::new();
         rig.click_text("Latch");
         assert!(rig.app.play_helpers.latch());
+        assert!(rig.app.midi.latch(), "the MIDI thread's copy");
         assert!(!settings_text().to_lowercase().contains("latch"));
         rig.click_text("Latch");
         assert!(!rig.app.play_helpers.latch());
+        assert!(!rig.app.midi.latch(), "the MIDI thread's copy");
     });
 }
 

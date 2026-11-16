@@ -1029,7 +1029,7 @@ tracks through one route table, never through a per-device target list.
   while a take runs). Every live note-on and note-off goes through
   `LiveTargets::start_note` / `end_note`, every off through `send_offs`.
 - **Latch** (Play helpers) lives in the same table, under the same lock: the
-  GUI's `PlayHelpersAction::Latch` sets `MidiManager::set_latch` beside
+  MIDI dialog's Latch pill, the one switch, sends `PlayHelpersAction::Latch`, which sets `MidiManager::set_latch` beside
   `PlayHelpers::latch`. With Latch on, a key let go marks its note latched
   instead of ending it. A press while none of that device's keys is down (an
   entry whose key is down, counted over every channel, so an MPE key counts

@@ -33,8 +33,6 @@ struct InstrumentWindowFrame<'a> {
     prefs: &'a crate::plugin_prefs::PluginPrefs,
     /// Where the computer keyboard's notes are recorded as held (device 1).
     keyboard: &'a crate::midi::KeyboardNotes,
-    /// The Play helpers' Latch, for the bar's Latch pill.
-    latch: bool,
     /// The song is playing (a Groovebox step click then sounds nothing).
     transport_playing: bool,
     /// The running Groovebox Play: its track, where it is in the pattern, its slot.
@@ -60,8 +58,6 @@ struct WindowOutcome {
     gui_scale_picked: Option<Option<u16>>,
     /// The keyboard pill's new state, saved for the plugin after the loop.
     keys_to_plugin_picked: Option<bool>,
-    /// The Latch pill's new state, the Play helpers' Latch.
-    latch_picked: Option<bool>,
     /// The Generic tab's Reload and sleep checkbox.
     head_actions: GenericHeadActions,
     /// A missing plugin's button pressed in the window.
@@ -107,7 +103,6 @@ fn draw_instrument_window(
         catalog_revision,
         prefs,
         keyboard,
-        latch,
         claim_devices: _,
         sample_rate,
         transport_playing,
@@ -189,8 +184,7 @@ fn draw_instrument_window(
         None
     };
     let default_size = if let Some(native_size) = native_size_hint {
-        let v =
-            wrapper_size_for_native(native_size, ctx.pixels_per_point(), INSTRUMENT_SHOWS_LATCH);
+        let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
         [v.x, v.y]
     } else if gui_supported {
         // No size reported: a reasonable guess, corrected by
@@ -202,21 +196,20 @@ fn draw_instrument_window(
                 // Sized from `measure_panel_size`'s real layout pass.
                 let content =
                     super::super::triadic_synth_ui::measure_panel_size(handle, &track.track);
-                wrapper_window_size(content, INSTRUMENT_SHOWS_LATCH).into()
+                wrapper_window_size(content).into()
             }
             Some(BundledInstrumentKind::Sampler) => {
                 let content = super::super::sampler_ui::measure_panel_size();
-                wrapper_window_size(content, INSTRUMENT_SHOWS_LATCH).into()
+                wrapper_window_size(content).into()
             }
             Some(BundledInstrumentKind::DrumKit) => {
                 // The Drum Kit's panel, from its layout constants.
                 let content = super::super::drumkit_ui::measure_panel_size();
-                wrapper_window_size(content, INSTRUMENT_SHOWS_LATCH).into()
+                wrapper_window_size(content).into()
             }
             Some(BundledInstrumentKind::Groovebox) => match &track.groovebox {
                 Some(pattern) => wrapper_window_size(
                     super::super::groovebox_ui::window_content_size(pattern, meter),
-                    INSTRUMENT_SHOWS_LATCH,
                 )
                 .into(),
                 None => generic_default,
@@ -227,7 +220,7 @@ fn draw_instrument_window(
                     super::super::luthier_ui::workshop_on(ctx, Arc::as_ptr(handle) as usize);
                 let content =
                     super::super::luthier_ui::measure_panel_size(&handle.controls, workshop);
-                wrapper_window_size(content, INSTRUMENT_SHOWS_LATCH).into()
+                wrapper_window_size(content).into()
             }
             None => generic_default,
         }
@@ -236,16 +229,13 @@ fn draw_instrument_window(
     };
     // `with_drag_and_drop(true)`: off by default per viewport, needed
     // for the Drum Kit's pad drag-and-drop.
-    let mut builder = plugin_wrapper_builder(
-        viewport_id,
-        format!("{} — {}", track.name, slot_label),
-        INSTRUMENT_SHOWS_LATCH,
-    )
-    .with_visible(super::super::window_placement::wrapper_wanted_visible(
-        ctx,
-        editor_visible_now,
-    ))
-    .with_drag_and_drop(true);
+    let mut builder =
+        plugin_wrapper_builder(viewport_id, format!("{} — {}", track.name, slot_label))
+            .with_visible(super::super::window_placement::wrapper_wanted_visible(
+                ctx,
+                editor_visible_now,
+            ))
+            .with_drag_and_drop(true);
     if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
     {
         builder = builder.with_inner_size(default_size);
@@ -301,7 +291,6 @@ fn draw_instrument_window(
     let embedded_gui = &mut track.view.embedded_gui;
     let gui_hidden_since = &mut track.view.gui_hidden_since;
     let mut keys_to_plugin_picked = None;
-    let mut latch_picked = None;
     let mut head_actions = GenericHeadActions::default();
     let mut missing_action: Option<MissingAction> = None;
     let wrapper_keyboard_held_notes = &mut track.view.wrapper_keyboard_held_notes;
@@ -482,9 +471,6 @@ fn draw_instrument_window(
                         keys_to_plugin_picked = Some(!keys_to_plugin);
                     }
                 }
-                if latch_pill(ui, layer, latch, accent).clicked() {
-                    latch_picked = Some(!latch);
-                }
                 external_window_button(
                     ctx,
                     ui,
@@ -556,7 +542,6 @@ fn draw_instrument_window(
                             any_gui_destroyed_at,
                             viewport_id,
                             &slot_label,
-                            INSTRUMENT_SHOWS_LATCH,
                             |ui| {
                                 head_actions = draw_instrument_panel(
                                     ui,
@@ -715,7 +700,6 @@ fn draw_instrument_window(
     }
     outcome.gui_scale_picked = gui_scale_picked;
     outcome.keys_to_plugin_picked = keys_to_plugin_picked;
-    outcome.latch_picked = latch_picked;
     outcome.head_actions = head_actions;
     outcome.missing_action = missing_action;
     outcome.groovebox = groovebox_out;
@@ -780,7 +764,6 @@ impl SlimphonicApp {
         // The scale and keyboard pills' picks, saved after the loop.
         let mut scale_picks = Vec::new();
         let mut keys_picks = Vec::new();
-        let mut latch_pick = None;
         let mut claim_actions = Vec::new();
         // The Generic head's picks, applied after the loop.
         let mut reload_tracks = Vec::new();
@@ -812,7 +795,6 @@ impl SlimphonicApp {
             catalog_revision: self.web_catalog.revision(),
             prefs: &self.web_catalog.prefs,
             keyboard: self.midi.keyboard(),
-            latch: self.play_helpers.latch(),
             transport_playing: self.playing,
             groovebox_play: self.groovebox_play.as_ref().and_then(|p| {
                 let (position, slot) = self.groovebox_play_state(p.track_id)?;
@@ -846,7 +828,6 @@ impl SlimphonicApp {
             if let Some(on) = outcome.keys_to_plugin_picked {
                 keys_picks.push((track.slot.handle().and_then(|h| h.source.key()), on));
             }
-            latch_pick = outcome.latch_picked.or(latch_pick);
             if outcome.head_actions.reload {
                 reload_tracks.push(track.id);
             }
@@ -914,9 +895,6 @@ impl SlimphonicApp {
         }
         for (key, on) in keys_picks {
             self.apply_keys_to_plugin_pick(key, on);
-        }
-        if let Some(on) = latch_pick {
-            self.apply_play_helpers_action(PlayHelpersAction::Latch(on));
         }
         for action in claim_actions {
             self.apply_claim_action(action);

@@ -1,4 +1,4 @@
-//! The plugin wrapper window's bar: tab strip, window sizing, the GUI scale, keyboard and Latch pills, the external-window button, the editor retry pill and their pick appliers.
+//! The plugin wrapper window's bar: tab strip, window sizing, the GUI scale, keyboard pills, the external-window button, the editor retry pill and their pick appliers.
 
 use super::*;
 
@@ -164,15 +164,11 @@ pub(super) fn max_native_size(ctx: &egui::Context) -> Option<(u32, u32)> {
 /// physical pixels: the GUI plus the wrapper bar and panel margin at
 /// `ppp`. Shared by the snap-to-native-size on embed and the min-size
 /// floor for a non-resizable plugin.
-pub(super) fn wrapper_size_for_native(
-    native_size: (u32, u32),
-    ppp: f32,
-    shows_latch: bool,
-) -> egui::Vec2 {
-    wrapper_window_size(
-        egui::vec2(native_size.0 as f32 / ppp, native_size.1 as f32 / ppp),
-        shows_latch,
-    )
+pub(super) fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
+    wrapper_window_size(egui::vec2(
+        native_size.0 as f32 / ppp,
+        native_size.1 as f32 / ppp,
+    ))
 }
 
 /// `wrapper_size_for_native` for a size a plugin asked for after the first open, within `max`.
@@ -180,12 +176,11 @@ pub(super) fn capped_wrapper_size(
     native_size: (u32, u32),
     max: Option<(u32, u32)>,
     ppp: f32,
-    shows_latch: bool,
 ) -> egui::Vec2 {
     let size = max.map_or(native_size, |max| {
         crate::plugin_gui::cap_native_size(native_size, max)
     });
-    wrapper_size_for_native(size, ppp, shows_latch)
+    wrapper_size_for_native(size, ppp)
 }
 
 /// After any plugin's GUI is destroyed, no GUI is created for this long: a
@@ -380,30 +375,6 @@ pub(super) fn keyboard_pill(
     ))
 }
 
-/// Every instrument wrapper's bar has the Latch pill (`latch_pill`).
-pub(super) const INSTRUMENT_SHOWS_LATCH: bool = true;
-
-/// The wrapper bar's Latch pill: the Play helpers' one Latch, the MIDI dialog's,
-/// shown and switched here too. On instrument and MIDI-effect wrappers, the ones
-/// whose plugin hears the latched notes, on every tab. Lit in the wrapper's
-/// `accent`, as the keyboard pill. Whether it was clicked this frame.
-pub(super) fn latch_pill(
-    ui: &mut egui::Ui,
-    layer: BarLayer,
-    latch: bool,
-    accent: egui::Color32,
-) -> egui::Response {
-    use super::super::play_helpers_ui::{LATCH_HOVER, LATCH_LABEL};
-    let width = super::super::widgets::pill_width_for(ui, &[LATCH_LABEL]);
-    let response = ui
-        .scope(|ui| {
-            ui.visuals_mut().selection.bg_fill = accent;
-            super::super::widgets::button_pill(ui, LATCH_LABEL, latch, width)
-        })
-        .inner;
-    super::super::wrapper_overlay::hover_text(response, layer, LATCH_HOVER)
-}
-
 /// Plays a frame's grabbed letters and digits (`RoutedKeys::notes`) where the
 /// computer keyboard goes (`held_table` routes them as device 1), through its
 /// mapping (`keyboard`: root, scale and octave). They are raw X11 events from the plugin GUI's own connection,
@@ -449,11 +420,10 @@ pub(super) fn destroy_native_gui_for_rescale(
 /// plus the `CentralPanel` margin on every side (a measured panel probes
 /// inside one, so without it the window insets the content twice) and
 /// the wrapper bar.
-/// Never narrower than the bar needs (`min_wrapper_width`; `shows_latch`: the bar has the
-/// Latch pill).
-pub(super) fn wrapper_window_size(content: egui::Vec2, shows_latch: bool) -> egui::Vec2 {
+/// Never narrower than the bar needs (`MIN_WRAPPER_WIDTH`).
+pub(super) fn wrapper_window_size(content: egui::Vec2) -> egui::Vec2 {
     let size = content + wrapper_chrome();
-    egui::vec2(size.x.max(min_wrapper_width(shows_latch)), size.y)
+    egui::vec2(size.x.max(MIN_WRAPPER_WIDTH), size.y)
 }
 
 /// What the window adds around its content: the panel margins and the bar.
@@ -464,24 +434,11 @@ fn wrapper_chrome() -> egui::Vec2 {
     )
 }
 
-/// The narrowest wrapper window without the Latch pill: the widest such bar (tabs, "Size:
+/// The narrowest wrapper window: the widest bar a wrapper draws without overlap (tabs, "Size:
 /// 125 %", the keys pill, the Mix knob and undo/redo), measured at 439 pt by
 /// `the_narrowest_wrapper_holds_its_bar_without_overlap`, plus slack for the pickers and buttons
 /// that come and go.
 pub(in crate::ui) const MIN_WRAPPER_WIDTH: f32 = 450.0;
-
-/// What the Latch pill adds to the narrowest bar: a MIDI effect's bar with it measures 510 pt.
-const LATCH_PILL_ROOM: f32 = 70.0;
-
-/// The narrowest wrapper window for a bar with or without the Latch pill (`latch_pill`: on
-/// instrument and MIDI-effect wrappers).
-pub(in crate::ui) fn min_wrapper_width(shows_latch: bool) -> f32 {
-    if shows_latch {
-        MIN_WRAPPER_WIDTH + LATCH_PILL_ROOM
-    } else {
-        MIN_WRAPPER_WIDTH
-    }
-}
 
 /// The wrapper bar's button for a plugin whose GUI is a window of its own
 /// (`NativeGui::external_window`): it opens and closes that window, and

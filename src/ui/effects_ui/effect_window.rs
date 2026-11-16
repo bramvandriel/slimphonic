@@ -6,10 +6,7 @@ use super::*;
 /// Measured panels lay out inside a probe `CentralPanel`, so its margin
 /// is added back once here; otherwise the real window insets the content
 /// a second time (~12px too small, `StyleGuideAndTips.md` section 5, step 5).
-pub(super) fn dedicated_effect_window_size(
-    kind: effects::BundledEffectKind,
-    shows_latch: bool,
-) -> [f32; 2] {
+pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
     use effects::BundledEffectKind as K;
     let content = match kind {
         // The EQ graph stretches to a fixed width; only height is measured.
@@ -27,7 +24,7 @@ pub(super) fn dedicated_effect_window_size(
         K::TransientShaper => super::super::transient_shaper_ui::measure_panel_size(),
         K::Arpeggiatore => super::super::arpeggiatore_ui::measure_panel_size(),
     };
-    wrapper_window_size(content, shows_latch).into()
+    wrapper_window_size(content).into()
 }
 
 /// One effect slot's editor window: a control per parameter, writing the
@@ -55,8 +52,6 @@ pub(super) fn draw_effect_editor_window(
     // The user's scale for this plugin's native GUI (`native_gui_scale`).
     gui_scale_choice: Option<u16>,
     keys: EffectWindowKeys,
-    // The Play helpers' Latch, for the Latch pill a MIDI effect's bar shows.
-    latch: bool,
 ) -> EffectWindowOutcome {
     if !slot.show_editor.load(Ordering::Relaxed) {
         return EffectWindowOutcome::default();
@@ -71,8 +66,6 @@ pub(super) fn draw_effect_editor_window(
     // decided before the viewport opens.
     let access = NativeGuiAccess(&**slot, Some(slot.source.path()));
     let gui_supported = access.gui_supported();
-    // A MIDI effect's chain has no owner: its plugin hears the latched notes.
-    let shows_latch = owner.is_none();
     let first_tab = wrapper_first_tab(gui_supported, bundled.is_some());
     let effective_tab = slot
         .wrapper_tab
@@ -92,17 +85,17 @@ pub(super) fn draw_effect_editor_window(
         None
     };
     let size = if let Some(native_size) = native_size_hint {
-        let v = wrapper_size_for_native(native_size, ctx.pixels_per_point(), shows_latch);
+        let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
         [v.x, v.y]
     } else if gui_supported {
         [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
     } else if let Some(kind) = bundled {
-        dedicated_effect_window_size(kind, shows_latch)
+        dedicated_effect_window_size(kind)
     } else {
         // Room for a name column beside the generic list's slider column.
         [420.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
-    let mut builder = plugin_wrapper_builder(viewport_id, slot.display_name.clone(), shows_latch);
+    let mut builder = plugin_wrapper_builder(viewport_id, slot.display_name.clone());
     if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
     {
         builder = builder.with_inner_size(size);
@@ -117,7 +110,6 @@ pub(super) fn draw_effect_editor_window(
     let native_shown = effective_tab == crate::WrapperTab::Native && gui_supported;
     let mut gui_scale_picked = None;
     let mut keys_to_plugin_picked = None;
-    let mut latch_picked = None;
     let mut head_actions = GenericHeadActions::default();
     let mut missing_action: Option<MissingAction> = None;
     let mut new_slot_source: Option<(SlotInput, u64)> = None;
@@ -198,9 +190,6 @@ pub(super) fn draw_effect_editor_window(
                         keys_to_plugin_picked = Some(!keys.to_plugin);
                     }
                 }
-                if shows_latch && latch_pill(ui, layer, latch, accent).clicked() {
-                    latch_picked = Some(!latch);
-                }
                 external_window_button(ctx, ui, &access, &slot.display_name);
                 editor_retry_pill(ui, Some(slot.source.path()));
                 if let Some(failure) = slot.failure() {
@@ -274,7 +263,6 @@ pub(super) fn draw_effect_editor_window(
                     any_gui_destroyed_at,
                     viewport_id,
                     &slot.display_name,
-                    shows_latch,
                     |ui| {
                         use effects::BundledEffectKind as K;
                         if let Some(kind) = bundled_panel {
@@ -389,7 +377,6 @@ pub(super) fn draw_effect_editor_window(
         space_toggled,
         gui_scale_picked,
         keys_to_plugin_picked,
-        latch_picked,
         head_actions,
         missing_action,
         new_slot_source,
@@ -435,8 +422,6 @@ pub(super) struct EffectWindowOutcome {
     gui_scale_picked: Option<Option<u16>>,
     /// The keyboard pill's new state, saved for the plugin by the caller.
     keys_to_plugin_picked: Option<bool>,
-    /// The Latch pill's new state, the Play helpers' Latch.
-    latch_picked: Option<bool>,
     /// The Generic tab's Reload and sleep checkbox.
     head_actions: GenericHeadActions,
     /// A missing plugin's button pressed in the window.
@@ -468,8 +453,6 @@ impl SlimphonicApp {
         // The scale and keyboard pills' picks, saved after the loops.
         let mut scale_picks = Vec::new();
         let mut keys_picks = Vec::new();
-        let mut latch_pick = None;
-        let latch = self.play_helpers.latch();
         // The Generic head's picks, applied after the loops.
         let mut reload_slots = Vec::new();
         let mut missing_actions: Vec<(MissingTarget, MissingAction)> = Vec::new();
@@ -538,7 +521,6 @@ impl SlimphonicApp {
                             .key()
                             .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                         keys_for(slot),
-                        latch,
                     );
                     space_toggled |= outcome.space_toggled;
                     if let Some(pick) = outcome.gui_scale_picked {
@@ -547,7 +529,6 @@ impl SlimphonicApp {
                     if let Some(on) = outcome.keys_to_plugin_picked {
                         keys_picks.push((slot.source.key(), on));
                     }
-                    latch_pick = outcome.latch_picked.or(latch_pick);
                     if outcome.head_actions.reload {
                         reload_slots.push((chain_id, slot.id));
                     }
@@ -618,7 +599,6 @@ impl SlimphonicApp {
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                     keys_for(slot),
-                    latch,
                 );
                 space_toggled |= outcome.space_toggled;
                 if let Some(pick) = outcome.gui_scale_picked {
@@ -670,9 +650,6 @@ impl SlimphonicApp {
         }
         for (key, on) in keys_picks {
             self.apply_keys_to_plugin_pick(key, on);
-        }
-        if let Some(on) = latch_pick {
-            self.apply_play_helpers_action(PlayHelpersAction::Latch(on));
         }
         for (key, on, readouts) in sleep_picks {
             self.apply_may_sleep_pick(key, on, &readouts);
