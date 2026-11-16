@@ -90,7 +90,7 @@ Paths are relative to `src/`.
 | `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value; `derived_drag_value` for a value derived from params (a drag lands on whole steps, the setter may refuse). |
 | `ui/widgets/dynamics.rs` | The transfer-curve graph (with its live level dot) and waveform overlay of Gate, Compressor, Limiter, Saturation, plus the Transient Shaper's scroll scope: columns binned on absolute stamps, the right edge gliding at the audio rate (`glide_end`), repaints only while a strip moves; no gain-reduction meter. Curves and dots are `selection_stroke` grey: the palette has no green. |
 | `ui/widgets/envelope_edit.rs` | The fade envelope as a polyline, the one under the pointer and the vertical tension drag; shared by the LFO-macher editor and the Tracks lane's clip fades. |
-| `ui/widgets/file_drop.rs` | `OsFileDrop::capture` and `kind_of`: files dragged in from the OS file manager (hovering, dropped, audio / MIDI / other), read once for the main window, the Drum Kit and the instrument editors. |
+| `ui/widgets/file_drop.rs` | `OsFileDrop::capture`: files dragged in from the OS file manager (hovering, dropped; what each is: `FileKind::of`), read once for the main window, the Drum Kit and the instrument editors. |
 | `ui/widgets/form_row.rs` | `form_row` and `fixed_cell`: a form dialog's `label ... controls` row, the label left in a fixed column, the controls right-aligned in the next (the Export dialog and the Bus window). |
 | `ui/widgets/icon_label.rs` | `icon_label` and `icon_label_after`: a row of text led by a glyph or a drawn icon (`icons::RowIcon`), one response, truncated, the icon in the text's colour. |
 | `ui/widgets/inline_rename.rs` | `InlineRename`: the one in-place rename field every renamable thing uses. |
@@ -194,7 +194,7 @@ Paths are relative to `src/`.
 | `ui/tracks/central_panel_smoke_tests/gui_frame_bench.rs` | Test-only: `bench_gui_frame`, the ignored release benchmark of one populated Mixer + Tracks frame, tessellation included (the GUI gate of the dependency refresh). |
 | `ui/tracks/central_panel_smoke_tests/lane_clicks_and_fades.rs` | Test-only: empty-lane clicks and the browser tab, mute/group row painting, rename keys, fade and stretch handles. |
 | `ui/tracks/central_panel_smoke_tests/layout_drops_and_row_drag.rs` | Test-only: separator and zone layout, drops onto lanes, input knobs, row multi-selection and row drags. |
-| `ui/tracks/central_panel_smoke_tests/os_file_drop.rs` | Test-only: audio and MIDI files dropped from the OS file manager onto the Tracks pane. |
+| `ui/tracks/central_panel_smoke_tests/os_file_drop.rs` | Test-only: audio, MIDI and other files (a kit among them) dropped from the OS file manager onto the Tracks pane. |
 | `ui/tracks/central_panel_smoke_tests/placements_and_menus.rs` | Test-only: placement delete/erase/menu gestures and the name menus. |
 | `ui/tracks/tempo_row_tests.rs` | Test-only: the tempo row through real frames: visibility, height buttons, alignment with the Mixer, double-click, Ctrl+drag, drops, the drawn lines. |
 | `ui/tracks/automation_lane_gestures_tests.rs` | Test-only: the shared automation-lane gestures through real input, the piano roll's lane included (Ctrl+drag copy, trims, same actions as the Tracks lane). |

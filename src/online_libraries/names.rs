@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use crate::file_kind::FileKind;
 use crate::web_catalog::manifest::Archive;
 
 /// Longest file name written, in bytes (most filesystems allow 255).
@@ -137,7 +138,7 @@ pub(crate) enum DownloadKind {
 
 /// What `name` is, by its extension.
 pub(crate) fn download_kind(name: &str) -> DownloadKind {
-    if crate::ui::is_supported_audio_file(Path::new(name)) {
+    if FileKind::Audio.is(Path::new(name)) {
         return DownloadKind::Sound;
     }
     archive_kind(name).map_or(DownloadKind::Other, DownloadKind::Archive)

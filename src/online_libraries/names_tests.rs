@@ -181,3 +181,13 @@ fn a_unique_name_of_a_name_that_is_nearly_all_extension_does_not_underflow() {
         "{next}"
     );
 }
+
+#[test]
+fn only_an_audio_file_is_a_sound() {
+    for name in ["Loop.AIF", "hit.m4a", "pad.Ogg"] {
+        assert_eq!(download_kind(name), DownloadKind::Sound, "{name}");
+    }
+    for name in ["riff.mid", "Kit.sfz", "names.idf", "kick.wav.part"] {
+        assert_eq!(download_kind(name), DownloadKind::Other, "{name}");
+    }
+}

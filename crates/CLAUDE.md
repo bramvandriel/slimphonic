@@ -18,7 +18,7 @@ look, not one large file.
 | `crates/alloc_counter/` | Test-only: a counting global allocator proving a hot path neither allocates nor frees, per thread. |
 | `crates/test_tmp/` | Test-only: `TestDir`, a unique scratch folder under the temp dir that removes itself on drop, panics included. |
 | `crates/arp_patterns/` | Arpeggiator patterns: `Pattern` (nine, each with a stable id) and `step`, the tones one step of an arpeggio plays over the held tones and a Range of octaves; no allocation, for the clip Arp and an arpeggiator plugin alike. |
-| `crates/audio_decode/` | Audio file decoding through `symphonia` (`AudioFileDecoder`, `decode_audio_file`) for the app, Sampler and Drum Kit. `symphonia` is MPL-2.0, the one non-permissive dependency of a building block: GPL-compatible, per file, used unmodified. |
+| `crates/audio_decode/` | Audio file decoding through `symphonia` (`AudioFileDecoder`, `decode_audio_file`) for the app, Sampler and Drum Kit, and the list of what it decodes (`AUDIO_EXTENSIONS`, `has_audio_extension`). `symphonia` is MPL-2.0, the one non-permissive dependency of a building block: GPL-compatible, per file, used unmodified. |
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
 | `crates/chords/` | Chord identification: `identify` names the chord sounding notes form (a jazz table of kinds, alterations on top, a scored reading, key-aware ties, `fallback`), and the inverse (`Chord::pitch_classes`, `role_of`, `notes_in`, `canonical`, `all_chords`); chord names (`Chord::name`, `parse`) and the one letter spelling of notes (`SpellingKey`, `Spelling`, `note_name`) the app's note names use. |
@@ -79,6 +79,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `decode_mono_or_stereo` (keeps mono mono; the Sampler's and Drum Kit's
   sample loads), with the foreign-input rules written once: a truncated
   tail keeps what decoded, a bad packet is skipped, no audio is an error.
+  `AUDIO_EXTENSIONS` lists what it decodes, each backed by a `symphonia` feature in its
+  `Cargo.toml`; the app's `FileKind::Audio` is this list, so a format added here shows up in
+  the Browser, the pickers and the drops at once.
 - `biquad` — RBJ-cookbook filters (and `BiquadCoeffs::first_order`, a 6 dB/oct section; the Parametric EQ's own core, plus
   every other plugin's Tone/DC-block stage), and BS.1770's K-weighting
   (`KWeighting`, the one implementation for the app's LUFS meter, the

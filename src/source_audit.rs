@@ -523,8 +523,8 @@ fn clap_downcasts_outside_the_allowed(files: &[(String, String)]) -> Vec<String>
     hits
 }
 
-#[test]
-fn clap_downcasts_stay_where_they_are_allowed() {
+/// Every `.rs` file under `src/` that is not a test module, as `(path relative to src/, text)`.
+fn production_files() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut stack = vec![src.clone()];
     let mut files = Vec::new();
@@ -541,6 +541,12 @@ fn clap_downcasts_stay_where_they_are_allowed() {
             }
         }
     }
+    files
+}
+
+#[test]
+fn clap_downcasts_stay_where_they_are_allowed() {
+    let files = production_files();
     let hits = clap_downcasts_outside_the_allowed(&files);
     assert!(
         hits.is_empty(),
@@ -591,5 +597,65 @@ fn the_clap_downcast_audit_flags_a_planted_call() {
     assert_eq!(
         clap_downcasts_outside_the_allowed(&files),
         ["ui/new_panel.rs:3", "ui/new_panel.rs:9"]
+    );
+}
+
+/// Files that may spell a file-kind extension: `file_kind.rs` holds the MIDI and kit tables
+/// (the audio one is `audio_decode::AUDIO_EXTENSIONS`, outside `src/`).
+const FILE_KIND_HOMES: &[&str] = &["file_kind.rs"];
+
+/// Every production line of `files` (`(path relative to src/, text)`) outside
+/// `FILE_KIND_HOMES` that spells an audio or MIDI extension only those lists have, as
+/// `path:line`. `"wav"`, `"flac"`, `"mp3"` and `"ogg"` are not looked for: export names its
+/// encodings with them (`sndfile.rs`, `export_pipeline.rs`, `ui/export_ui.rs`), and `"midi"`
+/// is also a folder, a track kind and a signal name.
+fn file_kind_extensions_outside_their_homes(files: &[(String, String)]) -> Vec<String> {
+    let needles = ["aiff", "aif", "m4a", "aac", "mid"].map(|ext| format!("\"{ext}\""));
+    let mut hits = Vec::new();
+    for (path, source) in files {
+        if FILE_KIND_HOMES.contains(&path.as_str()) {
+            continue;
+        }
+        for (n, line) in production_lines(source) {
+            let code = line.trim_start();
+            if !code.starts_with("//") && needles.iter().any(|needle| code.contains(needle)) {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn file_kind_extensions_are_listed_only_in_their_homes() {
+    let files = production_files();
+    let hits = file_kind_extensions_outside_their_homes(&files);
+    assert!(
+        hits.is_empty(),
+        "ask FileKind::of or FileKind::extensions instead of listing extensions again: {hits:?}"
+    );
+}
+
+#[test]
+fn the_file_kind_audit_flags_a_planted_list() {
+    let planted = [
+        "fn f(ext: &str) -> bool {",
+        "    // \"aiff\" in a comment is fine",
+        "    matches!(ext, \"wav\" | \"aif\")",
+        "}",
+        "#[cfg(test)]",
+        "mod tests {",
+        "    const X: &str = \"m4a\";",
+        "}",
+        "fn g(ext: &str) -> bool { ext == \"mid\" }",
+    ]
+    .join("\n");
+    let files = [
+        ("ui/new_picker.rs".to_string(), planted.clone()),
+        ("file_kind.rs".to_string(), planted),
+    ];
+    assert_eq!(
+        file_kind_extensions_outside_their_homes(&files),
+        ["ui/new_picker.rs:3", "ui/new_picker.rs:9"]
     );
 }

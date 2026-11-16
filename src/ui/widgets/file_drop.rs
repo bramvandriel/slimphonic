@@ -3,27 +3,7 @@
 //! pointer position, so a drop lands on a selected target, never under the pointer.
 
 use eframe::egui;
-use std::path::{Path, PathBuf};
-
-use crate::ui::file_browser::{is_supported_audio_file, is_supported_midi_file};
-
-/// What a dropped file is, by its extension.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum DroppedKind {
-    Audio,
-    Midi,
-    Other,
-}
-
-pub(crate) fn kind_of(path: &Path) -> DroppedKind {
-    if is_supported_audio_file(path) {
-        DroppedKind::Audio
-    } else if is_supported_midi_file(path) {
-        DroppedKind::Midi
-    } else {
-        DroppedKind::Other
-    }
-}
+use std::path::PathBuf;
 
 /// This frame's OS file drag, for the viewport `ctx` is drawing.
 #[derive(Default)]
@@ -54,13 +34,6 @@ impl OsFileDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn files_are_sorted_into_audio_midi_and_other_by_extension() {
-        assert_eq!(kind_of(Path::new("a/kick.WAV")), DroppedKind::Audio);
-        assert_eq!(kind_of(Path::new("riff.mid")), DroppedKind::Midi);
-        assert_eq!(kind_of(Path::new("notes.txt")), DroppedKind::Other);
-    }
 
     #[test]
     fn a_capture_lists_every_dropped_file_in_order() {

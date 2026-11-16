@@ -215,13 +215,10 @@ pub(crate) fn decode_state(text: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Whether `path`'s extension identifies it as `plugin_id`'s own preset
-/// file, the picker's own file-type filter — the preset-side
-/// counterpart to `file_browser::is_supported_audio_file`.
+/// Whether `path`'s extension, in any case, is `plugin_id`'s own preset extension: the preset
+/// picker's filter. Not a `FileKind`, as the answer depends on the plugin.
 pub(crate) fn is_preset_file(plugin_id: &str, path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case(preset_extension(plugin_id)))
+    crate::file_kind::has_extension(path, &[preset_extension(plugin_id)])
 }
 
 /// Loads and parses a preset file; `None` on any read/parse error or

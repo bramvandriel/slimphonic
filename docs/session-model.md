@@ -1662,6 +1662,14 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   behind, and the routes a Group membership change leads to)
 - `load_safety.rs` (`LoadWarnings`/`load_guarded`, the two primitives every
   foreign-content load path now uses — see the root `CLAUDE.md`, "Established conventions")
+- `file_kind.rs` (what kind of file a path names before anything opens it: `FileKind::of` is
+  Audio, Midi, Kit or Other by the extension alone, in any case, never reading the file; the
+  Browser's Samples and Clips tabs, the sample and kit pickers, OS file drops and downloaded
+  names all ask it, and `FileKind::extensions` lists a kind's extensions for a hint or a
+  Status line. Audio's list is `audio_decode::AUDIO_EXTENSIONS`, so it is what decodes. A
+  preset is not a kind: its extension depends on the plugin (`presets::is_preset_file`, the
+  same `has_extension` rule). `source_audit`'s `file_kind_extensions_are_listed_only_in_their_homes`
+  fails on a second list)
 - `midi.rs` + `midi/` (device I/O via `midir`, separate from `midi_file.rs`'s on-disk
   `.mid` round-trip; its port lists leave out this process's own ports; one
   connection per enabled device, the registry, held notes and the route

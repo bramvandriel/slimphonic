@@ -722,3 +722,79 @@ mod rename {
         });
     }
 }
+
+/// A folder holding one file of each kind and a subfolder, removed on drop.
+struct MixedFolder(PathBuf);
+
+impl MixedFolder {
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("slimphonic_kinds_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for file in ["kick.WAV", "loop.aif", "riff.MID", "Kit.sfz", "notes.txt"] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        Self(dir)
+    }
+
+    fn names(paths: &[PathBuf]) -> Vec<String> {
+        paths
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+}
+
+impl Drop for MixedFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn the_samples_tab_lists_audio_files_only_and_the_clips_tab_midi_files_only() {
+    let folder = MixedFolder::new("browser");
+    let (dirs, samples) = sample_libraries::read_dir_listing(&folder.0);
+    assert_eq!(MixedFolder::names(&dirs), ["sub"]);
+    assert_eq!(MixedFolder::names(&samples), ["kick.WAV", "loop.aif"]);
+
+    let browser = FileBrowser {
+        current_dir: folder.0.clone(),
+    };
+    let (dirs, midis) = browser.midi_entries();
+    assert_eq!(MixedFolder::names(&dirs), ["sub"]);
+    assert_eq!(MixedFolder::names(&midis), ["riff.MID"]);
+}
+
+#[test]
+fn the_sample_picker_offers_audio_files_only() {
+    let folder = MixedFolder::new("picker");
+    let ctx = crate::fonts::context();
+    let mut shown = Vec::new();
+    crate::settings::with_temp_config_home(|| {
+        for frame in 0..2 {
+            let input = egui::RawInput {
+                time: Some(f64::from(frame) * 0.05),
+                ..Default::default()
+            };
+            let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                let mut dir = folder.0.clone();
+                draw_sample_picker(ui, &mut dir, "kind_test");
+            });
+            shown.clear();
+            for clipped in &output.shapes {
+                crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+                    if let egui::Shape::Text(t) = shape {
+                        shown.push(t.galley.text().to_string());
+                    }
+                });
+            }
+        }
+    });
+    let lists = |name: &str| shown.iter().any(|t| t.contains(name));
+    assert!(lists("kick.WAV") && lists("loop.aif"), "{shown:?}");
+    for other in ["riff.MID", "Kit.sfz", "notes.txt"] {
+        assert!(!lists(other), "{other} offered: {shown:?}");
+    }
+}

@@ -26,6 +26,7 @@ use super::widgets::{
     titled_pane, warmth_knob, widget_state_scope, InlineRename, KnobFormat, KnobSize, RenameEvent,
     WidgetState, ADSR_KNOB_SPACING,
 };
+use crate::file_kind::{has_extension, FileKind};
 use crate::load_safety::LoadWarnings;
 use clap_abi::{
     ClapDrumkitLayer, CLAP_DRUMKIT_LAYER_CC_RANGES, CLAP_DRUMKIT_MAX_LAYERS, CLAP_DRUMKIT_MAX_PADS,
@@ -223,14 +224,6 @@ fn default_drumkit_browse_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Whether `path` is a kit file: an `.sfz` (samples) or `.idf` (names).
-fn is_kit_file(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("sfz") | Some("idf")
-    )
-}
-
 /// The kit files directly inside `dir`, sorted.
 fn kit_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -238,7 +231,7 @@ fn kit_files(dir: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_file() && is_kit_file(path))
+        .filter(|path| path.is_file() && FileKind::Kit.is(path))
         .collect();
     files.sort();
     files
@@ -263,7 +256,7 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
     let files = kit_files(dir);
     let sfz_files: Vec<&PathBuf> = files
         .iter()
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("sfz"))
+        .filter(|p| has_extension(p, &["sfz"]))
         .collect();
     let sfz_path = sfz_files
         .iter()
@@ -274,10 +267,7 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
         })
         .or(sfz_files.first())
         .map(|p| (*p).clone());
-    let idf_path = files
-        .iter()
-        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("idf"))
-        .cloned();
+    let idf_path = files.iter().find(|p| has_extension(p, &["idf"])).cloned();
 
     let Some(sfz_path) = sfz_path else {
         return "No .sfz file found in that folder — nothing to import.".to_string();
@@ -461,6 +451,39 @@ mod import_kit_warning_tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Removes its folder on drop, also when an assert fails.
+    struct KitDir(PathBuf);
+
+    impl Drop for KitDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_kit_browser_lists_sfz_and_idf_files_in_any_case_and_nothing_else() {
+        let dir = KitDir(temp_kit_dir("browser_case"));
+        for name in ["Kit.SFZ", "names.Idf", "kick.wav", "riff.mid", "notes.txt"] {
+            std::fs::write(dir.0.join(name), "").unwrap();
+        }
+        std::fs::create_dir(dir.0.join("folder.sfz")).unwrap();
+        let listed: Vec<String> = kit_files(&dir.0)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(listed, ["Kit.SFZ", "names.Idf"]);
+    }
+
+    #[test]
+    fn an_upper_case_sfz_is_imported_as_the_kit() {
+        let dir = KitDir(temp_kit_dir("upper_case"));
+        std::fs::write(dir.0.join("Kit.SFZ"), "<region> key=38\n").unwrap();
+        let track = crate::audio::TrackHandle::new(1);
+        let msg = import_kit_from_dir(&track, &dir.0.join("Kit.SFZ"));
+        assert!(!msg.contains("No .sfz file found"), "{msg:?}");
+        assert!(msg.contains("no sample assigned"), "{msg:?}");
     }
 
     /// A kit of 20 keys through the real plugin: every key becomes a pad on
@@ -1131,7 +1154,7 @@ pub(crate) fn draw_kit_browser_dialog(
             &mut dir,
             "drumkit_browse_scroll",
             &[],
-            is_kit_file,
+            |p: &Path| FileKind::Kit.is(p),
             icons::DRUM_KIT,
             "Nothing here.",
             false,

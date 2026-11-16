@@ -26,14 +26,14 @@ pub(crate) fn default_sample_browse_dir() -> PathBuf {
 
 /// A minimal, standalone sample picker: the same configured library
 /// roots and format filter as the Samples tab itself (`settings::
-/// load_sample_libraries`, `is_supported_audio_file`), walked one
+/// load_sample_libraries`, `FileKind::Audio`), walked one
 /// directory at a time — driven by purely local state (`current_dir`,
 /// the caller's own, first seeded from `default_sample_browse_dir`)
 /// rather than `&mut SlimphonicApp`, which the real Samples tab's own
 /// tree/search/rename/drag machinery is inseparably tied to and which
 /// isn't available from inside a plugin editor's own separate viewport.
 /// The Drum Kit's "Browse for sample N" button opens it, so it follows
-/// whatever `is_supported_audio_file` supports and whichever sample
+/// whatever `FileKind::Audio` lists and whichever sample
 /// libraries are actually configured, instead of hand-rolling its own
 /// directory walk from a guessed starting folder (the bug this replaced:
 /// the old per-pad browser started at the *first* library root with no
@@ -62,7 +62,7 @@ pub(crate) fn draw_sample_picker(
         current_dir,
         id_salt,
         &libraries,
-        is_supported_audio_file,
+        |p: &Path| FileKind::Audio.is(p),
         icons::SAMPLE,
         "No supported audio files here.",
         false,

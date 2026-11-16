@@ -1,6 +1,7 @@
 //! The left navigation panel — Samples/Instruments/Effects/Clips tabs — plus the
 //! directory-browsing state and plugin-discovery helpers it's built on.
 
+use crate::file_kind::FileKind;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
 use std::path::{Path, PathBuf};
@@ -69,7 +70,7 @@ impl FileBrowser {
                 let path = entry.path();
                 if path.is_dir() {
                     dirs.push(path);
-                } else if is_supported_midi_file(&path) {
+                } else if FileKind::Midi.is(&path) {
                     midis.push(path);
                 }
             }
@@ -106,22 +107,6 @@ fn heading_with_sort(
         .inner
     })
     .inner
-}
-
-/// Whether `path`'s extension is one `symphonia` can decode; this list
-/// and the features in `Cargo.toml` must stay in sync. Also the Drum
-/// Kit's "Browse for sample" filter.
-pub(crate) fn is_supported_audio_file(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some(ext) if ["wav", "aiff", "aif", "flac", "mp3", "m4a", "aac", "ogg"].iter().any(|s| ext.eq_ignore_ascii_case(s))
-    )
-}
-
-/// Whether `path`'s extension is a Standard MIDI File format `midi_file`
-/// (this project's own hand-rolled SMF reader) can load.
-pub(crate) fn is_supported_midi_file(path: &Path) -> bool {
-    matches!(path.extension().and_then(|e| e.to_str()), Some(ext) if ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"))
 }
 
 /// The "Browser" heading, then the tab strip with its top level with the separator line the

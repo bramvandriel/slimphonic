@@ -77,6 +77,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `sndfile`). | `docs/session-model.md` |
 | `frame_watchdog.rs` | A deadline thread that does not wait for a GUI frame: the smoke run's end and a terminate request give up through it when the window is never drawn. | `docs/session-model.md` |
 | `fd_waker.rs` | One process-wide thread that wakes the GUI when a watched fd (companion X11 connection, plugin run-loop fd) is ready. | `docs/plugin-hosting.md` |
+| `file_kind.rs` | What kind of file a path names by its extension (`FileKind::of`), each kind's extensions, and the one case-insensitive match (`has_extension`). | `docs/session-model.md` |
+| `file_kind/tests.rs` | Test-only: every kind's extensions in any case, no extension in two tables, what is Other. | `docs/session-model.md` |
 | `fonts.rs` | The app's fonts: DejaVu Sans Condensed and DejaVu Sans Mono for code, nothing else. | `src/ui/CLAUDE.md` |
 | `hardware_latency.rs` | Measuring a hardware pair's round trip: the five-ping plan, the click, the median / instability / nothing rule and the replies read off the take or the MIDI tap. Pure; the engine writes the pings, `app_bus_hardware.rs` runs the measurement. | `docs/session-model.md` |
 | `instrument.rs` | The format-neutral `Instrument` trait (notes, `note_expression_at`, CC) and `TransportInfo`, the per-block transport state. | `docs/plugin-hosting.md` |

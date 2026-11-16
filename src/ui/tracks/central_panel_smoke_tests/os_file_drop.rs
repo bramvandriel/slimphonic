@@ -108,6 +108,22 @@ fn a_dropped_txt_is_refused_with_a_line() {
 }
 
 #[test]
+fn a_dropped_kit_is_refused_with_a_line_as_any_other_file() {
+    let path = std::env::temp_dir().join("slimphonic_os_drop_Kit.SFZ");
+    let mut app = app();
+    let idx = app.add_track(InstrumentKind::Sample);
+    app.focus_track(idx);
+    let undo_depth = app.undo.undo_stack.len();
+    drop_files(&mut app, &[&path]);
+    assert_eq!(
+        app.status.text(),
+        Some("slimphonic_os_drop_Kit.SFZ: not an audio or MIDI file")
+    );
+    assert_eq!(app.undo.undo_stack.len(), undo_depth);
+    assert!(app.tracks[idx].sample_instances.is_empty());
+}
+
+#[test]
 fn three_dropped_files_are_one_undo_step() {
     let a = temp_wav("os_drop_three_a", 44100, 4410);
     let b = temp_wav("os_drop_three_b", 44100, 4410);

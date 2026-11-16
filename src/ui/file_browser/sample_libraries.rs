@@ -74,7 +74,7 @@ pub(super) fn read_dir_listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
                 if !entry.file_name().to_string_lossy().starts_with('.') {
                     dirs.push(path);
                 }
-            } else if is_supported_audio_file(&path) {
+            } else if FileKind::Audio.is(&path) {
                 wavs.push(path);
             }
         }

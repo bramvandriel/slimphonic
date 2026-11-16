@@ -20,6 +20,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::errors::Error as SymphoniaError;
 
+/// The extensions of the files this crate decodes, lower case: what a file picker offers as
+/// audio. Each needs its `symphonia` feature in `Cargo.toml` (WAV, FLAC and Ogg Vorbis are
+/// defaults; `aiff`, `mp3`, `aac` for ADTS `.aac`, `isomp4` for `.m4a`).
+pub const AUDIO_EXTENSIONS: &[&str] = &["wav", "aiff", "aif", "flac", "mp3", "m4a", "aac", "ogg"];
+
+/// Whether `path`'s extension is one of [`AUDIO_EXTENSIONS`], in any case. The extension
+/// only: the file is never opened, so a mislabelled file still fails at decode.
+pub fn has_audio_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| AUDIO_EXTENSIONS.iter().any(|a| ext.eq_ignore_ascii_case(a)))
+}
+
 /// Runs a `symphonia` call that may panic on a crafted file (a 0 Hz WAV header panics in
 /// `TimeBase::new`) and turns the panic into an error.
 fn guarded<T>(op: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -361,6 +374,39 @@ mod tests {
             assert_eq!(mono.channels, 1, "{name} is a mono file");
             assert_eq!(mono.samples.len() * 2, stereo.len(), "{name}");
         }
+    }
+
+    /// Each listed extension, in upper case, decodes a fixture of its format copied under it,
+    /// so the extension's hint reaches a registered reader.
+    #[test]
+    fn every_listed_extension_decodes_a_fixture_named_with_it() {
+        let dir = TestDir::new("audio_decode_ext");
+        for ext in AUDIO_EXTENSIONS {
+            let source = match *ext {
+                "wav" => "tone.wav",
+                "aiff" | "aif" => "tone.aiff",
+                "flac" => "tone.flac",
+                "mp3" => "tone.mp3",
+                "m4a" => "tone.m4a",
+                "ogg" => "tone.ogg",
+                // No ADTS fixture: the `aac` feature registers symphonia's ADTS reader for it.
+                "aac" => continue,
+                other => panic!("{other} is listed but has no fixture here"),
+            };
+            let copy = dir.join(format!("tone.{}", ext.to_uppercase()));
+            std::fs::copy(fixture(source), &copy).unwrap();
+            assert!(has_audio_extension(&copy), "{ext}");
+            let decoded = decode_audio_file(&copy).unwrap();
+            assert!(decoded.samples.iter().any(|s| s.abs() > 0.1), "{ext}");
+        }
+    }
+
+    #[test]
+    fn a_path_with_no_listed_extension_is_not_audio() {
+        for name in ["kit.sfz", "riff.mid", "tone", ".wav", "notes.wav.txt"] {
+            assert!(!has_audio_extension(Path::new(name)), "{name}");
+        }
+        assert!(has_audio_extension(Path::new("a/Kick.WaV")));
     }
 
     #[test]

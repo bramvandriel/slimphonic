@@ -2,7 +2,8 @@
 //! no pointer position, so a drop lands on the selected track, or on a new one when none fits.
 
 use super::NewTrackDrop;
-use crate::ui::widgets::{kind_of, DroppedKind, OsFileDrop};
+use crate::file_kind::FileKind;
+use crate::ui::widgets::OsFileDrop;
 use crate::{DragPayload, SlimphonicApp};
 use std::path::PathBuf;
 
@@ -32,10 +33,11 @@ impl SlimphonicApp {
         for path in files {
             // Once a file has made the undo step, the rest join it.
             let joined = self.undo.undo_stack.len() > base;
-            let mut land = |app: &mut Self| match kind_of(&path) {
-                DroppedKind::Audio => app.land_dropped_audio(&path, start, &mut audio_at),
-                DroppedKind::Midi => app.land_dropped_midi(&path, start, &mut midi_at),
-                DroppedKind::Other => skipped.push(
+            let mut land = |app: &mut Self| match FileKind::of(&path) {
+                FileKind::Audio => app.land_dropped_audio(&path, start, &mut audio_at),
+                FileKind::Midi => app.land_dropped_midi(&path, start, &mut midi_at),
+                // The Tracks pane takes no kit: it is skipped as any other file.
+                FileKind::Kit | FileKind::Other => skipped.push(
                     path.file_name()
                         .unwrap_or_default()
                         .to_string_lossy()

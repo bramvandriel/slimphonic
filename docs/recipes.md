@@ -39,6 +39,7 @@ Guards that can trip a change: `docs/guards.md`.
 ## Code
 
 - Delay a dry path by the plugin's latency: `waveshaping::LatencyDelay` (`crates/waveshaping`, fixed at the offline length); for a short, changing delay the Saturation's `AlignDelay` (`plugins/slimphonic_saturation/src/dsp.rs`).
+- What kind of file is this: `FileKind::of(path)` (`src/file_kind.rs`); list a kind's extensions: `FileKind::extensions`; a plugin's preset file: `presets::is_preset_file`.
 - Start an external program: only through `web_catalog::tools` (`web_catalog/tools.rs`).
 - Add a widget the button audit accepts: build it on `widgets::pill_core`; a deliberate stock widget gets `// not a pill: <why>`.
 - A new source file's Map row: the Map table of the `CLAUDE.md` in its directory (`docs/code-map.md` for files directly in `src/`); `docs_map_tests` fails without it.
