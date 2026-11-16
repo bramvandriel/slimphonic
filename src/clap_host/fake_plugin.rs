@@ -67,6 +67,18 @@ pub(crate) struct FakeState {
     pub mark_dirty_in_load: AtomicBool,
     /// `clap.state.load` calls.
     pub state_loads: AtomicUsize,
+    /// The preset a `clap.preset-load` put in (0: none), kept in the state's second byte, so
+    /// a state load puts back the one it saved.
+    pub preset: std::sync::atomic::AtomicU8,
+    /// `clap.preset-load.from_location` (answered with `clap.preset-load` in `answers`) loads
+    /// a file with this extension as preset 7 and calls the host's `loaded`; any other file
+    /// it refuses without a word.
+    pub preset_extension: std::sync::Mutex<Option<&'static str>>,
+    /// `from_location` calls the host's `on_error` with this message and returns false.
+    pub preset_error: std::sync::Mutex<Option<&'static CStr>>,
+    /// Every `from_location` call: the location kind, the location, and whether the load
+    /// key was null.
+    pub preset_calls: std::sync::Mutex<Vec<(u32, String, bool)>>,
     /// What `clap.mini-curve-display`'s `get_curve_count` answers.
     pub curve_count: std::sync::atomic::AtomicU32,
     /// `render` calls, and those made while not observed (a host bug).
@@ -649,12 +661,30 @@ static CONTEXT_MENU: ClapPluginContextMenu = ClapPluginContextMenu {
     perform: menu_perform,
 };
 unsafe extern "C" fn preset_from_location(
-    _: *const ClapPlugin,
-    _: u32,
-    _: *const c_char,
-    _: *const c_char,
+    plugin: *const ClapPlugin,
+    kind: u32,
+    location: *const c_char,
+    load_key: *const c_char,
 ) -> bool {
-    false
+    let s = state(plugin);
+    let path = CStr::from_ptr(location).to_string_lossy().into_owned();
+    s.preset_calls
+        .lock_ignore_poison()
+        .push((kind, path.clone(), load_key.is_null()));
+    let host = s.host();
+    let host_ext =
+        ((*host).get_extension)(host, c"clap.preset-load/2".as_ptr()) as *const ClapHostPresetLoad;
+    if let Some(message) = *s.preset_error.lock_ignore_poison() {
+        ((*host_ext).on_error)(host, kind, location, load_key, 0, message.as_ptr());
+        return false;
+    }
+    let wanted = *s.preset_extension.lock_ignore_poison();
+    if !wanted.is_some_and(|ext| path.ends_with(&format!(".{ext}"))) {
+        return false;
+    }
+    s.preset.store(7, Ordering::Relaxed);
+    ((*host_ext).loaded)(host, kind, location, load_key);
+    true
 }
 static PRESET_LOAD: ClapPluginPresetLoad = ClapPluginPresetLoad {
     from_location: preset_from_location,
@@ -826,16 +856,18 @@ static NOTE_PORTS: ClapPluginNotePorts = ClapPluginNotePorts {
     get: note_ports_get,
 };
 
-/// A one-byte state, so `save` gives the host something to keep.
-unsafe extern "C" fn state_save(_: *const ClapPlugin, stream: *const ClapOStream) -> bool {
-    let byte = 1u8;
-    ((*stream).write)(stream, (&byte as *const u8).cast(), 1) == 1
+/// A two-byte state, a version and `preset`, so `save` gives the host something to keep.
+unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
+    let bytes = [1u8, state(plugin).preset.load(Ordering::Relaxed)];
+    ((*stream).write)(stream, bytes.as_ptr().cast(), 2) == 2
 }
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
     let s = state(plugin);
     s.state_loads.fetch_add(1, Ordering::Relaxed);
-    let mut byte = 0u8;
-    ((*stream).read)(stream, (&mut byte as *mut u8).cast(), 1);
+    let mut bytes = [0u8; 2];
+    let read = ((*stream).read)(stream, bytes.as_mut_ptr().cast(), 2);
+    s.preset
+        .store(if read == 2 { bytes[1] } else { 0 }, Ordering::Relaxed);
     if s.mark_dirty_in_load.load(Ordering::Relaxed) {
         s.mark_dirty();
     }

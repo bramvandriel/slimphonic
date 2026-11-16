@@ -422,6 +422,21 @@ conversation, not ad hoc descriptions like "the left panel":
   edge (`wrapper_tab_strip` on `tab_strip_styled`); the tabs are filled
   with the window's background (the open one's label in the accent), bar
   labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel.
+  A file dropped on the window (from the file manager on any wrapper; a Browser sample on an
+  instrument's) goes by one rule, `plugin_file_drop::drop_use`, never by the operating system's
+  drop protocol: an audio file on an empty instrument slot or the Sampler loads as its sample
+  (`load_wav_as_sampler`, the first of several only, the rest named on the Status bar);
+  anything else is handed to the plugin (`NativeGui::load_file`: CLAP `clap.preset-load`,
+  location kind FILE, the absolute path, no load key; in-process or in its host child), so a
+  kit or a third-party plugin never reaches the audio decoder. An accepted load is one step of
+  the window's undo holding the plugin's state from before it ("Loaded X into P.", Info); a
+  refusal says so, in the plugin's words when it gave `on_error` any ("P did not load X: ...");
+  a plugin without the extension, and every VST3 (no `.vstpreset` reader), gives "P did not take
+  X, a kit file (.sfz, .idf). Its window cannot receive files dropped from the file manager: use
+  the plugin's own open or import." (the kind and its extensions from `FileKind::described`).
+  Several files go in order, one notice for all at its most severe. The Drum Kit's and the
+  Groovebox's pads take their own drops (`drumkit_ui::DragState`); a kit file dropped on the Drum
+  Kit's panel imports the kit as "Browse for a Drum Kit" does.
   An effect's bar has a "Sidechain:" dropdown: the tracks routed in, then under "New
   sidechain input:" every other audio track; picking one adds a gain-0 route and sets
   the source (`add_slot_route`, one undo step), and the Mixer shows that rope with

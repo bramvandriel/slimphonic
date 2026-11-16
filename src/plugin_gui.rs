@@ -249,6 +249,18 @@ pub(crate) trait NativeGui: Send {
     /// change: the load itself is silent, being also how a project opens.
     fn note_user_state_load(&mut self) {}
 
+    /// Whether the plugin loads a file the user hands it (CLAP `clap.preset-load`), so a
+    /// file dropped on its window is offered to it (`plugin_file_drop`).
+    fn loads_files(&mut self) -> bool {
+        false
+    }
+
+    /// Hands the plugin the file at `path` to load as it sees fit (a preset, an instrument
+    /// definition), as the user's own edit; what it made of it.
+    fn load_file(&mut self, _path: &std::path::Path) -> FileLoad {
+        FileLoad::Unsupported
+    }
+
     /// The plugin's names for its keys (CLAP `clap.note-name`: a drum kit's "Kick"), empty
     /// without any; cached until the plugin says they changed or a state loads.
     fn note_names(&mut self) -> Vec<crate::clap_host::ClapNoteNameEntry> {
@@ -307,6 +319,16 @@ pub(crate) trait NativeGui: Send {
     fn as_sandboxed_mut(&mut self) -> Option<&mut crate::plugin_sandbox::SandboxedGui> {
         None
     }
+}
+
+/// What a plugin made of a file handed to it (`NativeGui::load_file`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum FileLoad {
+    Loaded,
+    /// It declined or reported an error, in its own words when it gave any.
+    Refused(Option<String>),
+    /// It has no way to load a file.
+    Unsupported,
 }
 
 /// What `NativeGui::service_restart` needs from whoever holds the plugin's

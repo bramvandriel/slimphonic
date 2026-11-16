@@ -1,6 +1,7 @@
 //! `ClapMainThread`, the main-thread half of a hosted CLAP instance.
 
 use super::*;
+use crate::plugin_gui::FileLoad;
 
 /// The main-thread half of a hosted CLAP instance (an effect or an
 /// instrument): every `[main-thread]` call the host makes (`clap.gui`,
@@ -365,8 +366,6 @@ impl ClapMainThread {
     }
 
     /// The result of the last `load_preset`, once.
-    // kept for a future Browser preset drop (Bram, 2026-10-18)
-    #[allow(dead_code)]
     pub fn take_preset_result(&mut self) -> Option<Result<(), String>> {
         unsafe { self.core.gui_host() }.pending_preset_result.take()
     }
@@ -406,14 +405,40 @@ impl ClapMainThread {
 
     /// See `ClapPluginCore::load_preset`. Always the user's pick, so an
     /// accepted load counts as an unsaved change.
-    // kept for a future Browser preset drop (Bram, 2026-10-18)
-    #[allow(dead_code)]
     pub fn load_preset(&self, path: &str) -> bool {
         let accepted = self.core.load_preset(path);
         if accepted {
             self.core.host_changed_state();
         }
         accepted
+    }
+
+    /// `clap.preset-load` from the file at `path`: the plugin's answer, with the message it
+    /// gave `on_error`, which outranks a `true`. A plugin that reports later than its return
+    /// is taken at its return. Re-reads every parameter after a load, as `load_state` does.
+    pub fn load_preset_file(&mut self, path: &std::path::Path) -> FileLoad {
+        if self.core.preset_load_ext.is_none() {
+            return FileLoad::Unsupported;
+        }
+        // A late report of an earlier load is not this one's.
+        self.take_preset_result();
+        let Some(location) = path.to_str() else {
+            return FileLoad::Refused(Some("its path is not valid text".to_string()));
+        };
+        let accepted = self.load_preset(location);
+        match (accepted, self.take_preset_result()) {
+            (_, Some(Err(message))) => FileLoad::Refused(Some(message)),
+            (false, _) => FileLoad::Refused(None),
+            (true, _) => {
+                for i in 0..self.core.param_ids.len() {
+                    if let Some(live) = self.core.live_param_value(i) {
+                        self.params.resync(i, live);
+                    }
+                }
+                self.note_names = None;
+                FileLoad::Loaded
+            }
+        }
     }
 
     /// Counts a state load the user asked for (a preset, the editor's
@@ -1056,6 +1081,14 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
 
     fn init_state(&mut self) -> Option<Vec<u8>> {
         ClapMainThread::init_state(self).map(<[u8]>::to_vec)
+    }
+
+    fn loads_files(&mut self) -> bool {
+        self.core.preset_load_ext.is_some()
+    }
+
+    fn load_file(&mut self, path: &std::path::Path) -> FileLoad {
+        self.load_preset_file(path)
     }
 
     fn note_user_state_load(&mut self) {

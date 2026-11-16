@@ -601,8 +601,6 @@ impl ClapPluginCore {
     /// Loads the preset file at `path` (the only location kind this host
     /// supports). Returns whether the call was accepted; the result
     /// arrives via `ClapMainThread::take_preset_result`. `[main-thread]`.
-    // kept for a future Browser preset drop (Bram, 2026-10-18)
-    #[allow(dead_code)]
     pub(super) fn load_preset(&self, path: &str) -> bool {
         let Some(ext) = self.preset_load_ext else {
             return false;

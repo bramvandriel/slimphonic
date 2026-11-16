@@ -32,7 +32,7 @@ use crate::clap_host::ClapNoteNameEntry;
 use crate::effects::EffectControl;
 use crate::param_mirror::{adopt_plugin_edit, adopt_plugin_param_value};
 use crate::plugin_gui::{
-    ChildNews, NativeGui, OwnedTrackInfo, ParamTextCache, PluginFailure, PluginTrackInfo,
+    ChildNews, FileLoad, NativeGui, OwnedTrackInfo, ParamTextCache, PluginFailure, PluginTrackInfo,
     RenderSwitch, RestartContext, RestartReport,
 };
 use crate::plugin_readouts::ATTENTION_RESTART;
@@ -87,6 +87,8 @@ pub(crate) struct SandboxedGui {
     /// The "keep awake" the child was last told (it starts out letting the plugin sleep).
     told_keep_awake: bool,
     window: ChildWindow,
+    /// The plugin loads a file it is handed (`PluginFacts::preset_load_supported`).
+    pub(super) loads_files: bool,
 }
 
 /// A window's width and height in physical pixels.
@@ -143,9 +145,24 @@ impl SandboxedGui {
             stale_edits: 0,
             told_keep_awake: false,
             window: ChildWindow::default(),
+            loads_files: false,
         };
         gui.reported = gui.latency();
         gui
+    }
+
+    /// Every control's value after a load in the child, which the app's controls take; the
+    /// plugin's own edits from before it are dropped.
+    fn take_loaded_values(&mut self, values: Vec<f32>) {
+        for (index, value) in values.into_iter().enumerate().take(self.waiting.len()) {
+            if value.is_finite() {
+                self.params.mirror.resync(index, value);
+                self.params.child_values[index].set(value);
+            }
+        }
+        self.waiting.fill(None);
+        self.queue.clear();
+        self.stale_edits = self.host.wire.edits_waiting();
     }
 
     /// The slot's latency: the plugin's own as the child last published it, plus `D`.
@@ -590,17 +607,34 @@ impl NativeGui for SandboxedGui {
         let Ok(Reply::StateLoaded(Some(values))) = self.host.request(&request, SYNC_TIMEOUT) else {
             return false;
         };
-        for (index, value) in values.into_iter().enumerate().take(self.waiting.len()) {
-            if value.is_finite() {
-                self.params.mirror.resync(index, value);
-                self.params.child_values[index].set(value);
-            }
-        }
-        self.waiting.fill(None);
-        self.queue.clear();
-        self.stale_edits = self.host.wire.edits_waiting();
+        self.take_loaded_values(values);
         self.last_state = Some(state.clone());
         true
+    }
+
+    fn loads_files(&mut self) -> bool {
+        self.loads_files && self.failure.is_none()
+    }
+
+    /// Loaded in the child once every job posted so far is done, as `load_state`; the app's
+    /// controls take the values the plugin has after it.
+    fn load_file(&mut self, path: &std::path::Path) -> FileLoad {
+        if !NativeGui::loads_files(self) {
+            return FileLoad::Unsupported;
+        }
+        let request = Request::LoadFile {
+            after: self.host.wire.posted(),
+            path: path.to_path_buf(),
+        };
+        match self.host.request(&request, SYNC_TIMEOUT) {
+            Ok(Reply::FileLoaded(load, values)) => {
+                if let Some(values) = values {
+                    self.take_loaded_values(values);
+                }
+                load
+            }
+            _ => FileLoad::Refused(Some("the plugin did not answer".to_string())),
+        }
     }
 
     fn init_state(&mut self) -> Option<Vec<u8>> {

@@ -120,7 +120,7 @@ fn instantiate(
         &controls,
     );
     let readouts = shared.readouts.clone();
-    let gui = SandboxedGui::new(
+    let mut gui = SandboxedGui::new(
         host,
         source.clone(),
         params,
@@ -129,6 +129,7 @@ fn instantiate(
         loaded.init_state,
         loaded.note_names,
     );
+    gui.loads_files = loaded.preset_load_supported;
     Ok(Instantiated {
         plugin: pipeline,
         controls,

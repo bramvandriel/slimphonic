@@ -33,6 +33,12 @@ pub(crate) enum Request {
     /// Put `SavedPluginState::encode`'s bytes into the plugin once job `after` is done, so no
     /// value posted before overwrites them; answered by `Reply::StateLoaded`.
     LoadState { after: u64, state: Vec<u8> },
+    /// Hand the plugin the file at `path` once job `after` is done (`NativeGui::load_file`);
+    /// answered by `Reply::FileLoaded`.
+    LoadFile {
+        after: u64,
+        path: std::path::PathBuf,
+    },
     /// The plugin's text for `value` of control `index` (`NativeGui::param_text`); answered by
     /// `Reply::Text`.
     ParamText { index: usize, value: f32 },
@@ -96,6 +102,9 @@ pub(crate) enum Reply {
     /// Every control's value after the load, so the app's controls take them as an in-process
     /// load resyncs its mirror; `None` when the plugin refused the state.
     StateLoaded(Option<Vec<f32>>),
+    /// What the plugin made of the file, and after a load every control's value, as
+    /// `StateLoaded`.
+    FileLoaded(crate::plugin_gui::FileLoad, Option<Vec<f32>>),
     Text(Option<String>),
     Value(Option<f32>),
     Pong,

@@ -2,7 +2,7 @@
 
 use super::*;
 
-mod wrapper_one_bar {
+pub(super) mod wrapper_one_bar {
     use super::*;
     use crate::clap_host::fake_plugin::{fake_effect, fake_instrument, FakeState};
     use crate::live_events::LiveEvent::{NoteOff, NoteOn};
@@ -28,7 +28,15 @@ mod wrapper_one_bar {
 
     /// An app with one effect wrapper open (on a Bus) on `tab`.
     fn effect_app(gui: bool, tab: crate::WrapperTab) -> SlimphonicApp {
-        let (processor, controls) = fake_effect(state_with_gui(gui), "Fake");
+        effect_app_with(state_with_gui(gui), tab)
+    }
+
+    /// `effect_app` with the fake plugin's `state`.
+    pub(in crate::ui::effects_ui) fn effect_app_with(
+        state: Arc<FakeState>,
+        tab: crate::WrapperTab,
+    ) -> SlimphonicApp {
+        let (processor, controls) = fake_effect(state, "Fake");
         let slot =
             effects::EffectSlot::new("Fake".to_string(), fake_source(), controls, processor, None);
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -45,7 +53,12 @@ mod wrapper_one_bar {
     /// An app whose first track holds the fake effect on its MIDI effects chain, the
     /// editor open.
     fn midi_effect_app() -> SlimphonicApp {
-        let (processor, controls) = fake_effect(state_with_gui(false), "Fake");
+        midi_effect_app_with(state_with_gui(false))
+    }
+
+    /// `midi_effect_app` with the fake plugin's `state`.
+    pub(in crate::ui::effects_ui) fn midi_effect_app_with(state: Arc<FakeState>) -> SlimphonicApp {
+        let (processor, controls) = fake_effect(state, "Fake");
         let slot =
             effects::EffectSlot::new("Fake".to_string(), fake_source(), controls, processor, None);
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -60,7 +73,15 @@ mod wrapper_one_bar {
 
     /// An app whose first track holds the fake instrument, its editor open on `tab`.
     fn instrument_app(gui: bool, tab: crate::WrapperTab) -> SlimphonicApp {
-        let (instrument, controls) = fake_instrument(state_with_gui(gui), "Fake", 64);
+        instrument_app_with(state_with_gui(gui), tab)
+    }
+
+    /// `instrument_app` with the fake plugin's `state`.
+    pub(in crate::ui::effects_ui) fn instrument_app_with(
+        state: Arc<FakeState>,
+        tab: crate::WrapperTab,
+    ) -> SlimphonicApp {
+        let (instrument, controls) = fake_instrument(state, "Fake", 64);
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_empty_instrument_track();
         let track = &mut app.tracks[idx];
@@ -76,7 +97,7 @@ mod wrapper_one_bar {
         app
     }
 
-    fn run_frames(
+    pub(in crate::ui::effects_ui) fn run_frames(
         ctx: &egui::Context,
         app: &mut SlimphonicApp,
         events: &[Vec<egui::Event>],
@@ -98,12 +119,15 @@ mod wrapper_one_bar {
         out.unwrap()
     }
 
-    fn draw_effects(app: &mut SlimphonicApp, ctx: &egui::Context) {
+    pub(in crate::ui::effects_ui) fn draw_effects(app: &mut SlimphonicApp, ctx: &egui::Context) {
         app.any_gui_destroyed_at = Some(1.0);
         let _ = app.draw_effect_windows(ctx);
     }
 
-    fn draw_instruments(app: &mut SlimphonicApp, ctx: &egui::Context) {
+    pub(in crate::ui::effects_ui) fn draw_instruments(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+    ) {
         app.any_gui_destroyed_at = Some(1.0);
         app.draw_instrument_windows(ctx);
     }

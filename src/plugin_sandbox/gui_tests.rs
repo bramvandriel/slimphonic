@@ -61,6 +61,11 @@ pub(super) fn fake_with_gui(source: &PluginSource) -> Option<Instantiated<Box<dy
         let state = FakeState::default();
         state.answers.lock_ignore_poison().push(c"clap.gui");
         state.answers.lock_ignore_poison().push(c"clap.state");
+        state
+            .answers
+            .lock_ignore_poison()
+            .push(c"clap.preset-load/2");
+        *state.preset_extension.lock_ignore_poison() = Some("fxp");
         state.gui_embeddable.store(true, Ordering::Relaxed);
         state.gui_resizable.store(true, Ordering::Relaxed);
         Arc::new(state)
@@ -388,4 +393,36 @@ fn a_sandboxed_plugin_marking_dirty_during_a_host_state_load_leaves_the_project_
             std::thread::sleep(Duration::from_millis(5));
         }
     });
+}
+
+/// A file dropped on a sandboxed plugin's window reaches the plugin in the child
+/// (`Request::LoadFile`) and its answer comes back; a load is undone through the state the
+/// window kept, as in-process.
+#[test]
+fn a_file_handed_to_a_sandboxed_plugin_is_loaded_in_the_child_and_its_answer_returns() {
+    use crate::plugin_gui::FileLoad;
+    let mut loaded = sandboxed_fake();
+    assert!(loaded.facts.preset_load_supported);
+    let gui = loaded
+        .native_gui
+        .as_deref_mut()
+        .expect("a main-thread half");
+    assert!(gui.loads_files());
+    let before = gui.save_state().expect("the fake saves");
+    assert_eq!(
+        gui.load_file(Path::new("/presets/Warm.fxp")),
+        FileLoad::Loaded
+    );
+    let after = gui.save_state().expect("the fake saves");
+    assert_ne!(
+        before.encode(),
+        after.encode(),
+        "the load reached the plugin"
+    );
+    assert_eq!(
+        gui.load_file(Path::new("/presets/notes.txt")),
+        FileLoad::Refused(None)
+    );
+    assert!(gui.load_state(&before));
+    assert_eq!(gui.save_state().map(|s| s.encode()), Some(before.encode()));
 }

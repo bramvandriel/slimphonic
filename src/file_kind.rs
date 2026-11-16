@@ -44,6 +44,19 @@ impl FileKind {
             FileKind::Other => &[],
         }
     }
+
+    /// The kind named with its extensions, for a sentence: "a kit file (.sfz, .idf)";
+    /// `None` for `Other`, which has no name worth giving.
+    pub(crate) fn described(self) -> Option<String> {
+        let name = match self {
+            FileKind::Audio => "an audio file",
+            FileKind::Midi => "a MIDI file",
+            FileKind::Kit => "a kit file",
+            FileKind::Other => return None,
+        };
+        let dotted: Vec<String> = self.extensions().iter().map(|e| format!(".{e}")).collect();
+        Some(format!("{name} ({})", dotted.join(", ")))
+    }
 }
 
 /// Whether `path`'s extension is one of `extensions` (lower case), in any case: the one

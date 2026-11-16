@@ -95,7 +95,10 @@ pub(super) fn draw_effect_editor_window(
         // Room for a name column beside the generic list's slider column.
         [420.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
-    let mut builder = plugin_wrapper_builder(viewport_id, slot.display_name.clone());
+    // `with_drag_and_drop(true)`: off by default per viewport; a file dropped from the file
+    // manager is handed to the plugin (`plugin_file_drop`).
+    let mut builder =
+        plugin_wrapper_builder(viewport_id, slot.display_name.clone()).with_drag_and_drop(true);
     if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
     {
         builder = builder.with_inner_size(size);
@@ -117,8 +120,10 @@ pub(super) fn draw_effect_editor_window(
     let mut playing_keys = false;
     let mut notes = Vec::new();
     let mut keys_feed = crate::computer_keyboard::KeyboardFeed::default();
+    let mut dropped_files = Vec::new();
     ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
         let ctx = &ui.ctx().clone();
+        dropped_files = super::super::widgets::OsFileDrop::capture(ctx).dropped;
         // Everything this window draws, the bar's Mix knob included, edits into its history.
         let edits = EditScope::enter();
         window_placements.observe(
@@ -235,7 +240,7 @@ pub(super) fn draw_effect_editor_window(
             });
         });
         if let Some(step) = undo_step {
-            param_undo.step(step, &slot.controls, None);
+            param_undo.step(step, &slot.controls, Some(&EffectStateAccess(slot)));
         }
         // A new scale: the GUI is created anew after the cooldown this starts.
         let any_gui_destroyed_at = if gui_scale_picked.is_some() {
@@ -384,6 +389,7 @@ pub(super) fn draw_effect_editor_window(
         playing_keys,
         notes,
         keys: keys_feed,
+        dropped_files,
     }
 }
 
@@ -437,6 +443,8 @@ pub(super) struct EffectWindowOutcome {
     notes: Vec<(egui::Key, bool)>,
     /// The window's own key events for the computer-keyboard driver.
     keys: crate::computer_keyboard::KeyboardFeed,
+    /// Files dropped on the window from the file manager, in order.
+    dropped_files: Vec<std::path::PathBuf>,
 }
 
 impl SlimphonicApp {
@@ -464,6 +472,7 @@ impl SlimphonicApp {
         let mut notes = Vec::new();
         let mut new_slot_sources = Vec::new();
         let mut effect_steps: Vec<EffectStep> = Vec::new();
+        let mut file_drops = Vec::new();
         let prefs = &self.web_catalog.prefs;
         let one_core = |source: &crate::plugin_source::PluginSource| {
             crate::app_tracks::one_core_of(source, crate::app_tracks::KEEP_ON_ONE_CORE, prefs)
@@ -534,6 +543,9 @@ impl SlimphonicApp {
                     }
                     if let Some(action) = outcome.missing_action {
                         missing_actions.push((MissingTarget::Effect(chain_id, slot.id), action));
+                    }
+                    if !outcome.dropped_files.is_empty() {
+                        file_drops.push((slot.clone(), outcome.dropped_files));
                     }
                     if let Some(on) = outcome.head_actions.may_sleep {
                         sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
@@ -616,6 +628,9 @@ impl SlimphonicApp {
                         action,
                     ));
                 }
+                if !outcome.dropped_files.is_empty() {
+                    file_drops.push((slot.clone(), outcome.dropped_files));
+                }
                 if let Some(on) = outcome.head_actions.may_sleep {
                     sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
                 }
@@ -665,6 +680,12 @@ impl SlimphonicApp {
         }
         for (target, action) in missing_actions {
             self.apply_missing_action(target, action);
+        }
+        for (slot, files) in file_drops {
+            self.drop_files_on_plugin_window(
+                crate::plugin_file_drop::DropWindow::Effect(slot),
+                files,
+            );
         }
 
         self.play_effect_wrapper_keys(ctx, playing_keys, &notes);

@@ -90,7 +90,7 @@ Paths are relative to `src/`.
 | `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value; `derived_drag_value` for a value derived from params (a drag lands on whole steps, the setter may refuse). |
 | `ui/widgets/dynamics.rs` | The transfer-curve graph (with its live level dot) and waveform overlay of Gate, Compressor, Limiter, Saturation, plus the Transient Shaper's scroll scope: columns binned on absolute stamps, the right edge gliding at the audio rate (`glide_end`), repaints only while a strip moves; no gain-reduction meter. Curves and dots are `selection_stroke` grey: the palette has no green. |
 | `ui/widgets/envelope_edit.rs` | The fade envelope as a polyline, the one under the pointer and the vertical tension drag; shared by the LFO-macher editor and the Tracks lane's clip fades. |
-| `ui/widgets/file_drop.rs` | `OsFileDrop::capture`: files dragged in from the OS file manager (hovering, dropped; what each is: `FileKind::of`), read once for the main window, the Drum Kit and the instrument editors. |
+| `ui/widgets/file_drop.rs` | `OsFileDrop::capture`: files dragged in from the OS file manager (hovering, dropped; what each is: `FileKind::of`), read once for the main window, the Drum Kit and the instrument and effect editors. |
 | `ui/widgets/form_row.rs` | `form_row` and `fixed_cell`: a form dialog's `label ... controls` row, the label left in a fixed column, the controls right-aligned in the next (the Export dialog and the Bus window). |
 | `ui/widgets/icon_label.rs` | `icon_label` and `icon_label_after`: a row of text led by a glyph or a drawn icon (`icons::RowIcon`), one response, truncated, the icon in the text's colour. |
 | `ui/widgets/inline_rename.rs` | `InlineRename`: the one in-place rename field every renamable thing uses. |
@@ -148,6 +148,7 @@ Paths are relative to `src/`.
 | `ui/native_gui_live_tests.rs` | Test-only, live (ignored; needs a display and the real Vital): a native plugin GUI docks and stays mapped in its wrapper. |
 | `ui/effects_ui/wrapper_bar_tests.rs` | Test-only: the plugin wrapper bar: tab strip, GUI scale and keyboard pills, retry pill, external window button. |
 | `ui/effects_ui/arpeggiatore_window_tests.rs` | Test-only: the Arpeggiatore panel in its wrapper window on a MIDI effects chain, the real `.clap`: its panel not the generic one, the dropdowns' entries, one undo step per pick or turn, one line, the fit, automation read back, no audio tap. |
+| `ui/effects_ui/file_drop_tests.rs` | Test-only: files dropped from the file manager on instrument, audio-effect and MIDI-effect windows through real frames: handed to the fake plugin's `clap.preset-load` (one window-undo step, undone), refused with its words, the "did not take" line, never decoded as audio on a third-party instrument, several at once; a kit file on the Drum Kit's panel imports the kit. |
 | `ui/effects_ui/effect_window_tests.rs` | Test-only: the wrapper windows: one bar and one tab rule, Claim MIDI, modal hide, owner accent. |
 | `ui/effects_ui/header_controls_tests.rs` | Test-only: the chain power toggle and the effect slot header knobs. |
 | `ui/effects_ui/generic_panel_tests.rs` | Test-only: the one generic panel: parameter order, rows, many parameters, keep-on-one-core. |

@@ -9,7 +9,8 @@ Guards that can trip a change: `docs/guards.md`.
 - Isolate settings (`settings.json`) in a test: `settings::with_temp_config_home(|| ...)` (`src/settings.rs`).
 - Run the engine in a test: `audio_backend::fake` (`FakeDriver::pump`, `pump_blocks`, `output`); see `src/audio/bus_routing_tests/graph_fixture.rs` for graph rigs and `src/audio/test_signal.rs` for test signals.
 - Build an instrument slot with a private `InstrumentHandle`: tests inside `src/main.rs` (it is private there), e.g. `last_touched_parameter_tests`, with a `fake_instrument`.
-- A fake CLAP plugin: `clap_host/fake_plugin.rs` (`fake_instrument`, `fake_effect`, `FakeState`, `SeenNoteEvent` records the notes it received).
+- A fake CLAP plugin: `clap_host/fake_plugin.rs` (`fake_instrument`, `fake_effect`, `FakeState`, `SeenNoteEvent` records the notes it received; with `clap.preset-load/2` in `answers` it loads a file of `preset_extension` as `preset`, refuses others, calls `on_error` with `preset_error`, records `preset_calls`).
+- Drop files on a plugin's window in a test: `RawInput::dropped_files` through real frames (`ui/effects_ui/file_drop_tests.rs`, `drop_on`), or `SlimphonicApp::drop_files_on_plugin_window` directly.
 - A fake VST3 plugin: `vst3_host/fake_plugin.rs`, `vst3_host/lifecycle_tests.rs::fake_instrument`.
 - Read a track's published notes: `TrackHandle::published_curved_notes()` (`src/audio/track_handle.rs`).
 - Drive a track's live event queue: `TrackHandle::drain_live_events` (`src/audio/track_handle.rs`).

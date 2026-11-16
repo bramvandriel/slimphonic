@@ -79,3 +79,21 @@ fn has_extension_ignores_case_and_wants_a_real_extension() {
     assert!(!has_extension(Path::new("triadic"), &["triadic"]));
     assert!(!has_extension(Path::new("Lead.json"), &["triadic"]));
 }
+
+#[test]
+fn a_kind_is_described_with_the_extensions_of_its_own_table() {
+    assert_eq!(
+        FileKind::Kit.described().as_deref(),
+        Some("a kit file (.sfz, .idf)")
+    );
+    assert_eq!(
+        FileKind::Midi.described().as_deref(),
+        Some("a MIDI file (.mid, .midi)")
+    );
+    let audio = FileKind::Audio.described().unwrap();
+    assert!(audio.starts_with("an audio file (.wav, "), "{audio}");
+    for ext in FileKind::Audio.extensions() {
+        assert!(audio.contains(&format!(".{ext}")), "{audio} names .{ext}");
+    }
+    assert_eq!(FileKind::Other.described(), None);
+}

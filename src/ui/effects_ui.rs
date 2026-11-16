@@ -173,6 +173,32 @@ impl crate::param_undo::StateAccess for InstrumentPresetHost<'_> {
     }
 }
 
+/// An effect slot's plugin state for its window's undo, so an entry holding one (a file the
+/// plugin loaded, `plugin_file_drop`) puts it back; CLAP's alone, as an instrument's. The
+/// effect window runs without the callback's heartbeat, so a save does not wait for values
+/// still on their way to the plugin.
+pub(super) struct EffectStateAccess<'a>(pub(super) &'a effects::EffectSlot);
+
+impl crate::param_undo::StateAccess for EffectStateAccess<'_> {
+    fn save_state(&self) -> Option<Vec<u8>> {
+        match self.0.save_state(None)? {
+            crate::plugin_source::SavedPluginState::Clap(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    fn load_state(&self, bytes: &[u8]) -> bool {
+        let state = crate::plugin_source::SavedPluginState::Clap(bytes.to_vec());
+        self.0
+            .with_native_gui_mut(|gui| gui.load_state(&state))
+            .unwrap_or(false)
+    }
+
+    fn note_user_state_load(&self) {
+        self.0.with_native_gui_mut(|gui| gui.note_user_state_load());
+    }
+}
+
 impl super::preset_ui::PresetHost for InstrumentPresetHost<'_> {
     fn init_state(&self) -> Option<Vec<u8>> {
         self.track
@@ -373,6 +399,8 @@ mod control_layout_tests;
 
 #[cfg(test)]
 mod effect_window_tests;
+#[cfg(test)]
+mod file_drop_tests;
 
 #[cfg(test)]
 mod arpeggiatore_window_tests;

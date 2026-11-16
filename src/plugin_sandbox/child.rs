@@ -268,6 +268,16 @@ fn serve(
             block.wait_done(after, SAVE_WAIT);
             Reply::StateLoaded(kept.as_mut().and_then(|kept| kept.load_state(state)))
         }
+        Request::LoadFile { after, path } => {
+            block.wait_done(after, SAVE_WAIT);
+            match kept.as_mut() {
+                Some(kept) => {
+                    let (load, values) = kept.load_file(&path);
+                    Reply::FileLoaded(load, values)
+                }
+                None => Reply::FileLoaded(crate::plugin_gui::FileLoad::Unsupported, None),
+            }
+        }
         Request::ParamText { index, value } => {
             let gui = kept.as_mut().and_then(|kept| kept.native_gui.as_mut());
             Reply::Text(gui.and_then(|gui| gui.param_text(index, value)))
@@ -420,6 +430,21 @@ impl Kept {
             return None;
         }
         Some(self.controls.take_as_the_apps())
+    }
+
+    /// Hands the plugin the file at `path`: what it made of it, and after a load every
+    /// control's value, as `load_state` gives them.
+    fn load_file(
+        &mut self,
+        path: &std::path::Path,
+    ) -> (crate::plugin_gui::FileLoad, Option<Vec<f32>>) {
+        use crate::plugin_gui::FileLoad;
+        let Some(gui) = self.native_gui.as_mut() else {
+            return (FileLoad::Unsupported, None);
+        };
+        let load = gui.load_file(path);
+        let values = (load == FileLoad::Loaded).then(|| self.controls.take_as_the_apps());
+        (load, values)
     }
 
     /// The plugin's note names when they changed since they were last read (a state load, the

@@ -68,6 +68,20 @@ fn a_vst3_instrument_hands_over_its_gui() {
     drop(gui);
 }
 
+/// A file dropped on a VST3 plugin's window is not handed to it: our host reads no
+/// `.vstpreset`, so the window gives the "did not take" line (`plugin_file_drop`).
+#[test]
+fn a_vst3_plugin_takes_no_dropped_file() {
+    use crate::plugin_gui::{FileLoad, NativeGui};
+    let state = FakeState::new(config(false));
+    let (_instrument, mut gui) = fake_instrument(&state);
+    assert!(!gui.loads_files());
+    assert_eq!(
+        gui.load_file(std::path::Path::new("/presets/Warm.vstpreset")),
+        FileLoad::Unsupported
+    );
+}
+
 pub(super) fn config(audio_in: bool) -> FakeConfig {
     FakeConfig {
         split: false,

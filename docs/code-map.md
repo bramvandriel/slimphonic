@@ -77,8 +77,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `sndfile`). | `docs/session-model.md` |
 | `frame_watchdog.rs` | A deadline thread that does not wait for a GUI frame: the smoke run's end and a terminate request give up through it when the window is never drawn. | `docs/session-model.md` |
 | `fd_waker.rs` | One process-wide thread that wakes the GUI when a watched fd (companion X11 connection, plugin run-loop fd) is ready. | `docs/plugin-hosting.md` |
-| `file_kind.rs` | What kind of file a path names by its extension (`FileKind::of`), each kind's extensions, and the one case-insensitive match (`has_extension`). | `docs/session-model.md` |
-| `file_kind/tests.rs` | Test-only: every kind's extensions in any case, no extension in two tables, what is Other. | `docs/session-model.md` |
+| `file_kind.rs` | What kind of file a path names by its extension (`FileKind::of`), each kind's extensions and its name in a sentence (`described`), and the one case-insensitive match (`has_extension`). | `docs/session-model.md` |
+| `file_kind/tests.rs` | Test-only: every kind's extensions in any case, no extension in two tables, what is Other, a kind described with its extensions. | `docs/session-model.md` |
 | `fonts.rs` | The app's fonts: DejaVu Sans Condensed and DejaVu Sans Mono for code, nothing else. | `src/ui/CLAUDE.md` |
 | `hardware_latency.rs` | Measuring a hardware pair's round trip: the five-ping plan, the click, the median / instability / nothing rule and the replies read off the take or the MIDI tap. Pure; the engine writes the pings, `app_bus_hardware.rs` runs the measurement. | `docs/session-model.md` |
 | `instrument.rs` | The format-neutral `Instrument` trait (notes, `note_expression_at`, CC) and `TransportInfo`, the per-block transport state. | `docs/plugin-hosting.md` |
@@ -114,6 +114,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `piano_roll.rs` | The MIDI clip editor window: ghost clips, the shortcut table, F1 help, the toolbar's Performance toggle and the window width that follows the pane (edit operations and the performance pane in `piano_roll/`). | `src/ui/CLAUDE.md` |
 | `plugin_callback_guard.rs` | The guard for format-neutral host callbacks: main-thread check with a once-only warning, plus `ffi_guard` panic catch. | `docs/plugin-hosting.md` |
 | `plugin_category.rs` | What kind of instrument a plugin is, for the Browser's Instruments tab groups; pure resolution order. | `docs/plugin-hosting.md` |
+| `plugin_file_drop.rs` | Files dropped on a plugin's window: the one rule (`drop_use`: a sample only for an instrument that takes samples, `takes_dropped_samples`; anything else handed to the plugin through `NativeGui::load_file`), the Status bar lines and one window-undo step per load. | `docs/plugin-hosting.md` |
+| `plugin_file_drop/tests.rs` | Test-only: the drop rule, the Status lines, samples on an empty slot and the Sampler; the ignored probe of which installed CLAP plugins load a dropped file. | `docs/plugin-hosting.md` |
 | `plugin_files.rs` | Maps files a plugin's saved state names (e.g. Drum Kit samples) between their place and the project folder. | `docs/plugin-hosting.md` |
 | `plugin_format.rs` | The plugin-format registry: one `FormatSpec` per format and `ScannedPlugin`. | `docs/plugin-hosting.md` |
 | `plugin_gui.rs` | `NativeGui`: the format-agnostic native-GUI trait implemented by CLAP and VST3. | `docs/plugin-hosting.md` |

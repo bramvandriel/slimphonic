@@ -48,8 +48,11 @@ struct WindowOutcome {
     undo_events: Vec<crate::clap_host::PendingUndoEvent>,
     space_toggled: bool,
     drumkit_drag_resolved: bool,
-    /// A sample dropped onto this (non-Drum Kit) editor.
-    generic_drop: Option<PathBuf>,
+    /// Files dropped onto this (non-Drum Kit) editor, from the file manager or the Browser
+    /// (`plugin_file_drop`).
+    dropped_files: Vec<PathBuf>,
+    /// A sample picked through the Sampler's "Browse for Sample".
+    sampler_browse: Option<PathBuf>,
     /// The Sampler piano strip key the mouse holds this frame.
     sampler_strip_key: Option<u8>,
     /// A preset bar's message for the status bar.
@@ -308,15 +311,15 @@ fn draw_instrument_window(
     // The same drag, offered to every *other* open instrument
     // editor generically — see the `if !is_drumkit` block inside
     // the closure below for what "resolved" means here (either
-    // an app-internal drop or a real OS file drop), and
-    // `generic_sample_drops`, collected after the whole loop,
-    // for how it's applied.
+    // an app-internal drop or real OS file drops), and
+    // `window_file_drops`, collected after the whole loop,
+    // for how they're applied.
     let generic_drag_path = (!is_drumkit)
         .then_some(dragging_wav_path.as_deref())
         .flatten();
-    let mut generic_drag_resolved: Option<PathBuf> = None;
+    let mut dropped_files: Vec<PathBuf> = Vec::new();
     // A file picked through the Sampler's "Browse for Sample": loaded
-    // like a drop on the editor (`generic_sample_drops`).
+    // as the sample (`sampler_browses`).
     let mut sampler_out = super::super::sampler_ui::SamplerPanelOutput::default();
     let groovebox_pattern = track.groovebox.as_ref();
     let mut groovebox_out = None;
@@ -382,14 +385,13 @@ fn draw_instrument_window(
         // Every *other* open instrument editor — not Drum Kit,
         // which resolves its own drop per-pad above and ignores
         // this — is a plausible drop target too, CLAP or VST3,
-        // bundled or third-party alike: a sample landing anywhere
-        // on the window loads the same way dropping it on the
-        // track's own lane in the Tracks pane already does
-        // (`SlimphonicApp::load_wav_as_sampler`, applied once per
-        // the whole loop, below), regardless of which specific
-        // plugin is loaded — this block never inspects `slot` to
-        // decide whether to offer the visual/drop at all, only
-        // whether one actually lands. `arrived` mirrors the same
+        // bundled or third-party alike: what a file landing anywhere
+        // on the window is for is decided after the whole loop, below
+        // (`plugin_file_drop::drop_use`: a sample only for an
+        // instrument that takes one, anything else handed to the
+        // plugin), so this block never inspects `slot` to decide
+        // whether to offer the visual/drop at all, only whether one
+        // actually lands. `arrived` mirrors the same
         // "inside this window's own bounds" check `AppDrag`'s
         // consumers already use for their own ghost visuals,
         // since `this_local_pos` is known well before the cursor
@@ -409,15 +411,12 @@ fn draw_instrument_window(
                 );
                 super::super::widgets::draw_drag_ghost(ctx, this_local_pos, text);
             }
-            let os_dropped_path = super::super::widgets::OsFileDrop::capture(ctx)
-                .dropped
-                .into_iter()
-                .next();
-            if let Some(path) = os_dropped_path {
-                generic_drag_resolved = Some(path);
+            let os_dropped = super::super::widgets::OsFileDrop::capture(ctx).dropped;
+            if !os_dropped.is_empty() {
+                dropped_files = os_dropped;
             } else if arrived && root_drag_released {
                 if let Some(path) = generic_drag_path {
-                    generic_drag_resolved = Some(path.to_path_buf());
+                    dropped_files = vec![path.to_path_buf()];
                 }
             }
         }
@@ -692,7 +691,8 @@ fn draw_instrument_window(
         track.hide_editor(ctx.input(|i| i.time));
     }
     outcome.drumkit_drag_resolved = drumkit_drag_resolved;
-    outcome.generic_drop = generic_drag_resolved.or(sampler_out.browse);
+    outcome.dropped_files = dropped_files;
+    outcome.sampler_browse = sampler_out.browse;
     outcome.sampler_strip_key = sampler_out.held_strip_key.or(head_actions.held_key);
     outcome.claim_action = generic_claim_action;
     if let Some(status) = sampler_out.status.take() {
@@ -750,15 +750,12 @@ impl SlimphonicApp {
         let root_drag_released = ctx.input(|i| i.pointer.any_released());
         let root_global_cursor_pos = root_global_cursor_pos(ctx);
         let mut any_drumkit_drag_resolved = false;
-        // A sample resolved onto some *other* open instrument editor
-        // this frame (track index, dropped path) — applied after the
-        // loop via `SlimphonicApp::load_wav_as_sampler`, the same
-        // function a same-window drop onto the track's own Tracks-pane
-        // lane already goes through. Deferred, like `main.rs`'s
-        // `sample_reloads_needed`: that call needs `&mut self` beyond
-        // `self.tracks`, which is still borrowed for the remainder of
-        // this loop.
-        let mut generic_sample_drops: Vec<(usize, PathBuf)> = Vec::new();
+        // Files dropped on some *other* open instrument editor this frame (track id, files),
+        // and a sample picked through a Sampler's Browse (track index, path): applied after
+        // the loop (`drop_files_on_plugin_window`, `load_wav_as_sampler`), which need
+        // `&mut self` beyond `self.tracks`, still borrowed for the remainder of this loop.
+        let mut window_file_drops: Vec<(u64, Vec<PathBuf>)> = Vec::new();
+        let mut sampler_browses: Vec<(usize, PathBuf)> = Vec::new();
         // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
         // The scale and keyboard pills' picks, saved after the loop.
@@ -814,8 +811,11 @@ impl SlimphonicApp {
             space_toggled |= outcome.space_toggled;
             self.computer_keys.keyboard_feed.absorb(outcome.keys);
             any_drumkit_drag_resolved |= outcome.drumkit_drag_resolved;
-            if let Some(path) = outcome.generic_drop {
-                generic_sample_drops.push((track_index, path));
+            if !outcome.dropped_files.is_empty() {
+                window_file_drops.push((track.id, outcome.dropped_files));
+            }
+            if let Some(path) = outcome.sampler_browse {
+                sampler_browses.push((track_index, path));
             }
             if let Some(status) = outcome.status {
                 self.status.info(status);
@@ -902,13 +902,13 @@ impl SlimphonicApp {
         if space_toggled {
             self.toggle_playback_by_space();
         }
-        // Deferred like `main.rs`'s `sample_reloads_needed`: needs
-        // `&mut self` beyond `self.tracks`, which the loop above still
-        // had borrowed. In practice at most one editor can plausibly
-        // resolve a single in-flight drag, but looping is no more
-        // expensive than an `if let` and stays correct if that ever
-        // changes.
-        for (track_index, path) in generic_sample_drops {
+        for (id, files) in window_file_drops {
+            self.drop_files_on_plugin_window(
+                crate::plugin_file_drop::DropWindow::Instrument(id),
+                files,
+            );
+        }
+        for (track_index, path) in sampler_browses {
             self.load_wav_as_sampler(track_index, &path);
         }
         if any_drumkit_drag_resolved {

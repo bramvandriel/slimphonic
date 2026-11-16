@@ -723,7 +723,12 @@ pub(crate) fn draw_panel(
                 d.path.file_name().unwrap_or_default().to_string_lossy()
             )
         });
-    let drag = DragState::capture(ui.ctx(), app_drag);
+    let mut drag = DragState::capture(ui.ctx(), app_drag);
+    // A kit file dropped on the window imports the kit, as Browse for a Drum Kit does, rather
+    // than loading onto a pad as a sample.
+    if let Some(kit) = drag.dropped_path.take_if(|p| FileKind::Kit.is(p)) {
+        kit_dialog.set_status(ui, import_kit_from_dir(track, &kit));
+    }
     if let Some(text) = ghost_text {
         super::widgets::draw_drag_ghost(ui.ctx(), drag.pos, text);
     }

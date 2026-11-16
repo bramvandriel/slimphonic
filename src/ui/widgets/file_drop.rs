@@ -1,5 +1,5 @@
 //! Files dragged in from the OS file manager, read the one way for every window that takes
-//! them (the main window, the Drum Kit, the instrument editors). X11's XDND carries no
+//! them (the main window, the Drum Kit, the instrument and effect editors). X11's XDND carries no
 //! pointer position, so a drop lands on a selected target, never under the pointer.
 
 use eframe::egui;
