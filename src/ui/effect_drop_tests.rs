@@ -1074,7 +1074,7 @@ fn status(app: &SlimphonicApp) -> String {
 }
 
 /// An instrument track's pane draws its MIDI block, a 1 px separator and its audio chain
-/// left to right; an empty MIDI block is its "+" box captioned "MIDI". Master and a Bus
+/// left to right; an empty MIDI block is its "+ MIDI effect" box. Master and a Bus
 /// track show no MIDI block.
 #[test]
 fn the_pane_of_an_instrument_track_shows_the_midi_block_the_separator_and_the_audio_chain() {
@@ -1091,7 +1091,10 @@ fn the_pane_of_an_instrument_track_shows_the_midi_block_the_separator_and_the_au
             "{separator:?} {audio:?}"
         );
         let gate = slot_rects(&ctx)[0];
-        assert!(audio.contains_rect(gate), "the Gate is in the audio block");
+        assert!(
+            audio.contains_rect(gate),
+            "the Gate is in the audio block: {gate:?} {audio:?} {midi:?}"
+        );
         let separator_color = ctx
             .global_style()
             .visuals
@@ -1107,18 +1110,9 @@ fn the_pane_of_an_instrument_track_shows_the_midi_block_the_separator_and_the_au
                     && stroke.color == separator_color)
         });
         assert!(painted, "the separator is painted");
-        let mut caption = None;
-        for c in &out.shapes {
-            crate::ui::panel_probe::walk(&c.shape, &mut |shape| {
-                if let egui::Shape::Text(t) = shape {
-                    if t.galley.text() == "MIDI" {
-                        caption = Some(t.pos);
-                    }
-                }
-            });
-        }
-        let caption = caption.expect("the empty MIDI block's caption");
-        assert!(midi.contains(caption), "{caption:?} in {midi:?}");
+        let caption = text_rects(&out, "+ MIDI effect");
+        assert_eq!(caption.len(), 1, "the empty MIDI block's label");
+        assert!(midi.contains_rect(caption[0]), "{caption:?} in {midi:?}");
 
         let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
@@ -1133,6 +1127,102 @@ fn the_pane_of_an_instrument_track_shows_the_midi_block_the_separator_and_the_au
             frame(&mut app, &ctx, Vec::new());
             assert!(blocks(&ctx).is_none(), "{what} shows no MIDI block");
         }
+    });
+}
+
+/// Where each text `wanted` was painted in `out`.
+fn text_rects(out: &egui::FullOutput, wanted: &str) -> Vec<egui::Rect> {
+    let mut found = Vec::new();
+    for c in &out.shapes {
+        crate::ui::panel_probe::walk(&c.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                if t.galley.text() == wanted {
+                    found.push(t.galley.rect.translate(t.pos.to_vec2()));
+                }
+            }
+        });
+    }
+    found
+}
+
+fn add_box(ctx: &egui::Context, role: crate::effects::EffectRole) -> egui::Rect {
+    ctx.data(|d| d.get_temp::<egui::Rect>(super::add_box_probe_id(role)))
+        .expect("the chain's + box was drawn")
+}
+
+/// An empty track's two boxes read "+ MIDI effect" and "+ Audio effect", each label inside
+/// its own box, the boxes of one height on one line, side by side, and both inside the pane
+/// even in a narrow window.
+#[test]
+fn an_empty_tracks_two_boxes_read_add_midi_effect_and_add_audio_effect_as_a_pair() {
+    use crate::effects::EffectRole;
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[], &[]);
+        for width in [SCREEN.x, 420.0] {
+            let input = |events| egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, SCREEN.y),
+                )),
+                time: Some(ctx.input(|i| i.time) + 0.01),
+                events,
+                ..Default::default()
+            };
+            crate::headless_frame::run_frame(&ctx, input(Vec::new()), |ui| {
+                app.draw_bottom_panel(ui)
+            });
+            let out = crate::headless_frame::run_frame(&ctx, input(Vec::new()), |ui| {
+                app.draw_bottom_panel(ui)
+            });
+            let (midi, audio) = (
+                add_box(&ctx, EffectRole::Midi),
+                add_box(&ctx, EffectRole::Audio),
+            );
+            for (label, rect) in [("+ MIDI effect", midi), ("+ Audio effect", audio)] {
+                let text = text_rects(&out, label);
+                assert_eq!(text.len(), 1, "{label} at {width}");
+                assert!(rect.contains_rect(text[0]), "{label}: {text:?} in {rect:?}");
+            }
+            assert_eq!(midi.height(), audio.height(), "one height");
+            assert_eq!(midi.top(), audio.top(), "one line");
+            assert!(
+                midi.right() < audio.left(),
+                "side by side: {midi:?} {audio:?}"
+            );
+            assert!(
+                audio.right() <= width,
+                "inside the pane at {width}: {audio:?}"
+            );
+            assert!(
+                text_rects(&out, "+").is_empty(),
+                "no bare + on an empty track"
+            );
+        }
+    });
+}
+
+/// A chain with slots keeps the bare "+" at its end, as narrow as before: the slots say
+/// what the chain is. The MIDI block stays as narrow as its slot and "+".
+#[test]
+fn a_chain_with_slots_keeps_the_bare_plus_and_the_midi_block_its_narrow_width() {
+    use crate::effects::EffectRole;
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[GATE], &[REVERB]);
+        let out = frame(&mut app, &ctx, Vec::new());
+        assert!(text_rects(&out, "+ MIDI effect").is_empty());
+        assert!(text_rects(&out, "+ Audio effect").is_empty());
+        assert_eq!(text_rects(&out, "+").len(), 2, "one bare + per chain");
+        let (midi_plus, audio_plus) = (
+            add_box(&ctx, EffectRole::Midi),
+            add_box(&ctx, EffectRole::Audio),
+        );
+        assert_eq!(midi_plus.width(), audio_plus.width());
+        let [midi, _, _] = blocks(&ctx).expect("a MIDI block");
+        assert!(midi.contains_rect(midi_plus), "{midi_plus:?} in {midi:?}");
+        assert!(
+            midi.right() - midi_plus.right() < 8.0,
+            "the block ends at its + box: {midi:?} {midi_plus:?}"
+        );
     });
 }
 

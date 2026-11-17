@@ -132,7 +132,7 @@ Paths are relative to `src/`.
 | `piano_roll/played_view.rs` | The note grid's played view: a note's fill where it plays and its outline where it is written (`played_fill`), the hover naming its played pan and tuning; hit-testing never reads it. |
 | `piano_roll/performance_pane_tests.rs` | Test-only: the performance panel through real frames: one undo step per gesture, inactive controls, its fit in the window, the Played view toggle and the played view's shapes and clicks. |
 | `ui/quiet_frame_tests.rs` | Test-only: a frame with no input leaves every clip's notes generation alone, per view (generator editor, automation editors, clip-bound lane, clip preview, Tracks lanes and Clips tab) and for the whole app. |
-| `ui/effect_drop_tests.rs` | Test-only: where an effect dropped on the MIDI and audio effects pane lands, rule and real pane. |
+| `ui/effect_drop_tests.rs` | Test-only: where an effect dropped on the MIDI and audio effects pane lands, rule and real pane; the two blocks and their "+" boxes ("+ MIDI effect" / "+ Audio effect" on an empty chain). |
 | `ui/file_browser/navigation_tests.rs` | Test-only: the Browser's list navigation: filter and rank, Enter and arrows, file stepping, a search through collapsed libraries. |
 | `ui/file_browser/enter_in_fields_tests.rs` | Test-only: Enter in a text field (the Filter box, Manage plugins, New folder, a track rename) never adds the Browser's selected row; the Filter box's arrows-then-Enter. |
 | `ui/file_browser/file_browser_tests.rs` | Test-only: the Browser frame: per-tab filters, heading and tab strip, truncating labels, the rename shortcut. |
@@ -222,7 +222,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/instrument_panels.rs` | `BundledInstrumentKind`, `panel_knob_formats`, `seed_control_tapers`, `draw_instrument_panel` (the bundled instruments' own panels). |
 | `ui/effects_ui/effect_window.rs` | An effect's editor window: `draw_effect_editor_window` and `SlimphonicApp::draw_effect_windows`, with the effect wrapper's key playing. |
 | `ui/effects_ui/source_pickers.rs` | The wrapper bar's slot source pickers: sidechain and MIDI-in sources, the MIDI input claim picker. |
-| `ui/effects_ui/chain_pane.rs` | The MIDI and audio effects pane: `draw_effect_chain_ui`, slot look, drop index and line, slot editor request, `draw_bottom_panel`, `instrument_editor_view`. |
+| `ui/effects_ui/chain_pane.rs` | The MIDI and audio effects pane: `draw_effect_chain_ui`, slot look, the "+" box (an empty chain's labelled by its kind, measured), drop index and line, slot editor request, `draw_bottom_panel`, `instrument_editor_view`. |
 | `ui/effects_ui/instrument_window.rs` | The instrument editor windows: `draw_instrument_windows`, `draw_instrument_window`. |
 | `ui/triadic_synth_ui/display_tests.rs` | Test-only: the oscillator display blocks' geometry, scrollbar edits and scope ring. |
 | `ui/triadic_synth_ui/lfo_pane.rs` | The Triadic Synth's LFO→Osc pane left of the Osc rows, one narrow column (Bram's layout, 2026-11-04): the SIN TRI SQR / SAW RND1 RND2 matrix (the Mod section's small pills); Free / Sync left, Retrig right; rate (`rate_control`, no value line), phase and jitter, fade in and fade out under rate and phase (`knob_column`); "Targets" with a row per oscillator (name, a lit `dropdown`, a signed depth knob (right raises the target from its setting, left lowers it), evenly apart, centred on one line: lesson 26); a level line per heard row across the gap to its Osc row's middle (`ropes`). |

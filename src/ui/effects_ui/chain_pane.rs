@@ -148,29 +148,70 @@ pub(crate) fn slot_rects_probe_id(role: effects::EffectRole) -> egui::Id {
     }
 }
 
+/// Tests only: a chain's "+" box as the last frame drew it.
+#[cfg(test)]
+pub(crate) fn add_box_probe_id(role: effects::EffectRole) -> egui::Id {
+    slot_rects_probe_id(role).with("add_box")
+}
+
 /// Tests only: the pane's MIDI block, its separator and the audio block, as laid out.
 #[cfg(test)]
 pub(crate) const EFFECT_BLOCKS_PROBE_ID: &str = "effect_blocks_probe";
 
-/// The "+" box at a chain's end.
+/// The "+" box at the end of a chain that has slots: the slots say what the chain is.
 const ADD_SLOT_WIDTH: f32 = 48.0;
 
-/// What an empty MIDI block's "+" box says it is.
-const MIDI_BLOCK_CAPTION: &str = "MIDI";
+/// What an empty chain's "+" box says: which chain an effect added there joins.
+fn empty_chain_add_label(role: effects::EffectRole) -> &'static str {
+    match role {
+        effects::EffectRole::Midi => "+ MIDI effect",
+        effects::EffectRole::Audio => "+ Audio effect",
+    }
+}
 
-/// The hover of a Group's MIDI block "+" box (and the caption on it).
+/// The hover of a Group's MIDI block "+" box.
 pub(crate) const GROUP_MIDI_BLOCK_HOVER: &str =
     "MIDI effects here act on the notes this Group sends to its instruments";
+
+/// The "+" box's label font: the body text, as the slots' names.
+fn add_box_font(style: &egui::Style) -> egui::FontId {
+    egui::TextStyle::Body.resolve(style)
+}
+
+/// The width of a chain's "+" box: `ADD_SLOT_WIDTH` beside slots; on an empty chain its
+/// label, measured, with two spaces of breathing room (lesson 2: measured through the pane,
+/// the "+ MIDI effect" box is 99 px wide with its frame, "+ Audio effect" 106 px).
+fn add_box_width(ui: &egui::Ui, role: effects::EffectRole, slots: usize) -> f32 {
+    if slots > 0 {
+        return ADD_SLOT_WIDTH;
+    }
+    let font = add_box_font(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(
+            empty_chain_add_label(role).into(),
+            font.clone(),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x;
+    // Whole pixels, as `ADD_SLOT_WIDTH`: the audio block starts where this block ends, and
+    // egui lays its first box out on a whole pixel.
+    (text + crate::fonts::text_breathing_room(ui.ctx(), &font))
+        .ceil()
+        .max(ADD_SLOT_WIDTH)
+}
 
 /// The width of a chain of `slots` boxes drawn by `draw_effect_chain_ui`, its "+" box
 /// included while there is room for another: what the MIDI block is given, so it is as
 /// narrow as its contents.
-fn chain_row_width(style: &egui::Style, slots: usize) -> f32 {
+fn chain_row_width(ui: &egui::Ui, role: effects::EffectRole, slots: usize) -> f32 {
+    let style = ui.style();
     let frame = egui::Frame::group(style).total_margin().sum().x;
     let spacing = style.spacing.item_spacing.x;
     let boxes = (0..slots)
         .map(|_| EFFECT_SLOT_WIDTH)
-        .chain((slots < effects::MAX_CHAIN_LEN).then_some(ADD_SLOT_WIDTH));
+        .chain((slots < effects::MAX_CHAIN_LEN).then(|| add_box_width(ui, role, slots)));
     let (count, inner) = boxes.fold((0usize, 0.0), |(n, w), b| (n + 1, w + b + frame));
     inner + spacing * count.saturating_sub(1) as f32
 }
@@ -192,7 +233,7 @@ struct ChainBlocks {
 fn chain_blocks(ui: &egui::Ui, pane_rect: egui::Rect, midi_slots: usize) -> ChainBlocks {
     let body = ui.available_rect_before_wrap();
     let spacing = ui.spacing().item_spacing.x;
-    let width = chain_row_width(ui.style(), midi_slots).min(body.width() / 2.0);
+    let width = chain_row_width(ui, effects::EffectRole::Midi, midi_slots).min(body.width() / 2.0);
     let midi = egui::Rect::from_min_size(body.min, egui::vec2(width, body.height()));
     let x = ui
         .painter()
@@ -746,25 +787,29 @@ pub(super) fn draw_effect_chain_ui(
                 if can_add {
                     // Same `Frame::group` as a real slot box so it lines up.
                     let weak_color = ui.visuals().weak_text_color();
+                    let width = add_box_width(ui, chain.role(), slot_count);
+                    let label = if slot_count == 0 {
+                        egui::RichText::new(empty_chain_add_label(chain.role()))
+                            .font(add_box_font(ui.style()))
+                    } else {
+                        egui::RichText::new("+").size(16.0)
+                    };
                     let group_response = egui::Frame::group(ui.style())
                         .fill(ui.visuals().extreme_bg_color)
                         .show(ui, |ui| {
-                            ui.set_width(ADD_SLOT_WIDTH);
+                            ui.set_width(width);
                             ui.set_height(EFFECT_SLOT_HEIGHT);
                             ui.centered_and_justified(|ui| {
-                                ui.label(egui::RichText::new("+").size(16.0).color(weak_color));
+                                ui.add(
+                                    egui::Label::new(label.color(weak_color))
+                                        .wrap_mode(egui::TextWrapMode::Extend),
+                                );
                             });
                         });
-                    // An empty MIDI block is only this box: the caption says what it is.
-                    if slot_count == 0 && midi_chain {
-                        ui.painter().text(
-                            group_response.response.rect.center() + egui::vec2(0.0, 14.0),
-                            egui::Align2::CENTER_TOP,
-                            MIDI_BLOCK_CAPTION,
-                            crate::fonts::small_font(),
-                            weak_color,
-                        );
-                    }
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(add_box_probe_id(chain.role()), group_response.response.rect)
+                    });
                     let response = ui.interact(
                         group_response.response.rect,
                         ui.id().with((
