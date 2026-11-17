@@ -381,3 +381,139 @@ fn a_search_lists_a_collapsed_librarys_samples_and_leaves_it_collapsed() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `<parent>/Kicks/kick.wav` for the keyboard walk, `root` (holding `parent`) removed on drop.
+struct KeyTree {
+    root: PathBuf,
+    folder: PathBuf,
+    file: PathBuf,
+}
+
+impl KeyTree {
+    fn new(root: PathBuf, parent: &Path) -> Self {
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = parent.join("Kicks");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("kick.wav");
+        write_test_wav(&file, 44100, 441);
+        KeyTree { root, folder, file }
+    }
+}
+
+impl Drop for KeyTree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Enter and Right open `tree.folder` onto its file, Up and Down step between them, Left
+/// folds it from the file or from itself, and Enter on the file adds a track with it, as the
+/// Samples tab's rows do wherever the tree lives. `open` reads whether the folder is open.
+fn walk_folder_by_keys(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    tree: &KeyTree,
+    open: impl Fn(&SlimphonicApp) -> bool,
+) {
+    let press = |app: &mut SlimphonicApp, key: egui::Key| {
+        let event = egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(app, ctx, vec![event]);
+        frame(app, ctx, Vec::new());
+        app.browser_selection.sample.clone()
+    };
+    frame(app, ctx, Vec::new());
+    app.browser_active = true;
+    app.browser_selection.sample = Some(tree.folder.clone());
+    frame(app, ctx, Vec::new());
+    let (folder, file) = (Some(tree.folder.clone()), Some(tree.file.clone()));
+
+    assert_eq!(
+        press(app, egui::Key::ArrowRight),
+        file,
+        "Right opens onto the file"
+    );
+    assert!(open(app));
+    assert_eq!(press(app, egui::Key::ArrowUp), folder, "Up steps out");
+    assert_eq!(press(app, egui::Key::ArrowDown), file, "Down steps in");
+    assert_eq!(
+        press(app, egui::Key::ArrowLeft),
+        folder,
+        "Left on the file folds"
+    );
+    assert!(!open(app));
+    assert_eq!(press(app, egui::Key::Enter), file, "Enter opens too");
+    assert!(open(app));
+    press(app, egui::Key::ArrowUp);
+    assert_eq!(
+        press(app, egui::Key::ArrowLeft),
+        folder,
+        "Left on the folder folds it"
+    );
+    assert!(!open(app));
+    press(app, egui::Key::ArrowRight);
+    let tracks = app.tracks.len();
+    assert_eq!(press(app, egui::Key::Enter), None, "the Enter is used up");
+    assert_eq!(
+        app.tracks.len(),
+        tracks + 1,
+        "Enter on the file adds a track with it"
+    );
+}
+
+#[test]
+fn the_keys_open_and_walk_a_folder_in_a_sample_library() {
+    crate::settings::with_temp_config_home(|| {
+        let root =
+            std::env::temp_dir().join(format!("slimphonic_keys_library_{}", std::process::id()));
+        let tree = KeyTree::new(root.clone(), &root);
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Samples;
+        app.sample_libraries = vec![SampleLibrary::new("Drums".into(), tree.root.clone())];
+        let folder = tree.folder.clone();
+        walk_folder_by_keys(&mut app, &ctx, &tree, |app| {
+            app.sample_libraries[0].expanded.contains(&folder)
+        });
+    });
+}
+
+/// A service's downloads in the Online libraries section: `KeyTree` in its download folder.
+fn service_app(tag: &str) -> (SlimphonicApp, egui::Context, KeyTree) {
+    let ctx = crate::fonts::context();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    app.left_tab = LeftTab::Samples;
+    app.sample_libraries.clear();
+    let root = std::env::temp_dir().join(format!("slimphonic_keys_{tag}_{}", std::process::id()));
+    app.online().download_root = root.clone();
+    let folder = app.online().folder(0);
+    let tree = KeyTree::new(root, &folder);
+    // The service's own row open, as a click on its name leaves it.
+    app.online().reveal = Some(0);
+    (app, ctx, tree)
+}
+
+#[test]
+fn the_keys_open_and_walk_a_folder_in_an_online_librarys_downloads() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, ctx, tree) = service_app("service");
+        let folder = tree.folder.clone();
+        walk_folder_by_keys(&mut app, &ctx, &tree, |app| {
+            app.online().expanded[0].contains(&folder)
+        });
+    });
+}
+
+#[test]
+fn a_search_lists_a_file_in_an_online_librarys_downloads() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, ctx, tree) = service_app("search");
+        assert!(lists(&search_for(&mut app, &ctx, "kick"), "kick.wav"));
+        drop(tree);
+    });
+}

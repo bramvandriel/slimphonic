@@ -154,26 +154,52 @@ pub(crate) const SAMPLE_LIBRARIES_BUTTON: &str = "Manage libraries";
 pub(crate) const SAMPLE_LIBRARIES_MENU_ENTRY: &str = "Manage libraries…";
 
 impl SlimphonicApp {
-    /// Which configured library `path` lives under (longest-matching
-    /// root); keyboard expand/collapse fires after the tree is drawn and
-    /// needs to look it up.
-    fn sample_library_index_for(&self, path: &Path) -> Option<usize> {
-        self.sample_libraries
-            .iter()
-            .enumerate()
-            .filter(|(_, lib)| path.starts_with(&lib.root))
-            .max_by_key(|(_, lib)| lib.root.as_os_str().len())
-            .map(|(i, _)| i)
+    /// Runs `edit` on the folder tree `path` lies in, with its root and its open folders: a
+    /// user's library or an Online libraries service's downloads, the longest matching root
+    /// (a download folder inside a library is the service's). Keyboard expand and collapse
+    /// fire after the trees are drawn and find the tree here.
+    fn with_sample_tree<R>(
+        &mut self,
+        path: &Path,
+        edit: impl FnOnce(&Path, &mut std::collections::HashSet<PathBuf>) -> R,
+    ) -> Option<R> {
+        enum Tree {
+            Library(usize),
+            Service(usize),
+        }
+        let services: Vec<PathBuf> = {
+            let online = self.online();
+            (0..online.recipes.len())
+                .map(|i| online.folder(i))
+                .collect()
+        };
+        let libraries = self.sample_libraries.iter().enumerate();
+        let (root, tree) = libraries
+            .map(|(i, lib)| (lib.root.clone(), Tree::Library(i)))
+            .chain(
+                services
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, root)| (root, Tree::Service(i))),
+            )
+            .filter(|(root, _)| path.starts_with(root))
+            .max_by_key(|(root, _)| root.as_os_str().len())?;
+        Some(match tree {
+            Tree::Library(i) => edit(&root, &mut self.sample_libraries[i].expanded),
+            Tree::Service(i) => edit(&root, &mut self.online().expanded[i]),
+        })
     }
 
     /// Expands a folder in place and moves the selection onto its first
     /// row (Enter/Right); already expanded just moves onto the first child.
     /// Untouched if the folder is empty.
     pub(super) fn expand_sample_dir(&mut self, dir: &Path) {
-        let Some(i) = self.sample_library_index_for(dir) else {
+        if self
+            .with_sample_tree(dir, |_, expanded| expanded.insert(dir.to_path_buf()))
+            .is_none()
+        {
             return;
-        };
-        self.sample_libraries[i].expanded.insert(dir.to_path_buf());
+        }
         let (dirs, wavs) = self.sample_dir_cache.listing(dir);
         if let Some(first) = dirs.into_iter().next().or_else(|| wavs.into_iter().next()) {
             self.browser_selection.sample = Some(first);
@@ -184,18 +210,16 @@ impl SlimphonicApp {
     /// otherwise the enclosing folder collapses and the selection lands on
     /// it. No-op on a root-level row.
     pub(super) fn collapse_sample_dir(&mut self, path: &Path) {
-        let Some(i) = self.sample_library_index_for(path) else {
-            return;
-        };
-        if self.sample_libraries[i].expanded.remove(path) {
-            return;
-        }
-        let root = self.sample_libraries[i].root.clone();
-        if let Some(parent) = path.parent() {
-            if parent != root {
-                self.sample_libraries[i].expanded.remove(parent);
-                self.browser_selection.sample = Some(parent.to_path_buf());
+        let parent = self.with_sample_tree(path, |root, expanded| {
+            if expanded.remove(path) {
+                return None;
             }
+            let parent = path.parent().filter(|parent| *parent != root)?;
+            expanded.remove(parent);
+            Some(parent.to_path_buf())
+        });
+        if let Some(parent) = parent.flatten() {
+            self.browser_selection.sample = Some(parent);
         }
     }
 

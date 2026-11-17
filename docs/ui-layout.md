@@ -118,7 +118,9 @@ conversation, not ad hoc descriptions like "the left panel":
   under the download root, ordinary sample rows, "No downloads yet" while empty), and an
   underlined "open" in parentheses after the name opens the Online libraries window on it; the
   name is cut short first so "(open)" always shows. Like a library's heading, the row is no
-  keyboard item.
+  keyboard item (the arrows pass over it); the folders and files under it take the keys as a
+  library's do: Enter or Right opens a folder, Left folds it, Up and Down step through, Enter on
+  a file adds a track with it (`with_sample_tree` finds a folder's tree, library or service).
   A From web row whose plugin is installed (an update waiting) drags onto a track like
   Instruments/Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,
   plugins, grouped }` per section, `Grouping { labels, group_of }` per tab (Effects: CLAP
