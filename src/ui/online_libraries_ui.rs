@@ -653,9 +653,11 @@ impl crate::SlimphonicApp {
     }
 
     /// The Samples tab's "Online libraries" section, above the user's libraries: one row
-    /// per service, drawn like a library folder. A click on the name opens the window on
-    /// that service and opens the row on its downloads; the triangle only opens or closes
-    /// the row (Bram's D2). The files are ordinary sample rows (`draw_sample_folder_body`).
+    /// per service, a tree row like a library folder's: the triangle or the name opens or
+    /// closes it on the service's downloads, and the underlined "open" after the name
+    /// (`service_row_header`) opens the window on that service. The files are ordinary
+    /// sample rows (`draw_sample_folder_body`), listed nowhere else. Like a library's
+    /// heading, the row is no keyboard item; the rows under it are.
     pub(crate) fn draw_online_libraries_section(
         &mut self,
         ui: &mut egui::Ui,
@@ -691,14 +693,10 @@ impl crate::SlimphonicApp {
                             self.online().reveal = None;
                         }
                     }
-                    let text = match unavailable {
-                        Some(_) => egui::RichText::new(&name).weak(),
-                        None => egui::RichText::new(&name),
-                    };
                     let mut expanded = std::mem::take(&mut self.online().expanded[i]);
                     let (_, header, _) = state
                         .show_header(ui, |ui| {
-                            ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+                            service_row_header(ui, &name, unavailable.is_none())
                         })
                         .body(|ui| {
                             if folder.is_dir() {
@@ -723,23 +721,27 @@ impl crate::SlimphonicApp {
                                 child::REQUIREMENT_HINT
                             )
                         }
-                        None => format!(
-                            "Open {name} in the Online libraries window\nDownloads: {}",
-                            tilde(&folder)
-                        ),
+                        None => format!("Open {name} in the Online libraries window"),
                     };
-                    header.inner.context_menu_until_closed(|ui| {
+                    let (name_row, open) = header.inner;
+                    name_row.context_menu_until_closed(|ui| {
                         open_folder_entry(ui, &folder, &mut self.status);
                     });
-                    if header.inner.on_hover_text(hover).clicked() && unavailable.is_none() {
+                    let name_hover = format!(
+                        "Click: show or hide the downloads. Right-click: open the folder.\nDownloads: {}",
+                        tilde(&folder)
+                    );
+                    if name_row.on_hover_text(name_hover).clicked() {
                         let mut state =
                             egui::collapsing_header::CollapsingState::load_with_default_open(
                                 ui.ctx(),
                                 id,
                                 false,
                             );
-                        state.set_open(true);
+                        state.toggle(ui);
                         state.store(ui.ctx());
+                    }
+                    if open.on_hover_text(hover).clicked() && unavailable.is_none() {
                         open_site = Some(self.online().recipes[i].id.clone());
                     }
                 }
@@ -795,6 +797,56 @@ impl crate::SlimphonicApp {
             draw_window_frame(ui, &online, &io);
         });
     }
+}
+
+/// What follows a service's name on its Samples tab row: " (open)", "open" underlined.
+const SERVICE_OPEN_LINK: &str = "open";
+
+/// A service row's header beside its fold triangle: the name (truncated first, so the
+/// link always shows), then " (open)" with "open" underlined, a link, not a pill; inactive
+/// while the web view is unavailable. The name's response, then the link's.
+fn service_row_header(
+    ui: &mut egui::Ui,
+    name: &str,
+    can_open: bool,
+) -> (egui::Response, egui::Response) {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let suffix = ui
+        .painter()
+        .layout_no_wrap(
+            format!(" ({SERVICE_OPEN_LINK})"),
+            font,
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x;
+    let room = egui::vec2(
+        (ui.available_width() - suffix).max(0.0),
+        ui.spacing().interact_size.y,
+    );
+    let name_row = ui
+        .allocate_ui_with_layout(
+            room,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| super::file_browser::truncating_label(ui, name, egui::Sense::click()),
+        )
+        .inner;
+    ui.label(" (");
+    let link = egui::RichText::new(SERVICE_OPEN_LINK).underline();
+    let link = if can_open { link } else { link.weak() };
+    let open = ui.add(
+        egui::Label::new(link)
+            .sense(egui::Sense::click())
+            .selectable(false),
+    );
+    let open = if can_open {
+        open.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        open
+    };
+    ui.label(")");
+    (name_row, open)
 }
 
 /// One frame of the window, in its own viewport pass.
@@ -897,6 +949,9 @@ fn draw_window_frame(
         ctx.request_repaint_after_for(AT_ONCE, egui::ViewportId::ROOT);
     }
 }
+
+#[cfg(test)]
+mod service_row_tests;
 
 #[cfg(test)]
 mod tests {

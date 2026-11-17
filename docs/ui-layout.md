@@ -113,6 +113,12 @@ conversation, not ad hoc descriptions like "the left panel":
   (`web_catalog::tools::show_folder`: `xdg-open`, not egui's `open_url`, whose `webbrowser` would
   hand a `file://` folder to the web browser); inactive while the folder does not exist, a failure
   to start the opener a Status bar line. The plugin tabs' groups are categories, not folders.
+  The Samples tab's `Online libraries` section has a row per service, a tree row like a
+  library folder's: the triangle or the name shows or hides that service's downloads (its folder
+  under the download root, ordinary sample rows, "No downloads yet" while empty), and an
+  underlined "open" in parentheses after the name opens the Online libraries window on it; the
+  name is cut short first so "(open)" always shows. Like a library's heading, the row is no
+  keyboard item.
   A From web row whose plugin is installed (an update waiting) drags onto a track like
   Instruments/Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,
   plugins, grouped }` per section, `Grouping { labels, group_of }` per tab (Effects: CLAP
