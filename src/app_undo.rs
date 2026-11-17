@@ -1037,9 +1037,20 @@ impl SlimphonicApp {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
+        let remembered = matches!(action.edit, SliceEdit::Method(_) | SliceEdit::Knobs(_));
         let changed = self.edit_slice_table(track_id, action.gesture, |table| {
             action.edit.apply(table, &shown)
         });
+        // The method and the knobs are what a new Sampler starts from (B16).
+        if changed && remembered {
+            if let Some(table) = self.tracks[idx].track.sampler_slice_table() {
+                self.web_catalog.prefs.remember_slicing(
+                    table.method(),
+                    table.knobs(),
+                    self.ui_time,
+                );
+            }
+        }
         if changed && action.gesture != crate::edit_history::GestureEdge::Continue {
             self.tracks[idx]
                 .window_lanes

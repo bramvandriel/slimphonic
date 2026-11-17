@@ -733,6 +733,24 @@ impl SlimphonicApp {
         self.load_wav_as_sampler(idx, path);
     }
 
+    /// A Sampler the user just created starts from the Slicer method and knobs last set in any
+    /// Sampler (B16); its Mode stays the plugin's default, Playback. No undo step of its own:
+    /// it is part of the creation.
+    pub(crate) fn start_from_remembered_slicing(&mut self, idx: usize) {
+        let Some((method, knobs)) = self.web_catalog.prefs.remembered_slicing() else {
+            return;
+        };
+        let Some(track) = self.tracks.get(idx) else {
+            return;
+        };
+        let Some(mut table) = track.track.sampler_slice_table() else {
+            return;
+        };
+        table.set_method(method, &[]);
+        table.set_knobs(knobs);
+        track.track.set_sampler_slice_table(&table);
+    }
+
     /// `load_guarded`-wrapped: a genuinely unexpected panic while decoding
     /// or loading `path` becomes a clean status message instead of taking
     /// the process down.
@@ -790,8 +808,15 @@ impl SlimphonicApp {
             return;
         };
         let is_empty = matches!(track.slot, InstrumentSlot::Empty);
+        // A swap: the outgoing sample's state rides on this step, so its undo brings back the
+        // old sample's points and base key with it.
+        let swaps = matches!(&track.slot, InstrumentSlot::Plugin(handle)
+            if handle.sample_path.lock_ignore_poison().is_some());
 
         self.push_app_undo();
+        if swaps {
+            self.stash_outgoing_instrument_state(idx);
+        }
 
         if is_empty {
             self.load_instrument_onto_track(
@@ -827,6 +852,18 @@ impl SlimphonicApp {
 
         if let Some(InstrumentSlot::Plugin(handle)) = self.tracks.get(idx).map(|c| &c.slot) {
             *handle.sample_path.lock_ignore_poison() = Some(path.to_path_buf());
+        }
+        if swaps {
+            // The points, suppressed positions and base key described the old audio; the Mode,
+            // the method, the knobs and the play settings stay (plan 4.5). After the PCM, so
+            // the plugin resolves the cleared table for the new sample (C1), and in the swap's
+            // undo step.
+            let id = self.tracks[idx].id;
+            self.edit_slice_table(
+                id,
+                crate::edit_history::GestureEdge::Continue,
+                sample_asset::SliceTable::clear_for_new_sample,
+            );
         }
 
         // The file's own root and loop, applied once, here: a project open
@@ -1729,6 +1766,8 @@ mod cleanup_undo_tests;
 mod playback_tests;
 #[cfg(test)]
 mod rename_undo_tests;
+#[cfg(test)]
+mod slicer_settings_tests;
 
 #[cfg(test)]
 pub(crate) mod wav_meta_tests {

@@ -118,6 +118,7 @@ Paths are relative to `src/`.
 | `app_samples/cleanup_undo_tests.rs` | Test-only: Clean Up Unused WAVs as an undo step (park, undo, redo, purge on close). |
 | `app_samples/rename_undo_tests.rs` | Test-only: a sample file or folder rename as an undo step (move back, move forward, the blocked case). |
 | `app_samples/playback_tests.rs` | Test-only: a placed sample clip played by the whole app on the fake backend. |
+| `app_samples/slicer_settings_tests.rs` | Test-only: Slicer settings that stick: a sample swap keeps them and clears the points in one undo step, a project load keeps every point, a new Sampler starts from the remembered method and knobs. |
 | `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the `[smoke]` line, closes normally. |
 | `app_tracks.rs` | Track, instrument and effect lifecycle; the plugin-editor window lifecycle and one-editor policy (`open_editor`, `close_editor`). |
 | `app_tracks/editor_policy_tests.rs` | Test-only: at most one plugin editor open; closes on a Tracks-pane click, Escape or another editor. |
@@ -180,7 +181,7 @@ Paths are relative to `src/`.
 | `plugin_category.rs` | What kind of instrument a plugin is, for the Browser's Instruments groups: override, catalogue row, metadata, Other. |
 | `plugin_files.rs` | Files a plugin's saved state names, mapped between their location and the project's `samples/` folder. |
 | `plugin_key.rs` | `PluginKey`, a plugin's stable identity across formats and install paths (`clap:`, `vst3:`, `ladspa:`). |
-| `plugin_prefs.rs` | Per-plugin preferences keyed by `PluginKey`: hidden-by sources and category overrides, with format aliasing. |
+| `plugin_prefs.rs` | Per-plugin preferences keyed by `PluginKey`: hidden-by sources and category overrides, with format aliasing; and the Sampler's remembered Slicer method and knobs (`remembered_slicing`, `remember_slicing` on a Method or Knobs edit, written to `settings.json`'s `sampler_slicing` once it has rested 0.5 s, `write_rested_slicing` every frame; a test without `with_temp_config_home` reads none). |
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, categories, `PresetFile`. |
 | `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
 | `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; the hand-written schema types (`ProjectFile`, `TrackData`), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
@@ -258,7 +259,20 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `bake_generator` ("Bake MIDI": notes kept, generator dropped, one undo step) and `rerender_generators` (after a time-signature change or a load).
 - `app_samples.rs` — the same library/instance lifecycle for Sample-
   track clips (`SampleLibraryClip`/`SampleClipInstance`), plus the
-  Sampler loading paths that create or reload one.
+  Sampler loading paths that create or reload one. Every way a sample
+  reaches a Sampler goes through `load_wav_as_sampler` (Browse for Sample, a
+  Browser drop on the window or the lane, an OS drop's `DropUse::Sample`).
+  On a Sampler that already plays a sample it is a **swap**: the outgoing
+  state rides on the swap's one undo step (`stash_outgoing_instrument_state`),
+  the raw PCM goes first, then `edit_slice_table` with `Continue` folds
+  `SliceTable::clear_for_new_sample` into that step (points, suppressed
+  positions and base key go; Mode, method, knobs, Trigger, Voices, Play
+  Through and White keys stay; the plugin picks a new base key). Undo reloads
+  the old PCM, then its state with its points. A project load is no swap:
+  state, then PCM, every point kept. A Sampler the user creates (no saved
+  params or state reach `try_load_instrument_onto_track`) starts from the
+  Slicer method and knobs last set in any Sampler
+  (`start_from_remembered_slicing`, B16), in Playback mode.
 - **Sample and Recording tracks have no Sampler.** Their instrument slot is
   `Empty`: the engine plays their clips itself (`audio/clip_player.rs`,
   `src/audio/CLAUDE.md`), so tune, reverse, loop and normalize live on the

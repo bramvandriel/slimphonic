@@ -2091,6 +2091,10 @@ impl eframe::App for SlimphonicApp {
         self.forget_removed_eq_memory(ctx);
         self.ui_time = ctx.input(|i| i.time);
         settings::poll_files(self.ui_time);
+        if let Some(Err(e)) = self.web_catalog.prefs.write_rested_slicing(self.ui_time) {
+            self.status
+                .error(format!("Could not save the Slicer settings: {e}"));
+        }
         self.status.tick(self.ui_time);
         self.main_window_focused = ctx.input(|i| i.focused);
         self.window_placements

@@ -120,6 +120,10 @@ struct SettingsFile {
     /// in one takes down only that child (`plugin_sandbox::hosting_for`).
     #[serde(default)]
     plugin_sandboxed: Vec<String>,
+    /// The Slicer's method and knobs as the user last set them in any Sampler; a new Sampler
+    /// starts from them (never its Mode or points). Missing means the plugin's defaults.
+    #[serde(default)]
+    sampler_slicing: Option<SlicingSetting>,
     /// The Audio popup's Threads choice (`Threads::id`); missing means Off.
     #[serde(default)]
     threads: Option<String>,
@@ -360,9 +364,9 @@ pub(crate) fn save_export_settings(export: &ExportSettings) -> Result<(), String
 
 /// The user's per-plugin preferences as the file holds them: the two visibility lists, the
 /// category and kind overrides, the native-GUI scales, the keys-to-plugin, never-sleep and
-/// keep-on-one-core lists, all keyed by `PluginKey` strings (parsed by the one
-/// owner, `plugin_prefs::PluginPrefs`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// keep-on-one-core lists, all keyed by `PluginKey` strings, and the Sampler's remembered
+/// Slicer settings (parsed by the one owner, `plugin_prefs::PluginPrefs`).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PluginPrefsState {
     pub hidden: Vec<String>,
     pub unhidden: Vec<String>,
@@ -373,6 +377,19 @@ pub(crate) struct PluginPrefsState {
     pub never_sleep: Vec<String>,
     pub keep_on_one_core: Vec<String>,
     pub sandboxed: Vec<String>,
+    /// The Sampler's remembered Slicer settings, as written (`PluginPrefs` parses them).
+    pub sampler_slicing: Option<SlicingSetting>,
+}
+
+/// The Slicer's method and knobs as `settings.json` holds them: ids, not enum positions, so a
+/// hand edit reads; `PluginPrefs::remembered_slicing` parses and clamps them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SlicingSetting {
+    pub method: String,
+    pub count: u8,
+    pub grid: String,
+    pub sensitivity: f32,
+    pub min_length_ms: f32,
 }
 
 /// One plugin the web catalogue installed: the files it placed (a `.clap`/`.vst3` file or bundle
@@ -1185,12 +1202,22 @@ pub(crate) fn load_plugin_prefs() -> PluginPrefsState {
         never_sleep: file.plugin_never_sleep,
         keep_on_one_core: file.plugin_keep_on_one_core,
         sandboxed: file.plugin_sandboxed,
+        sampler_slicing: remembered_in_this_test(file.sampler_slicing),
     }
 }
 
-/// Replaces the visibility lists, the category and kind overrides, the GUI scales and the
-/// keys-to-plugin list together,
-/// leaving other settings untouched.
+/// A test that did not redirect the settings dir shares one file with every other such test:
+/// a Slicer setting one of them remembered must not reach another's new Sampler.
+fn remembered_in_this_test<T>(value: Option<T>) -> Option<T> {
+    #[cfg(test)]
+    if !IN_TEMP_CONFIG_HOME.get() {
+        return None;
+    }
+    value
+}
+
+/// Replaces every per-plugin preference together (`PluginPrefsState`), leaving other
+/// settings untouched.
 pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> {
     save(WriteKind::User, |file| {
         file.hidden_plugins = state.hidden.clone();
@@ -1202,6 +1229,7 @@ pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> 
         file.plugin_never_sleep = state.never_sleep.clone();
         file.plugin_keep_on_one_core = state.keep_on_one_core.clone();
         file.plugin_sandboxed = state.sandboxed.clone();
+        file.sampler_slicing = state.sampler_slicing.clone();
     })
 }
 
@@ -1705,6 +1733,13 @@ mod tests {
                 never_sleep: vec!["clap:com.example.d".into()],
                 keep_on_one_core: vec!["clap:com.example.e".into()],
                 sandboxed: vec!["clap:com.example.f".into()],
+                sampler_slicing: Some(SlicingSetting {
+                    method: "divisions".into(),
+                    count: 12,
+                    grid: "1/8".into(),
+                    sensitivity: 0.25,
+                    min_length_ms: 80.0,
+                }),
             };
             save_plugin_prefs(&state).unwrap();
             assert_eq!(load_plugin_prefs(), state);

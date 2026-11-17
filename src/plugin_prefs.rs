@@ -6,7 +6,8 @@
 //! keyed by `PluginKey` and looked up the same way (`lookup`): the plugin's own key first, then
 //! its other format's key through `FormatAliases`, so a setting made on a VST3 row still holds
 //! once the same plugin's CLAP is installed and listed in its place. Nothing here changes how
-//! a plugin loads or plays.
+//! a plugin loads or plays, but for one bundled plugin's own row: the Slicer method and knobs a
+//! new Sampler starts from.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,6 +22,10 @@ use crate::AnyPluginInfo;
 /// The native-GUI scales the wrapper bar offers, in percent; `None` is Auto (the display
 /// scale, `pixels_per_point`).
 pub(crate) const GUI_SCALE_CHOICES: [Option<u16>; 4] = [None, Some(100), Some(125), Some(150)];
+
+/// How long a Slicer change rests before it is written: a knob drag is one write, not one
+/// per frame.
+const SLICING_REST_SECS: f64 = 0.5;
 
 /// The saved scales this build uses; a hand-edited file may hold anything.
 const GUI_SCALE_RANGE: std::ops::RangeInclusive<u16> = 50..=300;
@@ -76,6 +81,12 @@ pub(crate) struct PluginPrefs {
     /// Plugins the user runs in a child process (`plugin_sandbox::hosting_for`); the default,
     /// in-process, needs no row.
     sandboxed: HashSet<PluginKey>,
+    /// The Sampler's Slicer method and knobs as last set in any Sampler, as the file holds
+    /// them (a row this build cannot read stays until a new choice replaces it).
+    sampler_slicing: Option<settings::SlicingSetting>,
+    /// The `ui_time` of a Slicer change not yet written: a knob drag changes it every frame,
+    /// so the file is written once it has rested (`write_rested_slicing`).
+    slicing_unwritten_since: Option<f64>,
     /// Saved rows this build can't read (a key or a category from a newer build), written back
     /// unchanged so that build still has them.
     unread: settings::PluginPrefsState,
@@ -139,6 +150,7 @@ impl PluginPrefs {
         self.never_sleep = parse_keys(&saved.never_sleep);
         self.keep_on_one_core = parse_keys(&saved.keep_on_one_core);
         self.sandboxed = parse_keys(&saved.sandboxed);
+        self.sampler_slicing = saved.sampler_slicing.clone();
         let unread = |keys: &[String]| -> Vec<String> {
             keys.iter()
                 .filter(|k| PluginKey::parse(k).is_none())
@@ -176,6 +188,7 @@ impl PluginPrefs {
             never_sleep: unread(&saved.never_sleep),
             keep_on_one_core: unread(&saved.keep_on_one_core),
             sandboxed: unread(&saved.sandboxed),
+            sampler_slicing: None,
         };
     }
 
@@ -216,6 +229,7 @@ impl PluginPrefs {
             never_sleep: sorted(&self.never_sleep, &self.unread.never_sleep),
             keep_on_one_core: sorted(&self.keep_on_one_core, &self.unread.keep_on_one_core),
             sandboxed: sorted(&self.sandboxed, &self.unread.sandboxed),
+            sampler_slicing: self.sampler_slicing.clone(),
         }
     }
 
@@ -476,6 +490,62 @@ impl PluginPrefs {
         self.save()
     }
 
+    /// The Slicer method and knobs a new Sampler starts from: the last ones set in any
+    /// Sampler, each knob kept in its range; `None` (the plugin's defaults) until one was set
+    /// or when the saved method or grid is not one this build knows.
+    pub(crate) fn remembered_slicing(
+        &self,
+    ) -> Option<(sample_asset::SliceMethod, sample_asset::SliceKnobs)> {
+        let saved = self.sampler_slicing.as_ref()?;
+        let method = sample_asset::SliceMethod::ALL
+            .into_iter()
+            .find(|m| slice_method_id(*m) == saved.method)?;
+        let grid = sample_asset::BeatGrid::ALL
+            .into_iter()
+            .find(|g| beat_grid_id(*g) == saved.grid)?;
+        // A table clamps what it is given; this is the one place the file's numbers enter.
+        let mut table = sample_asset::SliceTable::default();
+        table.set_knobs(sample_asset::SliceKnobs {
+            count: saved.count,
+            grid,
+            sensitivity: saved.sensitivity,
+            min_length_ms: saved.min_length_ms,
+        });
+        Some((method, table.knobs()))
+    }
+
+    /// Remembers the Slicer settings just set in a Sampler (at `now`, the app's `ui_time`);
+    /// the file follows once they rest (`write_rested_slicing`).
+    pub(crate) fn remember_slicing(
+        &mut self,
+        method: sample_asset::SliceMethod,
+        knobs: sample_asset::SliceKnobs,
+        now: f64,
+    ) {
+        let setting = settings::SlicingSetting {
+            method: slice_method_id(method).to_string(),
+            count: knobs.count,
+            grid: beat_grid_id(knobs.grid).to_string(),
+            sensitivity: knobs.sensitivity,
+            min_length_ms: knobs.min_length_ms,
+        };
+        if self.sampler_slicing.as_ref() != Some(&setting) {
+            self.sampler_slicing = Some(setting);
+            self.slicing_unwritten_since = Some(now);
+        }
+    }
+
+    /// Writes a remembered Slicer change once nothing changed it for `SLICING_REST_SECS`;
+    /// `None` when there was nothing to write yet. Called every frame.
+    pub(crate) fn write_rested_slicing(&mut self, now: f64) -> Option<Result<(), String>> {
+        let since = self.slicing_unwritten_since?;
+        if now - since < SLICING_REST_SECS {
+            return None;
+        }
+        self.slicing_unwritten_since = None;
+        Some(self.save())
+    }
+
     /// The category without the user's choice: the curated row, then the metadata.
     pub(crate) fn default_category_of(&self, plugin: &AnyPluginInfo) -> PluginCategory {
         resolve(
@@ -517,6 +587,30 @@ pub(crate) fn parse_keys<S: AsRef<str>>(texts: impl IntoIterator<Item = S>) -> H
         .into_iter()
         .filter_map(|t| PluginKey::parse(t.as_ref()))
         .collect()
+}
+
+/// A Slicer method's id in `settings.json`.
+fn slice_method_id(method: sample_asset::SliceMethod) -> &'static str {
+    use sample_asset::SliceMethod as M;
+    match method {
+        M::Divisions => "divisions",
+        M::Beats => "beats",
+        M::Onsets => "onsets",
+        M::Manual => "manual",
+    }
+}
+
+/// A Beats grid's id in `settings.json`, the note value the dropdown shows.
+fn beat_grid_id(grid: sample_asset::BeatGrid) -> &'static str {
+    use sample_asset::BeatGrid as G;
+    match grid {
+        G::Bar => "1/1",
+        G::Half => "1/2",
+        G::Quarter => "1/4",
+        G::Eighth => "1/8",
+        G::Sixteenth => "1/16",
+        G::ThirtySecond => "1/32",
+    }
 }
 
 #[cfg(test)]
@@ -668,6 +762,7 @@ mod tests {
                 never_sleep: Vec::new(),
                 keep_on_one_core: Vec::new(),
                 sandboxed: Vec::new(),
+                sampler_slicing: None,
             };
             prefs.apply_saved(&saved);
             let plain = clap("org.q.r", &["instrument"]);

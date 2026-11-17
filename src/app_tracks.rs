@@ -805,6 +805,10 @@ impl SlimphonicApp {
             crate::app_groovebox::sync_groovebox(track, meter);
             track.kind = TrackKind::Instrument;
         }
+        // Nothing saved to restore: a plugin the user just picked.
+        if params.is_empty() && saved_state.is_none() {
+            self.start_from_remembered_slicing(idx);
+        }
         Ok(loaded.state_refused)
     }
 
