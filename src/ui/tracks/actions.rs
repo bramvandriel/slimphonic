@@ -1139,8 +1139,7 @@ impl SlimphonicApp {
                     return true;
                 }
                 (NewTrackDrop::SamplerWithSample, DragPayload::Wav(path)) => {
-                    app.add_instrument_track_with_sample(path);
-                    return true;
+                    return app.add_instrument_track_with_sample(path);
                 }
                 (NewTrackDrop::SamplesTrackWithClip, DragPayload::Wav(_)) => {
                     app.add_track(InstrumentKind::Sample)
@@ -1764,6 +1763,28 @@ pub(super) mod drop_below_tracks_tests {
             assert!(app.undo.redo_stack.is_empty(), "{steps} steps");
             assert!(!app.has_unsaved_work(), "{steps} steps: still saved");
         }
+    }
+
+    /// A sample that does not decode, dropped for a new Sampler, leaves no empty Sampler
+    /// track and no step behind, only the reason.
+    #[test]
+    fn an_undecodable_sample_dropped_for_a_sampler_creates_nothing() {
+        let mut app = app();
+        let undo_depth = app.undo.undo_stack.len();
+        app.drop_below_tracks(
+            NewTrackDrop::SamplerWithSample,
+            DragPayload::Wav("/nonexistent/slimphonic_missing.wav".into()),
+            0.0,
+            true,
+        );
+        assert!(app.tracks.is_empty());
+        assert_eq!(app.undo.undo_stack.len(), undo_depth);
+        assert!(app.undo.redo_stack.is_empty());
+        assert!(app
+            .status
+            .text()
+            .unwrap_or_default()
+            .contains("slimphonic_missing"));
     }
 
     /// A sample that can't be read leaves no empty track and no undo step

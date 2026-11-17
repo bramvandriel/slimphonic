@@ -729,11 +729,20 @@ impl SlimphonicApp {
         }
     }
 
-    /// Double-click or Enter on a Samples-tab row: a new Instrument track
-    /// with the Sampler and this sample (a plain click only previews).
-    pub(crate) fn add_instrument_track_with_sample(&mut self, path: &std::path::Path) {
-        let idx = self.add_track(InstrumentKind::Sampler);
-        self.load_wav_as_sampler(idx, path);
+    /// Double-click or Enter on a Samples-tab row, or a drop for a new Sampler: a new
+    /// Instrument track with the Sampler and this sample, one undo step (a plain click only
+    /// previews). A sample that does not load takes the track away again, leaving the reason
+    /// on the Status bar. Whether it loaded.
+    pub(crate) fn add_instrument_track_with_sample(&mut self, path: &std::path::Path) -> bool {
+        let mark = self.undo_mark();
+        let loaded = self.as_one_undo_step(|app| {
+            let idx = app.add_track(InstrumentKind::Sampler);
+            app.load_wav_as_sampler(idx, path)
+        });
+        if !loaded {
+            self.retract_to(mark);
+        }
+        loaded
     }
 
     /// A Sampler the user just created starts from the Slicer method and knobs last set in any
@@ -756,19 +765,20 @@ impl SlimphonicApp {
 
     /// `load_guarded`-wrapped: a genuinely unexpected panic while decoding
     /// or loading `path` becomes a clean status message instead of taking
-    /// the process down.
-    pub(crate) fn load_wav_as_sampler(&mut self, idx: usize, path: &std::path::Path) {
-        if let Err(e) = crate::load_safety::load_guarded(|| -> Result<(), String> {
-            self.load_wav_as_sampler_impl(idx, path);
-            Ok(())
-        }) {
-            self.status.error(e);
+    /// the process down. Whether the Sampler took the sample.
+    pub(crate) fn load_wav_as_sampler(&mut self, idx: usize, path: &std::path::Path) -> bool {
+        match crate::load_safety::load_guarded(|| Ok(self.load_wav_as_sampler_impl(idx, path))) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                self.status.error(e);
+                false
+            }
         }
     }
 
-    fn load_wav_as_sampler_impl(&mut self, idx: usize, path: &std::path::Path) {
+    fn load_wav_as_sampler_impl(&mut self, idx: usize, path: &std::path::Path) -> bool {
         let Some(track) = self.tracks.get(idx) else {
-            return;
+            return false;
         };
         if track.kind != TrackKind::Instrument {
             self.status.warn(match track.kind {
@@ -779,7 +789,7 @@ impl SlimphonicApp {
                 TrackKind::Midi => format!("{} is a MIDI track — it has no instrument to load a sample into.", track.name),
                 TrackKind::Instrument => unreachable!("excluded by the `!= TrackKind::Instrument` check above"),
             });
-            return;
+            return false;
         }
 
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
@@ -790,7 +800,7 @@ impl SlimphonicApp {
                 Err(e) => {
                     self.status
                         .error(format!("Failed to load {}: {e}", path.display()));
-                    return;
+                    return false;
                 }
             };
         // Only metadata: a non-WAV or an unreadable header is not a problem.
@@ -808,7 +818,7 @@ impl SlimphonicApp {
         let buffer_frames_and_rate = (buffer.frames, sample_rate);
 
         let Some(track) = self.tracks.get(idx) else {
-            return;
+            return false;
         };
         let is_empty = matches!(track.slot, InstrumentSlot::Empty);
         // A swap: the outgoing sample's state rides on this step, so its undo brings back the
@@ -842,7 +852,7 @@ impl SlimphonicApp {
         };
 
         let Some(track) = self.tracks.get(idx) else {
-            return;
+            return false;
         };
         if !track.track.instrument_load_sample(buffer) {
             self.status.warn(format!(
@@ -850,7 +860,7 @@ impl SlimphonicApp {
                 track.name
             ));
             self.select_track(idx);
-            return;
+            return false;
         }
 
         if let Some(InstrumentSlot::Plugin(handle)) = self.tracks.get(idx).map(|c| &c.slot) {
@@ -915,6 +925,7 @@ impl SlimphonicApp {
         self.select_track(idx);
         self.status
             .set(crate::app_state::Severity::Warn, load_warning);
+        true
     }
 }
 

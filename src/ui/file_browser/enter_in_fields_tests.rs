@@ -1,5 +1,6 @@
 //! Test-only: Enter typed in a text field belongs to that field and never adds the Browser's
-//! selected row; the Filter box keeps keyboard-only use (arrows, then Enter).
+//! selected row; the Filter box keeps keyboard-only use (arrows, then Enter); Enter on a
+//! Samples or an Instruments row is one undo step.
 
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::write_test_wav;
@@ -397,5 +398,60 @@ fn enter_confirming_a_track_rename_adds_no_sample_selected_in_the_browser() {
         rig.frame_with(key(egui::Key::Enter), tracks);
         assert!(rig.app.renames.track_rename.target().is_none(), "confirmed");
         assert_eq!(rig.app.tracks.len(), before);
+    });
+}
+
+#[test]
+fn enter_on_a_sample_row_is_one_undo_step() {
+    settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("row_one_step");
+        rig.click("snare.wav");
+        let (tracks, steps) = (rig.app.tracks.len(), rig.app.undo.undo_stack.len());
+        rig.frame(key(egui::Key::Enter));
+        assert_eq!(rig.app.tracks.len(), tracks + 1);
+        assert_eq!(rig.app.undo.undo_stack.len(), steps + 1, "one undo step");
+        rig.app.undo();
+        assert_eq!(
+            rig.app.tracks.len(),
+            tracks,
+            "one Ctrl+Z takes the track away"
+        );
+    });
+}
+
+#[test]
+fn enter_on_a_sample_that_does_not_decode_leaves_no_track_and_no_step() {
+    settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("row_undecodable");
+        std::fs::write(rig.root.join("broken.wav"), b"not a wav at all").unwrap();
+        rig.frame(Vec::new());
+        rig.click("broken.wav");
+        let (tracks, steps) = (rig.app.tracks.len(), rig.app.undo.undo_stack.len());
+        rig.frame(key(egui::Key::Enter));
+        assert_eq!(rig.app.tracks.len(), tracks, "no empty Sampler track");
+        assert_eq!(rig.app.undo.undo_stack.len(), steps, "no step");
+        assert!(rig.app.undo.redo_stack.is_empty());
+        let reason = rig.app.status.text().unwrap_or_default().to_string();
+        assert!(reason.contains("broken.wav"), "{reason}");
+    });
+}
+
+#[test]
+fn enter_on_an_instrument_row_is_one_undo_step() {
+    settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("instrument_one_step");
+        if native(&rig.app, "Slim Triadic Synth").is_none() {
+            eprintln!("skipping: Slim Triadic Synth not scanned");
+            return;
+        }
+        rig.app.left_tab = LeftTab::Instruments;
+        rig.click("Triadic Synth");
+        assert!(rig.app.browser_selection.instrument.is_some());
+        let (tracks, steps) = (rig.app.tracks.len(), rig.app.undo.undo_stack.len());
+        rig.frame(key(egui::Key::Enter));
+        assert_eq!(rig.app.tracks.len(), tracks + 1);
+        assert_eq!(rig.app.undo.undo_stack.len(), steps + 1, "one undo step");
+        rig.app.undo();
+        assert_eq!(rig.app.tracks.len(), tracks);
     });
 }
