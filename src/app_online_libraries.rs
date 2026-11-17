@@ -870,17 +870,6 @@ impl crate::SlimphonicApp {
     }
 }
 
-/// Where a sound downloaded for the project is filed when the project is saved:
-/// `<samples>/<its name in the Project list>.<its extension>`, made safe and unique.
-pub(crate) fn project_file_name(clip_name: &str, source: &Path, samples: &Path) -> PathBuf {
-    use crate::online_libraries::names::{clean_file_name, unique_name};
-    let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("wav");
-    let name = unique_name(&clean_file_name(&format!("{clip_name}.{ext}")), |n| {
-        samples.join(n).exists()
-    });
-    samples.join(name)
-}
-
 /// Unpacks a downloaded sound pack into its service's folder (plan section 7.9): listed and
 /// checked like a plugin archive, extracted whole into `.incoming/<stem>.tmp`, verified,
 /// macOS litter removed, renamed to `<folder>/<stem>` (replacing an earlier download of the

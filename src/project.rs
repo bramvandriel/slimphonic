@@ -1192,7 +1192,7 @@ pub fn write_text(
     text: &str,
     durability: crate::platform::fs::Durability,
 ) -> Result<(), String> {
-    std::fs::create_dir_all(dir.join("samples")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(samples_dir(dir)).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir.join("midi")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir.join("plugins")).map_err(|e| e.to_string())?;
     crate::platform::fs::write_atomic(&dir.join("project.json"), text.as_bytes(), durability)
@@ -1204,16 +1204,32 @@ pub fn to_json(project: &ProjectFile) -> Result<String, String> {
     serde_json::to_string_pretty(project).map_err(|e| e.to_string())
 }
 
+/// `<project_dir>/samples/`: where every audio file the project uses is kept.
+pub fn samples_dir(project_dir: &Path) -> PathBuf {
+    project_dir.join("samples")
+}
+
+/// A path for a new file in the samples folder `samples` that no file holds:
+/// `<stem>.<ext>` made safe to write on every OS (`clean_file_name`), or `<stem> (2).<ext>`,
+/// `<stem> (3).<ext>`, ... when that name is taken.
+pub fn free_sample_path(samples: &Path, stem: &str, ext: &str) -> PathBuf {
+    use crate::online_libraries::names::{clean_file_name, unique_name};
+    let name = unique_name(&clean_file_name(&format!("{stem}.{ext}")), |n| {
+        samples.join(n).exists()
+    });
+    samples.join(name)
+}
+
 /// True if `path` is already located inside `<project_dir>/samples/`.
 pub fn is_in_samples_dir(project_dir: &Path, path: &Path) -> bool {
-    path.starts_with(project_dir.join("samples"))
+    path.starts_with(samples_dir(project_dir))
 }
 
 /// Copies `source` into `<project_dir>/samples/`, picking a non-colliding
 /// name if a different file of that name exists; returns the copy's
 /// path, or `source` unchanged if it's already the project's copy.
 pub fn copy_into_samples(project_dir: &Path, source: &Path) -> io::Result<PathBuf> {
-    let samples_dir = project_dir.join("samples");
+    let samples_dir = samples_dir(project_dir);
     std::fs::create_dir_all(&samples_dir)?;
 
     if is_in_samples_dir(project_dir, source) {
@@ -1230,15 +1246,7 @@ pub fn copy_into_samples(project_dir: &Path, source: &Path) -> io::Result<PathBu
             .and_then(|s| s.to_str())
             .unwrap_or("sample");
         let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("wav");
-        let mut n = 1;
-        loop {
-            let candidate = samples_dir.join(format!("{stem}_{n}.{ext}"));
-            if !candidate.exists() {
-                dest = candidate;
-                break;
-            }
-            n += 1;
-        }
+        dest = free_sample_path(&samples_dir, stem, ext);
     }
     if !dest.exists() {
         crate::platform::fs::copy_atomic(source, &dest, crate::platform::fs::Durability::Synced)?;
@@ -1269,7 +1277,7 @@ pub struct ParkedSample {
 
 /// Where Clean Up parks files: undoable until the project closes.
 pub fn cleaned_dir(project_dir: &Path) -> PathBuf {
-    project_dir.join("samples").join(".cleaned")
+    samples_dir(project_dir).join(".cleaned")
 }
 
 /// The files directly in `<project_dir>/samples/` that aren't in `keep` (absolute,
@@ -1278,7 +1286,7 @@ pub fn unused_samples(
     project_dir: &Path,
     keep: &std::collections::HashSet<PathBuf>,
 ) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(project_dir.join("samples")) else {
+    let Ok(entries) = std::fs::read_dir(samples_dir(project_dir)) else {
         return Vec::new();
     };
     let mut unused = Vec::new();

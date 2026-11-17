@@ -1278,7 +1278,7 @@ impl SlimphonicApp {
         let track_id = track.id;
         let track_name = track.name.clone();
 
-        let dir = self.save.home.dir().join("samples");
+        let dir = crate::project::samples_dir(self.save.home.dir());
         let _ = std::fs::create_dir_all(&dir);
         let take_number = take_writer::next_take_number(
             self.sample_library.iter().map(|c| c.name.as_str()),

@@ -2308,11 +2308,14 @@ impl SlimphonicApp {
                 continue;
             }
             if clip.path.starts_with(&staging) {
-                let samples = dir.join("samples");
+                let samples = project::samples_dir(&dir);
                 std::fs::create_dir_all(&samples).map_err(|e| e.to_string())?;
-                let target = crate::app_online_libraries::project_file_name(
-                    &clip.name, &clip.path, &samples,
-                );
+                let ext = clip
+                    .path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("wav");
+                let target = project::free_sample_path(&samples, &clip.name, ext);
                 crate::platform::fs::copy_atomic(&clip.path, &target, Durability::Synced)
                     .map_err(|e| e.to_string())?;
                 clip.path = target;

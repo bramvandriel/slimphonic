@@ -244,7 +244,10 @@ impl SlimphonicApp {
         let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
             return;
         };
-        let in_project = match (path.canonicalize(), dir.join("samples").canonicalize()) {
+        let in_project = match (
+            path.canonicalize(),
+            crate::project::samples_dir(&dir).canonicalize(),
+        ) {
             (Ok(file), Ok(samples)) => file.starts_with(samples),
             _ => false,
         };

@@ -151,6 +151,7 @@ mod rt_priority;
 mod sample_preview;
 mod selection;
 mod settings;
+mod slice_export;
 mod sndfile;
 mod song_swing;
 #[cfg(test)]

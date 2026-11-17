@@ -1458,7 +1458,12 @@ just to list the files). The plugin reaches the mapping from inside its
 (`clap_abi::ClapHostStatePaths`, `clap_plugin_support::abstract_state_path`/
 `absolute_state_path`, "as is" without it): the bundled Drum Kit uses it.
 The Sampler needs none (its file is the host's `sample_path`, sent as raw
-PCM), and VST3 has no such mechanism. Positions are stored in engine beats
+PCM), and VST3 has no such mechanism. The folder is `project::samples_dir`;
+a new file the app writes there takes a name from `project::free_sample_path`
+(`<stem>.<ext>`, made safe, `<stem> (2).<ext>` ... when taken), as do copies
+(`copy_into_samples`), sounds downloaded for the project and slice files
+(`slice_export.rs`, `<sample stem> slice NN.wav`); a bake (`<track> baked N.wav`)
+and a take (`<track> take N (<date>).wav`) count their own number instead. Positions are stored in engine beats
 (quarters), so a meter change never moves anything; the time signature is
 checked on load (`TimeSignature::is_supported`, else 4/4 with a warning).
 The tempo row (`tempo_row`, written while the row is shown or has clips; `shown` defaults to hidden)

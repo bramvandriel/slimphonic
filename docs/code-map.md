@@ -149,6 +149,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview, so arrow keys never wait on decode. | `docs/session-model.md` |
 | `selection.rs` | The generic `IdSelection<Id>`: ids in click order, an anchor, and the four click rules shared with `track_selection::ClickMods`; used by the clip selection. | `docs/session-model.md` |
 | `settings.rs` | App-level settings persisted across restarts, independent of any project. | `docs/session-model.md` |
+| `slice_export.rs` | A Sampler's slices as WAV files in the project's samples folder for Send to Drum Kit: decoded by the app, the Sampler's edits applied, unstretched, reversed where set, the slice fades baked in, named `<sample stem> slice NN.wav` through `project::free_sample_path`; run on a `OneShot` worker. | `docs/session-model.md` |
+| `slice_export/tests.rs` | Test-only: the frames, reverse, fades, channels, names and suffixes, skipped slices and the clean-up after a failed write. | `docs/session-model.md` |
 | `sndfile.rs` | The system libsndfile, dlopened: Export's FLAC, MP3 and Ogg encoder; the only file that names it. | `docs/session-model.md` |
 | `song_swing.rs` | The song's swing as the GUI last published it, the one store its readers off the GUI thread share: the audio callback (Grid assist, once per block) and the `com.slimphonic.swing` CLAP extension; withheld in a sandbox child. | `src/audio/CLAUDE.md` |
 | `swing.rs` | The project's swing: the warp of song beats applied to the notes handed to the engine, and its inverse for recorded notes. | `docs/session-model.md` |

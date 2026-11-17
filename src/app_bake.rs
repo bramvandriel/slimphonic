@@ -170,7 +170,7 @@ impl SlimphonicApp {
     /// project's `samples/`, in the hidden folder of an unsaved project (a save
     /// copies it in).
     fn bake_dir(&self) -> PathBuf {
-        self.save.home.dir().join("samples")
+        crate::project::samples_dir(self.save.home.dir())
     }
 
     /// The owners of the plugins a bake of track `id` at `tap` unloads.
