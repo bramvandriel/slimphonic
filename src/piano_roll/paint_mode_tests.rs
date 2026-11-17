@@ -188,12 +188,21 @@ fn the_toolbar_has_no_shortcuts_button_and_f1_still_toggles_the_list() {
 }
 
 #[test]
-fn the_first_row_shows_name_then_the_instrument_dropdown_and_an_unplaced_clip_name_alone() {
+fn the_first_row_shows_clip_name_then_the_instrument_dropdown_and_an_unplaced_clip_name_alone() {
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let mut clip = MidiClip::new(1, "Row".to_string());
     h.frame(&mut clip, Vec::new());
     assert!(test_geometry::try_get(&h.ctx, "name_field").is_some());
     assert!(test_geometry::try_get(&h.ctx, "instrument").is_none());
+    // "Clip name", not "Name": the track names on show are not this name.
+    let texts = texts(&h);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == crate::ui::automation_ui::CLIP_NAME_LABEL),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|t| t == "Name"), "{texts:?}");
 
     h.placements = vec![(7, "Keys".to_string())];
     h.frame(&mut clip, Vec::new());
@@ -217,7 +226,8 @@ fn the_first_row_fits_the_window_with_a_long_track_name() {
     h.frame(&mut clip, Vec::new());
     let instrument = test_geometry::get(&h.ctx, "instrument");
     assert!(instrument.right() <= WINDOW_SIZE.x, "{instrument:?}");
-    // The room the Name field leaves the dropdown: a realistic track name shows in full.
+    // The room "Clip name" and its field leave the dropdown (393 px measured at scale 1): a
+    // realistic track name shows in full.
     assert!(instrument.width() >= 300.0, "{instrument:?}");
 }
 

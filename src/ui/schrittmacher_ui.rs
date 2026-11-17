@@ -54,7 +54,7 @@ pub(super) fn draw_panel(
         *ui.visuals_mut() = theme::plugin_visuals(ctx.accent);
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
         let metrics = Metrics::new(ui);
-        out.history_step = top_bars(ui, clip, &mut editor, ctx, &mut out.status);
+        out.history_step = top_bars(ui, clip, &mut editor, ctx, &mut out);
         let markers = playing_steps(&editor.working, ctx.marker_beat(), clip.loop_end, ctx.meter);
         let (rows, ()) = titled_pane(ui, "Rows", 0.0, None, |ui| {
             for (i, marker) in markers.into_iter().enumerate() {
@@ -190,18 +190,31 @@ impl Metrics {
 
 // ----------------------------------------------------------------- the top bars
 
-/// Three bars: undo and the presets; Mode, the cycle and the phase; the
-/// all-rows actions. The preset bar is alone on its line because
-/// it grows by a loaded preset's name, and nothing after it may be pushed out of the window.
+/// The clip's name on its own line (the LFO-macher's header leads with its name too), then
+/// three bars: undo and the presets; Mode, the cycle and the phase; the all-rows actions.
+/// The preset bar is alone on its line because it grows by a loaded preset's name, and
+/// nothing after it may be pushed out of the window.
 fn top_bars(
     ui: &mut egui::Ui,
     clip: &MidiClip,
     ed: &mut Editor,
     ctx: &GeneratorPanelCtx<'_>,
-    status: &mut Option<String>,
+    out: &mut PanelOutput,
 ) -> Option<crate::edit_history::UndoStep> {
     let mut step = None;
     let host = GeneratorPresetHost::new(GeneratorKind::Schrittmacher, &ed.working);
+    ui.horizontal(|ui| {
+        // The clip's own name, the one the lane and the Clips tab show (`rename_midi_clip`).
+        ui.label(super::automation_ui::CLIP_NAME_LABEL);
+        out.renamed = super::automation_ui::name_field(ui, clip.id, &clip.name);
+        #[cfg(test)]
+        if let Some(field) = ui
+            .ctx()
+            .read_response(super::automation_ui::name_field_id(clip.id))
+        {
+            test_geometry::note(ui.ctx(), "name".to_string(), field.rect);
+        }
+    });
     let bar = ui.horizontal(|ui| {
         let keys = !ui.ctx().egui_wants_keyboard_input();
         step = undo_redo_request(
@@ -235,7 +248,7 @@ fn top_bars(
             edit.bar_before = Some(bar);
         }
     }
-    *status = host.take_report();
+    out.status = host.take_report();
 
     let bar = ui.horizontal(|ui| {
         ui.label("Mode");

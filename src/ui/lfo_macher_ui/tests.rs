@@ -1126,7 +1126,9 @@ fn the_header_row_has_name_dropdown_and_undo_redo_buttons_on_one_centre() {
     let name = super::test_geometry::find(&w.ctx, "header:name").expect("the name field");
     let mode = super::test_geometry::find(&w.ctx, "header:mode").expect("the dropdown");
     let centres = [
-        w.rect_of("Name").center().y,
+        w.rect_of(crate::ui::automation_ui::AUTOMATION_NAME_LABEL)
+            .center()
+            .y,
         name.center().y,
         mode.center().y,
         w.rect_of(crate::ui::icons::UNDO).center().y,
@@ -1141,6 +1143,11 @@ fn the_header_row_has_name_dropdown_and_undo_redo_buttons_on_one_centre() {
         name.right() < mode.left() && mode.left() < w.rect_of(crate::ui::icons::UNDO).left(),
         "Name, then the mode, then the buttons"
     );
+    // The longer "Automation name" label still leaves the row inside the run view's width.
+    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let redo = w.rect_of(crate::ui::icons::REDO);
+    assert!(redo.right() <= view.right(), "{redo:?} within {view:?}");
+    assert!(!w.text_at.iter().any(|(t, _)| t == "Name"), "no bare Name");
 }
 
 #[test]

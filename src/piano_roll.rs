@@ -526,7 +526,7 @@ pub fn draw_name_row(
 ) -> NameEdit {
     let mut edit = NameEdit::default();
     ui.horizontal(|ui| {
-        ui.label("Name");
+        ui.label(crate::ui::automation_ui::CLIP_NAME_LABEL);
         let mut output = None;
         crate::ui::flat_field(ui, |ui| {
             let shown = egui::TextEdit::singleline(&mut clip.name_edit)

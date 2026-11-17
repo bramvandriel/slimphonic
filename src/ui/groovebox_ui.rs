@@ -49,6 +49,10 @@ const HEADER_FONT_SIZE: f32 = 11.0;
 /// The preset bar's Init, Load, the arrows and Save: "Browse" follows it.
 const PRESET_BAR_WIDTH: f32 = 4.0 * BAR_CELL + 3.0 * BAR_GAP;
 // Each knob column is as wide as its header label (at least the knob).
+/// What the header's name is for: the clip Bake MIDI places.
+pub(super) const GROOVEBOX_NAME_HOVER: &str =
+    "The name of the clip Bake MIDI places. Empty, the clip takes the track's name.";
+
 const CONTROL_LABELS: [&str; 8] = ["Vol", "Pan", "Tune", "Choke", "Mode", "Len", "Offs", "Vel"];
 /// A Choke knob's positions: none (a dash, to fit inside the knob), then the groups' letters.
 const CHOKE_LABELS: [&str; 17] = [
@@ -481,7 +485,9 @@ fn header_row(
     let centred = egui::Layout::left_to_right(egui::Align::Center);
     ui.allocate_ui_with_layout(egui::vec2(width, height), centred, |ui| {
         ui.set_min_size(egui::vec2(width, height));
-        let _label = ui.label("Name");
+        let _label = ui
+            .label(super::automation_ui::CLIP_NAME_LABEL)
+            .on_hover_text(GROOVEBOX_NAME_HOVER);
         let shown = match ed.working.name.as_str() {
             "" => ctx.track_name,
             named => named,

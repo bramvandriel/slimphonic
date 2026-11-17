@@ -874,7 +874,8 @@ fn the_header_row_has_name_and_three_bus_knobs_on_one_centre_and_no_undo_redo() 
         w.rect("header:transients"),
         w.rect("header:warmth"),
     );
-    let label = w.text_rect("Name");
+    let label = w.text_rect(crate::ui::automation_ui::CLIP_NAME_LABEL);
+    assert!(!w.has_text("Name"), "no bare Name");
     // Undo and redo stay on the wrapper bar only (Bram, 2026-11-05).
     assert!(
         !w.has_text(crate::ui::icons::UNDO) && !w.has_text(crate::ui::icons::REDO),
@@ -998,4 +999,19 @@ fn the_choke_knob_shows_its_group_in_its_centre() {
         (shown.1.center() - knob.center()).length() < 0.5,
         "{shown:?} vs {knob:?}"
     );
+}
+
+/// The header's "Clip name" says on hover what the name is for: the clip Bake MIDI places.
+#[test]
+fn the_clip_name_label_says_on_hover_it_names_the_baked_clip() {
+    let mut w = Window::new();
+    let at = w
+        .text_rect(crate::ui::automation_ui::CLIP_NAME_LABEL)
+        .center();
+    w.plain(vec![egui::Event::PointerMoved(at)]);
+    let shown = (0..40).any(|_| {
+        w.plain(Vec::new());
+        w.has_text(super::GROOVEBOX_NAME_HOVER)
+    });
+    assert!(shown, "the hover: {:?}", w.text_at);
 }

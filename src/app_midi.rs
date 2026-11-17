@@ -1045,7 +1045,8 @@ impl SlimphonicApp {
     }
 
     /// Applies one frame of a generator editor window: its edits, then the generator its
-    /// own undo or redo yielded, and a message for the status bar.
+    /// own undo or redo yielded, a message for the status bar, and a rename of the clip
+    /// (the Clips tab's path: made unique, one undo step).
     pub(crate) fn apply_generator_window_output(
         &mut self,
         clip_id: u64,
@@ -1058,6 +1059,12 @@ impl SlimphonicApp {
         if output.status.is_some() {
             self.status
                 .set(crate::app_state::Severity::Warn, output.status);
+        }
+        if let Some(name) = output.renamed {
+            if self.rename_midi_clip(clip_id, &name).is_err() {
+                self.status
+                    .warn(format!("\"{name}\" cannot be a clip name."));
+            }
         }
     }
 

@@ -228,6 +228,13 @@ pub(super) fn name_field_id(clip_id: u64) -> egui::Id {
     egui::Id::new(("automation_editor_name", clip_id))
 }
 
+/// The label before a MIDI clip's name field (the piano roll, the Schrittmacher, the
+/// Groovebox's baked clip): "Clip name", so it is not read as the track's name.
+pub(crate) const CLIP_NAME_LABEL: &str = "Clip name";
+
+/// The label before an automation clip's name field (this editor, the LFO-macher).
+pub(crate) const AUTOMATION_NAME_LABEL: &str = "Automation name";
+
 /// The editor's Name field. Typing edits a buffer kept in egui memory;
 /// Enter or clicking away hands a changed, non-empty name back for the
 /// caller to commit through `rename_automation_clip` (made unique, one
@@ -348,7 +355,7 @@ fn draw_automation_clip_editor(
 ) -> EditorOutput {
     let mut output = EditorOutput::default();
     ui.horizontal(|ui| {
-        ui.label("Name");
+        ui.label(AUTOMATION_NAME_LABEL);
         output.renamed = name_field(ui, clip.id, &clip.name);
         output.mode = mode_dropdown(ui, clip, offers).0;
         ui.separator();
@@ -2081,7 +2088,7 @@ mod tests {
             "{texts}"
         );
         assert!(
-            texts.contains("Name") && !texts.contains("Snap"),
+            texts.contains(AUTOMATION_NAME_LABEL) && !texts.contains("Snap"),
             "the LFO header, not the points editor's toolbar: {texts}"
         );
     }

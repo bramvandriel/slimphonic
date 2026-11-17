@@ -273,15 +273,20 @@ conversation, not ad hoc descriptions like "the left panel":
   The piano roll's Performance toggle, its pane and the played view: "The piano roll's performance
   panel" below.
   **Piano roll toolbar.** Two rows, each on one vertical centre. The first
-  (`piano_roll::draw_name_row`): the clip's **Name** field (200 px) and, once the clip is placed,
+  (`piano_roll::draw_name_row`): the clip's **Clip name** field (200 px; "Clip name", not "Name", so it is not read as one of the track names on show) and, once the clip is placed,
   the **Instrument** dropdown picking the track it plays through (a name too long for the 760 px
   window is cut short). The second (`draw_toolbar`): the mode pills | Grid and Snap | **Ghost
   notes** | undo and redo, then Performance at the window's right edge. F1 shows the shortcut list;
   there is no button for it.
+  The other editors label their name the same way (`automation_ui::CLIP_NAME_LABEL`,
+  `AUTOMATION_NAME_LABEL`, one `name_field`): the automation clip editor and the LFO-macher
+  "Automation name"; the Groovebox "Clip name" (the clip Bake MIDI places, its hover says, the
+  track's name while empty); the Schrittmacher "Clip name" on a line of its own above the preset
+  bar, the generator clip's own name, renamed as the Clips tab renames (one undo step).
   **Piano roll modes.** The toolbar's **Edit**, **Paint** and **Cut** pills, first on the second row,
   each a glyph, not a word: a pen, a brush, a knife (`icons::PaintedIcon::Pen`/`Brush`/`Knife`
   through `widgets::pill_painted`, as wide as the Top menu's keyboard toggle; the hover names the
-  mode and its key) (`piano_roll::PianoRollMode`; keys **1**, **2** and **3**, not while the Name
+  mode and its key) (`piano_roll::PianoRollMode`; keys **1**, **2** and **3**, not while the Clip name
   field has the keyboard). The mode is per open window
   (`app_state::PianoRollWindows`), not saved: every piano roll opens in Edit. In Edit and Paint it
   changes only what a primary drag on empty space does: in Edit it draws a selection box; in Paint it

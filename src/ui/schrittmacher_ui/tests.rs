@@ -109,6 +109,7 @@ impl Window {
             edits: output.edits.clone(),
             from_history: output.from_history.clone(),
             status: None,
+            renamed: output.renamed.clone(),
         };
         self.app.apply_generator_window_output(self.clip_id, output);
     }
@@ -1269,6 +1270,66 @@ fn note_names_are_spelt_by_the_key() {
     assert!(
         w.shown.contains(&pitch),
         "{pitch} ({name}) not in {}",
+        w.shown
+    );
+}
+
+/// The header's "Clip name" field renames the generator clip itself, through the Clips tab's
+/// path (one undo step), and a rename made elsewhere shows in the field.
+#[test]
+fn the_clip_name_field_renames_the_clip_as_one_undo_step_and_shows_a_rename_from_elsewhere() {
+    let mut w = Window::new();
+    let label = crate::ui::automation_ui::CLIP_NAME_LABEL;
+    assert!(w.shown.lines().any(|t| t == label), "{}", w.shown);
+    assert!(!w.shown.lines().any(|t| t == "Name"), "no bare Name");
+    let before = w.clip().name.clone();
+    assert!(w.shown.contains(&before), "the field shows the clip's name");
+    let field = w.rect("name");
+    assert!(
+        field.top() < w.rect("bar1").top(),
+        "the name leads the editor"
+    );
+
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: MODIFIERS_NONE,
+    };
+    let at = field.center();
+    w.plain(vec![egui::Event::PointerMoved(at)]);
+    w.plain(vec![button(true, at)]);
+    w.plain(vec![button(false, at)]);
+    let steps = w.app.undo.undo_stack.len();
+    let select_all = egui::Event::Key {
+        key: egui::Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    w.frame(vec![select_all], egui::Modifiers::COMMAND);
+    w.plain(vec![egui::Event::Text("Hi-hat run".into())]);
+    assert_eq!(w.clip().name, before, "nothing renamed while typing");
+    w.plain(vec![key(egui::Key::Enter)]);
+    w.plain(Vec::new());
+    assert_eq!(
+        w.clip().name,
+        "Hi-hat run",
+        "the library clip, which lane and Clips tab show"
+    );
+    assert_eq!(w.app.undo.undo_stack.len(), steps + 1, "one undo step");
+    w.app.undo();
+    assert_eq!(w.clip().name, before);
+
+    w.app
+        .rename_midi_clip(w.clip_id, "Renamed in the Clips tab")
+        .unwrap();
+    w.plain(Vec::new());
+    assert!(
+        w.shown.contains("Renamed in the Clips tab"),
+        "the field follows the clip: {}",
         w.shown
     );
 }

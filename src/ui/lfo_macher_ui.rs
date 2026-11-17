@@ -219,7 +219,7 @@ fn header_row(
     let centred = egui::Layout::left_to_right(egui::Align::Center);
     ui.allocate_ui_with_layout(egui::vec2(VIEW_SIZE.x, height), centred, |ui| {
         ui.set_min_size(egui::vec2(VIEW_SIZE.x, height));
-        ui.label("Name");
+        ui.label(super::automation_ui::AUTOMATION_NAME_LABEL);
         out.renamed = name_field(ui, clip.id, &clip.name);
         let (mode, mode_rect) = mode_dropdown(ui, clip, &ctx.offers);
         out.mode = mode;

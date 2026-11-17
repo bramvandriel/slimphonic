@@ -50,6 +50,8 @@ pub(crate) struct PanelOutput {
     pub history_step: Option<UndoStep>,
     /// A message for the status bar (a preset that loaded with warnings).
     pub status: Option<String>,
+    /// The clip's name field let go of a new name: renamed as the Clips tab renames.
+    pub renamed: Option<String>,
     /// What the panel drew, the union of its widgets: the window is sized from it.
     pub size: egui::Vec2,
 }
@@ -62,6 +64,7 @@ pub(crate) struct WindowOutput {
     /// entry (`SlimphonicApp::set_generator`).
     pub from_history: Option<Generator>,
     pub status: Option<String>,
+    pub renamed: Option<String>,
 }
 
 /// The panel of `clip`'s generator. Only ever called for a generator clip: the window
@@ -111,6 +114,7 @@ pub(crate) fn window_body(
         edits: panel.edits,
         from_history,
         status: panel.status,
+        renamed: panel.renamed,
     }
 }
 
