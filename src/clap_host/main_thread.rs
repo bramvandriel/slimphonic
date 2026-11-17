@@ -740,36 +740,39 @@ impl ClapMainThread {
     /// drum-pad extension (`false` for other plugins). Real file I/O; the
     /// plugin hands the decoded pad to `process` itself.
     pub fn load_drum_pad(&mut self, pad_index: u32, path: &str) -> bool {
-        let Some(ext) = self.core.drumkit_pad_ext else {
-            return false;
-        };
-        self.note_names = None;
-        let loaded = unsafe {
-            ((*ext).load_pad)(
-                self.core.plugin_ptr,
-                pad_index,
-                path.as_ptr(),
-                path.len() as u32,
-            )
-        };
-        if loaded {
-            self.core.host_changed_state();
-        }
-        loaded
+        self.drum_pad_edit(true, |ext, plugin| unsafe {
+            (ext.load_pad)(plugin, pad_index, path.as_ptr(), path.len() as u32)
+        })
     }
 
     /// Empties a pad: no sample, no name (the drum-pad extension; `false`
     /// for other plugins).
     pub fn clear_drum_pad(&mut self, pad_index: u32) -> bool {
+        self.drum_pad_edit(true, |ext, plugin| unsafe {
+            (ext.clear_pad)(plugin, pad_index)
+        })
+    }
+
+    /// One pad edit through the drum-pad extension (`false` for other plugins): the cached
+    /// note names dropped first when `drops_names` (the edit can change a key's name), and a
+    /// change marked here, once, so no edit leaves the project reading saved.
+    fn drum_pad_edit(
+        &mut self,
+        drops_names: bool,
+        edit: impl FnOnce(&ClapPluginDrumkitPad, *const ClapPlugin) -> bool,
+    ) -> bool {
         let Some(ext) = self.core.drumkit_pad_ext else {
             return false;
         };
-        self.note_names = None;
-        let cleared = unsafe { ((*ext).clear_pad)(self.core.plugin_ptr, pad_index) };
-        if cleared {
+        if drops_names {
+            self.note_names = None;
+        }
+        // The extension table lives as long as the plugin.
+        let changed = edit(unsafe { &*ext }, self.core.plugin_ptr);
+        if changed {
             self.core.host_changed_state();
         }
-        cleared
+        changed
     }
 
     /// The pads whose sample the last `load_state` couldn't load (a
@@ -779,23 +782,16 @@ impl ClapMainThread {
         let Some(ext) = self.core.drumkit_pad_ext else {
             return Vec::new();
         };
-        let mut buf = vec![0u8; 1024];
+        let plugin = self.core.plugin_ptr;
         (0..CLAP_DRUMKIT_MAX_PADS)
             .filter_map(|pad| {
-                let get = |buf: &mut Vec<u8>| unsafe {
-                    ((*ext).get_unloaded_path)(
-                        self.core.plugin_ptr,
-                        pad,
-                        buf.as_mut_ptr(),
-                        buf.len() as u32,
-                    ) as usize
-                };
-                let mut len = get(&mut buf);
-                if len > buf.len() {
-                    buf.resize(len, 0);
-                    len = get(&mut buf).min(buf.len());
-                }
-                (len > 0).then(|| (pad, String::from_utf8_lossy(&buf[..len]).into_owned()))
+                let path = read_grown(1024, |buf: &mut [u8]| unsafe {
+                    Some(
+                        ((*ext).get_unloaded_path)(plugin, pad, buf.as_mut_ptr(), buf.len() as u32)
+                            as usize,
+                    )
+                })?;
+                (!path.is_empty()).then(|| (pad, String::from_utf8_lossy(&path).into_owned()))
             })
             .collect()
     }
@@ -804,21 +800,14 @@ impl ClapMainThread {
     /// empty pad or another plugin.
     pub fn drum_pad_path(&self, pad_index: u32) -> Option<String> {
         let ext = self.core.drumkit_pad_ext?;
-        let mut buf = vec![0u8; 1024];
-        let get = |buf: &mut Vec<u8>| unsafe {
-            ((*ext).get_pad_path)(
-                self.core.plugin_ptr,
-                pad_index,
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-            ) as usize
-        };
-        let mut len = get(&mut buf);
-        if len > buf.len() {
-            buf.resize(len, 0);
-            len = get(&mut buf).min(buf.len());
-        }
-        (len > 0).then(|| String::from_utf8_lossy(&buf[..len]).into_owned())
+        let plugin = self.core.plugin_ptr;
+        let path = read_grown(1024, |buf: &mut [u8]| unsafe {
+            Some(
+                ((*ext).get_pad_path)(plugin, pad_index, buf.as_mut_ptr(), buf.len() as u32)
+                    as usize,
+            )
+        })?;
+        (!path.is_empty()).then(|| String::from_utf8_lossy(&path).into_owned())
     }
 
     /// Loads `layers` (each a sample path, empty for a silent layer, and
@@ -830,10 +819,6 @@ impl ClapMainThread {
         pad_index: u32,
         layers: &[(String, ClapDrumkitLayer)],
     ) -> bool {
-        let Some(ext) = self.core.drumkit_pad_ext else {
-            return false;
-        };
-        self.note_names = None;
         let raw: Vec<ClapDrumkitLayer> = layers
             .iter()
             .map(|(path, rules)| ClapDrumkitLayer {
@@ -843,33 +828,18 @@ impl ClapMainThread {
             })
             .collect();
         // `raw` borrows `layers`' paths, alive for the call.
-        let loaded = unsafe {
-            ((*ext).load_pad_layers)(
-                self.core.plugin_ptr,
-                pad_index,
-                raw.as_ptr(),
-                raw.len() as u32,
-            )
-        };
-        if loaded {
-            self.core.host_changed_state();
-        }
-        loaded
+        self.drum_pad_edit(true, |ext, plugin| unsafe {
+            (ext.load_pad_layers)(plugin, pad_index, raw.as_ptr(), raw.len() as u32)
+        })
     }
 
     /// Puts pad `pad_index` on MIDI key `key` (`None`: none) via the
     /// drum-pad extension; `false` for other plugins or a bad index.
     pub fn set_drum_pad_key(&mut self, pad_index: u32, key: Option<u8>) -> bool {
-        let Some(ext) = self.core.drumkit_pad_ext else {
-            return false;
-        };
-        self.note_names = None;
         let key = key.map_or(-1, i32::from);
-        let set = unsafe { ((*ext).set_pad_key)(self.core.plugin_ptr, pad_index, key) };
-        if set {
-            self.core.host_changed_state();
-        }
-        set
+        self.drum_pad_edit(true, |ext, plugin| unsafe {
+            (ext.set_pad_key)(plugin, pad_index, key)
+        })
     }
 
     /// The MIDI key each of the first `count` pads plays on, `None` for
@@ -892,32 +862,17 @@ impl ClapMainThread {
     /// Sets controller `cc`'s starting value (an SFZ `set_ccN`) via the
     /// drum-pad extension; `false` for other plugins.
     pub fn set_drum_cc_default(&mut self, cc: u8, value: u8) -> bool {
-        let Some(ext) = self.core.drumkit_pad_ext else {
-            return false;
-        };
-        let set = unsafe {
-            ((*ext).set_cc_default)(self.core.plugin_ptr, u32::from(cc), u32::from(value))
-        };
-        if set {
-            self.core.host_changed_state();
-        }
-        set
+        // A controller's start names no key.
+        self.drum_pad_edit(false, |ext, plugin| unsafe {
+            (ext.set_cc_default)(plugin, u32::from(cc), u32::from(value))
+        })
     }
 
     /// Overrides a pad's display name (the SFZ importer uses `.idf` names).
     pub fn set_drum_pad_name(&mut self, pad_index: u32, name: &str) -> bool {
-        let Some(ext) = self.core.drumkit_pad_ext else {
-            return false;
-        };
-        self.note_names = None;
-        unsafe {
-            ((*ext).set_pad_name)(
-                self.core.plugin_ptr,
-                pad_index,
-                name.as_ptr(),
-                name.len() as u32,
-            )
-        }
+        self.drum_pad_edit(true, |ext, plugin| unsafe {
+            (ext.set_pad_name)(plugin, pad_index, name.as_ptr(), name.len() as u32)
+        })
     }
 }
 
@@ -927,16 +882,10 @@ impl ClapMainThread {
     pub fn sampler_slice_table(&self) -> Option<sample_asset::SliceTable> {
         let ext = self.core.sampler_slices_ext?;
         let plugin = self.core.plugin_ptr;
-        let get = |buf: &mut Vec<u8>| unsafe {
-            ((*ext).get_settings)(plugin, buf.as_mut_ptr(), buf.len() as u32) as usize
-        };
-        let mut buf = vec![0u8; 256];
-        let mut len = get(&mut buf);
-        if len > buf.len() {
-            buf.resize(len, 0);
-            len = get(&mut buf).min(buf.len());
-        }
-        Some(sample_asset::SliceTable::from_bytes(&buf[..len]).0)
+        let bytes = read_grown(256, |buf: &mut [u8]| unsafe {
+            Some(((*ext).get_settings)(plugin, buf.as_mut_ptr(), buf.len() as u32) as usize)
+        })?;
+        Some(sample_asset::SliceTable::from_bytes(&bytes).0)
     }
 
     /// Replaces the Sampler's slice table settings; the plugin resolves them at once (so
@@ -1004,17 +953,17 @@ impl ClapMainThread {
     pub fn sampler_onsets(&self) -> Option<Vec<sample_asset::OnsetPoint>> {
         let ext = self.core.sampler_slices_ext?;
         let plugin = self.core.plugin_ptr;
-        let get = |buf: &mut Vec<ClapSamplerOnset>| unsafe {
-            ((*ext).get_onsets)(plugin, buf.as_mut_ptr(), buf.len() as u32)
-        };
-        let mut buf = vec![ClapSamplerOnset::default(); 256];
-        let mut count = usize::try_from(get(&mut buf)).ok()?;
-        if count > buf.len() {
-            buf.resize(count, ClapSamplerOnset::default());
-            count = usize::try_from(get(&mut buf)).ok()?.min(buf.len());
-        }
+        // A negative count: still being found.
+        let onsets = read_grown(256, |buf: &mut [ClapSamplerOnset]| unsafe {
+            usize::try_from(((*ext).get_onsets)(
+                plugin,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+            ))
+            .ok()
+        })?;
         Some(
-            buf[..count]
+            onsets
                 .iter()
                 .map(|o| sample_asset::OnsetPoint {
                     position: o.position,
@@ -1273,4 +1222,20 @@ pub(super) unsafe extern "C" fn slice_istream_read(
     std::ptr::copy_nonoverlapping(reader.data.as_ptr().add(reader.pos), buffer as *mut u8, n);
     reader.pos += n;
     n as i64
+}
+
+/// What a plugin's "fill `buf`, return how many it holds" call gives: asked with `start` items,
+/// and once more with room for all when it says it holds more. `None` when `get` refuses.
+fn read_grown<T: Clone + Default>(
+    start: usize,
+    get: impl Fn(&mut [T]) -> Option<usize>,
+) -> Option<Vec<T>> {
+    let mut buf = vec![T::default(); start];
+    let mut len = get(&mut buf)?;
+    if len > buf.len() {
+        buf.resize(len, T::default());
+        len = get(&mut buf)?.min(buf.len());
+    }
+    buf.truncate(len);
+    Some(buf)
 }

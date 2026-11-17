@@ -143,6 +143,7 @@ Paths are relative to `src/`.
 | `app_undo.rs` | App-level undo/redo: the snapshot types and the snapshot, push and restore machinery; a Sampler's slice table as app steps (`edit_slice_table`: one step per edit, a drag's `Continue` folded into its `Begin`, the plugin's whole state stashed on it so undo cuts no voice; `apply_slice_action`: a panel `SliceAction` applied after the window loop and recorded in the window's `UndoLanes`). |
 | `app_undo/effect_chain_undo_tests.rs` | Test-only: effect-chain add, remove and reorder as undo steps, on a track and on Master. |
 | `app_undo/slice_table_undo_tests.rs` | Test-only: the Sampler's slice table through the app (`edit_slice_table`): read back, one undo step per edit or drag, no voice cut, the onsets. |
+| `app_undo/drum_pad_state_tests.rs` | Test-only: every Drum Kit pad edit (load, clear, layers, key, cc, name) marks the plugin's state changed; a renamed pad reads unsaved, makes no undo step and survives a save and reopen. |
 | `app_undo/clip_history_tests.rs` | Test-only: an undo checkpoint holds clip content without the editor histories, and a restore gives untouched clips their history back. |
 | `app_web_catalog.rs` | The plugin catalogue's session model: catalogue, one `InstallJob` per entry, `status_of`; also in `src/web_catalog/CLAUDE.md`. |
 | `app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`; no network. |

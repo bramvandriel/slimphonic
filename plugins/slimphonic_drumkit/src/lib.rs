@@ -1812,7 +1812,7 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     name: c"Slim Drum Kit",
     vendor: c"Slimphonic",
     version: c"0.1.0",
-    description: c"A 16-pad one-shot drum sampler with Glue compression, a Transients control and Warmth saturation",
+    description: c"A drum sampler of 128 pads in banks of 16, with Glue compression, a Transients control and Warmth saturation",
     features: &[c"instrument", c"drum-machine"],
 };
 

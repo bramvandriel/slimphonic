@@ -10,6 +10,8 @@ use std::sync::Arc;
 #[cfg(test)]
 mod clip_history_tests;
 #[cfg(test)]
+mod drum_pad_state_tests;
+#[cfg(test)]
 mod effect_chain_undo_tests;
 #[cfg(test)]
 mod slice_table_undo_tests;
