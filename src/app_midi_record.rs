@@ -456,6 +456,8 @@ pub(crate) fn overdub_label_shown(midi_take: bool, loop_active: bool, audio_take
 }
 
 #[cfg(test)]
+mod live_group_tests;
+#[cfg(test)]
 mod record_quantize_tests;
 
 #[cfg(test)]

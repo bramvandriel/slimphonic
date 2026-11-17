@@ -1,5 +1,6 @@
 //! Which notes are down, per device and channel, and the tracks each went
-//! to. A note-off follows its note-on to those tracks even when the live
+//! to with the source each copy was routed with. A note-off follows its
+//! note-on to those tracks, recorded where the on was, even when the live
 //! targets changed in between, and a vanished device ends exactly its own
 //! notes. Lives under the `LiveTargets` lock, on the MIDI thread, which may
 //! allocate.
@@ -8,17 +9,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::audio::TrackHandle;
+use crate::live_events::LiveSource;
 
 type Key = (u16, u8, u8);
 
-/// A note to end, with the tracks it is sounding on.
+/// One track a note-on reached, with the source it was routed with: every later event of
+/// that note goes there tagged the same (`LiveSource::for_held_note`).
+pub(crate) type HeldCopy = (Arc<TrackHandle>, LiveSource);
+
+/// A note to end, with the copies it is sounding as.
 pub(crate) struct Released {
-    pub device: u16,
-    pub channel: u8,
     pub note: u8,
     /// The channel the instrument received the note-on on.
     pub instrument_channel: u8,
-    pub handles: Vec<Arc<TrackHandle>>,
+    pub copies: Vec<HeldCopy>,
     /// Ended by a key press that replaces it (Latch), so its off is timed with that press.
     pub latch_release: bool,
 }
@@ -26,7 +30,7 @@ pub(crate) struct Released {
 /// One held note: where it went, and whether its key is still down.
 struct Held {
     instrument_channel: u8,
-    handles: Vec<Arc<TrackHandle>>,
+    copies: Vec<HeldCopy>,
     /// The key is physically down. The computer keyboard lifts it before
     /// its note-off, which waits out the release grace.
     down: bool,
@@ -43,9 +47,10 @@ pub(crate) struct HeldNotes {
 }
 
 impl HeldNotes {
-    /// Records a note-on that went to `handles`; a repeated note-on adds the
-    /// tracks it reached this time. `instrument_channel` is the channel the
-    /// instrument received it on, which the note-off must reuse. Returns the
+    /// Records a note-on that went to `copies`; a repeated note-on adds the
+    /// tracks it reached this time and retags the ones it reached again.
+    /// `instrument_channel` is the channel the instrument received it on,
+    /// which the note-off must reuse. Returns the
     /// latched notes this press replaces, whose offs go before its on: all of
     /// the device's when none of its keys is down, else this key's own. They
     /// are marked `latch_release`, so the live hold times them with the on.
@@ -55,7 +60,7 @@ impl HeldNotes {
         channel: u8,
         note: u8,
         instrument_channel: u8,
-        handles: &[Arc<TrackHandle>],
+        copies: &[HeldCopy],
     ) -> Vec<Released> {
         let key = (device, channel, note);
         let mut replaced = if self.keys_down(device) == 0 {
@@ -68,15 +73,20 @@ impl HeldNotes {
         }
         let entry = self.held.entry(key).or_insert_with(|| Held {
             instrument_channel,
-            handles: Vec::new(),
+            copies: Vec::new(),
             down: true,
             latched: false,
         });
         entry.instrument_channel = instrument_channel;
         entry.down = true;
-        for handle in handles {
-            if !entry.handles.iter().any(|h| Arc::ptr_eq(h, handle)) {
-                entry.handles.push(handle.clone());
+        for (handle, source) in copies {
+            match entry
+                .copies
+                .iter_mut()
+                .find(|(h, _)| Arc::ptr_eq(h, handle))
+            {
+                Some(copy) => copy.1 = *source,
+                None => entry.copies.push((handle.clone(), *source)),
             }
         }
         replaced
@@ -133,17 +143,17 @@ impl HeldNotes {
             .count()
     }
 
-    /// The instrument channel and tracks a held note went to, leaving it held
+    /// The instrument channel and copies of a held note, leaving it held
     /// (none if it is not held).
-    pub(crate) fn tracks_of(
+    pub(crate) fn copies_of(
         &self,
         device: u16,
         channel: u8,
         note: u8,
-    ) -> Option<(u8, Vec<Arc<TrackHandle>>)> {
+    ) -> Option<(u8, Vec<HeldCopy>)> {
         self.held
             .get(&(device, channel, note))
-            .map(|held| (held.instrument_channel, held.handles.clone()))
+            .map(|held| (held.instrument_channel, held.copies.clone()))
     }
 
     /// Takes every note `device` holds, on any channel, latched or not; its
@@ -173,11 +183,9 @@ impl HeldNotes {
         keys.into_iter()
             .filter_map(|key| {
                 self.held.remove(&key).map(|held| Released {
-                    device: key.0,
-                    channel: key.1,
                     note: key.2,
                     instrument_channel: held.instrument_channel,
-                    handles: held.handles,
+                    copies: held.copies,
                     latch_release: false,
                 })
             })

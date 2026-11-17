@@ -106,14 +106,8 @@ impl LiveTargets {
     /// every note-off of live input, a key's own or a release's, goes here.
     fn send_offs(released: impl IntoIterator<Item = Released>) {
         for note in released {
-            let source = LiveSource {
-                device: note.device,
-                channel: note.channel,
-                record_lane: None,
-                bypass_midi_effects: false,
-                latch_release: note.latch_release,
-            };
-            for track in &note.handles {
+            for (track, source) in &note.copies {
+                let source = source.for_held_note(note.latch_release);
                 track.note_off_on_channel(source, note.note, note.instrument_channel);
             }
         }
@@ -146,10 +140,9 @@ impl LiveTargets {
         instrument_channel: u8,
     ) -> Vec<(Arc<TrackHandle>, LiveSource)> {
         let routed: Vec<_> = routing::route(&self.routes, device, channel).collect();
-        let handles: Vec<_> = routed.iter().map(|(track, _)| track.clone()).collect();
         Self::send_offs(
             self.held
-                .note_on(device, channel, note, instrument_channel, &handles),
+                .note_on(device, channel, note, instrument_channel, &routed),
         );
         routed
     }
@@ -205,7 +198,7 @@ impl KeyboardNotes {
         let mut targets = self.targets.lock_ignore_poison();
         crate::keys_trace!(
             "KeyboardNotes::note_off {note}{}",
-            match targets.held.tracks_of(KEYBOARD_INDEX, 0, note) {
+            match targets.held.copies_of(KEYBOARD_INDEX, 0, note) {
                 None => " (no held record: dropped)",
                 Some(_) => "",
             }
@@ -738,9 +731,9 @@ fn handle_midi_message(
     };
     let ParsedMidi {
         status,
-        channel,
         data1: note,
         data2: velocity,
+        ..
     } = msg;
 
     if status == 0x90 || status == 0x80 {
@@ -758,13 +751,6 @@ fn handle_midi_message(
             .note_on_tap
             .observe(device, crate::live_events::now_ns());
     }
-    let source = LiveSource {
-        device,
-        channel,
-        record_lane: None,
-        bypass_midi_effects: false,
-        latch_release: false,
-    };
     let mpe_on = targets.routes.mpe_devices.contains(&device);
     let outs = targets.mpe.entry(device).or_default().process(msg, mpe_on);
     for out in outs {
@@ -787,10 +773,11 @@ fn handle_midi_message(
                 kind,
                 value,
             } => {
-                if let Some((instrument_channel, handles)) =
-                    targets.held.tracks_of(device, channel, note)
+                if let Some((instrument_channel, copies)) =
+                    targets.held.copies_of(device, channel, note)
                 {
-                    for track in handles {
+                    for (track, source) in copies {
+                        let source = source.for_held_note(false);
                         track.note_expression_from(source, note, instrument_channel, kind, value);
                     }
                 }

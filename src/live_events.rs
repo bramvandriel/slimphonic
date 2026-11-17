@@ -144,7 +144,7 @@ pub struct LiveSource {
     pub bypass_midi_effects: bool,
     /// A note-off ending a latched note because a key press replaces it (Latch): the live
     /// hold times it as that press's note-on, so the old chord ends on the frame the new one
-    /// starts. Set only by `LiveTargets::send_offs` for a `Released` that says so.
+    /// starts. Set only through `for_held_note`, for a `Released` that says so.
     pub latch_release: bool,
 }
 
@@ -156,6 +156,17 @@ impl LiveSource {
         bypass_midi_effects: false,
         latch_release: false,
     };
+
+    /// A later event of a held note (its off, a per-note expression), tagged as its note-on
+    /// was routed: the same device (0 for an unrecorded copy), channel, record lane and MIDI
+    /// effects path, so it is recorded on the lane the note started on, or nowhere.
+    /// `latch_release` marks an off a Latch press causes.
+    pub fn for_held_note(self, latch_release: bool) -> Self {
+        Self {
+            latch_release,
+            ..self
+        }
+    }
 
     /// No device, its events bypassing the MIDI effects when `bypass`: a clip played alone.
     pub fn clip_alone(bypass: bool) -> Self {

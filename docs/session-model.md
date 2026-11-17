@@ -83,6 +83,7 @@ Paths are relative to `src/`.
 | `app_midi/claim_tests.rs` | Test-only: devices, claims and pool routing through the real app (two devices, pads to a Drum Kit, reconnect, save/load, undo). |
 | `app_midi_links.rs` | Controller links on the session: the mailbox drained per frame into knob moves, the Latch automation recorder. |
 | `app_midi_record.rs` | MIDI recording, GUI side: captured events become per-track takes that Stop turns into clips in one undo step, then the record Strength's second step (`record_quantize`). |
+| `app_midi_record/live_group_tests.rs` | Test-only: live keys recorded through the MIDI thread's routing and held table, the capture rule and the recorder: a Group's take gets each note once with its off, expressions and latched offs on the same lane. |
 | `app_midi_record/record_quantize_tests.rs` | Test-only: the record Strength through the recorder: every zone on two grids and meters, the second undo step, the running take, the loop ends, expressions, two lanes. |
 | `app_midi/group_chain_tests.rs` | Test-only: the note sink: a Group whose MIDI chain runs takes its clips' notes, live keys, clip play and the audition; an empty or switched-off chain publishes as before; the first sixteen instruments are linked. |
 | `app_midi/destination_tests.rs` | Test-only: the MIDI destination reaching the same instruments from every site, on a single track and a Group. |
@@ -1038,8 +1039,11 @@ tracks through one route table, never through a per-device target list.
   thread's `routing::route` is pure and only filters that table by device
   and channel; it allocates nothing it did not get.
 - **Held notes.** `midi/held.rs` keeps, per device and channel, the tracks
-  each note-on went to, so the note-off goes where its note-on went even
-  after a focus or claim change; a note-off with no record is dropped. An
+  each note-on went to with the `LiveSource` each copy was routed with, so the
+  note-off goes where its note-on went even after a focus or claim change, and
+  the off, a latched note's release and a per-note expression are tagged as
+  that copy's on through `LiveSource::for_held_note` (recorded on the lane the
+  on was, a Group's unrecorded copies nowhere); a note-off with no record is dropped. An
   unplugged device's chord is closed at the next hotplug poll
   (`MidiManager::poll_hotplug`, once a frame, throttled: idle, or 250 ms
   while a take runs). Every live note-on and note-off goes through
@@ -1080,7 +1084,7 @@ tracks through one route table, never through a per-device target list.
   (`LiveEvent::NoteOn { channel }`, kept in the held table so the note-off
   matches), and bend, channel pressure and CC74 become `NoteExpression`s
   (Tuning, Pressure, Brightness) sent to the tracks that note went to
-  (`HeldNotes::tracks_of`), never through `track_cc` or the links. Master
+  (`HeldNotes::copies_of`), never through `track_cc` or the links. Master
   channel messages stay as for a plain device. An MPE Configuration Message
   (RPN 6) is tracked even while the switch is off; the MIDI thread posts the
   device to `LinkInbox::mpe_configured`, and the GUI (`update_links`) is the

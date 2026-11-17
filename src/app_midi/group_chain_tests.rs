@@ -6,7 +6,8 @@ use super::group_midi_tests::grouped_pair;
 use super::*;
 use crate::effects::{EffectSlot, NoopEffect};
 
-fn midi_slot() -> Arc<EffectSlot> {
+/// A MIDI effect that runs (a no-op plugin), for a Group's chain.
+pub(crate) fn midi_slot() -> Arc<EffectSlot> {
     EffectSlot::new(
         "MIDI FX".to_string(),
         crate::plugin_source::PluginSource::Clap {

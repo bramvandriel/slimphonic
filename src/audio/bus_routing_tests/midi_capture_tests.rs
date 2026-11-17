@@ -157,16 +157,25 @@ fn group_event_captured_once() {
     let rig = Rig::new();
     let (a, b) = (track_with_instrument(1), track_with_instrument(2));
     // The Group fan-out: one copy carries the Group's id as its lane, the
-    // other is not recordable.
-    a.live_events.push_at(note(60), PREV, tagged(1, Some(99)));
-    b.live_events.push_at(note(60), PREV, LiveSource::NONE);
+    // other is not recordable; each off is tagged as its copy's on.
+    let off = LiveEvent::NoteOff {
+        note: 60,
+        channel: 0,
+    };
+    for (track, source) in [(&a, tagged(1, Some(99))), (&b, LiveSource::NONE)] {
+        track.live_events.push_at(note(60), PREV, source);
+        track
+            .live_events
+            .push_at(off, PREV + MS, source.for_held_note(false));
+    }
     drain(&a, &rig.block(0, &FLAT_120));
     drain(&b, &rig.block(0, &FLAT_120));
     let captured = rig.captured();
-    assert_eq!(captured.len(), 1);
-    assert_eq!((captured[0].lane, captured[0].device), (99, 1));
-    assert_eq!(captured[0].channel, 2);
-    assert_eq!(captured[0].event, note(60));
+    assert_eq!(captured.len(), 2, "the on and the off, once each");
+    for (event, want) in captured.iter().zip([note(60), off]) {
+        assert_eq!((event.lane, event.device, event.channel), (99, 1, 2));
+        assert_eq!(event.event, want);
+    }
 }
 
 #[test]

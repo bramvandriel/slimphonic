@@ -1178,7 +1178,7 @@ mod print_tests;
 #[cfg(test)]
 mod destination_tests;
 #[cfg(test)]
-mod group_chain_tests;
+pub(crate) mod group_chain_tests;
 #[cfg(test)]
 mod publish_notes_tests;
 
