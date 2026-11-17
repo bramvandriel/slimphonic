@@ -276,6 +276,7 @@ impl Shared {
                 pitch: slice.pitch,
                 reverse: slice.reverse,
                 manual: slice.manual,
+                active: slice.active,
             });
         }
         main.last = LastResolve {

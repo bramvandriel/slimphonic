@@ -637,6 +637,8 @@ mod loop_tests;
 #[cfg(test)]
 mod mirror_tests;
 #[cfg(test)]
+mod slice_active_tests;
+#[cfg(test)]
 mod slice_listen_tests;
 #[cfg(test)]
 mod slice_play_tests;

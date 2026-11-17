@@ -158,6 +158,8 @@ pub struct ManualPoint {
     pub gain_db: f32,
     pub pitch: f32,
     pub reverse: bool,
+    /// Switched off, the slice keeps its place but has no key and is sent nowhere.
+    pub active: bool,
 }
 
 impl ManualPoint {
@@ -167,6 +169,7 @@ impl ManualPoint {
             gain_db: 0.0,
             pitch: 0.0,
             reverse: false,
+            active: true,
         }
     }
 
@@ -193,13 +196,15 @@ pub struct Slice {
     pub start: f32,
     /// The next slice's start, or Play End.
     pub end: f32,
-    /// None above key 127.
+    /// None above key 127, and for a slice switched off.
     pub key: Option<u8>,
     pub gain_db: f32,
     pub pitch: f32,
     pub reverse: bool,
     /// The user placed or edited it (the panel draws the two kinds in two colours).
     pub manual: bool,
+    /// Off: still a cut in the sample, but no key plays it and nothing sends it.
+    pub active: bool,
 }
 
 /// What [`SliceTable::resolve`] gives: the slices, ascending, and the counts the panel
@@ -209,9 +214,10 @@ pub struct Resolved {
     pub slices: Vec<Slice>,
     /// Slices left out over [`MAX_SLICES`].
     pub over_max: usize,
-    /// Slices with no key, above 127.
+    /// Active slices with no key, above 127.
     pub keys_over_127: usize,
-    /// The base key used: the table's, or the one [`base_key_for`] picks for these slices.
+    /// The base key used: the table's, or the one [`base_key_for`] picks for the active
+    /// slices.
     pub base_key: u8,
 }
 
@@ -311,8 +317,9 @@ impl SliceTable {
     /// position (Min length in Onsets, half a step in Divisions and Beats, the position
     /// itself in Manual), plus the manual points inside the region; at most
     /// [`MAX_SLICES`] (manual points first, then Onsets' strongest or the earliest),
-    /// ascending, each with its key. `onsets` are the sample's ranked onsets (read only in
-    /// Onsets).
+    /// ascending. The active slices take the keys from the base key on, in order (a slice
+    /// switched off has none, so the keys close up over it): the one place a key is given a
+    /// slice. `onsets` are the sample's ranked onsets (read only in Onsets).
     pub fn resolve(
         &self,
         onsets: &[OnsetPoint],
@@ -366,6 +373,7 @@ impl SliceTable {
                 pitch: m.pitch,
                 reverse: m.reverse,
                 manual: true,
+                active: m.active,
             })
             .chain(computed.iter().map(|c| Slice {
                 start: c.position as f32,
@@ -375,15 +383,17 @@ impl SliceTable {
                 pitch: 0.0,
                 reverse: false,
                 manual: false,
+                active: true,
             }))
             .collect();
         slices.sort_by(|a, b| a.start.total_cmp(&b.start));
         // A computed point that lands in f32 on a manual one's position is one slice.
         slices.dedup_by(|b, a| b.start == a.start && !b.manual);
 
+        let active = slices.iter().filter(|s| s.active).count();
         let base_key = self
             .base_key
-            .unwrap_or_else(|| base_key_for(slices.len(), self.white_keys));
+            .unwrap_or_else(|| base_key_for(active, self.white_keys));
         let mut keys_over_127 = 0;
         let ends: Vec<f32> = slices
             .iter()
@@ -391,12 +401,17 @@ impl SliceTable {
             .map(|s| s.start)
             .chain([region.end as f32])
             .collect();
-        for (i, (slice, end)) in slices.iter_mut().zip(ends).enumerate() {
+        let mut ordinal = 0;
+        for (slice, end) in slices.iter_mut().zip(ends) {
             slice.end = end;
-            slice.key = u8::try_from(key_of(base_key, i, self.white_keys))
+            if !slice.active {
+                continue;
+            }
+            slice.key = u8::try_from(key_of(base_key, ordinal, self.white_keys))
                 .ok()
                 .filter(|&k| k <= 127);
             keys_over_127 += usize::from(slice.key.is_none());
+            ordinal += 1;
         }
         Resolved {
             slices,
@@ -590,6 +605,11 @@ impl SliceTable {
         self.edit(slice, |p| p.reverse = on)
     }
 
+    /// Switches a slice on or off; a proposal becomes a manual point in place.
+    pub fn set_slice_active(&mut self, slice: &Slice, on: bool) -> bool {
+        self.edit(slice, |p| p.active = on)
+    }
+
     /// Deletes a slice: a manual point is removed, a proposal suppressed until the method
     /// changes.
     pub fn delete_slice(&mut self, slice: &Slice) -> bool {
@@ -730,11 +750,14 @@ pub fn base_key_for(slices: usize, white_keys: bool) -> u8 {
 // Version 1, little-endian:
 //   "SLT" 1 | method u8, count u8, grid u8, sensitivity f32, min length ms f32 |
 //   base key u8 (255: none), white keys u8 | manual count u16, each: position f32,
-//   gain dB f32, pitch f32, reverse u8 | suppressed count u16, each: position f32.
+//   gain dB f32, pitch f32, flags u8 (bit 0 reversed, bit 1 switched off, so a point
+//   written before the switch reads as on) | suppressed count u16, each: position f32.
 
 const MAGIC: &[u8; 3] = b"SLT";
 const VERSION: u8 = 1;
 const NO_BASE_KEY: u8 = 255;
+const FLAG_REVERSE: u8 = 1;
+const FLAG_OFF: u8 = 2;
 
 impl SliceTable {
     /// The table as plugin state bytes (the layout above).
@@ -754,7 +777,9 @@ impl SliceTable {
             out.extend_from_slice(&m.position.to_le_bytes());
             out.extend_from_slice(&m.gain_db.to_le_bytes());
             out.extend_from_slice(&m.pitch.to_le_bytes());
-            out.push(u8::from(m.reverse));
+            let reverse = if m.reverse { FLAG_REVERSE } else { 0 };
+            let off = if m.active { 0 } else { FLAG_OFF };
+            out.push(reverse | off);
         }
         out.extend_from_slice(&(self.suppressed.len() as u16).to_le_bytes());
         for s in &self.suppressed {
@@ -805,7 +830,7 @@ impl SliceTable {
             return (table, dropped + 1);
         };
         for _ in 0..promised {
-            let Some((point, reverse_ok)) = read.manual_point() else {
+            let Some((point, flags_ok)) = read.manual_point() else {
                 // The bytes ended: the rest of the points and the suppressed list are lost.
                 let lost = promised - table.manual.len() + 1;
                 return (table, dropped + lost);
@@ -814,8 +839,7 @@ impl SliceTable {
                 .manual
                 .last()
                 .is_none_or(|l| point.position > l.position);
-            if reverse_ok && point.is_valid() && ascending && table.manual.len() < MAX_MANUAL_POINTS
-            {
+            if flags_ok && point.is_valid() && ascending && table.manual.len() < MAX_MANUAL_POINTS {
                 table.manual.push(point);
             }
         }
@@ -863,17 +887,18 @@ impl<'a> Reader<'a> {
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    /// A manual point and whether its reverse byte is a bool.
+    /// A manual point and whether its flags byte holds only known flags.
     fn manual_point(&mut self) -> Option<(ManualPoint, bool)> {
         let (position, gain_db, pitch) = (self.f32()?, self.f32()?, self.f32()?);
-        let reverse = self.u8()?;
+        let flags = self.u8()?;
         let point = ManualPoint {
             position,
             gain_db,
             pitch,
-            reverse: reverse == 1,
+            reverse: flags & FLAG_REVERSE != 0,
+            active: flags & FLAG_OFF == 0,
         };
-        Some((point, reverse <= 1))
+        Some((point, flags <= FLAG_REVERSE | FLAG_OFF))
     }
 }
 

@@ -508,7 +508,7 @@ pub struct ClapSamplerSlice {
     pub start: f32,
     /// Where it stops: the next slice's start, or Play End.
     pub end: f32,
-    /// The key that plays it; -1 for none (above 127).
+    /// The key that plays it; -1 for none (above 127, or switched off).
     pub key: i32,
     pub gain_db: f32,
     /// Semitones.
@@ -516,6 +516,8 @@ pub struct ClapSamplerSlice {
     pub reverse: bool,
     /// The user placed or edited it.
     pub manual: bool,
+    /// Switched on: only an active slice has a key.
+    pub active: bool,
 }
 
 /// What a resolve gave besides the slices.
@@ -526,9 +528,9 @@ pub struct ClapSamplerSlicesInfo {
     pub count: u32,
     /// Slices left out over the maximum.
     pub over_max: u32,
-    /// Slices with no key, above 127.
+    /// Active slices with no key, above 127.
     pub keys_over_127: u32,
-    /// The first slice's key.
+    /// The first active slice's key.
     pub base_key: u32,
     /// Resolved without the onsets its Onsets method needs (they are being
     /// found): Play Start only, until they arrive.

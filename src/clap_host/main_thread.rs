@@ -935,6 +935,7 @@ impl ClapMainThread {
                     pitch: s.pitch,
                     reverse: s.reverse,
                     manual: s.manual,
+                    active: s.active,
                 },
                 played_start: s.start,
             })
@@ -989,9 +990,9 @@ pub struct SamplerSlices {
     pub slices: Vec<SamplerSlice>,
     /// Slices left out over `sample_asset::MAX_SLICES`.
     pub over_max: usize,
-    /// Slices with no key, above 127.
+    /// Active slices with no key, above 127.
     pub keys_over_127: usize,
-    /// The first slice's key.
+    /// The first active slice's key.
     pub base_key: u8,
     /// Resolved without the onsets the Onsets method needs (still being found).
     pub provisional: bool,

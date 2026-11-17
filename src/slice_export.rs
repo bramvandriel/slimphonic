@@ -18,6 +18,8 @@ pub(crate) struct SliceSpan {
     pub start: f32,
     pub end: f32,
     pub reverse: bool,
+    /// Its number in the Sampler from 1, which names the file.
+    pub number: usize,
 }
 
 /// Everything one export needs, owned, so it can move to a worker thread.
@@ -46,10 +48,10 @@ pub(crate) struct SliceFiles {
     pub skipped: usize,
 }
 
-/// `<sample stem> slice NN`: the slice's number from 1, two digits, three once an export has
-/// a hundred slices or more, so the files sort in slice order.
-pub(crate) fn slice_file_stem(sample_stem: &str, number: usize, total: usize) -> String {
-    let width = if total >= 100 { 3 } else { 2 };
+/// `<sample stem> slice NN`: the slice's number from 1, two digits, three once an export
+/// numbers a hundred or more, so the files sort in slice order.
+pub(crate) fn slice_file_stem(sample_stem: &str, number: usize, highest: usize) -> String {
+    let width = if highest >= 100 { 3 } else { 2 };
     format!("{sample_stem} slice {number:0width$}")
 }
 
@@ -84,6 +86,7 @@ fn export_slices_with(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "sample".to_string());
 
+    let highest = export.slices.iter().map(|s| s.number).max().unwrap_or(0);
     let mut out = SliceFiles::default();
     for (index, span) in export.slices.iter().enumerate() {
         let frames = render_slice(&asset, span);
@@ -91,7 +94,7 @@ fn export_slices_with(
             out.skipped += 1;
             continue;
         }
-        let stem = slice_file_stem(&sample_stem, index + 1, export.slices.len());
+        let stem = slice_file_stem(&sample_stem, span.number, highest);
         let path = crate::project::free_sample_path(&export.samples, &stem, "wav");
         let written = write_atomic_with(&path, Durability::Synced, |tmp| {
             write(tmp, asset.channels, asset.sample_rate, &frames)

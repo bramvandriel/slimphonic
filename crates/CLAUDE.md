@@ -297,15 +297,17 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
     attack; no crossing inside the window leaves the point where it is.
   - `SliceTable` (`slice_table.rs`) is the Sampler's Slicer settings: the method
     (`Divisions`, `Beats`, `Onsets`, `Manual`) and `SliceKnobs` (Count 2..64, a
-    `BeatGrid`, Sensitivity, Min length in ms), manual points (each with gain, pitch and
-    reverse), suppressed positions, the base key and White keys. `resolve` gives at most
-    `MAX_SLICES` (64) slices over the play region with their keys and the counts dropped
+    `BeatGrid`, Sensitivity, Min length in ms), manual points (each with gain, pitch,
+    reverse and active), suppressed positions, the base key and White keys. `resolve` gives
+    at most `MAX_SLICES` (64) slices over the play region with their keys and the counts dropped
     (`over_max`, `keys_over_127`). Sensitivity is a rank, not a threshold:
     `passing_onsets` keeps the `round(n ^ s)` strongest of the `n` onsets in the play
     region (0 the strongest alone, 1 all), the one rule `resolve` and the panel's dimmed
-    marks share. The edit rules are methods: an edited proposal (moved, or its gain, pitch
-    or reverse set) becomes manual and its position is suppressed, so a knob turn never
-    loses it; a deleted proposal stays deleted until the method changes; `set_method(Manual,
+    marks share. Only active slices get keys, in order from the base key (a slice switched
+    off keeps its place, has none, and the automatic base key counts the active ones): the
+    one place a key is given a slice. The edit rules are methods: an edited proposal (moved,
+    or its gain, pitch, reverse or active set) becomes manual and its position is suppressed,
+    so a knob turn never loses it; a deleted proposal stays deleted until the method changes; `set_method(Manual,
     shown)` keeps the shown points as manual ones; `clear_for_new_sample` drops what
     described the old audio (points, suppressed positions, base key). `to_bytes`/
     `from_bytes` (the plugin's state) keep what is valid in order and count the rest.

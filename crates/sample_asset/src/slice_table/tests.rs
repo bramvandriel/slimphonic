@@ -353,6 +353,114 @@ fn a_setting_on_a_proposal_makes_it_manual_in_place() {
     assert_eq!(t.manual_points()[0].gain_db, *SLICE_GAIN_DB_RANGE.end());
 }
 
+fn keys(r: &Resolved) -> Vec<Option<u8>> {
+    r.slices.iter().map(|s| s.key).collect()
+}
+
+/// Four Divisions from base key 48, slice 2 switched off.
+fn second_of_four_off(white_keys: bool) -> (SliceTable, Resolved) {
+    let mut t = table(SliceMethod::Divisions);
+    with_knobs(&mut t, |k| k.count = 4);
+    t.set_white_keys(white_keys);
+    t.set_base_key(Some(48));
+    let r = whole(&t, &[]);
+    assert!(t.set_slice_active(&r.slices[1], false));
+    let r = whole(&t, &[]);
+    (t, r)
+}
+
+#[test]
+fn a_slice_switched_off_has_no_key_and_the_keys_close_up_over_it() {
+    let (_, r) = second_of_four_off(false);
+    assert_eq!(keys(&r), [Some(48), None, Some(49), Some(50)]);
+    assert!(
+        close(&starts(&r), &[0.0, 0.25, 0.5, 0.75]),
+        "it keeps its place"
+    );
+    let ends: Vec<f32> = r.slices.iter().map(|s| s.end).collect();
+    assert!(close(&ends, &[0.25, 0.5, 0.75, 1.0]), "and stays a cut");
+    assert!(!r.slices[1].active && r.slices[1].manual);
+    let (_, r) = second_of_four_off(true);
+    assert_eq!(
+        keys(&r),
+        [Some(48), None, Some(50), Some(52)],
+        "C3, then D3 and E3"
+    );
+}
+
+#[test]
+fn the_automatic_base_key_counts_the_active_slices_only() {
+    let mut t = table(SliceMethod::Divisions);
+    with_knobs(&mut t, |k| k.count = 64);
+    assert_eq!(whole(&t, &[]).base_key, 24, "64 slices do not fit from C3");
+    let r = whole(&t, &[]);
+    for slice in &r.slices[..20] {
+        assert!(t.set_slice_active(slice, false));
+    }
+    let r = whole(&t, &[]);
+    assert_eq!(r.base_key, 48, "44 slices fit from C3");
+    assert_eq!(r.slices[20].key, Some(48));
+}
+
+#[test]
+fn a_proposal_switched_off_becomes_manual_in_place_and_outlasts_a_resolve() {
+    let (mut t, r) = second_of_four_off(false);
+    assert_eq!(t.suppressed(), [0.25]);
+    assert_eq!(t.manual_points().len(), 1);
+    assert!(!t.manual_points()[0].active);
+    with_knobs(&mut t, |k| k.count = 2);
+    let after = whole(&t, &[]);
+    assert!(close(&starts(&after), &[0.0, 0.25, 0.5]));
+    assert_eq!(keys(&after), [Some(48), None, Some(49)]);
+    assert!(
+        !t.set_slice_active(&r.slices[1], false),
+        "switching off again changes nothing"
+    );
+}
+
+#[test]
+fn switching_a_slice_on_again_gives_back_the_mapping() {
+    let (mut t, r) = second_of_four_off(false);
+    assert!(t.set_slice_active(&r.slices[1], true));
+    let r = whole(&t, &[]);
+    assert_eq!(keys(&r), [Some(48), Some(49), Some(50), Some(51)]);
+    assert!(r.slices.iter().all(|s| s.active));
+}
+
+#[test]
+fn the_switch_moves_with_its_point_and_goes_with_it_as_gain_does() {
+    let (mut t, r) = second_of_four_off(false);
+    assert!(t.set_slice_gain(&r.slices[1], -3.0));
+    assert!(t.move_slice(&whole(&t, &[]).slices[1], 0.3));
+    let moved = whole(&t, &[]);
+    assert!(close(&starts(&moved), &[0.0, 0.3, 0.5, 0.75]));
+    assert!(!moved.slices[1].active && moved.slices[1].gain_db == -3.0);
+    assert!(t.set_method(SliceMethod::Manual, &moved.slices));
+    let manual = whole(&t, &[]);
+    assert!(!manual.slices[1].active, "kept into Manual, as its gain is");
+    assert_eq!(manual.slices[1].gain_db, -3.0);
+    assert!(manual.slices.iter().filter(|s| s.active).count() == 3);
+    assert!(t.delete_slice(&manual.slices[1]));
+    assert!(
+        whole(&t, &[]).slices.iter().all(|s| s.active),
+        "gone with its point"
+    );
+}
+
+#[test]
+fn keys_above_127_count_only_active_slices() {
+    let mut t = table(SliceMethod::Divisions);
+    with_knobs(&mut t, |k| k.count = 64);
+    t.set_base_key(Some(100));
+    let r = whole(&t, &[]);
+    for slice in &r.slices[..10] {
+        t.set_slice_active(slice, false);
+    }
+    let r = whole(&t, &[]);
+    assert_eq!(r.slices[10].key, Some(100));
+    assert_eq!(r.keys_over_127, 54 - 28);
+}
+
 #[test]
 fn switching_to_manual_keeps_the_shown_points_as_manual_ones() {
     let mut t = table(SliceMethod::Divisions);
@@ -523,6 +631,8 @@ fn a_table_round_trips_through_bytes() {
     let r = whole(&t, &[]);
     t.set_slice_pitch(&r.slices[1], -5.0);
     t.set_slice_reverse(&r.slices[3], true);
+    t.set_slice_active(&r.slices[3], false);
+    t.set_slice_active(&r.slices[4], false);
     t.delete_slice(&r.slices[5]);
     let (back, dropped) = SliceTable::from_bytes(&t.to_bytes());
     assert_eq!((back, dropped), (t, 0));
@@ -616,4 +726,23 @@ fn out_of_order_and_nan_points_are_dropped_and_counted() {
     assert_eq!(back.knobs().count, SliceKnobs::DEFAULT.count);
     assert_eq!(back.knobs().sensitivity, SliceKnobs::DEFAULT.sensitivity);
     assert_eq!(dropped, 4);
+}
+
+#[test]
+fn a_points_flags_byte_carries_reverse_and_the_switch_and_nothing_else() {
+    let mut t = table(SliceMethod::Manual);
+    t.add_point(0.5);
+    let r = whole(&t, &[]);
+    t.set_slice_reverse(&r.slices[1], true);
+    t.set_slice_active(&r.slices[1], false);
+    let mut bytes = t.to_bytes();
+    let flags = POINTS_AT + POINT_LEN - 1;
+    assert_eq!(bytes[flags], 3);
+    bytes[flags] = 1;
+    let (back, dropped) = SliceTable::from_bytes(&bytes);
+    let point = back.manual_points()[0];
+    assert_eq!((point.reverse, point.active, dropped), (true, true, 0));
+    bytes[flags] = 4;
+    let (back, dropped) = SliceTable::from_bytes(&bytes);
+    assert_eq!((back.manual_points().len(), dropped), (0, 1));
 }

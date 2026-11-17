@@ -1,5 +1,6 @@
 //! `clap.note-name`: in Slicer mode every key that holds a slice is named "Slice 1" ..
-//! "Slice N" by slice order; Playback mode names none. The host's `changed` is called on the
+//! "Slice N" by slice order (a slice switched off has no key, and the others keep their
+//! numbers); Playback mode names none. The host's `changed` is called on the
 //! main thread, once per change of the named keys (a resolve that names the same keys calls
 //! nothing). Owns no slices (`slices` resolves them and calls `report_note_names`).
 

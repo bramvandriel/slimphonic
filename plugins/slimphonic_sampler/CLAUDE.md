@@ -33,6 +33,7 @@ file; every file opens with what it owns and what it does not.
 | `src/slice_stop_tests.rs` | Tests: every way a slice stops is a fade (one test each), `reset` and a swap still cut, `clap.note-name`. |
 | `src/mirror_tests.rs` | Tests: the mirror in Slicer mode and none in Playback, reverse per slice, the way back to Playback, memory given back. |
 | `src/slice_listen_tests.rs` | The listening files, run by hand (ignored). |
+| `src/slice_active_tests.rs` | Tests: a slice switched off has no key (the keys close up over it), no key plays it, the note names skip it, Play Through runs on through it. |
 
 ## Slicer mode
 
@@ -95,8 +96,16 @@ both (`docs/ui-layout.md`, "Sampler"). Design and decisions: `docs/design-notes.
   a slice struck within the 5 ms after a switch from Playback plays under Playback's
   settings (forward, if reversed) until those voices are gone. A reversed slice under Play
   Through runs on backwards to Play Start.
+- **Which key plays which slice** is decided in one place, `SliceTable::resolve`: the
+  active slices take the keys from the base key in order (chromatic, or White keys); a slice
+  switched off (`Slice::active`, a manual point's flag) keeps its place and stays a cut but
+  gets no key, so the keys after it move down and the automatic base key counts the active
+  slices only. `PlayedSlices::by_key`, the note names, the panel's strip tints and the slice
+  clip all read `Slice::key`. Play Through runs on through a slice switched off: it means
+  "no trigger", not silence in the sample.
 - **`clap.note-name`** (`note_names.rs`): "Slice 1" .. "Slice N" on the keys holding a
-  slice in Slicer mode, none in Playback.
+  slice in Slicer mode, none in Playback; a slice switched off has no name and the others
+  keep their numbers.
 - **Tests a change here keeps green:** `playback_mode_renders_bit_for_bit_as_before_slice_
   playback` (pinned hashes: Playback mode never changes by accident) and
   `playback_after_a_round_trip_through_slicer_mode_renders_bit_for_bit`; one fade test per

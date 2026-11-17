@@ -787,28 +787,35 @@ are measured (`RowSizes`), so the window never jumps, whatever the mode.
     are only as right as that tempo; Sensitivity (how many of the hits found become slices,
     strongest first) and Min length. Into Manual the slices shown become manual points.
   - Slice: "Slice N" for the selected slice, or "Select a slice" with its controls inactive:
-    Reverse, Gain in dB and Pitch in whole semitones; a double-click resets a knob. A setting
-    on a computed slice makes it a manual point in place.
+    Reverse and Active side by side, Gain in dB and Pitch in whole semitones; a double-click
+    resets a knob. A setting on a computed slice makes it a manual point in place. A slice
+    switched off (Active unlit) keeps its place and stays a cut, but has no key: the active
+    slices take the keys from the base key in order, so the keys after it move down, and
+    Play Through runs on through it. To MIDI clip and Send to Drum Kit leave it out.
   - Play: One-shot | Gate and Mono | Poly, with To MIDI clip and Send to Drum Kit under them
     (the same width); Play through, White keys only and the Base key field in a column right
     of them. A drag or a typed note sets the base; a right-click hands it back to the plugin.
-    To MIDI clip (inactive without slices) places the slices in order as a clip on the
-    Sampler's track at the bar under the playhead, selected, the window staying open; its
-    hover says that without Stretch the clip keeps time only at the sample's own tempo. Send
-    to Drum Kit writes a WAV per slice, then makes a Drum Kit track right under the
-    Sampler's with a pad per slice and the clip on the pad keys; it is lit while the files
-    are written, and a click then does nothing.
+    To MIDI clip (inactive without an active slice) places the active slices in order as a
+    clip on the Sampler's track at the bar under the playhead, selected, the window staying
+    open; its hover says that without Stretch the clip keeps time only at the sample's own
+    tempo. Send
+    to Drum Kit writes a WAV per active slice, then makes a Drum Kit track right under the
+    Sampler's with a pad per active slice, one after another (pad and file named by the
+    slice's number), and the clip on the pad keys; it is lit while the files are written,
+    and a click then does nothing.
 - **The waveform in Slicer mode:** each slice is a numbered line at its played start,
   computed slices and manual points in two theme colours (`onset_tick`, `slice_manual`), a
   reversed slice's number after an arrow; in Onsets each onset is a mark on the floor whose
   height is its strength, dimmed when Sensitivity leaves it out; the sounding slice is lit
-  with a faint fill; no loop markers. Gestures: a click on a slice's region selects it and
+  with a faint fill; a slice switched off is veiled as what lies outside the play region is,
+  its line grey; no loop markers. Gestures: a click on a slice's region selects it and
   plays it while held, as a strip key does (no Latch, no Grid assist); a click outside every
   region, or Escape, deselects; a line drags its point through the marker snap, between its
   neighbours, one undo step (the first slice sits on Play Start and moves with it; the play
   markers win where they meet a line); a right-click on a line deletes it or opens its menu,
-  as the control scheme's right-click on an item says, the hover naming the gesture; a
-  double-click adds a manual point.
+  as the control scheme's right-click on an item says, the hover naming the gesture (the
+  menu also holds "Deactivate slice" or "Activate slice"); a double-click adds a manual
+  point.
 - **The piano strip** at the foot: the keys that hold a slice are tinted, the sounding one's
   more; in Slicer mode the strip shows no Root and a right-click sets none.
 - **The Status bar** says when slices were left out over 64 or above key 127, once per change.

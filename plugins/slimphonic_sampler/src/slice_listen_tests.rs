@@ -122,6 +122,7 @@ fn reverse_slices(plugin: &TestPlugin, which: &[usize]) {
             pitch: s.pitch,
             reverse: s.reverse,
             manual: s.manual,
+            active: s.active,
         };
         assert!(table.set_slice_reverse(&slice, true), "slice {i} reversed");
     }

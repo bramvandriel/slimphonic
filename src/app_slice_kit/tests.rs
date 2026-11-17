@@ -102,10 +102,14 @@ impl Rig {
         slices.slices
     }
 
-    /// What the panel sends: the slices shown (the whole sample is the play region), the
-    /// sample's length and tempo, no edits.
+    /// What the panel sends: the active slices shown (the whole sample is the play region),
+    /// the sample's length and tempo, no edits.
     fn send(&self) -> KitSend {
-        let slices = self.sampler_slices();
+        let (numbers, slices): (Vec<usize>, Vec<_>) = (self.sampler_slices().into_iter())
+            .enumerate()
+            .filter(|(_, s)| s.slice.active)
+            .map(|(i, s)| (i + 1, s))
+            .unzip();
         KitSend {
             source: self.wav.clone(),
             edits: sample_asset::SampleEdits::default(),
@@ -117,6 +121,7 @@ impl Rig {
                 sample_bpm: 120.0,
             },
             played_starts: slices.iter().map(|s| s.played_start).collect(),
+            numbers,
         }
     }
 
@@ -466,6 +471,7 @@ fn slices_past_the_kits_128_pads_are_left_out_and_counted() {
         let slice = send.clip.slices[0];
         send.clip.slices = vec![slice; 130];
         send.played_starts = vec![0.0; 130];
+        send.numbers = (1..=130).collect();
         let files = SliceFiles {
             files: (0..130)
                 .map(|index| crate::slice_export::SliceFile {

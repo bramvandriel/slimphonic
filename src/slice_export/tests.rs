@@ -64,11 +64,13 @@ fn read(path: &Path) -> audio_decode::DecodedAudio {
     audio_decode::decode_mono_or_stereo(path).unwrap()
 }
 
-fn span(start: f32, end: f32) -> SliceSpan {
+/// Slice `number` (from 1) from `start` to `end`, forward.
+fn span(number: usize, start: f32, end: f32) -> SliceSpan {
     SliceSpan {
         start,
         end,
         reverse: false,
+        number,
     }
 }
 
@@ -103,7 +105,7 @@ fn each_slice_is_a_file_holding_exactly_its_frames_with_the_samplers_edits() {
         normalize: Some(NormalizeMode::Peak { target_dbfs: -0.1 }),
         ..SampleEdits::default()
     };
-    let out = rig.export(&source, edits, &[span(0.0, 0.25), span(0.25, 1.0)]);
+    let out = rig.export(&source, edits, &[span(1, 0.0, 0.25), span(2, 0.25, 1.0)]);
     assert_eq!(out.skipped, 0);
     assert_eq!(out.files.len(), 2);
 
@@ -145,9 +147,13 @@ fn a_reversed_slice_is_written_back_to_front() {
     let source = rig.source("loop.wav", 2, rate, &data);
     let reversed = SliceSpan {
         reverse: true,
-        ..span(0.5, 1.0)
+        ..span(2, 0.5, 1.0)
     };
-    let out = rig.export(&source, SampleEdits::default(), &[span(0.0, 0.5), reversed]);
+    let out = rig.export(
+        &source,
+        SampleEdits::default(),
+        &[span(1, 0.0, 0.5), reversed],
+    );
     let got = read(&out.files[1].path);
     let len = 2400;
     for i in untouched(len, rate) {
@@ -162,7 +168,7 @@ fn the_slice_fades_ramp_its_first_and_last_frames_with_no_step() {
     let rig = Rig::new("fades");
     let rate = 48_000u32;
     let source = rig.source("ones.wav", 1, rate, &vec![1.0; 4800]);
-    let out = rig.export(&source, SampleEdits::default(), &[span(0.0, 0.5)]);
+    let out = rig.export(&source, SampleEdits::default(), &[span(1, 0.0, 0.5)]);
     let got = read(&out.files[0].path).samples;
     let fade = |secs: f32| (secs * rate as f32).round() as usize;
     let (fade_in, fade_out) = (
@@ -189,13 +195,13 @@ fn a_mono_source_gives_mono_files_and_a_stereo_one_stereo_at_their_own_rate() {
     let rig = Rig::new("channels");
     let mono = rig.source("mono.wav", 1, 22_050, &vec![0.5; 2205]);
     let stereo = rig.source("stereo.wav", 2, 44_100, &vec![0.5; 2 * 4410]);
-    let out = rig.export(&mono, SampleEdits::default(), &[span(0.0, 1.0)]);
+    let out = rig.export(&mono, SampleEdits::default(), &[span(1, 0.0, 1.0)]);
     let got = read(&out.files[0].path);
     assert_eq!(
         (got.channels, got.sample_rate, got.samples.len()),
         (1, 22_050, 2205)
     );
-    let out = rig.export(&stereo, SampleEdits::default(), &[span(0.0, 1.0)]);
+    let out = rig.export(&stereo, SampleEdits::default(), &[span(1, 0.0, 1.0)]);
     let got = read(&out.files[0].path);
     assert_eq!(
         (got.channels, got.sample_rate, got.samples.len()),
@@ -207,7 +213,7 @@ fn a_mono_source_gives_mono_files_and_a_stereo_one_stereo_at_their_own_rate() {
 fn slice_files_are_named_after_the_sample_and_a_taken_name_gets_a_suffix() {
     let rig = Rig::new("names");
     let source = rig.source("Amen break.wav", 1, 48_000, &vec![0.5; 4800]);
-    let slices = [span(0.0, 0.5), span(0.5, 1.0)];
+    let slices = [span(1, 0.0, 0.5), span(2, 0.5, 1.0)];
     let first = rig.export(&source, SampleEdits::default(), &slices);
     assert_eq!(
         first.files[0].path,
@@ -271,7 +277,7 @@ fn a_slice_with_no_frame_is_skipped_and_counted() {
     let out = rig.export(
         &source,
         SampleEdits::default(),
-        &[span(0.0, 0.5), span(0.5, 0.5), span(0.5, 1.0)],
+        &[span(1, 0.0, 0.5), span(2, 0.5, 0.5), span(3, 0.5, 1.0)],
     );
     assert_eq!(out.skipped, 1);
     let indices: Vec<usize> = out.files.iter().map(|f| f.index).collect();
@@ -286,7 +292,7 @@ fn a_failed_write_leaves_no_file_of_the_export_behind() {
     let export = SliceExport {
         source,
         edits: SampleEdits::default(),
-        slices: vec![span(0.0, 0.25), span(0.25, 0.5), span(0.5, 1.0)],
+        slices: vec![span(1, 0.0, 0.25), span(2, 0.25, 0.5), span(3, 0.5, 1.0)],
         samples: rig.samples(),
     };
     let calls = std::cell::Cell::new(0);
@@ -319,10 +325,30 @@ fn an_unreadable_source_is_an_error_that_names_it() {
     let error = export_slices(&SliceExport {
         source,
         edits: SampleEdits::default(),
-        slices: vec![span(0.0, 1.0)],
+        slices: vec![span(1, 0.0, 1.0)],
         samples: rig.samples(),
     })
     .unwrap_err();
     assert!(error.contains("not audio.wav"), "{error}");
     assert_eq!(rig.names(), Vec::<String>::new());
+}
+
+/// A file is named by its slice's number in the Sampler, so slices switched off leave gaps.
+#[test]
+fn a_file_takes_its_slices_number_in_the_sampler() {
+    let rig = Rig::new("numbers");
+    let source = rig.source("loop.wav", 1, 48_000, &vec![0.5; 4800]);
+    rig.export(
+        &source,
+        SampleEdits::default(),
+        &[span(1, 0.0, 0.25), span(3, 0.5, 0.75), span(4, 0.75, 1.0)],
+    );
+    assert_eq!(
+        rig.names(),
+        [
+            "loop slice 01.wav",
+            "loop slice 03.wav",
+            "loop slice 04.wav"
+        ]
+    );
 }

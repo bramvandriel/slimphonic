@@ -46,7 +46,7 @@ fn resolves(plugin: &TestPlugin) -> u64 {
 }
 
 /// What `get_slices` reports: the counts and the slices.
-fn get_slices(plugin: &TestPlugin) -> (ClapSamplerSlicesInfo, Vec<ClapSamplerSlice>) {
+pub(crate) fn get_slices(plugin: &TestPlugin) -> (ClapSamplerSlicesInfo, Vec<ClapSamplerSlice>) {
     let ext = slices_ext(plugin);
     let mut info = ClapSamplerSlicesInfo::default();
     let mut out = [ClapSamplerSlice::default(); CLAP_SAMPLER_MAX_SLICES as usize];

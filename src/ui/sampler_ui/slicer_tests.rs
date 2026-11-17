@@ -821,6 +821,7 @@ fn a_point_outside_the_play_region_is_not_shown_nor_sounding() {
             pitch: 0.0,
             reverse: false,
             manual: false,
+            active: true,
         },
         played_start: start,
     };
@@ -2064,4 +2065,267 @@ fn send_to_drum_kits_hover_says_what_it_makes_and_when_it_is_busy() {
         slice_pane::send_to_kit_hover(true),
         "Sending the slices to a Drum Kit..."
     );
+}
+
+// --- Switching a slice off ------------------------------------------------------------------
+
+impl Rig {
+    /// Every slice's key, in slice order.
+    fn keys(&self) -> Vec<Option<u8>> {
+        self.slices().slices.iter().map(|s| s.slice.key).collect()
+    }
+
+    /// Slice `n` (from 1) switched off through the table, one undo step.
+    fn switch_off(&mut self, n: usize) {
+        let slice = self.slices().slices[n - 1].slice;
+        self.edit(|t| {
+            t.set_slice_active(&slice, false);
+        });
+    }
+
+    /// The colours of the full-height lines drawn at whole-sample fraction `at`.
+    fn line_colors_at(&self, at: f32) -> Vec<egui::Color32> {
+        let plot = self.plot();
+        let x = plot.left() + at * plot.width();
+        let mut colors = Vec::new();
+        for s in &self.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::LineSegment { points, stroke } = shape {
+                    let full = ((points[1].y - points[0].y).abs() - plot.height()).abs() < 0.5;
+                    if full && (points[0].x - x).abs() < 0.5 {
+                        colors.push(stroke.color);
+                    }
+                }
+            });
+        }
+        colors
+    }
+}
+
+/// The Active pill switches the selected slice off, one undo step: it keeps its place and its
+/// selection, the keys after it move down; on again, and the window's Ctrl+Z takes both back.
+#[test]
+fn the_active_pill_switches_the_selected_slice_off_in_one_undo_step_and_ctrl_z_restores_it() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::third_selected("active_pill");
+        let original = rig.table();
+        let steps = rig.steps();
+        rig.click_text("Active");
+        assert_eq!(rig.steps(), steps + 1);
+        assert!(!rig.manual_at(0.5).expect("a manual point in place").active);
+        assert_eq!(rig.keys(), [Some(48), Some(49), None, Some(50)]);
+        assert_eq!(rig.starts(), [0.0, 0.25, 0.5, 0.75]);
+        assert_eq!(
+            rig.selected(),
+            Some(0.5),
+            "still selected, to switch on again"
+        );
+        rig.click_text("Active");
+        assert_eq!(rig.steps(), steps + 2);
+        assert_eq!(rig.keys(), [Some(48), Some(49), Some(50), Some(51)]);
+        rig.key(egui::Key::Z);
+        assert_eq!(rig.keys(), [Some(48), Some(49), None, Some(50)]);
+        rig.key(egui::Key::Z);
+        assert_eq!(rig.table(), original);
+    });
+}
+
+/// The pill sits beside Reverse and the panel keeps its size
+/// (`the_lower_rows_share_one_height_and_the_panel_one_size_in_both_modes` pins it).
+#[test]
+fn the_active_pill_sits_beside_reverse_above_the_slice_knobs() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::third_selected("active_place");
+        let (reverse, active) = (rig.at("Reverse"), rig.at("Active"));
+        assert!((reverse.center().y - active.center().y).abs() < 0.5);
+        assert!(active.left() > reverse.right());
+        assert!(active.bottom() < rig.at("Gain").top());
+        assert!(
+            active.right() < rig.at("PLAY").left(),
+            "inside the Slice pane"
+        );
+    });
+}
+
+/// A line's menu switches its slice off and on again, one undo step each.
+#[test]
+fn the_line_menu_deactivates_and_activates_a_slice_in_one_undo_step_each() {
+    use crate::controls::RmbAction;
+    crate::settings::with_temp_config_home(|| {
+        crate::controls::with_scheme(scheme_with(RmbAction::Menu), || {
+            let mut rig = Rig::slicer("active_menu");
+            rig.edit(divisions(4));
+            let steps = rig.steps();
+            rig.right_click(rig.line_of(3));
+            assert!(!rig.has("Activate slice"));
+            rig.click_text("Deactivate slice");
+            assert_eq!(rig.keys(), [Some(48), Some(49), None, Some(50)]);
+            assert_eq!(rig.steps(), steps + 1);
+            assert!(!rig.has("Deactivate slice"), "the menu closed");
+            rig.right_click(rig.line_of(3));
+            rig.click_text("Activate slice");
+            assert_eq!(rig.keys(), [Some(48), Some(49), Some(50), Some(51)]);
+            assert_eq!(rig.steps(), steps + 2);
+        });
+    });
+}
+
+/// A slice switched off is veiled over the waveform as what lies outside the play region is,
+/// its line drawn grey, and its key on the strip is no longer tinted.
+#[test]
+fn a_slice_switched_off_is_veiled_its_line_grey_and_no_key_tinted_for_it() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("active_veil");
+        rig.edit(divisions(4));
+        let veil = unplayed_dim(&rig.ctx.global_style().visuals);
+        let plot = rig.plot();
+        let x = |frac: f32| plot.left() + frac * plot.width();
+        let veils = |rig: &Rig| -> Vec<egui::Rect> {
+            fills_in(&rig.shapes, plot, veil)
+                .into_iter()
+                .filter(|r| r.width() > 1.0)
+                .collect()
+        };
+        assert!(veils(&rig).is_empty());
+        let at = rig.slices().slices[1].played_start;
+        let onset = theme::palette().onset_tick;
+        assert!(rig.line_colors_at(at).contains(&onset));
+        rig.switch_off(2);
+        let [veiled] = veils(&rig)[..] else {
+            panic!("{:?}", veils(&rig));
+        };
+        assert!((veiled.left() - x(at)).abs() < 0.5);
+        assert!((veiled.right() - x(0.5)).abs() < 0.5);
+        let colors = rig.line_colors_at(at);
+        assert!(!colors.contains(&onset), "{colors:?}");
+        assert!(
+            colors.iter().any(|c| c.r() == c.g() && c.g() == c.b()),
+            "a grey line: {colors:?}"
+        );
+        let tinted: Vec<u8> = strip_keys(&rig.shapes)
+            .into_iter()
+            .filter(|&(note, fill)| {
+                let plain = if is_black_key(note) {
+                    BLACK_KEY
+                } else {
+                    WHITE_KEY
+                };
+                fill != plain && (48..=51).contains(&note)
+            })
+            .map(|(note, _)| note)
+            .collect();
+        assert_eq!(tinted, [48, 49, 50]);
+    });
+}
+
+/// To MIDI clip leaves a slice switched off out: three notes on the three keys, at the
+/// starts of slices 1, 3 and 4.
+#[test]
+fn to_midi_clip_leaves_a_slice_switched_off_out() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("active_clip");
+        rig.edit(divisions(4));
+        rig.switch_off(2);
+        rig.click_text("To MIDI clip");
+        let clip = rig.app.midi_library.last().expect("a clip");
+        let notes: Vec<(u8, f32)> = clip.notes.iter().map(|n| (n.note, n.start_beat)).collect();
+        assert_eq!(notes, [(48, 0.0), (49, 2.0), (50, 3.0)]);
+    });
+}
+
+/// Send to Drum Kit makes pads for the active slices only, one after another, each named and
+/// its file numbered as the slice is in the Sampler.
+#[test]
+fn send_to_drum_kit_makes_pads_for_the_active_slices_only() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut rig, project) = Rig::sending("send_active", 4);
+        rig.switch_off(2);
+        rig.click_text("Send to Drum Kit");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while rig.app.tracks[rig.idx].view.kit_send.is_some() {
+            assert!(std::time::Instant::now() < deadline, "the files never came");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            rig.app.poll_kit_sends();
+        }
+        let kit = rig.app.tracks[rig.idx + 1].track.clone();
+        let keys: Vec<Option<u8>> = (0..4)
+            .map(|pad| crate::ui::drumkit_ui::pad_key(&kit, pad))
+            .collect();
+        assert!(keys[..3].iter().all(Option::is_some), "{keys:?}");
+        let path = |pad: u32| {
+            kit.with_clap_main_thread(|m| m.drum_pad_path(pad))
+                .flatten()
+        };
+        assert!((0..3).all(|pad| path(pad).is_some()));
+        assert_eq!(path(3), None, "no fourth pad");
+        let names = crate::ui::drumkit_ui::pad_names(&kit);
+        let named: Vec<&str> = keys[..3]
+            .iter()
+            .map(|key| {
+                let key = i16::from(key.unwrap());
+                names.iter().find(|e| e.key == key).unwrap().name.as_str()
+            })
+            .collect();
+        assert_eq!(named, ["Slice 01", "Slice 03", "Slice 04"]);
+        let mut files: Vec<String> = std::fs::read_dir(project.0.join("samples"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        let stem = rig.wav.file_stem().unwrap().to_string_lossy().into_owned();
+        let expected: Vec<String> = [1, 3, 4]
+            .iter()
+            .map(|n| format!("{stem} slice {n:02}.wav"))
+            .collect();
+        assert_eq!(files, expected);
+        let clip = rig.app.midi_library.last().expect("the kit's clip");
+        assert_eq!(clip.notes.len(), 3);
+    });
+}
+
+/// With every slice switched off both buttons are inert, and the app refuses either action
+/// with a Status bar line.
+#[test]
+fn with_every_slice_switched_off_nothing_is_handed_on() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("active_none");
+        rig.edit(divisions(4));
+        for n in 1..=4 {
+            rig.switch_off(n);
+        }
+        assert!(rig.keys().iter().all(Option::is_none));
+        let tracks = rig.app.tracks.len();
+        rig.click_text("To MIDI clip");
+        rig.click_text("Send to Drum Kit");
+        assert!(rig.app.tracks[rig.idx].midi_instances.is_empty());
+        assert!(rig.app.tracks[rig.idx].view.kit_send.is_none());
+        assert_eq!(rig.app.tracks.len(), tracks);
+
+        let source = crate::app_midi::SliceClipSource {
+            slices: Vec::new(),
+            play_start: 0.0,
+            play_end: 1.0,
+            sample_secs: 2.0,
+            sample_bpm: 120.0,
+        };
+        let id = rig.id();
+        rig.app.slices_to_midi_clip(id, &source);
+        assert_eq!(
+            rig.app.status.text(),
+            Some("To MIDI clip: no active slices")
+        );
+        let send = crate::app_slice_kit::KitSend {
+            source: rig.wav.clone(),
+            edits: sample_asset::SampleEdits::default(),
+            clip: source,
+            played_starts: Vec::new(),
+            numbers: Vec::new(),
+        };
+        rig.app.send_slices_to_drum_kit(None, id, send);
+        assert_eq!(
+            rig.app.status.text(),
+            Some("Send to Drum Kit: no active slices")
+        );
+        assert!(rig.app.tracks[rig.idx].view.kit_send.is_none());
+    });
 }

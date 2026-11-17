@@ -688,7 +688,7 @@ impl SlimphonicApp {
     }
 
     /// "To MIDI clip" from track `track_id`'s Sampler in Slicer mode (plan 4.6): one note per
-    /// slice (`slice_clip_notes`) in a clip "<sample stem> slices" on the Sampler's own track
+    /// active slice (`slice_clip_notes`) in a clip "<sample stem> slices" on the Sampler's own track
     /// at the bar under the playhead, one pass of the play region, selected, one undo step; the
     /// Sampler window stays open. Slices with no key are left out and the Status bar says how
     /// many. A clip already there stays: the new one lies over it, as a dropped clip does.
@@ -697,6 +697,10 @@ impl SlimphonicApp {
         let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
             return;
         };
+        if source.slices.is_empty() {
+            self.status.warn("To MIDI clip: no active slices");
+            return;
+        }
         let (notes, keyless) = slice_clip_notes(source);
         if notes.is_empty() {
             self.status

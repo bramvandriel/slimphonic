@@ -21,6 +21,7 @@ use eframe::egui;
 use crate::effects::find_control;
 
 mod slice_pane;
+
 #[cfg(test)]
 mod slicer_tests;
 pub(crate) use slice_pane::{SliceAction, SliceEdit};
@@ -1435,6 +1436,12 @@ fn marker_snap(frac: f32, sources: &SnapSources, mods_free: bool) -> f32 {
     frac
 }
 
+/// The veil over the waveform where no key plays: outside the play region, and a slice
+/// switched off.
+fn unplayed_dim(visuals: &egui::Visuals) -> egui::Color32 {
+    visuals.panel_fill.gamma_multiply(0.55)
+}
+
 /// The info strip (file name, length), the waveform `width` wide (the
 /// original dimmed, edited on top, dimmed again outside the play region),
 /// the play and loop markers and crossfade region, the envelope overlay, a playhead, and the scrollbar;
@@ -1572,7 +1579,7 @@ fn draw_display(
     }
     // What lies outside the play region never sounds: dimmed over the peaks.
     if !cache.raw_peaks.is_empty() {
-        let dim = ui.visuals().panel_fill.gamma_multiply(0.55);
+        let dim = unplayed_dim(ui.visuals());
         waveform_region_ui(
             ui,
             plot_rect,

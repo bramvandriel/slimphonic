@@ -16,8 +16,8 @@ use crate::{SlimphonicApp, Track};
 /// The most pads a Drum Kit holds; slices past them are left out.
 const KIT_PADS: usize = CLAP_DRUMKIT_MAX_PADS as usize;
 
-/// What the Sampler's "Send to Drum Kit" hands the app: the sample, its edits and the slices
-/// shown, as To MIDI clip reads them, plus where each starts playing.
+/// What the Sampler's "Send to Drum Kit" hands the app: the sample, its edits and the active
+/// slices shown, as To MIDI clip reads them, plus where each starts playing and its number.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KitSend {
     pub source: PathBuf,
@@ -25,6 +25,8 @@ pub(crate) struct KitSend {
     pub clip: SliceClipSource,
     /// `clip.slices[i]`'s start moved back to a zero crossing, as the Sampler plays it.
     pub played_starts: Vec<f32>,
+    /// `clip.slices[i]`'s number in slice order, as the waveform and the note names show it.
+    pub numbers: Vec<usize>,
 }
 
 /// A send whose files are being written, kept on the Sampler's track (`TrackView::kit_send`).
@@ -50,17 +52,19 @@ impl SlimphonicApp {
         }
         let count = send.clip.slices.len();
         if count == 0 {
-            self.status.warn("Send to Drum Kit: no slices yet");
+            self.status.warn("Send to Drum Kit: no active slices");
             return;
         }
         let export = SliceExport {
             source: send.source.clone(),
             edits: send.edits,
             slices: (send.clip.slices.iter().zip(&send.played_starts))
-                .map(|(slice, &start)| SliceSpan {
+                .zip(&send.numbers)
+                .map(|((slice, &start), &number)| SliceSpan {
                     start,
                     end: slice.end,
                     reverse: slice.reverse,
+                    number,
                 })
                 .collect(),
             // Where a bake writes: an unsaved project's hidden folder, copied in on save.
@@ -106,7 +110,7 @@ impl SlimphonicApp {
 
     /// The new Drum Kit track for `files`, one undo step: right under the Sampler's track,
     /// named "<sample stem> kit", pad by pad in slice order (each slice's gain and pitch in its
-    /// layer, named "Slice NN", keyed by the plugin), and the slice clip on the pads' keys at
+    /// layer, named "Slice NN" by its number in the Sampler, keyed by the plugin), and the slice clip on the pads' keys at
     /// the bar under the playhead, selected. The Sampler and its window are left alone.
     fn make_slice_kit(&mut self, sampler_id: u64, send: &KitSend, files: &SliceFiles) {
         if !self.tracks.iter().any(|t| t.id == sampler_id) {
@@ -149,7 +153,8 @@ impl SlimphonicApp {
                 if !drumkit_ui::load_pad_layers(&kit, pad, &[(path, layer)]) {
                     continue;
                 }
-                drumkit_ui::set_pad_name(&kit, pad, &format!("Slice {:02}", file.index + 1));
+                let number = send.numbers[file.index];
+                drumkit_ui::set_pad_name(&kit, pad, &format!("Slice {number:02}"));
                 slices.push(sample_asset::Slice {
                     key: drumkit_ui::pad_key(&kit, pad),
                     ..slice

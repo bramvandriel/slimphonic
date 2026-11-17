@@ -214,7 +214,7 @@ fn reset_and_a_sample_swap_still_cut() {
 }
 
 /// The names `clap.note-name` gives, as `(key, name)`.
-fn note_names(plugin: &TestPlugin) -> Vec<(i16, String)> {
+pub(crate) fn note_names(plugin: &TestPlugin) -> Vec<(i16, String)> {
     // SAFETY: the Sampler answers this id with this struct.
     let ext = unsafe { plugin.extension::<ClapPluginNoteName>(CLAP_EXT_NOTE_NAME) }
         .expect("the Sampler offers clap.note-name");

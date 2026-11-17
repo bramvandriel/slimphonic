@@ -42,6 +42,9 @@ const WHITE_KEYS_LABEL: &str = "White keys only";
 const BASE_LABEL: &str = "Base";
 const SELECT_A_SLICE: &str = "Select a slice";
 const REVERSE_LABEL: &str = "Reverse";
+const ACTIVE_LABEL: &str = "Active";
+const DEACTIVATE_LABEL: &str = "Deactivate slice";
+const ACTIVATE_LABEL: &str = "Activate slice";
 const GAIN_LABEL: &str = "Gain";
 const PITCH_LABEL: &str = "Pitch";
 const TO_MIDI_CLIP_LABEL: &str = "To MIDI clip";
@@ -67,11 +70,12 @@ pub(crate) enum SliceEdit {
     Delete(sample_asset::Slice),
     /// A manual point placed.
     Add(f32),
-    /// A slice's gain in dB, pitch in semitones, or reverse; a proposal becomes a manual point
-    /// in place (D1).
+    /// A slice's gain in dB, pitch in semitones, reverse, or whether it is active; a proposal
+    /// becomes a manual point in place (D1).
     Gain(sample_asset::Slice, f32),
     Pitch(sample_asset::Slice, f32),
     Reverse(sample_asset::Slice, bool),
+    Active(sample_asset::Slice, bool),
 }
 
 impl SliceEdit {
@@ -101,6 +105,9 @@ impl SliceEdit {
             }
             Self::Reverse(slice, on) => {
                 table.set_slice_reverse(&as_stored(table, slice), on);
+            }
+            Self::Active(slice, on) => {
+                table.set_slice_active(&as_stored(table, slice), on);
             }
         }
     }
@@ -171,16 +178,16 @@ impl SliceView {
         }
     }
 
-    /// A slice's gain in dB, pitch in semitones and reverse, as the table holds them: on its
-    /// manual point, at once after an edit (the resolved slice follows a pass later); a
-    /// proposal has none.
-    fn settings(&self, slice: &sample_asset::Slice) -> (f32, f32, bool) {
+    /// A slice's settings as the table holds them: on its manual point, at once after an
+    /// edit (the resolved slice follows a pass later); a proposal has the defaults.
+    fn settings(&self, slice: &sample_asset::Slice) -> sample_asset::ManualPoint {
         manual_point(&self.table, slice.start)
-            .map_or((0.0, 0.0, false), |m| (m.gain_db, m.pitch, m.reverse))
+            .copied()
+            .unwrap_or_else(|| sample_asset::ManualPoint::at(slice.start))
     }
 
     /// What "Send to Drum Kit" sends: `source` with `edits`, the slices To MIDI clip reads,
-    /// and where each starts playing.
+    /// where each starts playing and its number in slice order.
     pub(super) fn kit_send(
         &self,
         source: std::path::PathBuf,
@@ -190,15 +197,16 @@ impl SliceView {
             source,
             edits,
             clip: self.clip_source(),
-            played_starts: self.shown().map(|(_, s)| s.played_start).collect(),
+            played_starts: self.active().map(|(_, s)| s.played_start).collect(),
+            numbers: self.active().map(|(i, _)| i + 1).collect(),
         }
     }
 
-    /// What "To MIDI clip" builds its notes from: the slices shown, the play region, the
-    /// sample's length and tempo.
+    /// What "To MIDI clip" builds its notes from: the active slices shown, the play region,
+    /// the sample's length and tempo.
     fn clip_source(&self) -> crate::app_midi::SliceClipSource {
         crate::app_midi::SliceClipSource {
-            slices: self.shown().map(|(_, s)| s.slice).collect(),
+            slices: self.active().map(|(_, s)| s.slice).collect(),
             play_start: self.play_start,
             play_end: self.play_end,
             sample_secs: self.sample_secs,
@@ -329,6 +337,25 @@ impl SliceView {
             .filter(move |(_, s)| region.contains(&s.slice.start))
     }
 
+    /// The shown slices that are active, with their index in slice order: what is handed on
+    /// (To MIDI clip, Send to Drum Kit).
+    pub(super) fn active(
+        &self,
+    ) -> impl Iterator<Item = (usize, &crate::clap_host::SamplerSlice)> + '_ {
+        self.shown().filter(|(_, s)| s.slice.active)
+    }
+
+    /// Why To MIDI clip and Send to Drum Kit are inactive, if they are.
+    fn nothing_to_hand_on(&self) -> Option<&'static str> {
+        if self.shown().next().is_none() {
+            Some("no slices yet")
+        } else if self.active().next().is_none() {
+            Some("every slice is switched off")
+        } else {
+            None
+        }
+    }
+
     /// The slice the playhead is in, from its played start to its end; a reversed slice's
     /// playhead comes mapped back, running from its end down to its start.
     pub(super) fn sounding(&self, playhead: Option<f32>) -> Option<usize> {
@@ -370,7 +397,8 @@ impl SliceView {
     }
 }
 
-/// The slices over the waveform: the sounding slice's faint fill; in Onsets every onset's
+/// The slices over the waveform: a slice switched off veiled as what lies outside the play
+/// region is, its line grey; the sounding slice's faint fill; in Onsets every onset's
 /// strength mark, dimmed unless it passes Sensitivity by the table's own rule; then each slice's
 /// numbered line at its played start, the snapped position the audio uses. Drawn only:
 /// the play markers drawn after keep their drags.
@@ -382,6 +410,10 @@ pub(super) fn draw_on_waveform(
     sounding: Option<usize>,
 ) {
     let colors = theme::palette();
+    let dim = super::unplayed_dim(ui.visuals());
+    for (_, s) in view.shown().filter(|(_, s)| !s.slice.active) {
+        wave.region(ui, s.played_start, s.slice.end, dim);
+    }
     let selected = view.selected();
     if let Some((_, s)) = selected {
         let fill = colors.selection_fill.gamma_multiply(SELECTED_FILL);
@@ -411,6 +443,8 @@ pub(super) fn draw_on_waveform(
         let label = slice_label(i + 1, s.slice.reverse);
         let color = if selected.is_some_and(|(at, _)| at == i) {
             colors.selection_stroke
+        } else if !s.slice.active {
+            inactive_look(ui.visuals()).text
         } else {
             slice_color(&s.slice)
         };
@@ -534,10 +568,24 @@ pub(super) fn edit_on_waveform(
                 delete = Some(s.slice);
             }
         }
+        let active = view.settings(&s.slice).active;
         response.item_menu_until_closed(|ui| {
             // not a pill: a menu entry
             if ui.button(DELETE_LABEL).clicked() {
                 delete = Some(s.slice);
+                ui.close();
+            }
+            let label = if active {
+                DEACTIVATE_LABEL
+            } else {
+                ACTIVATE_LABEL
+            };
+            // not a pill: a menu entry
+            if ui.button(label).clicked() {
+                out.actions.push(SliceAction {
+                    edit: SliceEdit::Active(s.slice, !active),
+                    gesture: GestureEdge::Instant,
+                });
                 ui.close();
             }
         });
@@ -900,19 +948,33 @@ fn slice_pane(
             None => ui.weak(SELECT_A_SLICE),
         };
         let slice = selected.map(|(_, s)| s.slice);
-        let (gain, pitch, reverse) = slice.map_or((0.0, 0.0, false), |s| view.settings(&s));
+        let settings = slice.map_or(sample_asset::ManualPoint::at(0.0), |s| view.settings(&s));
+        let (gain, pitch, reverse) = (settings.gain_db, settings.pitch, settings.reverse);
         let state = WidgetState::active_if(slice.is_some());
         widget_state_scope_why(ui, state, SELECT_A_SLICE, |ui| {
-            let w = pill_width_for(ui, &[REVERSE_LABEL]);
-            let response = button_pill(ui, REVERSE_LABEL, reverse, w)
-                .on_hover_text("Reverse: this slice plays backwards, from its end to its start");
-            if let Some(slice) = slice.filter(|_| response.clicked()) {
-                push(
-                    out,
-                    SliceEdit::Reverse(slice, !reverse),
-                    GestureEdge::Instant,
+            ui.horizontal(|ui| {
+                let w = pill_width_for(ui, &[REVERSE_LABEL]);
+                let response = button_pill(ui, REVERSE_LABEL, reverse, w).on_hover_text(
+                    "Reverse: this slice plays backwards, from its end to its start",
                 );
-            }
+                if let Some(slice) = slice.filter(|_| response.clicked()) {
+                    push(
+                        out,
+                        SliceEdit::Reverse(slice, !reverse),
+                        GestureEdge::Instant,
+                    );
+                }
+                let active = settings.active;
+                let w = pill_width_for(ui, &[ACTIVE_LABEL]);
+                let response = button_pill(ui, ACTIVE_LABEL, active, w).on_hover_text(
+                    "Active: this slice has a key and is sent on. Off, it keeps its place \
+                     but no key plays it, the keys after it move down, and To MIDI clip and \
+                     Send to Drum Kit leave it out",
+                );
+                if let Some(slice) = slice.filter(|_| response.clicked()) {
+                    push(out, SliceEdit::Active(slice, !active), GestureEdge::Instant);
+                }
+            });
             on_floor(ui, p, |ui, floor_salt, _| {
                 ui.horizontal(|ui| {
                     let gain = value_knob(
@@ -1034,15 +1096,17 @@ fn play_pane(
                         }
                     });
                 }
-                let has_slices = view.shown().next().is_some();
+                let why_not = view.nothing_to_hand_on();
+                let has_slices = why_not.is_none();
                 let state = WidgetState::active_if(has_slices);
-                widget_state_scope_why(ui, state, "To MIDI clip: no slices yet", |ui| {
+                let why = |label: &str| format!("{label}: {}", why_not.unwrap_or_default());
+                widget_state_scope_why(ui, state, &why(TO_MIDI_CLIP_LABEL), |ui| {
                     clicks.to_midi_clip = button_pill(ui, TO_MIDI_CLIP_LABEL, false, pairs_w)
                         .on_hover_text(to_midi_clip_hover(p.stretching()))
                         .clicked()
                         && has_slices;
                 });
-                widget_state_scope_why(ui, state, "Send to Drum Kit: no slices yet", |ui| {
+                widget_state_scope_why(ui, state, &why(SEND_TO_KIT_LABEL), |ui| {
                     let sending = p.sending_to_kit;
                     clicks.send_to_kit = button_pill(ui, SEND_TO_KIT_LABEL, sending, pairs_w)
                         .on_hover_text(send_to_kit_hover(sending))
