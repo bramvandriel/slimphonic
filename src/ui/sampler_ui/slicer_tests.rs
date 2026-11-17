@@ -1397,6 +1397,45 @@ fn the_precision_modifier_frees_a_slice_drag_from_the_snap() {
     });
 }
 
+/// Under every preset a slice-point drag is freed from the snap by the scheme's snap-bypass
+/// key and by no other key.
+#[test]
+fn the_snap_bypass_key_of_every_scheme_frees_a_slice_drag_and_no_other_key_does() {
+    crate::settings::with_temp_config_home(|| {
+        for (preset, scheme, key, mods, frees) in crate::controls::snap_bypass_cases() {
+            crate::controls::with_scheme(scheme, || {
+                let mut rig = Rig::slicer("bypass");
+                rig.app.tracks[rig.idx]
+                    .view
+                    .sampler_waveform_cache
+                    .snap_to_grid = true;
+                rig.edit(divisions(2));
+                let delta = -0.18 * rig.plot().width();
+                rig.modifiers = mods;
+                rig.drag(rig.line_of(2), egui::vec2(delta, 0.0));
+                rig.modifiers = egui::Modifiers::NONE;
+                let moved = rig.table().manual_points()[0].position;
+                // Two seconds at 120 BPM: a beat is a quarter of the sample.
+                let on_beat = (moved - 0.25).abs() < 1e-4;
+                assert_eq!(!on_beat, frees, "{preset:?} {key:?}: {moved}");
+            });
+        }
+    });
+}
+
+/// A slice line's hover names the scheme's own snap-bypass key under every preset.
+#[test]
+fn a_slice_line_hover_names_the_schemes_snap_bypass_key() {
+    for (preset, scheme, ..) in crate::controls::snap_bypass_cases() {
+        let hover = super::slice_pane::line_hover(2, &scheme);
+        let key = scheme.precision().label();
+        assert!(
+            hover.contains(&format!("hold {key} while dragging")),
+            "{preset:?}: {hover}"
+        );
+    }
+}
+
 /// Where a right-click deletes, a right-click on a line deletes its point at once; where it
 /// opens a menu, the menu's Delete does.
 #[test]

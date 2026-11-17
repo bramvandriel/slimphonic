@@ -844,6 +844,35 @@ pub(crate) fn with_scheme<R>(scheme: Controls, f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// Every preset's scheme with each modifier held alone, and whether that key frees a drag from
+/// the snap: the scheme's precision key, and Alt where the desktop may reserve Alt-drag.
+#[cfg(test)]
+pub(crate) fn snap_bypass_cases() -> Vec<(Preset, Controls, Modifier, egui::Modifiers, bool)> {
+    let presets = [
+        Preset::Slimphonic,
+        Preset::Ableton,
+        Preset::FlStudio,
+        Preset::Bitwig,
+        Preset::Cubase,
+    ];
+    let held = |m: Modifier| match m {
+        Modifier::Shift => egui::Modifiers::SHIFT,
+        Modifier::Ctrl => egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+        Modifier::Alt => egui::Modifiers::ALT,
+    };
+    presets
+        .into_iter()
+        .flat_map(|preset| {
+            let scheme = Controls::preset(preset);
+            [Modifier::Shift, Modifier::Ctrl, Modifier::Alt].map(|m| {
+                let frees =
+                    m == scheme.precision() || (ALT_MOUSE_RESERVED_HERE && m == Modifier::Alt);
+                (preset, scheme, m, held(m), frees)
+            })
+        })
+        .collect()
+}
+
 /// The scheme in force, for every pane and widget.
 pub(crate) fn current() -> Controls {
     #[cfg(test)]

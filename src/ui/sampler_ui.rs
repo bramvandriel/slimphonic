@@ -1405,7 +1405,7 @@ struct SnapSources<'a> {
     zero: Option<&'a sample_asset::SampleAsset>,
 }
 
-/// The one snap rule of every marker: free (precision modifier) stays put;
+/// The one snap rule of every marker: free (the snap-bypass key) stays put;
 /// else a near onset; else the tempo grid; else the nearest zero crossing.
 fn marker_snap(frac: f32, sources: &SnapSources, mods_free: bool) -> f32 {
     if mods_free {
@@ -1620,10 +1620,8 @@ fn draw_display(
     let body_id = egui::Id::new((Arc::as_ptr(p.handle), "loop_body"));
     let play_start_id = egui::Id::new((Arc::as_ptr(p.handle), "play_start_marker"));
     let play_end_id = egui::Id::new((Arc::as_ptr(p.handle), "play_end_marker"));
-    let free = {
-        let mods = ui.input(|i| i.modifiers);
-        crate::controls::current().fine(&mods)
-    };
+    // The one snap-bypass rule of every editor (`Controls::snap`).
+    let free = ui.input(|i| !crate::controls::current().snap(true, &i.modifiers));
     let gap = 1.0 / frame_count.max(1) as f32;
     let secs_per_px_frac = if total_secs > 0.0 {
         view.visible_secs / total_secs / plot_rect.width().max(1.0)
@@ -2896,6 +2894,24 @@ mod panel_tests {
             (start / 0.5 - (start / 0.5).round()).abs() > 1e-3,
             "{start}"
         );
+    }
+
+    /// Under every preset a marker drag is freed from the snap by the scheme's snap-bypass key
+    /// (`Controls::snap`, as the piano roll and the lanes) and by no other key.
+    #[test]
+    fn the_snap_bypass_key_of_every_scheme_frees_a_marker_drag_and_no_other_key_does() {
+        for (preset, scheme, key, mods, frees) in crate::controls::snap_bypass_cases() {
+            crate::controls::with_scheme(scheme, || {
+                let mut h = Harness::loaded();
+                grid_on(&mut h);
+                h.modifiers = mods;
+                let shapes = h.shapes();
+                h.drag(marker_at(&shapes, 0.0), egui::vec2(77.0, 0.0));
+                let start = h.get("Play Start");
+                let on_beat = (start / 0.5 - (start / 0.5).round()).abs() < 1e-4;
+                assert_eq!(!on_beat, frees, "{preset:?} {key:?}: {start}");
+            });
+        }
     }
 
     #[test]
