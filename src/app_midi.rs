@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use crate::editor_window::EditorWindow;
 
-use crate::edit_history::GestureEdge;
 use crate::midi_generator::{Generator, GeneratorEdit, GeneratorInit, GeneratorKind};
 #[cfg(test)]
 use crate::{audio, InstrumentKind};
@@ -950,24 +949,22 @@ impl SlimphonicApp {
                 self.bake_generator(edit.clip_id);
                 continue;
             }
-            if edit.gesture == GestureEdge::Continue {
-                self.within_last_undo_step(|app| {
-                    app.midi_library[index].generator = Some(edit.generator);
-                    app.midi_library[index].rerender_generator(meter);
-                });
-                continue;
-            }
-            self.push_app_undo();
-            let clip = &mut self.midi_library[index];
-            if let Some(before) = clip.generator.clone() {
-                clip.generator_history
-                    .push(crate::midi_generator::GeneratorEntry {
-                        generator: before,
-                        bar: edit.bar_before,
-                    });
-            }
-            clip.generator = Some(edit.generator);
-            clip.rerender_generator(meter);
+            let checkpoint = |app: &mut Self| {
+                app.push_app_undo();
+                let clip = &mut app.midi_library[index];
+                if let Some(before) = clip.generator.clone() {
+                    clip.generator_history
+                        .push(crate::midi_generator::GeneratorEntry {
+                            generator: before,
+                            bar: edit.bar_before,
+                        });
+                }
+            };
+            self.gesture_step(edit.gesture, checkpoint, |app| {
+                let clip = &mut app.midi_library[index];
+                clip.generator = Some(edit.generator);
+                clip.rerender_generator(meter);
+            });
         }
     }
 

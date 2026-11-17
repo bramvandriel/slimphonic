@@ -136,7 +136,6 @@ impl SlimphonicApp {
     /// editor's own undo restores the generator alone; the app's restores the
     /// grown lengths too).
     pub(crate) fn apply_lfo_edits(&mut self, edits: Vec<crate::ui::lfo_macher_ui::LfoEdit>) {
-        use crate::edit_history::GestureEdge;
         for edit in edits {
             let Some(index) = self
                 .automation_library
@@ -146,21 +145,15 @@ impl SlimphonicApp {
                 continue;
             };
             let clip_id = edit.clip_id;
-            let apply = |app: &mut Self, record: bool| {
-                let bar_beats = app.bar_beats();
-                let clip = &mut app.automation_library[index];
-                if record {
-                    clip.push_history();
-                }
-                clip.set_generator(edit.lfo, bar_beats);
-                app.grow_instances_to_minimum(clip_id);
+            let checkpoint = |app: &mut Self| {
+                app.push_app_undo();
+                app.automation_library[index].push_history();
             };
-            if edit.gesture == GestureEdge::Continue {
-                self.within_last_undo_step(|app| apply(app, false));
-            } else {
-                self.push_app_undo();
-                apply(self, true);
-            }
+            self.gesture_step(edit.gesture, checkpoint, |app| {
+                let bar_beats = app.bar_beats();
+                app.automation_library[index].set_generator(edit.lfo, bar_beats);
+                app.grow_instances_to_minimum(clip_id);
+            });
         }
     }
 

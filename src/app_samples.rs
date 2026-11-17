@@ -861,12 +861,10 @@ impl SlimphonicApp {
             // the method, the knobs and the play settings stay (plan 4.5). After the PCM, so
             // the plugin resolves the cleared table for the new sample (C1), and in the swap's
             // undo step.
-            let id = self.tracks[idx].id;
-            self.edit_slice_table(
-                id,
-                crate::edit_history::GestureEdge::Continue,
-                sample_asset::SliceTable::clear_for_new_sample,
-            );
+            if let Some(mut table) = self.tracks[idx].track.sampler_slice_table() {
+                table.clear_for_new_sample();
+                self.tracks[idx].track.set_sampler_slice_table(&table);
+            }
         }
 
         // The file's own root and loop, applied once, here: a project open

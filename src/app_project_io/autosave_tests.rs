@@ -5,6 +5,7 @@
 use super::*;
 use crate::app_state::{state_fetches, SaveTier};
 use crate::audio_backend::fake::FakeBackend;
+use crate::edit_history::GestureEdge;
 use crate::InstrumentKind;
 use eframe::egui;
 
@@ -281,5 +282,120 @@ fn add_reverb(app: &mut SlimphonicApp) {
     app.add_effect_to_chain(
         &chain.effects,
         &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+    );
+}
+
+/// A gesture held past the quiet time with the transport stopped: `frame(app, k, edge)` makes
+/// one changed frame, the `Begin` at 10 s and a `Continue` each second to 18 s, the dirty check
+/// polled after each as the app polls it.
+fn drag_past_the_quiet_time(
+    app: &mut SlimphonicApp,
+    frame: impl Fn(&mut SlimphonicApp, u32, GestureEdge),
+) {
+    frame(app, 0, GestureEdge::Begin);
+    tick(app, 10.0);
+    for k in 1..=8 {
+        frame(app, k, GestureEdge::Continue);
+        tick(app, 10.0 + f64::from(k));
+    }
+}
+
+/// A long drag of the value `read` gives, then let go at 18 s: the project reads unsaved until
+/// the next write, which holds the value the drag ended on; the drag is one undo step back to
+/// the value before the press.
+fn a_long_drag_is_saved_whole(
+    name: &str,
+    frame: impl Fn(&mut SlimphonicApp, u32, GestureEdge),
+    release: impl Fn(&mut SlimphonicApp),
+    read: impl Fn(&SlimphonicApp) -> f32,
+) {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new(name);
+        let mut app = saved_synth(&rig);
+        let start = read(&app);
+        let steps = app.undo.undo_stack.len();
+        drag_past_the_quiet_time(&mut app, frame);
+        release(&mut app);
+        let last = read(&app);
+        assert_ne!(last, start);
+        assert!(
+            app.has_unsaved_work(),
+            "the drag's last value is not on disk"
+        );
+        tick(&mut app, 19.0);
+        assert!(app.has_unsaved_work(), "not before the quiet time");
+        tick(&mut app, 30.0);
+        assert!(!app.has_unsaved_work(), "the autosave wrote it");
+        let mut reopened = app_on_fake();
+        reopened.open_project(rig.0.clone()).expect("open");
+        assert_eq!(read(&reopened), last);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
+        app.undo();
+        assert_eq!(read(&app), start);
+    });
+}
+
+/// One Mixer knob frame on track 0: the value written, then the step taken, as the Mixer does.
+fn strip_knob_frame(
+    app: &mut SlimphonicApp,
+    param: fn(&crate::Track) -> crate::parameters::Parameter,
+    target: fn(u64) -> crate::app_undo::KnobTarget,
+    k: u32,
+    edge: GestureEdge,
+) {
+    let param = param(&app.tracks[0]);
+    let before = param.get();
+    param.set(param.min + (param.max - param.min) * (0.2 + 0.05 * k as f32));
+    let step = crate::app_undo::KnobStep {
+        target: target(app.tracks[0].id),
+        before,
+        edge,
+    };
+    app.push_knob_step(step);
+}
+
+#[test]
+fn a_volume_drag_past_the_quiet_time_is_saved_at_its_last_value() {
+    a_long_drag_is_saved_whole(
+        "volume_drag",
+        |app, k, edge| {
+            strip_knob_frame(
+                app,
+                crate::parameters::track_volume,
+                crate::app_undo::KnobTarget::StripVolume,
+                k,
+                edge,
+            )
+        },
+        |_| {},
+        |app| crate::parameters::track_volume(&app.tracks[0]).get(),
+    );
+}
+
+#[test]
+fn a_pan_drag_past_the_quiet_time_is_saved_at_its_last_value() {
+    a_long_drag_is_saved_whole(
+        "pan_drag",
+        |app, k, edge| {
+            strip_knob_frame(
+                app,
+                crate::parameters::track_pan,
+                crate::app_undo::KnobTarget::StripPan,
+                k,
+                edge,
+            )
+        },
+        |_| {},
+        |app| crate::parameters::track_pan(&app.tracks[0]).get(),
+    );
+}
+
+#[test]
+fn a_tempo_drag_past_the_quiet_time_is_saved_at_its_last_value() {
+    a_long_drag_is_saved_whole(
+        "tempo_drag",
+        |app, k, _| app.set_start_tempo(130.0 + k as f32, true),
+        SlimphonicApp::finish_start_tempo_edit,
+        |app| app.tempo_bpm,
     );
 }

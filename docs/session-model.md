@@ -47,7 +47,7 @@ Paths are relative to `src/`.
 | `app_state/save_state.rs` | `SaveState`: the open project folder, saved revision, dirty flag, window title sent and the quit and New-after-save flags. |
 | `app_state/id_counters.rs` | `IdCounters`: the next free track id and the next free id of each clip library and instance kind, with `fresh_*` (hand out) and `raise_*_past` (restore and load) methods. |
 | `app_state/input_state.rs` | `InputState`: the audio backend name the inputs were last connected on (a change relists the sources and reconnects the bound tracks), and a test-only input backend override. |
-| `app_state/undo_state.rs` | `UndoState` (`SlimphonicApp::undo`): the app undo and redo snapshot stacks, the `as_one_undo_step` depth and the plugin-parameter gesture being folded. |
+| `app_state/undo_state.rs` | `UndoState` (`SlimphonicApp::undo`): the app undo and redo snapshot stacks, the `as_one_undo_step` depth, the plugin-parameter gesture being folded and the revision the open gesture left (`gesture_step`: a drag's `Continue` folds into its own step as an edit, or opens one). |
 | `app_state/tracks_view.rs` | `TracksView`: the Tracks pane's scroll, zoom, follow mode (saved with the project), the shared row layout and the selected clip's rect. |
 | `app_state/tempo_row.rs` | `TempoRowState`: the tempo row's instances and height (saved, in undo snapshots), `shown` (saved, not undone), the clock-follow flag and the compiled-map cache. |
 | `app_state/track_view.rs` | `TrackView`: one `Track`'s per-frame GUI state (editor window, embedded native GUI, wrapper tab, held test notes, waveform cache, meter peak holds); never saved, never in an undo snapshot; `Track.view` is its last field so the native GUI drops after the engine handle. |

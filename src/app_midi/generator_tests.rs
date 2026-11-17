@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::clip_placement::{Placement, PlacementLength};
+use crate::edit_history::GestureEdge;
 use crate::midi_generator::schrittmacher::{self, Mode, Schrittmacher};
 use crate::midi_generator::{GeneratorEntry, Phase};
 use crate::project::{self, GeneratorData};

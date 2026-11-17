@@ -4,6 +4,7 @@
 use super::group_midi_tests::grouped_pair;
 use super::*;
 use crate::clip_placement::PlacementLength;
+use crate::edit_history::GestureEdge;
 
 fn app() -> SlimphonicApp {
     SlimphonicApp::new(egui::Context::default(), None, None)

@@ -630,28 +630,29 @@ impl SlimphonicApp {
     }
 
     /// The undo step for a song-setting gesture whose value `before` is about to change (or
-    /// just changed, for a widget that writes in place). `Continue` adds nothing: the open
-    /// step already holds the before-state.
+    /// just changed, for a widget that writes in place); a `Continue` folds into the open step
+    /// (`gesture_step`).
     pub(crate) fn push_song_step(
         &mut self,
         edge: crate::edit_history::GestureEdge,
         before: SongSettings,
     ) {
-        if edge == crate::edit_history::GestureEdge::Continue {
-            return;
-        }
-        let mut snapshot = self.snapshot_tracks();
-        snapshot.song = before;
-        self.push_app_undo_snapshot(snapshot);
+        let checkpoint = |app: &mut Self| {
+            let mut snapshot = app.snapshot_tracks();
+            snapshot.song = before;
+            app.push_app_undo_snapshot(snapshot);
+        };
+        self.gesture_step(edge, checkpoint, |_| {});
     }
 
     /// The undo step for a knob gesture whose new value is already written: a checkpoint
-    /// of the current state with that one value put back to `step.before`. `Continue` adds
-    /// nothing, the open step already holds the before-value.
+    /// of the current state with that one value put back to `step.before`; a `Continue` folds
+    /// into the open step (`gesture_step`).
     pub(crate) fn push_knob_step(&mut self, step: KnobStep) {
-        if step.edge == crate::edit_history::GestureEdge::Continue {
-            return;
-        }
+        self.gesture_step(step.edge, |app| app.push_knob_checkpoint(step), |_| {});
+    }
+
+    fn push_knob_checkpoint(&mut self, step: KnobStep) {
         let mut snap = self.snapshot_tracks();
         let before = step.before;
         let track =
@@ -909,6 +910,29 @@ impl SlimphonicApp {
         self.within_last_undo_step(f)
     }
 
+    /// One frame of a gesture as an undo step: `Instant` and `Begin` run `checkpoint`, which
+    /// pushes the step, then `edit`; `Continue` runs `edit` inside the step its gesture opened,
+    /// as an edit of its own, so a project never reads as saved while a drag still moves it. A
+    /// `Continue` whose gesture has no step on top (its `Begin` changed nothing, or another
+    /// step or an undo came since) opens one, never joining an unrelated step.
+    pub(crate) fn gesture_step<R>(
+        &mut self,
+        edge: crate::edit_history::GestureEdge,
+        checkpoint: impl FnOnce(&mut Self),
+        edit: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        use crate::edit_history::{edit_revision, GestureEdge};
+        let folds = edge == GestureEdge::Continue && self.undo.gesture == Some(edit_revision());
+        let result = if folds {
+            self.within_last_undo_step(edit)
+        } else {
+            checkpoint(self);
+            edit(self)
+        };
+        self.undo.gesture = (edge != GestureEdge::Instant).then(edit_revision);
+        result
+    }
+
     /// Runs `f` as part of the undo step already on top: every
     /// `push_app_undo` inside it does nothing. For the rest of a gesture
     /// whose first action already checkpointed (a Ctrl+drag's copy, then
@@ -987,8 +1011,9 @@ impl SlimphonicApp {
     /// table, which is then set. One undo step whose checkpoint holds the plugin's whole state
     /// before it, so undo and redo bring back the settings and the points; the Sampler loads a
     /// state naming the sample it plays without cutting a voice. A drag sends `Begin` on its
-    /// first change and `Continue` after, folded into that step (as a Groovebox edit). An edit
-    /// that changes nothing pushes nothing. Whether the table changed.
+    /// first change and `Continue` after, folded into that step (`gesture_step`). An edit
+    /// that changes nothing pushes nothing. A new step goes in the window's undo order too.
+    /// Whether the table changed.
     pub(crate) fn edit_slice_table(
         &mut self,
         track_id: u64,
@@ -1004,21 +1029,24 @@ impl SlimphonicApp {
         let mut table = before.clone();
         edit(&mut table);
         if table == before {
+            self.undo.frame_changed_nothing(gesture);
             return false;
         }
-        if gesture == crate::edit_history::GestureEdge::Continue {
-            return self.within_last_undo_step(|app| {
-                app.tracks[idx].track.set_sampler_slice_table(&table)
-            });
-        }
-        self.push_app_undo();
-        self.stash_outgoing_instrument_state(idx);
+        let checkpoint = |app: &mut Self| {
+            app.push_app_undo();
+            app.stash_outgoing_instrument_state(idx);
+            app.tracks[idx]
+                .window_lanes
+                .record(crate::edit_history::UndoLane::App);
+        };
         // A Sampler takes every table `SliceTable` writes.
-        self.tracks[idx].track.set_sampler_slice_table(&table)
+        self.gesture_step(gesture, checkpoint, |app| {
+            app.tracks[idx].track.set_sampler_slice_table(&table)
+        })
     }
 
-    /// One Slicer edit from track `track_id`'s Sampler panel, as `edit_slice_table` makes it,
-    /// and its place in the window's undo order, so the window's Ctrl+Z finds it. Into Manual,
+    /// One Slicer edit from track `track_id`'s Sampler panel, as `edit_slice_table` makes it
+    /// (with its place in the window's undo order, so the window's Ctrl+Z finds it). Into Manual,
     /// the slices the Sampler plays now become manual points (B21).
     pub(crate) fn apply_slice_action(
         &mut self,
@@ -1050,11 +1078,6 @@ impl SlimphonicApp {
                     self.ui_time,
                 );
             }
-        }
-        if changed && action.gesture != crate::edit_history::GestureEdge::Continue {
-            self.tracks[idx]
-                .window_lanes
-                .record(crate::edit_history::UndoLane::App);
         }
     }
 

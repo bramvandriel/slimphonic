@@ -33,7 +33,7 @@ impl SlimphonicApp {
     }
 
     /// One frame's edit of a Groovebox's pattern: `Begin` and `Instant` open an undo
-    /// step, `Continue` folds into the one its gesture opened.
+    /// step, `Continue` folds into the one its gesture opened (`gesture_step`).
     pub(crate) fn apply_groovebox_edit(
         &mut self,
         track_id: u64,
@@ -44,15 +44,16 @@ impl SlimphonicApp {
             return;
         };
         if self.tracks[idx].groovebox.as_ref() == Some(&groovebox) {
+            self.undo.frame_changed_nothing(gesture);
             return;
         }
-        if gesture == GestureEdge::Continue {
-            self.within_last_undo_step(|app| app.tracks[idx].groovebox = Some(groovebox));
-        } else {
-            self.push_app_undo();
-            self.tracks[idx].groovebox = Some(groovebox);
-            self.tracks[idx].window_lanes.record(UndoLane::App);
-        }
+        let checkpoint = |app: &mut Self| {
+            app.push_app_undo();
+            app.tracks[idx].window_lanes.record(UndoLane::App);
+        };
+        self.gesture_step(gesture, checkpoint, |app| {
+            app.tracks[idx].groovebox = Some(groovebox)
+        });
     }
 
     /// Names the clip the Groovebox of track `track_id` bakes, one undo step; the track's own

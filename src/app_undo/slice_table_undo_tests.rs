@@ -173,6 +173,42 @@ fn a_drag_of_many_sets_is_one_undo_step() {
     });
 }
 
+/// The knob already at its top: the drag's first frame clamps to no change and makes no step,
+/// so the frames after it open their own step instead of joining the edit before.
+#[test]
+fn a_drag_whose_first_frame_changed_nothing_opens_its_own_step() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("refused");
+        let before = rig.table();
+        let steps = rig.app.undo.undo_stack.len();
+        let sensitivity = |value: f32| {
+            move |table: &mut SliceTable| {
+                let mut knobs = table.knobs();
+                knobs.sensitivity = value;
+                table.set_knobs(knobs);
+            }
+        };
+        let id = rig.id();
+        assert!(rig
+            .app
+            .edit_slice_table(id, GestureEdge::Instant, sensitivity(1.0)));
+        let topped = rig.table();
+        assert!(!rig
+            .app
+            .edit_slice_table(id, GestureEdge::Begin, sensitivity(1.5)));
+        for value in [0.9, 0.8] {
+            assert!(rig
+                .app
+                .edit_slice_table(id, GestureEdge::Continue, sensitivity(value)));
+        }
+        assert_eq!(rig.app.undo.undo_stack.len(), steps + 2);
+        rig.app.undo();
+        assert_eq!(rig.table(), topped, "the step below is untouched");
+        rig.app.undo();
+        assert_eq!(rig.table(), before);
+    });
+}
+
 /// Asking starts the detector; a later ask gets the list: four hits in a second.
 #[test]
 fn the_onsets_go_from_being_found_to_a_list() {
