@@ -41,9 +41,9 @@ look, not one large file.
 | `crates/onsets/` | Onset detection of a mono buffer (`detect`: spectral flux, adaptive threshold, attack search; `mono_of`); the Sampler's marker snap. `detect_ranked`, its sibling (not its base): every candidate onset ascending with a strength `(flux - median) / max_flux` in 0..1, for the Slicer to filter by its own Sensitivity and Min length; about 0.5 s per minute of audio in release on power-saver (the FFT; `time_per_minute_of_audio`, ignored). |
 | `crates/pitch_detect/` | Offline YIN pitch estimate of a mono buffer (`detect_root` gives a note, cents and confidence); the Sampler's Detect pill. |
 | `crates/loudness/` | BS.1770-4 loudness: `biquad::KWeighting` re-exported, the general `IirFilter`, and `LoudnessMeter` (gated integrated LUFS, true peak, sample peak). |
-| `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation (`SincBank`, one table per Sampler instance), voices over `PlaybackSource` (`retime` moves sounding voices when a stretch lands); a slice's voice in one call (`note_on_slice`, `VoiceSpan`: start, end with its fade, fade-in, tuning), `fade_out_all`/`fade_out_where`, opt-in fading steals (`with_fading_room`, `set_fading_steals`); `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
+| `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation (`SincBank`, one table per Sampler instance), voices over `PlaybackSource` (`retime` moves sounding voices when a stretch lands); a slice's voice in one call (`note_on_slice`, `VoiceSpan`: start, end with its fade, fade-in, tuning), `fade_out_all`/`fade_out_where`, opt-in fading steals (`with_fading_room`, `set_fading_steals`), which kind of voice still sounds (`any_voice_with_end`) and the fade of the voices past a frame (`fade_out_ends_from`); `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
 | `crates/rt_handoff/` | Wait-free GUI-to-audio-thread handoff: `Mailbox`, `SpscRing`, `BoundedMpsc`; no audio-side allocation. |
-| `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping; the one zero-crossing search (`zero_crossing_near`, `CrossingSearch::Outward` for `snap_to_zero_crossing`, `Backward` for slice starts, a DC offset removed). `slice_table.rs`: the Slicer's `SliceTable` (method and knobs, manual points, suppressed positions, base key and White keys; every edit rule as a method; `resolve` to at most 64 slices with their keys; `base_key_for`; versioned bytes that keep what is valid and count the rest) and the slice fade and snap-window constants. |
+| `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping; the one zero-crossing search (`zero_crossing_near`, `CrossingSearch::Outward` for `snap_to_zero_crossing`, `Backward` for slice starts, a DC offset removed). `slice_table.rs`: the Slicer's `SliceTable` (method and knobs, manual points, suppressed positions, base key and White keys; every edit rule as a method; `resolve` to at most 64 slices with their keys; Sensitivity by rank, `passing_onsets`; `base_key_for`; versioned bytes that keep what is valid and count the rest) and the slice fade and snap-window constants, which the app's slice export bakes into its files too. |
 | `crates/sfz/` | An SFZ parser (`SfzInstrument`, `SfzRegion`, `parse`, `parse_file`): the header hierarchy, includes and defines, every opcode a sample player needs to pick and shape a hit, curves and controller modulations at their starting values, and a count of the opcodes it has no field for; the Drum Kit importer reads it, a corpus report test (`SFZ_CORPUS`) checks it against real kits. |
 | `crates/stretch/` | Phase-vocoder time stretcher (tempo change, pitch kept): `Stretcher` streams, `stretch_buffer` does a whole buffer. A Rust port of the design of Signalsmith Stretch (MIT, `LICENSE-SIGNALSMITH`); time-stretch only, no pitch shift. |
 | `crates/swing/` | The swing warp: `Swing` (amount, feel in ms), `warp` and its exact inverse `unwarp` over plain quarters-per-bar and `bpm_at`; no allocation, for the app's notes and a bundled note effect alike. |
@@ -264,10 +264,22 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   polyphony so those fades have room; when the storage still fills, the oldest fading voice
   is cut (the fallback). The cost: about 1 us per note-on at 256 stored voices (scans and
   `Vec::remove` of a large `Voice`), and the per-frame end check costs a plain voice about
-  2-4 % (`bench.rs`, `bench_three_128_note_chords_with_fading_steals`).
+  2-4 % (`bench.rs`'s `bench_voice_pool_64_voices`, and `voice_end_tests.rs`'s
+  `bench_three_128_note_chords_with_fading_steals`; 64 voices per
+  256-frame block, 237 to 246 us cubic and 490 to 501 us sinc, power-saver), accepted.
+  `any_voice_with_end` tells which kind of voice still sounds (the Sampler's Mode switch
+  follows it) and `fade_out_ends_from(frame, frames)` fades the voices with an end whose
+  playhead is at or past `frame`, saying whether there were any (the Sampler keeps its
+  mirrored build until they are gone).
 - `onsets` — `detect(mono, rate, &Config)` returns onset frames: spectral flux,
   an adaptive threshold, then a search back to the attack's start. The Sampler's marker
-  snap and onset guard use it.
+  snap and onset guard use it. `detect_ranked(mono, &Config)` is its sibling, not its
+  base (`detect`'s attack search and spacing keep the earlier of two, so its result cannot
+  be rebuilt from a ranked list): every candidate onset, ascending by frame, each a
+  `RankedOnset { frame, strength }` with strength `(flux - median) / max_flux` in 0..1. The
+  Sampler's Slicer filters it by its own Sensitivity and Min length, and its Playback marker
+  snap reads the same list. Both cost about 0.5 s per minute of 48 kHz audio in power-saver
+  (the FFT), so the Sampler runs it at load only in Slicer mode slicing by Onsets.
 - `pitch_detect` — `detect_root` runs YIN on a mono buffer and returns the note,
   cents and a confidence, or `None`; offline only (the Sampler's Detect pill, on
   the decode worker).
@@ -280,6 +292,28 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `sample_asset` — `SampleAsset` plus its non-destructive edit list
   (trim/gain/fade/loop-points) — what the Sampler/wave editor
   UI all actually edit.
+  - `zero_crossing_near(samples, dc, from, window, CrossingSearch)` is the one
+    zero-crossing search: `Outward` (nearest either way) for the Playback marker snap
+    (`snap_to_zero_crossing`), `Backward` for a slice start, which never moves into its own
+    attack; no crossing inside the window leaves the point where it is.
+  - `SliceTable` (`slice_table.rs`) is the Sampler's Slicer settings: the method
+    (`Divisions`, `Beats`, `Onsets`, `Manual`) and `SliceKnobs` (Count 2..64, a
+    `BeatGrid`, Sensitivity, Min length in ms), manual points (each with gain, pitch and
+    reverse), suppressed positions, the base key and White keys. `resolve` gives at most
+    `MAX_SLICES` (64) slices over the play region with their keys and the counts dropped
+    (`over_max`, `keys_over_127`). Sensitivity is a rank, not a threshold:
+    `passing_onsets` keeps the `round(n ^ s)` strongest of the `n` onsets in the play
+    region (0 the strongest alone, 1 all), the one rule `resolve` and the panel's dimmed
+    marks share. The edit rules are methods: an edited proposal (moved, or its gain, pitch
+    or reverse set) becomes manual and its position is suppressed, so a knob turn never
+    loses it; a deleted proposal stays deleted until the method changes; `set_method(Manual,
+    shown)` keeps the shown points as manual ones; `clear_for_new_sample` drops what
+    described the old audio (points, suppressed positions, base key). `to_bytes`/
+    `from_bytes` (the plugin's state) keep what is valid in order and count the rest.
+  - `SLICE_FADE_IN_SECS` (0.5 ms), `SLICE_FADE_OUT_SECS` (2 ms) and
+    `SLICE_SNAP_WINDOW_SECS` (3 ms) are read by the Sampler and by the app's slice export
+    (`src/slice_export.rs`), which bakes the two fades into every file it writes: changing
+    them changes what Send to Drum Kit writes as well as what the Sampler plays.
 - `stretch` — a phase-vocoder time stretcher after the design of Signalsmith
   Stretch (MIT, `LICENSE-SIGNALSMITH`): `Stretcher` streams, `stretch_buffer` does
   a buffer, `stretch_offline` a whole sample with each onset's attack kept

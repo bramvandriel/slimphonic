@@ -34,6 +34,11 @@ Guards that can trip a change: `docs/guards.md`.
   --ignored --nocapture --test-threads=1` (`audio_backend/jack/bench.rs`). Both print the worst
   single call, the number that matters on a callback. The cause log (`SLIMPHONIC_COST_LOG`) is unchanged.
 - Test what a clip plays: the song's notes come from `instance_performed_notes` (`main.rs`; `performed_expanded` before placing, `clip_alone_notes` for clip play and the audition); `perform` alone through `perform_over`/`played` in `src/midi_performance/tests.rs`, the published notes through Print's `Rig` and `published` in `src/app_midi/print_tests.rs`, the pane through real frames in `src/piano_roll/performance_pane_tests.rs`.
+- A real Sampler window in a test: `slicer_tests.rs`' `Rig` (`src/ui/sampler_ui/slicer_tests.rs`): a new app's Sampler track, `load_wav_as_sampler` with a temporary WAV written by `wav_writer::write_wav_f32` (removed by its `Drop`), the editor shown and drawn through real frames.
+- Read or edit a Sampler's slice table from the app: `TrackHandle::sampler_slice_table`, `sampler_slices`, `sampler_onsets` (None while being found); edit through `SlimphonicApp::edit_slice_table(track_id, GestureEdge, |table| ..)` (`src/app_undo.rs`; `Begin` then `Continue` for a drag, one undo step).
+- Land a Sampler derive build deterministically in a plugin test: `offer_requested_build` (`plugins/slimphonic_sampler/src/mirror_tests.rs`) builds what `process` last asked for and offers it, so it installs at the next block whatever the worker's speed.
+- Sampler plugin tests that create plugins take the `SERIAL` lock (`handoff_tests.rs`: `SERIAL.lock().unwrap_or_else(|e| e.into_inner())`), as they count live swaps.
+- The Slicer's listening files: `SLIMPHONIC_SLICER_BREAK=<wav> cargo test --quiet slicer_listening -- --ignored` in `plugins/slimphonic_sampler` (`slice_listen_tests.rs`; a synthesised break without the variable), written to `~/.cache/slimphonic/live/slicer-listen/`.
 - A test must remove every file it creates: put the cleanup in a `Drop` on the rig (`web_catalog/tools_tests.rs` shows it).
 - Measure a hardware pair's latency in a test: the `Loopback` rig in `app_bus_hardware.rs`'s tests (fake backend, a delayed copy of the Output Bus's slot fed back to the Input Bus; `a_loopback_on_the_fake_backend_measures_its_delay_exactly`).
 

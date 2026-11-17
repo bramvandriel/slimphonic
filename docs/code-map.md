@@ -53,7 +53,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `editor_window.rs` | The `EditorWindow` enum: what the one-open editor policy opens and what window placement keys by. | `docs/session-model.md` |
 | `app_tracks.rs` | Track and instrument/plugin lifecycle: add/remove/reorder, load instruments and effects, editor GUI lifecycle. | `docs/session-model.md` |
 | `app_transport.rs` | The main song transport: play/pause, stop, audio-callback watchdog, the output-link check (`check_output_links`) and Reconnect audio, song and loop length helpers; `push_song_loop` pushes the Tracks range, or clip play's span while it runs. | `docs/session-model.md` |
-| `app_undo.rs` | App-level undo/redo: snapshot types and the snapshot, push and restore machinery. | `docs/session-model.md` |
+| `app_undo.rs` | App-level undo/redo: snapshot types and the snapshot, push and restore machinery; a Sampler's slice table as app steps (`edit_slice_table`, `apply_slice_action`). | `docs/session-model.md` |
 | `app_web_catalog.rs` | The plugin catalogue's session model: catalogue, install jobs per entry, entry status, install records in settings. | `src/web_catalog/CLAUDE.md` |
 | `atomic_value.rs` | `AtomicF32`: lock-free f32 storage shared between the GUI and the audio callback. | `src/audio/CLAUDE.md` |
 | `audio_input.rs` | Backend-agnostic half of audio input capture for a Recording track's external input. | `src/audio_input/CLAUDE.md` |
@@ -70,7 +70,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure lookup from physical key to note. | `docs/session-model.md` |
 | `decoded_audio.rs` | `DecodedAudioCache` (decoded, device-rate buffers, keyed and tagged by rate) shared by the frozen and clip players, and `ClipDecodeWorker`, which decodes a library sample off the GUI thread and renders each (sample, ratio) of a stretched clip from the file (`stretch_offline`). | `docs/session-model.md` |
 | `headless_frame.rs` | The one headless egui frame (`run_frame`) every test and self-measuring panel runs through, so an egui upgrade edits one function. | `src/ui/CLAUDE.md` |
-| `edit_history.rs` | A per-editor undo/redo history over whole-state snapshots, shared by the piano roll and the automation editor. | `docs/session-model.md` |
+| `edit_history.rs` | A per-editor undo/redo history over whole-state snapshots, shared by the piano roll and the automation editor; a plugin window's two undo lanes (`UndoLanes`, `take_window_step`: knob edits and app steps in one order). | `docs/session-model.md` |
 | `versioned.rs` | `Versioned<T>`: a value whose `&mut` access bumps a process-unique generation, so a per-frame pass compares one integer to know it changed (`MidiClip::notes`). | `docs/session-model.md` |
 | `effects.rs` | The format-neutral insert-effect chain (`Effect`, `EffectChain`, `EffectSlot`, `EffectControl`, `SlotSource`/`SlotInput`: a slot's sidechain and MIDI sources) for LADSPA, CLAP and VST3. | `docs/plugin-hosting.md` |
 | `embedded_gui.rs` | Embeds a hosted plugin's native X11 GUI (CLAP or VST3) into a borderless companion window. | `src/clap_host/CLAUDE.md` |

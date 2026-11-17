@@ -27,22 +27,82 @@ file; every file opens with what it owns and what it does not.
 | `src/ports.rs` | `clap.audio-ports`, `clap.note-ports`. |
 | `src/playhead.rs` | `com.slimphonic.sampler.playhead`, the panel's playhead fraction (a mirror frame f read as 2L - f). |
 | `src/*_tests.rs` | Tests, one file per concern; each opens with `use super::*;` (the crate root). |
+| `src/slices_tests.rs` | Tests: the slice table as state, the extension, the four Slicer params. |
+| `src/slicing_tests.rs` | Tests: resolving where the sample arrives, the detector's two ways in, the base key, the zero-crossing snap, generations (C1), Sensitivity on a break. |
+| `src/slice_play_tests.rs` | Tests: slice playback, and Playback mode pinned bit for bit (`playback_mode_renders_bit_for_bit_as_before_slice_playback`). |
+| `src/slice_stop_tests.rs` | Tests: every way a slice stops is a fade (one test each), `reset` and a swap still cut, `clap.note-name`. |
+| `src/mirror_tests.rs` | Tests: the mirror in Slicer mode and none in Playback, reverse per slice, the way back to Playback, memory given back. |
+| `src/slice_listen_tests.rs` | The listening files, run by hand (ignored). |
 
-## For a Slicer
+## Slicer mode
 
-A Slicer (one sample, N slices each on a key, played like short samples; later the base of
-comping) would be a second plugin that reuses these files; they
-move into a shared crate when that plugin exists. No behaviour changed to prepare it.
+The Sampler has two modes, set by the Mode param (id 35; stepped, not automatable, because a
+Mode change rebuilds the sample): **Playback** plays the whole sample from its markers, as
+it always did; **Slicer** cuts it into slices, each on its own key. The app's panel draws
+both (`docs/ui-layout.md`, "Sampler"). Design and decisions: `docs/design-notes.md`,
+"20261115. Slicer".
 
-- Reuse as is: `derive.rs` + `derive_link.rs` + `sample_swap.rs` + `sample_source.rs` (load,
-  hand over, bake edits and stretch off the audio thread, install at a block start, retire to
-  the main thread); `render.rs` (voices over the installed asset); `notes.rs` (`Pending`,
-  addressing, `NOTE_END`); `ports.rs`, `voice_info.rs`, `state.rs`'s framing.
-- Slice = a `MarkerSet` (`play_start`/`play_end`, plus loop markers) per key. `regions::markers`
-  and `loop_settings` take the markers from the params today; a Slicer feeds a slice's markers
-  from its slice table instead and keeps `LoopSettings` and `VoicePool::note_on_at`'s start
-  frame, so a slice is a short sample with its own envelope and gain already.
-- Plugin-specific, not reusable: `Params`/`PARAM_SPECS` (a Slicer has its own table and a
-  per-slice block), `process`'s event walk in `lib.rs`, `activate`.
-- Not moved to a crate: no second user yet, and `sample_asset` already owns `MarkerSet`, the
-  only region type.
+- **The slice table is plugin state, not params.** `sample_asset::SliceTable` (method,
+  knobs, manual points with gain, pitch and reverse, suppressed positions, base key, White
+  keys) is saved in `clap.state`, version 6 only: an older state is refused, and the host
+  brings the parameters back by name and the sample as raw PCM, with one load warning per
+  Sampler track. Three more params play slices, all automatable: Slice Trigger (One-shot,
+  Gate), Slice Voices (Poly, the default, or Mono) and Play Through (ids 32-34).
+- **`com.slimphonic.sampler.slices`** is a host-private main-thread extension beside the
+  playhead one: `get_settings`/`set_settings` carry `SliceTable::to_bytes` (a `set` that
+  does not read whole is refused, nothing changed); `get_slices` gives the resolved slices
+  (`ClapSamplerSlice`: stored point, played start and end, key or -1, gain, pitch, reverse,
+  manual) and `ClapSamplerSlicesInfo` (count, `over_max`, `keys_over_127`, base key,
+  `provisional`); `get_onsets` gives the ranked onsets with their strengths, or -1 while
+  they are being found (asking starts the job; the panel polls). The app's side is
+  `ClapMainThread::sampler_slice_table`, `set_sampler_slice_table`, `sampler_slices` and
+  `sampler_onsets`.
+- **Where slicing runs.** `onsets::detect_ranked` runs at load (`offer_asset`) only for a
+  Sampler in Slicer mode whose method is Onsets, so such a Sampler, and an export, is sliced
+  from its first block (about 0.5 s per minute of audio). Otherwise it runs lazily, as a
+  second job of the derive worker, when the onsets are first asked for; until they come a
+  Slicer by Onsets plays a provisional table (Play Start alone). `resolve_slices` runs on
+  the main thread over the raw sample and snaps each start back (`CrossingSearch::Backward`,
+  within `SLICE_SNAP_WINDOW_SECS`, never past the slice before) to a zero crossing of the
+  mono sum, less the DC offset when Remove DC is on; the base key is written at the first
+  complete resolve in Slicer mode and then holds. A `set`, or a change of Sample Tempo, Play
+  Start, Play End, Mode or Remove DC (`ResolvedFor`, one callback), resolves again; the
+  result goes to `process` through a `Mailbox` tagged with the asset generation: a table
+  for an older sample is retired, one for a newer sample waits in `slices_waiting` and is
+  installed right after its swap. A state naming the sample already playing changes only
+  the params and the table, so undo cuts no voice; the plugin never drops points on a new
+  sample (the app's swap path clears them).
+- **Slice playback** (`notes.rs`). A note-on plays its key's slice through one
+  `VoicePool::note_on_slice`: its start through `played_fraction`, an end on every voice
+  (the next slice's start, or Play End for the last slice and under Play Through), the
+  slice fades, the sample's pitch plus Step, Fine and the slice's pitch (Root and Key track
+  do not apply), velocity times the slice's gain, never a stretcher (Keys Keep Tempo is off
+  in Slicer mode, latency 0). No Loop, no pool-wide play end. Every way a slice stops is a
+  fade, never a cut: its end, a Gate note-off (the envelope's Release, or the slice fade-out
+  with the Envelope switch off), Mono (the sounding slices fade as a new one starts), a
+  choke or a wildcard note-off, a steal or a lowered Polyphony (fading steals,
+  `set_fading_steals` each block in Slicer mode, room for them through `with_fading_room`),
+  and a Mode change (5 ms, both ways). Two stated exceptions cut: `reset` on Stop and a
+  sample swap. The whole-sample Reverse is Playback's alone (`Params::edit_toggles`).
+- **The mirror** (reverse per slice). Every build made in Slicer mode has a backwards copy
+  of the finished asset (after edits and stretch, band copies included) appended, so frames
+  `L..2L` are the mirror and a reversed slice `[a, b)` plays forward over `[2L - b, 2L - a)`;
+  no build made in Playback mode has one. Reversing a slice is only a table edit. `Derived::
+  sample_frames` is L, the sample's own length, wherever a fraction becomes a frame. Back to
+  Playback, the mirror-less build waits while a slice voice still plays in the mirror
+  (`mirror_still_playing`, those voices faded with `fade_out_ends_from`), then the mirror is
+  freed with the old build. `AudioState::plays_as_slicer` is the one rule for the pool's
+  settings across a switch: they follow the voices still sounding from the other mode, so
+  a slice struck within the 5 ms after a switch from Playback plays under Playback's
+  settings (forward, if reversed) until those voices are gone. A reversed slice under Play
+  Through runs on backwards to Play Start.
+- **`clap.note-name`** (`note_names.rs`): "Slice 1" .. "Slice N" on the keys holding a
+  slice in Slicer mode, none in Playback.
+- **Tests a change here keeps green:** `playback_mode_renders_bit_for_bit_as_before_slice_
+  playback` (pinned hashes: Playback mode never changes by accident) and
+  `playback_after_a_round_trip_through_slicer_mode_renders_bit_for_bit`; one fade test per
+  way of stopping (`slice_stop_tests.rs`, plus the end and Gate in `slice_play_tests.rs`);
+  the mirror tests (`mirror_tests.rs`). The listening files for judging fades and the snap
+  window by ear: `SLIMPHONIC_SLICER_BREAK=<wav> cargo test --quiet slicer_listening --
+  --ignored` writes them to `~/.cache/slimphonic/live/slicer-listen/` (without the variable,
+  a synthesised break).

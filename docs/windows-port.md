@@ -144,7 +144,8 @@ carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event
    path change, `plugin_library::bundled_clap` picks the folder). Four of them must be rebuilt
    there whatever else is: the committed Windows `triadic_synth.clap` is stale (it still reads
    the LFO -> Osc rows from the wave's middle and names the module "LFO→Voice", not "Filter
-   LFO"), so is the Windows `sampler.clap` (its Envelope Curve still defaults to Exp, not Lin),
+   LFO"), so is the Windows `sampler.clap` (its Envelope Curve still defaults to Exp, not Lin, and it
+   has no Slicer mode: no Mode param, no slice table, an older state version),
    so is the Windows `drumkit.clap` (a keyless pad that takes a sample gets no key of its own,
    so a banked pad stays silent), and there is no Windows `arpeggiatore.clap` at all (Bram,
    2026-11-14).

@@ -1430,7 +1430,13 @@ Letters are chronological. **Done** (`plans/done/`):
   phrase (C3, E3, G3, C4, then the chord) through the real `.clap` finite,
   peaking at most -1 dBFS, its loudest 400 ms within 12 dB under Init's
   (-13.1 dBFS; the set sits at -17.6 to -20.3). The Sampler has no presets
-  (Bram's decision). Open: factory Drum Kit presets, a Presets tab.
+  (Bram's decision). Open: factory Drum Kit presets, a Presets tab. On 2026-11-16 a file
+  dropped on a plugin's window became a preset load (Bram's methods 1 and 2,
+  `plugin_file_drop::drop_use`): audio loads as the sample only on an empty slot or the
+  Sampler, anything else goes to the plugin through `clap.preset-load` as a file; the probe of
+  the installed plugins found Sforzando refusing an `.sfz` that way while Surge XT and
+  Zebralette3 answer "loaded"; VST3 has no `.vstpreset` reader here, and forwarding the drop
+  to the plugin's embedded window was set aside.
 - **20261004. Test-suite review** — every test timed and assessed; the
   speed and cleanup work shipped on 2026-10-08 (`Tests: ...` commits up to
   `d409910`: the `fft` crate built optimized in dev, the monitor-drift
@@ -2133,7 +2139,11 @@ Added the same evening: a `manual-link` entry
   System-installed / Slimphonic-managed / Not yet installed, details and actions on the
   right). The Web tab was then removed and the Insts tab renamed Instruments (the Browser's
   minimum width 227 to 237 pt for it); a missing plugin's Install opens the dialog on its
-  entry. The separate Details window stays for a From web row.
+  entry. The separate Details window stays for a From web row. What kind of file a path
+  names got one home on 2026-11-16, `FileKind` in `src/file_kind.rs` (Audio, Midi, Kit,
+  Other by extension, the Audio list being `audio_decode::AUDIO_EXTENSIONS`), after an `.sfz`
+  dropped on a plugin window was decoded as a sample; the same day the consistency review
+  gained its fourth shape, a concept with no home.
 - **20261030. Compartments** (`plans/20261030.Compartments.md` v3, reviewed once; built
   2026-10-30 and 31, one implementer per unit, each a pure move or a compiler-checked regroup,
   test count unchanged). Shipped:
@@ -2596,3 +2606,92 @@ Added the same evening: a `manual-link` entry
   Bram, by feel with a keyboard: Latch, the live hold and the record Strength. On 2026-11-16 the
   wrapper's Latch pill was removed at Bram's wish, and every wrapper's minimum width is 450 again;
   Latch is switched in the MIDI dialog.
+- **20261115. Slicer** (`plans/done/20261115.Slicer.md` v06a; four review rounds; built
+  2026-11-15..17). The ask (Bram, 2026-11-14/15): "a Slicer functionality. It must sit in the
+  Sampler", the Sampler's panes regrouped ("top part sample related, lower part gets two
+  versions: sample playback mode and slicer mode", a toggle below the waveform), knobs that
+  steer the automatic slicing, proposals the user can drag and delete, and "a way to expose
+  more than 16 samples in drumkit". From his reading of other DAWs: settings that stick, no
+  automatic slices or looping by surprise, enough levers, one window. Decided (Bram,
+  2026-11-14/15): the Slicer is a mode of the Sampler, not a second plugin (B1); the top row
+  holds the sample's own panes with one AHDSR for both modes before Output (B3); Root, Key
+  track and Loop are Playback's, and so is the whole-sample Reverse (B4); a dragged or added
+  point becomes manual and survives every knob turn, a deleted proposal stays deleted until
+  the method changes (B6); slices start on a C the app picks so most sit low in the middle of
+  the keyboard, with White keys only and a typed base (B7), and that base, once chosen, holds
+  (B20); a slice stops at the next point unless Play through (B8); per slice gain, pitch and
+  reverse (B10), reverse through a mirror of the sample (B22); a slice never clicks however
+  it stops, and a new one can cut the playing one (B23, Mono beside Poly, Poly the default:
+  B19, B25); state version 6 only, no loader for older Sampler state (B12); a new Sampler
+  opens in Playback, the Slicer's method and knobs are remembered and a swapped sample keeps
+  its settings (B16); Send to Drum Kit writes a WAV per slice (B17); the Drum Kit keeps its
+  panel and gains banks A, B, C ... (B24), parameters for 16 pads only, banked pads playing
+  on their layer settings, not automatable (B28); automation of Play Start, Play End and
+  Sample Tempo may lag in Slicer mode (B29); and (2026-11-15) the mirror is built "always and
+  immediately when slicer mode is activated", never in Playback. **Shipped:** the Sampler
+  panel regrouped (Sample | Tune | Stretch with Bars as a drag field | Envelope | Output over
+  the waveform), a Playback | Slicer toggle under it, and in Slicer mode four methods
+  (Divisions, Beats, Onsets, Manual) with their knobs, numbered slice lines and strength marks
+  on the waveform, click to select and audition, drag, delete by the control scheme,
+  double-click to add, a Slice pane (Reverse, Gain, Pitch), a timing readout against the
+  sixteenth, tinted strip keys, "To MIDI clip" (the slices in order on the Sampler's track)
+  and "Send to Drum Kit" (a WAV per slice, a Drum Kit track with a pad per slice and the clip
+  on it); the Drum Kit's panel shows all 128 pads in banks of 16. Mechanism: the slice table
+  is `sample_asset::SliceTable`, owned by the plugin as state and read and set by the app
+  through `com.slimphonic.sampler.slices`, every edit one app undo step that cuts no voice;
+  the plugin resolves it on the main thread from `onsets::detect_ranked`, snaps each start
+  back to a zero crossing and hands the result to `process` through a mailbox tagged with the
+  asset generation; each note is one `VoicePool::note_on_slice` with its own end, and every
+  stop fades (fading steals in a pool of twice the polyphony); a reversed slice plays forward
+  over a mirror appended to every Slicer-mode build; `clap.note-name` names the slice keys.
+  The account: `plugins/slimphonic_sampler/CLAUDE.md`, "Slicer mode"; `crates/CLAUDE.md`
+  (`sample_asset`, `onsets`, `resampling`); `docs/ui-layout.md`, "The Sampler's panel";
+  `docs/session-model.md` (`app_samples.rs`, `app_undo.rs`, `app_slice_kit.rs`).
+  **Reviews:** round 1 (the code, and other DAWs' manuals and forums) and rounds 2 and 3
+  (readiness) were folded in before the build; round 4 (2026-11-15, one fresh reviewer, no
+  Blocker, five Majors) gave corrections that changed the design: a table is installed only
+  for its asset's generation, a newer one waiting in one slot for its swap (C1); the pool
+  stores twice the polyphony so a fading steal never cuts, and a slice voice starts in one
+  call with no search (C2); the mirror comes with Slicer mode, not with the first reversed
+  slice (C3, then Bram's rule above); Delay stays live in the Envelope pane with the switch
+  off (C4); the top row's width measured at R1 for Bram (C5); a clicked slice plays as a
+  strip key, without Latch or Grid assist (C6); the zero-crossing search takes a direction,
+  the Playback snap keeping its outward one (C7); the asset's own length L as its own field
+  before the mirror (C8); no gate on the Mode fade (C9); the detector at load only for Onsets
+  (C10). **Decided during the build:** Bram said "build it entirely in one go", so the plan's
+  stops were not waited for; these judgements are therefore still his: the slice fades (0.5
+  ms in, 2 ms out) and the 3 ms snap window by ear, with the listening files in
+  `~/.cache/slimphonic/live/slicer-listen/`; the regrouped panel's width (787 px, natural
+  856; 787 x 502 after Send to Drum Kit) and the "Direction" pane that holds Reverse alone;
+  the Sensitivity and Min length defaults (0.5, eight slices on a two-bar break; 50 ms); the
+  slice knobs resetting on a double-click (the house rule) where the plan said a right-click;
+  the bank pills on a row of their own above the Drum Kit's grid. Taken by the managing
+  session: the detector at load only for Onsets (C10, 2026-11-15); the resampler's end-check
+  cost accepted (2026-11-15); twice the storage for fading steals (C2); Sensitivity made a
+  rank on 2026-11-16 (`SliceTable::passing_onsets`: the `round(n ^ s)` strongest of the `n`
+  onsets in the play region), after the first law, a strength threshold, proved nearly inert
+  (detected strengths bunch near 1). **Measured:** `detect_ranked` about 0.5 s per minute of
+  48 kHz audio on power-saver (ten times the plan's mark; `detect` pays the same); the
+  per-frame end check costs every pool 2-4 % (64 voices per 256-frame block: 237 to 246 µs
+  cubic, 490 to 501 µs sinc); the Sampler's chord64 benchmark with slice playback within 1 %
+  of the build before it; memory for 10 s of stereo 3.84 MB in
+  Playback, 11.5 MB in Slicer mode (19.2 MB with band copies). **Accepted limits:**
+  automation of Play Start, Play End and Sample Tempo lags in Slicer mode (B29; their hovers
+  say so); a reversed slice plays forward until a Slicer build is installed, and inside the 5
+  ms after a switch from Playback; an existing project gives one "refused its saved state"
+  warning per Sampler track, losing nothing (parameters by name, the sample as raw PCM); the
+  Grid snap follows the song tempo unless Stretch is on, while Beats and the timing readout
+  use the Sample Tempo, so a snapped point can read as off the sixteenth; a slice file's
+  fade-out ends at about 1 % of the level, not silence; `copy_into_samples` now names a taken
+  copy "kick (2).wav" (`project::free_sample_path`, shared with the slice files). Shipped
+  (master hashes): R1 `00a3d36c`, R2 `7cc52e8f`, S1 `4124074e`, S2 `9b0e25ae`, S3 `e2cd2b75`,
+  S4a `a4ab1942`, S4b `0cb842e3`, S4c `5d496cbf`, S4d `d240ea31`, S4e1 `88a708ed`, S4e2
+  `ebc1fa76` and `00091a70` (the Mode switch's one rule, `plays_as_slicer`), S5 `dc75f8dc`, S6a
+  `93759861`, S6b `dac92034`, the Sensitivity law `a5277ef4`, S7a `347f92e2`, S7b `768d1fd6`, S8
+  `b3b2e829`, S9 `2d0bf6e2`, K1 `6ad2cd7e`, K2a `4f440329`, K2b `71c4aa30`, S10 (these docs).
+  Left out on purpose: warp markers (a slice point plus a target beat; decided after comping,
+  since the Slicer and Stretch already cover most loop use, and the Slicer lays down what warp
+  would need: ranked onsets, the table, editing on the waveform, the shared zero-crossing
+  search), cutting a lane clip into clips, an effects chain per slice (one stereo output; it
+  needs multi-output plugins), a Pitch method, "16 Levels", REX import, adding a point at the
+  playhead while the sample plays.

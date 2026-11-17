@@ -33,6 +33,10 @@ and the UI are strictly separated.
 - The Sampler follows the song tempo when Stretch is on (onset attacks kept, pitch
   unchanged), and a sample clip on a Samples track stretches to the song tempo from
   its menu or by dragging a grip in its lower corner.
+- The Sampler's Slicer mode cuts a sample into slices, one per key, by equal divisions,
+  beats, detected hits or by hand, each with its own gain, pitch and reverse; it turns
+  them into a MIDI clip or a Drum Kit with a pad per slice, and the Drum Kit shows all
+  128 pads in banks of 16.
 - MIDI generators: the Schrittmacher, an 8-row step sequencer, is a
   clip you drag onto an instrument lane like any MIDI clip.
 - MIDI effects (CLAP and VST3, the bundled Arpeggiatore among them) stack before a

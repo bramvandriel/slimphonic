@@ -119,7 +119,7 @@ Paths are relative to `src/`.
 | `app_samples/rename_undo_tests.rs` | Test-only: a sample file or folder rename as an undo step (move back, move forward, the blocked case). |
 | `app_samples/playback_tests.rs` | Test-only: a placed sample clip played by the whole app on the fake backend. |
 | `app_samples/slicer_settings_tests.rs` | Test-only: Slicer settings that stick: a sample swap keeps them and clears the points in one undo step, a project load keeps every point, a new Sampler starts from the remembered method and knobs. |
-| `app_slice_kit.rs` | Send to Drum Kit from the Sampler's Slicer (plan 4.7): `send_slices_to_drum_kit` writes the slice files on a `OneShot` (`slice_export::export_slices`, the job on the Sampler's `TrackView::kit_send`, a second send ignored meanwhile), `poll_kit_sends` lands it each frame, `make_slice_kit` makes in one undo step a Drum Kit track (`add_plugin_track`: no editor, the selection kept) right under the Sampler's, "<sample stem> kit", one pad per slice in order (`drumkit_ui::load_pad_layers`, the slice's gain and pitch in the layer, "Slice NN", the plugin's key) up to 128, and the slice clip on the pad keys (`place_new_midi_clip`); a failed render makes no track. |
+| `app_slice_kit.rs` | Send to Drum Kit from the Sampler's Slicer: `send_slices_to_drum_kit` writes the slice files on a `OneShot` (`slice_export::export_slices`, the job on the Sampler's `TrackView::kit_send`, a second send ignored meanwhile), `poll_kit_sends` lands it each frame, `make_slice_kit` makes in one undo step a Drum Kit track (`add_plugin_track`: no editor, the selection kept) right under the Sampler's, "<sample stem> kit", one pad per slice in order (`drumkit_ui::load_pad_layers`, the slice's gain and pitch in the layer, "Slice NN", the plugin's key) up to 128, and the slice clip on the pad keys (`place_new_midi_clip`); a failed render makes no track. |
 | `app_slice_kit/tests.rs` | Test-only: Send to Drum Kit on the committed Sampler and Drum Kit: forty pads with keys, gain and pitch, a reversed slice's file, the clip on the pad keys, one undo step and redo, a second send, a failed render, a busy Sampler, the Sampler untouched, a Group, the 128-pad guard. |
 | `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the `[smoke]` line, closes normally. |
 | `app_tracks.rs` | Track, instrument and effect lifecycle (`add_track_with_plugin`; `add_plugin_track` for a track another window makes, no editor opened); the plugin-editor window lifecycle and one-editor policy (`open_editor`, `close_editor`). |
@@ -138,7 +138,7 @@ Paths are relative to `src/`.
 | `app_transport/keep_awake_tests.rs` | Test-only: the per-frame suspend hold (`keep_system_awake`): playing, recording and an export ask once with their reason and release when they end. |
 | `app_transport/output_links_tests.rs` | Test-only: the once-a-second output-link check and Reconnect audio on the fake backend scripted to lose its links. |
 | `app_transport/device_lost_tests.rs` | Test-only: the watchdog's rebuild after a backend reports its output device gone, on the fake backend. |
-| `app_undo.rs` | App-level undo/redo: the snapshot types and the snapshot, push and restore machinery. |
+| `app_undo.rs` | App-level undo/redo: the snapshot types and the snapshot, push and restore machinery; a Sampler's slice table as app steps (`edit_slice_table`: one step per edit, a drag's `Continue` folded into its `Begin`, the plugin's whole state stashed on it so undo cuts no voice; `apply_slice_action`: a panel `SliceAction` applied after the window loop and recorded in the window's `UndoLanes`). |
 | `app_undo/effect_chain_undo_tests.rs` | Test-only: effect-chain add, remove and reorder as undo steps, on a track and on Master. |
 | `app_undo/slice_table_undo_tests.rs` | Test-only: the Sampler's slice table through the app (`edit_slice_table`): read back, one undo step per edit or drag, no voice cut, the onsets. |
 | `app_undo/clip_history_tests.rs` | Test-only: an undo checkpoint holds clip content without the editor histories, and a restore gives untouched clips their history back. |
@@ -158,7 +158,7 @@ Paths are relative to `src/`.
 | `controls.rs` | The control scheme (see "Controls"): eight choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
 | `clip_mix.rs` | `resolve_clips`: the one rule for what each Sample or Recording clip plays (audible span, fades, crossfade law, declick, covered clips); the Tracks lane and the engine both read it. |
 | `decoded_audio.rs` | `DecodedAudioCache` (device-rate buffers shared by freeze and the clip player) and `ClipDecodeWorker`. |
-| `edit_history.rs` | A per-editor undo/redo over whole-state snapshots, shared by the piano roll and the automation editor. |
+| `edit_history.rs` | A per-editor undo/redo over whole-state snapshots, shared by the piano roll and the automation editor; `GestureEdge` (`Instant`, `Begin`, `Continue`); a plugin window's two lanes (`UndoLanes`, `take_window_step`), so its Ctrl+Z undoes the newest of its knob edits and its app steps (a Groovebox's pattern, a Sampler's slice table). |
 | `load_safety.rs` | Loading untrusted content: `LoadWarnings` (primary) and `load_guarded` (`catch_unwind` backstop). |
 | `lock_discipline_tests.rs` | Test-only: proof that the GUI never takes an audio lock and structural edits hold one only for a pointer swap. |
 | `midi.rs` | Several MIDI inputs via `midir`: `MidiManager` (one connection per enabled device, hotplug poll, the computer keyboard as device 1), the divert of linked CCs, per-device activity text (no `//!` head). |
@@ -1669,7 +1669,8 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   embeds, plus the pure trim/extend math)
 - `edit_history.rs` (the per-editor undo/redo history the piano roll,
   automation editor and plugin editor windows share; `param_undo.rs` is the
-  plugin windows' parameter layer on it)
+  plugin windows' parameter layer on it; `UndoLanes` orders a Groovebox's or a
+  Sampler's window edits across its parameter undo and app undo)
 - `plugin_files.rs` (`ProjectFiles`: the files a plugin's state names, copied
   into the project on save and mapped back on open; see "Project file format")
 - `track_hierarchy.rs` (the track hierarchy from `Track::parent_id` alone:

@@ -740,33 +740,95 @@ right, on the name's line in the name's font (`fonts::small_font`) and colour (`
 (`lane_draw::performed_mark`), left out on a box too small for the name; the lane itself draws
 the written notes.
 
+## The Sampler's panel
+
+The Sampler's editor window (`ui/sampler_ui.rs`, the Slicer's lower row and its waveform
+gestures in `ui/sampler_ui/slice_pane.rs`), top to bottom. Every pane of a row has one
+height and the last pane of each row stretches to the panel's width; each row's pane widths
+are measured (`RowSizes`), so the window never jumps, whatever the mode.
+
+- **Browse for Sample**, a pill above the panes.
+- **The top row, the sample's own panes:** Sample (Normalize, Swap L/R, Remove DC) | Tune
+  (Step, the Coarse Tune, over Fine, label-left rows of the small knob) | Stretch (its
+  switch, the Sample Tempo with halve and double under it, Bars as a drag field: a drag steps
+  whole bars, typing takes any length, a tempo out of range is refused, a right-click puts
+  back the tempo a fresh load gives the file; Keep onsets, Keys keep tempo, inert in Slicer
+  mode) | Envelope (its switch in the heading, the AHDSR knobs, then Delay, the note's start
+  delay, which stays live with the Envelope switch off) | Output (Gain). The Envelope Curve,
+  Lin by default, is on the Generic tab only.
+- **The info strip:** the file name; in Slicer mode, while a slice point is hovered or
+  dragged, the timing readout in its place ("Slice 3: 12 % late (15 ms)", "Slice 3: on the
+  sixteenth"): the point's distance from the nearest sixteenth of the Sample Tempo, counted
+  from Play Start, as a percentage of a sixteenth with milliseconds second.
+- **The waveform:** Play Start and Play End in both modes (in Slicer mode their hovers, and
+  the Sample Tempo's, say that their automation takes effect a moment late), the dimmed
+  outside, the onsets the plugin found (the marker snap reads them, mirrored under Reverse
+  in Playback), the envelope overlay. Playback adds the loop markers.
+- **Playback | Slicer**, a toggle under the waveform (the Mode param). Slicer is inactive
+  without a sample. With the whole-sample Reverse on, a switch also flips Play Start and Play
+  End, in the same undo step, so the same audio stays selected; in Slicer mode the waveform
+  is drawn unreversed. In Slicer mode the Grid snap pill sits beside the toggle (Playback has
+  it in its Loop pane; one state).
+- **The lower row in Playback:** Keys (Key track, the Root readout and Detect stacked) |
+  Loop (Grid, Start→0 and End→0; the modes Off, Forward, Ping-Pong and Fwd + release; Xfade
+  on the floor) | Direction (the whole-sample Reverse).
+- **The lower row in Slicer mode:** Slicing | Slice | Play.
+  - Slicing: the method pills Divisions, Beats, Onsets, Manual, and only the chosen method's
+    controls: Count; the grid dropdown (entries that would give more than 64 slices
+    inactive) with the Sample Tempo and its halve and double, since Beats and the MIDI clip
+    are only as right as that tempo; Sensitivity (how many of the hits found become slices,
+    strongest first) and Min length. Into Manual the slices shown become manual points.
+  - Slice: "Slice N" for the selected slice, or "Select a slice" with its controls inactive:
+    Reverse, Gain in dB and Pitch in whole semitones; a double-click resets a knob. A setting
+    on a computed slice makes it a manual point in place.
+  - Play: One-shot | Gate and Mono | Poly, with To MIDI clip and Send to Drum Kit under them
+    (the same width); Play through, White keys only and the Base key field in a column right
+    of them. A drag or a typed note sets the base; a right-click hands it back to the plugin.
+    To MIDI clip (inactive without slices) places the slices in order as a clip on the
+    Sampler's track at the bar under the playhead, selected, the window staying open; its
+    hover says that without Stretch the clip keeps time only at the sample's own tempo. Send
+    to Drum Kit writes a WAV per slice, then makes a Drum Kit track right under the
+    Sampler's with a pad per slice and the clip on the pad keys; it is lit while the files
+    are written, and a click then does nothing.
+- **The waveform in Slicer mode:** each slice is a numbered line at its played start,
+  computed slices and manual points in two theme colours (`onset_tick`, `slice_manual`), a
+  reversed slice's number after an arrow; in Onsets each onset is a mark on the floor whose
+  height is its strength, dimmed when Sensitivity leaves it out; the sounding slice is lit
+  with a faint fill; no loop markers. Gestures: a click on a slice's region selects it and
+  plays it while held, as a strip key does (no Latch, no Grid assist); a click outside every
+  region, or Escape, deselects; a line drags its point through the marker snap, between its
+  neighbours, one undo step (the first slice sits on Play Start and moves with it; the play
+  markers win where they meet a line); a right-click on a line deletes it or opens its menu,
+  as the control scheme's right-click on an item says, the hover naming the gesture; a
+  double-click adds a manual point.
+- **The piano strip** at the foot: the keys that hold a slice are tinted, the sounding one's
+  more; in Slicer mode the strip shows no Root and a right-click sets none.
+- **The Status bar** says when slices were left out over 64 or above key 127, once per change.
+- **Ctrl+Z in the window** undoes the newest of its edits across both histories, a knob
+  through the window's parameter undo or a slice-table edit through app undo
+  (`edit_history::UndoLanes`); the clip To MIDI clip placed is left to the main window's undo.
+
+## The Drum Kit's panel
+
+`ui/drumkit_ui.rs`: the preset bar, a row of bank pills, the 4x4 grid of pads, the Pad
+settings. The grid shows one bank of 16 pads, A for pads 1-16, B for 17-32, up to H (128
+pads). The pills are A, every bank holding a sample, the first empty bank after A and the
+bank shown; a pill selects its bank's first pad, and the bank shown is the selected pad's. A
+pad on bank B or later shows its name, plays, takes a dropped sample (the plugin gives it a
+key), clears and renames; its Pad settings show the defaults it plays at, inactive, bound to
+no parameter, their hover saying why: only pads 1-16 have parameters. The Groovebox shows
+bank A only.
+
 ## `src/ui/` beyond the five regions
 
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
 own GUI panel — `arpeggiatore_ui.rs` (a MIDI effect's: one Arp pane with Pattern and Rate
 dropdowns in the clip Arp's words and Range and Gate knobs, no spectrum or sidechain tap),
-`compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs` (the 4x4 grid shows one bank of 16 pads, A for
-pads 1-16, B for 17-32, up to H; the bank pills sit on their own row between the preset bar and
-the grid (the panel 11 px taller for it, 584 x 322): A, every bank holding a sample, the first
-empty one after A and the one shown; a pill selects its bank's first pad, and the bank shown is
-the selected pad's. A banked pad shows its name, plays, takes a dropped sample (and a key, from
-the plugin), clears and renames; its Pad settings are the defaults it plays at, inactive, saying
-why on hover, bound to no parameter (B28)),
+`compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs` ("The Drum Kit's panel" above),
 `gate_ui.rs`, `limiter_ui.rs`, `luthier_ui.rs` (with `luthier_ui/`: the
 top-view `canvas.rs`, its gestures in `top_view.rs`, the string
 `ruler.rs`), `parametric_eq_ui.rs`,
-`reverb_ui.rs`, `sampler_ui.rs` (the sample's own row over the waveform: Sample (Normalize,
-Swap L/R, Remove DC), Tune (Step and Fine as label-left rows of the small knob on the floor),
-Stretch, Envelope (the AHDSR cluster, then Delay, live with the Envelope off) and Output
-(Gain); the playback row under it: Keys (Key track, Root and Detect stacked as wide as the
-Root row), Loop in three columns, Grid, Start→0 and End→0, then the modes Off, Forward,
-Ping-Pong and Fwd + release, then Xfade on the floor, and Direction (Reverse); in Slicer mode
-the row is Slicing, Slice and Play, whose left column holds One-shot | Gate, Mono | Poly, To
-MIDI clip and Send to Drum Kit (a new Drum Kit track right under the Sampler's, a pad per
-slice, the slice clip on it; lit while the slice files are written, a click then ignored), its
-right column Play through, White keys only and Base; every pane of a
-row one height, the last pane of each stretched to the panel's width; the Envelope Curve, Lin
-by default, is on the Generic tab only), `saturation_ui.rs`,
+`reverb_ui.rs`, `sampler_ui.rs` ("The Sampler's panel" above), `saturation_ui.rs`,
 `transient_shaper_ui.rs` (a scrolling scope over four panes: Shape, Release,
 Bands, Out; the scope is `widgets::dynamics::dynamics_scroll_scope`, which
 draws the audio tap's pre/post peaks over two seconds and the plugin's own
