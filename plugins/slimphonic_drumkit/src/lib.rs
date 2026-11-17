@@ -787,6 +787,25 @@ impl Shared {
         true
     }
 
+    /// Gives pad `pad`, which just took a sample from the host, a key when it has none, so
+    /// it plays (main thread only): 36 + its index when no pad holds that key (empty pads
+    /// included), else the next free key above, else (a pad past key 127) the nearest free
+    /// key below. Not in `load_layers`: a state load sets the saved keys, and a pad saved
+    /// without one stays without.
+    fn key_a_keyless_pad(&self, pad: usize) {
+        if pad >= MAX_PADS || self.key_of(pad).is_some() {
+            return;
+        }
+        let first = FIRST_PAD_NOTE as usize + pad;
+        let free = |key: &usize| self.key_pads[*key].load(Ordering::Relaxed) == NO_KEY;
+        let key = (first..self.key_pads.len())
+            .find(free)
+            .or_else(|| (0..first.min(self.key_pads.len())).rev().find(free));
+        if let Some(key) = key {
+            self.set_pad_key(pad, Some(key as u8));
+        }
+    }
+
     /// Sets controller `cc`'s starting value (main thread only).
     fn set_cc_default(&self, cc: usize, value: u8) -> bool {
         let Some(slot) = self.cc_defaults.get(cc) else {
@@ -1562,8 +1581,10 @@ unsafe extern "C" fn drumkit_pad_load(
         let Ok(path) = std::str::from_utf8(bytes) else {
             return false;
         };
-        let loaded = Plugin::shared_of(plugin).load_pad(pad_index as usize, path);
+        let shared = Plugin::shared_of(plugin);
+        let loaded = shared.load_pad(pad_index as usize, path);
         if loaded {
+            shared.key_a_keyless_pad(pad_index as usize);
             note_names_changed(plugin);
             // A sleeping kit takes the pad from its mailbox at once.
             Plugin::request_process(plugin);
@@ -1678,10 +1699,10 @@ unsafe extern "C" fn drumkit_pad_load_layers(
                 rules: LayerRules::new(*layer),
             });
         }
-        let loaded = Plugin::shared_of(plugin)
-            .load_layers(pad_index as usize, specs)
-            .is_some();
+        let shared = Plugin::shared_of(plugin);
+        let loaded = shared.load_layers(pad_index as usize, specs).is_some();
         if loaded {
+            shared.key_a_keyless_pad(pad_index as usize);
             note_names_changed(plugin);
             // A sleeping kit takes the pad from its mailbox at once.
             Plugin::request_process(plugin);
@@ -3747,5 +3768,94 @@ mod handoff_tests {
             "whole: rms {:+.4} dB",
             rms_db(&out[d..]) - rms_db(&voice[..voice.len() - d])
         );
+    }
+
+    fn key_of(plugin: &Plugin, pad: usize) -> Option<u8> {
+        unsafe { super::Plugin::shared_of(plugin.ptr) }.key_of(pad)
+    }
+
+    fn set_key(plugin: &Plugin, pad: u32, key: i32) {
+        assert!(unsafe { drumkit_set_pad_key(plugin.ptr, pad, key) });
+    }
+
+    /// The peak of a few blocks after a note-on on `key`.
+    fn peak_of_key(plugin: &Plugin, key: i16) -> f32 {
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let mut peak = 0.0f32;
+        for block in 0..4 {
+            let keys: &[i16] = if block == 0 { &[key] } else { &[] };
+            plugin.process_into(&mut l, &mut r, keys);
+            peak = l.iter().fold(peak, |m, s| m.max(s.abs()));
+        }
+        peak
+    }
+
+    /// A pad past the first 16 has no key; one that takes a sample through the pad
+    /// extension gets 36 + its index and plays there, a pad with a key keeps it.
+    #[test]
+    fn a_keyless_banked_pad_gets_its_own_key_when_it_takes_a_sample_and_plays() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("banked_key");
+        let kick = dir.join("kick.wav");
+        write_wav(&kick, 4_000, 12_000);
+        let kick = kick.to_str().unwrap().to_string();
+        let plugin = Plugin::new();
+        assert_eq!(key_of(&plugin, 20), None, "a fresh banked pad is silent");
+        assert!(plugin.load_pad(20, &kick));
+        assert_eq!(key_of(&plugin, 20), Some(36 + 20));
+        assert!(peak_of_key(&plugin, 36 + 20) > 0.1, "it plays on its key");
+        assert!(plugin.load_pad(3, &kick));
+        assert_eq!(key_of(&plugin, 3), Some(39), "a keyed pad keeps its key");
+        plugin.load_pad(20, &kick);
+        assert_eq!(key_of(&plugin, 20), Some(56), "a second load keeps it too");
+    }
+
+    /// Its own key held by another pad, empty or not: the next free key above; past 127, the
+    /// nearest free key below. Layers take a key as a file does.
+    #[test]
+    fn a_banked_pad_whose_key_is_taken_gets_the_next_free_one() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("banked_taken");
+        let kick = dir.join("kick.wav");
+        write_wav(&kick, 4_000, 12_000);
+        let kick = kick.to_str().unwrap().to_string();
+        let plugin = Plugin::new();
+        set_key(&plugin, 0, 56); // an empty pad holding pad 21's key
+        set_key(&plugin, 1, 57);
+        assert!(plugin.load_pad(20, &kick));
+        assert_eq!(key_of(&plugin, 20), Some(58));
+        assert!(plugin.load_pad(100, &kick));
+        assert_eq!(key_of(&plugin, 100), Some(127), "136 is past the top");
+        let layer = ClapDrumkitLayer {
+            path: kick.as_ptr(),
+            path_len: kick.len() as u32,
+            ..ClapDrumkitLayer::default()
+        };
+        assert!(unsafe { drumkit_pad_load_layers(plugin.ptr, 101, &layer, 1) });
+        assert_eq!(key_of(&plugin, 101), Some(126));
+        assert!(peak_of_key(&plugin, 126) > 0.1);
+    }
+
+    /// A state load sets the saved keys: a banked pad saved without a key comes back
+    /// loaded and keyless, one saved with a key on it.
+    #[test]
+    fn a_saved_keyless_banked_pad_stays_keyless_after_a_state_load() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("banked_state");
+        let kick = dir.join("kick.wav");
+        write_wav(&kick, 4_000, 12_000);
+        let kick = kick.to_str().unwrap().to_string();
+        let plugin = Plugin::new();
+        assert!(plugin.load_pad(20, &kick));
+        assert!(plugin.load_pad(40, &kick));
+        set_key(&plugin, 20, -1);
+        let saved = plugin.save_state();
+        let reloaded = Plugin::new();
+        assert!(reloaded.state_load(&saved));
+        reloaded.process_into(&mut [0.0; 64], &mut [0.0; 64], &[]);
+        assert_eq!(key_of(&reloaded, 20), None);
+        assert!(reloaded.pad_frames(20).is_some(), "still loaded");
+        assert_eq!(key_of(&reloaded, 40), Some(76));
+        assert!(reloaded.pad_frames(40).is_some());
     }
 }

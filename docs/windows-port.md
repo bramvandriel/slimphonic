@@ -141,11 +141,13 @@ carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event
    Studio build tools.
 2. Build the fifteen plugins for the target (decision 6) into
    `plugins/<crate>/x86_64-pc-windows-msvc/<name>.clap` (a renamed `.dll`; the code needs no
-   path change, `plugin_library::bundled_clap` picks the folder). Three of them must be rebuilt
+   path change, `plugin_library::bundled_clap` picks the folder). Four of them must be rebuilt
    there whatever else is: the committed Windows `triadic_synth.clap` is stale (it still reads
    the LFO -> Osc rows from the wave's middle and names the module "LFO→Voice", not "Filter
    LFO"), so is the Windows `sampler.clap` (its Envelope Curve still defaults to Exp, not Lin),
-   and there is no Windows `arpeggiatore.clap` at all (Bram, 2026-11-14).
+   so is the Windows `drumkit.clap` (a keyless pad that takes a sample gets no key of its own,
+   so a banked pad stays silent), and there is no Windows `arpeggiatore.clap` at all (Bram,
+   2026-11-14).
 3. `cargo build`, then `cargo test`: the Linux-only tests are gated `cfg(all(test, target_os =
    "linux"))`, listed by `grep -rn 'all(test, target_os' src`.
 4. Fill the markers (section above) in this order: sleep, fd, fs and process, dylib, rt (MMCSS,

@@ -711,14 +711,17 @@ pub struct ClapPluginEnvelopePhase {
 // through the standard `clap.note-name` (the loaded sample's stem).
 
 pub const CLAP_EXT_DRUMKIT_PAD: &[u8] = b"com.slimphonic.drumkit.pad\0";
-/// Pads the Drum Kit has; `pad_index` runs `0..CLAP_DRUMKIT_PAD_COUNT`.
+/// The Drum Kit's pads with parameters of their own, the first ones; every call below takes
+/// any `pad_index` in `0..CLAP_DRUMKIT_MAX_PADS`.
 pub const CLAP_DRUMKIT_PAD_COUNT: u32 = 16;
 
 #[repr(C)]
 pub struct ClapPluginDrumkitPad {
     /// Loads the audio file at `path` (UTF-8, `path_len` bytes) onto pad
-    /// `pad_index` (`0..16`); `false` for a bad index or decode failure.
-    /// Main thread only (real file I/O).
+    /// `pad_index` (`0..CLAP_DRUMKIT_MAX_PADS`); `false` for a bad index or decode failure.
+    /// A pad with no key gets one, so it plays: 36 + its index when no pad holds that key,
+    /// else the next free key above (the nearest free one below past the top). Main thread
+    /// only (real file I/O).
     pub load_pad: unsafe extern "C" fn(*const ClapPlugin, u32, *const u8, u32) -> bool,
     /// Overrides pad `pad_index`'s display name (what `clap.note-name`
     /// reports), replacing the file-stem default; used for a co-located
@@ -742,6 +745,7 @@ pub struct ClapPluginDrumkitPad {
     /// Loads `count` layers onto pad `pad_index` (an SFZ kit's regions for
     /// one key), replacing what it held; the pad's name goes back to its
     /// first sample's. Every layer whose conditions a hit meets plays.
+    /// A pad with no key gets one, as `load_pad` gives it.
     /// `false` for a bad index, no layers, or no layer that decodes (the
     /// pad is then untouched). Main thread only (real file I/O).
     pub load_pad_layers:
@@ -762,8 +766,8 @@ pub struct ClapPluginDrumkitPad {
 }
 
 /// Pads the Drum Kit holds in all: the first `CLAP_DRUMKIT_PAD_COUNT`
-/// have their own parameters and a place in the panel; the rest play at
-/// the defaults, so a kit can use every key.
+/// have their own parameters; the rest play at the defaults on their layers' own settings,
+/// so a kit can use every key. The panel shows them 16 to a bank.
 pub const CLAP_DRUMKIT_MAX_PADS: u32 = 128;
 
 /// Layers a pad holds at most; `load_pad_layers` keeps the first ones.

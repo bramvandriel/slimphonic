@@ -745,7 +745,13 @@ the written notes.
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
 own GUI panel — `arpeggiatore_ui.rs` (a MIDI effect's: one Arp pane with Pattern and Rate
 dropdowns in the clip Arp's words and Range and Gate knobs, no spectrum or sidechain tap),
-`compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs`,
+`compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs` (the 4x4 grid shows one bank of 16 pads, A for
+pads 1-16, B for 17-32, up to H; the bank pills sit on their own row between the preset bar and
+the grid (the panel 11 px taller for it, 584 x 322): A, every bank holding a sample, the first
+empty one after A and the one shown; a pill selects its bank's first pad, and the bank shown is
+the selected pad's. A banked pad shows its name, plays, takes a dropped sample (and a key, from
+the plugin), clears and renames; its Pad settings are the defaults it plays at, inactive, saying
+why on hover, bound to no parameter (B28)),
 `gate_ui.rs`, `limiter_ui.rs`, `luthier_ui.rs` (with `luthier_ui/`: the
 top-view `canvas.rs`, its gestures in `top_view.rs`, the string
 `ruler.rs`), `parametric_eq_ui.rs`,
