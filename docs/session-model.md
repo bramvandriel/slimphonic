@@ -83,7 +83,7 @@ Paths are relative to `src/`.
 | `app_midi/claim_tests.rs` | Test-only: devices, claims and pool routing through the real app (two devices, pads to a Drum Kit, reconnect, save/load, undo). |
 | `app_midi_links.rs` | Controller links on the session: the mailbox drained per frame into knob moves, the Latch automation recorder. |
 | `app_midi_record.rs` | MIDI recording, GUI side: captured events become per-track takes that Stop turns into clips in one undo step, then the record Strength's second step (`record_quantize`). |
-| `app_midi_record/live_group_tests.rs` | Test-only: live keys recorded through the MIDI thread's routing and held table, the capture rule and the recorder: a Group's take gets each note once with its off, expressions and latched offs on the same lane. |
+| `app_midi_record/live_group_tests.rs` | Test-only: live keys recorded through the MIDI thread's routing and held table, the capture rule and the recorder: a Group's take gets each note once with its off, expressions and latched offs on the same lane; a frozen first member, every member frozen, a frozen instrument. |
 | `app_midi_record/record_quantize_tests.rs` | Test-only: the record Strength through the recorder: every zone on two grids and meters, the second undo step, the running take, the loop ends, expressions, two lanes. |
 | `app_midi/group_chain_tests.rs` | Test-only: the note sink: a Group whose MIDI chain runs takes its clips' notes, live keys, clip play and the audition; an empty or switched-off chain publishes as before; the first sixteen instruments are linked. |
 | `app_midi/destination_tests.rs` | Test-only: the MIDI destination reaching the same instruments from every site, on a single track and a Group. |
@@ -1034,8 +1034,11 @@ tracks through one route table, never through a per-device target list.
   `midi::routing::LiveRoutes` once a frame on the GUI (pool, claims, the
   linked CCs); each `Destination` is a handle plus its `LiveSource`
   (device, channel, `record_lane`). A Group fans out to its instruments but
-  carries one recording copy (the first unmuted, unclaimed child, tagged
-  with the Group's lane), so a Group clip gets each note once. The MIDI
+  carries one recording copy (the first unmuted, unfrozen, unclaimed child,
+  tagged with the Group's lane), so a Group clip gets each note once; a frozen
+  child drops its live keys uncaptured, so a Group whose every instrument is
+  frozen is refused as a frozen lane is (`frozen_record_blocker`: no take,
+  and Record now says "Unfreeze <first instrument> to edit it"). The MIDI
   thread's `routing::route` is pure and only filters that table by device
   and channel; it allocates nothing it did not get.
 - **Held notes.** `midi/held.rs` keeps, per device and channel, the tracks

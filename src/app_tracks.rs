@@ -560,15 +560,16 @@ impl SlimphonicApp {
                 .into_iter()
                 .filter(|&id| !claiming(id))
                 .collect();
-            let handle_of = |id: u64| self.tracks.iter().find(|t| t.id == id).map(|t| &t.track);
+            let track_of = |id: u64| self.tracks.iter().find(|t| t.id == id);
             // One copy of a Group's fan-out is recorded, on the Group's lane;
             // the others only play, or the clip would get each note per child.
+            // Never a frozen member's: it drops its live keys uncaptured.
             let carrier = ids
                 .iter()
                 .copied()
-                .find(|&id| handle_of(id).is_some_and(|h| !h.is_muted()));
+                .find(|&id| track_of(id).is_some_and(|t| !t.track.is_muted() && !t.is_frozen()));
             for id in ids {
-                let Some(handle) = handle_of(id) else {
+                let Some(handle) = track_of(id).map(|t| &t.track) else {
                     continue;
                 };
                 if pool.iter().any(|d| Arc::ptr_eq(&d.handle, handle)) {

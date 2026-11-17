@@ -36,13 +36,30 @@ impl SlimphonicApp {
     /// Whether `lane` records MIDI when the Record button is on: the focus
     /// track, or one started with "Record now".
     pub(crate) fn midi_lane_is_target(&self, lane: u64) -> bool {
-        // A frozen lane takes no recording: its clips are locked.
-        if self.tracks.iter().any(|t| t.id == lane && t.is_frozen()) {
+        if self.frozen_record_blocker(lane).is_some() {
             return false;
         }
         self.selection.focus() == Some(lane)
             || self.takes.midi_record_now.contains(&lane)
             || self.lane_has_active_claim(lane)
+    }
+
+    /// The index of the frozen track that keeps `lane` from recording live MIDI: the lane
+    /// itself (its clips are locked), or the first of its note sink when every track there
+    /// is frozen, a Group's instruments (a frozen track drops its live keys uncaptured, so
+    /// none could carry the Group's take).
+    fn frozen_record_blocker(&self, lane: u64) -> Option<usize> {
+        let index_of = |id: u64| self.tracks.iter().position(|t| t.id == id);
+        let frozen = |idx: &usize| self.tracks[*idx].is_frozen();
+        let own = index_of(lane)?;
+        if frozen(&own) {
+            return Some(own);
+        }
+        let sink: Vec<usize> = crate::app_midi::note_sink(&self.tracks, lane)
+            .into_iter()
+            .filter_map(index_of)
+            .collect();
+        sink.first().copied().filter(|_| sink.iter().all(frozen))
     }
 
     /// A track that claims a connected device hears it whatever has focus,
@@ -80,7 +97,8 @@ impl SlimphonicApp {
     /// An Instrument or Group track's "Record now": it records whatever
     /// plays into it from here, with the transport started.
     pub(crate) fn record_midi_now(&mut self, track_id: u64) {
-        if self.refuse_if_track_frozen(track_id) {
+        if let Some(idx) = self.frozen_record_blocker(track_id) {
+            self.refuse_if_frozen(idx);
             return;
         }
         self.takes.midi_record_now.insert(track_id);
