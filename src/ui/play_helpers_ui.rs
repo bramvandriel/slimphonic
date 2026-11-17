@@ -105,7 +105,6 @@ pub(crate) fn draw_play_helpers(
             let mut strength = view.strength;
             let face = KnobFace {
                 ring_accent: Some(crate::theme::palette().daw_accent),
-                no_hardware_link: true,
                 ..KnobFace::default()
             };
             let response = knob_ui_face(

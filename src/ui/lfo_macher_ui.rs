@@ -17,11 +17,11 @@ use super::timeline::{
     paint_grid_line, TimelineView,
 };
 use super::widgets::{
-    button_pill, envelope_polyline, knob_column, knob_ui, name_field, nearest_envelope,
-    nested_knob_ui, pill_width_for, pill_width_padded, pill_width_tight, rate_control,
-    tension_after_drag, text_width, titled_pane, track_gesture, undo_redo_request,
-    widget_state_scope, KnobFormat, KnobSize, RateSpec, RateState, WidgetState, ENVELOPE_GRAB,
-    NAME_FIELD_WIDTH, PANE_MARGIN,
+    button_pill, drag_gesture_edge, envelope_polyline, knob_column, knob_ui, name_field,
+    nearest_envelope, nested_knob_ui, pill_width_for, pill_width_padded, pill_width_tight,
+    rate_control, tension_after_drag, text_width, titled_pane, undo_redo_request,
+    value_gesture_edge, widget_state_scope, KnobFormat, KnobSize, RateSpec, RateState, WidgetState,
+    ENVELOPE_GRAB, NAME_FIELD_WIDTH, PANE_MARGIN,
 };
 use crate::automation::lfo::{
     Division, LfoGenerator, LfoRate, LfoShape, Polarity, DIVISION_LABELS, HZ_RANGE,
@@ -876,15 +876,14 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
         };
         let new = tension_after_drag(current, response.drag_delta().y);
         let changed = new != current;
-        let edge = track_gesture(ui, tension_id, true, changed);
-        if changed {
+        if let Some(edge) = drag_gesture_edge(ui, tension_id.with("open"), true, changed) {
             ed.change(edge, |l| match fade {
                 Fade::In => l.fade_in_tension = new,
                 Fade::Out => l.fade_out_tension = new,
             });
         }
     } else {
-        track_gesture(ui, tension_id, false, false);
+        drag_gesture_edge(ui, tension_id.with("open"), false, false);
     }
     let hovered_fade = response
         .hover_pos()
@@ -1072,6 +1071,7 @@ fn rate_spec(ui: &egui::Ui) -> RateSpec {
         size: KnobSize::L,
         column_width: (widest + 8.0).max(KnobSize::L.px() + 8.0),
         readout: true,
+        parameter: false,
     }
 }
 
@@ -1150,8 +1150,7 @@ fn rate_pane(
                 #[cfg(test)]
                 test_geometry::note(ui.ctx(), "Rate".to_string(), out.response.rect);
                 let changed = out.state != state;
-                let edge = track_gesture(ui, id, out.response.dragged(), changed);
-                if changed {
+                if let Some(edge) = value_gesture_edge(ui, id, &out.response, changed) {
                     let rate = if out.state.synced {
                         LfoRate::Synced(Division(out.state.division))
                     } else {
@@ -1273,6 +1272,7 @@ fn fade_row(
                 hundred_percent_at: 1.0,
             },
             accent,
+            false,
         );
         ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
         #[cfg(test)]
@@ -1282,16 +1282,14 @@ fn fade_row(
         }
         let new = fade_bars(raw) * bar_beats;
         let changed = (new - beats).abs() > 1e-4;
-        let edge = track_gesture(ui, length_id, length.dragged(), changed);
-        if changed {
+        if let Some(edge) = value_gesture_edge(ui, length_id, &length, changed) {
             ed.change(edge, |l| match fade {
                 Fade::In => l.fade_in_beats = new,
                 Fade::Out => l.fade_out_beats = new,
             });
         }
         let changed = bent != tension;
-        let edge = track_gesture(ui, tension_id, curve.dragged(), changed);
-        if changed {
+        if let Some(edge) = value_gesture_edge(ui, tension_id, &curve, changed) {
             ed.change(edge, |l| match fade {
                 Fade::In => l.fade_in_tension = bent,
                 Fade::Out => l.fade_out_tension = bent,
@@ -1369,8 +1367,7 @@ fn custom_curve(ui: &mut egui::Ui, ed: &mut Editor, size: egui::Vec2) {
     super::automation_ui::paint_curve(ui.painter(), &points, &time_to_x, &value_to_y);
     let changed = result.edit.is_some() && points != before;
     let dragging = result.response.dragged_by(egui::PointerButton::Primary);
-    let edge = track_gesture(ui, id, dragging, changed);
-    if changed {
+    if let Some(edge) = drag_gesture_edge(ui, id.with("open"), dragging, changed) {
         ed.change(edge, |l| l.custom = points);
     }
     result
@@ -1443,8 +1440,7 @@ fn float_knob_in(
         );
         #[cfg(test)]
         test_geometry::note(ui.ctx(), label.to_string(), response.rect);
-        let edge = track_gesture(ui, id, response.dragged(), v != value);
-        (v != value).then_some((v, edge))
+        value_gesture_edge(ui, id, &response, v != value).map(|edge| (v, edge))
     })
 }
 
@@ -1486,8 +1482,7 @@ fn int_knob(
         test_geometry::note(ui.ctx(), label.to_string(), response.rect);
         ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
         let new = (raw.round() as i32).clamp(min, max);
-        let edge = track_gesture(ui, id, response.dragged(), new != value);
-        (new != value).then_some((new, edge))
+        value_gesture_edge(ui, id, &response, new != value).map(|edge| (new, edge))
     })
 }
 

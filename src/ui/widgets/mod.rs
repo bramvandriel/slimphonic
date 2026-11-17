@@ -34,6 +34,8 @@ mod form_row;
 mod glow_tests;
 mod icon_label;
 mod knob;
+#[cfg(test)]
+mod knob_link_tests;
 pub(crate) mod look;
 mod loudness_chart;
 mod mini_curve;

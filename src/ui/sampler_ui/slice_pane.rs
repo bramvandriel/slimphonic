@@ -827,7 +827,6 @@ fn value_knob(
         let face = KnobFace {
             fill: Some(egui::Color32::BLACK),
             ring_accent: Some(ui.visuals().selection.bg_fill),
-            no_hardware_link: true,
             ..KnobFace::default()
         };
         let response = knob_ui_face(
@@ -843,8 +842,7 @@ fn value_knob(
         )
         .on_hover_text(hover);
         let changed = edited != value;
-        drag_gesture_edge(ui, id.with("gesture_open"), response.dragged(), changed)
-            .map(|gesture| (edited, gesture))
+        value_gesture_edge(ui, id, &response, changed).map(|gesture| (edited, gesture))
     })
 }
 

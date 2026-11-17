@@ -506,6 +506,10 @@ fn control_knob(
     // off `Visuals` rather than needing an extra parameter threaded
     // through every one of this function's own call sites.
     let ring_accent = Some(ui.visuals().selection.bg_fill);
+    let face = KnobFace {
+        value_in_centre,
+        ..KnobFace::parameter(ring_accent)
+    };
     declare_knob_taper(control, format);
     let glow = GlowSlot::reserve(ui);
     let (resp, before, after) = if format.is_stepped() {
@@ -519,10 +523,8 @@ fn control_knob(
                 size,
                 stepped_raw_for(control.default()),
                 format,
-                PLUGIN_KNOB_FILL,
-                ring_accent,
+                face,
                 popups,
-                value_in_centre,
             )
         })
     } else {
@@ -537,10 +539,8 @@ fn control_knob(
             size,
             control.default(),
             format,
-            PLUGIN_KNOB_FILL,
-            ring_accent,
+            face,
             popups,
-            value_in_centre,
         );
         (resp, before, v)
     };
@@ -602,7 +602,7 @@ pub(crate) fn knob_control_ui_in_range(
     let glow = GlowSlot::reserve(ui);
     let before = control.value.get().clamp(min, max);
     let mut v = before;
-    let resp = knob_ui(
+    let resp = knob_ui_face(
         ui,
         id,
         &mut v,
@@ -611,8 +611,7 @@ pub(crate) fn knob_control_ui_in_range(
         size,
         default.clamp(min, max),
         format,
-        PLUGIN_KNOB_FILL,
-        ring_accent,
+        KnobFace::parameter(ring_accent),
     );
     commit_control_edit(control, &resp, before, v);
     glow.fill(
@@ -637,28 +636,21 @@ pub(crate) fn pan_knob_control_ui(
     size: KnobSize,
     format: KnobFormat,
 ) -> egui::Response {
-    let ring_accent = ui.visuals().selection.bg_fill;
+    let face = KnobFace {
+        centered: true,
+        ..KnobFace::parameter(Some(ui.visuals().selection.bg_fill))
+    };
     declare_knob_taper(control, format);
     let glow = GlowSlot::reserve(ui);
     let (resp, before, after) = if format.is_stepped() {
         stepped_knob_control(ui, id, control, |ui, raw, min, top| {
-            pan_knob_ui(
-                ui,
-                id,
-                raw,
-                min,
-                top,
-                size,
-                stepped_raw_for(control.default()),
-                format,
-                PLUGIN_KNOB_FILL,
-                ring_accent,
-            )
+            let default = stepped_raw_for(control.default());
+            knob_ui_face(ui, id, raw, min, top, size, default, format, face)
         })
     } else {
         let before = control.value.get();
         let mut v = before;
-        let resp = pan_knob_ui(
+        let resp = knob_ui_face(
             ui,
             id,
             &mut v,
@@ -667,8 +659,7 @@ pub(crate) fn pan_knob_control_ui(
             size,
             control.default(),
             format,
-            PLUGIN_KNOB_FILL,
-            ring_accent,
+            face,
         );
         (resp, before, v)
     };
@@ -1328,6 +1319,11 @@ pub(crate) fn knob_ui(
     fill: Option<egui::Color32>,
     ring_accent: Option<egui::Color32>,
 ) -> egui::Response {
+    let face = KnobFace {
+        fill,
+        ring_accent,
+        ..KnobFace::default()
+    };
     knob_ui_with_popups(
         ui,
         id,
@@ -1337,10 +1333,8 @@ pub(crate) fn knob_ui(
         size,
         default,
         format,
-        fill,
-        ring_accent,
+        face,
         KnobPopups::Below,
-        false,
     )
 }
 
@@ -1374,8 +1368,7 @@ pub(crate) fn knob_ui_face(
     )
 }
 
-/// `knob_ui` with its value readout and type-in box at `popups`; `value_in_centre` as
-/// `KnobFace::value_in_centre`.
+/// `knob_ui_face` with its value readout and type-in box at `popups`.
 #[allow(clippy::too_many_arguments)]
 fn knob_ui_with_popups(
     ui: &mut egui::Ui,
@@ -1386,31 +1379,12 @@ fn knob_ui_with_popups(
     size: KnobSize,
     default: f32,
     format: KnobFormat,
-    fill: Option<egui::Color32>,
-    ring_accent: Option<egui::Color32>,
+    face: KnobFace,
     popups: KnobPopups,
-    value_in_centre: bool,
 ) -> egui::Response {
     let size = size.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    knob_at_rect(
-        ui,
-        rect,
-        id,
-        value,
-        min,
-        max,
-        default,
-        format,
-        KnobFace {
-            fill,
-            ring_accent,
-            centered: false,
-            no_hardware_link: false,
-            value_in_centre,
-        },
-        popups,
-    )
+    knob_at_rect(ui, rect, id, value, min, max, default, format, face, popups)
 }
 
 /// `knob_ui`, but for a bipolar (pan-like) control: the accent arc is
@@ -1437,29 +1411,6 @@ pub(crate) fn pan_knob_ui(
         fill,
         ring_accent: Some(ring_accent),
         centered: true,
-        ..KnobFace::default()
-    };
-    knob_ui_face(ui, id, value, min, max, size, default, format, face)
-}
-
-/// A bipolar knob that is no parameter (`pan_knob_ui` without the menu's hardware link):
-/// not automatable, not linkable.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn plain_bipolar_knob_ui(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    value: &mut f32,
-    min: f32,
-    max: f32,
-    size: KnobSize,
-    default: f32,
-    format: KnobFormat,
-    ring_accent: egui::Color32,
-) -> egui::Response {
-    let face = KnobFace {
-        ring_accent: Some(ring_accent),
-        centered: true,
-        no_hardware_link: true,
         ..KnobFace::default()
     };
     knob_ui_face(ui, id, value, min, max, size, default, format, face)
@@ -1495,7 +1446,7 @@ fn vu_clip_flicker_on(time: f64, phase: f64, hz: f64) -> bool {
 /// `Some` (the Mixer/Tracks pane's own volume knobs) — `None` leaves the
 /// same transparent face `knob_ui` gets. `clipping` never changes the base
 /// color; it superimposes a white disc that flickers irregularly.
-/// `ring_accent`: see `knob_ui`.
+/// `parameter`: as `KnobFace::parameter` (a track strip's knob, not Master's).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn vu_knob_ui(
     ui: &mut egui::Ui,
@@ -1508,7 +1459,7 @@ pub(crate) fn vu_knob_ui(
     format: KnobFormat,
     vu_fill: Option<egui::Color32>,
     clipping: bool,
-    ring_accent: Option<egui::Color32>,
+    parameter: bool,
 ) -> egui::Response {
     let size = size.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
@@ -1523,10 +1474,8 @@ pub(crate) fn vu_knob_ui(
         format,
         KnobFace {
             fill: vu_fill,
-            ring_accent,
-            centered: false,
-            no_hardware_link: false,
-            value_in_centre: false,
+            parameter,
+            ..KnobFace::default()
         },
         KnobPopups::Below,
     );
@@ -1562,33 +1511,24 @@ pub(crate) fn knob_gesture_edge(
     id: egui::Id,
     response: &egui::Response,
 ) -> Option<crate::edit_history::GestureEdge> {
-    use crate::edit_history::GestureEdge;
-    let open_id = id.with("gesture_open");
-    let scroll_id = id.with("gesture_scroll_at");
+    value_gesture_edge(ui, id, response, response.changed())
+}
+
+/// [`knob_gesture_edge`] for a knob whose value is not the one it turns (a whole number over
+/// an unrounded position, `IntKnob`): `changed` says whether that value changed this frame.
+pub(crate) fn value_gesture_edge(
+    ui: &egui::Ui,
+    id: egui::Id,
+    response: &egui::Response,
+    changed: bool,
+) -> Option<crate::edit_history::GestureEdge> {
     let dragging = response.dragged();
-    let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-    if !response.changed() {
-        if open && !dragging {
-            ui.data_mut(|d| d.insert_temp(open_id, false));
-        }
-        return None;
-    }
-    if dragging {
-        ui.data_mut(|d| d.insert_temp(open_id, true));
-        return Some(if open {
-            GestureEdge::Continue
-        } else {
-            GestureEdge::Begin
-        });
-    }
-    if open {
-        ui.data_mut(|d| d.insert_temp(open_id, false));
-    }
+    let edge = drag_gesture_edge(ui, id.with("gesture_open"), dragging, changed)?;
     let scrolled = ui.input(|i| raw_scroll_delta(i).y != 0.0);
-    if response.double_clicked() || !(scrolled && response.hovered()) {
-        return Some(GestureEdge::Instant);
+    if dragging || response.double_clicked() || !(scrolled && response.hovered()) {
+        return Some(edge);
     }
-    Some(scroll_gesture_edge(ui, scroll_id))
+    Some(scroll_gesture_edge(ui, id.with("gesture_scroll_at")))
 }
 
 /// Whether the gesture `knob_gesture_edge` follows on this knob is over: no drag in progress
@@ -1728,7 +1668,7 @@ mod vu_clip_flicker_tests {
 /// (drawn second) wins where the hit boxes overlap, so keep `inner_size`
 /// enough smaller that a real outer-only ring remains. Plugin-panel-only,
 /// so always the accent ring style; `accent` is required rather than
-/// `Option`.
+/// `Option`. `parameter`: as `KnobFace::parameter`, for both knobs.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn nested_knob_ui(
     ui: &mut egui::Ui,
@@ -1747,6 +1687,7 @@ pub(crate) fn nested_knob_ui(
     inner_default: f32,
     inner_format: KnobFormat,
     accent: egui::Color32,
+    parameter: bool,
 ) -> (egui::Response, egui::Response) {
     let outer_size = outer_size.px();
     let inner_size = inner_size.px();
@@ -1758,9 +1699,8 @@ pub(crate) fn nested_knob_ui(
     let face = KnobFace {
         fill: PLUGIN_KNOB_FILL,
         ring_accent: Some(accent),
-        centered: false,
-        no_hardware_link: false,
-        value_in_centre: false,
+        parameter,
+        ..KnobFace::default()
     };
     let (outer_rect, _) =
         ui.allocate_exact_size(egui::vec2(outer_size, outer_size), egui::Sense::hover());
@@ -1822,12 +1762,25 @@ pub(crate) struct KnobFace {
     /// `max` — an empty, "clear" ring at the neutral position, a longer
     /// arc toward either extreme the further the value strays from it.
     pub centered: bool,
-    /// `true` leaves "Link to the last moved hardware knob" out of the knob's menu: the
-    /// knob is no parameter, so a link would bind the last touched one instead.
-    pub no_hardware_link: bool,
+    /// `true` for a knob bound to a parameter its caller records as touched (through
+    /// `commit_control_edit` or `parameters::record_resolved_touch`): only such a knob offers
+    /// "Link to the last moved hardware knob", which binds the last touched parameter.
+    pub parameter: bool,
     /// Write the formatted value centred in the knob, in the small font, over the arc; the
     /// pointer then starts outside the text.
     pub value_in_centre: bool,
+}
+
+impl KnobFace {
+    /// A plugin-panel knob bound to a parameter: the opaque face, `ring_accent`, the link.
+    pub(crate) fn parameter(ring_accent: Option<egui::Color32>) -> Self {
+        KnobFace {
+            fill: PLUGIN_KNOB_FILL,
+            ring_accent,
+            parameter: true,
+            ..KnobFace::default()
+        }
+    }
 }
 
 /// `knob_at_rect`'s accent-arc start/end angle. `centered` (see
@@ -2096,7 +2049,7 @@ fn knob_at_rect(
                     response.mark_changed();
                     close = true;
                 }
-                if !face.no_hardware_link
+                if face.parameter
                     && ui
                         .button("Link to the last moved hardware knob")
                         .on_hover_text("Links this knob to the hardware knob you moved last")
@@ -2617,6 +2570,7 @@ fn nested_knob_control(
             inner_control.default(),
             percent_of_control(inner_control),
             ui.visuals().selection.bg_fill,
+            true,
         );
         // Before `on_hover_text` consumes each response.
         commit_control_edit(outer_control, &outer_resp, outer_before, outer_v);
@@ -3036,6 +2990,7 @@ mod nested_right_click_tests {
                         suffix: "",
                     },
                     egui::Color32::RED,
+                    true,
                 );
                 rects = (o.rect, i.rect);
             });
@@ -3115,6 +3070,7 @@ mod nested_right_click_tests {
                     0.5,
                     raw,
                     egui::Color32::RED,
+                    true,
                 );
             });
         });

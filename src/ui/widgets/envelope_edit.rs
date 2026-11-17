@@ -4,8 +4,6 @@
 
 use eframe::egui;
 
-use crate::edit_history::GestureEdge;
-
 /// How near the pointer must be to a fade's envelope to grab it, in points.
 pub(crate) const ENVELOPE_GRAB: f32 = 7.0;
 /// Tension per point of vertical drag: a hundred points sweep the whole range.
@@ -100,29 +98,6 @@ pub(crate) fn distance_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -
 /// raises the curve, so a positive tension swells early.
 pub(crate) fn tension_after_drag(current: f32, drag_dy: f32) -> f32 {
     (current - drag_dy * TENSION_PER_POINT).clamp(-1.0, 1.0)
-}
-
-/// The `GestureEdge` a change this frame would carry. Called every frame of a widget, changed
-/// or not, so the remembered "a drag's undo step is open" flag ends with the drag: a change
-/// outside a drag is one `Instant` step, the first changing frame of a drag opens a step
-/// (`Begin`) and the rest fold into it (`Continue`).
-pub(crate) fn track_gesture(
-    ui: &egui::Ui,
-    id: egui::Id,
-    dragging: bool,
-    changed: bool,
-) -> GestureEdge {
-    let open_id = id.with("open");
-    let was_open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
-    ui.memory_mut(|m| {
-        m.data
-            .insert_temp(open_id, dragging && (was_open || changed))
-    });
-    match (dragging, was_open) {
-        (false, _) => GestureEdge::Instant,
-        (true, false) => GestureEdge::Begin,
-        (true, true) => GestureEdge::Continue,
-    }
 }
 
 #[cfg(test)]

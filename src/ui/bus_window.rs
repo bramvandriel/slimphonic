@@ -10,7 +10,7 @@ use super::input_source_ui::{
     SourceAction, TreeContents, TreeScope,
 };
 use super::widgets::{
-    dropdown, flat_field, form_row, pill, pill_toggle, plain_bipolar_knob_ui, popup_title,
+    dropdown, flat_field, form_row, pan_knob_ui, pill, pill_toggle, popup_title,
     widget_state_scope, DropdownOpts, KnobFormat, KnobSize, WidgetState,
 };
 use super::window_placement::WindowPlacements;
@@ -367,7 +367,7 @@ fn latency_row(ui: &mut egui::Ui, view: &BusView, latency: &LatencyRow) -> Optio
             // Held in memory while dragged, so the whole drag is one undo step at release.
             let held = ui.data(|d| d.get_temp::<f32>(trim_id));
             let mut trim = held.unwrap_or(latency.trim);
-            let response = plain_bipolar_knob_ui(
+            let response = pan_knob_ui(
                 ui,
                 trim_id,
                 &mut trim,
@@ -378,6 +378,7 @@ fn latency_row(ui: &mut egui::Ui, view: &BusView, latency: &LatencyRow) -> Optio
                 KnobFormat::Percent {
                     hundred_percent_at: 1.0,
                 },
+                None,
                 view.color,
             );
             if response.dragged() {

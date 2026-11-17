@@ -894,7 +894,6 @@ fn knob_face(ui: &egui::Ui) -> KnobFace {
     KnobFace {
         fill: Some(egui::Color32::BLACK),
         ring_accent: Some(ui.visuals().selection.bg_fill),
-        no_hardware_link: true,
         value_in_centre: true,
         ..KnobFace::default()
     }

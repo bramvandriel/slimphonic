@@ -330,6 +330,7 @@ fn rate_knob(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, colum
         size: KnobSize::M,
         column_width: column,
         readout: false,
+        parameter: true,
     };
     let before = RateState {
         synced,

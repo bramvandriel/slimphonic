@@ -789,7 +789,8 @@ new value so two changes in one frame compose) and
 instead of the points editor, the panel returns `LfoEdit`s and the history step, and
 `apply_lfo_window_output` applies them after the loop. Its knobs are not
 `EffectControl`s, so `float_knob`/`int_knob` read and return a value and
-`track_gesture` is called **every frame of a widget, changed or not**: the remembered
+`value_gesture_edge` (a knob's rule, wheel runs folded) or `drag_gesture_edge` is called
+**every frame of a widget, changed or not**: the remembered
 "a drag's undo step is open" flag must end with the drag, or the next drag's first
 change reads as a `Continue` and folds into the last step. The example-run view
 classifies a press from `pointer.press_origin()` (the pointer has moved on by

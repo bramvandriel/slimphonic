@@ -31,6 +31,9 @@ pub(crate) struct RateSpec {
     /// The small value line under the knob; without it the knob shows its
     /// value only while dragged or hovered, as any knob does.
     pub(crate) readout: bool,
+    /// The knob drives a parameter (`KnobFace::parameter`): the Delay's Time, the Triadic
+    /// Synth's LFO rate; not the LFO-macher's Rate, a clip setting.
+    pub(crate) parameter: bool,
 }
 
 /// What a frame of [`rate_control`] left: the knob's response (a caller
@@ -53,7 +56,12 @@ pub(crate) fn rate_control(
     spec: &RateSpec,
 ) -> RateOutput {
     knob_column(ui, label, spec.column_width, |ui| {
-        let ring_accent = Some(ui.visuals().selection.bg_fill);
+        let face = KnobFace {
+            fill: PLUGIN_KNOB_FILL,
+            ring_accent: Some(ui.visuals().selection.bg_fill),
+            parameter: spec.parameter,
+            ..KnobFace::default()
+        };
         let mut out = state;
         let response = if state.synced {
             let last = spec.labels.len().saturating_sub(1) as f32;
@@ -64,7 +72,7 @@ pub(crate) fn rate_control(
                 0.0,
                 last,
                 |ui, raw, min, top| {
-                    knob_ui(
+                    knob_ui_face(
                         ui,
                         id,
                         raw,
@@ -73,8 +81,7 @@ pub(crate) fn rate_control(
                         spec.size,
                         stepped_raw_for(spec.division_default as f32),
                         KnobFormat::StepLabels(spec.labels),
-                        PLUGIN_KNOB_FILL,
-                        ring_accent,
+                        face,
                     )
                 },
             );
@@ -86,7 +93,7 @@ pub(crate) fn rate_control(
             response
         } else {
             let mut free = state.free;
-            let response = knob_ui(
+            let response = knob_ui_face(
                 ui,
                 id,
                 &mut free,
@@ -95,8 +102,7 @@ pub(crate) fn rate_control(
                 spec.size,
                 spec.free_default,
                 spec.free_format,
-                PLUGIN_KNOB_FILL,
-                ring_accent,
+                face,
             );
             out.free = free;
             if spec.readout {
@@ -132,6 +138,7 @@ mod tests {
             size: KnobSize::L,
             column_width: 60.0,
             readout: true,
+            parameter: false,
         }
     }
 
