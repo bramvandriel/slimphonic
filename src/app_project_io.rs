@@ -645,19 +645,6 @@ pub(crate) fn audio_input_from_data(data: project::AudioInputData) -> Option<Aud
     })
 }
 
-/// A filesystem-safe stand-in for a name, for a `.mid` filename.
-fn sanitize_filename(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
 /// Whether `dir` holds a saved project.
 pub(crate) fn is_project_dir(dir: &std::path::Path) -> bool {
     dir.join("project.json").is_file()
@@ -2337,7 +2324,7 @@ impl SlimphonicApp {
         // renamed or deleted clip's file doesn't linger.
         let mut kept_midi_paths = std::collections::HashSet::new();
         for clip in &self.midi_library {
-            let file_name = format!("{}_{}.mid", sanitize_filename(&clip.name), clip.id);
+            let file_name = format!("{}_{}.mid", crate::names::file_stem(&clip.name), clip.id);
             let path = midi_dir.join(&file_name);
             let smf_notes: Vec<midi_file::SmfNote> =
                 clip.notes.iter().map(midi_file::SmfNote::of).collect();

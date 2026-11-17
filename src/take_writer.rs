@@ -412,9 +412,10 @@ pub(crate) fn frames_to_local_beats(
 }
 
 /// "<track> take N (<timestamp>).wav" (`plans/20260919.AudioInput.md`'s
-/// Decided section).
+/// Decided section), the track name made a safe file stem.
 pub(crate) fn take_file_name(track_name: &str, take_number: u32, timestamp: &str) -> String {
-    format!("{track_name} take {take_number} ({timestamp}).wav")
+    let stem = crate::names::file_stem(track_name);
+    format!("{stem} take {take_number} ({timestamp}).wav")
 }
 
 /// How many existing library samples already look like a take of
@@ -425,7 +426,8 @@ pub(crate) fn next_take_number(
     existing_names: impl Iterator<Item = impl AsRef<str>>,
     track_name: &str,
 ) -> u32 {
-    let prefix = format!("{track_name} take ");
+    // A take's sample is named after its file, so the count looks for the file's stem.
+    let prefix = format!("{} take ", crate::names::file_stem(track_name));
     existing_names
         .filter(|n| n.as_ref().starts_with(&prefix))
         .count() as u32

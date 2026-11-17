@@ -2,10 +2,10 @@
 //! (track-bound clips and a MIDI clip's clip-bound lanes), plus resolving
 //! both into the audio thread's flattened shapes every frame.
 
-use crate::app_midi::make_unique_name;
 use crate::automation::{ClipDomain, ClipMode};
 use crate::editor_window::EditorWindow;
 use crate::lane_owner::LaneOwner;
+use crate::names::make_unique_name;
 use crate::ui::automation_ui;
 use crate::ui::tracks::{AutomationPointEdit, EraserHit, LaneAction};
 use crate::{

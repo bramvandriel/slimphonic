@@ -288,27 +288,11 @@ pub(crate) fn capture_params(controls: &[effects::EffectControl]) -> HashMap<Str
         .collect()
 }
 
-/// Characters illegal in a Windows filename — checked even though this
-/// project only runs on Linux today, so a preset saved now doesn't
-/// become an unopenable file the day this project actually runs on
-/// Windows (`plans/20260922.PresetManagement.md` section 5/9, from the
-/// adversarial pass; Microsoft's own reference: "Naming Files, Paths,
-/// and Namespaces").
-const WINDOWS_ILLEGAL_CHARS: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
-
-/// Windows-reserved device names — matched as the whole name
-/// case-insensitively (Windows 11 no longer reserves e.g. `NUL.txt`,
-/// but a bare `NUL` stem still is, regardless of Windows version; the
-/// stricter, always-safe check).
-const WINDOWS_RESERVED_NAMES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
-
 /// Whether `name` (a bare preset name, no extension) is safe to use as
-/// a filename on every platform this project might ever run on.
-/// `Ok(())` means valid; `Err(reason)` names what's wrong, for the Save
-/// dialog to show directly.
+/// a filename on every platform this project might ever run on, by the
+/// rule `names::safe_file_name` applies. Refused rather than mapped: the
+/// preset's name is its file name, so the Save dialog names what's wrong.
+/// `Ok(())` means valid.
 pub(crate) fn validate_preset_name(name: &str) -> Result<(), String> {
     // Checked against the raw, untrimmed name -- trimming first would
     // silently swallow the exact thing this is meant to catch.
@@ -319,16 +303,20 @@ pub(crate) fn validate_preset_name(name: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return Err("Preset name can't be empty.".to_string());
     }
+    // A leading dot hides the file, and `..` would name the folder above.
+    if trimmed.starts_with('.') {
+        return Err("Preset name can't start with a period.".to_string());
+    }
     if let Some(bad) = trimmed
         .chars()
-        .find(|c| WINDOWS_ILLEGAL_CHARS.contains(c) || c.is_control())
+        .find(|c| crate::names::FORBIDDEN_CHARS.contains(c) || c.is_control())
     {
         return Err(format!("Preset name can't contain '{bad}'."));
     }
     // The stem alone is what Windows reserves, even with an extension
     // this project would append itself (e.g. "NUL" is reserved whether
     // or not a preset extension would follow it).
-    if WINDOWS_RESERVED_NAMES
+    if crate::names::RESERVED_STEMS
         .iter()
         .any(|r| trimmed.eq_ignore_ascii_case(r))
     {
@@ -767,6 +755,13 @@ mod tests {
     fn validate_preset_name_rejects_trailing_space_or_period() {
         assert!(validate_preset_name("Lead Pluck ").is_err());
         assert!(validate_preset_name("Lead Pluck.").is_err());
+    }
+
+    #[test]
+    fn a_preset_named_like_a_path_is_refused() {
+        for name in ["AC/DC", "../../x", "..", ".hidden"] {
+            assert!(validate_preset_name(name).is_err(), "{name:?}");
+        }
     }
 
     #[test]

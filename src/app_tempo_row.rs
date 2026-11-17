@@ -240,7 +240,7 @@ impl SlimphonicApp {
             })
             .collect();
         let clip_id = self.push_library_automation_clip(points, new.length_beats);
-        let name = crate::app_midi::make_unique_name(new.name, |n| {
+        let name = crate::names::make_unique_name(new.name, |n| {
             self.automation_library.iter().any(|c| c.name == n)
         })
         .unwrap_or_else(|| format!("{} {}", new.name, clip_id + 1));

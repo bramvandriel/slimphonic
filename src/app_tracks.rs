@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use crate::app_midi::make_unique_name;
 use crate::editor_window::EditorWindow;
 use crate::missing_plugin::MissingPlugin;
+use crate::names::make_unique_name;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::{
     audio, clap_host, effects, parameters, project, AnyPluginInfo, InstrumentHandle,

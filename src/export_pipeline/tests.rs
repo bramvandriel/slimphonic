@@ -537,21 +537,6 @@ fn a_hot_lossy_file_warns_and_a_normalised_one_does_not() {
 }
 
 #[test]
-fn file_names_are_made_safe() {
-    assert_eq!(sanitise_file_name("My Song"), "My Song");
-    assert_eq!(
-        sanitise_file_name("a/b\\c:d*e?f\"g<h>i|j"),
-        "a_b_c_d_e_f_g_h_i_j"
-    );
-    assert_eq!(sanitise_file_name("  ..hidden.. "), "hidden");
-    assert_eq!(sanitise_file_name("tab\there\n"), "tab_here");
-    assert_eq!(sanitise_file_name(""), "Untitled");
-    assert_eq!(sanitise_file_name("..."), "Untitled");
-    assert_eq!(sanitise_file_name("Café ♪"), "Café ♪");
-    assert_eq!(sanitise_file_name(&"x".repeat(300)).chars().count(), 100);
-}
-
-#[test]
 fn the_existing_files_check_lists_only_targets_that_exist() {
     let dir = temp_dir("existing");
     let req = request(
@@ -595,6 +580,21 @@ fn a_stem_file_is_named_after_the_project_its_track_number_and_its_track() {
     assert_eq!(
         req.stem_target_path(ExportFormat::Flac24, &stem_label(12, "Lead/Pad: 1")),
         req.out_dir.join("My Song - 12 Lead_Pad_ 1.flac")
+    );
+    assert_eq!(
+        req.stem_target_path(ExportFormat::Wav24, &stem_label(5, "AC/DC")),
+        req.out_dir.join("My Song - 05 AC_DC.wav")
+    );
+    let climbing = req.stem_target_path(ExportFormat::Wav24, &stem_label(6, "../../x"));
+    assert_eq!(
+        climbing.parent(),
+        Some(req.out_dir.as_path()),
+        "{climbing:?}"
+    );
+    req.name = "../Song".into();
+    assert_eq!(
+        req.target_path(ExportFormat::Wav24),
+        req.out_dir.join("_Song.wav")
     );
     req.stems = vec![bass, stem_label(4, "Keys")];
     assert_eq!(

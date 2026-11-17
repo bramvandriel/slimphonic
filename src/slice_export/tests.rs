@@ -256,10 +256,11 @@ fn the_namer_keeps_a_free_name_and_numbers_a_taken_one_from_two() {
         crate::project::free_sample_path(&samples, "kick", "wav"),
         samples.join("kick (3).wav")
     );
-    // A name that came from elsewhere is made safe to write.
+    // A name that came from elsewhere is made safe to write, a separator kept as `_`
+    // rather than the name cut to its last part (`names::file_stem`).
     assert_eq!(
         crate::project::free_sample_path(&samples, "a/b: c", "wav"),
-        samples.join("b_ c.wav")
+        samples.join("a_b_ c.wav")
     );
 }
 

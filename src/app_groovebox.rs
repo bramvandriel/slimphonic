@@ -142,7 +142,7 @@ impl SlimphonicApp {
             named => named.to_string(),
         };
         let taken = |n: &str| self.midi_library.iter().any(|c| c.name == n);
-        let name = crate::app_midi::make_unique_name(&base, taken).unwrap_or_else(|| {
+        let name = crate::names::make_unique_name(&base, taken).unwrap_or_else(|| {
             (1..)
                 .map(|n| format!("{base} {n}"))
                 .find(|name| !taken(name))

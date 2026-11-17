@@ -2,6 +2,7 @@
 //! place, move and remove `midi_clip::MidiClip`/`MidiClipInstance`.
 
 use crate::lane_owner::LaneOwner;
+use crate::names::make_unique_name;
 use crate::time_signature::TimeSignature;
 use std::path::Path;
 use std::sync::Arc;
@@ -72,9 +73,6 @@ pub(crate) fn slice_clip_notes(source: &SliceClipSource) -> (Vec<midi_clip::Midi
 /// A slice clip's notes all play at this velocity (plan 4.6).
 const SLICE_NOTE_VELOCITY: u8 = 100;
 
-/// Suffixes tried, in order, when a MIDI clip name collides ("Bass 2").
-const NAME_SUFFIXES: &str = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-
 /// The counter alphabet for a new MIDI clip's default name, continued
 /// recursively past 35 (see `midi_default_suffix`).
 const MIDI_DEFAULT_SUFFIXES: &str = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -121,21 +119,6 @@ fn default_midi_clip_name(
         }
     }
     unreachable!("midi_default_suffix never repeats, so a free candidate always exists")
-}
-
-/// `desired` if free, else the first free " 1".." 9", " A".." Z"
-/// variant; `None` if all collide.
-pub(crate) fn make_unique_name(desired: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
-    if !taken(desired) {
-        return Some(desired.to_string());
-    }
-    for ch in NAME_SUFFIXES.chars() {
-        let candidate = format!("{desired} {ch}");
-        if !taken(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
 }
 
 /// Splits a trailing " N"/"-N" token (digits or one letter) off `name`

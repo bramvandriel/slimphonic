@@ -1210,11 +1210,11 @@ pub fn samples_dir(project_dir: &Path) -> PathBuf {
 }
 
 /// A path for a new file in the samples folder `samples` that no file holds:
-/// `<stem>.<ext>` made safe to write on every OS (`clean_file_name`), or `<stem> (2).<ext>`,
-/// `<stem> (3).<ext>`, ... when that name is taken.
+/// `<stem>.<ext>`, the stem made safe to write on every OS (`names::file_stem`), or
+/// `<stem> (2).<ext>`, `<stem> (3).<ext>`, ... when that name is taken.
 pub fn free_sample_path(samples: &Path, stem: &str, ext: &str) -> PathBuf {
-    use crate::online_libraries::names::{clean_file_name, unique_name};
-    let name = unique_name(&clean_file_name(&format!("{stem}.{ext}")), |n| {
+    use crate::names::{file_stem, unique_name};
+    let name = unique_name(&format!("{}.{ext}", file_stem(stem)), |n| {
         samples.join(n).exists()
     });
     samples.join(name)
@@ -1330,9 +1330,8 @@ pub fn park_samples(project_dir: &Path, files: &[PathBuf]) -> Vec<ParkedSample> 
         else {
             continue;
         };
-        let unique = crate::online_libraries::names::unique_name(&name, |n| {
-            cleaned.join(n).symlink_metadata().is_ok()
-        });
+        let unique =
+            crate::names::unique_name(&name, |n| cleaned.join(n).symlink_metadata().is_ok());
         let target = cleaned.join(unique);
         if move_without_overwriting(original, &target).is_ok() {
             parked.push(ParkedSample {

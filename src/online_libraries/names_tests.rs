@@ -1,11 +1,10 @@
 //! Test-only: download names, kinds and the path check.
 
-use std::collections::HashSet;
-
 use super::names::{
     archive_kind, archive_stem, clean_file_name, download_kind, is_mac_junk, path_is_inside,
-    unique_name, DownloadKind, MAX_NAME_BYTES,
+    DownloadKind,
 };
+use crate::names::MAX_NAME_BYTES;
 use crate::web_catalog::manifest::Archive;
 
 #[test]
@@ -19,7 +18,9 @@ fn a_suggested_name_keeps_only_its_last_component() {
 #[test]
 fn control_and_format_characters_and_leading_dots_go() {
     assert_eq!(clean_file_name("evil\u{202E}vaw.exe"), "evilvaw.exe");
-    assert_eq!(clean_file_name("a\u{0007}b\u{200B}c.wav"), "abc.wav");
+    // A control character marks its place as a forbidden one does; a format character is
+    // invisible, so it goes.
+    assert_eq!(clean_file_name("a\u{0007}b\u{200B}c.wav"), "a_bc.wav");
     assert_eq!(clean_file_name(".hidden.wav"), "hidden.wav");
     assert_eq!(clean_file_name(" . .wav"), "wav");
     assert_eq!(clean_file_name("Kick [Dry].wav"), "Kick [Dry].wav");
@@ -39,38 +40,6 @@ fn a_long_name_is_cut_on_a_character_boundary_keeping_the_extension() {
     assert!(cleaned.len() <= MAX_NAME_BYTES, "{}", cleaned.len());
     assert!(cleaned.ends_with(".wav"));
     assert!(cleaned.trim_end_matches(".wav").chars().all(|c| c == 'é'));
-}
-
-#[test]
-fn unique_names_count_up_before_the_extension() {
-    let taken: HashSet<&str> = ["x.wav", "x (2).wav", "pack.tar.gz", "noext"].into();
-    let is_taken = |n: &str| taken.contains(n);
-    assert_eq!(unique_name("y.wav", is_taken), "y.wav");
-    assert_eq!(unique_name("x.wav", is_taken), "x (3).wav");
-    assert_eq!(unique_name("pack.tar.gz", is_taken), "pack (2).tar.gz");
-    assert_eq!(unique_name("noext", is_taken), "noext (2)");
-}
-
-#[test]
-fn two_reservations_of_one_name_get_two_names() {
-    let mut reserved: HashSet<String> = HashSet::new();
-    let first = unique_name("kick.wav", |n| reserved.contains(n));
-    reserved.insert(first.clone());
-    let second = unique_name("kick.wav", |n| reserved.contains(n));
-    assert_eq!(
-        (first.as_str(), second.as_str()),
-        ("kick.wav", "kick (2).wav")
-    );
-}
-
-#[test]
-fn a_unique_name_of_a_long_name_stays_within_the_limit() {
-    let long = clean_file_name(&format!("{}.wav", "a".repeat(400)));
-    let next = unique_name(&long, |n| n == long);
-    assert!(
-        next.len() <= MAX_NAME_BYTES && next.ends_with(" (2).wav"),
-        "{next}"
-    );
 }
 
 #[test]
@@ -163,6 +132,11 @@ fn a_library_called_con_or_with_a_colon_gets_a_folder_name_that_works_everywhere
     assert_eq!(folder_name("Con"), "_Con");
     assert_eq!(folder_name("A:B"), "A_B");
     assert_eq!(folder_name("Splice"), "Splice");
+    assert_eq!(
+        folder_name("AC/DC"),
+        "AC_DC",
+        "a library name is never cut to its last part"
+    );
 }
 
 #[test]
@@ -170,16 +144,6 @@ fn the_extension_survives_a_long_reserved_name() {
     let long = format!("{}.wav", "x".repeat(400));
     let cleaned = clean_file_name(&long);
     assert!(cleaned.len() <= MAX_NAME_BYTES && cleaned.ends_with(".wav"));
-}
-
-#[test]
-fn a_unique_name_of_a_name_that_is_nearly_all_extension_does_not_underflow() {
-    let name = format!("a.{}", "b".repeat(197));
-    let next = unique_name(&name, |n| n == name);
-    assert!(
-        next.ends_with(" (2).".to_string().as_str()) || next.contains("(2)"),
-        "{next}"
-    );
 }
 
 #[test]

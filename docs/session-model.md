@@ -77,6 +77,7 @@ Paths are relative to `src/`.
 | `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
 | `app_inputs/alignment_tests/jack_live.rs` | Test-only, ignored (`SLIMPHONIC_JACK_LIVE=1`): the whole app on a silent JACK engine records the built-in microphone on two tracks (sample-identical) and a software loopback (lands on the grid). |
 | `app_inputs/track_input_tests.rs` | Test-only: a Recording track's input from a rope, whole app on the fake backend: placement on the beat, the rope rule, the project file, the dialog's offers. |
+| `app_inputs/take_name_tests.rs` | Test-only: a take on a track named "AC/DC" or "../../x" records into `samples/` under a safe stem. |
 | `app_inputs/release_input_tests.rs` | Test-only: an undo that drops or removes a track's input ends its take; autosave resumes; Save As is refused during a take and the File menu greys it. |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove; `place_new_midi_clip` (a new clip placed for one pass, one undo step: Groovebox Bake MIDI and the Slicer's To MIDI clip), `slice_clip_notes` and `slices_to_midi_clip`. |
 | `app_midi/slice_clip_tests.rs` | Test-only: "To MIDI clip" from the Sampler's Slicer: the notes a slice table gives (one a beat on a two-bar loop, Play Start, White keys only, keys above 127 left out, a reversed slice) and the placed clip (the bar under the playhead, selected, over a clip already there, one undo step). |
@@ -248,7 +249,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   rename, clone, delete, place, move, remove) for `midi_clip::
   MidiClip`/`MidiClipInstance`. Also `first_instance_of`/
   `tracks_placing` (re-exported from `main.rs` so `ui/tracks.rs`'s
-  existing imports keep working) and `make_unique_name`. A `.mid` file
+  existing imports keep working). A `.mid` file
   dragged from the Browser's Clips tab onto a lane that takes MIDI clips
   is `drop_midi_file`: imported and placed at the snapped beat as one undo
   step, its piano roll closed; an unreadable file changes nothing and says

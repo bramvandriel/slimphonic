@@ -109,6 +109,7 @@ mod midi_sync;
 mod midi_take;
 mod missing_plugin;
 mod name_color;
+mod names;
 mod natural_order;
 mod note_input;
 mod note_log;

@@ -279,7 +279,7 @@ pub(crate) fn multi_rename_names(
     let mut names: Vec<String> = Vec::with_capacity(count);
     for i in 0..count {
         let used = |candidate: &str| taken(candidate) || names.iter().any(|n| n == candidate);
-        let name = crate::app_midi::make_unique_name(base, used)
+        let name = crate::names::make_unique_name(base, used)
             .unwrap_or_else(|| format!("{base} {}", i + 1));
         names.push(name);
     }

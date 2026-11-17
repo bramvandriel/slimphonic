@@ -91,26 +91,9 @@ impl BakeCasualty {
     }
 }
 
-/// `<track name> baked <n>.wav` with the characters a path cannot hold made
-/// safe: a `/` in a track name must not reach a directory.
+/// `<track name> baked <n>.wav`, the track name made a safe file stem.
 fn baked_file_name(track_name: &str, n: u32) -> String {
-    let safe: String = track_name
-        .chars()
-        .map(|c| {
-            if c == '/' || c == '\\' || c.is_control() {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let safe = safe.trim();
-    let safe = if safe.is_empty() || safe.chars().all(|c| c == '.') {
-        "track"
-    } else {
-        safe
-    };
-    format!("{safe} baked {n}.wav")
+    format!("{} baked {n}.wav", crate::names::file_stem(track_name))
 }
 
 /// A bake's file, cropped and ready to swap in.
@@ -1664,7 +1647,9 @@ mod tests {
         let mut r = rig("AC/DC");
         r.bake(TapPoint::Dry);
         assert_eq!(r.samples(), vec!["AC_DC baked 1.wav".to_string()]);
-        assert_eq!(baked_file_name("..", 2), "track baked 2.wav");
+        // The one stem rule's fallback for a name with nothing usable left (`names::file_stem`).
+        assert_eq!(baked_file_name("..", 2), "Untitled baked 2.wav");
+        assert_eq!(baked_file_name("../../x", 1), "_.._x baked 1.wav");
         assert_eq!(baked_file_name("a\\b", 1), "a_b baked 1.wav");
     }
 

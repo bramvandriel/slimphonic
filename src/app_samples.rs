@@ -5,8 +5,8 @@ use crate::lane_owner::LaneOwner;
 use crate::lock::LockIgnorePoison;
 use std::path::Path;
 
-use crate::app_midi::make_unique_name;
 use crate::load_safety::LoadWarnings;
+use crate::names::make_unique_name;
 use crate::{
     audio, waveform_overview, InstrumentKind, InstrumentSlot, SampleClipInstance,
     SampleLibraryClip, SlimphonicApp, TrackKind,

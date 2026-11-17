@@ -157,7 +157,7 @@ pub struct ExportRequest {
     pub normalise: Normalise,
     pub tags: ExportTags,
     pub out_dir: PathBuf,
-    /// The file name without extension; made safe by [`sanitise_file_name`].
+    /// The file name without extension; made safe by [`crate::names::file_stem`].
     pub name: String,
     /// Whether the master mix is written.
     pub master: bool,
@@ -188,7 +188,7 @@ impl ExportRequest {
     pub fn target_path(&self, format: ExportFormat) -> PathBuf {
         self.out_dir.join(format!(
             "{}.{}",
-            sanitise_file_name(&self.name),
+            crate::names::file_stem(&self.name),
             format.extension()
         ))
     }
@@ -197,9 +197,9 @@ impl ExportRequest {
     pub fn stem_target_path(&self, format: ExportFormat, stem: &StemLabel) -> PathBuf {
         self.out_dir.join(format!(
             "{} - {:02} {}.{}",
-            sanitise_file_name(&self.name),
+            crate::names::file_stem(&self.name),
             stem.number,
-            sanitise_file_name(&stem.name),
+            crate::names::file_stem(&stem.name),
             format.extension()
         ))
     }
@@ -225,27 +225,6 @@ pub fn existing_files(request: &ExportRequest) -> Vec<PathBuf> {
         .into_iter()
         .filter(|p| p.exists())
         .collect()
-}
-
-/// `name` as a file name stem: characters a file system refuses or a shell
-/// trips over become `_`, edges are trimmed, and it is never empty.
-pub fn sanitise_file_name(name: &str) -> String {
-    let name = name.trim_matches(|c: char| c.is_whitespace() || c.is_control() || c == '.');
-    let replaced: String = name
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .take(100)
-        .collect();
-    let trimmed = replaced.trim_end().to_string();
-    if trimmed.is_empty() {
-        "Untitled".to_string()
-    } else {
-        trimmed
-    }
 }
 
 /// The finished render the pipeline reads.

@@ -881,7 +881,8 @@ pub(crate) fn unpack_pack(
     folder: &Path,
     incoming: &Path,
 ) -> Result<PathBuf, String> {
-    use crate::online_libraries::names::{archive_kind, archive_stem, is_mac_junk, unique_name};
+    use crate::names::unique_name;
+    use crate::online_libraries::names::{archive_kind, archive_stem, is_mac_junk};
     use crate::web_catalog::archive;
     let name = archive
         .file_name()

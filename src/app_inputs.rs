@@ -11,7 +11,6 @@ use crate::one_shot::{JobPoll, OneShot};
 use std::sync::Arc;
 
 use crate::app_bus_hardware::PORT_LIST_LIFETIME;
-use crate::app_midi::make_unique_name;
 use crate::audio_input::track_feed::TrackFeed;
 #[cfg(test)]
 use crate::audio_input::InputSourceKind;
@@ -20,6 +19,7 @@ use crate::audio_input::{
     InputSource, SourceGain,
 };
 use crate::clock_drift::{relative_drift, DriftFit, RelativeDrift};
+use crate::names::make_unique_name;
 use crate::take_drift::{self, DeviceTakeMap, DriftCorrection, TakeStopFrame};
 use crate::take_timing::{self, StartAnchor, StopAnchor, TransportStamps};
 use crate::take_writer::{self, TakeWriter};
@@ -2933,5 +2933,7 @@ pub(crate) mod take_tests {
 mod alignment_tests;
 #[cfg(test)]
 mod release_input_tests;
+#[cfg(test)]
+mod take_name_tests;
 #[cfg(test)]
 mod track_input_tests;

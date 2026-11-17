@@ -18,7 +18,7 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/bench.rs` | The page benchmark's pure side: the page script (load timing, 2 s settle, 3 s scripted scroll with every frame interval), `RunResult`, median/percentile/late counts, the summary table. |
 | `src/online_libraries/preload.rs` | Which tabs the child loads in the background (`preload_targets`: the most recently used, then the nearest by tab order, at most two), `UsedTabs`, and `Seen`, the 5 s "used" rule. Pure. |
 | `src/online_libraries/downloads.rs` | A download's way from `.incoming/<n>` into `<Service>/<yyyy-mm-dd>/`, the day it started, under a name reserved then; the same name in earlier day folders goes (`remove_earlier_copies`). No GTK. |
-| `src/online_libraries/names.rs` | Download names made safe, `unique_name`, the download kinds, archive stems, macOS litter, `path_is_inside`. Pure. |
+| `src/online_libraries/names.rs` | Download names made safe (`clean_file_name`, `folder_name`, over `src/names.rs`), the download kinds, archive stems, macOS litter, `path_is_inside`. Pure. |
 | `src/online_libraries/protocol.rs` | The JSON-lines protocol between the app and its web child (`Command`, `Event`), the bounded line reader. |
 | `src/online_libraries/sites/` | The recipes: `<id>.json`, Splice's compact stylesheet, BandLab's `keep_scroll.js`, and `outline.js` (the page outline the checks write). |
 | `src/online_libraries/child/mod.rs` | The web child: our binary under `SLIMPHONIC_WEB=<json>` (modes `embed`, `standalone`, `check-libs`, `online-check`), dies with its parent. |
@@ -56,8 +56,8 @@ the record: `docs/design-notes.md`, "Online libraries".
   checks (`archive::safe_pack_members`, `extract_whole`, `verify_extracted`).
 - **Portable by seam.** The child sets its own `GDK_BACKEND=x11` at the start of `run`; the
   app side names no toolkit (`child::REQUIREMENT`). File and library-folder names go through
-  one rule on every OS (`clean_file_name`, `folder_name`: Windows-refused characters,
-  trailing dots, device names). The data folder's lock is `File::try_lock`. Folders come
+  one rule on every OS (`names::safe_file_name`, through `clean_file_name`, which keeps a
+  suggestion's last path component, and `folder_name`). The data folder's lock is `File::try_lock`. Folders come
   from `dirs`.
 - **Linux only for now.** `child/{ffi,view,bench,check}` are cfg-gated to Linux; elsewhere `child::run` answers every command with `child::NOT_AVAILABLE`, through the same `check-libs` path as a missing WebKitGTK (marker `// WINDOWS: a WebView2 child`).
 - **Writing never blocks the GUI.** Commands go through a bounded queue on a writer thread;
