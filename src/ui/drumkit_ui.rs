@@ -150,7 +150,7 @@ pub(crate) fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path:
 
 /// Loads an SFZ key's `layers` onto `pad` (the plugin's
 /// `load_pad_layers`).
-fn load_pad_layers(
+pub(crate) fn load_pad_layers(
     track: &Arc<crate::audio::TrackHandle>,
     pad: usize,
     layers: &[(String, ClapDrumkitLayer)],
@@ -223,7 +223,7 @@ fn clear_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize) -> bool {
 
 /// Overrides `pad`'s own display name — see `crates/clap_abi`'s own
 /// `set_pad_name` doc comment.
-fn set_pad_name(track: &Arc<crate::audio::TrackHandle>, pad: usize, name: &str) -> bool {
+pub(crate) fn set_pad_name(track: &Arc<crate::audio::TrackHandle>, pad: usize, name: &str) -> bool {
     track
         .with_clap_main_thread(|main| main.set_drum_pad_name(pad as u32, name))
         .unwrap_or(false)

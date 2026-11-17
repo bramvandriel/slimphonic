@@ -1,0 +1,225 @@
+//! Send to Drum Kit (plan 4.7), app side: the Sampler's slices written as files on a worker
+//! (`slice_export.rs`), then, in one undo step, a new Instrument track right under the
+//! Sampler's with a Drum Kit holding one pad per slice and the slice clip on the pads' keys.
+
+use std::path::PathBuf;
+
+use clap_abi::{ClapDrumkitLayer, CLAP_DRUMKIT_MAX_PADS};
+
+use crate::app_midi::{slice_clip_notes, SliceClipSource};
+use crate::one_shot::{JobPoll, OneShot};
+use crate::slice_export::{SliceExport, SliceFiles, SliceSpan};
+use crate::track_hierarchy::DropSlot;
+use crate::ui::drumkit_ui;
+use crate::{SlimphonicApp, Track};
+
+/// The most pads a Drum Kit holds; slices past them are left out.
+const KIT_PADS: usize = CLAP_DRUMKIT_MAX_PADS as usize;
+
+/// What the Sampler's "Send to Drum Kit" hands the app: the sample, its edits and the slices
+/// shown, as To MIDI clip reads them, plus where each starts playing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct KitSend {
+    pub source: PathBuf,
+    pub edits: sample_asset::SampleEdits,
+    pub clip: SliceClipSource,
+    /// `clip.slices[i]`'s start moved back to a zero crossing, as the Sampler plays it.
+    pub played_starts: Vec<f32>,
+}
+
+/// A send whose files are being written, kept on the Sampler's track (`TrackView::kit_send`).
+pub(crate) struct PendingKitSend {
+    send: KitSend,
+    job: OneShot<Result<SliceFiles, String>>,
+}
+
+impl SlimphonicApp {
+    /// "Send to Drum Kit" from track `sampler_id`'s Sampler: writes the slice files on a worker
+    /// (`poll_kit_sends` lands them). Ignored while that Sampler's last send is still writing.
+    pub(crate) fn send_slices_to_drum_kit(
+        &mut self,
+        wake: Option<&egui::Context>,
+        sampler_id: u64,
+        send: KitSend,
+    ) {
+        let Some(track) = self.tracks.iter().find(|t| t.id == sampler_id) else {
+            return;
+        };
+        if track.view.kit_send.is_some() {
+            return;
+        }
+        let count = send.clip.slices.len();
+        if count == 0 {
+            self.status.warn("Send to Drum Kit: no slices yet");
+            return;
+        }
+        let export = SliceExport {
+            source: send.source.clone(),
+            edits: send.edits,
+            slices: (send.clip.slices.iter().zip(&send.played_starts))
+                .map(|(slice, &start)| SliceSpan {
+                    start,
+                    end: slice.end,
+                    reverse: slice.reverse,
+                })
+                .collect(),
+            // Where a bake writes: an unsaved project's hidden folder, copied in on save.
+            samples: crate::project::samples_dir(self.save.home.dir()),
+        };
+        let job = OneShot::spawn("slice-export", wake.cloned(), move || {
+            crate::slice_export::export_slices(&export)
+        });
+        match job {
+            Ok(job) => {
+                if let Some(track) = self.tracks.iter_mut().find(|t| t.id == sampler_id) {
+                    track.view.kit_send = Some(PendingKitSend { send, job });
+                }
+                self.status
+                    .info(format!("Sending {count} slices to a Drum Kit..."));
+            }
+            Err(e) => self.status.error(format!("Send to Drum Kit failed: {e}")),
+        }
+    }
+
+    /// Lands every finished send: its Drum Kit track, or the Status bar's error and no track.
+    pub(crate) fn poll_kit_sends(&mut self) {
+        let mut landed = Vec::new();
+        for track in &mut self.tracks {
+            let Some(pending) = &track.view.kit_send else {
+                continue;
+            };
+            let result = match pending.job.poll() {
+                JobPoll::Pending => continue,
+                JobPoll::Done(result) => result,
+                JobPoll::Lost => Err(crate::one_shot::JOB_PANICKED.to_string()),
+            };
+            let pending = track.view.kit_send.take().expect("checked above");
+            landed.push((track.id, pending.send, result));
+        }
+        for (sampler_id, send, result) in landed {
+            match result {
+                Ok(files) => self.make_slice_kit(sampler_id, &send, &files),
+                Err(e) => self.status.error(format!("Send to Drum Kit failed: {e}")),
+            }
+        }
+    }
+
+    /// The new Drum Kit track for `files`, one undo step: right under the Sampler's track,
+    /// named "<sample stem> kit", pad by pad in slice order (each slice's gain and pitch in its
+    /// layer, named "Slice NN", keyed by the plugin), and the slice clip on the pads' keys at
+    /// the bar under the playhead, selected. The Sampler and its window are left alone.
+    fn make_slice_kit(&mut self, sampler_id: u64, send: &KitSend, files: &SliceFiles) {
+        if !self.tracks.iter().any(|t| t.id == sampler_id) {
+            self.status
+                .warn("Send to Drum Kit: the Sampler's track is gone; its slice files stay");
+            return;
+        }
+        if files.files.is_empty() {
+            self.status
+                .warn("Send to Drum Kit: no slice is long enough to hold a sound");
+            return;
+        }
+        let stem = send.source.file_stem().map_or_else(
+            || "Sampler".to_string(),
+            |s| s.to_string_lossy().into_owned(),
+        );
+        let source = crate::plugin_source::PluginSource::clap(
+            &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
+            crate::BUNDLED_DRUMKIT_ID,
+        );
+        let made = self.as_one_undo_step(|app| {
+            let (idx, loaded) = app.add_plugin_track(&source, "Drum Kit");
+            let id = app.tracks[idx].id;
+            app.tracks[idx].name = app.unique_name_excluding(&format!("{stem} kit"), Some(idx));
+            if !loaded {
+                return None;
+            }
+            app.drop_tracks(id, slot_under(&app.tracks, sampler_id));
+            let idx = app.tracks.iter().position(|t| t.id == id)?;
+            let kit = app.tracks[idx].track.clone();
+            let mut slices = Vec::new();
+            for (pad, file) in files.files.iter().take(KIT_PADS).enumerate() {
+                let slice = send.clip.slices[file.index];
+                let layer = ClapDrumkitLayer {
+                    gain_db: slice.gain_db,
+                    tune_cents: slice.pitch * 100.0,
+                    ..ClapDrumkitLayer::default()
+                };
+                let path = file.path.to_string_lossy().into_owned();
+                if !drumkit_ui::load_pad_layers(&kit, pad, &[(path, layer)]) {
+                    continue;
+                }
+                drumkit_ui::set_pad_name(&kit, pad, &format!("Slice {:02}", file.index + 1));
+                slices.push(sample_asset::Slice {
+                    key: drumkit_ui::pad_key(&kit, pad),
+                    ..slice
+                });
+            }
+            let kit_clip = SliceClipSource {
+                slices,
+                ..send.clip.clone()
+            };
+            let (notes, _) = slice_clip_notes(&kit_clip);
+            let pads = kit_clip.slices.len();
+            if !notes.is_empty() {
+                let anchor = app.floor_to_bar(app.playhead_beats.max(0.0));
+                let name = format!("{stem} slices");
+                let pass = kit_clip.region_beats();
+                if let Some(instance) = app.place_new_midi_clip(idx, name, notes, anchor, pass) {
+                    app.clip_selection
+                        .single(crate::app_clips::SelectedClipInstance::on_track(
+                            id,
+                            crate::ClipKind::Midi,
+                            instance,
+                        ));
+                }
+            }
+            Some((app.tracks[idx].name.clone(), pads))
+        });
+        match made {
+            Some((name, pads)) => {
+                let mut line = format!("Sent {pads} slices to {name}.");
+                let over = files.files.len().saturating_sub(KIT_PADS);
+                if over > 0 {
+                    line +=
+                        &format!(" {over} slices were left out: a Drum Kit has {KIT_PADS} pads.");
+                }
+                if files.skipped > 0 {
+                    line += &format!(
+                        " {} slices too short to hold a sound were left out.",
+                        files.skipped
+                    );
+                }
+                if over > 0 || files.skipped > 0 {
+                    self.status.warn(line);
+                } else {
+                    self.status.info(line);
+                }
+            }
+            None => self
+                .status
+                .error("Send to Drum Kit failed: the Drum Kit did not load"),
+        }
+    }
+}
+
+/// Where a track goes to sit right under track `id` and everything nested in it, beside it in
+/// its parent.
+fn slot_under(tracks: &[Track], id: u64) -> DropSlot {
+    let parent = tracks.iter().find(|t| t.id == id).and_then(|t| t.parent_id);
+    let nested = crate::track_hierarchy::subtree(tracks, id);
+    let next = (tracks.iter())
+        .skip_while(|t| t.id != id)
+        .find(|t| !nested.contains(&t.id));
+    match (next.filter(|t| t.parent_id == parent), parent) {
+        (Some(next), _) => DropSlot::At {
+            parent,
+            before: Some(next.id),
+        },
+        (None, Some(parent)) => DropSlot::Into(parent),
+        (None, None) => DropSlot::END,
+    }
+}
+
+#[cfg(test)]
+mod tests;

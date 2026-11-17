@@ -1855,18 +1855,30 @@ impl SlimphonicApp {
         source: &PluginSource,
         display_name: &str,
     ) -> usize {
-        self.push_app_undo();
-        let display_name = Self::strip_slim_prefix(display_name);
-        let name = self.unique_instrument_name(display_name);
-        let idx = self.add_track_with_name(name);
-        if self
-            .load_instrument_onto_track(idx, source, display_name, &[], None, None)
-            .is_some()
-        {
+        let (idx, loaded) = self.add_plugin_track(source, display_name);
+        if loaded {
             self.open_editor_after_pick(idx);
         }
         self.select_track(idx);
         idx
+    }
+
+    /// A new track at the end playing `source`, in an undo step of its own unless one is
+    /// open; no editor opens and the selection stays, so a window that asked for it stays in
+    /// front (Send to Drum Kit). Its index and whether the plugin loaded.
+    pub(crate) fn add_plugin_track(
+        &mut self,
+        source: &PluginSource,
+        display_name: &str,
+    ) -> (usize, bool) {
+        self.push_app_undo();
+        let display_name = Self::strip_slim_prefix(display_name);
+        let name = self.unique_instrument_name(display_name);
+        let idx = self.add_track_with_name(name);
+        let loaded = self
+            .load_instrument_onto_track(idx, source, display_name, &[], None, None)
+            .is_some();
+        (idx, loaded)
     }
 
     /// Tests only: `add_track_with_plugin` for a CLAP plugin by path and id.

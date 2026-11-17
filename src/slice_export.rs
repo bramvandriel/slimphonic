@@ -4,9 +4,6 @@
 //! is, with the slice fades baked in. Gain and pitch stay out of the file; the pad's layer
 //! carries them. Blocking: run it on a `one_shot::OneShot` worker.
 
-// Called by Send to Drum Kit, the next unit.
-#![allow(dead_code)]
-
 use std::io;
 use std::path::{Path, PathBuf};
 

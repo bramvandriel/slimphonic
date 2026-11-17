@@ -760,7 +760,11 @@ Swap L/R, Remove DC), Tune (Step and Fine as label-left rows of the small knob o
 Stretch, Envelope (the AHDSR cluster, then Delay, live with the Envelope off) and Output
 (Gain); the playback row under it: Keys (Key track, Root and Detect stacked as wide as the
 Root row), Loop in three columns, Grid, Start→0 and End→0, then the modes Off, Forward,
-Ping-Pong and Fwd + release, then Xfade on the floor, and Direction (Reverse); every pane of a
+Ping-Pong and Fwd + release, then Xfade on the floor, and Direction (Reverse); in Slicer mode
+the row is Slicing, Slice and Play, whose left column holds One-shot | Gate, Mono | Poly, To
+MIDI clip and Send to Drum Kit (a new Drum Kit track right under the Sampler's, a pad per
+slice, the slice clip on it; lit while the slice files are written, a click then ignored), its
+right column Play through, White keys only and Base; every pane of a
 row one height, the last pane of each stretched to the panel's width; the Envelope Curve, Lin
 by default, is on the Generic tab only), `saturation_ui.rs`,
 `transient_shaper_ui.rs` (a scrolling scope over four panes: Shape, Release,

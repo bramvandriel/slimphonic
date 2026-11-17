@@ -1,0 +1,487 @@
+//! Test-only: Send to Drum Kit on the committed `sampler.clap` and `drumkit.clap`: the pads,
+//! their keys, gain, pitch and names, the clip on the pad keys, the one undo step, a second
+//! send, a failed render, the busy Sampler, the 128-pad guard and the place in a Group.
+
+use super::*;
+use crate::edit_history::GestureEdge;
+use crate::InstrumentSlot;
+use sample_asset::{SliceKnobs, SliceMethod, SliceTable};
+
+const RATE: u32 = 48_000;
+/// Two seconds: forty Divisions are 2400 frames, 50 ms, each.
+const FRAMES: usize = 96_000;
+/// The source's tone, so a pitched pad shows as more zero crossings.
+const TONE_HZ: f32 = 1000.0;
+
+/// A Sampler track in Slicer mode on a saved project in a folder of its own, playing
+/// `samples` (mono, 48 kHz) cut in `count` Divisions. The folder goes with the rig.
+struct Rig {
+    app: SlimphonicApp,
+    sampler: u64,
+    home: PathBuf,
+    wav: PathBuf,
+}
+
+impl Rig {
+    fn new(tag: &str, samples: &[f32], count: u8) -> Self {
+        let home = std::env::temp_dir().join(format!(
+            "slimphonic_test_slice_kit_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let wav = home.join("Loop.wav");
+        wav_writer::write_wav_f32(&wav, 1, RATE, samples).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.save.home = crate::app_state::ProjectHome::Saved(home.clone());
+        let idx = app.add_track(crate::InstrumentKind::Sampler);
+        app.load_wav_as_sampler(idx, &wav);
+        let sampler = app.tracks[idx].id;
+        let mut rig = Self {
+            app,
+            sampler,
+            home,
+            wav,
+        };
+        rig.set_param("Sample Tempo", 120.0);
+        rig.set_param("Mode", 1.0);
+        rig.render(rig.idx(), 2);
+        rig.edit(|table| {
+            table.set_method(SliceMethod::Divisions, &[]);
+            table.set_knobs(SliceKnobs {
+                count,
+                ..table.knobs()
+            });
+        });
+        // The load's own line ("Loaded ...") is no part of a send.
+        rig.app.status.clear();
+        rig
+    }
+
+    /// A tone of `TONE_HZ` at 0.25.
+    fn tone(tag: &str, count: u8) -> Self {
+        let tone: Vec<f32> = (0..FRAMES)
+            .map(|i| 0.25 * (std::f32::consts::TAU * TONE_HZ * i as f32 / RATE as f32).sin())
+            .collect();
+        Self::new(tag, &tone, count)
+    }
+
+    fn idx(&self) -> usize {
+        self.position(self.sampler).expect("the Sampler's track")
+    }
+
+    fn position(&self, id: u64) -> Option<usize> {
+        self.app.tracks.iter().position(|t| t.id == id)
+    }
+
+    fn set_param(&self, name: &str, value: f32) {
+        let InstrumentSlot::Plugin(h) = &self.app.tracks[self.idx()].slot else {
+            panic!("no plugin");
+        };
+        crate::parameters::apply_user_edit(
+            crate::effects::find_control(&h.controls, name).expect("the param"),
+            value,
+        );
+    }
+
+    fn edit(&mut self, edit: impl FnOnce(&mut SliceTable)) {
+        let id = self.sampler;
+        assert!(self.app.edit_slice_table(id, GestureEdge::Instant, edit));
+    }
+
+    fn table(&self) -> SliceTable {
+        self.app.tracks[self.idx()]
+            .track
+            .sampler_slice_table()
+            .unwrap()
+    }
+
+    fn sampler_slices(&self) -> Vec<crate::clap_host::SamplerSlice> {
+        let slices = self.app.tracks[self.idx()].track.sampler_slices().unwrap();
+        assert!(!slices.provisional);
+        slices.slices
+    }
+
+    /// What the panel sends: the slices shown (the whole sample is the play region), the
+    /// sample's length and tempo, no edits.
+    fn send(&self) -> KitSend {
+        let slices = self.sampler_slices();
+        KitSend {
+            source: self.wav.clone(),
+            edits: sample_asset::SampleEdits::default(),
+            clip: SliceClipSource {
+                slices: slices.iter().map(|s| s.slice).collect(),
+                play_start: 0.0,
+                play_end: 1.0,
+                sample_secs: FRAMES as f32 / RATE as f32,
+                sample_bpm: 120.0,
+            },
+            played_starts: slices.iter().map(|s| s.played_start).collect(),
+        }
+    }
+
+    /// Clicks Send to Drum Kit and waits for its track, as the app's per-frame poll does.
+    fn send_and_wait(&mut self) {
+        let send = self.send();
+        self.app.send_slices_to_drum_kit(None, self.sampler, send);
+        self.wait();
+    }
+
+    fn wait(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while self.app.tracks.iter().any(|t| t.view.kit_send.is_some()) {
+            assert!(std::time::Instant::now() < deadline, "the files never came");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            self.app.poll_kit_sends();
+        }
+    }
+
+    /// The track right under the Sampler's.
+    fn kit_idx(&self) -> usize {
+        self.idx() + 1
+    }
+
+    fn kit(&self) -> std::sync::Arc<crate::audio::TrackHandle> {
+        self.app.tracks[self.kit_idx()].track.clone()
+    }
+
+    fn pad_path(&self, pad: usize) -> Option<String> {
+        self.kit()
+            .with_clap_main_thread(|m| m.drum_pad_path(pad as u32))
+            .flatten()
+    }
+
+    /// `blocks` blocks of 256 frames through track `idx`; the last block's left channel.
+    fn render(&self, idx: usize, blocks: usize) -> Vec<f32> {
+        let mut left = Vec::new();
+        for _ in 0..blocks {
+            let mut out = vec![0.0f32; 512];
+            self.app.tracks[idx]
+                .track
+                .render_for_test(&mut out, 2, RATE, 1.0, 1.0);
+            left = out.iter().step_by(2).copied().collect();
+        }
+        left
+    }
+
+    /// The RMS level and the zero crossings of the kit's output from its second to its fourth
+    /// block after `key`'s note-on (past the fade in, before an octave up ends), then the
+    /// slice let ring out.
+    fn hit(&self, key: u8) -> (f32, usize) {
+        let idx = self.kit_idx();
+        self.app.tracks[idx].track.note_on(key, 127);
+        self.render(idx, 1);
+        let block: Vec<f32> = (0..3).flat_map(|_| self.render(idx, 1)).collect();
+        self.app.tracks[idx].track.note_off(key);
+        self.render(idx, 40);
+        let rms = (block.iter().map(|s| s * s).sum::<f32>() / block.len() as f32).sqrt();
+        let crossings = block
+            .windows(2)
+            .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+            .count();
+        (rms, crossings)
+    }
+
+    /// Every name in the project's samples folder, sorted.
+    fn sample_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.home.join("samples"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+/// Forty slices land on forty pads, banks A to C, each on a key of its own, named after its
+/// slice, and the pads sound with their slice's gain and pitch.
+#[test]
+fn forty_slices_land_on_forty_pads_with_keys_and_each_slices_gain_and_pitch() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("forty", 40);
+        let shown = rig.sampler_slices();
+        assert_eq!(shown.len(), 40);
+        let (loud, high) = (shown[20].slice, shown[39].slice);
+        rig.edit(|table| {
+            table.set_slice_gain(&loud, 6.0);
+        });
+        rig.edit(|table| {
+            table.set_slice_pitch(&high, 12.0);
+        });
+        let tracks = rig.app.tracks.len();
+        rig.send_and_wait();
+        assert_eq!(rig.app.tracks.len(), tracks + 1);
+        let kit = &rig.app.tracks[rig.kit_idx()];
+        assert_eq!(kit.name, "Loop kit");
+        assert_eq!(kit.kind, crate::TrackKind::Instrument);
+
+        let keys: Vec<u8> = (0..40)
+            .map(|pad| crate::ui::drumkit_ui::pad_key(&rig.kit(), pad).expect("a key"))
+            .collect();
+        let mut distinct = keys.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 40, "{keys:?}");
+        assert!(rig
+            .pad_path(39)
+            .is_some_and(|p| p.ends_with("Loop slice 40.wav")));
+        assert_eq!(rig.pad_path(40), None, "no pad past the slices");
+        let names = crate::ui::drumkit_ui::pad_names(&rig.kit());
+        let name_of = |pad: i16| names.iter().find(|e| e.key == 36 + pad).map(|e| &e.name);
+        assert_eq!(name_of(0).map(String::as_str), Some("Slice 01"));
+        assert_eq!(name_of(39).map(String::as_str), Some("Slice 40"));
+
+        let (plain, plain_crossings) = rig.hit(keys[1]);
+        assert!(plain > 0.1, "a pad sounds: {plain}");
+        let (louder, _) = rig.hit(keys[20]);
+        let ratio = louder / plain;
+        assert!((ratio - 2.0).abs() < 0.05, "+6 dB on bank B's pad: {ratio}");
+        let (_, higher) = rig.hit(keys[39]);
+        let octave = higher as f32 / plain_crossings as f32;
+        assert!(
+            (octave - 2.0).abs() < 0.1,
+            "an octave up on bank C's pad: {octave}"
+        );
+    });
+}
+
+/// A reversed slice's file runs back to front: the ramp falls.
+#[test]
+fn a_reversed_slices_file_is_reversed() {
+    crate::settings::with_temp_config_home(|| {
+        let ramp: Vec<f32> = (0..FRAMES).map(|i| i as f32 / FRAMES as f32).collect();
+        let mut rig = Rig::new("reversed", &ramp, 4);
+        let third = rig.sampler_slices()[2].slice;
+        rig.edit(|table| {
+            table.set_slice_reverse(&third, true);
+        });
+        rig.send_and_wait();
+        let read = |pad| {
+            let path = PathBuf::from(rig.pad_path(pad).unwrap());
+            audio_decode::decode_mono_or_stereo(&path).unwrap().samples
+        };
+        let (forward, reversed) = (read(1), read(2));
+        let middle = |s: &[f32]| (s[200], s[s.len() - 200]);
+        let (a, b) = middle(&forward);
+        assert!(a < b, "slice 2 rises: {a} {b}");
+        let (a, b) = middle(&reversed);
+        assert!(a > b, "slice 3 falls: {a} {b}");
+    });
+}
+
+/// The clip on the new track plays the pad keys in slice order at the slice starts, one pass
+/// of the play region, placed at the bar under the playhead and selected.
+#[test]
+fn the_clip_on_the_kit_track_plays_the_pad_keys_in_slice_order_at_the_slice_starts() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("clip", 8);
+        rig.app.playhead_beats = 5.5;
+        rig.send_and_wait();
+        let kit_idx = rig.kit_idx();
+        let [placed] = rig.app.tracks[kit_idx].midi_instances.as_slice() else {
+            panic!("one clip on the kit's track");
+        };
+        assert_eq!(placed.start_beat, 4.0, "the bar under the playhead");
+        assert_eq!(
+            placed.length,
+            crate::clip_placement::PlacementLength::Pinned(4.0)
+        );
+        let clip = rig
+            .app
+            .midi_library
+            .iter()
+            .find(|c| c.id == placed.midi_id)
+            .unwrap();
+        assert_eq!(clip.name, "Loop slices");
+        assert_eq!(clip.notes.len(), 8);
+        for (pad, note) in clip.notes.iter().enumerate() {
+            assert_eq!(
+                Some(note.note),
+                crate::ui::drumkit_ui::pad_key(&rig.kit(), pad)
+            );
+            assert!(
+                (note.start_beat - pad as f32 * 0.5).abs() < 1e-3,
+                "{note:?}"
+            );
+        }
+        assert!(
+            rig.app.tracks[rig.idx()].midi_instances.is_empty(),
+            "none on the Sampler"
+        );
+        assert_eq!(rig.app.clip_selection.len(), 1);
+    });
+}
+
+/// The track, its pads and its clip are one undo step; undo leaves the files, redo brings the
+/// track back with its pads loaded and its clip.
+#[test]
+fn one_undo_step_removes_the_kit_track_and_its_clip_and_redo_brings_them_back() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("undo", 8);
+        let (tracks, clips) = (rig.app.tracks.len(), rig.app.midi_library.len());
+        let steps = rig.app.undo.undo_stack.len();
+        rig.send_and_wait();
+        assert_eq!(rig.app.undo.undo_stack.len(), steps + 1, "one undo step");
+        let pad0 = rig.pad_path(0).unwrap();
+
+        rig.app.undo();
+        assert_eq!(rig.app.tracks.len(), tracks);
+        assert_eq!(rig.app.midi_library.len(), clips);
+        assert!(std::path::Path::new(&pad0).exists(), "the files stay");
+
+        rig.app.redo();
+        assert_eq!(rig.app.tracks.len(), tracks + 1);
+        assert_eq!(rig.app.tracks[rig.kit_idx()].name, "Loop kit");
+        assert_eq!(rig.pad_path(0), Some(pad0));
+        let key = crate::ui::drumkit_ui::pad_key(&rig.kit(), 7).unwrap();
+        assert!(rig.hit(key).0 > 0.1, "a pad plays again");
+        assert_eq!(rig.app.tracks[rig.kit_idx()].midi_instances.len(), 1);
+        assert_eq!(rig.app.midi_library.len(), clips + 1);
+    });
+}
+
+/// A second send makes a second track with files of its own, the namer's suffix on each.
+#[test]
+fn a_second_send_makes_a_second_track_and_suffixed_files() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("again", 2);
+        rig.send_and_wait();
+        rig.send_and_wait();
+        let names: Vec<&str> = rig.app.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert_ne!(names[1], names[2]);
+        // The newest lands right under the Sampler.
+        assert!(rig
+            .pad_path(0)
+            .is_some_and(|p| p.ends_with("Loop slice 01 (2).wav")));
+        assert_eq!(
+            rig.sample_files(),
+            [
+                "Loop slice 01 (2).wav",
+                "Loop slice 01.wav",
+                "Loop slice 02 (2).wav",
+                "Loop slice 02.wav"
+            ]
+        );
+    });
+}
+
+/// A render that fails makes no track and no undo step, and the Status bar says why.
+#[test]
+fn a_failed_render_makes_no_track_and_says_so() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("fails", 4);
+        std::fs::remove_file(&rig.wav).unwrap();
+        let (tracks, steps) = (rig.app.tracks.len(), rig.app.undo.undo_stack.len());
+        rig.send_and_wait();
+        assert_eq!(rig.app.tracks.len(), tracks);
+        assert_eq!(rig.app.undo.undo_stack.len(), steps);
+        let line = rig.app.status.text().unwrap_or_default().to_string();
+        assert!(
+            line.starts_with("Send to Drum Kit failed") && line.contains("Loop.wav"),
+            "{line}"
+        );
+    });
+}
+
+/// While a Sampler's files are written a second send is ignored: one track comes of it. The
+/// Status bar says the send is under way.
+#[test]
+fn a_send_while_the_last_one_writes_is_ignored() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("busy", 4);
+        let tracks = rig.app.tracks.len();
+        let send = rig.send();
+        rig.app
+            .send_slices_to_drum_kit(None, rig.sampler, send.clone());
+        assert_eq!(
+            rig.app.status.text(),
+            Some("Sending 4 slices to a Drum Kit...")
+        );
+        rig.app.send_slices_to_drum_kit(None, rig.sampler, send);
+        rig.wait();
+        assert_eq!(rig.app.tracks.len(), tracks + 1);
+        assert_eq!(rig.sample_files().len(), 4);
+    });
+}
+
+/// The Sampler keeps its sample, its table and every parameter.
+#[test]
+fn the_sampler_is_left_as_it_was() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("untouched", 6);
+        let values = |rig: &Rig| match &rig.app.tracks[rig.idx()].slot {
+            InstrumentSlot::Plugin(h) => (
+                h.controls
+                    .iter()
+                    .map(|c| c.value.get())
+                    .collect::<Vec<f32>>(),
+                h.sample_path.lock().unwrap().clone(),
+            ),
+            _ => panic!("no plugin"),
+        };
+        let (before, table) = (values(&rig), rig.table());
+        rig.send_and_wait();
+        assert_eq!(values(&rig), before);
+        assert_eq!(rig.table(), table);
+    });
+}
+
+/// A Sampler inside a Group gets its kit inside the Group, right under it.
+#[test]
+fn a_sampler_in_a_group_gets_its_kit_right_under_it_in_the_group() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("group", 2);
+        let other = rig.app.add_track(crate::InstrumentKind::TriadicSynth);
+        let other = rig.app.tracks[other].id;
+        let group = rig.app.group_tracks(&[rig.sampler, other]).unwrap();
+        rig.send_and_wait();
+        let kit = &rig.app.tracks[rig.kit_idx()];
+        assert_eq!(kit.parent_id, Some(group));
+        assert_eq!(
+            rig.app.tracks[rig.kit_idx() + 1].id,
+            other,
+            "above the next member"
+        );
+    });
+}
+
+/// More files than a Drum Kit has pads: the first 128 go on pads and the Status bar counts
+/// the rest.
+#[test]
+fn slices_past_the_kits_128_pads_are_left_out_and_counted() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("guard", 2);
+        let file = rig.home.join("one.wav");
+        wav_writer::write_wav_f32(&file, 1, RATE, &[0.5; 480]).unwrap();
+        let mut send = rig.send();
+        let slice = send.clip.slices[0];
+        send.clip.slices = vec![slice; 130];
+        send.played_starts = vec![0.0; 130];
+        let files = SliceFiles {
+            files: (0..130)
+                .map(|index| crate::slice_export::SliceFile {
+                    index,
+                    path: file.clone(),
+                })
+                .collect(),
+            skipped: 0,
+        };
+        let sampler = rig.sampler;
+        rig.app.make_slice_kit(sampler, &send, &files);
+        assert!(rig.pad_path(127).is_some());
+        let line = rig.app.status.text().unwrap_or_default().to_string();
+        assert!(
+            line.contains("Sent 128 slices") && line.contains("2 slices were left out"),
+            "{line}"
+        );
+    });
+}

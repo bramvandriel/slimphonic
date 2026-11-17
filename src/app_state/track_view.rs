@@ -20,6 +20,8 @@ pub(crate) struct TrackView {
     /// The Sampler panel's decoded waveform, re-decoded only when the
     /// sample changes.
     pub(crate) sampler_waveform_cache: ui::sampler_ui::WaveformCache,
+    /// The Sampler's Send to Drum Kit while its slice files are written.
+    pub(crate) kit_send: Option<crate::app_slice_kit::PendingKitSend>,
     /// The wrapper tab showing; `None` = Native if the plugin has a GUI,
     /// else Generic.
     pub(crate) wrapper_tab: Option<WrapperTab>,
@@ -65,6 +67,7 @@ impl TrackView {
             test_note_held: false,
             sampler_strip_key_held: None,
             sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),
+            kit_send: None,
             wrapper_tab: None,
             embedded_gui: None,
             gui_hidden_since: None,

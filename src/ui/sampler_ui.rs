@@ -81,6 +81,16 @@ pub(crate) struct WaveformCache {
     said_slice_counts: (usize, usize),
     /// The selected slice and the point being dragged.
     slice_edit: slice_pane::SliceEditing,
+    /// This Sampler's Send to Drum Kit is writing its files (the app's `TrackView::kit_send`).
+    sending_to_kit: bool,
+}
+
+impl WaveformCache {
+    /// Whether this Sampler's Send to Drum Kit is still writing its files; set each frame by
+    /// the window before the panel draws.
+    pub(crate) fn set_sending_to_kit(&mut self, sending: bool) {
+        self.sending_to_kit = sending;
+    }
 }
 
 /// Peak buckets per view; enough for a full-width panel.
@@ -200,6 +210,18 @@ fn current_edits_snapshot(handle: &InstrumentHandle) -> EditsSnapshot {
         normalize_mode: find_control(&handle.controls, "Normalize")
             .map(|c| c.value.get().round() as i32)
             .unwrap_or(0),
+    }
+}
+
+/// The edits a slice file is written with: the panel's, but never the whole-sample Reverse,
+/// which plays in Playback mode only.
+fn slice_file_edits(handle: &InstrumentHandle) -> sample_asset::SampleEdits {
+    let snapshot = current_edits_snapshot(handle);
+    sample_asset::SampleEdits {
+        swap_stereo: snapshot.swap_stereo,
+        remove_dc_offset: snapshot.remove_dc,
+        normalize: normalize_mode_from_index(snapshot.normalize_mode),
+        ..sample_asset::SampleEdits::default()
     }
 }
 
@@ -334,6 +356,8 @@ pub(crate) struct SamplerPanelOutput {
     pub slice_actions: Vec<SliceAction>,
     /// "To MIDI clip": the slices for the app to place as a clip after the window loop.
     pub slice_clip: Option<crate::app_midi::SliceClipSource>,
+    /// "Send to Drum Kit": the sample, its edits and the slices, for the app to send.
+    pub send_to_kit: Option<crate::app_slice_kit::KitSend>,
 }
 
 /// Draws the panel.
@@ -370,6 +394,8 @@ struct Panes<'a> {
     song_bpm: f32,
     /// A pitch detection is running (the Detect pill reads lit).
     detecting: bool,
+    /// Send to Drum Kit is writing the slice files (its pill reads lit).
+    sending_to_kit: bool,
     /// The Detect pill was clicked this frame.
     detect_clicked: std::cell::Cell<bool>,
 }
@@ -440,6 +466,7 @@ impl RowSizes {
             quarters_per_bar: 4.0,
             song_bpm: 120.0,
             detecting: false,
+            sending_to_kit: false,
             detect_clicked: Default::default(),
         };
         let top = [
@@ -519,6 +546,7 @@ fn draw_panel(
             quarters_per_bar: meter.quarters_per_bar(),
             song_bpm: tempo_bpm,
             detecting: cache.detect.is_some(),
+            sending_to_kit: cache.sending_to_kit,
             detect_clicked: Default::default(),
         };
 
@@ -567,6 +595,7 @@ fn draw_panel(
             .and_then(|v| slice_status(cache, v.slices.as_ref()));
         let mut slice_actions = waveform.actions;
         let mut slice_clip = None;
+        let mut send_to_kit = None;
         let clicks = ui
             .horizontal(|ui| {
                 if let Some(view) = &view {
@@ -575,6 +604,9 @@ fn draw_panel(
                         slice_pane::slicer_row(ui, &p, view, sizes.bottom_height, Some(&widths));
                     slice_actions.extend(row.actions);
                     slice_clip = row.to_midi_clip;
+                    send_to_kit = (sample_path.clone())
+                        .filter(|_| row.send_to_kit)
+                        .map(|path| view.kit_send(path, slice_file_edits(handle)));
                     return LoopClicks {
                         grid: grid_clicked,
                         ..LoopClicks::default()
@@ -606,6 +638,7 @@ fn draw_panel(
             status: status.or(slice_status),
             slice_actions,
             slice_clip,
+            send_to_kit,
         }
     });
     (scope.response.rect.size(), scope.inner)
@@ -826,6 +859,7 @@ fn on_floor(ui: &mut egui::Ui, p: &Panes, add: impl Fn(&mut egui::Ui, usize, &Pa
             quarters_per_bar: p.quarters_per_bar,
             song_bpm: p.song_bpm,
             detecting: p.detecting,
+            sending_to_kit: p.sending_to_kit,
             detect_clicked: Default::default(),
         };
         add(&mut probe, fixture_panes.salt, &fixture_panes);
@@ -2089,6 +2123,7 @@ mod panel_tests {
             quarters_per_bar: 4.0,
             song_bpm: 120.0,
             detecting: false,
+            sending_to_kit: false,
             detect_clicked: Default::default(),
         };
         let seen = std::cell::RefCell::new(Vec::new());

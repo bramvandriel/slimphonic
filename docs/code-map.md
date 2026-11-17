@@ -48,6 +48,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_project_io.rs` | Project new/open/save plus the sample-folder housekeeping that runs on save. | `docs/session-model.md` |
 | `app_routing.rs` | Routing edits on the session: adding a connection through the cycle check, and deleting tracks that Buses/Groups still use. | `docs/session-model.md` |
 | `app_samples.rs` | Sample clip/instance lifecycle (the library tempo from ACID or the estimate, clip stretch) and the Sampler loading paths (smpl root, fine tune, loop and tempo applied once from `wav_meta`). | `docs/session-model.md` |
+| `app_slice_kit.rs` | Send to Drum Kit, app side: the slice files written on a worker (`slice_export.rs`, the job on the Sampler's `TrackView::kit_send`), then one undo step: a Drum Kit track right under the Sampler's, a pad per slice with its gain and pitch, the slice clip on the pad keys. | `docs/session-model.md` |
 | `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the dropout counters, closes normally. | `docs/session-model.md` |
 | `editor_window.rs` | The `EditorWindow` enum: what the one-open editor policy opens and what window placement keys by. | `docs/session-model.md` |
 | `app_tracks.rs` | Track and instrument/plugin lifecycle: add/remove/reorder, load instruments and effects, editor GUI lifecycle. | `docs/session-model.md` |

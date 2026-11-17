@@ -18,7 +18,7 @@ pub(crate) mod bus_window;
 mod compressor_ui;
 pub(crate) mod controls_ui;
 mod delay_ui;
-mod drumkit_ui;
+pub(crate) mod drumkit_ui;
 pub(crate) mod editor_profile;
 pub(crate) mod effects_ui;
 pub(crate) mod export_ui;

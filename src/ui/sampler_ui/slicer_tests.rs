@@ -1896,3 +1896,133 @@ fn to_midi_clips_hover_says_what_stretch_means_for_the_clip() {
     assert!(slice_pane::to_midi_clip_hover(false)
         .ends_with("With Stretch off it plays the loop only at the sample's own tempo"));
 }
+
+// --- Send to Drum Kit (K2b) -------------------------------------------------------------
+
+/// The project folder a rig's sends write their slice files to, removed with everything in it.
+struct Project(std::path::PathBuf);
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Rig {
+    /// `slicer` with `count` Divisions on a saved project of its own.
+    fn sending(tag: &str, count: u8) -> (Self, Project) {
+        let mut rig = Self::slicer(tag);
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_test_slicer_send_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+        rig.edit(divisions(count));
+        (rig, Project(dir))
+    }
+
+    /// The pointer off the window, so no hover colours what is read next.
+    fn pointer_away(&mut self) {
+        self.frame(vec![egui::Event::PointerMoved(egui::pos2(1990.0, 1490.0))]);
+        self.idle();
+    }
+
+    /// The fills of every rect drawn under the middle of `label`.
+    fn fills_under(&self, label: &str) -> Vec<egui::Color32> {
+        let at = self.at(label).center();
+        let mut fills = Vec::new();
+        for s in &self.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    if r.rect.contains(at) {
+                        fills.push(r.fill);
+                    }
+                }
+            });
+        }
+        fills
+    }
+}
+
+/// "Send to Drum Kit" sits under "To MIDI clip" in the Play pane, centred under it in the
+/// same column (the panel keeps its size: `the_lower_rows_share_one_height_and_...`).
+#[test]
+fn send_to_drum_kit_sits_under_to_midi_clip_in_the_play_pane() {
+    crate::settings::with_temp_config_home(|| {
+        let (rig, _project) = Rig::sending("send_place", 4);
+        let (clip, send) = (rig.at("To MIDI clip"), rig.at("Send to Drum Kit"));
+        assert!(send.top() > clip.bottom(), "{clip:?} {send:?}");
+        assert!((send.center().x - clip.center().x).abs() < 0.5);
+        assert!(
+            send.right() < rig.at("Play through").left(),
+            "in the left column"
+        );
+    });
+}
+
+/// A click sends: the pill lights while the files are written and a second click does
+/// nothing; then a Drum Kit track sits right under the Sampler's, named after the sample,
+/// the Sampler window still open and the pill unlit.
+#[test]
+fn send_to_drum_kit_lights_while_it_writes_and_makes_a_kit_under_the_sampler() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut rig, project) = Rig::sending("send_click", 4);
+        rig.pointer_away();
+        let idle = rig.fills_under("Send to Drum Kit");
+        rig.click_text("Send to Drum Kit");
+        assert!(rig.app.tracks[rig.idx].view.kit_send.is_some(), "sending");
+        rig.pointer_away();
+        assert_ne!(
+            rig.fills_under("Send to Drum Kit"),
+            idle,
+            "lit while it writes"
+        );
+        rig.click_text("Send to Drum Kit");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while rig.app.tracks[rig.idx].view.kit_send.is_some() {
+            assert!(std::time::Instant::now() < deadline, "the files never came");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            rig.app.poll_kit_sends();
+        }
+        rig.pointer_away();
+        assert_eq!(rig.app.tracks.len(), 2, "one kit for the two clicks");
+        let stem = rig.wav.file_stem().unwrap().to_string_lossy().into_owned();
+        let kit = &rig.app.tracks[rig.idx + 1];
+        assert_eq!(kit.name, format!("{stem} kit"));
+        assert!(crate::ui::drumkit_ui::pad_key(&kit.track, 3).is_some());
+        assert_eq!(kit.midi_instances.len(), 1);
+        assert!(
+            rig.app.tracks[rig.idx].view.show_editor,
+            "the Sampler window stays open"
+        );
+        assert_eq!(rig.fills_under("Send to Drum Kit"), idle, "unlit once done");
+        let files = std::fs::read_dir(project.0.join("samples"))
+            .unwrap()
+            .count();
+        assert_eq!(files, 4);
+    });
+}
+
+/// The hover says what a send makes, and while one writes, that it is under way.
+#[test]
+fn send_to_drum_kits_hover_says_what_it_makes_and_when_it_is_busy() {
+    let idle = slice_pane::send_to_kit_hover(false);
+    assert!(
+        idle.starts_with("Send to Drum Kit: a new track under this one"),
+        "{idle}"
+    );
+    assert!(
+        idle.contains("one pad per slice with its gain and pitch"),
+        "{idle}"
+    );
+    assert!(
+        idle.ends_with("written to the project's samples folder"),
+        "{idle}"
+    );
+    assert_eq!(
+        slice_pane::send_to_kit_hover(true),
+        "Sending the slices to a Drum Kit..."
+    );
+}

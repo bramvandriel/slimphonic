@@ -79,6 +79,8 @@ struct WindowOutcome {
     slice_actions: Vec<super::super::sampler_ui::SliceAction>,
     /// The Sampler's "To MIDI clip", placed by the app after the loop.
     slice_clip: Option<crate::app_midi::SliceClipSource>,
+    /// The Sampler's "Send to Drum Kit", started by the app after the loop.
+    send_to_kit: Option<crate::app_slice_kit::KitSend>,
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -289,7 +291,9 @@ fn draw_instrument_window(
             crate::app_tracks::sandbox_row_of(&h.source, track.track.instrument_sandboxed())
         }));
     let test_note_held = &mut track.view.test_note_held;
+    let sending_to_kit = track.view.kit_send.is_some();
     let sampler_waveform_cache = &mut track.view.sampler_waveform_cache;
+    sampler_waveform_cache.set_sending_to_kit(sending_to_kit);
     let wrapper_tab = &mut track.view.wrapper_tab;
     let embedded_gui = &mut track.view.embedded_gui;
     let gui_hidden_since = &mut track.view.gui_hidden_since;
@@ -706,6 +710,7 @@ fn draw_instrument_window(
     outcome.app_step = app_step;
     outcome.slice_actions = std::mem::take(&mut sampler_out.slice_actions);
     outcome.slice_clip = sampler_out.slice_clip.take();
+    outcome.send_to_kit = sampler_out.send_to_kit.take();
     outcome
 }
 
@@ -772,6 +777,7 @@ impl SlimphonicApp {
         let mut app_steps = Vec::new();
         let mut slice_actions = Vec::new();
         let mut slice_clips = Vec::new();
+        let mut kit_sends = Vec::new();
         let mut groovebox_space = None;
         let claim_devices = claim_devices(self.midi.devices());
         let frame = InstrumentWindowFrame {
@@ -842,6 +848,7 @@ impl SlimphonicApp {
             }
             slice_actions.extend(outcome.slice_actions.into_iter().map(|a| (track.id, a)));
             slice_clips.extend(outcome.slice_clip.map(|c| (track.id, c)));
+            kit_sends.extend(outcome.send_to_kit.map(|send| (track.id, send)));
             if outcome.groovebox_space {
                 groovebox_space = Some(track.id);
             }
@@ -886,6 +893,9 @@ impl SlimphonicApp {
         }
         for (id, source) in slice_clips {
             self.slices_to_midi_clip(id, &source);
+        }
+        for (id, send) in kit_sends {
+            self.send_slices_to_drum_kit(Some(ctx), id, send);
         }
         for (id, out) in groovebox_outputs {
             self.apply_groovebox_output(id, out);

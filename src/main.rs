@@ -48,6 +48,7 @@ mod app_save_undo_tests;
 mod app_session_marker;
 #[cfg(test)]
 mod app_session_marker_tests;
+mod app_slice_kit;
 mod app_smoke;
 mod app_state;
 mod app_supervisor;
@@ -2115,6 +2116,7 @@ impl eframe::App for SlimphonicApp {
         self.poll_midi_sync(ctx);
         self.poll_input_sources();
         self.poll_pending_input_connects();
+        self.poll_kit_sends();
         self.start_quarantine_recheck(ctx);
         self.poll_web_catalog();
         self.poll_priority_raise();

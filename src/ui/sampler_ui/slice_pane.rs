@@ -45,6 +45,7 @@ const REVERSE_LABEL: &str = "Reverse";
 const GAIN_LABEL: &str = "Gain";
 const PITCH_LABEL: &str = "Pitch";
 const TO_MIDI_CLIP_LABEL: &str = "To MIDI clip";
+const SEND_TO_KIT_LABEL: &str = "Send to Drum Kit";
 /// The base key shown before the plugin has resolved one: C3, where its own rule starts.
 const BASE_KEY_FALLBACK: u8 = 48;
 
@@ -176,6 +177,21 @@ impl SliceView {
     fn settings(&self, slice: &sample_asset::Slice) -> (f32, f32, bool) {
         manual_point(&self.table, slice.start)
             .map_or((0.0, 0.0, false), |m| (m.gain_db, m.pitch, m.reverse))
+    }
+
+    /// What "Send to Drum Kit" sends: `source` with `edits`, the slices To MIDI clip reads,
+    /// and where each starts playing.
+    pub(super) fn kit_send(
+        &self,
+        source: std::path::PathBuf,
+        edits: sample_asset::SampleEdits,
+    ) -> crate::app_slice_kit::KitSend {
+        crate::app_slice_kit::KitSend {
+            source,
+            edits,
+            clip: self.clip_source(),
+            played_starts: self.shown().map(|(_, s)| s.played_start).collect(),
+        }
     }
 
     /// What "To MIDI clip" builds its notes from: the slices shown, the play region, the
@@ -630,6 +646,8 @@ pub(super) struct SlicerRow {
     pub actions: Vec<SliceAction>,
     /// "To MIDI clip" was clicked: the slices to place, for the app after the window loop.
     pub to_midi_clip: Option<crate::app_midi::SliceClipSource>,
+    /// "Send to Drum Kit" was clicked.
+    pub send_to_kit: bool,
 }
 
 /// The row's three panes, `height` tall and `widths` wide (`None`: their content's).
@@ -644,11 +662,12 @@ pub(super) fn slicer_row(
     let width = |i: usize| widths.map(|w| w[i]);
     let slicing = slicing_pane(ui, p, view, height, width(0), &out);
     let slice = slice_pane(ui, p, view, height, width(1), &out);
-    let (play, to_midi_clip) = play_pane(ui, p, view, height, width(2), &out);
+    let (play, clicked) = play_pane(ui, p, view, height, width(2), &out);
     SlicerRow {
         rects: [slicing, slice, play],
         actions: out.into_inner(),
-        to_midi_clip: to_midi_clip.then(|| view.clip_source()),
+        to_midi_clip: clicked.to_midi_clip.then(|| view.clip_source()),
+        send_to_kit: clicked.send_to_kit,
     }
 }
 
@@ -952,9 +971,27 @@ pub(super) fn to_midi_clip_hover(stretching: bool) -> &'static str {
     }
 }
 
-/// One-shot | Gate and Mono | Poly in pairs with "To MIDI clip" under them; Play through,
-/// White keys only and the base key in a column right of them. Also whether "To MIDI clip"
-/// was clicked.
+/// "Send to Drum Kit"'s hover: what it makes, or that the last send is still writing.
+pub(super) fn send_to_kit_hover(sending: bool) -> &'static str {
+    if sending {
+        "Sending the slices to a Drum Kit..."
+    } else {
+        "Send to Drum Kit: a new track under this one with a Drum Kit, one pad per slice with \
+         its gain and pitch, and a clip that plays them in order. Each slice is written to the \
+         project's samples folder"
+    }
+}
+
+/// The Play pane's two buttons that hand the slices on, clicked this frame.
+#[derive(Default)]
+struct PlayClicks {
+    to_midi_clip: bool,
+    send_to_kit: bool,
+}
+
+/// One-shot | Gate and Mono | Poly in pairs with "To MIDI clip" and "Send to Drum Kit" under
+/// them; Play through, White keys only and the base key in a column right of them. Also which
+/// of the two buttons was clicked; a send while the last one is still writing is no click.
 fn play_pane(
     ui: &mut egui::Ui,
     p: &Panes,
@@ -962,9 +999,9 @@ fn play_pane(
     height: f32,
     width: Option<f32>,
     out: &Sink,
-) -> (egui::Rect, bool) {
+) -> (egui::Rect, PlayClicks) {
     titled_pane(ui, "Play", height, width, |ui| {
-        let mut to_midi_clip = false;
+        let mut clicks = PlayClicks::default();
         ui.horizontal_top(|ui| {
             let w = pill_width_for(ui, &[ONE_SHOT_LABEL, GATE_LABEL, MONO_LABEL, POLY_LABEL]);
             let pairs = [
@@ -1002,10 +1039,18 @@ fn play_pane(
                 let has_slices = view.shown().next().is_some();
                 let state = WidgetState::active_if(has_slices);
                 widget_state_scope_why(ui, state, "To MIDI clip: no slices yet", |ui| {
-                    to_midi_clip = button_pill(ui, TO_MIDI_CLIP_LABEL, false, pairs_w)
+                    clicks.to_midi_clip = button_pill(ui, TO_MIDI_CLIP_LABEL, false, pairs_w)
                         .on_hover_text(to_midi_clip_hover(p.stretching()))
                         .clicked()
                         && has_slices;
+                });
+                widget_state_scope_why(ui, state, "Send to Drum Kit: no slices yet", |ui| {
+                    let sending = p.sending_to_kit;
+                    clicks.send_to_kit = button_pill(ui, SEND_TO_KIT_LABEL, sending, pairs_w)
+                        .on_hover_text(send_to_kit_hover(sending))
+                        .clicked()
+                        && has_slices
+                        && !sending;
                 });
             });
             ui.add_space(COLUMN_GAP);
@@ -1025,7 +1070,7 @@ fn play_pane(
                 base_key_field(ui, p, view, out);
             });
         });
-        to_midi_clip
+        clicks
     })
 }
 
