@@ -78,20 +78,21 @@ pub(crate) fn undo_redo_controls<T: Clone>(
     current: impl FnOnce() -> T,
 ) -> Option<T> {
     use crate::edit_history::UndoStep;
-    match undo_redo_request(ui, history.can_undo(), history.can_redo(), true)? {
+    match undo_redo_request(ui, history.can_undo(), history.can_redo())? {
         UndoStep::Undo => history.undo(current()),
         UndoStep::Redo => history.redo(current()),
     }
 }
 
-/// The ↩/↪ buttons plus, when `keys`, Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z)
-/// from this window's own input; the step asked for, if it can be taken.
+/// The ↩/↪ buttons plus Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) from this window's own input;
+/// the step asked for, if it can be taken. The keys are left alone while a widget has the
+/// keyboard, so Ctrl+Z in a text field undoes the typing, not an edit of the window's.
 pub(crate) fn undo_redo_request(
     ui: &mut egui::Ui,
     can_undo: bool,
     can_redo: bool,
-    keys: bool,
 ) -> Option<crate::edit_history::UndoStep> {
+    let keys = !ui.ctx().egui_wants_keyboard_input();
     undo_redo_buttons(ui, can_undo, can_redo, keys, false)
 }
 
@@ -630,7 +631,7 @@ mod tests {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let rect = ui
                     .horizontal(|ui| {
-                        super::undo_redo_request(ui, true, true, false);
+                        super::undo_redo_request(ui, true, true);
                     })
                     .response
                     .rect;

@@ -13,7 +13,7 @@ use super::preset_ui::{preset_bar, BarSnapshot, PresetHost, PresetTarget};
 use super::widgets::{
     audition_step, button_pill, note_selector_edit, pill_width_for, release_due_auditions,
     step_row, step_row_size, step_tools_menu, text_width, titled_pane, undo_redo_request, IntKnob,
-    KnobSize, StepHit, StepLanes, StepRowStyle, StepTool, STEP_SHORTCUTS,
+    KnobSize, StepHit, StepLanes, StepRowStyle, StepTool, NAME_FIELD_WIDTH, STEP_SHORTCUTS,
 };
 use crate::edit_history::GestureEdge;
 use crate::load_safety::LoadWarnings;
@@ -206,22 +206,18 @@ fn top_bars(
     ui.horizontal(|ui| {
         // The clip's own name, the one the lane and the Clips tab show (`rename_midi_clip`).
         ui.label(super::automation_ui::CLIP_NAME_LABEL);
-        out.renamed = super::automation_ui::name_field(ui, clip.id, &clip.name);
+        let owner = crate::editor_window::EditorWindow::PianoRoll(clip.id);
+        out.renamed = super::widgets::name_field(ui, owner, &clip.name, NAME_FIELD_WIDTH);
         #[cfg(test)]
-        if let Some(field) = ui
-            .ctx()
-            .read_response(super::automation_ui::name_field_id(clip.id))
-        {
+        if let Some(field) = ui.ctx().read_response(super::widgets::name_field_id(owner)) {
             test_geometry::note(ui.ctx(), "name".to_string(), field.rect);
         }
     });
     let bar = ui.horizontal(|ui| {
-        let keys = !ui.ctx().egui_wants_keyboard_input();
         step = undo_redo_request(
             ui,
             clip.generator_history.can_undo(),
             clip.generator_history.can_redo(),
-            keys,
         );
         let target = PresetTarget {
             plugin_id: GeneratorKind::Schrittmacher.preset_id(),

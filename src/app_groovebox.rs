@@ -55,6 +55,21 @@ impl SlimphonicApp {
         }
     }
 
+    /// Names the clip the Groovebox of track `track_id` bakes, one undo step; the track's own
+    /// name is the default, so typing it back empties the name.
+    pub(crate) fn rename_groovebox(&mut self, track_id: u64, name: &str) {
+        let Some(idx) = self.groovebox_track(track_id) else {
+            return;
+        };
+        let mut groovebox = self.tracks[idx].groovebox.clone().expect("groovebox_track");
+        groovebox.name = if name == self.tracks[idx].name {
+            String::new()
+        } else {
+            name.to_string()
+        };
+        self.apply_groovebox_edit(track_id, groovebox, GestureEdge::Instant);
+    }
+
     /// What the Groovebox panel of track `track_id` did this frame.
     pub(crate) fn apply_groovebox_output(
         &mut self,
@@ -63,6 +78,10 @@ impl SlimphonicApp {
     ) {
         if let Some((groovebox, gesture)) = out.edit {
             self.apply_groovebox_edit(track_id, groovebox, gesture);
+        }
+        if let Some(name) = out.renamed {
+            let window = crate::editor_window::EditorWindow::Instrument(track_id);
+            self.commit_editor_name(window, &name);
         }
         if out.add_row {
             self.add_groovebox_row(track_id);

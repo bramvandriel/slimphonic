@@ -113,6 +113,14 @@ impl Groovebox {
         }
     }
 
+    /// The baked clip's name as the panel shows it: the track's while the pattern has none.
+    pub(crate) fn shown_name<'a>(&'a self, track_name: &'a str) -> &'a str {
+        match self.name.as_str() {
+            "" => track_name,
+            named => named,
+        }
+    }
+
     pub(crate) fn pattern(&self) -> &Pattern {
         &self.slots[self.selected.min(SLOTS - 1)]
     }

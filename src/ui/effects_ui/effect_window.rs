@@ -229,7 +229,6 @@ pub(super) fn draw_effect_editor_window(
                         ui,
                         param_undo.can_undo(),
                         param_undo.can_redo(),
-                        !ctx.egui_wants_keyboard_input(),
                     );
                 }
                 // Flush right, level with the tabs; the strip above sets the row's height.

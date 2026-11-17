@@ -68,6 +68,7 @@ impl Window {
             .param_undo
             .bind(&handle.controls);
         let track_name = self.app.tracks[self.idx].name.clone();
+        let track_id = self.app.tracks[self.idx].id;
         let scope = crate::param_undo::EditScope::enter();
         let pushed_before = self.app.tracks[self.idx].view.param_undo.pushed();
         let full = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
@@ -84,6 +85,7 @@ impl Window {
                     }),
                     preset_host: None,
                     track_name: &track_name,
+                    track_id,
                 };
                 out = draw_panel(ui, &handle, &engine, &pattern, panel);
             });

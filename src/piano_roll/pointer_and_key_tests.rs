@@ -33,8 +33,8 @@ pub(super) struct Harness {
     pub(super) ghosts: Vec<GhostClip>,
     /// What the caller hands the first row as the clip's placements (track id, name).
     pub(super) placements: Vec<(u64, String)>,
-    /// What the Name field reported in the last frame.
-    pub(super) name: NameEdit,
+    /// The name the Name field let go of in the last frame.
+    pub(super) name: Option<String>,
 }
 
 impl Harness {
@@ -62,7 +62,7 @@ impl Harness {
             project_key: crate::computer_keyboard::DEFAULT_KEY,
             ghosts: Vec::new(),
             placements: Vec::new(),
-            name: NameEdit::default(),
+            name: None,
         }
     }
 

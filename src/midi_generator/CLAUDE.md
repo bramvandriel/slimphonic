@@ -33,7 +33,7 @@ capped at 16 bars, Pulse and Gate modes, per-row offset (no mute or solo since
 2026-10-25: every row is in the MIDI it makes) and the row operations (a Fill label over 2 / 3 / 4 / 6 on one line, which light every n-th step from the first and clear the rest; nudge, randomize; there is no Invert). "Bake MIDI" (`GeneratorEdit.bake`, `SlimphonicApp::bake_generator`) keeps the rendered notes and loop, drops the generator and its history in one undo step, and the open window turns into the piano roll. The editor is
 `ui/generator_ui.rs` (dispatch by kind, `GeneratorPanelCtx`, the
 window's measured size, the history-driven undo) over
-`ui/schrittmacher_ui.rs` (the panel: the clip's own name on a line of its own ("Clip name", the automation editor's `name_field`, renamed through `rename_midi_clip` as the Clips tab does, one undo step), three bars and eight rows; the
+`ui/schrittmacher_ui.rs` (the panel: the clip's own name on a line of its own ("Clip name", `widgets::name_field`, renamed through `commit_editor_name` as the Clips tab does, one undo step, also when the window closes mid-typing), three bars and eight rows; the
 preset shim files presets under the pseudo plugin id `com.slimphonic.
 generator.schrittmacher`, `.schrittmacher` files in `assets/presets/
 schrittmacher/`) and `ui/widgets/step_row.rs`, the reusable step-sequencer row (velocity per

@@ -10,17 +10,18 @@ use std::sync::Mutex;
 use eframe::egui;
 
 use super::automation_ui::{
-    edit_curve_points, mode_dropdown, name_field, CurveEditRules, CurveMapping, EndPointTimes,
+    edit_curve_points, mode_dropdown, CurveEditRules, CurveMapping, EndPointTimes,
 };
 use super::timeline::{
     apply_span_pan_gesture, apply_span_zoom_gesture, draw_beat_grid, draw_span_scrollbar,
     paint_grid_line, TimelineView,
 };
 use super::widgets::{
-    button_pill, envelope_polyline, knob_column, knob_ui, nearest_envelope, nested_knob_ui,
-    pill_width_for, pill_width_padded, pill_width_tight, rate_control, tension_after_drag,
-    text_width, titled_pane, track_gesture, undo_redo_request, widget_state_scope, KnobFormat,
-    KnobSize, RateSpec, RateState, WidgetState, ENVELOPE_GRAB, PANE_MARGIN,
+    button_pill, envelope_polyline, knob_column, knob_ui, name_field, nearest_envelope,
+    nested_knob_ui, pill_width_for, pill_width_padded, pill_width_tight, rate_control,
+    tension_after_drag, text_width, titled_pane, track_gesture, undo_redo_request,
+    widget_state_scope, KnobFormat, KnobSize, RateSpec, RateState, WidgetState, ENVELOPE_GRAB,
+    NAME_FIELD_WIDTH, PANE_MARGIN,
 };
 use crate::automation::lfo::{
     Division, LfoGenerator, LfoRate, LfoShape, Polarity, DIVISION_LABELS, HZ_RANGE,
@@ -220,17 +221,17 @@ fn header_row(
     ui.allocate_ui_with_layout(egui::vec2(VIEW_SIZE.x, height), centred, |ui| {
         ui.set_min_size(egui::vec2(VIEW_SIZE.x, height));
         ui.label(super::automation_ui::AUTOMATION_NAME_LABEL);
-        out.renamed = name_field(ui, clip.id, &clip.name);
+        let owner = crate::editor_window::EditorWindow::Automation(clip.id);
+        out.renamed = name_field(ui, owner, &clip.name, NAME_FIELD_WIDTH);
         let (mode, mode_rect) = mode_dropdown(ui, clip, &ctx.offers);
         out.mode = mode;
         let history = &clip.generator_history;
-        let keys = !ui.ctx().egui_wants_keyboard_input();
-        out.history_step = undo_redo_request(ui, history.can_undo(), history.can_redo(), keys);
+        out.history_step = undo_redo_request(ui, history.can_undo(), history.can_redo());
         #[cfg(test)]
         {
             let name_rect = ui
                 .ctx()
-                .read_response(super::automation_ui::name_field_id(clip.id))
+                .read_response(super::widgets::name_field_id(owner))
                 .map(|r| r.rect);
             test_geometry::note(
                 ui.ctx(),

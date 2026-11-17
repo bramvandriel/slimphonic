@@ -24,8 +24,8 @@ use super::widgets::{
     audition_step, button_pill, db_format, knob_control_ui, knob_control_ui_value_in_centre,
     pan_knob_control_ui, pill_width_for, pill_width_tight, release_due_auditions, step_cell_left,
     step_row, step_row_size, step_tools_menu, text_width, widget_state_scope_why, IntKnob,
-    KnobFormat, KnobSize, StepHit, StepLanes, StepRowStyle, StepTool, WidgetState, PILL_SPACING,
-    STEP_SHORTCUTS,
+    KnobFormat, KnobSize, StepHit, StepLanes, StepRowStyle, StepTool, WidgetState,
+    NAME_FIELD_WIDTH, PILL_SPACING, STEP_SHORTCUTS,
 };
 use crate::edit_history::GestureEdge;
 use crate::midi_generator::groovebox::{
@@ -73,6 +73,8 @@ proportion, so turning it down makes the whole row quieter. Drag a step to set i
 pub(crate) struct GrooveboxOutput {
     /// The pattern as edited this frame, and the gesture it belongs to.
     pub(crate) edit: Option<(Groovebox, GestureEdge)>,
+    /// A name the header's Name field let go of (`SlimphonicApp::commit_editor_name`).
+    pub(crate) renamed: Option<String>,
     pub(crate) add_row: bool,
     pub(crate) remove_row: bool,
     /// Init was pressed: the pattern goes back to one empty row (`init_groovebox`).
@@ -98,6 +100,8 @@ pub(crate) struct GrooveboxCtx<'a> {
     pub(crate) preset_host: Option<&'a dyn super::preset_ui::PresetHost>,
     /// The track's name: what the header's Name field shows while the pattern has none.
     pub(crate) track_name: &'a str,
+    /// The track's id: its instrument window owns the header's Name field.
+    pub(crate) track_id: u64,
 }
 
 /// The working copy and the edits made to it this frame.
@@ -329,7 +333,7 @@ pub(crate) fn draw_panel(
         let length = usize::from(groovebox.length).clamp(1, MAX_STEPS);
         let cols = Columns::new(ui, length, ctx.meter);
         let left = ui.cursor().min.x;
-        header_row(ui, handle, &cols, &mut ed, &ctx, salt);
+        out.renamed = header_row(ui, handle, groovebox, &cols, &ctx, salt);
         top_bar(ui, &mut out, handle, track, &cols, &mut ed, &ctx, salt);
 
         let selected_id = egui::Id::new(("groovebox_selected_pad", salt));
@@ -474,12 +478,13 @@ pub(crate) fn draw_panel(
 fn header_row(
     ui: &mut egui::Ui,
     handle: &Arc<InstrumentHandle>,
+    groovebox: &Groovebox,
     cols: &Columns,
-    ed: &mut Editor,
     ctx: &GrooveboxCtx<'_>,
     salt: usize,
-) {
+) -> Option<String> {
     use super::drumkit_ui::{GLUE_PARAM_ID, TRANSIENTS_PARAM_ID, WARMTH_PARAM_ID};
+    let mut renamed = None;
     let width = cols.width();
     let height = KnobSize::M.px().max(ui.spacing().interact_size.y);
     let centred = egui::Layout::left_to_right(egui::Align::Center);
@@ -488,26 +493,15 @@ fn header_row(
         let _label = ui
             .label(super::automation_ui::CLIP_NAME_LABEL)
             .on_hover_text(GROOVEBOX_NAME_HOVER);
-        let shown = match ed.working.name.as_str() {
-            "" => ctx.track_name,
-            named => named,
-        };
-        let renamed = super::automation_ui::name_field(ui, salt as u64, shown);
-        if let Some(name) = renamed {
-            // The track's own name is the default: typing it back makes the name empty.
-            let name = if name == ctx.track_name {
-                String::new()
-            } else {
-                name
-            };
-            ed.change(GestureEdge::Instant, |g| g.name = name);
-        }
+        let owner = crate::editor_window::EditorWindow::Instrument(ctx.track_id);
+        let shown = groovebox.shown_name(ctx.track_name);
+        renamed = super::widgets::name_field(ui, owner, shown, NAME_FIELD_WIDTH);
         #[cfg(test)]
         {
             test_geometry::note(ui.ctx(), "header:label".to_string(), _label.rect);
             let name_rect = ui
                 .ctx()
-                .read_response(super::automation_ui::name_field_id(salt as u64))
+                .read_response(super::widgets::name_field_id(owner))
                 .map_or(egui::Rect::NOTHING, |r| r.rect);
             test_geometry::note(ui.ctx(), "header:name".to_string(), name_rect);
         }
@@ -553,6 +547,7 @@ fn header_row(
         ui.set_max_width(width);
         ui.separator();
     });
+    renamed
 }
 
 /// The bar: the kit presets with "Browse" over the sound and timing blocks,
@@ -1452,6 +1447,7 @@ pub(crate) fn measure_panel_size(groovebox: &Groovebox, meter: TimeSignature) ->
                     app_drag: None,
                     preset_host: None,
                     track_name: "",
+                    track_id: 0,
                 };
                 size = draw_panel(ui, &handle, &track, groovebox, panel).size;
             });

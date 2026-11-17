@@ -948,7 +948,6 @@ impl SlimphonicApp {
                 if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == id) {
                     c.show_piano_roll = true;
                     c.needs_scroll_reset = true;
-                    c.name_edit = c.name.clone();
                 }
             }
             EditorWindow::Automation(id) => {
@@ -1044,9 +1043,11 @@ impl SlimphonicApp {
     fn close_editors_except(&mut self, keep: Option<EditorWindow>) {
         self.freeze.notice = None;
         let now = self.ui_time;
-        for track in &mut self.tracks {
-            if track.view.show_editor && keep != Some(EditorWindow::Instrument(track.id)) {
-                track.hide_editor(now);
+        for i in 0..self.tracks.len() {
+            let window = EditorWindow::Instrument(self.tracks[i].id);
+            if self.tracks[i].view.show_editor && keep != Some(window) {
+                self.commit_typed_name(window);
+                self.tracks[i].hide_editor(now);
             }
         }
         for track in &mut self.tracks {
@@ -1081,6 +1082,57 @@ impl SlimphonicApp {
         }
         if self.online().show && keep != Some(EditorWindow::OnlineLibraries) {
             self.online().hide(now);
+        }
+    }
+
+    /// Renames what `window` edits to `typed`, a name its Name field let go of (Enter, a
+    /// click elsewhere, the window closing), as one undo step through that kind's rename: a
+    /// MIDI clip (piano roll, Schrittmacher), an automation clip (its editor, the
+    /// LFO-macher) or a Groovebox's baked-clip name. Blank or unchanged renames nothing.
+    pub(crate) fn commit_editor_name(&mut self, window: EditorWindow, typed: &str) {
+        let typed = typed.trim();
+        let current = match window {
+            EditorWindow::PianoRoll(id) => self
+                .midi_library
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.name.as_str()),
+            EditorWindow::Automation(id) => self
+                .automation_library
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.name.as_str()),
+            EditorWindow::Instrument(id) => self
+                .tracks
+                .iter()
+                .find(|t| t.id == id)
+                .and_then(|t| Some(t.groovebox.as_ref()?.shown_name(&t.name))),
+            _ => None,
+        };
+        if current.is_none_or(|name| typed.is_empty() || typed == name) {
+            return;
+        }
+        let renamed = match window {
+            EditorWindow::PianoRoll(id) => self.rename_midi_clip(id, typed),
+            EditorWindow::Automation(id) => self.rename_automation_clip(id, typed),
+            EditorWindow::Instrument(id) => {
+                self.rename_groovebox(id, typed);
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        if renamed.is_err() {
+            self.status
+                .warn(format!("\"{typed}\" cannot be a clip name."));
+        }
+    }
+
+    /// Commits what `window`'s Name field still holds typed: every editor close goes
+    /// through here before the window is gone (`close_piano_roll`, `close_automation_editor`,
+    /// the one-editor policy, an instrument window's close button).
+    pub(crate) fn commit_typed_name(&mut self, window: EditorWindow) {
+        if let Some(typed) = self.renames.typed_names.take(window) {
+            self.commit_editor_name(window, &typed);
         }
     }
 

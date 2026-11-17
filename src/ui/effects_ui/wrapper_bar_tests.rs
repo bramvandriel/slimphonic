@@ -21,7 +21,7 @@ fn bar_segments(
                     egui::Color32::from_rgb(200, 60, 60),
                 );
                 ui.add_space(WRAPPER_BAR_GAP);
-                super::super::widgets::undo_redo_request(ui, true, true, false);
+                super::super::widgets::undo_redo_request(ui, true, true);
                 extra(ui);
             });
         });
@@ -101,7 +101,7 @@ fn bar_frame() -> (WrapperStrip, egui::Rect, BarShapes) {
                         egui::Color32::from_rgb(200, 60, 60),
                     ));
                     ui.add_space(WRAPPER_BAR_GAP);
-                    super::super::widgets::undo_redo_request(ui, true, true, false);
+                    super::super::widgets::undo_redo_request(ui, true, true);
                 });
             });
         },
@@ -458,7 +458,7 @@ mod gui_scale {
                                     .rect;
                             ui.add_space(WRAPPER_BAR_GAP);
                             let undo_start = ui.cursor().left();
-                            super::super::super::widgets::undo_redo_request(ui, true, true, false);
+                            super::super::super::widgets::undo_redo_request(ui, true, true);
                             let undo = egui::Rect::from_min_max(
                                 egui::pos2(undo_start, keys.top()),
                                 egui::pos2(ui.cursor().left(), keys.bottom()),

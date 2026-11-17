@@ -72,6 +72,8 @@ struct WindowOutcome {
     groovebox: Option<super::super::groovebox_ui::GrooveboxOutput>,
     /// Space in a Groovebox window: Groovebox Play.
     groovebox_space: bool,
+    /// The window's close button hid it: the app commits a name still typed in it.
+    closed: bool,
     /// The window's undo or redo of an app step: a Groovebox's pattern edit or a Sampler's
     /// slice table edit.
     app_step: Option<crate::edit_history::UndoStep>,
@@ -500,7 +502,6 @@ fn draw_instrument_window(
                         param_undo.can_redo()
                             || (has_app_lane
                                 && window_lanes.can(crate::edit_history::UndoStep::Redo)),
-                        !ctx.egui_wants_keyboard_input(),
                     );
                 }
             });
@@ -568,6 +569,7 @@ fn draw_instrument_window(
                                             .map(|p| (p.1, p.2)),
                                         out: &mut groovebox_out,
                                         track_name: groovebox_track_name,
+                                        track_id,
                                     },
                                     Some(&mut |ui: &mut egui::Ui| {
                                         generic_claim_action = draw_claim_picker(
@@ -694,6 +696,7 @@ fn draw_instrument_window(
         // The window's [X]: a hide, see `Track::hide_editor`.
         track.hide_editor(ctx.input(|i| i.time));
     }
+    outcome.closed = close_requested;
     outcome.drumkit_drag_resolved = drumkit_drag_resolved;
     outcome.dropped_files = dropped_files;
     outcome.sampler_browse = sampler_out.browse;
@@ -774,6 +777,7 @@ impl SlimphonicApp {
         let mut one_core_picks = Vec::new();
         let mut sandbox_picks = Vec::new();
         let mut groovebox_outputs = Vec::new();
+        let mut closed_windows = Vec::new();
         let mut app_steps = Vec::new();
         let mut slice_actions = Vec::new();
         let mut slice_clips = Vec::new();
@@ -843,6 +847,9 @@ impl SlimphonicApp {
             if let Some(out) = outcome.groovebox {
                 groovebox_outputs.push((track.id, out));
             }
+            if outcome.closed {
+                closed_windows.push(EditorWindow::Instrument(track.id));
+            }
             if let Some(step) = outcome.app_step {
                 app_steps.push((track.id, step));
             }
@@ -899,6 +906,9 @@ impl SlimphonicApp {
         }
         for (id, out) in groovebox_outputs {
             self.apply_groovebox_output(id, out);
+        }
+        for window in closed_windows {
+            self.commit_typed_name(window);
         }
         for (key, pick) in scale_picks {
             self.apply_gui_scale_pick(ctx, key, pick);

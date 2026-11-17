@@ -37,6 +37,9 @@ mod knob;
 pub(crate) mod look;
 mod loudness_chart;
 mod mini_curve;
+mod name_field;
+#[cfg(test)]
+mod name_field_tests;
 mod note_selector;
 mod panes;
 mod param_curve;
@@ -63,6 +66,7 @@ pub(crate) use icon_label::*;
 pub(crate) use knob::*;
 pub(crate) use loudness_chart::*;
 pub(crate) use mini_curve::*;
+pub(crate) use name_field::*;
 pub(crate) use note_selector::*;
 pub(crate) use panes::*;
 pub(crate) use param_curve::*;

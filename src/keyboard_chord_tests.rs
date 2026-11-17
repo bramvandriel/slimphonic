@@ -505,9 +505,9 @@ fn a_letter_typed_in_the_piano_rolls_name_field_plays_no_note() {
             ),
         );
         assert!(ons(&rig.drain()).is_empty());
-        assert!(
-            rig.piano_clip(clip_id).name_edit.ends_with('a'),
-            "the field took it"
-        );
+        // The rig draws the roll on a context of its own; the app's shares the main one.
+        let window = crate::editor_window::EditorWindow::PianoRoll(clip_id);
+        let typed = crate::ui::widgets::TypedNames::new(&piano).take(window);
+        assert!(typed.is_some_and(|t| t.ends_with('a')), "the field took it");
     });
 }

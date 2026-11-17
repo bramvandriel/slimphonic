@@ -153,6 +153,7 @@ pub(crate) struct GrooveboxPanelIo<'a> {
     pub(super) out: &'a mut Option<super::super::groovebox_ui::GrooveboxOutput>,
     /// The track's name, the header's default for the baked clip's.
     pub(super) track_name: &'a str,
+    pub(super) track_id: u64,
 }
 
 /// Picks the dedicated panel for a bundled instrument by exact plugin
@@ -228,6 +229,7 @@ pub(super) fn draw_instrument_panel(
                 app_drag: drumkit_drag,
                 preset_host: Some(preset_host),
                 track_name: groovebox.track_name,
+                track_id: groovebox.track_id,
             };
             let out = super::super::groovebox_ui::draw_panel(ui, handle, track, pattern, panel);
             *drumkit_drag_resolved = out.drag_resolved;

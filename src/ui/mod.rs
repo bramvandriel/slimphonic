@@ -85,8 +85,7 @@ pub(crate) use widgets::{
     ShortcutGroups,
 };
 pub(crate) use widgets::{
-    draw_drag_ghost, draw_icon_drag_ghost, flat_field, picker_popup, select_all_text, InlineRename,
-    SelectBox,
+    draw_drag_ghost, draw_icon_drag_ghost, flat_field, picker_popup, InlineRename, SelectBox,
 };
 pub(crate) use widgets::{is_black_key, BLACK_KEY, WHITE_KEY};
 // Most `widgets` items are reached by sibling `ui` submodules directly

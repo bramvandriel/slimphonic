@@ -766,6 +766,7 @@ impl SlimphonicApp {
     /// piano roll closes is discarded, with every placement of it and the
     /// undo step that made it (`forget_discarded_clip`).
     pub(crate) fn close_piano_roll(&mut self, midi_id: u64) {
+        self.commit_typed_name(EditorWindow::PianoRoll(midi_id));
         if self
             .clip_play
             .as_ref()
@@ -799,8 +800,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// The rename logic without an undo entry; see `rename_midi_clip`
-    /// (one undo entry) vs `live_rename_midi_clip` (per keystroke).
+    /// The rename logic without an undo entry; see `rename_midi_clip`.
     /// Auto-suffixes on collision; empty input falls back to the current
     /// name. `Err` only if every suffixed variant is taken.
     pub(crate) fn set_midi_clip_name(&mut self, midi_id: u64, desired: &str) -> Result<(), ()> {
@@ -839,61 +839,6 @@ impl SlimphonicApp {
             self.cancel_pending_undo();
         }
         result
-    }
-
-    /// Live-commits the piano roll's name field on a keystroke (the first
-    /// one that changes the name makes the session's undo step), without touching `name_edit`: the user is still
-    /// typing, and writing the trimmed/deduped name back mid-word
-    /// dropped the space they had just typed.
-    pub(crate) fn live_rename_midi_clip(&mut self, midi_id: u64, desired: &str) {
-        let Some(old) = self
-            .midi_library
-            .iter()
-            .find(|c| c.id == midi_id)
-            .map(|c| (c.name.clone(), c.rename_step_from.is_some()))
-        else {
-            return;
-        };
-        let (old_name, open) = old;
-        // One undo step per typing session: the first keystroke that
-        // changes the name pushes it, `finalize_midi_clip_rename` closes it.
-        if open {
-            let _ = self.set_midi_clip_name(midi_id, desired);
-            return;
-        }
-        self.push_app_undo();
-        let _ = self.set_midi_clip_name(midi_id, desired);
-        let changed = self
-            .midi_library
-            .iter()
-            .find(|c| c.id == midi_id)
-            .is_some_and(|c| c.name != old_name);
-        if changed {
-            if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
-                clip.rename_step_from = Some(old_name);
-            }
-        } else {
-            self.cancel_pending_undo();
-        }
-    }
-
-    /// The name field lost focus: commit for good and show the user what
-    /// the clip is actually called now (trimmed, deduped, or the old
-    /// name if what they typed was blank).
-    pub(crate) fn finalize_midi_clip_rename(&mut self, midi_id: u64, desired: &str) {
-        let _ = self.set_midi_clip_name(midi_id, desired);
-        let mut unchanged = false;
-        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            clip.name_edit = clip.name.clone();
-            unchanged = clip
-                .rename_step_from
-                .take()
-                .is_some_and(|from| from == clip.name);
-        }
-        // Typed and then typed back: the session's step changed nothing.
-        if unchanged {
-            self.cancel_pending_undo();
-        }
     }
 
     /// Duplicates a clip under a new name (`clone_midi_name`) as one undo
@@ -1061,10 +1006,7 @@ impl SlimphonicApp {
                 .set(crate::app_state::Severity::Warn, output.status);
         }
         if let Some(name) = output.renamed {
-            if self.rename_midi_clip(clip_id, &name).is_err() {
-                self.status
-                    .warn(format!("\"{name}\" cannot be a clip name."));
-            }
+            self.commit_editor_name(EditorWindow::PianoRoll(clip_id), &name);
         }
     }
 
@@ -1104,6 +1046,10 @@ impl SlimphonicApp {
     /// Removes a library clip, every instance of it, and every reference
     /// to it: its rename, the Browser selection and the clip cursor.
     fn remove_midi_clip_everywhere(&mut self, midi_id: u64) {
+        // A name still typed in its editor goes with the clip, uncommitted.
+        self.renames
+            .typed_names
+            .take(EditorWindow::PianoRoll(midi_id));
         self.midi_library.retain(|c| c.id != midi_id);
         for track in &mut self.tracks {
             track.midi_instances.retain(|inst| inst.midi_id != midi_id);
@@ -1250,80 +1196,28 @@ mod midi_clip_naming_tests {
     use super::*;
 
     #[test]
-    pub(crate) fn live_rename_dedupes_against_the_library() {
+    pub(crate) fn an_editor_rename_to_a_taken_name_is_made_unique() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let id_a = app.create_kept_midi_clip(None);
         let id_b = app.create_kept_midi_clip(None);
-        let name_a = app
-            .midi_library
-            .iter()
-            .find(|c| c.id == id_a)
-            .unwrap()
-            .name
-            .clone();
-
-        app.live_rename_midi_clip(id_b, &name_a);
-
-        let name_b = app
-            .midi_library
-            .iter()
-            .find(|c| c.id == id_b)
-            .unwrap()
-            .name
-            .clone();
-        assert_ne!(
-            name_b, name_a,
-            "expected a collision with clip A's name to get auto-suffixed"
-        );
-        assert!(
-            name_b.starts_with(&name_a),
-            "expected the suffixed name to extend clip A's own name"
-        );
-    }
-
-    /// Typing "My Clip" one keystroke at a time: the live commits trim
-    /// the trailing space off the clip's *name* but must leave the field
-    /// alone, or the space the user just typed vanishes under them; the
-    /// final commit is what resyncs the field.
-    #[test]
-    pub(crate) fn live_rename_never_writes_back_into_the_field_until_finalized() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonicApp::new(ctx, None, None);
-        let id = app.create_midi_clip(None);
-        let set_field = |app: &mut SlimphonicApp, text: &str| {
+        let name_of = |app: &SlimphonicApp, id| {
             app.midi_library
-                .iter_mut()
+                .iter()
                 .find(|c| c.id == id)
                 .unwrap()
-                .name_edit = text.to_string();
+                .name
+                .clone()
         };
-        for typed in ["M", "My", "My ", "My C", "My Cl", "My Cli", "My Clip"] {
-            set_field(&mut app, typed);
-            app.live_rename_midi_clip(id, typed);
-            let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
-            assert_eq!(
-                clip.name_edit, typed,
-                "the field must keep exactly what was typed"
-            );
-            assert_eq!(
-                clip.name,
-                typed.trim(),
-                "the clip follows the typing, trimmed"
-            );
-        }
-        set_field(&mut app, "  My Clip 2  ");
-        app.finalize_midi_clip_rename(id, "  My Clip 2  ");
-        let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
-        assert_eq!(clip.name, "My Clip 2");
-        assert_eq!(
-            clip.name_edit, "My Clip 2",
-            "the final commit resyncs the field"
-        );
+        let name_a = name_of(&app, id_a);
+        app.commit_editor_name(EditorWindow::PianoRoll(id_b), &name_a);
+        let name_b = name_of(&app, id_b);
+        assert_ne!(name_b, name_a, "a collision gets a suffix");
+        assert!(name_b.starts_with(&name_a), "{name_b}");
     }
 
     #[test]
-    pub(crate) fn live_rename_falls_back_to_the_previous_name_on_empty_input() {
+    pub(crate) fn a_blank_editor_name_renames_nothing_and_makes_no_step() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
@@ -1334,36 +1228,11 @@ mod midi_clip_naming_tests {
             .unwrap()
             .name
             .clone();
-
-        app.live_rename_midi_clip(id, "   ");
-
+        let steps = app.undo.undo_stack.len();
+        app.commit_editor_name(EditorWindow::PianoRoll(id), "   ");
         let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
-        assert_eq!(
-            clip.name, original,
-            "expected empty/whitespace input to fall back to the clip's last real name"
-        );
-        assert_eq!(
-            clip.name_edit, original,
-            "expected the toolbar buffer to resync to the restored name"
-        );
-    }
-
-    #[test]
-    pub(crate) fn live_renames_push_one_app_undo_entry_per_session() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonicApp::new(ctx, None, None);
-        let id = app.create_midi_clip(None);
-        let stack_len_before = app.undo.undo_stack.len();
-
-        for typed in ["R", "Re", "Ren", "Renamed Live"] {
-            app.live_rename_midi_clip(id, typed);
-        }
-
-        assert_eq!(
-            app.undo.undo_stack.len(),
-            stack_len_before + 1,
-            "per-keystroke live renames must not flood the app-level undo stack"
-        );
+        assert_eq!(clip.name, original);
+        assert_eq!(app.undo.undo_stack.len(), steps);
     }
 }
 

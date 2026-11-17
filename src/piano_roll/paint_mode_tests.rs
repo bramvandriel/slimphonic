@@ -232,20 +232,21 @@ fn the_first_row_fits_the_window_with_a_long_track_name() {
 }
 
 #[test]
-fn typing_a_name_commits_each_keystroke_and_finalizes_when_the_field_lets_go() {
+fn a_name_typed_over_the_selected_one_with_a_space_is_handed_back_on_enter() {
     let mut h = Harness::new();
     let mut clip = MidiClip::new(1, "Keys".to_string());
     clip.name_needs_focus = true;
     h.frame(&mut clip, Vec::new());
-    h.frame(&mut clip, vec![egui::Event::Text("Bass".into())]);
+    for typed in ["Bass", " ", "line"] {
+        h.frame(&mut clip, vec![egui::Event::Text(typed.into())]);
+        assert_eq!(h.name, None, "nothing is committed while typing");
+    }
+    h.frame(&mut clip, vec![key(egui::Key::Enter)]);
     assert_eq!(
-        h.name.committed.as_deref(),
-        Some("Bass"),
-        "the whole name was selected"
+        h.name.as_deref(),
+        Some("Bass line"),
+        "the whole name was selected, and the space stayed"
     );
-    assert_eq!(h.name.finalized, None);
-    h.frame(&mut clip, vec![key(egui::Key::Escape)]);
-    assert_eq!(h.name.finalized.as_deref(), Some("Bass"));
 }
 
 /// Every shape painted inside `rect` this frame, `Shape::Vec`s opened.

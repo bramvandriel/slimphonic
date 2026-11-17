@@ -499,17 +499,6 @@ pub struct PanelResult {
 /// edit retriggers it only when the set of pitches changes.
 const PREVIEW_HOLD_SECS: f64 = 0.35;
 
-/// What the clip's Name field reported this frame.
-#[derive(Default)]
-pub struct NameEdit {
-    /// The field's text after a keystroke; the caller applies it live but must not write
-    /// anything back into the field.
-    pub committed: Option<String>,
-    /// The field's text as the field lost focus; the caller trims, dedupes and resyncs the
-    /// field to the result.
-    pub finalized: Option<String>,
-}
-
 /// The Name field's width: in the `WINDOW_SIZE` window it leaves the Instrument dropdown
 /// 417 px (measured, `the_first_row_fits_the_window_with_a_long_track_name`); a longer
 /// track name is cut short.
@@ -517,42 +506,27 @@ const NAME_FIELD_WIDTH: f32 = 200.0;
 
 /// The editor window's first row: the clip's Name field and, once the clip is placed, the
 /// Instrument dropdown picking which of `placements` (track id, name) it plays through
-/// (`resolved`: the one it plays through now).
+/// (`resolved`: the one it plays through now). Returns a name the field let go of.
 pub fn draw_name_row(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
     placements: &[(u64, String)],
     resolved: Option<u64>,
-) -> NameEdit {
-    let mut edit = NameEdit::default();
+) -> Option<String> {
+    let mut renamed = None;
     ui.horizontal(|ui| {
         ui.label(crate::ui::automation_ui::CLIP_NAME_LABEL);
-        let mut output = None;
-        crate::ui::flat_field(ui, |ui| {
-            let shown = egui::TextEdit::singleline(&mut clip.name_edit)
-                .desired_width(NAME_FIELD_WIDTH)
-                .show(ui);
-            let response = shown.response.response.clone();
-            output = Some(shown);
-            response
-        });
-        let output = output.expect("the field was drawn");
+        let owner = crate::editor_window::EditorWindow::PianoRoll(clip.id);
+        renamed = crate::ui::widgets::name_field(ui, owner, &clip.name, NAME_FIELD_WIDTH);
+        if std::mem::take(&mut clip.name_needs_focus) {
+            crate::ui::widgets::focus_name_field(ui.ctx(), owner, &clip.name);
+        }
         #[cfg(test)]
-        performance_pane::test_geometry::note(ui.ctx(), "name_field", output.response.rect);
-        if clip.name_needs_focus {
-            output.response.request_focus();
-            let char_count = clip.name_edit.chars().count();
-            crate::ui::select_all_text(ui.ctx(), output.response.id, char_count);
-            clip.name_needs_focus = false;
-        }
-        // Live on every edit, final on focus loss. Only the final commit
-        // may resync the field: resyncing the trimmed, deduped name after
-        // every keystroke ate the space the user had just typed.
-        if output.response.changed() {
-            edit.committed = Some(clip.name_edit.clone());
-        }
-        if output.response.lost_focus() {
-            edit.finalized = Some(clip.name_edit.clone());
+        if let Some(field) = ui
+            .ctx()
+            .read_response(crate::ui::widgets::name_field_id(owner))
+        {
+            performance_pane::test_geometry::note(ui.ctx(), "name_field", field.rect);
         }
         if placements.is_empty() {
             return;
@@ -592,7 +566,7 @@ pub fn draw_name_row(
         performance_pane::test_geometry::note(ui.ctx(), "instrument", picker.response.rect);
     });
     ui.separator();
-    edit
+    renamed
 }
 
 /// The second toolbar row: the mode pills | Grid/Snap | the Ghost notes toggle | undo/redo,
@@ -638,7 +612,7 @@ fn draw_toolbar(
         );
         ui.separator();
         let undo_redo =
-            ui.scope(|ui| undo_redo_request(ui, history.can_undo(), history.can_redo(), true));
+            ui.scope(|ui| undo_redo_request(ui, history.can_undo(), history.can_redo()));
         #[cfg(test)]
         performance_pane::test_geometry::note(ui.ctx(), "undo_redo", undo_redo.response.rect);
         history_step = undo_redo.inner;

@@ -1,6 +1,7 @@
 //! The in-place rename boxes: a track's name, a library MIDI or Automation row, a
 //! clip's popup, a sample file or library. Written by the rename starters (menus, F2)
-//! and the Browser and Tracks panes that draw and confirm them.
+//! and the Browser and Tracks panes that draw and confirm them. Also the editors' Name
+//! fields' typed text, which an editor's close commits (`SlimphonicApp::commit_typed_name`).
 
 use crate::{ui, ClipRef};
 use eframe::egui;
@@ -28,10 +29,12 @@ pub(crate) struct Renames {
     pub(crate) sample_rename: ui::InlineRename<PathBuf>,
     /// A sample library's display name being renamed inline, by root.
     pub(crate) sample_library_rename: ui::InlineRename<PathBuf>,
+    /// What the editors' Name fields hold typed, for an editor closing mid-edit.
+    pub(crate) typed_names: ui::widgets::TypedNames,
 }
 
 impl Renames {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(ctx: &egui::Context) -> Self {
         Self {
             track_rename: Default::default(),
             track_rename_group: Vec::new(),
@@ -41,6 +44,7 @@ impl Renames {
             clip_rename_anchor: None,
             sample_rename: Default::default(),
             sample_library_rename: Default::default(),
+            typed_names: ui::widgets::TypedNames::new(ctx),
         }
     }
 }

@@ -2585,10 +2585,7 @@ mod name_lane_target_tests {
         let old = name_of(&app, id);
         app.mark_saved();
         let steps = app.undo.undo_stack.len();
-        for typed in ["M", "My", "My ", "My Clip"] {
-            app.live_rename_midi_clip(id, typed);
-        }
-        app.finalize_midi_clip_rename(id, "My Clip");
+        app.commit_editor_name(crate::editor_window::EditorWindow::PianoRoll(id), "My Clip");
         assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert!(app.has_unsaved_work());
         app.undo();
@@ -2602,9 +2599,7 @@ mod name_lane_target_tests {
         let old = name_of(&app, id);
         app.mark_saved();
         let steps = app.undo.undo_stack.len();
-        app.live_rename_midi_clip(id, "Other");
-        app.live_rename_midi_clip(id, &old);
-        app.finalize_midi_clip_rename(id, &old);
+        app.commit_editor_name(crate::editor_window::EditorWindow::PianoRoll(id), &old);
         assert_eq!(app.undo.undo_stack.len(), steps);
         assert!(!app.has_unsaved_work());
     }

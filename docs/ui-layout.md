@@ -285,10 +285,16 @@ conversation, not ad hoc descriptions like "the left panel":
   notes** | undo and redo, then Performance at the window's right edge. F1 shows the shortcut list;
   there is no button for it.
   The other editors label their name the same way (`automation_ui::CLIP_NAME_LABEL`,
-  `AUTOMATION_NAME_LABEL`, one `name_field`): the automation clip editor and the LFO-macher
-  "Automation name"; the Groovebox "Clip name" (the clip Bake MIDI places, its hover says, the
-  track's name while empty); the Schrittmacher "Clip name" on a line of its own above the preset
-  bar, the generator clip's own name, renamed as the Clips tab renames (one undo step).
+  `AUTOMATION_NAME_LABEL`): the automation clip editor and the LFO-macher "Automation name"; the
+  Groovebox "Clip name" (the clip Bake MIDI places, its hover says, the track's name while
+  empty); the Schrittmacher "Clip name" on a line of its own above the preset bar, the generator
+  clip's own name. All five are one field, `widgets::name_field`, keyed by the editor window it
+  sits in (`EditorWindow`): typing changes nothing until the field lets go of it (Enter, a
+  click elsewhere, or Escape, which also closes the editor), then one undo step renames through
+  `SlimphonicApp::commit_editor_name`, as the Clips tab renames; an editor closed any other way
+  (its close button, Escape in the main window, another editor opening) commits what is still
+  typed first (`commit_typed_name`), and deleting the clip drops it. A new clip's piano roll opens
+  with the name selected in it. Ctrl+Z in the field is the field's own, never the window's.
   **Piano roll modes.** The toolbar's **Edit**, **Paint** and **Cut** pills, first on the second row,
   each a glyph, not a word: a pen, a brush, a knife (`icons::PaintedIcon::Pen`/`Brush`/`Knife`
   through `widgets::pill_painted`, as wide as the Top menu's keyboard toggle; the hover names the
@@ -864,8 +870,9 @@ latches automation and is one param-undo step per gesture; not
 `timeline::draw_span_scrollbar`, which pans a view), `xy_scope` (the
 flat, rounded black scope screen, `PhosphorRing`'s fixed ring of points
 drawn as an XY trace fading with age, and a plain one-cycle trace), and
-`inline_rename`, the one in-place rename field every renamable thing
-uses), `icons.rs` (every glyph the UI draws as a named
+`inline_rename`, the one in-place rename box every renamable row, track, pad and placed
+clip uses, opened by a gesture over the item, and `name_field`, the Name field that stands in
+an editor window's header for as long as the window is open), `icons.rs` (every glyph the UI draws as a named
 `&str` constant; two tests: each renders under `fonts::font_definitions()`,
 and no other file in `src/ui` spells one as a literal; plus
 `paint_metronome`, the top bar's painted click toggle, pendulum in the

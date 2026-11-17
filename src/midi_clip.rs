@@ -359,13 +359,6 @@ pub struct MidiClip {
     pub editor_playhead: f32,
     /// F1 toggles this; Esc or F1 again closes it. See `SHORTCUTS`.
     pub show_shortcuts_help: bool,
-    /// Backing store for the toolbar's name field, separate from `name` so
-    /// clearing it can fall back to the last real name. Resynced whenever
-    /// the piano roll (re)opens.
-    pub name_edit: String,
-    /// While the toolbar name field is being typed in, the name the clip had
-    /// when its one undo step was pushed. Runtime only.
-    pub rename_step_from: Option<String>,
     /// Focus (and select-all) the name field on its first frame for a new
     /// or imported clip.
     pub name_needs_focus: bool,
@@ -568,8 +561,6 @@ impl MidiClip {
             play_range: self.play_range,
             editor_playhead: self.editor_playhead,
             show_shortcuts_help: self.show_shortcuts_help,
-            name_edit: self.name_edit.clone(),
-            rename_step_from: self.rename_step_from.clone(),
             name_needs_focus: self.name_needs_focus,
             automation_lanes: self.automation_lanes.clone(),
             lower_lane: self.lower_lane,
@@ -585,8 +576,6 @@ impl MidiClip {
     pub fn new(id: u64, name: String) -> Self {
         Self {
             id,
-            name_edit: name.clone(),
-            rename_step_from: None,
             name,
             notes: Default::default(),
             show_piano_roll: true,

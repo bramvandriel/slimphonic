@@ -1628,7 +1628,7 @@ impl SlimphonicApp {
         // The control scheme is read everywhere through `controls::current()`;
         // installed once here, then by the Controls dialog on each change.
         controls::set_current(settings::load_controls());
-        let midi = midi::MidiManager::new(ctx);
+        let midi = midi::MidiManager::new(ctx.clone());
         // Tests keep the default sizes, whatever the user's settings say.
         let mut settings_warnings = load_safety::LoadWarnings::default();
         let track_layout_config = if cfg!(test) {
@@ -1762,7 +1762,7 @@ impl SlimphonicApp {
             freeze: app_freeze::FreezeState::new(frozen_scratch),
             clip_audio: Default::default(),
             bake: app_bake::BakeState::default(),
-            renames: app_state::Renames::new(),
+            renames: app_state::Renames::new(&ctx),
             hardware_buses: app_state::HardwareBuses::new(),
             tracks_view: app_state::TracksView::new(track_layout_config),
             tempo_row: app_state::TempoRowState::new(),

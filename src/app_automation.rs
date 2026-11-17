@@ -204,7 +204,7 @@ impl SlimphonicApp {
             self.set_lfo(clip_id, lfo, mode);
         }
         if let Some(name) = output.renamed {
-            self.commit_editor_rename(clip_id, &name);
+            self.commit_editor_name(EditorWindow::Automation(clip_id), &name);
         }
         if let Some(mode) = output.mode {
             self.set_automation_clip_mode(clip_id, mode);
@@ -519,6 +519,10 @@ impl SlimphonicApp {
     /// Removes the library clip, every placement of it and every reference
     /// to it; no undo entry.
     fn remove_automation_clip_everywhere(&mut self, clip_id: u64) {
+        // A name still typed in its editor goes with the clip, uncommitted.
+        self.renames
+            .typed_names
+            .take(EditorWindow::Automation(clip_id));
         self.automation_library.retain(|c| c.id != clip_id);
         let owners: Vec<LaneOwner> = self
             .all_automation_instances()
@@ -545,6 +549,7 @@ impl SlimphonicApp {
     /// placement and the undo step that made it (`forget_discarded_clip`),
     /// like an empty new MIDI clip; any later close keeps it.
     pub(crate) fn close_automation_editor(&mut self, clip_id: u64) {
+        self.commit_typed_name(EditorWindow::Automation(clip_id));
         let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) else {
             return;
         };
@@ -855,15 +860,6 @@ impl SlimphonicApp {
             clip.name = unique;
         }
         Ok(())
-    }
-
-    /// Commits a name typed into an editor's Name field, telling the status bar when it
-    /// is unusable.
-    pub(crate) fn commit_editor_rename(&mut self, clip_id: u64, name: &str) {
-        if self.rename_automation_clip(clip_id, name).is_err() {
-            self.status
-                .warn(format!("\"{}\" isn't a usable name.", name.trim()));
-        }
     }
 
     /// Renames a library automation clip as one undo-able action — see

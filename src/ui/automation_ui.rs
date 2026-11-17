@@ -18,7 +18,7 @@ use crate::automation::{self, AutomationLibraryClip, AutomationPoint, ClipDomain
 use crate::ui::editor_profile::EditorProfile;
 use crate::ui::file_browser::automation_clip_color;
 use crate::ui::point_menu::{draw_point_menu, PointMenu, PointMenuOutcome, ValueAxis};
-use crate::ui::widgets::{drag_point_2d, undo_redo_controls};
+use crate::ui::widgets::{drag_point_2d, name_field, undo_redo_controls, NAME_FIELD_WIDTH};
 use crate::ui::window_placement::EditorWindow;
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
@@ -193,9 +193,6 @@ impl SlimphonicApp {
                 crate::app_tracks::EditorEscape::report_if_pressed(ctx);
             });
             if close_requested {
-                if let Some(name) = uncommitted_name(ctx, clip.id, &clip.name) {
-                    renames.push((clip.id, name));
-                }
                 closed_ids.push(clip.id);
             }
         }
@@ -204,7 +201,7 @@ impl SlimphonicApp {
             self.apply_lfo_window_output(id, output);
         }
         for (id, name) in renames {
-            self.commit_editor_rename(id, &name);
+            self.commit_editor_name(EditorWindow::Automation(id), &name);
         }
         for (id, mode) in mode_changes {
             self.set_automation_clip_mode(id, mode);
@@ -223,59 +220,12 @@ pub(crate) fn automation_viewport_id(clip_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("automation_editor", clip_id))
 }
 
-/// The editor's Name field's widget id.
-pub(super) fn name_field_id(clip_id: u64) -> egui::Id {
-    egui::Id::new(("automation_editor_name", clip_id))
-}
-
 /// The label before a MIDI clip's name field (the piano roll, the Schrittmacher, the
 /// Groovebox's baked clip): "Clip name", so it is not read as the track's name.
 pub(crate) const CLIP_NAME_LABEL: &str = "Clip name";
 
 /// The label before an automation clip's name field (this editor, the LFO-macher).
 pub(crate) const AUTOMATION_NAME_LABEL: &str = "Automation name";
-
-/// The editor's Name field. Typing edits a buffer kept in egui memory;
-/// Enter or clicking away hands a changed, non-empty name back for the
-/// caller to commit through `rename_automation_clip` (made unique, one
-/// undo step), Escape drops it. Unfocused, the field shows the clip's name.
-pub(super) fn name_field(ui: &mut egui::Ui, clip_id: u64, name: &str) -> Option<String> {
-    let id = name_field_id(clip_id);
-    let buffer_id = id.with("buffer");
-    let mut buffer = ui
-        .data(|d| d.get_temp::<String>(buffer_id))
-        .unwrap_or_else(|| name.to_string());
-    let response = crate::ui::widgets::flat_field(ui, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut buffer)
-                .id(id)
-                .desired_width(160.0),
-        )
-    });
-    if response.lost_focus() {
-        ui.data_mut(|d| d.remove::<String>(buffer_id));
-        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        return (!escaped).then(|| changed_name(&buffer, name)).flatten();
-    }
-    if response.has_focus() {
-        ui.data_mut(|d| d.insert_temp(buffer_id, buffer));
-    }
-    None
-}
-
-/// What the Name field holds for `clip_id` while it's still being typed,
-/// if that's a change: for a window closed mid-edit.
-fn uncommitted_name(ctx: &egui::Context, clip_id: u64, name: &str) -> Option<String> {
-    let buffer =
-        ctx.data_mut(|d| d.remove_temp::<String>(name_field_id(clip_id).with("buffer")))?;
-    changed_name(&buffer, name)
-}
-
-/// `typed`, trimmed, if it's a non-empty change from `name`.
-fn changed_name(typed: &str, name: &str) -> Option<String> {
-    let typed = typed.trim();
-    (!typed.is_empty() && typed != name).then(|| typed.to_string())
-}
 
 /// The frame of both the value axis and the grid: the same vertical margin, so the two
 /// rects span the same y range and the top and bottom labels have room to show whole.
@@ -356,7 +306,12 @@ fn draw_automation_clip_editor(
     let mut output = EditorOutput::default();
     ui.horizontal(|ui| {
         ui.label(AUTOMATION_NAME_LABEL);
-        output.renamed = name_field(ui, clip.id, &clip.name);
+        output.renamed = name_field(
+            ui,
+            EditorWindow::Automation(clip.id),
+            &clip.name,
+            NAME_FIELD_WIDTH,
+        );
         output.mode = mode_dropdown(ui, clip, offers).0;
         ui.separator();
         grid_snap_controls(
@@ -2129,7 +2084,8 @@ mod tests {
             });
         };
         run(&mut app, Vec::new());
-        ctx.memory_mut(|m| m.request_focus(name_field_id(first)));
+        let field = crate::ui::widgets::name_field_id(EditorWindow::Automation(first));
+        ctx.memory_mut(|m| m.request_focus(field));
         run(&mut app, Vec::new());
         let key = |key| egui::Event::Key {
             key,

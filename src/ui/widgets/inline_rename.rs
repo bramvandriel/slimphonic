@@ -1,7 +1,8 @@
 //! `InlineRename`: the one in-place rename field every renamable thing
 //! uses (track names, Browser sample/MIDI/automation rows, the placed-clip
 //! rename popup, Drum Kit pads). Enter or clicking away confirms (Bram,
-//! 2026-11-08), Escape cancels, and the field takes focus the frame it opens.
+//! 2026-11-08), Escape cancels, and the field takes focus the frame it opens. A box opened over
+//! an item by a gesture; the Name field standing in an editor window's header is `name_field`.
 
 use eframe::egui;
 

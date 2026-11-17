@@ -206,7 +206,6 @@ impl SlimphonicApp {
         let mut space_pressed_for: Option<u64> = None;
         let mut ctrl_space_pressed_for: Option<u64> = None;
         let mut renames: Vec<(u64, String)> = Vec::new();
-        let mut finalized_renames: Vec<(u64, String)> = Vec::new();
         // Clip-bound automation's deferred actions: `piano_roll::draw_panel`
         // borrows one `MidiClip`, so anything needing id counters or other
         // fields is collected and applied after the loop.
@@ -363,11 +362,8 @@ impl SlimphonicApp {
                     if let Some(held) = held {
                         piano_keys_held.insert(midi_id, held);
                     }
-                    if let Some(name) = name.committed {
+                    if let Some(name) = name {
                         renames.push((midi_id, name));
-                    }
-                    if let Some(name) = name.finalized {
-                        finalized_renames.push((midi_id, name));
                     }
                     midi_lane_actions.extend(panel_result.automation_actions);
                     if let Some(kind) = panel_result.print {
@@ -422,12 +418,8 @@ impl SlimphonicApp {
         windows
             .modes
             .retain(|id, _| drawn_ids.contains(id) && !closed_ids.contains(id));
-        // Applied after the loop, via the no-undo-entry path.
         for (id, name) in renames {
-            self.live_rename_midi_clip(id, &name);
-        }
-        for (id, name) in finalized_renames {
-            self.finalize_midi_clip_rename(id, &name);
+            self.commit_editor_name(EditorWindow::PianoRoll(id), &name);
         }
         for (clip_id, output) in generator_outputs {
             // The same viewport now draws the piano roll, at its size.
