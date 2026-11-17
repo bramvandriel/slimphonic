@@ -41,7 +41,7 @@ look, not one large file.
 | `crates/onsets/` | Onset detection of a mono buffer (`detect`: spectral flux, adaptive threshold, attack search; `mono_of`); the Sampler's marker snap. `detect_ranked`, its sibling (not its base): every candidate onset ascending with a strength `(flux - median) / max_flux` in 0..1, for the Slicer to filter by its own Sensitivity and Min length; about 0.5 s per minute of audio in release on power-saver (the FFT; `time_per_minute_of_audio`, ignored). |
 | `crates/pitch_detect/` | Offline YIN pitch estimate of a mono buffer (`detect_root` gives a note, cents and confidence); the Sampler's Detect pill. |
 | `crates/loudness/` | BS.1770-4 loudness: `biquad::KWeighting` re-exported, the general `IirFilter`, and `LoudnessMeter` (gated integrated LUFS, true peak, sample peak). |
-| `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation (`SincBank`, one table per Sampler instance), voices over `PlaybackSource` (`retime` moves sounding voices when a stretch lands); a slice's voice in one call (`note_on_slice`, `VoiceSpan`: start, end with its fade, fade-in, tuning), `fade_out_all`/`fade_out_where`, opt-in fading steals (`with_fading_room`, `set_fading_steals`), which kind of voice still sounds (`any_voice_with_end`) and the fade of the voices past a frame (`fade_out_ends_from`); `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
+| `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation (`SincBank`, one table per Sampler instance), voices over `PlaybackSource` (`retime` moves sounding voices when a stretch lands); a slice's voice in one call (`note_on_slice`, `VoiceSpan`: start, end with its fade, fade-in, tuning), `fade_out_all`/`fade_out_where`, steals that fade (`STEAL_FADE_SECS`), which kind of voice still sounds (`any_voice_with_end`) and the fade of the voices past a frame (`fade_out_ends_from`); `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
 | `crates/rt_handoff/` | Wait-free GUI-to-audio-thread handoff: `Mailbox`, `SpscRing`, `BoundedMpsc`; no audio-side allocation. |
 | `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping; the one zero-crossing search (`zero_crossing_near`, `CrossingSearch::Outward` for `snap_to_zero_crossing`, `Backward` for slice starts, a DC offset removed). `slice_table.rs`: the Slicer's `SliceTable` (method and knobs, manual points, suppressed positions, base key and White keys; every edit rule as a method; `resolve` to at most 64 slices with their keys; Sensitivity by rank, `passing_onsets`; `base_key_for`; versioned bytes that keep what is valid and count the rest) and the slice fade and snap-window constants, which the app's slice export bakes into its files too. |
 | `crates/sfz/` | An SFZ parser (`SfzInstrument`, `SfzRegion`, `parse`, `parse_file`): the header hierarchy, includes and defines, every opcode a sample player needs to pick and shape a hit, curves and controller modulations at their starting values, and a count of the opcodes it has no field for; the Drum Kit importer reads it, a corpus report test (`SFZ_CORPUS`) checks it against real kits. |
@@ -255,17 +255,16 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   VoiceSpan)`: start frame, an optional end frame (silent there, after a linear fade of
   `end_fade_frames` that follows the playhead's distance, so a retune or `retime`, which
   maps the end with the playhead, still lands on it), a fade-in and the note's tuning, set
-  on the pushed voice with no search. Fading steals are off by default (a steal or a lowered
-  limit cuts the oldest, bit for bit as before, which the Drum Kit and Playback mode rely
-  on; `old_feature_render`'s pinned hashes in `voice_end_tests.rs` prove it); with
-  `set_fading_steals(Some(frames))` a steal or a lowered limit fades the oldest voice not
-  already ending (a voice no block rendered yet is removed: cutting it is silent), and the
-  limit counts only voices not ending. `with_fading_room(capacity)` stores twice the
+  on the pushed voice with no search. A steal or a lowered limit fades the oldest voice not
+  already ending over `STEAL_FADE_SECS` (2 ms; a voice no block rendered yet is removed:
+  cutting it is silent), and the limit counts only voices not ending, in every pool (the
+  Sampler's both modes, every Drum Kit pool); a pool that steals nothing renders bit for bit
+  as before (`feature_render`'s pins in `voice_end_tests.rs`). `VoicePool::new(capacity)` stores twice the
   polyphony so those fades have room; when the storage still fills, the oldest fading voice
   is cut (the fallback). The cost: about 1 us per note-on at 256 stored voices (scans and
   `Vec::remove` of a large `Voice`), and the per-frame end check costs a plain voice about
   2-4 % (`bench.rs`'s `bench_voice_pool_64_voices`, and `voice_end_tests.rs`'s
-  `bench_three_128_note_chords_with_fading_steals`; 64 voices per
+  `bench_three_128_note_chords_on_one_frame`; 64 voices per
   256-frame block, 237 to 246 us cubic and 490 to 501 us sinc, power-saver), accepted.
   `any_voice_with_end` tells which kind of voice still sounds (the Sampler's Mode switch
   follows it) and `fade_out_ends_from(frame, frames)` fades the voices with an end whose

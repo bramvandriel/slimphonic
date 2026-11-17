@@ -430,9 +430,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             let frames = inst.fade_frames(MODE_FADE_SECS);
             inst.voice_pool.fade_out_all(frames);
         }
-        // Slicer mode: a steal or a lowered Polyphony fades over the slice fade-out (C2).
-        let fading_steals = slicer.then(|| inst.fade_frames(sample_asset::SLICE_FADE_OUT_SECS));
-        inst.voice_pool.set_fading_steals(fading_steals);
         let mut order = 0u32;
         for (time, event) in note_events(proc.in_events) {
             let pending = match event {

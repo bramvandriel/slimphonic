@@ -488,7 +488,8 @@ fn hit_of(id: i64) -> (u64, usize) {
     ((id as u64) >> 16, (id as u64 & 0xFFFF) as usize)
 }
 
-/// How fast a voice limit's steal fades: SFZ's fast release.
+/// How fast an SFZ voice limit's steal fades: SFZ's fast release. A pool's own steal at its
+/// capacity fades over `resampling::STEAL_FADE_SECS`.
 const STEAL_FADE_SECS: f64 = 0.006;
 
 /// Fades the oldest hits out of `pools` until fewer than `limit` earlier

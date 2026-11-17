@@ -48,16 +48,14 @@ impl Drop for SamplerSwap {
 }
 
 /// A voice pool that never reallocates: `MAX_POLYPHONY` sounding voices and as many fading
-/// ones (Slicer mode's fading steals, C2), limited to `polyphony`. With fading steals off
-/// (Playback mode) the extra room is never used: a steal cuts at the limit as before. Built off
-/// the audio thread.
+/// ones (a steal fades in both modes), limited to `polyphony`. Built off the audio thread.
 pub(crate) fn new_voice_pool(
     sample_rate: f64,
     polyphony: usize,
     bank: &Arc<SincBank>,
     keep_tempo: bool,
 ) -> VoicePool {
-    let mut pool = VoicePool::with_fading_room(MAX_POLYPHONY as usize, sample_rate as f32);
+    let mut pool = VoicePool::new(MAX_POLYPHONY as usize, sample_rate as f32);
     pool.set_sinc_bank(Some(bank.clone()));
     pool.set_active_limit(polyphony);
     // One stretcher per voice that may sound while Keys keep tempo is on (the pool caps them at

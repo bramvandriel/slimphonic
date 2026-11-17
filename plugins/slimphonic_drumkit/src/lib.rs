@@ -75,7 +75,8 @@ const NO_KEY: u8 = u8::MAX;
 const FIRST_PAD_NOTE: u8 = 36;
 /// Upper bound on frames per block; scratch is sized once.
 const MAX_BLOCK_FRAMES: usize = 8192;
-/// Overlapping hits one pad sustains before the oldest is stolen.
+/// Overlapping hits one pad sustains before the oldest is stolen (faded out over
+/// `resampling::STEAL_FADE_SECS`).
 const PAD_VOICE_CAPACITY: usize = 4;
 /// Each pad's `VoicePool` has one fixed note; choking it is "stop
 /// everything on this pad".

@@ -80,9 +80,8 @@ both (`docs/ui-layout.md`, "Sampler"). Design and decisions: `docs/design-notes.
   in Slicer mode, latency 0). No Loop, no pool-wide play end. Every way a slice stops is a
   fade, never a cut: its end, a Gate note-off (the envelope's Release, or the slice fade-out
   with the Envelope switch off), Mono (the sounding slices fade as a new one starts), a
-  choke or a wildcard note-off, a steal or a lowered Polyphony (fading steals,
-  `set_fading_steals` each block in Slicer mode, room for them through `with_fading_room`),
-  and a Mode change (5 ms, both ways). Two stated exceptions cut: `reset` on Stop and a
+  choke or a wildcard note-off, a steal or a lowered Polyphony (the pool's steals fade in
+  both modes, `resampling::STEAL_FADE_SECS`), and a Mode change (5 ms, both ways). Two stated exceptions cut: `reset` on Stop and a
   sample swap. The whole-sample Reverse is Playback's alone (`Params::edit_toggles`).
 - **The mirror** (reverse per slice). Every build made in Slicer mode has a backwards copy
   of the finished asset (after edits and stretch, band copies included) appended, so frames

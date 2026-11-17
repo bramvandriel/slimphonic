@@ -1,5 +1,6 @@
 //! Tests: slice playback in Slicer mode (key to slice, start, end, pitch, gain, Trigger, Play
-//! Through, Loop off, Reverse off, latency 0), and Playback mode rendering as it did before.
+//! Through, Loop off, Reverse off, latency 0), and Playback mode rendering as it did before
+//! where nothing is stolen.
 
 use super::*;
 use crate::handoff_tests::{shaped_pcm, SERIAL};
@@ -97,17 +98,33 @@ pub(crate) fn playback_render_hash(plugin: &TestPlugin, keys: [i16; 4]) -> u64 {
     hash(&l) ^ hash(&r).rotate_left(1)
 }
 
-/// Pinned from the Sampler before slice playback existed (`0cb842e3`): the voice pool's new
-/// fading room and the Slicer's branches leave Playback mode bit for bit as it was.
+/// With Polyphony 4 nothing is stolen: pinned on master `82d3243e`, before steals faded in
+/// Playback mode (that code rendered Playback bit for bit as the Sampler before slice
+/// playback existed, `0cb842e3`), so the fading steals change nothing a steal-free render plays.
 #[test]
-fn playback_mode_renders_bit_for_bit_as_before_slice_playback() {
+fn playback_mode_without_a_steal_renders_bit_for_bit_as_before_slice_playback() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let hash = |interpolation, keys| {
+        let plugin = playback_sampler(interpolation);
+        plugin.flush_values(&[(PARAM_POLYPHONY, 4.0)]);
+        playback_render_hash(&plugin, keys)
+    };
+    assert_eq!(hash(1.0, [60, 55, 48, 57]), 0xe192_efed_d606_85dd);
+    assert_eq!(hash(2.0, [60, 67, 72, 84]), 0xb0d5_bebe_30b3_d7d0);
+    assert_eq!(hash(0.0, [60, 64, 71, 50]), 0x9385_e19f_e405_25cc);
+}
+
+/// At Polyphony 3 the fourth key steals the first: re-pinned when a steal began to fade in
+/// Playback mode too.
+#[test]
+fn playback_mode_with_a_steal_renders_as_pinned() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let cubic = playback_hash(1.0, [60, 55, 48, 57]);
     let sinc = playback_hash(2.0, [60, 67, 72, 84]);
     let none = playback_hash(0.0, [60, 64, 71, 50]);
-    assert_eq!(cubic, 0xc8b7_dd91_8fc9_cdbc);
-    assert_eq!(sinc, 0x58db_36e1_618a_540e);
-    assert_eq!(none, 0x4fe9_7a78_9b00_4b0b);
+    assert_eq!(cubic, 0x852a_e9af_eaf3_e8f6);
+    assert_eq!(sinc, 0x3a86_1e2f_7f47_b944);
+    assert_eq!(none, 0x3ea4_976f_cabd_8579);
 }
 
 /// The first slice's key in every table here.

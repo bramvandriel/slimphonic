@@ -8,8 +8,13 @@ use clap_test_host::TimedEvent::{Midi, Off, On};
 /// Every layer here is a constant at `level` for a second, so the output's
 /// level names the layer that played.
 fn dc_wav(dir: &std::path::Path, level: f32) -> String {
-    let path = dir.join(format!("dc_{}.wav", (level * 1000.0).round()));
-    let value = (level * i16::MAX as f32).round() as i16;
+    let name = format!("dc_{}.wav", (level * 1000.0).round());
+    shaped_wav(dir, &name, |_| level)
+}
+
+/// A second of mono 16-bit PCM at 48 kHz, `value_at(frame)` each frame.
+fn shaped_wav(dir: &std::path::Path, name: &str, value_at: impl Fn(u32) -> f32) -> String {
+    let path = dir.join(name);
     let frames = 48_000u32;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");
@@ -24,7 +29,8 @@ fn dc_wav(dir: &std::path::Path, level: f32) -> String {
     bytes.extend_from_slice(&16u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&(frames * 2).to_le_bytes());
-    for _ in 0..frames {
+    for i in 0..frames {
+        let value = (value_at(i) * i16::MAX as f32).round() as i16;
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     std::fs::write(&path, bytes).unwrap();
@@ -590,6 +596,45 @@ fn note_polyphony_fades_the_oldest_hits_of_the_pad() {
     level_a_block_later(&limited2, 36);
     // A third hit (A again) over a limit of 2: the first faded, the second rings.
     assert!(close(level_a_block_later(&limited2, 36), 0.4));
+}
+
+/// Four hits ringing on one pad (its pool's polyphony), then two more on one frame: the two
+/// oldest fade out over the pool's steal fade where a cut would drop their 0.5 in one step. The
+/// sample's silent head keeps the new hits quiet while the old ones fade.
+#[test]
+fn a_burst_past_a_pads_polyphony_fades_the_stolen_hits() {
+    const HEAD: u32 = 1_000;
+    const STOP: usize = 8 * 256;
+    let dir = temp_dir("steal_burst");
+    let wav = shaped_wav(&dir, "late_dc.wav", |i| if i < HEAD { 0.0 } else { 0.25 });
+    let plugin = kit();
+    load(&plugin, 0, &[layer(&wav)]);
+    let mut out = Vec::new();
+    for block in 0..12 {
+        let events: &[_] = match block {
+            0..=3 => &[On(0, 36, 1.0)],
+            8 => &[On(0, 36, 1.0), On(0, 36, 1.0)],
+            _ => &[],
+        };
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process_timed(None, &mut l, &mut r, events);
+        out.extend_from_slice(&l);
+    }
+    assert!(
+        close(out[STOP - 1], 1.0),
+        "four hits ring: {}",
+        out[STOP - 1]
+    );
+    let fade = (resampling::STEAL_FADE_SECS * 48_000.0).round() as usize;
+    let cut = 0.5;
+    let step = (out[STOP - 100..STOP + HEAD as usize - 100].windows(2))
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        step <= cut / fade as f32 * 1.01,
+        "a step of {step}, a cut's {cut}"
+    );
+    assert!(close(out[STOP + fade + 10], 0.5), "two faded, two ring");
 }
 
 #[test]

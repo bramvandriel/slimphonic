@@ -617,7 +617,7 @@ pub struct Voice {
     kt: Option<keep_tempo::KeepTempoVoice>,
     /// Where the voice stops before the source does (a slice's end); `None` plays on.
     end: Option<VoiceEnd>,
-    /// Whether a block has rendered it: a fading steal removes a voice nobody heard yet
+    /// Whether a block has rendered it: a steal removes a voice nobody heard yet
     /// outright, since cutting nothing is silent and keeps its room for the new voice.
     heard: bool,
 }
@@ -738,7 +738,7 @@ impl Voice {
     }
 
     /// Whether the voice is on its way out: a fade-out, or the fade before its end. What a
-    /// fading steal and its limit do not count.
+    /// steal and its limit do not count.
     fn is_ending(&self) -> bool {
         self.is_fading_out()
             || self
@@ -1018,16 +1018,21 @@ pub struct VoiceSpan {
     pub tune: f32,
 }
 
-/// Fixed-capacity polyphony with oldest-voice stealing.
+/// How long a steal or a lowered limit fades a voice out: short enough that the stolen voice
+/// is gone at once to the ear, long enough that it does not click.
+pub const STEAL_FADE_SECS: f32 = 0.002;
+
+/// Fixed-capacity polyphony with oldest-voice stealing. A steal fades the stolen voice out over
+/// [`STEAL_FADE_SECS`], in storage for twice the polyphony: at most the active limit sounds,
+/// and the fading voices add to that only for their fade's length. Storage still fills when
+/// more than the limit's worth of heard voices are stolen within one fade; then the oldest
+/// fading voice is cut (the fallback, see `make_room`).
 pub struct VoicePool {
     voices: Vec<Voice>,
     /// How many voices may sound at once.
     capacity: usize,
     /// The highest `capacity` may go: the polyphony the pool was built for.
     limit_max: usize,
-    /// Output frames a steal or a lowered limit fades a voice over; `None` cuts, as a pool
-    /// always did.
-    fading_steals: Option<usize>,
     sample_rate: f32,
     next_age: u64,
     sinc_bank: Option<Arc<SincBank>>,
@@ -1036,44 +1041,17 @@ pub struct VoicePool {
 }
 
 impl VoicePool {
+    /// A pool for `capacity` sounding voices, with room for as many fading ones.
     pub fn new(capacity: usize, sample_rate: f32) -> Self {
-        Self::with_storage(capacity, capacity, sample_rate)
-    }
-
-    /// A pool for `capacity` sounding voices with the storage for as many fading ones, so a
-    /// fading steal (see [`Self::set_fading_steals`]) has room and never cuts: at most the
-    /// active limit sounds, and the fading voices add to that only for their fade's length.
-    /// Storage still fills when more than the limit's worth of heard voices are stolen within
-    /// one fade; then the oldest fading voice is cut (the fallback, see `make_room`).
-    pub fn with_fading_room(capacity: usize, sample_rate: f32) -> Self {
-        Self::with_storage(capacity, capacity.saturating_mul(2), sample_rate)
-    }
-
-    fn with_storage(capacity: usize, storage: usize, sample_rate: f32) -> Self {
-        let voices = Vec::with_capacity(storage);
-        // A plain pool may go up to all of its storage, as it always could.
-        let limit_max = if storage == capacity {
-            voices.capacity()
-        } else {
-            capacity
-        };
         Self {
-            voices,
+            voices: Vec::with_capacity(capacity.saturating_mul(2)),
             capacity,
-            limit_max,
-            fading_steals: None,
+            limit_max: capacity,
             sample_rate,
             next_age: 0,
             sinc_bank: None,
             kt: None,
         }
-    }
-
-    /// Whether a steal on a full pool and a lowered limit fade the oldest sounding voice over
-    /// `frames` output frames (`Some`) or cut the oldest voice (`None`, the default). A field
-    /// write, so a plugin may set it at any block start.
-    pub fn set_fading_steals(&mut self, frames: Option<usize>) {
-        self.fading_steals = frames;
     }
 
     /// The precomputed kernels Sinc voices read; without one they compute the kernel per
@@ -1101,23 +1079,19 @@ impl VoicePool {
 
     /// Caps how many voices may sound at once, up to the capacity the pool
     /// was built with (so it never reallocates). Voices past the new limit
-    /// are stopped, oldest first: cut, or with fading steals faded (only the
-    /// voices not already fading count then).
+    /// fade out, oldest first; only the voices not already fading count.
     pub fn set_active_limit(&mut self, limit: usize) {
         self.capacity = limit.clamp(1, self.limit_max.max(1));
-        match self.fading_steals {
-            None => {
-                while self.voices.len() > self.capacity {
-                    self.steal_oldest();
-                }
-            }
-            Some(frames) => {
-                // Each pass fades or removes one sounding voice: bounded by the storage.
-                while self.sounding_count() > self.capacity {
-                    self.fade_oldest_sounding(frames);
-                }
-            }
+        let frames = self.steal_fade_frames();
+        // Each pass fades or removes one sounding voice: bounded by the storage.
+        while self.sounding_count() > self.capacity {
+            self.fade_oldest_sounding(frames);
         }
+    }
+
+    /// [`STEAL_FADE_SECS`] in output frames at the pool's rate.
+    fn steal_fade_frames(&self) -> usize {
+        (STEAL_FADE_SECS * self.sample_rate).round().max(1.0) as usize
     }
 
     /// The voices not on their way out.
@@ -1146,18 +1120,12 @@ impl VoicePool {
     /// Makes room for one more voice. Each step is one pass over the voices, so a block of
     /// many note-ons costs O(voices) per note-on.
     fn make_room(&mut self) {
-        let Some(frames) = self.fading_steals else {
-            if self.voices.len() >= self.capacity {
-                self.steal_oldest();
-            }
-            return;
-        };
         if self.sounding_count() >= self.capacity {
-            self.fade_oldest_sounding(frames);
+            self.fade_oldest_sounding(self.steal_fade_frames());
         }
-        // The fallback when the storage is full anyway (a pool without fading room, or more
-        // than the limit's worth of heard voices stolen within one fade): the oldest fading
-        // voice is cut, the furthest down its fade; if none fades, the oldest.
+        // The fallback when the storage is full anyway (more than the limit's worth of heard
+        // voices stolen within one fade): the oldest fading voice is cut, the furthest down its
+        // fade; if none fades, the oldest.
         if self.voices.len() >= self.voices.capacity() && !self.steal_oldest_where(Voice::is_ending)
         {
             self.steal_oldest();
@@ -1227,7 +1195,7 @@ impl VoicePool {
             .map(|v| (v.playhead(), v.release_started_at()))
     }
 
-    /// Triggers a new voice, stealing the oldest (a hard cut) when full.
+    /// Triggers a new voice, fading out the oldest sounding one when full.
     /// `gain` is a fixed linear multiplier, typically the velocity.
     pub fn note_on(
         &mut self,
