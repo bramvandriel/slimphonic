@@ -301,6 +301,8 @@ impl LoadedClip {
 pub(crate) struct DragCopy {
     pub(crate) copy: (ClipKind, u64),
     selection_before: crate::selection::IdSelection<SelectedClipInstance>,
+    /// The history before the press made the copy: a copy let go nowhere is retracted to it.
+    mark: crate::app_state::UndoMark,
 }
 
 /// A cloned placement of any kind, awaiting `finish_duplicate_clip_instance`.
@@ -1155,6 +1157,7 @@ impl SlimphonicApp {
         let first = members.remove(pos);
         members.insert(0, first);
         let selection_before = self.clip_selection.clone();
+        let mark = self.undo_mark();
         let copies = self.as_one_undo_step(|app| {
             let mut copies = Vec::new();
             for (owner, sel) in members {
@@ -1174,6 +1177,7 @@ impl SlimphonicApp {
         self.duplicating_instance = Some(DragCopy {
             copy: (pressed_copy.kind, pressed_copy.instance_id),
             selection_before,
+            mark,
         });
         // The pressed copy last: it is the focus.
         let mut ordered = copies;
@@ -1527,6 +1531,7 @@ impl SlimphonicApp {
         self.duplicating_instance = Some(DragCopy {
             copy: (kind, new_id),
             selection_before: self.clip_selection.clone(),
+            mark: self.undo_mark(),
         });
         match copy {
             ClipInstanceCopy::Midi(dup) => self.finish_duplicate_midi_instance(
@@ -1552,13 +1557,13 @@ impl SlimphonicApp {
         self.cancel_unlanded_duplicate();
     }
 
-    /// A Ctrl+drag's copy let go where nothing takes it: its press's undo step is rolled back,
+    /// A Ctrl+drag's copy let go where nothing takes it: its press's undo step is retracted,
     /// every copy of a set with it, and the selection the press replaced comes back.
     fn cancel_unlanded_duplicate(&mut self) {
         let Some(drag) = self.duplicating_instance.take() else {
             return;
         };
-        self.roll_back_last_undo_step();
+        self.retract_to(drag.mark);
         self.clip_selection = drag.selection_before;
     }
 

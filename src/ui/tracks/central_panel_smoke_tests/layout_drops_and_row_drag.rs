@@ -602,6 +602,8 @@ fn a_ctrl_dragged_placed_clip_released_in_the_empty_lanes_takes_its_copy_back() 
         let mut rig = PlacedClipsRig::new();
         let before = rig.clips();
         let tracks = rig.app.tracks.len();
+        rig.app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
+        rig.app.mark_saved();
         let undo_depth = rig.app.undo.undo_stack.len();
         let ids = rig.ids_handed_out();
         let lit = rig.drag_below(row, egui::Modifiers::COMMAND);
@@ -617,6 +619,10 @@ fn a_ctrl_dragged_placed_clip_released_in_the_empty_lanes_takes_its_copy_back() 
         assert_eq!(rig.app.undo.undo_stack.len(), undo_depth, "{kind:?}");
         assert!(rig.app.undo.redo_stack.is_empty(), "{kind:?}");
         assert!(rig.app.duplicating_instance.is_none(), "{kind:?}");
+        assert!(
+            !rig.app.has_unsaved_work(),
+            "{kind:?}: the project is as saved"
+        );
     }
 }
 
@@ -633,6 +639,8 @@ fn a_ctrl_dragged_set_released_in_the_empty_lanes_takes_every_copy_back() {
         })
         .collect();
     rig.app.clip_selection.replace(set.clone());
+    rig.app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
+    rig.app.mark_saved();
     let undo_depth = rig.app.undo.undo_stack.len();
     let ids = rig.ids_handed_out();
     rig.drag_below(0, egui::Modifiers::COMMAND);
@@ -640,6 +648,7 @@ fn a_ctrl_dragged_set_released_in_the_empty_lanes_takes_every_copy_back() {
     assert_eq!(rig.clips(), before, "both copies gone");
     assert_eq!(rig.app.undo.undo_stack.len(), undo_depth);
     assert!(rig.app.undo.redo_stack.is_empty());
+    assert!(!rig.app.has_unsaved_work(), "the project is as saved");
     let selected: Vec<_> = rig.app.clip_selection.iter().copied().collect();
     assert_eq!(selected, set);
 }

@@ -409,8 +409,8 @@ pub(crate) struct ExportPass {
     abort: Option<String>,
     /// The pass's length, set when it ends.
     pub(crate) secs: u64,
-    /// The undo history's depth before the pass made any take track.
-    undo_depth: usize,
+    /// The undo history before the pass made any take track.
+    undo_mark: crate::app_state::UndoMark,
 }
 
 enum PassPhase {
@@ -454,7 +454,7 @@ impl SlimphonicApp {
         };
         let stop_beat = map.beat_at(map.seconds_at(end_beats) + tail);
         let mut takes = Vec::new();
-        let undo_depth = self.undo.undo_stack.len();
+        let undo_mark = self.undo_mark();
         for &bus in live {
             let created = self.take_track_idx(bus).is_none();
             let Some(track_id) = self.ensure_child_track(bus) else {
@@ -485,7 +485,7 @@ impl SlimphonicApp {
             phase: PassPhase::Connecting(std::time::Instant::now()),
             abort: None,
             secs: 0,
-            undo_depth,
+            undo_mark,
         })
     }
 
@@ -648,7 +648,7 @@ impl SlimphonicApp {
             }
         }
         // The steps that made and removed the tracks go too: the history is as it was found.
-        while made_tracks && self.undo.undo_stack.len() > pass.undo_depth {
+        while made_tracks && self.made_step_since(pass.undo_mark) {
             self.cancel_pending_undo();
         }
     }

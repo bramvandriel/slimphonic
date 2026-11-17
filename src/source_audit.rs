@@ -659,3 +659,36 @@ fn the_file_kind_audit_flags_a_planted_list() {
         ["ui/new_picker.rs:3", "ui/new_picker.rs:9"]
     );
 }
+
+/// Every production line outside `app_undo.rs` that reads the undo stack's length, as
+/// `path:line`: the length stops moving once the history is full (50 steps).
+fn undo_length_reads(files: &[(String, String)]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (path, source) in files.iter().filter(|(path, _)| path != "app_undo.rs") {
+        for (n, line) in production_lines(source) {
+            if line.contains("undo_stack.len()") {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn whether_a_step_was_made_is_asked_through_an_undo_mark() {
+    let hits = undo_length_reads(&production_files());
+    assert!(
+        hits.is_empty(),
+        "take app.undo_mark() and ask made_step_since or retract_to: {hits:?}"
+    );
+}
+
+#[test]
+fn the_undo_length_audit_flags_a_planted_read() {
+    let planted = "fn f(app: &App) -> usize {\n    app.undo.undo_stack.len()\n}\n";
+    let files = [
+        ("ui/new_drop.rs".to_string(), planted.to_string()),
+        ("app_undo.rs".to_string(), planted.to_string()),
+    ];
+    assert_eq!(undo_length_reads(&files), ["ui/new_drop.rs:2"]);
+}

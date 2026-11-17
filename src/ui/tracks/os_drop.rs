@@ -14,7 +14,7 @@ impl SlimphonicApp {
         if files.is_empty() {
             return;
         }
-        let base = self.undo.undo_stack.len();
+        let mark = self.undo_mark();
         // A frozen track takes no new clip: the drop goes to a new track instead.
         let focus = self
             .focus_track_idx()
@@ -32,7 +32,7 @@ impl SlimphonicApp {
         let mut skipped = Vec::new();
         for path in files {
             // Once a file has made the undo step, the rest join it.
-            let joined = self.undo.undo_stack.len() > base;
+            let joined = self.made_step_since(mark);
             let mut land = |app: &mut Self| match FileKind::of(&path) {
                 FileKind::Audio => app.land_dropped_audio(&path, start, &mut audio_at),
                 FileKind::Midi => app.land_dropped_midi(&path, start, &mut midi_at),

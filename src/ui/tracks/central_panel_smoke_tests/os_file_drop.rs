@@ -154,6 +154,30 @@ fn three_dropped_files_are_one_undo_step() {
     }
 }
 
+/// With 50 steps the history drops its oldest as the drop's step is made: the files still
+/// join that one step.
+#[test]
+fn three_dropped_files_are_one_undo_step_in_a_full_history() {
+    let a = temp_wav("os_drop_full_a", 44100, 4410);
+    let b = temp_wav("os_drop_full_b", 44100, 4410);
+    let mid = temp_midi_file("os_drop_full");
+    let mut app = app();
+    let idx = app.add_track(InstrumentKind::Sample);
+    app.focus_track(idx);
+    for _ in 0..50 {
+        app.push_app_undo();
+    }
+    drop_files(&mut app, &[&a, &b, &mid]);
+    assert_eq!(app.tracks.len(), 2);
+    assert_eq!(app.tracks[idx].sample_instances.len(), 2);
+    app.undo();
+    assert_eq!(app.tracks.len(), 1, "one undo takes the whole drop back");
+    assert!(app.tracks[idx].sample_instances.is_empty());
+    for p in [a, b, mid] {
+        std::fs::remove_file(p).ok();
+    }
+}
+
 #[test]
 fn a_dropped_wav_skips_a_frozen_selected_track_and_makes_a_new_one() {
     let path = temp_wav("os_drop_frozen", 44100, 4410);

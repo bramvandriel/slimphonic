@@ -52,5 +52,5 @@ pub(crate) use takes::Takes;
 pub(crate) use tempo_row::TempoRowState;
 pub(crate) use track_view::TrackView;
 pub(crate) use tracks_view::TracksView;
-pub(crate) use undo_state::UndoState;
+pub(crate) use undo_state::{UndoMark, UndoState};
 pub(crate) use written_files::WrittenFiles;

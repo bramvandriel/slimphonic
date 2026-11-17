@@ -132,6 +132,9 @@ pub(crate) struct AppSnapshot {
     /// The edit revision before this checkpoint's own bump, so a cancelled step can put
     /// it back (`cancel_pending_undo`); set when it is pushed.
     revision: u64,
+    /// The step's number in the order steps were made (`UndoState::serial`); set when it is
+    /// pushed onto the undo stack.
+    serial: u64,
     tracks: Vec<TrackSnap>,
     midi_library: Vec<midi_clip::MidiClip>,
     sample_library: Vec<SampleLibraryClip>,
@@ -464,6 +467,7 @@ impl SlimphonicApp {
     pub(crate) fn snapshot_tracks(&self) -> AppSnapshot {
         AppSnapshot {
             revision: 0,
+            serial: 0,
             tracks: self
                 .tracks
                 .iter()
@@ -743,11 +747,64 @@ impl SlimphonicApp {
         let mut snapshot = snapshot;
         snapshot.revision = crate::edit_history::edit_revision();
         crate::edit_history::note_edit();
-        self.undo.undo_stack.push(snapshot);
+        self.push_numbered(snapshot);
         if self.undo.undo_stack.len() > 50 {
             self.undo.undo_stack.remove(0);
         }
         self.undo.redo_stack.clear();
+    }
+
+    /// Puts `snapshot` on top of the undo stack as the newest step.
+    fn push_numbered(&mut self, mut snapshot: AppSnapshot) {
+        self.undo.serial += 1;
+        snapshot.serial = self.undo.serial;
+        self.undo.undo_stack.push(snapshot);
+    }
+
+    /// Where the history stands now, to ask later whether a step was made since
+    /// (`made_step_since`) or to take those steps back (`retract_to`).
+    pub(crate) fn undo_mark(&self) -> crate::app_state::UndoMark {
+        crate::app_state::UndoMark {
+            serial: self.undo.serial,
+            revision: crate::edit_history::edit_revision(),
+        }
+    }
+
+    /// Whether the step on top was made after `mark` (one undone again says no).
+    pub(crate) fn made_step_since(&self, mark: crate::app_state::UndoMark) -> bool {
+        self.undo
+            .undo_stack
+            .last()
+            .is_some_and(|step| step.serial > mark.serial)
+    }
+
+    /// Takes the steps made since `mark` back as if they were never made: the state before
+    /// them restored, nothing to redo, the edit revision back at the mark's. For an action
+    /// that turned out to do nothing (a drop that placed nothing, a Ctrl+drag's copy let go
+    /// where nothing takes it). A write since the mark holds the retracted state: the
+    /// retraction is then an edit of its own, as winding back would let a later edit reach the
+    /// written number.
+    pub(crate) fn retract_to(&mut self, mark: crate::app_state::UndoMark) {
+        let mut oldest = None;
+        while self.made_step_since(mark) {
+            oldest = self.undo.undo_stack.pop();
+        }
+        let Some(snapshot) = oldest else {
+            return;
+        };
+        let mut current = self.snapshot_tracks();
+        self.restore_snapshot(snapshot, &mut current);
+        self.refresh_bus_children();
+        let autosave = &self.save.autosave;
+        let written_since = [autosave.last_full, autosave.last_model]
+            .into_iter()
+            .flatten()
+            .any(|(revision, _)| revision > mark.revision);
+        if written_since {
+            crate::edit_history::note_edit();
+        } else {
+            crate::edit_history::wind_back(mark.revision);
+        }
     }
 
     /// A reorder drag on chain `chain` ended with the slots in a new order:
@@ -887,27 +944,13 @@ impl SlimphonicApp {
         }
     }
 
-    /// Takes the step on top back as if it was never made: the state before it restored, no
-    /// redo entry, the edit counter put back where it can be. For a gesture whose press
-    /// checkpointed and changed something, then ended with no effect.
-    pub(crate) fn roll_back_last_undo_step(&mut self) {
-        let Some(snapshot) = self.undo.undo_stack.pop() else {
-            return;
-        };
-        let revision = snapshot.revision;
-        let mut current = self.snapshot_tracks();
-        self.restore_snapshot(snapshot, &mut current);
-        self.refresh_bus_children();
-        crate::edit_history::retract_edit(revision);
-    }
-
     /// Runs `f` as a single undo step: one checkpoint first, and every
     /// `push_app_undo` (or `cancel_pending_undo`) inside it does nothing.
     /// For a gesture built from several actions that each checkpoint on
     /// their own, like creating a track and placing a clip on it.
     pub(crate) fn as_one_undo_step<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         self.push_app_undo();
-        self.within_last_undo_step(f)
+        self.grouped(f)
     }
 
     /// One frame of a gesture as an undo step: `Instant` and `Begin` run `checkpoint`, which
@@ -939,6 +982,12 @@ impl SlimphonicApp {
     /// its drop).
     pub(crate) fn within_last_undo_step<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         crate::edit_history::note_edit();
+        self.grouped(f)
+    }
+
+    /// Runs `f` with every checkpoint inside it folded into the step on top; the edit it is
+    /// was noted by the caller (the step's push, or `within_last_undo_step`).
+    fn grouped<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         self.undo.group_depth += 1;
         let result = f(self);
         self.undo.group_depth -= 1;
@@ -1550,7 +1599,7 @@ impl SlimphonicApp {
             // The restored links are read by this frame's gates, before the per-frame pass.
             self.refresh_bus_children();
             crate::edit_history::note_edit();
-            self.undo.undo_stack.push(current);
+            self.push_numbered(current);
             self.pending_track_removal.clear();
         }
     }
@@ -2425,6 +2474,34 @@ mod unsaved_rule_tests {
         a.undo();
         a.undo();
         assert!(a.has_unsaved_work());
+    }
+
+    #[test]
+    fn a_retracted_group_leaves_a_saved_project_saved() {
+        let mut a = app();
+        let mark = a.undo_mark();
+        a.as_one_undo_step(|a| a.push_app_undo());
+        assert!(a.made_step_since(mark));
+        assert!(a.has_unsaved_work());
+        a.retract_to(mark);
+        assert!(!a.made_step_since(mark));
+        assert!(!a.has_unsaved_work());
+        assert!(a.undo.redo_stack.is_empty());
+    }
+
+    #[test]
+    fn a_step_written_before_its_retraction_never_reads_as_saved_again() {
+        let mut a = app();
+        let mark = a.undo_mark();
+        a.push_app_undo();
+        a.mark_saved();
+        a.retract_to(mark);
+        assert!(a.has_unsaved_work(), "the disk holds the retracted step");
+        a.push_app_undo();
+        assert!(
+            a.has_unsaved_work(),
+            "the next edit does not reach the written number"
+        );
     }
 
     #[test]

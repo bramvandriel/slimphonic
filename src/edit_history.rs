@@ -117,6 +117,12 @@ pub(crate) fn retract_edit(revision: u64) {
     });
 }
 
+/// Puts the counter back to `revision` exactly, for steps taken back as if never made
+/// (`SlimphonicApp::retract_to`).
+pub(crate) fn wind_back(revision: u64) {
+    REVISION.with(|r| r.set(revision));
+}
+
 /// Snapshots kept per history; older ones fall off the front.
 const MAX_DEPTH: usize = 50;
 

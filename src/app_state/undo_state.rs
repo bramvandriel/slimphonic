@@ -19,6 +19,17 @@ pub(crate) struct UndoState {
     /// The edit revision the open gesture's last frame left (`gesture_step`): a `Continue`
     /// folds into the step on top only while nothing else has moved the revision since.
     pub(crate) gesture: Option<u64>,
+    /// The serial the newest step was given; steps are numbered as they are made.
+    pub(crate) serial: u64,
+}
+
+/// Where the history stood at one moment (`SlimphonicApp::undo_mark`): the newest step's
+/// serial and the edit revision. Unlike the stack's length it still tells, once the history is
+/// full and drops its oldest step, whether a step was made since.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UndoMark {
+    pub(crate) serial: u64,
+    pub(crate) revision: u64,
 }
 
 impl UndoState {

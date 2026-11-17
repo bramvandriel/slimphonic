@@ -44,6 +44,7 @@ Guards that can trip a change: `docs/guards.md`.
 
 ## Code
 
+- Ask whether an action made an undo step, or take its steps back when it turned out to do nothing: `let mark = app.undo_mark()`, then `made_step_since(mark)` / `retract_to(mark)` (`src/app_undo.rs`), never the stack's length.
 - Delay a dry path by the plugin's latency: `waveshaping::LatencyDelay` (`crates/waveshaping`, fixed at the offline length); for a short, changing delay the Saturation's `AlignDelay` (`plugins/slimphonic_saturation/src/dsp.rs`).
 - What kind of file is this: `FileKind::of(path)` (`src/file_kind.rs`); list a kind's extensions: `FileKind::extensions`; a plugin's preset file: `presets::is_preset_file`.
 - Start an external program: only through `web_catalog::tools` (`web_catalog/tools.rs`).

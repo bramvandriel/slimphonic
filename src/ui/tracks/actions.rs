@@ -1129,7 +1129,7 @@ impl SlimphonicApp {
                 return;
             }
         }
-        let undo_depth = self.undo.undo_stack.len();
+        let mark = self.undo_mark();
         let create_and_drop = |app: &mut Self| {
             let idx = match (drop, &payload) {
                 (NewTrackDrop::Instrument, DragPayload::Plugin(plugin))
@@ -1166,10 +1166,9 @@ impl SlimphonicApp {
             })
         };
         let placed = self.as_one_undo_step(create_and_drop);
-        // Nothing placed: undo the new track too, keeping the reason.
-        if !placed && self.undo.undo_stack.len() > undo_depth {
-            self.undo();
-            self.undo.redo_stack.pop();
+        // Nothing placed: the new track goes too, the reason stays on the Status bar.
+        if !placed {
+            self.retract_to(mark);
         }
     }
 }
@@ -1734,6 +1733,36 @@ pub(super) mod drop_below_tracks_tests {
                 assert_eq!(app.undo.undo_stack.len(), undo_depth, "{kind:?} {drop:?}");
                 assert_eq!(placement_of(&app, source, kind, id), before, "{kind:?}");
             }
+        }
+    }
+
+    /// A drop that places nothing takes its new track back whatever the history's length, and
+    /// a saved project stays saved. At 50 steps the oldest fell off as the drop's step was
+    /// made and stays lost.
+    #[test]
+    fn a_failed_drop_below_the_tracks_leaves_nothing_with_a_short_or_a_full_history() {
+        for steps in [0, 50] {
+            let mut app = app();
+            app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
+            for _ in 0..steps {
+                app.push_app_undo();
+            }
+            app.mark_saved();
+            let undo_depth = app.undo.undo_stack.len();
+            app.drop_below_tracks(
+                NewTrackDrop::SamplesTrackWithClip,
+                DragPayload::Wav("/nonexistent/slimphonic_missing.wav".into()),
+                0.0,
+                true,
+            );
+            assert!(app.tracks.is_empty(), "{steps} steps");
+            assert_eq!(
+                app.undo.undo_stack.len(),
+                undo_depth.min(49),
+                "{steps} steps"
+            );
+            assert!(app.undo.redo_stack.is_empty(), "{steps} steps");
+            assert!(!app.has_unsaved_work(), "{steps} steps: still saved");
         }
     }
 

@@ -2177,6 +2177,39 @@ fn the_real_time_pass_leaves_the_project_unchanged() {
     });
 }
 
+/// With 50 steps in the history, where every step the pass makes drops the oldest, the take
+/// track the pass made for a bare Input Bus still leaves no step behind.
+#[test]
+fn the_real_time_pass_leaves_no_step_in_a_full_history() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export full history", vec![sine_m4()]);
+        let _files = TakeFiles(rig.tag.clone());
+        let out = OutDir(export_out("full_history"));
+        rig.export_setup(&out.0);
+        let bare = rig.add_input_bus("m4", 0);
+        rig.app.export_dialog = None;
+        rig.app.open_export_dialog();
+        let dlg = rig.app.export_dialog.as_mut().unwrap();
+        dlg.choices.lit = [true, false, false, false];
+        dlg.choices.tail = crate::audio::TailMode::Cut;
+        dlg.choices.high_quality = false;
+        dlg.choices.folder = Some(out.0.clone());
+        dlg.choices.name = "full".to_string();
+        for _ in 0..50 {
+            rig.app.push_app_undo();
+        }
+        let tracks = rig.app.tracks.len();
+        let _ = rig.run_export();
+        assert!(rig.app.take_track_idx(bare).is_none());
+        rig.app.undo();
+        assert!(
+            rig.app.take_track_idx(bare).is_none(),
+            "no undo brings the pass's take track back"
+        );
+        assert_eq!(rig.app.tracks.len(), tracks);
+    });
+}
+
 #[test]
 fn the_export_pass_still_forces_silence() {
     crate::settings::with_temp_config_home(|| {
