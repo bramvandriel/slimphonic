@@ -3,74 +3,17 @@
 
 use super::*;
 
-// clap.state: magic + version + every param's f64 in id order + per pad
-// its own name, its layer count and each layer's path and rules
-// (`LayerRules::to_bytes`) + the 128 controllers' starting values. Strings
-// and byte runs are a u32 length + bytes, empty = none. Every path goes
-// through the host's `com.slimphonic.state-paths` both ways (as is without
-// it), so a project can hold the samples. Version 7 had one sample path
-// then the name per pad and no controllers; versions 2-6 had two switches
-// per pad where 7 has the Mode (`params_from_older_state` maps them);
-// version 2 had no names either.
+// clap.state: magic + version + every param's f64 in id order + the pad
+// count + per pad its key, its own name, its layer count and each layer's
+// path and rules (`LayerRules::to_bytes`) + the 128 controllers' starting
+// values. Strings and byte runs are a u32 length + bytes, empty = none.
+// Every path goes through the host's `com.slimphonic.state-paths` both
+// ways (as is without it), so a project can hold the samples. Any other
+// version is refused.
 
 pub(crate) const STATE_MAGIC: u32 = 0x444B_5453; // "STKD" little-endian, a
                                                  // recognizable, unlikely-to-collide tag
 pub(crate) const STATE_VERSION: u32 = 8;
-pub(crate) const STATE_VERSION_ONE_SAMPLE: u32 = 7;
-pub(crate) const STATE_VERSION_WITHOUT_NAMES: u32 = 2;
-
-/// Where versions 2-6 kept what version 7 moved: each pad's "Note-Off
-/// Stops Sample" at the Mode's ids, the envelopes where they still are,
-/// then (version 5 on) each pad's Envelope switch, then (version 6)
-/// Transients.
-pub(crate) const OLD_NOTE_OFF_STOPS_BASE_ID: u32 = MODE_BASE_ID;
-pub(crate) const OLD_ENVELOPE_SWITCH_BASE_ID: u32 = TRANSIENTS_PARAM_ID;
-pub(crate) const OLD_TRANSIENTS_PARAM_ID: u32 = OLD_ENVELOPE_SWITCH_BASE_ID + PAD_COUNT as u32;
-
-/// How many params a version 2-6 state holds, `None` for any other.
-fn older_state_param_count(version: u32) -> Option<u32> {
-    match version {
-        2 | 3 => Some(ENVELOPE_BASE_ID),
-        4 => Some(OLD_ENVELOPE_SWITCH_BASE_ID),
-        5 => Some(OLD_TRANSIENTS_PARAM_ID),
-        6 => Some(OLD_TRANSIENTS_PARAM_ID + 1),
-        _ => None,
-    }
-}
-
-/// Every param's value, in id order, from a version 2-6 state's `old`
-/// values: the shared ids as saved, the rest at their defaults, and each
-/// pad's Mode from its two switches: Gate for "Note-off stops sample"
-/// (which cut at once), Envelope for that with the Envelope switch on too,
-/// else Run (an Envelope switch alone shaped a one-shot, which Run plays
-/// without the shape).
-fn params_from_older_state(old: &[f64]) -> Vec<f64> {
-    let on = |id: u32| old.get(id as usize).is_some_and(|&v| v >= 0.5);
-    (0..TOTAL_PARAM_COUNT)
-        .map(|id| {
-            if let Some(pad) = mode_param(id) {
-                let pad = pad as u32;
-                let mode = match (
-                    on(OLD_NOTE_OFF_STOPS_BASE_ID + pad),
-                    on(OLD_ENVELOPE_SWITCH_BASE_ID + pad),
-                ) {
-                    (false, _) => PadMode::Run,
-                    (true, false) => PadMode::Gate,
-                    (true, true) => PadMode::Envelope,
-                };
-                return mode.value() as f64;
-            }
-            let saved_at = if id == TRANSIENTS_PARAM_ID {
-                OLD_TRANSIENTS_PARAM_ID
-            } else {
-                id
-            };
-            old.get(saved_at as usize)
-                .copied()
-                .unwrap_or_else(|| param_spec(id).map_or(0.0, |spec| spec.default))
-        })
-        .collect()
-}
 
 /// Writes `bytes` as a u32 length plus the bytes (a string as UTF-8).
 ///
@@ -102,15 +45,12 @@ pub(crate) unsafe fn read_state_bytes(stream: *const ClapIStream) -> Option<Vec<
     stream_read_exact(stream, &mut buf).then_some(buf)
 }
 
-/// One pad's name and layers from a state of `version`: version 8's layer
-/// list, or an older one's single path as one whole-sample layer. `None`
-/// for a truncated or corrupt stream.
+/// One pad's name and layers. `None` for a truncated or corrupt stream.
 ///
 /// # Safety
 /// `stream` must be a live host stream, as for `stream_read_exact`.
 unsafe fn read_pad_state(
     stream: *const ClapIStream,
-    version: u32,
     host: *const ClapHost,
 ) -> Option<(String, Vec<LayerSpec>)> {
     let path_of = |bytes: Vec<u8>| -> Option<String> {
@@ -122,23 +62,6 @@ unsafe fn read_pad_state(
             absolute_state_path(host, &path)
         })
     };
-    if version < STATE_VERSION {
-        let path_buf = read_state_bytes(stream)?;
-        let name = if version != STATE_VERSION_WITHOUT_NAMES {
-            String::from_utf8_lossy(&read_state_bytes(stream)?).into_owned()
-        } else {
-            String::new()
-        };
-        // A path that is not UTF-8 names no file this kit can open.
-        let layers = match path_of(path_buf) {
-            Some(path) if !path.is_empty() => vec![LayerSpec {
-                path,
-                rules: LayerRules::whole_sample(),
-            }],
-            _ => Vec::new(),
-        };
-        return Some((name, layers));
-    }
     let name = String::from_utf8_lossy(&read_state_bytes(stream)?).into_owned();
     let mut count = [0u8; 4];
     if !stream_read_exact(stream, &mut count) {
@@ -287,53 +210,37 @@ unsafe fn read_state(stream: *const ClapIStream, host: *const ClapHost) -> Optio
     }
     let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
     let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-    let saved_params = match version {
-        STATE_VERSION | STATE_VERSION_ONE_SAMPLE => TOTAL_PARAM_COUNT,
-        // An unrecognized/future format: decline rather than misread it.
-        _ => older_state_param_count(version)?,
-    };
-    if magic != STATE_MAGIC {
+    // An older or unrecognized format: decline rather than misread it.
+    if magic != STATE_MAGIC || version != STATE_VERSION {
         return None;
     }
-    let mut params = Vec::with_capacity(saved_params as usize);
-    for _ in 0..saved_params {
+    let mut params = Vec::with_capacity(TOTAL_PARAM_COUNT as usize);
+    for _ in 0..TOTAL_PARAM_COUNT {
         let mut buf = [0u8; 8];
         if !stream_read_exact(stream, &mut buf) {
             return None;
         }
         params.push(f64::from_le_bytes(buf));
     }
-    if version < STATE_VERSION_ONE_SAMPLE {
-        params = params_from_older_state(&params);
+    let mut count = [0u8; 4];
+    if !stream_read_exact(stream, &mut count) {
+        return None;
     }
-    let pad_count = if version >= STATE_VERSION {
-        let mut count = [0u8; 4];
-        if !stream_read_exact(stream, &mut count) {
-            return None;
-        }
-        u32::from_le_bytes(count) as usize
-    } else {
-        PAD_COUNT
-    };
+    let pad_count = u32::from_le_bytes(count) as usize;
     if pad_count > MAX_PADS {
         return None;
     }
     let mut pads = Vec::with_capacity(pad_count);
-    for pad in 0..pad_count {
-        let key = if version >= STATE_VERSION {
-            let mut key = [0u8; 1];
-            if !stream_read_exact(stream, &mut key) {
-                return None;
-            }
-            key[0]
-        } else {
-            default_key(pad)
-        };
-        let (name, layers) = read_pad_state(stream, version, host)?;
-        pads.push((key, name, layers));
+    for _ in 0..pad_count {
+        let mut key = [0u8; 1];
+        if !stream_read_exact(stream, &mut key) {
+            return None;
+        }
+        let (name, layers) = read_pad_state(stream, host)?;
+        pads.push((key[0], name, layers));
     }
     let mut cc = [0u8; 128];
-    if version >= STATE_VERSION && !stream_read_exact(stream, &mut cc) {
+    if !stream_read_exact(stream, &mut cc) {
         return None;
     }
     Some(KitState { params, pads, cc })

@@ -464,6 +464,47 @@ fn a_sampler_state_the_plugin_refuses_keeps_its_params_and_sample() {
     });
 }
 
+/// A Drum Kit state of an older version is refused by the plugin, as the Sampler's is: one load
+/// warning, and the parameters come back by name.
+#[test]
+fn a_drum_kit_state_of_an_older_version_is_refused_and_keeps_its_params() {
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+        let dir = empty_dir("refused_drumkit_state");
+        let _cleanup = RemoveOnDrop(vec![dir.clone()]);
+        let crate::InstrumentSlot::Plugin(h) = &app.tracks[idx].slot else {
+            panic!("no plugin");
+        };
+        let warmth = crate::effects::find_control(&h.controls, "Warmth").unwrap();
+        crate::parameters::apply_user_edit(warmth, 70.0);
+        app.save_project_as(dir.clone()).expect("save");
+
+        // Every saved Drum Kit state (the project's and its versions') goes back to version 7.
+        let mut rewritten = 0;
+        for entry in walk_files(&dir) {
+            let mut bytes = std::fs::read(&entry).unwrap();
+            if bytes.len() >= 8 && bytes[..4] == 0x444b_5453u32.to_le_bytes() {
+                bytes[4..8].copy_from_slice(&7u32.to_le_bytes());
+                std::fs::write(&entry, bytes).unwrap();
+                rewritten += 1;
+            }
+        }
+        assert!(rewritten > 0, "a Drum Kit state was saved");
+
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(dir.clone()).expect("open");
+        let msg = reopened.status.text().unwrap_or_default();
+        assert_eq!(
+            msg.matches("refused its saved state").count(),
+            1,
+            "one warning: {msg:?}"
+        );
+        assert_eq!(control_value(&reopened, idx, "Warmth"), 70.0);
+    });
+}
+
 /// Every file under `dir`.
 fn walk_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();

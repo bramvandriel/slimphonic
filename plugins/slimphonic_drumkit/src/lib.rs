@@ -44,8 +44,7 @@ use sample_asset::SampleAsset;
 use state::STATE_EXT;
 #[cfg(test)]
 use state::{
-    read_state_bytes, state_load, state_save, MAX_STATE_STRING_BYTES, OLD_ENVELOPE_SWITCH_BASE_ID,
-    OLD_NOTE_OFF_STOPS_BASE_ID, OLD_TRANSIENTS_PARAM_ID, STATE_MAGIC, STATE_VERSION_ONE_SAMPLE,
+    read_state_bytes, state_load, state_save, MAX_STATE_STRING_BYTES, STATE_MAGIC, STATE_VERSION,
 };
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -2137,20 +2136,31 @@ mod handoff_tests {
             unsafe { drumkit_pad_set_name(self.ptr, pad, name.as_ptr(), name.len() as u32) }
         }
 
-        /// A full version 7 `clap.state` blob (one path per pad, which
-        /// version 8 still reads) with default params and `paths` per pad.
+        /// A full `clap.state` blob with default params and the first
+        /// pads on their default keys, unnamed, each with `paths`' file
+        /// as one whole-sample layer (none for ""), the controllers at 0.
         fn state_blob(&self, paths: &[&str; PAD_COUNT]) -> Vec<u8> {
             let defaults = new_instance(std::ptr::null());
             let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
-            bytes.extend_from_slice(&STATE_VERSION_ONE_SAMPLE.to_le_bytes());
+            bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());
             for id in 0..TOTAL_PARAM_COUNT {
                 bytes.extend_from_slice(&defaults.shared().value(id).unwrap().to_le_bytes());
             }
-            for path in paths {
-                bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
-                bytes.extend_from_slice(path.as_bytes());
+            bytes.extend_from_slice(&(PAD_COUNT as u32).to_le_bytes());
+            for (pad, path) in paths.iter().enumerate() {
+                bytes.push(default_key(pad));
                 bytes.extend_from_slice(&0u32.to_le_bytes()); // no name
+                let layers = u32::from(!path.is_empty());
+                bytes.extend_from_slice(&layers.to_le_bytes());
+                if layers > 0 {
+                    let rules = LayerRules::whole_sample().to_bytes();
+                    for part in [path.as_bytes(), &rules] {
+                        bytes.extend_from_slice(&(part.len() as u32).to_le_bytes());
+                        bytes.extend_from_slice(part);
+                    }
+                }
             }
+            bytes.extend_from_slice(&[0u8; 128]);
             bytes
         }
 
@@ -3472,66 +3482,32 @@ mod handoff_tests {
         assert_eq!(loaded.value(MODE_BASE_ID + 3), Some(2.0));
     }
 
-    /// A version 6 state (two switches per pad, Transients after them)
-    /// loads its shared params where they were, Transients from its old
-    /// place, and each pad's Mode from its switches; a version 3 state
-    /// (before envelopes) gets the envelopes' and Transients' defaults.
+    /// A state of any version but the current one (an older kit's 7, 6
+    /// or 2, or a future 9) is refused and leaves the kit untouched: the
+    /// host then reports it and restores the params by name.
     #[test]
-    fn an_older_state_maps_its_switches_to_modes() {
+    fn a_state_of_another_version_is_refused_and_changes_nothing() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        // Version 6's pads: no path and no name each.
-        let tail = &[0u8; 8 * PAD_COUNT][..];
-        let defaults = new_instance(std::ptr::null());
-        let default_of = |id: u32| defaults.shared().value(id).unwrap();
-
-        let mut old: Vec<f64> = (0..OLD_TRANSIENTS_PARAM_ID + 1)
-            .map(|id| {
-                if id < TOTAL_PARAM_COUNT {
-                    default_of(id)
-                } else {
-                    0.0
-                }
-            })
-            .collect();
-        old[(SLOTS_PER_PAD + SLOT_VOLUME_DB) as usize] = -9.0;
-        for pad in [3, 5] {
-            old[(OLD_NOTE_OFF_STOPS_BASE_ID + pad) as usize] = 1.0;
+        let plugin = Plugin::new();
+        let shared = unsafe { super::Plugin::shared_of(plugin.ptr) };
+        assert!(plugin.set_pad_name(2, "Snare"));
+        shared.set_value(SLOTS_PER_PAD + SLOT_VOLUME_DB, -9.0);
+        let before = plugin.save_state();
+        let current = plugin.state_blob(&[""; PAD_COUNT]);
+        assert!(
+            Plugin::new().state_load(&current),
+            "the current version loads"
+        );
+        for version in [2u32, 6, 7, STATE_VERSION + 1] {
+            let mut blob = current.clone();
+            blob[4..8].copy_from_slice(&version.to_le_bytes());
+            assert!(!plugin.state_load(&blob), "version {version}");
+            assert_eq!(
+                plugin.save_state(),
+                before,
+                "version {version} changed the kit"
+            );
         }
-        for pad in [3, 7] {
-            old[(OLD_ENVELOPE_SWITCH_BASE_ID + pad) as usize] = 1.0;
-        }
-        old[envelope_id(3, ENV_DECAY) as usize] = 250.0;
-        old[OLD_TRANSIENTS_PARAM_ID as usize] = 85.0;
-        let blob = |version: u32, count: u32| {
-            let mut blob = STATE_MAGIC.to_le_bytes().to_vec();
-            blob.extend_from_slice(&version.to_le_bytes());
-            for value in &old[..count as usize] {
-                blob.extend_from_slice(&value.to_le_bytes());
-            }
-            blob.extend_from_slice(tail);
-            blob
-        };
-
-        let loaded_plugin = Plugin::new();
-        let loaded = unsafe { super::Plugin::shared_of(loaded_plugin.ptr) };
-        assert!(loaded_plugin.state_load(&blob(6, OLD_TRANSIENTS_PARAM_ID + 1)));
-        let mode = |pad: u32| loaded.value(MODE_BASE_ID + pad).unwrap();
-        assert_eq!(mode(3), 2.0, "both switches: Envelope");
-        assert_eq!(mode(5), 1.0, "note-off stops alone: Gate");
-        assert_eq!(mode(7), 0.0, "the envelope alone: Run");
-        assert_eq!(mode(0), 0.0, "neither: Run");
-        assert_eq!(loaded.value(SLOTS_PER_PAD + SLOT_VOLUME_DB), Some(-9.0));
-        assert_eq!(loaded.value(envelope_id(3, ENV_DECAY)), Some(250.0));
-        assert_eq!(loaded.value(TRANSIENTS_PARAM_ID), Some(85.0));
-
-        assert!(loaded_plugin.state_load(&blob(3, ENVELOPE_BASE_ID)));
-        assert_eq!(mode(5), 1.0, "Gate");
-        assert_eq!(mode(3), 1.0, "no Envelope switch yet: Gate");
-        assert_eq!(loaded.value(SLOTS_PER_PAD + SLOT_VOLUME_DB), Some(-9.0));
-        for id in ENVELOPE_BASE_ID..TOTAL_PARAM_COUNT {
-            assert_eq!(loaded.value(id), Some(default_of(id)), "param {id}");
-        }
-        assert!(!loaded_plugin.state_load(&blob(8, 0)), "a future version");
     }
 
     /// The Mode reads and writes its names, and any value lands on a mode.
