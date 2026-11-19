@@ -62,8 +62,6 @@ pub(super) fn height_button_tooltip(step: HeightStep, state: HeightState) -> &'s
 /// half its size (it points right folded, down open).
 pub(super) const FOLD_TRIANGLE_X: f32 = 10.0;
 pub(super) const FOLD_TRIANGLE_HALF: f32 = 4.0;
-/// The folded count's left edge, from the triangle's centre.
-pub(super) const FOLD_COUNT_GAP: f32 = 7.0;
 pub(super) const FOLD_GLYPH: egui::Color32 = egui::Color32::from_gray(165);
 pub(super) const FOLD_GLYPH_HOVER: egui::Color32 = egui::Color32::from_gray(225);
 
@@ -479,21 +477,14 @@ pub(super) fn draw_row_header(
     if track.kind == crate::TrackKind::Group {
         // A Group is always top level and has no input knobs: the whole
         // strip left of its name is free.
-        draw_fold_control(ui, track, gutter.left(), gutter.union(column), true, row);
+        draw_fold_control(ui, track, gutter.left(), gutter.union(column), row);
     } else if track.kind.links_children() {
         // Its Linked Automation Tracks fold the same way. The triangle sits
         // at the Group's x, right of the one indentation bar such a track
-        // has inside a Group; the knobs' column holds the folded count
-        // only when it has no knobs.
+        // has inside a Group.
         let left = gutter.left() + FOLD_TRIANGLE_X - FOLD_TRIANGLE_HALF - 1.0;
         let strip = egui::Rect::from_x_y_ranges(left..=gutter.right(), gutter.y_range());
-        let area = if track.shows_input_knobs() {
-            strip
-        } else {
-            strip.union(column)
-        };
-        let show_count = !track.shows_input_knobs();
-        draw_fold_control(ui, track, gutter.left(), area, show_count, row);
+        draw_fold_control(ui, track, gutter.left(), strip, row);
     }
 
     draw_name_button(ui, i, track, row);
@@ -503,8 +494,7 @@ pub(super) fn draw_row_header(
 /// A header's disclosure triangle in `area`, the strip left of its name
 /// (plan 2.1, default 7): a Group's, folding its members, or a track's
 /// with Linked Automation Tracks, folding those. Pointing down while open,
-/// right while folded with the count of tracks folded away beside it
-/// (when `show_count`: not over a track's input knobs). A click folds or
+/// right while folded. A click folds or
 /// unfolds (`SlimphonicApp::toggle_fold`); a drag from it is still the
 /// row's. A track holding nothing shows nothing (the strip stays, so the
 /// name doesn't move) and takes no click.
@@ -513,7 +503,6 @@ fn draw_fold_control(
     track: &Track,
     header_left: f32,
     area: egui::Rect,
-    show_count: bool,
     row: &mut RowCtx<'_>,
 ) {
     let members = row.fold_members.get(&track.id).copied().unwrap_or(0);
@@ -554,21 +543,11 @@ fn draw_fold_control(
     } else {
         FOLD_GLYPH
     };
-    let painter = ui.painter();
-    painter.add(egui::Shape::convex_polygon(
+    ui.painter().add(egui::Shape::convex_polygon(
         fold_triangle(centre, track.folded),
         colour,
         egui::Stroke::NONE,
     ));
-    if track.folded && show_count {
-        painter.text(
-            centre + egui::vec2(FOLD_COUNT_GAP, 0.0),
-            egui::Align2::LEFT_CENTER,
-            members.to_string(),
-            egui::FontId::proportional(crate::UI_FONT_SIZE),
-            colour,
-        );
-    }
 }
 
 /// Only a Group that holds tracks has a disclosure triangle.

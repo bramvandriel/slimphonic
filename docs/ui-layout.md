@@ -244,8 +244,7 @@ conversation, not ad hoc descriptions like "the left panel":
   and its disclosure triangle shows only
   while it holds tracks. An Instrument, Samples or Bus track holding
   Linked Automation Tracks has the same triangle (`draw_fold_control`, at
-  the Group's x, left of any input knobs; the folded count only where no
-  knobs sit) and folds them the same way (`toggle_fold`, one undo step,
+  the Group's x, left of any input knobs; no number beside it, the thin rows below show the amount) and folds them the same way (`toggle_fold`, one undo step,
   saved). A selected row shows two small round buttons
   (`widgets::round_step_button`), + above -, that step the selection's
   height; Collapsed is the ordinary row drawn 3 px high (background,

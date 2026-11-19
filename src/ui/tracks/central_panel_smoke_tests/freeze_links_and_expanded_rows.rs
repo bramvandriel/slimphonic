@@ -456,8 +456,8 @@ fn a_bus_rows_lane_area_paints_no_placeholder() {
 
 /// Plan 2.1, default 7, on a real frame: only a Group header has the
 /// fold triangle, left of its name; a click folds the Group (its
-/// members drawn as lines, its header unchanged, the count of folded
-/// tracks beside the triangle) and another unfolds it, one undo step
+/// members drawn as lines, its header unchanged, no number beside
+/// the triangle) and another unfolds it, one undo step
 /// each.
 #[test]
 fn the_fold_triangle_folds_and_unfolds_a_group() {
@@ -483,7 +483,6 @@ fn the_fold_triangle_folds_and_unfolds_a_group() {
         area.right() <= name_pos(&open, 0).x - NAME_COL_WIDTH / 2.0,
         "left of the name, which doesn't move"
     );
-    assert!(texts_in(&mut app, &ctx, area).is_empty(), "no count open");
 
     click_with(
         &mut app,
@@ -502,7 +501,10 @@ fn the_fold_triangle_folds_and_unfolds_a_group() {
     assert_eq!(folded_probe.rows[2].0.height(), collapsed);
     assert_eq!(folded_probe.rows[3].0.height(), 38.0, "outside the Group");
     assert_eq!(fold_control(&ctx, g).map(|c| (c.1, c.2)), Some((2, true)));
-    assert_eq!(texts_in(&mut app, &ctx, area), vec!["2".to_string()]);
+    assert!(
+        texts_in(&mut app, &ctx, area).is_empty(),
+        "a folded Group draws its triangle and no number"
+    );
     assert_eq!(
         selected_rows(&app),
         Vec::<usize>::new(),
