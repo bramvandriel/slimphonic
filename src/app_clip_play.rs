@@ -75,6 +75,17 @@ fn shown_cursor(cursor: f32, looped: Option<crate::midi_clip::LoopRegion>) -> f3
     }
 }
 
+/// The song beats the engine loops for `range` and whether the pass must end in the MIDI-only
+/// stretch instead of an engine wrap (the range reaches outside the audible content).
+fn loop_geometry(time: &ClipTime, range: (f32, f32)) -> (Option<(f32, f32)>, bool) {
+    let span = time.song_span(range);
+    let stop_at_end = span.is_some()
+        && time
+            .audible()
+            .is_some_and(|a| range.1 > a.1 || range.0 < a.0);
+    (span, stop_at_end)
+}
+
 impl SlimphonicApp {
     /// Space in a piano roll or a generator window: anything playing is
     /// stopped (the Stop button); else this clip's play range plays from
@@ -115,9 +126,7 @@ impl SlimphonicApp {
         } else {
             range.0
         };
-        let audible = time.audible();
-        let span = time.song_span(range);
-        let stop_at_end = span.is_some() && audible.is_some_and(|a| range.1 > a.1 || range.0 < a.0);
+        let (span, stop_at_end) = loop_geometry(&time, range);
         let play = ClipPlay {
             clip_id,
             time,
@@ -234,7 +243,12 @@ impl SlimphonicApp {
             return;
         }
         ctx.request_repaint();
-        if play.mode == ClipPlayMode::SongDriven {
+        self.follow_clip_length();
+        if self
+            .clip_play
+            .as_ref()
+            .is_some_and(|p| p.mode == ClipPlayMode::SongDriven)
+        {
             self.follow_song();
         }
         if self
@@ -243,6 +257,57 @@ impl SlimphonicApp {
             .is_some_and(|p| p.mode == ClipPlayMode::MidiOnly)
         {
             self.step_midi_only();
+        }
+    }
+
+    /// A play with no range of its own loops the whole clip, so the loop grows (or shrinks)
+    /// with the clip while notes are added (or deleted). A cursor left past a shorter end
+    /// starts over at the range start, as at a normal loop end.
+    fn follow_clip_length(&mut self) {
+        let bar = self.bar_beats();
+        let Some(play) = &self.clip_play else {
+            return;
+        };
+        let Some(clip) = self.midi_library.iter().find(|c| c.id == play.clip_id) else {
+            return;
+        };
+        if clip.play_range.is_some() {
+            return;
+        }
+        let time = ClipTime::resolve(
+            &self.tracks,
+            &self.midi_library,
+            play.clip_id,
+            clip.editor_instance,
+            bar,
+        );
+        let range = (0.0, time.natural_length.max(MIN_PLAY_BEATS));
+        if range == play.range {
+            return;
+        }
+        let (span, stop_at_end) = loop_geometry(&time, range);
+        let Some(play) = &mut self.clip_play else {
+            return;
+        };
+        play.time = time;
+        play.range = range;
+        play.span = span;
+        play.stop_at_end = stop_at_end;
+        let past_end = play.cursor >= range.1;
+        if past_end {
+            release_all(&play.handles, &mut play.sounding);
+            play.cursor = range.0;
+            play.fired_to = range.0 - EPS;
+            play.last_time = self.ui_time;
+        }
+        let restart = past_end
+            .then(|| play.time.content_to_song(range.0))
+            .flatten();
+        if let Some(audio) = &self.audio {
+            self.push_song_loop(audio);
+        }
+        if let Some(song_beat) = restart {
+            self.enter_song_driven(song_beat);
         }
     }
 
@@ -727,6 +792,95 @@ mod tests {
         app.create_midi_instance(track, clip, at);
         app.tracks[track].midi_instances[0].length = PlacementLength::Pinned(32.0);
         clip
+    }
+
+    /// A note written at `start` (beats) into the running clip, as the piano roll does.
+    fn write_note(app: &mut SlimphonicApp, clip: u64, id: u64, start: f32) {
+        clip_mut(app, clip).notes.push(MidiNote {
+            id,
+            note: 70,
+            start_beat: start,
+            length_beats: 1.0,
+            velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
+        });
+    }
+
+    /// Bram, 2026-11-19: Space in a new clip loops its first bar; notes added meanwhile
+    /// must grow the loop with the clip.
+    #[test]
+    fn a_note_added_in_bar_two_grows_the_running_loop_without_moving_the_cursor() {
+        let (mut app, driver, ctx) = app_on_fake();
+        let clip = placed_clip(&mut app, &[0.0], 0.0, PlacementLength::FollowsClip);
+        clip_mut(&mut app, clip).show_piano_roll = true;
+        app.ui_time = 100.0;
+        app.toggle_clip_play(clip);
+        assert_eq!(app.clip_play.as_ref().unwrap().range, (0.0, 4.0));
+        for _ in 0..2 {
+            assert!(driver.pump(BEAT));
+        }
+        app.step_clip_play(&ctx);
+        let cursor = app.clip_play.as_ref().unwrap().cursor;
+        assert!(cursor > 0.0, "the loop is running");
+
+        write_note(&mut app, clip, 2, 5.0);
+        app.step_clip_play(&ctx);
+        let play = app.clip_play.as_ref().unwrap();
+        assert_eq!(play.range, (0.0, 8.0));
+        assert_eq!(play.cursor, cursor, "no jump");
+        assert_eq!(app.audio.as_ref().unwrap().loop_push(), ((0.0, 8.0), false));
+
+        // Past the old end (beat 4) the pass goes on into bar 2.
+        for _ in 0..4 {
+            assert!(driver.pump(BEAT));
+        }
+        app.step_clip_play(&ctx);
+        let cursor = app.clip_play.as_ref().unwrap().cursor;
+        assert!((4.0..8.0).contains(&cursor), "cursor {cursor}");
+    }
+
+    #[test]
+    fn a_clip_with_a_play_range_of_its_own_keeps_it_while_notes_are_added() {
+        let (mut app, _driver, ctx) = app_on_fake();
+        let clip = placed_clip(&mut app, &[0.0], 0.0, PlacementLength::FollowsClip);
+        set_range(&mut app, clip, Some((0.0, 4.0)));
+        app.ui_time = 100.0;
+        app.toggle_clip_play(clip);
+        write_note(&mut app, clip, 2, 5.0);
+        app.step_clip_play(&ctx);
+        assert_eq!(app.clip_play.as_ref().unwrap().range, (0.0, 4.0));
+        assert_eq!(app.audio.as_ref().unwrap().loop_push(), ((0.0, 4.0), false));
+    }
+
+    /// Deleting the notes of the later bar shortens the loop; a cursor left beyond the new
+    /// end starts over at the range start.
+    #[test]
+    fn a_shorter_clip_shortens_the_running_loop_and_wraps_a_cursor_past_its_end() {
+        let (mut app, driver, ctx) = app_on_fake();
+        let clip = placed_clip(&mut app, &[0.0, 5.0], 0.0, PlacementLength::Pinned(4.0));
+        clip_mut(&mut app, clip).show_piano_roll = true;
+        app.ui_time = 100.0;
+        app.toggle_clip_play(clip);
+        assert_eq!(app.clip_play.as_ref().unwrap().range, (0.0, 8.0));
+        // The song plays bar 1 and stops; the clip alone plays on.
+        for _ in 0..5 {
+            assert!(driver.pump(BEAT));
+        }
+        app.step_clip_play(&ctx);
+        advance(&mut app, &ctx, 1.0);
+        let play = app.clip_play.as_ref().unwrap();
+        assert_eq!(play.mode, ClipPlayMode::MidiOnly);
+        assert!(play.cursor > 4.0, "cursor {}", play.cursor);
+
+        clip_mut(&mut app, clip)
+            .notes
+            .retain(|n| n.start_beat < 4.0);
+        app.step_clip_play(&ctx);
+        let play = app.clip_play.as_ref().unwrap();
+        assert_eq!(play.range, (0.0, 4.0));
+        assert_eq!(play.cursor, 0.0, "wrapped to the range start");
+        assert_eq!(play.mode, ClipPlayMode::SongDriven);
     }
 
     #[test]
