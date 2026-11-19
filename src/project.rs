@@ -1243,11 +1243,20 @@ pub fn copy_into_samples(
     source: &Path,
     durability: crate::platform::fs::Durability,
 ) -> io::Result<PathBuf> {
+    copy_into_samples_counting(project_dir, source, durability).map(|(path, _)| path)
+}
+
+/// `copy_into_samples`, also saying how many bytes it wrote (0 when the file was there).
+pub fn copy_into_samples_counting(
+    project_dir: &Path,
+    source: &Path,
+    durability: crate::platform::fs::Durability,
+) -> io::Result<(PathBuf, u64)> {
     let samples_dir = samples_dir(project_dir);
     std::fs::create_dir_all(&samples_dir)?;
 
     if is_in_samples_dir(project_dir, source) {
-        return Ok(source.to_path_buf());
+        return Ok((source.to_path_buf(), 0));
     }
 
     let file_name = source
@@ -1266,10 +1275,11 @@ pub fn copy_into_samples(
             path.exists() && !same_file_content(source, path).unwrap_or(false)
         });
     }
+    let mut written = 0;
     if !dest.exists() {
-        crate::platform::fs::copy_atomic(source, &dest, durability)?;
+        written = crate::platform::fs::copy_atomic(source, &dest, durability)?;
     }
-    Ok(dest)
+    Ok((dest, written))
 }
 
 /// Whether two files hold the same bytes: lengths first, then both streamed in chunks.

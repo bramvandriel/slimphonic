@@ -7,6 +7,9 @@ mod autosave_tests;
 mod computer_keys;
 mod dialogs;
 mod editor_focus;
+mod frame_trace;
+#[cfg(test)]
+mod frame_trace_tests;
 mod hardware_buses;
 mod id_counters;
 mod input_state;
@@ -33,6 +36,7 @@ pub(crate) use autosave::{AutosaveState, ChangePair, SaveTier, StateOwner, State
 pub(crate) use computer_keys::ComputerKeys;
 pub(crate) use dialogs::Dialogs;
 pub(crate) use editor_focus::EditorFocus;
+pub(crate) use frame_trace::{log as frame_trace_log, slow_save_line, FrameTrace, SLOW_SAVE};
 pub(crate) use hardware_buses::{HardwareBuses, Listening, Measurement, MidiOutRun};
 pub(crate) use id_counters::IdCounters;
 pub(crate) use input_state::{InputState, LevelRow};

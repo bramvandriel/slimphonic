@@ -2203,6 +2203,7 @@ impl SlimphonicApp {
             _ => self.save.home.dir().to_path_buf(),
         };
         self.version_before_write();
+        let started = std::time::Instant::now();
         let durability = durability_of(tier);
         let files = ProjectFiles::saving(
             &dir,
@@ -2218,6 +2219,16 @@ impl SlimphonicApp {
         self.version_after_write(tier);
         if tier == SaveTier::Manual {
             self.forget_recovered_suffix();
+        }
+        let took = started.elapsed();
+        if took > crate::app_state::SLOW_SAVE {
+            let (copied, bytes) = files.copied();
+            crate::app_state::frame_trace_log(&crate::app_state::slow_save_line(
+                &format!("{tier:?}"),
+                took,
+                copied,
+                bytes,
+            ));
         }
         Ok(files
             .take_warnings()

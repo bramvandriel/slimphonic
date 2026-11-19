@@ -14,7 +14,7 @@
 //! Kit); LV2's `state:mapPath` feature is the same pair. Outside a scope (an undo snapshot, a
 //! preset) both answer "as is", so a state keeps absolute paths.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -48,6 +48,8 @@ pub(crate) struct ProjectFiles {
     copies: RefCell<FileCopies>,
     /// Whether a copy waits for the disk: the save's tier decides.
     durability: Durability,
+    /// The files and bytes this scope copied into the project, for the slow-save log line.
+    copied: Cell<(u32, u64)>,
     warnings: RefCell<LoadWarnings>,
 }
 
@@ -78,6 +80,7 @@ impl ProjectFiles {
             named: RefCell::default(),
             copies: RefCell::new(copies),
             durability,
+            copied: Cell::default(),
             warnings: RefCell::default(),
         })
     }
@@ -108,6 +111,11 @@ impl ProjectFiles {
         let previous = ACTIVE.with(|active| active.borrow_mut().replace(self.clone()));
         let _restore = Restore(previous);
         f()
+    }
+
+    /// How many files and bytes this scope copied into the project.
+    pub(crate) fn copied(&self) -> (u32, u64) {
+        self.copied.get()
     }
 
     /// What the mapping could not do (a missing file, a failed copy).
@@ -181,8 +189,14 @@ impl ProjectFiles {
         } else if !path.is_file() {
             return None;
         } else {
-            match crate::project::copy_into_samples(&self.dir, path, self.durability) {
-                Ok(copy) => copy,
+            match crate::project::copy_into_samples_counting(&self.dir, path, self.durability) {
+                Ok((copy, bytes)) => {
+                    if bytes > 0 {
+                        let (files, total) = self.copied.get();
+                        self.copied.set((files + 1, total + bytes));
+                    }
+                    copy
+                }
                 Err(e) => {
                     self.warnings.borrow_mut().push(format!(
                         "{}: could not be copied into the project ({e}); its plugin keeps the path",

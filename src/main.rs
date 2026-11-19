@@ -2063,6 +2063,7 @@ impl SlimphonicApp {
 
 impl eframe::App for SlimphonicApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.perf.frame_trace.start();
         let ctx = &ui.ctx().clone();
         // Before anything draws: a field that lets go of the focus on Enter still owns it.
         self.computer_keys.note_text_field(ctx);
@@ -2110,11 +2111,14 @@ impl eframe::App for SlimphonicApp {
         self.waveform_overview_worker.set_context(ctx);
         self.poll_waveform_overviews();
         self.clip_audio.set_context(ctx);
+        self.perf.frame_trace.lap();
         self.midi.poll_hotplug(
             self.ui_time,
             self.takes.midi_take_running() || self.takes.take_running(),
         );
+        self.perf.frame_trace.mark("midi hotplug");
         self.poll_midi_sync(ctx);
+        self.perf.frame_trace.mark("midi sync");
         self.poll_input_sources();
         self.poll_pending_input_connects();
         self.poll_kit_sends();
@@ -2128,7 +2132,9 @@ impl eframe::App for SlimphonicApp {
         // `parameters.rs`).
         self.drain_touch_mailbox();
         self.refresh_latency_caches();
+        self.perf.frame_trace.lap();
         self.service_plugin_callbacks();
+        self.perf.frame_trace.mark("plugins");
         self.retire_unseen_mini_curves(ctx.cumulative_pass_nr());
         self.poll_plugin_params();
         self.grow_groovebox_rows_to_filled_pads();
@@ -2177,7 +2183,9 @@ impl eframe::App for SlimphonicApp {
         }
         self.sync_automation_indications();
         self.check_audio_watchdog();
+        self.perf.frame_trace.lap();
         self.check_output_links();
+        self.perf.frame_trace.mark("audio link");
         self.keep_system_awake();
         self.check_realtime_status();
         if self.playing {
@@ -2206,6 +2214,7 @@ impl eframe::App for SlimphonicApp {
         if self.save.autosave.last_full.is_none() {
             self.mark_saved();
         }
+        self.perf.frame_trace.lap();
         if self.ui_time - self.save.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS {
             self.save.last_dirty_check = self.ui_time;
             let pair = self.change_pair();
@@ -2213,6 +2222,7 @@ impl eframe::App for SlimphonicApp {
             self.check_frozen_stale(self.change_key_with(pair.1));
             self.autosave_tick(pair);
         }
+        self.perf.frame_trace.mark("autosave");
         let suffix = self.title_suffix();
         let title = format!(
             "Slimphonic - {}{}{}",
@@ -2395,6 +2405,7 @@ impl eframe::App for SlimphonicApp {
             self.toggle_playback_by_space();
         }
 
+        self.perf.frame_trace.mark("draw");
         // Push per-track state into the audio-shared handles once per frame.
         let beats_per_bar = self.bar_beats();
         self.sync_hardware_buses();
@@ -2411,6 +2422,9 @@ impl eframe::App for SlimphonicApp {
             ctx.request_repaint();
         }
         self.session_marker_frame();
+        if let Some(line) = self.perf.frame_trace.finish() {
+            app_state::frame_trace_log(&line);
+        }
     }
 
     /// Silences every track before plugins are dropped: a plugin torn down

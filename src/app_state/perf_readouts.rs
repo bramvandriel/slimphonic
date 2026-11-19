@@ -49,6 +49,8 @@ pub(crate) struct PerfReadouts {
     pub(crate) memory_reading: Option<(Option<f64>, std::time::Instant)>,
     /// How often the GUI draws and how long its worst frame took, per second.
     pub(crate) frame_times: FrameTimes,
+    /// Where the current frame's time went, logged when it was slow.
+    pub(crate) frame_trace: super::FrameTrace,
     /// Held while the transport plays, a take records or an export runs
     /// (`keep_system_awake`), so the system does not suspend under them.
     pub(crate) keep_awake: crate::platform::suspend::SuspendInhibitor,
@@ -125,6 +127,7 @@ impl PerfReadouts {
             cpu_total_average: metering::WindowedAverage::new(metering::CPU_AVERAGE_WINDOW_SECONDS),
             memory_reading: None,
             frame_times: FrameTimes::default(),
+            frame_trace: Default::default(),
             keep_awake: crate::platform::suspend::SuspendInhibitor::for_this_run(),
         }
     }
