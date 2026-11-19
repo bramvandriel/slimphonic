@@ -637,9 +637,19 @@ impl SlimphonicApp {
         }
     }
 
+    /// The selected placements the keys and menus may edit: [`Self::existing_members`], less
+    /// the tempo row's while the tempo comes from outside (`tempo_from_outside`: the row is
+    /// inert to the pointer then, and to every key through here). They stay selected.
+    pub(crate) fn selection_members(&self) -> Vec<SelectedMember> {
+        let row_locked = self.tempo_from_outside();
+        let mut members = self.existing_members();
+        members.retain(|(owner, ..)| !(row_locked && *owner == LaneOwner::TempoRow));
+        members
+    }
+
     /// Every selected placement that still exists, tracks and tempo row alike, in selection
     /// order; stale ids are skipped.
-    pub(crate) fn selection_members(&self) -> Vec<SelectedMember> {
+    fn existing_members(&self) -> Vec<SelectedMember> {
         self.clip_selection
             .iter()
             .filter_map(|sel| {
@@ -666,7 +676,7 @@ impl SlimphonicApp {
     /// Forgets the selected placements that no longer exist.
     pub(crate) fn prune_clip_selection(&mut self) {
         let live: Vec<SelectedClipInstance> = self
-            .selection_members()
+            .existing_members()
             .into_iter()
             .map(|(_, sel, _)| sel)
             .collect();
@@ -984,7 +994,7 @@ impl SlimphonicApp {
                         .iter()
                         .find(|l| l.id == id)
                         .is_some_and(|l| l.fits(&LaneOwner::TempoRow));
-                    if self.tempo_row.shown && fits_row {
+                    if self.tempo_row.shown && !self.tempo_from_outside() && fits_row {
                         return Some(LaneOwner::TempoRow);
                     }
                 }

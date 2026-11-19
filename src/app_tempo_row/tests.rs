@@ -714,3 +714,45 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
             .contains("carried an LFO-macher"));
     });
 }
+
+/// A tempo clip selected on the shown row, as the Tracks pane would leave it.
+fn selected_tempo_clip(app: &mut SlimphonicApp) {
+    app.set_tempo_row_shown(true);
+    let ramp = tempo_ramp(app, 100.0, 200.0, 4.0);
+    on_row(app, ramp, 1.0);
+    let instance = app.tempo_row.instances[0].id;
+    app.clip_selection
+        .single(crate::app_clips::SelectedClipInstance::on_tempo_row(
+            instance,
+        ));
+}
+
+#[test]
+fn the_keys_leave_a_selected_tempo_clip_alone_while_the_tempo_comes_from_outside() {
+    let mut app = new_app();
+    selected_tempo_clip(&mut app);
+    assert_eq!(app.copy_selected_clips(), 1);
+    app.tempo_row.clock_follow = true;
+    let mark = app.undo_mark();
+    assert_eq!(app.paste_clips_at_playhead(), (0, 1));
+    assert!(!app.delete_selected_clips());
+    assert!(!app.duplicate_selected_clip());
+    assert!(!app.nudge_selected_clips(0.25));
+    assert_eq!(app.copy_selected_clips(), 0);
+    assert!(!app.rename_selection());
+    assert!(app.renames.clip_rename.target().is_none());
+    assert_eq!(app.tempo_row.instances.len(), 1);
+    assert_eq!(app.tempo_row.instances[0].start_beat, 1.0);
+    assert!(!app.made_step_since(mark));
+    assert_eq!(app.clip_selection.len(), 1, "it stays selected");
+}
+
+#[test]
+fn a_selected_tempo_clip_is_edited_by_key_in_internal_mode() {
+    let mut app = new_app();
+    selected_tempo_clip(&mut app);
+    assert!(app.nudge_selected_clips(0.25));
+    assert_eq!(app.tempo_row.instances[0].start_beat, 1.25);
+    assert!(app.delete_selected_clips());
+    assert!(app.tempo_row.instances.is_empty());
+}
