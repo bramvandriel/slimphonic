@@ -45,6 +45,15 @@ mod untrusted_id_tests;
 
 /// `clip_placement::Placement` to and from its on-disk record; one pair
 /// for every instance kind.
+/// Whether a save of `tier` waits for the disk: only the user's own Save does, since an
+/// autosave runs on the GUI thread between frames.
+fn durability_of(tier: SaveTier) -> Durability {
+    match tier {
+        SaveTier::Manual => Durability::Synced,
+        SaveTier::Full | SaveTier::Model => Durability::Unsynced,
+    }
+}
+
 fn placement_to_data(p: &crate::clip_placement::Placement) -> project::PlacementData {
     project::PlacementData {
         start_beat: p.start_beat,
@@ -2194,11 +2203,12 @@ impl SlimphonicApp {
             _ => self.save.home.dir().to_path_buf(),
         };
         self.version_before_write();
-        let files = ProjectFiles::saving(&dir, std::mem::take(&mut self.plugin_file_copies));
-        let durability = match tier {
-            SaveTier::Model => Durability::Unsynced,
-            SaveTier::Manual | SaveTier::Full => Durability::Synced,
-        };
+        let durability = durability_of(tier);
+        let files = ProjectFiles::saving(
+            &dir,
+            std::mem::take(&mut self.plugin_file_copies),
+            durability,
+        );
         let written = files.run(|| self.write_project(&dir, durability, tier));
         self.plugin_file_copies = files.copies();
         written?;
@@ -2263,8 +2273,9 @@ impl SlimphonicApp {
                         if !project::is_in_samples_dir(&dir, &path)
                             && !source_is_missing(&path, &track.name)
                         {
-                            let new_path = project::copy_into_samples(&dir, &path)
-                                .map_err(|e| e.to_string())?;
+                            let new_path =
+                                project::copy_into_samples(&dir, &path, Durability::Synced)
+                                    .map_err(|e| e.to_string())?;
                             *handle.sample_path.lock_ignore_poison() = Some(new_path);
                         }
                     }
@@ -2273,7 +2284,7 @@ impl SlimphonicApp {
                 InstrumentSlot::Missing { sample_path, .. } if copies_media => {
                     if let Some(path) = sample_path.as_mut() {
                         if !project::is_in_samples_dir(&dir, path) && path.is_file() {
-                            *path = project::copy_into_samples(&dir, path)
+                            *path = project::copy_into_samples(&dir, path, Durability::Synced)
                                 .map_err(|e| e.to_string())?;
                         }
                     }
@@ -2307,8 +2318,8 @@ impl SlimphonicApp {
                     .map_err(|e| e.to_string())?;
                 clip.path = target;
             } else if !project::is_in_samples_dir(&dir, &clip.path) {
-                clip.path =
-                    project::copy_into_samples(&dir, &clip.path).map_err(|e| e.to_string())?;
+                clip.path = project::copy_into_samples(&dir, &clip.path, Durability::Synced)
+                    .map_err(|e| e.to_string())?;
             }
         }
         if copies_media {

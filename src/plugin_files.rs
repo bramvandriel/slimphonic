@@ -20,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use crate::load_safety::LoadWarnings;
+use crate::platform::fs::Durability;
 
 /// What the active scope does with a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +46,8 @@ pub(crate) struct ProjectFiles {
     /// what it loaded from the original, so a later save or listing finds the copy through
     /// this even once the original is gone.
     copies: RefCell<FileCopies>,
+    /// Whether a copy waits for the disk: the save's tier decides.
+    durability: Durability,
     warnings: RefCell<LoadWarnings>,
 }
 
@@ -67,31 +70,32 @@ impl Drop for Restore {
 }
 
 impl ProjectFiles {
-    fn new(dir: &Path, mode: Mode, copies: FileCopies) -> Rc<Self> {
+    fn new(dir: &Path, mode: Mode, copies: FileCopies, durability: Durability) -> Rc<Self> {
         Rc::new(ProjectFiles {
             dir: dir.to_path_buf(),
             mode,
             mapped: RefCell::default(),
             named: RefCell::default(),
             copies: RefCell::new(copies),
+            durability,
             warnings: RefCell::default(),
         })
     }
 
     /// A save into `dir`, knowing what earlier saves copied (`copies`).
-    pub(crate) fn saving(dir: &Path, copies: FileCopies) -> Rc<Self> {
-        Self::new(dir, Mode::Save, copies)
+    pub(crate) fn saving(dir: &Path, copies: FileCopies, durability: Durability) -> Rc<Self> {
+        Self::new(dir, Mode::Save, copies, durability)
     }
 
     /// An open of the project in `dir`.
     pub(crate) fn opening(dir: &Path) -> Rc<Self> {
-        Self::new(dir, Mode::Open, FileCopies::new())
+        Self::new(dir, Mode::Open, FileCopies::new(), Durability::Unsynced)
     }
 
     /// A listing of the files states name, changing nothing; a file an earlier save copied
     /// in (`copies`) is listed as its copy.
     pub(crate) fn listing(dir: &Path, copies: FileCopies) -> Rc<Self> {
-        Self::new(dir, Mode::List, copies)
+        Self::new(dir, Mode::List, copies, Durability::Unsynced)
     }
 
     /// What every save so far copied in, this one included.
@@ -177,7 +181,7 @@ impl ProjectFiles {
         } else if !path.is_file() {
             return None;
         } else {
-            match crate::project::copy_into_samples(&self.dir, path) {
+            match crate::project::copy_into_samples(&self.dir, path, self.durability) {
                 Ok(copy) => copy,
                 Err(e) => {
                     self.warnings.borrow_mut().push(format!(
@@ -270,7 +274,7 @@ mod tests {
             .join("samples/lost.wav")
             .to_string_lossy()
             .into_owned();
-        let save = ProjectFiles::saving(&project, FileCopies::new());
+        let save = ProjectFiles::saving(&project, FileCopies::new(), Durability::Synced);
         let (first, again, gone, relative, lost_inside) = save.run(|| {
             (
                 abstract_path(&kick_str),
@@ -338,13 +342,13 @@ mod tests {
         // The original gone, a later save names the earlier copy without a warning, and a
         // save elsewhere copies that copy in.
         std::fs::remove_file(&kick).unwrap();
-        let resave = ProjectFiles::saving(&project, copies.clone());
+        let resave = ProjectFiles::saving(&project, copies.clone(), Durability::Synced);
         assert_eq!(
             resave.run(|| abstract_path(&kick_str)).as_deref(),
             Some("samples/kick.wav")
         );
         assert!(resave.take_warnings().into_status_message("x").is_none());
-        let save_as = ProjectFiles::saving(&moved, copies);
+        let save_as = ProjectFiles::saving(&moved, copies, Durability::Synced);
         assert_eq!(
             save_as.run(|| abstract_path(&kick_str)).as_deref(),
             Some("samples/kick.wav")
@@ -378,19 +382,19 @@ mod tests {
         };
         let count = || std::fs::read_dir(project.join("samples")).unwrap().count();
 
-        let first = ProjectFiles::saving(&project, FileCopies::new());
+        let first = ProjectFiles::saving(&project, FileCopies::new(), Durability::Synced);
         let expected = ["samples/kick.wav", "samples/kick (2).wav"].map(String::from);
         assert_eq!(names(&first), expected);
         let mut copies = first.copies();
         for _ in 0..2 {
-            let later = ProjectFiles::saving(&project, copies);
+            let later = ProjectFiles::saving(&project, copies, Durability::Synced);
             assert_eq!(names(&later), expected);
             assert_eq!(count(), 2, "a later save copied again");
             copies = later.copies();
         }
 
         std::fs::write(&kick_b, b"BBBBBBB").unwrap();
-        let changed = ProjectFiles::saving(&project, copies);
+        let changed = ProjectFiles::saving(&project, copies, Durability::Synced);
         assert_eq!(names(&changed)[1], "samples/kick (3).wav");
         assert_eq!(count(), 3);
         for dir in [outside, project] {

@@ -27,6 +27,16 @@ impl Drop for Rig {
     }
 }
 
+/// Only the user's own Save waits for the disk: an autosave runs on the GUI thread, where an
+/// fsync on a busy disk froze a frame for seconds, and a crash of the app loses nothing a
+/// rename left in the OS cache.
+#[test]
+fn only_a_manual_save_asks_for_the_disk() {
+    assert_eq!(durability_of(SaveTier::Manual), Durability::Synced);
+    assert_eq!(durability_of(SaveTier::Full), Durability::Unsynced);
+    assert_eq!(durability_of(SaveTier::Model), Durability::Unsynced);
+}
+
 fn app_on_fake() -> SlimphonicApp {
     let (backend, _driver) = FakeBackend::new((48_000, 48_000));
     let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();

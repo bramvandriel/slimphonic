@@ -1238,7 +1238,11 @@ pub fn is_in_samples_dir(project_dir: &Path, path: &Path) -> bool {
 /// Copies `source` into `<project_dir>/samples/`, picking a non-colliding
 /// name if a different file of that name exists; returns the copy's
 /// path, or `source` unchanged if it's already the project's copy.
-pub fn copy_into_samples(project_dir: &Path, source: &Path) -> io::Result<PathBuf> {
+pub fn copy_into_samples(
+    project_dir: &Path,
+    source: &Path,
+    durability: crate::platform::fs::Durability,
+) -> io::Result<PathBuf> {
     let samples_dir = samples_dir(project_dir);
     std::fs::create_dir_all(&samples_dir)?;
 
@@ -1263,7 +1267,7 @@ pub fn copy_into_samples(project_dir: &Path, source: &Path) -> io::Result<PathBu
         });
     }
     if !dest.exists() {
-        crate::platform::fs::copy_atomic(source, &dest, crate::platform::fs::Durability::Synced)?;
+        crate::platform::fs::copy_atomic(source, &dest, durability)?;
     }
     Ok(dest)
 }
@@ -2552,23 +2556,61 @@ mod tests {
         std::fs::write(a.join("same_length.wav"), b"1234").unwrap();
         std::fs::write(b.join("same_length.wav"), b"1235").unwrap();
 
-        let first = copy_into_samples(&dir, &a.join("kick.wav")).unwrap();
-        let second = copy_into_samples(&dir, &b.join("kick.wav")).unwrap();
+        let first = copy_into_samples(
+            &dir,
+            &a.join("kick.wav"),
+            crate::platform::fs::Durability::Synced,
+        )
+        .unwrap();
+        let second = copy_into_samples(
+            &dir,
+            &b.join("kick.wav"),
+            crate::platform::fs::Durability::Synced,
+        )
+        .unwrap();
         assert_eq!(first, dir.join("samples/kick.wav"));
         assert_eq!(second, dir.join("samples/kick (2).wav"));
         for _ in 0..2 {
             assert_eq!(
-                copy_into_samples(&dir, &b.join("kick.wav")).unwrap(),
+                copy_into_samples(
+                    &dir,
+                    &b.join("kick.wav"),
+                    crate::platform::fs::Durability::Synced
+                )
+                .unwrap(),
                 second
             );
-            assert_eq!(copy_into_samples(&dir, &a.join("kick.wav")).unwrap(), first);
+            assert_eq!(
+                copy_into_samples(
+                    &dir,
+                    &a.join("kick.wav"),
+                    crate::platform::fs::Durability::Synced
+                )
+                .unwrap(),
+                first
+            );
         }
         // Equal lengths still compare by content.
-        let one = copy_into_samples(&dir, &a.join("same_length.wav")).unwrap();
-        let two = copy_into_samples(&dir, &b.join("same_length.wav")).unwrap();
+        let one = copy_into_samples(
+            &dir,
+            &a.join("same_length.wav"),
+            crate::platform::fs::Durability::Synced,
+        )
+        .unwrap();
+        let two = copy_into_samples(
+            &dir,
+            &b.join("same_length.wav"),
+            crate::platform::fs::Durability::Synced,
+        )
+        .unwrap();
         assert_ne!(one, two);
         assert_eq!(
-            copy_into_samples(&dir, &b.join("same_length.wav")).unwrap(),
+            copy_into_samples(
+                &dir,
+                &b.join("same_length.wav"),
+                crate::platform::fs::Durability::Synced
+            )
+            .unwrap(),
             two
         );
         assert_eq!(std::fs::read_dir(dir.join("samples")).unwrap().count(), 4);
@@ -2589,10 +2631,12 @@ mod tests {
         std::fs::write(&source_a, b"AAAA").unwrap();
         std::fs::write(&source_b, b"BBBB").unwrap(); // same name, different content
 
-        let copied_a = copy_into_samples(&dir, &source_a).unwrap();
+        let copied_a =
+            copy_into_samples(&dir, &source_a, crate::platform::fs::Durability::Synced).unwrap();
         assert_eq!(copied_a, dir.join("samples/kick.wav"));
 
-        let copied_b = copy_into_samples(&dir, &source_b).unwrap();
+        let copied_b =
+            copy_into_samples(&dir, &source_b, crate::platform::fs::Durability::Synced).unwrap();
         assert_ne!(
             copied_b, copied_a,
             "different content with the same filename must not collide"
@@ -2601,7 +2645,8 @@ mod tests {
 
         // Re-copying the same source again should be a no-op, not create a
         // third file.
-        let copied_a_again = copy_into_samples(&dir, &source_a).unwrap();
+        let copied_a_again =
+            copy_into_samples(&dir, &source_a, crate::platform::fs::Durability::Synced).unwrap();
         assert_eq!(copied_a_again, copied_a);
 
         let entries: Vec<_> = std::fs::read_dir(dir.join("samples")).unwrap().collect();
