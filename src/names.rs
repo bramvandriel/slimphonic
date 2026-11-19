@@ -70,6 +70,32 @@ pub(crate) fn safe_file_name(name: &str, fallback: &str, max_bytes: usize) -> St
         .to_string()
 }
 
+/// Why `name` cannot be used as one file or folder name on every OS, as a phrase to follow a
+/// noun ("Name can't contain ':'"), or `Ok`. Refused rather than mapped, for a name the user
+/// types and sees again; `safe_file_name` is the mapping for names made of foreign text.
+/// Checked against the raw name: trimming first would swallow a trailing space. A Windows
+/// device name is reserved by the part before the first dot (`NUL.wav`).
+pub(crate) fn refuse_as_file_name(name: &str) -> Result<(), String> {
+    if name.ends_with(' ') || name.ends_with('.') {
+        return Err("can't end with a space or a period".to_string());
+    }
+    // A leading dot hides the file, and `..` would name the folder above.
+    if name.starts_with('.') {
+        return Err("can't start with a period".to_string());
+    }
+    if let Some(bad) = name
+        .chars()
+        .find(|c| FORBIDDEN_CHARS.contains(c) || c.is_control())
+    {
+        return Err(format!("can't contain '{bad}'"));
+    }
+    let stem = name.split('.').next().unwrap_or("").trim_end();
+    if RESERVED_STEMS.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
+        return Err("is a reserved name on Windows".to_string());
+    }
+    Ok(())
+}
+
 /// Unicode's format characters (category Cf) that matter in a file name: the bidi
 /// controls and the invisible joiners and marks.
 fn is_format_char(c: char) -> bool {

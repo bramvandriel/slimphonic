@@ -171,3 +171,46 @@ fn undoing_a_folder_rename_moves_a_library_root_inside_it_back() {
         assert_eq!(r.app.sample_libraries[0].root, renamed.join("lib"));
     });
 }
+
+#[test]
+fn a_rename_to_a_name_another_system_forbids_is_refused_and_touches_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("forbidden");
+        let folder = r.file.parent().unwrap().to_path_buf();
+        for bad in [
+            "a:b.wav", "a*b.wav", "a?b.wav", "a\"b.wav", "a<b.wav", "a>b.wav", "a|b.wav", "a.wav.",
+            "CON.wav", "NUL",
+        ] {
+            assert!(
+                r.app.rename_sample_file(&r.file, bad).is_err(),
+                "file {bad:?}"
+            );
+        }
+        for bad in [
+            "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "dir.", "NUL", "con.x",
+        ] {
+            assert!(
+                r.app.rename_sample_folder(&folder, bad).is_err(),
+                "folder {bad:?}"
+            );
+        }
+        assert!(r.file.exists() && folder.is_dir());
+        assert_eq!(r.app.sample_library[0].path, r.file);
+        assert!(
+            r.app.undo.undo_stack.is_empty(),
+            "a refusal is no undo step"
+        );
+    });
+}
+
+#[test]
+fn a_rename_to_an_ordinary_or_non_ascii_name_still_works() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("ordinary");
+        let renamed = sibling(&r.file, "Größe – kick.wav");
+        r.app
+            .rename_sample_file(&r.file, "Größe – kick.wav")
+            .unwrap();
+        assert!(renamed.exists() && !r.file.exists());
+    });
+}

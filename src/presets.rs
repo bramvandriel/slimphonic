@@ -295,36 +295,12 @@ pub(crate) fn capture_params(controls: &[effects::EffectControl]) -> HashMap<Str
 /// `Ok(())` means valid.
 pub(crate) fn validate_preset_name(name: &str) -> Result<(), String> {
     // Checked against the raw, untrimmed name -- trimming first would
-    // silently swallow the exact thing this is meant to catch.
-    if name.ends_with(' ') || name.ends_with('.') {
-        return Err("Preset name can't end with a space or a period.".to_string());
-    }
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
+    // silently swallow a trailing space.
+    if name.trim().is_empty() {
         return Err("Preset name can't be empty.".to_string());
     }
-    // A leading dot hides the file, and `..` would name the folder above.
-    if trimmed.starts_with('.') {
-        return Err("Preset name can't start with a period.".to_string());
-    }
-    if let Some(bad) = trimmed
-        .chars()
-        .find(|c| crate::names::FORBIDDEN_CHARS.contains(c) || c.is_control())
-    {
-        return Err(format!("Preset name can't contain '{bad}'."));
-    }
-    // The stem alone is what Windows reserves, even with an extension
-    // this project would append itself (e.g. "NUL" is reserved whether
-    // or not a preset extension would follow it).
-    if crate::names::RESERVED_STEMS
-        .iter()
-        .any(|r| trimmed.eq_ignore_ascii_case(r))
-    {
-        return Err(format!(
-            "\"{trimmed}\" is a reserved name on Windows and can't be used."
-        ));
-    }
-    Ok(())
+    crate::names::refuse_as_file_name(name.trim_start())
+        .map_err(|why| format!("Preset name {why}."))
 }
 
 /// Case-insensitive existence check for `dir/name.<plugin_id's own

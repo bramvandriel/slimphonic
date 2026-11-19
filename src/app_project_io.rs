@@ -2865,9 +2865,10 @@ impl SlimphonicApp {
         if desired.is_empty() {
             return Err("Name can't be empty.".to_string());
         }
-        if !crate::is_reasonable_name(desired) || desired.contains(['/', '\\']) {
+        if !crate::is_reasonable_name(desired) {
             return Err("That isn't a usable file name.".to_string());
         }
+        crate::names::refuse_as_file_name(desired).map_err(|why| format!("Name {why}."))?;
         let Some(parent) = old_path.parent() else {
             return Err("Can't rename this file.".to_string());
         };
@@ -2912,13 +2913,10 @@ impl SlimphonicApp {
         if desired.is_empty() {
             return Err("Name can't be empty.".to_string());
         }
-        if !crate::is_reasonable_name(desired)
-            || desired.contains(['/', '\\'])
-            || desired == "."
-            || desired == ".."
-        {
+        if !crate::is_reasonable_name(desired) {
             return Err("That isn't a usable folder name.".to_string());
         }
+        crate::names::refuse_as_file_name(desired).map_err(|why| format!("Name {why}."))?;
         if self.sample_libraries.iter().any(|l| l.root == old_dir) {
             return Err("Rename a library from its heading instead.".to_string());
         }

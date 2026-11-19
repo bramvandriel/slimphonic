@@ -122,3 +122,22 @@ fn a_unique_name_of_a_name_that_is_nearly_all_extension_does_not_underflow() {
         "{next}"
     );
 }
+
+#[test]
+fn a_typed_file_name_is_refused_for_what_other_systems_forbid() {
+    for c in FORBIDDEN_CHARS {
+        let why = refuse_as_file_name(&format!("a{c}b")).unwrap_err();
+        assert_eq!(why, format!("can't contain '{c}'"));
+    }
+    assert!(refuse_as_file_name("a\tb").is_err());
+    assert!(refuse_as_file_name("kick.").is_err());
+    assert!(refuse_as_file_name("kick ").is_err());
+    assert!(refuse_as_file_name(".hidden").is_err());
+    assert!(refuse_as_file_name("..").is_err());
+    for reserved in ["CON", "nul", "NUL.wav", "Com1.tar.gz", "lpt9 .x"] {
+        assert!(refuse_as_file_name(reserved).is_err(), "{reserved:?}");
+    }
+    for fine in ["kick.wav", "Größe", "CONSOLE.wav", "v1.2 mix", "NULL"] {
+        assert!(refuse_as_file_name(fine).is_ok(), "{fine:?}");
+    }
+}
