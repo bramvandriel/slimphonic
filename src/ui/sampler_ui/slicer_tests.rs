@@ -1409,6 +1409,35 @@ fn the_precision_modifier_frees_a_slice_drag_from_the_snap() {
     });
 }
 
+/// In Slicer mode the Grid snap counts beats at the Sample Tempo, not the song's, so a dragged
+/// point lands where the Beats method puts a slice at that tempo.
+#[test]
+fn the_grid_snap_in_slicer_mode_agrees_with_beats_at_the_sample_tempo() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("sample_tempo_grid");
+        // Two seconds at 60 BPM, the song at 120: a beat is half the sample, not a quarter.
+        rig.control("Sample Tempo").value.set(60.0);
+        rig.app.tracks[rig.idx]
+            .view
+            .sampler_waveform_cache
+            .snap_to_grid = true;
+        // A third of the sample, dragged to 0.36: the song's beat would pull it to 0.25, the
+        // sample's to 0.5.
+        rig.edit(divisions(3));
+        let delta = 0.03 * rig.plot().width();
+        rig.drag(rig.line_of(2), egui::vec2(delta, 0.0));
+        let snapped = rig.table().manual_points()[0].position;
+        assert!((snapped - 0.5).abs() < 1e-4, "{snapped}");
+        rig.edit(set_method(SliceMethod::Beats));
+        rig.edit(knobs(|k| k.grid = BeatGrid::Quarter));
+        assert!(
+            rig.starts().iter().any(|s| (s - snapped).abs() < 1e-4),
+            "{snapped} not in {:?}",
+            rig.starts()
+        );
+    });
+}
+
 /// Under every preset a slice-point drag is freed from the snap by the scheme's snap-bypass
 /// key and by no other key.
 #[test]

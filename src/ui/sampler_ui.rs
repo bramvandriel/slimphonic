@@ -422,6 +422,13 @@ impl Panes<'_> {
         self.is_on("Stretch")
     }
 
+    /// Whether the tempo grid is the sample's own tempo rather than the song's: stretched,
+    /// the unstretched waveform's beats are the sample's, and the Slicer's Beats method and
+    /// timing readout count in it, so the snap must too.
+    fn grid_follows_sample_tempo(&self) -> bool {
+        self.stretching() || self.slicer()
+    }
+
     /// The Mode param: Slicer.
     fn slicer(&self) -> bool {
         self.is_on("Mode")
@@ -1463,8 +1470,7 @@ fn draw_display(
         sample_bars(region_secs, sample_bpm, meter.quarters_per_bar()),
     );
     let repitch = p.stretching() && p.is_on("Keyboard Tracking") && !p.is_on("Keys Keep Tempo");
-    // Stretched, the unstretched waveform's beats are the sample's own.
-    let grid_bpm = grid_tempo(p.stretching(), sample_bpm, tempo_bpm);
+    let grid_bpm = grid_tempo(p.grid_follows_sample_tempo(), sample_bpm, tempo_bpm);
     // Its room now, its text once the slices' gestures have said which point is pointed at.
     let strip = InfoStrip {
         rect: ui
@@ -1859,8 +1865,9 @@ fn bars_field(ui: &mut egui::Ui, p: &Panes, tempo: &effects::EffectControl) {
     );
 }
 
-fn grid_tempo(stretching: bool, sample_bpm: f32, song_bpm: f32) -> f32 {
-    if stretching {
+/// The tempo the waveform's grid lines and the Grid snap use, one value for both.
+fn grid_tempo(follows_sample: bool, sample_bpm: f32, song_bpm: f32) -> f32 {
+    if follows_sample {
         sample_bpm
     } else {
         song_bpm
@@ -3653,6 +3660,34 @@ mod panel_tests {
     fn with_stretch_on_the_grid_follows_the_sample_tempo() {
         assert_eq!(grid_tempo(true, 90.0, 120.0), 90.0);
         assert_eq!(grid_tempo(false, 90.0, 120.0), 120.0);
+    }
+
+    /// Slicer mode takes the sample's tempo for the grid even with Stretch off, as Beats and
+    /// the timing readout do; Playback without Stretch keeps the song's.
+    #[test]
+    fn the_grid_tempo_is_the_samples_in_slicer_mode_and_with_stretch_only() {
+        let h = Harness::loaded();
+        h.set("Sample Tempo", 90.0);
+        let own = |h: &Harness| {
+            let p = Panes {
+                handle: &h.handle,
+                salt: 0,
+                has_sample: true,
+                total_secs: 2.0,
+                quarters_per_bar: 4.0,
+                song_bpm: 120.0,
+                detecting: false,
+                sending_to_kit: false,
+                detect_clicked: Default::default(),
+            };
+            p.grid_follows_sample_tempo()
+        };
+        assert!(!own(&h), "Playback without Stretch follows the song");
+        h.set("Stretch", 1.0);
+        assert!(own(&h));
+        h.set("Stretch", 0.0);
+        h.set("Mode", 1.0);
+        assert!(own(&h), "the Slicer follows the sample");
     }
 
     #[test]
