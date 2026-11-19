@@ -402,13 +402,10 @@ enum DragState {
     },
     /// Paint mode's drag from empty space, laying notes back to back.
     Paint(PaintDrag),
-    /// Cut mode's drag: a vertical cut line at `beat` from the pressed `row` to the pointer's,
-    /// applied on release; started by the right button, it also drops each shorter part.
-    Cut {
-        beat: f32,
-        row: u8,
-        drop_shorter: bool,
-    },
+    /// Cut mode's drag: a vertical cut line at the pointer's beat (`cut_beat_at`, so it follows
+    /// the mouse sideways) from the pressed `row` to the pointer's row, applied on release;
+    /// started by the right button, it also drops each shorter part.
+    Cut { row: u8, drop_shorter: bool },
 }
 
 /// A paint drag: notes `length` long from `first_start`, slot by slot as the pointer reaches
@@ -1657,7 +1654,6 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 // On a note or on empty space alike: nothing moves, the line is cut on release.
                 select_box.cancel(ui.ctx());
                 let state = DragState::Cut {
-                    beat: cut_beat_at(pos.x, &mods),
                     row: y_to_note(pos.y),
                     drop_shorter: secondary_cut_drag,
                 };
@@ -2040,12 +2036,12 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     }
 
     if response.dragged() {
-        if let (Some(Some(DragState::Cut { beat, row, .. })), Some(cur)) = (
+        if let (Some(Some(DragState::Cut { row, .. })), Some(cur)) = (
             ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)),
             ui.input(|i| i.pointer.interact_pos()),
         ) {
             let at = y_to_note(cur.y);
-            paint_cut_line(beat, row.max(at), row.min(at));
+            paint_cut_line(cut_beat_at(cur.x, &mods), row.max(at), row.min(at));
         }
     }
 
@@ -2087,13 +2083,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
             }
             // Every note the line crosses is cut at its beat, one undo step.
-            Some(DragState::Cut {
-                beat,
-                row,
-                drop_shorter,
-            }) => {
+            Some(DragState::Cut { row, drop_shorter }) => {
                 if let Some(cur) = ui.input(|i| i.pointer.interact_pos()) {
                     let at = y_to_note(cur.y);
+                    let beat = cut_beat_at(cur.x, &mods);
                     let cuts: Vec<(u64, Vec<f32>)> =
                         line_cut_targets(notes, beat, row.min(at)..=row.max(at))
                             .into_iter()

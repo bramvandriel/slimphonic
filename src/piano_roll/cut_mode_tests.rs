@@ -207,7 +207,7 @@ fn line_path(h: &Harness, clip: &MidiClip) -> Vec<egui::Pos2> {
     vec![
         at(h, clip, 1.25, 66),
         at(h, clip, 1.3, 64),
-        at(h, clip, 1.4, 60),
+        at(h, clip, 1.3, 60),
     ]
 }
 
@@ -225,6 +225,51 @@ fn a_vertical_drag_in_cut_cuts_every_note_it_crosses_and_no_other_in_one_undo_st
     assert_eq!(spans(&clip, 66), vec![(2.0, 1.0)]);
     assert!(h.ons.borrow().is_empty(), "a cut line rings nothing");
     undoes_in_one_step(&mut clip, &before);
+}
+
+/// Three long notes in rows 64, 63 and 62 for a line that moves sideways.
+fn clip_for_a_slanted_line(h: &mut Harness) -> MidiClip {
+    let mut clip = cutting(h);
+    clip.notes.clear();
+    clip.notes.push(note(1, 64, 0.0, 4.0));
+    clip.notes.push(note(2, 63, 0.0, 4.0));
+    clip.notes.push(note(3, 62, 0.0, 4.0));
+    clip
+}
+
+#[test]
+fn the_cut_line_follows_the_pointer_sideways_and_cuts_where_it_was_released() {
+    let mut h = Harness::new();
+    let mut clip = clip_for_a_slanted_line(&mut h);
+    let path = [
+        at(&h, &clip, 1.0, 64),
+        at(&h, &clip, 1.5, 63),
+        at(&h, &clip, 2.0, 62),
+    ];
+    drag_through(&mut h, &mut clip, &path);
+    for pitch in [64, 63, 62] {
+        assert_eq!(spans(&clip, pitch), vec![(0.0, 2.0), (2.0, 2.0)], "{pitch}");
+    }
+}
+
+#[test]
+fn a_purely_vertical_cut_drag_cuts_at_the_press_beat() {
+    let mut h = Harness::new();
+    let mut clip = clip_for_a_slanted_line(&mut h);
+    let path = [at(&h, &clip, 1.0, 64), at(&h, &clip, 1.0, 62)];
+    drag_through(&mut h, &mut clip, &path);
+    for pitch in [64, 63, 62] {
+        assert_eq!(spans(&clip, pitch), vec![(0.0, 1.0), (1.0, 3.0)], "{pitch}");
+    }
+}
+
+#[test]
+fn a_cut_line_moved_sideways_lands_on_a_grid_beat_with_snap_on() {
+    let mut h = Harness::new();
+    let mut clip = clip_for_a_slanted_line(&mut h);
+    let path = [at(&h, &clip, 1.0, 64), at(&h, &clip, 1.9, 62)];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(spans(&clip, 63), vec![(0.0, 2.0), (2.0, 2.0)]);
 }
 
 #[test]
@@ -257,16 +302,16 @@ fn a_drag_on_a_note_in_cut_does_not_move_it() {
     let mut clip = cutting(&mut h);
     let path = [
         at(&h, &clip, 0.5, 64),
-        at(&h, &clip, 2.0, 64),
-        at(&h, &clip, 3.0, 64),
+        at(&h, &clip, 0.75, 64),
+        at(&h, &clip, 1.0, 64),
     ];
     drag_through(&mut h, &mut clip, &path);
     let first = clip.notes.iter().find(|n| n.id == 1).expect("still there");
     assert_eq!((first.note, first.start_beat), (64, 0.0), "not moved");
     assert_eq!(
         spans(&clip, 64),
-        vec![(0.0, 0.5), (0.5, 1.5)],
-        "cut where the drag began"
+        vec![(0.0, 1.0), (1.0, 1.0)],
+        "cut where the drag ended"
     );
 }
 
