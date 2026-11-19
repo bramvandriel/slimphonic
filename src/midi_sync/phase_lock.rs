@@ -9,8 +9,12 @@
 //! error: small errors get a gentle push (so the trim barely wobbles in steady state), a
 //! few milliseconds get a firm one (so they close in seconds). The trim is clamped to
 //! [`MAX_TRIM`] and the integral stops while it is clamped. An error past [`REANCHOR_SECS`]
-//! is not chased: the caller re-anchors the transport once and the lock waits out
+//! is not chased: the caller shifts the transport by it once and the lock waits out
 //! [`HOLDOFF_SECS`] before it can ask again.
+//!
+//! The lock compares phase within a beat ([`wrap_beat_phase`]), not song position: our loop
+//! wrapping, a local seek by whole beats or a sender at another bar are invisible to it.
+//! Absolute position is only ever set by Start, Continue and Song Position.
 
 /// How long the error average is, in seconds.
 const SMOOTH_SECS: f64 = 0.5;
@@ -25,6 +29,22 @@ const GAIN_KNEE_SECS: f64 = 0.0004;
 pub(crate) const MAX_TRIM: f64 = 0.005;
 /// A smoothed error past this is a jump (a sender that moved, a missed start), not drift.
 pub(crate) const REANCHOR_SECS: f64 = 0.05;
+
+/// [`REANCHOR_SECS`], capped at a quarter of a beat (`beat_secs` long) so it stays well inside
+/// the half beat the phase wraps at; only a tempo past 300 BPM is capped.
+pub(crate) fn reanchor_limit_secs(beat_secs: f64) -> f64 {
+    REANCHOR_SECS.min(beat_secs / 4.0)
+}
+
+/// `error_beats` brought into (-0.5, +0.5]: the phase difference within one quarter note.
+pub(crate) fn wrap_beat_phase(error_beats: f64) -> f64 {
+    let wrapped = error_beats - error_beats.round();
+    if wrapped <= -0.5 {
+        wrapped + 1.0
+    } else {
+        wrapped
+    }
+}
 /// After a re-anchor the lock sits still this long, whatever the error says.
 const HOLDOFF_SECS: f64 = 1.0;
 
@@ -48,10 +68,16 @@ impl PhaseLock {
         *self = Self::default();
     }
 
+    /// Starts the average over: the raw error jumped, so the old average says nothing.
+    pub(crate) fn forget_smoothing(&mut self) {
+        self.smoothed = None;
+    }
+
     /// One tick's phase error in seconds (clock position minus our heard position: positive
-    /// when we are behind), `dt_secs` after the previous one. Returns whether the error is a
-    /// jump the caller must re-anchor the transport for; the lock has reset itself then.
-    pub(crate) fn update(&mut self, error_secs: f64, dt_secs: f64) -> bool {
+    /// when we are behind), `dt_secs` after the previous one. Returns whether the smoothed
+    /// error passed `reanchor_secs` (`reanchor_limit_secs`): a jump the caller must shift the
+    /// transport by; the lock has reset itself then.
+    pub(crate) fn update(&mut self, error_secs: f64, dt_secs: f64, reanchor_secs: f64) -> bool {
         if self.holdoff_secs > 0.0 {
             self.holdoff_secs -= dt_secs;
             return false;
@@ -60,7 +86,7 @@ impl PhaseLock {
             None => error_secs,
             Some(s) => s + (1.0 - (-dt_secs / SMOOTH_SECS).exp()) * (error_secs - s),
         };
-        if smoothed.abs() > REANCHOR_SECS {
+        if smoothed.abs() > reanchor_secs {
             self.reset();
             self.holdoff_secs = HOLDOFF_SECS;
             return true;
@@ -92,6 +118,11 @@ pub(crate) struct FollowPhase {
     pub(crate) last_tick_ns: u64,
     /// When (`ui_time`) the trim last reached the tempo map.
     pub(crate) trim_applied_at: f64,
+    /// The previous tick's wrapped error in beats, to tell a jump of the raw error.
+    pub(crate) last_error_beats: Option<f64>,
+    /// How many times the transport was shifted by a jump.
+    #[cfg(test)]
+    pub(crate) reanchors: u32,
 }
 
 #[cfg(test)]

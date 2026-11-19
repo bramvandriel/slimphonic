@@ -4,7 +4,7 @@
 
 use eframe::egui;
 
-use crate::midi_sync::{self, FollowCommand, SyncChoice, SyncMode};
+use crate::midi_sync::{self, phase_lock, FollowCommand, SyncChoice, SyncMode};
 use crate::SlimphonicApp;
 
 /// The trim reaches the tempo map at most this often (every change of the map is published to
@@ -88,6 +88,7 @@ impl SlimphonicApp {
     fn release_phase_lock(&mut self) {
         self.midi_sync.phase.lock.reset();
         self.midi_sync.phase.last_tick_ns = 0;
+        self.midi_sync.phase.last_error_beats = None;
         self.tempo_row.follow_trim = 0.0;
     }
 
@@ -117,17 +118,35 @@ impl SlimphonicApp {
             return;
         };
         let clock = phase.reference_beats + (stamp.ticks - 1) as f64 / midi_sync::PPQN as f64;
+        // Phase within a beat: a loop wrap or a local seek by whole beats is no error.
+        let beats_error = phase_lock::wrap_beat_phase(clock - heard);
         let dt = match phase.last_tick_ns {
             0 => 0.0,
             last => stamp.at_ns.saturating_sub(last) as f64 / 1e9,
         };
         let phase = &mut self.midi_sync.phase;
         phase.last_tick_ns = stamp.at_ns;
+        // The raw error flipping across the wrap would be averaged into nonsense.
+        if phase
+            .last_error_beats
+            .is_some_and(|previous| (beats_error - previous).abs() > 0.25)
+        {
+            phase.lock.forget_smoothing();
+        }
+        phase.last_error_beats = Some(beats_error);
+        let error_secs = map.seconds_at(heard + beats_error) - map.seconds_at(heard);
+        let beat_secs = map.seconds_at(1.0) - map.seconds_at(0.0);
         if phase
             .lock
-            .update(map.seconds_at(clock) - map.seconds_at(heard), dt)
+            .update(error_secs, dt, phase_lock::reanchor_limit_secs(beat_secs))
         {
-            audio.seek_anchored(clock as f32, at_ns);
+            // Our own position moves by the error: the nearest beat-phase match.
+            audio.seek_anchored((heard + beats_error).max(0.0) as f32, at_ns);
+            phase.last_error_beats = None;
+            #[cfg(test)]
+            {
+                phase.reanchors += 1;
+            }
             self.tempo_row.follow_trim = 0.0;
             return;
         }
@@ -393,7 +412,8 @@ mod tests {
         worst
     }
 
-    /// The phase error at the master's latest tick, in seconds: the clock minus what is heard.
+    /// The phase error at the master's latest tick, in seconds: the clock minus what is heard,
+    /// within a beat.
     fn phase_error(app: &SlimphonicApp, master: &Master) -> Option<f64> {
         let stamp = master.shared.tick_stamp()?;
         let map = app.song_map();
@@ -402,7 +422,8 @@ mod tests {
             .as_ref()?
             .song_beat_heard_at(stamp.at_ns as i64, &map)?;
         let clock = app.midi_sync.phase.reference_beats + (stamp.ticks - 1) as f64 / 24.0;
-        Some(map.seconds_at(clock) - map.seconds_at(heard))
+        let wrapped = crate::midi_sync::phase_lock::wrap_beat_phase(clock - heard);
+        Some(map.seconds_at(heard + wrapped) - map.seconds_at(heard))
     }
 
     /// 14 s of a clock 0.033 % faster than the project tempo (the song's default length wraps
@@ -437,11 +458,50 @@ mod tests {
             "late by the output latency: {} ms",
             worst * 1e3
         );
+        assert_eq!(
+            app.midi_sync.phase.reanchors, 1,
+            "one shift of our position"
+        );
         let after = run_blocks(&mut app, &driver, &mut master, 61, 1_000);
         assert!(after < 0.2, "{} ms", after * 1e3);
         let error = phase_error(&app, &master).unwrap();
         assert!(error.abs() < 0.003, "phase error {} ms", error * 1e3);
         assert!(app.tempo_row.follow_trim.abs() < 5e-4);
+    }
+
+    /// A follower looping 4 bars while the clock runs on for 20 s (two and a half loops): the
+    /// wrap is whole beats, so the lock never re-anchors, the trim stays calm and the phase
+    /// holds across every wrap.
+    #[test]
+    fn a_follower_looping_its_own_four_bars_is_never_re_anchored_by_the_wrap() {
+        let (mut app, driver) = follower(20);
+        app.begin_loop_range_edit();
+        app.apply_loop_range_edit(crate::loop_range::LoopRange::new(0.0, 16.0).unwrap());
+        app.end_loop_range_edit();
+        app.push_song_loop(app.audio.as_ref().unwrap());
+        let mut master = Master::new(120.0);
+        start_master(&mut app, &mut master, block_ns(1));
+        let worst = run_blocks(&mut app, &driver, &mut master, 1, 3_750);
+        let beat = app.audio.as_ref().unwrap().playhead_beats();
+        assert!(beat < 16.0, "it looped: {beat}");
+        assert!(worst < 0.002, "worst phase error {} ms", worst * 1e3);
+        assert_eq!(app.midi_sync.phase.reanchors, 0);
+        assert!(app.tempo_row.follow_trim.abs() < 1e-4);
+    }
+
+    /// A local seek by whole beats while following changes no phase.
+    #[test]
+    fn a_follower_seeked_by_eight_beats_keeps_its_phase_and_is_not_re_anchored() {
+        let (mut app, driver) = follower(20);
+        let mut master = Master::new(120.0);
+        start_master(&mut app, &mut master, block_ns(1));
+        run_blocks(&mut app, &driver, &mut master, 1, 600);
+        let at = app.audio.as_ref().unwrap().playhead_beats();
+        app.seek_transport(at + 8.0);
+        let worst = run_blocks(&mut app, &driver, &mut master, 601, 600);
+        assert!(app.audio.as_ref().unwrap().playhead_beats() > at + 8.0);
+        assert!(worst < 0.003, "worst phase error {} ms", worst * 1e3);
+        assert_eq!(app.midi_sync.phase.reanchors, 0);
     }
 
     /// Without a followed clock nothing steers the tempo.

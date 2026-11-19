@@ -14,7 +14,7 @@
 
 pub(crate) mod clock_out;
 mod follow;
-mod phase_lock;
+pub(crate) mod phase_lock;
 pub(crate) mod sender;
 mod tempo;
 

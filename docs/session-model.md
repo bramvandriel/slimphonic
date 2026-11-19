@@ -444,12 +444,16 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   +0.0166 % and a 0.004 % wobble; an initial 5 ms error is inside 1 ms in 2.9 s with 0.6 ms
   overshoot. The trim multiplies the tempo of the follow map in `compiled_song_map`
   (`tempo_row.follow_trim`, applied at most every 50 ms and only for a change over 2e-5);
-  the BPM field never shows it. A smoothed error over 50 ms is not chased: one anchored
-  seek puts the transport on the clock's position and the lock waits a second (this also
-  rescues a lost start anchor, `start_transport_now` posts the seek and then plays). Start,
-  Continue, Song Position, Stop, clock loss and leaving Follow reset it (trim 0). A song
-  that wraps its loop while the clock runs on is re-anchored to the clock about once a
-  second: the follower mirrors the sender's position, not its own loop.
+  the BPM field never shows it. The lock compares phase within a beat, never absolute
+  position: the error is `clock - heard` wrapped into (-0.5, +0.5] beats
+  (`phase_lock::wrap_beat_phase`), so our loop wrapping, a local seek by whole beats or a
+  sender on another bar are invisible to it. The smoother restarts when the raw wrapped error
+  jumps over a quarter beat between ticks. A smoothed error over 50 ms (a quarter of a beat
+  at most, only past 300 BPM) is not chased: one anchored seek shifts our own position by
+  that error (`heard + error` at the tick's time, the nearest beat-phase match) and the lock
+  waits a second; this also rescues a lost start anchor (`start_transport_now` posts the
+  seek and then plays). Absolute position comes only from Start, Continue and Song Position
+  (the anchored start). Those, Stop, clock loss and leaving Follow reset the lock (trim 0).
 - `app_follow.rs` — per-project, non-undoable view and transport choices from the
   Play button's right-click menu. Follow: *Page* eases the Tracks pane's scroll
   over 0.15 s so the playhead sits a third from the left when it leaves the view

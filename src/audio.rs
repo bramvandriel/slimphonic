@@ -716,7 +716,8 @@ impl AudioEngine {
     /// latest block's first song position, heard when its output frame plus the master
     /// lateness is (the drift line of `output_timing`), carried on through `map`. `None` while
     /// stopped or before the line has a first quarter second. A read of published stamps; the
-    /// callback does nothing more for it. A loop wrap between the block and `ns` is not seen.
+    /// callback does nothing more for it. A loop wrap between the block and `ns` is not seen (the
+    /// lock compares phase within a beat, which a wrap of whole beats leaves alone).
     pub(crate) fn song_beat_heard_at(&self, ns: i64, map: &TempoMap) -> Option<f64> {
         let stamps = self.shared.transport_stamps.read();
         if !stamps.latest_playing {
@@ -724,8 +725,14 @@ impl AudioEngine {
         }
         let fit = self.shared.output_timing.fit()?;
         let heard_ns = fit.wall_ns_at((stamps.latest_frame + stamps.latest_lateness) as f64);
-        let secs = map.seconds_at(stamps.latest_song_beat) + (ns as f64 - heard_ns) / 1e9;
-        Some(map.beat_at(secs.max(0.0)))
+        let from = map.seconds_at(stamps.latest_song_beat);
+        let elapsed = (ns as f64 - heard_ns) / 1e9;
+        if from + elapsed >= 0.0 {
+            return Some(map.beat_at(from + elapsed));
+        }
+        // Back past the song start (a block right after a loop wrap, a tick just before it):
+        // the map ends there, so mirror the forward stretch (exact for the flat follow map).
+        Some(2.0 * stamps.latest_song_beat - map.beat_at(from - elapsed))
     }
 
     /// Tells the engine which kinds of take run: plugins see either as

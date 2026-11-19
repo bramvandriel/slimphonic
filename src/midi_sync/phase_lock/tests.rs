@@ -48,7 +48,7 @@ impl Run {
         for _ in 0..(secs / TICK_SECS) as usize {
             // The arrival's jitter moves where our position is read, not the clock's.
             let measured = self.error - self.jitter_secs * self.noise.next();
-            if self.lock.update(measured, TICK_SECS) {
+            if self.lock.update(measured, TICK_SECS, REANCHOR_SECS) {
                 self.reanchors.push(self.time);
                 // The re-anchor puts us on the clock's position.
                 self.error = 0.0;
@@ -100,12 +100,15 @@ fn a_5_ms_error_with_equal_tempos_closes_in_a_few_seconds_without_overshoot() {
 #[test]
 fn a_200_ms_error_asks_for_one_re_anchor_and_not_again_within_a_second() {
     let mut lock = PhaseLock::default();
-    assert!(lock.update(0.2, TICK_SECS), "a jump is re-anchored");
+    assert!(
+        lock.update(0.2, TICK_SECS, REANCHOR_SECS),
+        "a jump is re-anchored"
+    );
     assert_eq!(lock.trim(), 0.0);
     // The anchor did not take: the error stays, and the lock sits still for a second.
     let mut asked_at = None;
     for i in 1..=200 {
-        if lock.update(0.2, TICK_SECS) {
+        if lock.update(0.2, TICK_SECS, REANCHOR_SECS) {
             asked_at = Some(i as f64 * TICK_SECS);
             break;
         }
@@ -142,6 +145,36 @@ fn a_reset_forgets_the_trim_and_the_smoothed_error() {
     run.lock.reset();
     assert_eq!(run.lock.trim(), 0.0);
     // A fresh start takes the first error as it is, not averaged with the old one.
-    run.lock.update(-0.002, TICK_SECS);
+    run.lock.update(-0.002, TICK_SECS, REANCHOR_SECS);
     assert!(run.lock.trim() < 0.0);
+}
+
+#[test]
+fn the_phase_wraps_into_minus_half_to_plus_half_a_beat() {
+    for (beats, wrapped) in [
+        (0.0, 0.0),
+        (0.2, 0.2),
+        (-0.2, -0.2),
+        (0.5, 0.5),
+        (-0.5, 0.5),
+        (0.7, -0.3),
+        (-0.7, 0.3),
+        (8.0, 0.0),
+        (-8.0, 0.0),
+        (8.1, 0.1),
+        (-15.9, 0.1),
+        (16.5, 0.5),
+    ] {
+        let got = wrap_beat_phase(beats);
+        assert!(
+            (got - wrapped).abs() < 1e-9,
+            "{beats} -> {got}, wanted {wrapped}"
+        );
+    }
+}
+
+#[test]
+fn the_reanchor_limit_stays_within_a_quarter_of_a_beat() {
+    assert_eq!(reanchor_limit_secs(0.5), REANCHOR_SECS);
+    assert!((reanchor_limit_secs(0.1) - 0.025).abs() < 1e-12);
 }
