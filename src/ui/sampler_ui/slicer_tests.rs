@@ -78,9 +78,10 @@ fn the_lower_rows_share_one_height_and_the_panel_one_size_in_both_modes() {
         "{measured:?} vs {:?}",
         seen[0].3
     );
-    // Delay moving from Envelope to Output left the height and took a pixel off the width.
+    // Keys keep tempo moved from Stretch (the top row's tallest pane) to Keys (now the lower
+    // row's tallest): the panel is 2 px lower and 4 px narrower than with it in Stretch.
     assert!(
-        (seen[0].3 - egui::vec2(786.0, 502.1)).length() < 0.5,
+        (seen[0].3 - egui::vec2(782.0, 500.1)).length() < 0.5,
         "the panel is {:?}",
         seen[0].3
     );
@@ -98,22 +99,17 @@ fn the_slicer_pill_is_inactive_without_a_sample() {
     }
 }
 
-/// In Slicer mode Keys keep tempo is inert: a slice voice never keeps the song's tempo.
+/// Keys keep tempo lives in the Keys pane, which Slicer mode swaps for its own row: a slice
+/// voice never keeps the song's tempo, so the pill is not drawn there.
 #[test]
-fn keys_keep_tempo_is_inactive_in_slicer_mode() {
+fn keys_keep_tempo_is_drawn_in_playback_only() {
     let mut h = Harness::loaded();
     h.set("Stretch", 1.0);
     let shapes = h.shapes();
-    let at = text(&shapes, "Keys keep tempo").center();
-    h.click(at);
-    assert_eq!(
-        h.get("Keys Keep Tempo"),
-        1.0,
-        "live in Playback with Stretch on"
-    );
+    h.click(text(&shapes, "Keys keep tempo").center());
+    assert_eq!(h.get("Keys Keep Tempo"), 1.0, "live in Playback");
     h.set("Mode", 1.0);
-    h.click(at);
-    assert_eq!(h.get("Keys Keep Tempo"), 1.0, "inert in Slicer mode");
+    assert!(find_text(&h.shapes(), "Keys keep tempo").is_none());
 }
 
 /// A Sampler track playing a temporary mono WAV with its editor window open, drawn as the

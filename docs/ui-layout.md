@@ -760,8 +760,7 @@ are measured (`RowSizes`), so the window never jumps, whatever the mode.
   (Step, the Coarse Tune, over Fine, label-left rows of the small knob) | Stretch (its
   switch, the Sample Tempo with halve and double under it, Bars as a drag field: a drag steps
   whole bars, typing takes any length, a tempo out of range is refused, a right-click puts
-  back the tempo a fresh load gives the file; Keep onsets, Keys keep tempo, inert in Slicer
-  mode) | Envelope (its switch in the heading, the AHDSR knobs) | Output (Delay, the voice's
+  back the tempo a fresh load gives the file; Keep onsets) | Envelope (its switch in the heading, the AHDSR knobs) | Output (Delay, the voice's
   start delay, sound and envelope together, then Gain). The Envelope Curve,
   Lin by default, is on the Generic tab only.
 - **The info strip:** the file name; in Slicer mode, while a slice point is hovered or
@@ -777,8 +776,9 @@ are measured (`RowSizes`), so the window never jumps, whatever the mode.
   End, in the same undo step, so the same audio stays selected; in Slicer mode the waveform
   is drawn unreversed. In Slicer mode the Grid snap pill sits beside the toggle (Playback has
   it in its Loop pane; one state).
-- **The lower row in Playback:** Keys (Key track, the Root readout, Detect and the
-  whole-sample Reverse stacked, all as wide as the Root row) | Loop (Grid, Start→0 and End→0;
+- **The lower row in Playback:** Keys (Key track, the Root readout, Detect, the
+  whole-sample Reverse and Keys keep tempo stacked, the pills all as wide as Keys keep tempo's, the longest label; Keys keep
+  tempo is inactive with Stretch off, and has no pill in Slicer mode) | Loop (Grid, Start→0 and End→0;
   the modes Off, Forward, Ping-Pong and Fwd + release; Xfade on the floor), which takes the
   rest of the width.
 - **The lower row in Slicer mode:** Slicing | Slice | Play.

@@ -109,10 +109,6 @@ const ONSETS_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 const SLICER_AUTOMATION_LAG: &str =
     "In Slicer mode its automation takes effect a moment late: the slices follow on the \
      plugin's next pass";
-/// Keys keep tempo's hover in Slicer mode, where `keep_tempo_active` is always false.
-const KEYS_KEEP_TEMPO_SLICER: &str =
-    "Not in Slicer mode: every slice plays at the sample's own tempo, or fitted to the song's \
-     while Stretch is on";
 /// How near (px) an onset must be for a dragged marker to take it.
 const ONSET_SNAP_PX: f32 = 6.0;
 /// The onset ticks drawn at the plot's top edge while a marker is dragged.
@@ -175,10 +171,11 @@ const DOUBLE_LABEL: &str = "\u{d7}2";
 const REPITCH_NOTE: &str = " \u{b7} other keys repitch";
 /// The latency is Keys keep tempo's whole cost: 3072 frames, 64 ms at 48 kHz; the cap is
 /// `resampling::KEEP_TEMPO_VOICES`.
+const KEYS_KEEP_TEMPO_LABEL: &str = "Keys keep tempo";
 const KEYS_KEEP_TEMPO_HINT: &str =
     "Every key plays at the song tempo at its own pitch. Adds 64 ms of latency at 48 kHz \
      (made up for clips, but felt when you play live) and holds at most 12 keys at once; \
-     a 13th takes the oldest";
+     a 13th takes the oldest. Works with Stretch on";
 const BROWSE_LABEL: &str = "Browse for Sample";
 
 /// The edit-control values that change the effective trace, so it's only
@@ -984,9 +981,10 @@ fn delay_knob(ui: &mut egui::Ui, salt: impl std::hash::Hash, delay: &effects::Ef
     );
 }
 
-/// Key track, Root, Detect and the whole-sample Reverse stacked under the title; the pills take
-/// the Root row's width, measured on an invisible copy of the row. Reverse is a playback
-/// setting: the Slicer reverses per slice, and this pane is drawn in Playback only.
+/// Key track, Root, Detect, the whole-sample Reverse and Keys keep tempo stacked under the
+/// title; the pills take the Root row's width, measured on an invisible copy of the row.
+/// Reverse and Keys keep tempo are playback settings: the Slicer reverses per slice and keeps
+/// no keys' tempo, and this pane is drawn in Playback only.
 fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Keys", height, width, |ui| {
         let salt = p.salt;
@@ -994,13 +992,18 @@ fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
         // The plugin ignores Root while Key track is off.
         let tracking = tracking_ctrl.is_none_or(|c| c.value.get() >= 0.5);
         let root = p.control("Root Key");
+        // The widest label's pill, or the Root row if that is wider.
+        let label_w = pill_width_for(
+            ui,
+            &["Key track", DETECT_LABEL, "Reverse", KEYS_KEEP_TEMPO_LABEL],
+        );
         let row_w = match root {
             Some(root) => {
                 let mut probe = invisible_probe(ui, ("sampler_root_row", salt));
                 root_readout(&mut probe, root, tracking);
-                probe.min_rect().width()
+                probe.min_rect().width().max(label_w)
             }
-            None => pill_width_for(ui, &["Key track", DETECT_LABEL, "Reverse"]),
+            None => label_w,
         };
         if let Some(c) = tracking_ctrl {
             toggle_pill(ui, c, "Key track", row_w).on_hover_text(
@@ -1022,6 +1025,14 @@ fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
         });
         if let Some(c) = p.control("Reverse") {
             toggle_pill(ui, c, "Reverse", row_w).on_hover_text("Play the sample backwards");
+        }
+        if let Some(keys) = p.control("Keys Keep Tempo") {
+            // Only a stretched sample has a tempo to keep. The pane is drawn in Playback only,
+            // where this applies.
+            widget_state_scope(ui, WidgetState::active_if(p.stretching()), |ui| {
+                toggle_pill(ui, keys, KEYS_KEEP_TEMPO_LABEL, row_w)
+                    .on_hover_text(KEYS_KEEP_TEMPO_HINT);
+            });
         }
     })
     .0
@@ -1235,23 +1246,6 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
                 pill_width_for(ui, &["Keep onsets"]),
             )
             .on_hover_text("Keep drum hits sharp: each hit plays unstretched");
-        }
-        if let Some(keys) = p.control("Keys Keep Tempo") {
-            let pill = |ui: &mut egui::Ui| {
-                toggle_pill(
-                    ui,
-                    keys,
-                    "Keys keep tempo",
-                    pill_width_for(ui, &["Keys keep tempo"]),
-                )
-                .on_hover_text(KEYS_KEEP_TEMPO_HINT);
-            };
-            if p.slicer() {
-                widget_state_scope_why(ui, WidgetState::Inactive, KEYS_KEEP_TEMPO_SLICER, pill);
-            } else {
-                // Only a stretched sample has a tempo to keep.
-                widget_state_scope(ui, WidgetState::active_if(on), pill);
-            }
         }
     };
     let Some(ctrl) = p.control("Stretch") else {
@@ -2461,18 +2455,20 @@ mod panel_tests {
             (TUNE, &["Step", "Fine"]),
             (
                 STRETCH,
-                &[
-                    "Tempo",
-                    HALVE_LABEL,
-                    DOUBLE_LABEL,
-                    "Bars",
-                    "Keep onsets",
-                    "Keys keep tempo",
-                ],
+                &["Tempo", HALVE_LABEL, DOUBLE_LABEL, "Bars", "Keep onsets"],
             ),
             (ENVELOPE, &["Attack", "Hold", "Decay", "Sustain", "Release"]),
             (OUTPUT, &["Delay", "Gain"]),
-            (KEYS, &["Key track", "Root", DETECT_LABEL, "Reverse"]),
+            (
+                KEYS,
+                &[
+                    "Key track",
+                    "Root",
+                    DETECT_LABEL,
+                    "Reverse",
+                    "Keys keep tempo",
+                ],
+            ),
             (
                 LOOP,
                 &[
@@ -3149,9 +3145,10 @@ mod panel_tests {
     }
 
     /// Keys stacks Key track, Root and Detect on one left edge under the title, the two
-    /// pills as wide as the Root row.
+    /// pills as wide as the Keys keep tempo pill (the longest label), which is wider than the
+    /// Root row.
     #[test]
-    fn the_keys_pane_stacks_key_track_root_and_detect_as_wide_as_the_root_row() {
+    fn the_keys_pane_stacks_key_track_root_and_detect_as_wide_as_the_longest_pill() {
         let shapes = Harness::new().shapes();
         let pane = plates(&shapes)[KEYS];
         let (key_track, detect) = (pill(&shapes, "Key track"), pill(&shapes, DETECT_LABEL));
@@ -3164,9 +3161,10 @@ mod panel_tests {
                 (pill.left() - root_label.left()).abs() < 0.5,
                 "{pill:?} {root_label:?}"
             );
+            let longest = self::pill(&shapes, "Keys keep tempo").width();
             assert!(
-                (pill.width() - root_w).abs() < 0.5,
-                "{pill:?} vs Root row {root_w}"
+                (pill.width() - longest).abs() < 0.5 && pill.width() >= root_w,
+                "{pill:?} vs the longest pill {longest}, Root row {root_w}"
             );
             assert!(pane.contains_rect(pill));
         }
@@ -3619,6 +3617,26 @@ mod panel_tests {
         assert_eq!(h.get("Keep Onsets"), 0.0);
         click_text(&mut h, "Keep onsets");
         assert_eq!(h.get("Keep Onsets"), 1.0);
+    }
+
+    /// The pill is as wide as its neighbours in Keys and its label fits inside it.
+    #[test]
+    fn keys_keep_tempo_sits_in_keys_under_reverse_as_wide_as_the_other_pills() {
+        let shapes = Harness::loaded().shapes();
+        let keys = plates(&shapes)[KEYS];
+        let label = text(&shapes, "Keys keep tempo");
+        let face = pill(&shapes, "Keys keep tempo");
+        assert!(keys.contains_rect(face), "inside Keys");
+        assert!(
+            !plates(&shapes)[STRETCH].contains(label.center()),
+            "not in Stretch"
+        );
+        assert!(face.contains_rect(label), "label {label:?} fits {face:?}");
+        assert!(
+            face.top() > pill(&shapes, "Reverse").bottom() - 0.5,
+            "under Reverse"
+        );
+        assert!((face.width() - pill(&shapes, "Reverse").width()).abs() < 0.5);
     }
 
     #[test]
