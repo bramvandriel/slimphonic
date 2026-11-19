@@ -64,7 +64,7 @@ const TOGGLE_LABELS: [&str; 1] = ["Punish"];
 
 fn get(c: &[effects::EffectControl], name: &str, default: f32) -> f32 {
     find(c, name)
-        .map(|ctrl| ctrl.value.get())
+        .map(effects::EffectControl::shown_value)
         .unwrap_or(default)
 }
 

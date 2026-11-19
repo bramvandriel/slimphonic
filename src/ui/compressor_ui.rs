@@ -90,7 +90,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
     let salt = Arc::as_ptr(slot) as usize;
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
 
-    let knee_db = find(c, "Knee").map_or(DEFAULT_KNEE_DB, |k| k.value.get());
+    let knee_db = find(c, "Knee").map_or(DEFAULT_KNEE_DB, |k| k.shown_value());
     let graph = match (find(c, "Threshold"), find(c, "Amount")) {
         (Some(threshold), Some(amount)) => Some(DynamicsGraph {
             mode: GainMode::Compress,
@@ -384,6 +384,46 @@ mod readout_tests {
             dots[0]
         );
         assert!(texts(&shapes).iter().any(|t| t == "auto +3.4 dB"));
+    }
+
+    #[test]
+    fn the_curve_follows_a_heard_threshold_and_falls_back_to_the_set_one() {
+        use crate::atomic_value::{with_shown_block, LANE_ADJUST};
+        let slot = probe_effect_slot("Compressor", probe_controls());
+        slot.readouts.set_input_level_db(Some(-10.0));
+        let threshold = find(&slot.controls, "Threshold").unwrap();
+        threshold.heard.set_lanes(LANE_ADJUST);
+        threshold.heard.stamp(&threshold.value, 10, -40.0);
+        let size = crate::ui::panel_probe::probe_frame(|ui| graph_size(ui, 0));
+        // The level dot's height on the curve for a threshold of `threshold_db`, as a fraction
+        // of the graph's height.
+        let dot_height = |block: u64| {
+            let shapes = with_shown_block(block, || {
+                painted_shapes(|ui| {
+                    draw_panel(ui, &slot);
+                })
+            });
+            let graph = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Rect(r) if (r.rect.size() - size).length() < 0.01 => Some(r.rect),
+                    _ => None,
+                })
+                .expect("the graph's background");
+            (graph.bottom() - level_dots(&shapes)[0].y) / graph.height()
+        };
+        let expected = |threshold_db: f32| {
+            let computer = GainComputer::new(
+                GainMode::Compress,
+                threshold_db,
+                amount_to_ratio(0.5),
+                DEFAULT_KNEE_DB,
+            );
+            let (lo, hi) = (*GRAPH_DB_RANGE.start(), *GRAPH_DB_RANGE.end());
+            (-10.0 + computer.gain_db(-10.0) - lo) / (hi - lo)
+        };
+        assert!((dot_height(10) - expected(-40.0)).abs() < 0.005, "heard");
+        assert!((dot_height(10_000) - expected(-20.0)).abs() < 0.005, "set");
     }
 
     #[test]

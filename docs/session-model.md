@@ -1232,6 +1232,14 @@ mechanism (see `plans/D.Automation.md` for the full design):
   own. Add (-50..+50 % of rotation) and Multiply (x0.5..x2, the tempo adjustment axis) are
   neutral outside each clip's length and never blend. The heard value is stamped beside the
   control's value, not written to it (`src/audio/CLAUDE.md`); the tempo row shares `combine`.
+  What the GUI draws is the heard value while a lane is current: one clock for the whole UI
+  (`atomic_value::shown_block`, set once per frame in `update` from the engine's
+  `block_serial`, 0 without an engine) and one read, `EffectControl::shown_value`, which the
+  parametric EQ's graph and readout, every parameter knob (`KnobFace::shown`) and the
+  dynamics graphs' curves use; it falls back to the set value when the lane ends. Edits
+  (a drag, wheel, reset, typed value, a graph handle) start from `value`, the base. A panel
+  showing controls repaints while `EffectControl::is_adjusted`. Not yet on it: the Mixer's
+  strip knobs, nested/rate/VU knobs and the instrument panels' own graphs.
 - **LFO-macher clips** (`automation/lfo.rs`, `ui/lfo_macher_ui.rs`, design record
   `docs/design-notes.md` "20261024. LFO-macher"): an `AutomationLibraryClip` whose
   `generator: Option<LfoGenerator>` is set is computed, not drawn, the same shape

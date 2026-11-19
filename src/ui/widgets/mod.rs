@@ -32,6 +32,8 @@ mod file_drop;
 mod form_row;
 #[cfg(test)]
 mod glow_tests;
+#[cfg(test)]
+mod heard_knob_tests;
 mod icon_label;
 mod knob;
 #[cfg(test)]

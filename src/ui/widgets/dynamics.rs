@@ -974,15 +974,13 @@ fn dynamics_graph(
             v
         }
     };
+    // The curve is drawn from the heard values; a drag moves the set values by what it
+    // moved the drawn ones (`rebased`).
     let ratio = graph
         .ratio
-        .map_or(graph.fixed_ratio, |r| as_ratio(r.value.get()));
-    let mut computer = GainComputer::new(
-        graph.mode,
-        graph.threshold.value.get(),
-        ratio,
-        graph.knee_db,
-    );
+        .map_or(graph.fixed_ratio, |r| as_ratio(r.shown_value()));
+    let shown_threshold = graph.threshold.shown_value();
+    let mut computer = GainComputer::new(graph.mode, shown_threshold, ratio, graph.knee_db);
     let ratio_range = graph
         .ratio
         .map_or(graph.fixed_ratio..=graph.fixed_ratio, |r| {
@@ -1036,16 +1034,28 @@ fn dynamics_graph(
         );
     }
     if changed {
-        parameters::apply_user_edit(graph.threshold, computer.threshold_db);
+        let threshold = rebased(graph.threshold, shown_threshold, computer.threshold_db);
+        parameters::apply_user_edit(graph.threshold, threshold);
         if let Some(ratio) = graph.ratio {
             let value = if graph.ratio_is_amount {
                 ratio_to_amount(computer.ratio) * 100.0
             } else {
                 computer.ratio
             };
-            parameters::apply_user_edit(ratio, value);
+            let shown = ratio.shown_value();
+            parameters::apply_user_edit(ratio, rebased(ratio, shown, value));
         }
     }
+}
+
+/// `control`'s set value moved by what a drag moved the drawn one (`shown` to `new`); `new`
+/// itself when nothing is heard, so a plain drag is exact.
+fn rebased(control: &effects::EffectControl, shown: f32, new: f32) -> f32 {
+    let base = control.value.get();
+    if base == shown {
+        return new;
+    }
+    (base + (new - shown)).clamp(control.min(), control.max())
 }
 
 /// A dynamics panel's top row: the graph, then `extra`, then the waveform overlay read as

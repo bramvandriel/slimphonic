@@ -58,7 +58,7 @@ pub(crate) fn draw_panel(
             ratio: None,
             fixed_ratio: FIXED_RATIO,
             ratio_is_amount: false,
-            knee_db: knee.value.get(),
+            knee_db: knee.shown_value(),
             size: GRAPH_SIZE,
             db_range: GRAPH_DB_RANGE,
             level_dot: LevelDot::Off,

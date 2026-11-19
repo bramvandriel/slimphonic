@@ -179,7 +179,7 @@ pub(super) fn draw_header_knob(
                 let text = format!(
                     "{}: {}",
                     control.name(),
-                    format.display(control.value.get())
+                    format.display(control.shown_value())
                 );
                 super::super::wrapper_overlay::hover_text(response, layer, text).rect
             };

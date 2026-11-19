@@ -303,6 +303,16 @@ fn stepped_knob_control(
     (resp, current, value)
 }
 
+/// `face` with its shown value on the stepped knob's raw scale, which is what the knob draws.
+fn stepped_face(face: KnobFace, control: &effects::EffectControl) -> KnobFace {
+    KnobFace {
+        shown: face
+            .shown
+            .map(|v| stepped_raw_for(stepped_value(v, control.min(), control.max()))),
+        ..face
+    }
+}
+
 /// [`stepped_knob_control`] over a plain value: the knob's raw position
 /// lives in `ui.memory` under `id`, and the whole step it is on comes
 /// back with the response. For a stepped knob that is not bound to an
@@ -508,11 +518,13 @@ fn control_knob(
     let ring_accent = Some(ui.visuals().selection.bg_fill);
     let face = KnobFace {
         value_in_centre,
+        shown: Some(control.shown_value()),
         ..KnobFace::parameter(ring_accent)
     };
     declare_knob_taper(control, format);
     let glow = GlowSlot::reserve(ui);
     let (resp, before, after) = if format.is_stepped() {
+        let face = stepped_face(face, control);
         stepped_knob_control(ui, id, control, |ui, raw, min, top| {
             knob_ui_with_popups(
                 ui,
@@ -611,7 +623,10 @@ pub(crate) fn knob_control_ui_in_range(
         size,
         default.clamp(min, max),
         format,
-        KnobFace::parameter(ring_accent),
+        KnobFace {
+            shown: Some(control.shown_value().clamp(min, max)),
+            ..KnobFace::parameter(ring_accent)
+        },
     );
     commit_control_edit(control, &resp, before, v);
     glow.fill(
@@ -638,11 +653,13 @@ pub(crate) fn pan_knob_control_ui(
 ) -> egui::Response {
     let face = KnobFace {
         centered: true,
+        shown: Some(control.shown_value()),
         ..KnobFace::parameter(Some(ui.visuals().selection.bg_fill))
     };
     declare_knob_taper(control, format);
     let glow = GlowSlot::reserve(ui);
     let (resp, before, after) = if format.is_stepped() {
+        let face = stepped_face(face, control);
         stepped_knob_control(ui, id, control, |ui, raw, min, top| {
             let default = stepped_raw_for(control.default());
             knob_ui_face(ui, id, raw, min, top, size, default, format, face)
@@ -1769,6 +1786,10 @@ pub(crate) struct KnobFace {
     /// Write the formatted value centred in the knob, in the small font, over the arc; the
     /// pointer then starts outside the text.
     pub value_in_centre: bool,
+    /// What to draw (pointer, arc, centre text) instead of the edited value while the knob
+    /// is not being edited this frame: a heard value under an Add/Multiply lane. Drags,
+    /// wheel, reset and typing still act on the value handed in.
+    pub shown: Option<f32>,
 }
 
 impl KnobFace {
@@ -2142,7 +2163,12 @@ fn knob_at_rect(
 
     // The painted rotation reflects the drag position `t`, so the pointer/
     // arc angle matches what dragging there felt like.
-    let t = knob_t(*value, min, max, format);
+    let editing_now = response.changed() || response.dragged();
+    let drawn = match face.shown {
+        Some(shown) if !editing_now => shown,
+        _ => *value,
+    };
+    let t = knob_t(drawn, min, max, format);
     let start_angle = std::f32::consts::PI * 0.75;
     let sweep = std::f32::consts::PI * 1.5;
 
@@ -2218,7 +2244,7 @@ fn knob_at_rect(
         painter.text(
             center,
             egui::Align2::CENTER_CENTER,
-            format.display(*value),
+            format.display(drawn),
             crate::fonts::small_font(),
             centre_value_color(ui, &response),
         );
