@@ -57,11 +57,60 @@ impl SyncMode {
 
 /// The persisted choice. Each mode keeps its own port, so switching back
 /// and forth doesn't lose the other one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct MidiSyncSettings {
     pub(crate) mode: SyncMode,
     pub(crate) follow_port: Option<DeviceId>,
     pub(crate) send_port: Option<DeviceId>,
+    /// Milliseconds the clock is sent early (-) or late (+), within `OFFSET_RANGE_MS`.
+    pub(crate) send_offset_ms: f32,
+    /// Milliseconds the song plays early (-) or late (+) against a followed clock.
+    pub(crate) follow_offset_ms: f32,
+}
+
+/// The Send and Follow offsets' range, in milliseconds.
+pub(crate) const OFFSET_RANGE_MS: std::ops::RangeInclusive<f32> = -100.0..=100.0;
+
+/// An offset read from a file or typed: finite and within `OFFSET_RANGE_MS`, else 0 or the
+/// nearest end.
+pub(crate) fn sanitize_offset_ms(ms: f32) -> f32 {
+    if ms.is_finite() {
+        ms.clamp(*OFFSET_RANGE_MS.start(), *OFFSET_RANGE_MS.end())
+    } else {
+        0.0
+    }
+}
+
+/// `ms` in nanoseconds, signed.
+pub(crate) fn offset_ns(ms: f32) -> i64 {
+    (f64::from(sanitize_offset_ms(ms)) * 1e6).round() as i64
+}
+
+/// `ms` as a percentage of a sixteenth note at `bpm` (negative: early).
+pub(crate) fn offset_percent_of_sixteenth(ms: f32, bpm: f32) -> f32 {
+    let beats = crate::time::beat_at_seconds_f32(ms / 1000.0, bpm);
+    beats * SIXTEENTHS_PER_QUARTER * 100.0
+}
+
+/// Sixteenth notes in a quarter note, the beat `time.rs` counts in.
+const SIXTEENTHS_PER_QUARTER: f32 = 4.0;
+
+/// How the sync menu labels the offset field of a mode: the label and the hover. None for
+/// Internal, which has no clock to offset.
+pub(crate) fn offset_field_text(mode: SyncMode) -> Option<(&'static str, &'static str)> {
+    match mode {
+        SyncMode::Internal => None,
+        SyncMode::SendClock => Some((
+            "Send offset",
+            "Send the clock earlier (-) or later (+) so the receiving device sounds in time. \
+             Earlier reaches only as far as the output latency plus the block: a message is \
+             made when the audio callback runs.",
+        )),
+        SyncMode::FollowClock => Some((
+            "Follow offset",
+            "Play earlier (-) or later (+) against the incoming clock.",
+        )),
+    }
 }
 
 /// A pick in the BPM field's sync menu.
@@ -87,6 +136,15 @@ impl MidiSyncSettings {
             }
         }
         next
+    }
+
+    /// The current mode's offset in milliseconds; None in Internal.
+    pub(crate) fn offset_ms(&self) -> Option<f32> {
+        match self.mode {
+            SyncMode::Internal => None,
+            SyncMode::FollowClock => Some(self.follow_offset_ms),
+            SyncMode::SendClock => Some(self.send_offset_ms),
+        }
     }
 
     /// The port the current mode uses, if it uses one.
@@ -204,6 +262,26 @@ impl MidiSync {
         &self.settings
     }
 
+    /// Sets the current mode's offset (a no-op in Internal) and hands a Send offset to the
+    /// callback; `save_settings` writes it once the edit rests.
+    pub(crate) fn set_offset_ms(&mut self, ms: f32, audio: Option<&crate::audio::AudioEngine>) {
+        let ms = sanitize_offset_ms(ms);
+        match self.settings.mode {
+            SyncMode::Internal => {}
+            SyncMode::FollowClock => self.settings.follow_offset_ms = ms,
+            SyncMode::SendClock => {
+                self.settings.send_offset_ms = ms;
+                if let Some(audio) = audio {
+                    audio.set_midi_clock_out_offset_ns(offset_ns(ms));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn save_settings(&self) {
+        let _ = crate::settings::save_midi_sync(&self.settings);
+    }
+
     /// The follow connection's shared state, while following and
     /// connected.
     pub(crate) fn follow_shared(&self) -> Option<std::sync::Arc<FollowShared>> {
@@ -309,6 +387,7 @@ impl MidiSync {
                 );
                 // Only once the sender drains the queue, so nothing piles
                 // up in it meanwhile.
+                audio.set_midi_clock_out_offset_ns(offset_ns(self.settings.send_offset_ms));
                 audio.set_midi_clock_out_enabled(true);
                 Ok(())
             }
@@ -336,7 +415,41 @@ mod tests {
             mode,
             follow_port: follow.map(DeviceId::new),
             send_port: send.map(DeviceId::new),
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_offset_field_is_labelled_per_mode_and_absent_in_internal() {
+        assert_eq!(offset_field_text(SyncMode::Internal), None);
+        assert_eq!(
+            offset_field_text(SyncMode::SendClock).unwrap().0,
+            "Send offset"
+        );
+        assert_eq!(
+            offset_field_text(SyncMode::FollowClock).unwrap().0,
+            "Follow offset"
+        );
+        let mut both = MidiSyncSettings {
+            send_offset_ms: 3.0,
+            follow_offset_ms: -4.0,
+            ..Default::default()
+        };
+        assert_eq!(both.offset_ms(), None);
+        both.mode = SyncMode::SendClock;
+        assert_eq!(both.offset_ms(), Some(3.0));
+        both.mode = SyncMode::FollowClock;
+        assert_eq!(both.offset_ms(), Some(-4.0));
+    }
+
+    #[test]
+    fn an_offset_is_clamped_and_read_as_a_percent_of_a_sixteenth() {
+        assert_eq!(sanitize_offset_ms(500.0), 100.0);
+        assert_eq!(sanitize_offset_ms(f32::NAN), 0.0);
+        assert_eq!(offset_ns(-5.0), -5_000_000);
+        // 120 BPM: a sixteenth is 125 ms.
+        assert!((offset_percent_of_sixteenth(12.5, 120.0) - 10.0).abs() < 1e-3);
+        assert!((offset_percent_of_sixteenth(-25.0, 120.0) + 20.0).abs() < 1e-3);
     }
 
     #[test]

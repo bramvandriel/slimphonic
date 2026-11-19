@@ -416,6 +416,13 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   start is an anchored seek: the callback begins the song as far in as the block that
   applies it is heard after that time (a stamp older than 2 s is ignored), so a follower
   starts in time instead of late by the GUI wake, the block wait and the output latency.
+  Each mode has a signed offset in ms (`MidiSyncSettings::send_offset_ms` / `follow_offset_ms`,
+  `OFFSET_RANGE_MS` = -100..=100, saved in `settings.json`, clamped on load). Follow adds it to
+  the Start/Continue anchor (+ plays later). Send hands it to the callback as an atomic of
+  nanoseconds (`AudioEngine::set_midi_clock_out_offset_ns`); `ClockOutScratch::begin_callback`
+  adds it to the smoothed due time, and a stamp already past when the sender thread sees it is
+  sent at once (`SenderSchedule::send_due`), so "earlier" reaches only as far as the output
+  latency plus the frame's offset in the block.
 - `app_follow.rs` — per-project, non-undoable view and transport choices from the
   Play button's right-click menu. Follow: *Page* eases the Tracks pane's scroll
   over 0.15 s so the playhead sits a third from the left when it leaves the view

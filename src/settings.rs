@@ -56,6 +56,11 @@ struct SettingsFile {
     midi_clock_follow_port: Option<String>,
     #[serde(default)]
     midi_clock_send_port: Option<String>,
+    /// Each clock mode's offset in milliseconds (`midi_sync::OFFSET_RANGE_MS`); clamped on load.
+    #[serde(default)]
+    midi_clock_send_offset_ms: Option<f32>,
+    #[serde(default)]
+    midi_clock_follow_offset_ms: Option<f32>,
     /// Project folders opened or saved, most recent first, capped at
     /// `RECENT_PROJECTS_MAX`; display order comes from each `project.json`'s
     /// mtime.
@@ -1314,6 +1319,12 @@ pub(crate) fn load_midi_sync() -> crate::midi_sync::MidiSyncSettings {
             .midi_clock_send_port
             .as_deref()
             .map(crate::midi::device_id_from_port_name),
+        send_offset_ms: crate::midi_sync::sanitize_offset_ms(
+            file.midi_clock_send_offset_ms.unwrap_or(0.0),
+        ),
+        follow_offset_ms: crate::midi_sync::sanitize_offset_ms(
+            file.midi_clock_follow_offset_ms.unwrap_or(0.0),
+        ),
     }
 }
 
@@ -1323,6 +1334,8 @@ pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Resul
         file.midi_sync_mode = Some(sync.mode.id().to_string());
         file.midi_clock_follow_port = sync.follow_port.as_ref().map(|id| id.as_str().to_string());
         file.midi_clock_send_port = sync.send_port.as_ref().map(|id| id.as_str().to_string());
+        file.midi_clock_send_offset_ms = Some(sync.send_offset_ms);
+        file.midi_clock_follow_offset_ms = Some(sync.follow_offset_ms);
     })
 }
 
@@ -1898,12 +1911,30 @@ mod tests {
                 mode: SyncMode::FollowClock,
                 follow_port: Some(DeviceId::new("Midi Through:Midi Through Port-0")),
                 send_port: Some(DeviceId::new("M4:M4 MIDI 1 #2")),
+                send_offset_ms: -12.5,
+                follow_offset_ms: 7.0,
             };
             save_midi_sync(&sync).expect("save should succeed");
             save_midi_devices(&[device_setting("Keyboard", true)], WriteKind::Automatic)
                 .expect("save should succeed");
             assert_eq!(load_midi_sync(), sync, "other settings don't clobber it");
             assert_eq!(load_midi_devices(), vec![device_setting("Keyboard", true)]);
+        });
+    }
+
+    #[test]
+    fn a_hand_edited_sync_offset_loads_clamped() {
+        with_temp_config_home(|| {
+            let dir = settings_dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("settings.json"),
+                r#"{"midi_clock_send_offset_ms": 5000.0, "midi_clock_follow_offset_ms": -250.0}"#,
+            )
+            .unwrap();
+            let sync = load_midi_sync();
+            assert_eq!(sync.send_offset_ms, 100.0);
+            assert_eq!(sync.follow_offset_ms, -100.0);
         });
     }
 

@@ -338,6 +338,8 @@ pub(crate) struct EngineShared {
     /// clock messages here for `midi_sync`'s sender thread.
     midi_clock_out: Arc<crate::midi_sync::clock_out::ClockOutQueue>,
     midi_clock_out_enabled: AtomicBool,
+    /// Nanoseconds added to each clock message's due time (the Send offset); signed.
+    midi_clock_out_offset_ns: AtomicI64,
     /// Off for playback; see `render.rs`.
     render: RenderMode,
     /// Grid assist: the Top menu's grid division (steps per quarter) while the MIDI dialog's
@@ -481,6 +483,7 @@ impl EngineShared {
             freewheeling: AtomicBool::new(false),
             midi_clock_out: Arc::new(crate::midi_sync::clock_out::ClockOutQueue::new()),
             midi_clock_out_enabled: AtomicBool::new(false),
+            midi_clock_out_offset_ns: AtomicI64::new(0),
             render: RenderMode::new(),
             grid_assist: AtomicU32::new(0),
             master_path_latency: AtomicU32::new(0),
@@ -1219,6 +1222,13 @@ impl AudioEngine {
             .store(enabled, Ordering::Relaxed);
     }
 
+    /// The Send offset: how much later (+) or earlier (-) the clock messages are due.
+    pub(crate) fn set_midi_clock_out_offset_ns(&self, offset_ns: i64) {
+        self.shared
+            .midi_clock_out_offset_ns
+            .store(offset_ns, Ordering::Relaxed);
+    }
+
     /// Publishes the song's tempo map (flat, or the tempo row's compile) unless it is the one
     /// last published; a change keeps the playhead's beat position: the callback remaps it
     /// (see `begin_block`).
@@ -1611,6 +1621,7 @@ impl Process for EngineProcess {
         scratch.clock_out.begin_callback(
             crate::live_events::now_ns(),
             block.output_latency_ns,
+            shared.midi_clock_out_offset_ns.load(Ordering::Relaxed),
             block.frames,
             sample_rate,
         );

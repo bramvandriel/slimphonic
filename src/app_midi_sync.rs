@@ -66,9 +66,15 @@ impl SlimphonicApp {
     }
 
     fn apply_follow_command(&mut self, command: FollowCommand) {
+        // The Follow offset moves the anchor: later (+) plays later against the clock.
+        let shifted = |at_ns: u64| {
+            at_ns.saturating_add_signed(midi_sync::offset_ns(
+                self.midi_sync.settings().follow_offset_ms,
+            ))
+        };
         match command {
-            FollowCommand::Start { at_ns } => self.start_transport_now(Some(0.0), at_ns),
-            FollowCommand::Continue { at_ns } => self.start_transport_now(None, at_ns),
+            FollowCommand::Start { at_ns } => self.start_transport_now(Some(0.0), shifted(at_ns)),
+            FollowCommand::Continue { at_ns } => self.start_transport_now(None, shifted(at_ns)),
             FollowCommand::Stop => self.pause_transport(),
             FollowCommand::SongPosition(sixteenths) => {
                 self.seek_transport(midi_sync::spp_to_beats(sixteenths))
@@ -159,6 +165,30 @@ mod tests {
         assert!(driver.pump(1024));
         let frames = app.audio.as_ref().unwrap().playhead_beats() as f64 * 24_000.0 - 96_000.0;
         assert!((frames - 2048.0).abs() < 4.0, "{frames}");
+    }
+
+    /// The Follow offset shifts the anchor: +5 ms is 240 frames less advanced at 48 kHz,
+    /// -5 ms 240 more.
+    #[test]
+    fn a_follow_offset_moves_the_start_by_that_many_frames() {
+        let played = |offset_ms: f32| {
+            let (backend, driver) = FakeBackend::new((48_000, 48_000));
+            driver.set_output_latency_ns(21_333_333);
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+            app.midi_sync = crate::midi_sync::MidiSync::new(crate::midi_sync::MidiSyncSettings {
+                mode: crate::midi_sync::SyncMode::FollowClock,
+                follow_offset_ms: offset_ms,
+                ..Default::default()
+            });
+            assert!(driver.pump(1024));
+            app.apply_follow_command(FollowCommand::Start { at_ns: 10_000_000 });
+            assert!(driver.pump(1024));
+            app.audio.as_ref().unwrap().playhead_beats() as f64 * 24_000.0
+        };
+        let plain = played(0.0);
+        assert!((played(5.0) - (plain - 240.0)).abs() < 4.0);
+        assert!((played(-5.0) - (plain + 240.0)).abs() < 4.0);
     }
 
     #[test]

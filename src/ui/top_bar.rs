@@ -936,7 +936,52 @@ impl SlimphonicApp {
         if let Some(choice) = choice {
             ui.close();
             self.choose_midi_sync(choice, &ui.ctx().clone());
+        } else {
+            self.draw_sync_offset_field(ui, &settings);
         }
+    }
+
+    /// The active mode's offset in ms, with its share of a sixteenth beside it; double-click
+    /// resets it. Saved once the edit rests.
+    fn draw_sync_offset_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        settings: &midi_sync::MidiSyncSettings,
+    ) {
+        let (Some((label, hover)), Some(mut ms)) = (
+            midi_sync::offset_field_text(settings.mode),
+            settings.offset_ms(),
+        ) else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(label).on_hover_text(hover);
+            let response = crate::ui::widgets::flat_field(ui, |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut ms)
+                        .range(midi_sync::OFFSET_RANGE_MS)
+                        .speed(0.5)
+                        .fixed_decimals(1)
+                        .suffix(" ms"),
+                )
+            });
+            let response = response.on_hover_text(hover);
+            if response.double_clicked() {
+                ms = 0.0;
+            }
+            if response.changed() || response.double_clicked() {
+                // A drag lands on tenths of a millisecond.
+                ms = (ms * 10.0).round() / 10.0;
+                self.midi_sync.set_offset_ms(ms, self.audio.as_ref());
+            }
+            if response.drag_stopped() || response.double_clicked() || response.lost_focus() {
+                self.midi_sync.save_settings();
+            }
+            let percent = midi_sync::offset_percent_of_sixteenth(ms, self.tempo_bpm);
+            ui.weak(format!("{percent:+.0} % of a 16th")).on_hover_text(
+                "The same amount as a share of a sixteenth note at the current tempo.",
+            );
+        });
     }
 
     /// The MIDI device list: the button reads the most recent device's

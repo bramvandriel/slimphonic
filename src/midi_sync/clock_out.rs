@@ -365,15 +365,18 @@ pub(crate) struct ClockOutScratch {
 impl ClockOutScratch {
     /// Once per backend callback, before its blocks: `now_ns` is the wall
     /// clock (`live_events::now_ns`), `latency_ns` how long until the
-    /// callback's first frame is heard.
+    /// callback's first frame is heard, `offset_ns` the Send offset added to every due time
+    /// after smoothing (so the smoother still sees the real callback times).
     pub(crate) fn begin_callback(
         &mut self,
         now_ns: u64,
         latency_ns: u64,
+        offset_ns: i64,
         frames: usize,
         sample_rate: u32,
     ) {
-        self.callback_due_ns = self.smoother.next(now_ns + latency_ns, frames, sample_rate);
+        let smoothed = self.smoother.next(now_ns + latency_ns, frames, sample_rate);
+        self.callback_due_ns = smoothed.saturating_add_signed(offset_ns);
         self.frames_into_callback = 0;
     }
 
@@ -760,7 +763,7 @@ mod tests {
             song: crate::tempo_map::SongClock::new(&MAP_120, SR),
         };
         // One callback of two 1000-frame blocks, heard 5 ms from now.
-        scratch.begin_callback(1_000_000_000, 5_000_000, 2000, 48_000);
+        scratch.begin_callback(1_000_000_000, 5_000_000, 0, 2000, 48_000);
         scratch.process_block(true, &block(0), &queue);
         scratch.process_block(true, &block(1000), &queue);
         let got: Vec<_> = std::iter::from_fn(|| queue.pop()).collect();
@@ -780,6 +783,38 @@ mod tests {
         assert_eq!(queue.pop(), None);
         scratch.process_block(true, &block(3000), &queue);
         assert_eq!(queue.pop().unwrap().1, SongPosition(1));
+    }
+
+    #[test]
+    fn the_send_offset_moves_every_due_stamp_by_exactly_that_much_either_way() {
+        static MAP_120: crate::tempo_map::TempoMap = crate::tempo_map::TempoMap::flat(120.0);
+        let block = ClockBlock {
+            is_playing: true,
+            seeked: false,
+            base_sample: 0,
+            frame_count: 1000,
+            wrap_at: None,
+            loop_start: 0,
+            song: crate::tempo_map::SongClock::new(&MAP_120, SR),
+        };
+        let stamps = |offset_ns: i64| {
+            let queue = ClockOutQueue::new();
+            let mut scratch = ClockOutScratch::default();
+            scratch.begin_callback(1_000_000_000, 5_000_000, offset_ns, 1000, 48_000);
+            scratch.process_block(true, &block, &queue);
+            std::iter::from_fn(|| queue.pop()).collect::<Vec<_>>()
+        };
+        let plain = stamps(0);
+        assert_eq!(plain[0], (1_005_000_000, Start));
+        assert_eq!(plain[1], (1_005_000_000, Tick));
+        for offset in [5_000_000i64, -5_000_000] {
+            let moved = stamps(offset);
+            assert_eq!(moved.len(), plain.len());
+            for (m, p) in moved.iter().zip(&plain) {
+                assert_eq!(m.1, p.1);
+                assert_eq!(m.0 as i64, p.0 as i64 + offset);
+            }
+        }
     }
 
     #[test]
