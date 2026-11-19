@@ -761,8 +761,8 @@ are measured (`RowSizes`), so the window never jumps, whatever the mode.
   switch, the Sample Tempo with halve and double under it, Bars as a drag field: a drag steps
   whole bars, typing takes any length, a tempo out of range is refused, a right-click puts
   back the tempo a fresh load gives the file; Keep onsets, Keys keep tempo, inert in Slicer
-  mode) | Envelope (its switch in the heading, the AHDSR knobs, then Delay, the note's start
-  delay, which stays live with the Envelope switch off) | Output (Gain). The Envelope Curve,
+  mode) | Envelope (its switch in the heading, the AHDSR knobs) | Output (Delay, the voice's
+  start delay, sound and envelope together, then Gain). The Envelope Curve,
   Lin by default, is on the Generic tab only.
 - **The info strip:** the file name; in Slicer mode, while a slice point is hovered or
   dragged, the timing readout in its place ("Slice 3: 12 % late (15 ms)", "Slice 3: on the

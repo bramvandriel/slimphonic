@@ -78,9 +78,9 @@ fn the_lower_rows_share_one_height_and_the_panel_one_size_in_both_modes() {
         "{measured:?} vs {:?}",
         seen[0].3
     );
-    // Moving Reverse into the Keys pane changed neither dimension.
+    // Delay moving from Envelope to Output left the height and took a pixel off the width.
     assert!(
-        (seen[0].3 - egui::vec2(787.0, 502.1)).length() < 0.5,
+        (seen[0].3 - egui::vec2(786.0, 502.1)).length() < 0.5,
         "the panel is {:?}",
         seen[0].3
     );

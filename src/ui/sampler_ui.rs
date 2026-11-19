@@ -932,14 +932,10 @@ fn tune_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
     .0
 }
 
-/// The switch in the heading, the AHDSR cluster, then Delay, all on the floor. Start Delay
-/// applies with the envelope off too, so it never draws inside the switch's inactive scope:
-/// the content keeps an invisible copy's room for it, and the live knob draws over that
-/// room once the pane is done, after (so above) the scope's cover.
+/// The switch in the heading and the AHDSR cluster, on the floor.
 fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     // No "Envelope" control: the envelope always applies, with no switch.
     let on = p.control("Envelope").is_none() || p.is_on("Envelope");
-    let delay_room = std::cell::RefCell::new(None);
     let content = |ui: &mut egui::Ui| {
         on_floor(ui, p, |ui, salt, p| {
             ui.horizontal(|ui| {
@@ -954,27 +950,10 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
                         SAMPLER_KNOB_WIDTH_FACTOR,
                     );
                 }
-                if let Some(delay) = p.control("Start Delay") {
-                    let mut probe = invisible_probe(ui, ("sampler_delay_room", salt));
-                    delay_knob(&mut probe, (salt, "delay_room"), delay);
-                    let size = probe.min_rect().size();
-                    // Placed as `knob_column` places a knob's column, so the knob drawn
-                    // into it lines up with the cluster's.
-                    let room = ui
-                        .allocate_ui_with_layout(
-                            egui::vec2(size.x, ui.available_height()),
-                            egui::Layout::top_down(egui::Align::Center),
-                            |ui| ui.allocate_exact_size(size, egui::Sense::hover()).0,
-                        )
-                        .inner;
-                    // The layout and spacing, not the whole style: in here the visuals are
-                    // the switch's inactive ones.
-                    *delay_room.borrow_mut() = Some((room, *ui.layout(), ui.spacing().clone()));
-                }
             });
         });
     };
-    let rect = match p.control("Envelope") {
+    match p.control("Envelope") {
         None => titled_pane(ui, "Envelope", height, width, content).0,
         Some(ctrl) => {
             let (rect, switch, ()) =
@@ -989,19 +968,11 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
             );
             rect
         }
-    };
-    if let (Some((room, layout, spacing)), Some(delay)) =
-        (delay_room.into_inner(), p.control("Start Delay"))
-    {
-        // A child, not a scope: the row's cursor has already passed this pane.
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(layout));
-        *child.spacing_mut() = spacing;
-        delay_knob(&mut child, (p.salt, "delay"), delay);
     }
-    rect
 }
 
-/// Delay: the note's start delay, on Hold's knob over 0..1 s.
+/// Delay: the whole voice's start delay (sound and envelope together), on Hold's knob over
+/// 0..1 s. It applies whatever the Envelope switch says.
 fn delay_knob(ui: &mut egui::Ui, salt: impl std::hash::Hash, delay: &effects::EffectControl) {
     knob(
         ui,
@@ -1114,7 +1085,7 @@ fn parse_note_name(text: &str) -> Option<u8> {
     (0..=127u8).find(|n| crate::midi_clip::note_name_in_key(*n, None).eq_ignore_ascii_case(text))
 }
 
-/// Gain, the big knob, on the floor at the pane's right edge.
+/// Delay and Gain, the big knobs, on the floor, Gain at the pane's right edge.
 fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Output", height, width, |ui| {
         // The content's own width so far, before the floor row adds to it.
@@ -1125,8 +1096,15 @@ fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) ->
                 let Some(gain) = p.control("Output Gain") else {
                     return;
                 };
+                let delay = p.control("Start Delay");
                 let gain_w = knob_width(ui, "Gain", KnobSize::L);
-                ui.add_space((inner.unwrap_or(content_width) - gain_w).max(0.0));
+                let delay_w = delay.map_or(0.0, |_| {
+                    knob_width(ui, "Delay", KnobSize::L) + ui.spacing().item_spacing.x
+                });
+                ui.add_space((inner.unwrap_or(content_width) - gain_w - delay_w).max(0.0));
+                if let Some(delay) = delay {
+                    delay_knob(ui, (salt, "delay"), delay);
+                }
                 knob(ui, "Gain", (salt, "gain"), gain, KnobSize::L, db_format(1));
             });
         });
@@ -2492,11 +2470,8 @@ mod panel_tests {
                     "Keys keep tempo",
                 ],
             ),
-            (
-                ENVELOPE,
-                &["Attack", "Hold", "Decay", "Sustain", "Release", "Delay"],
-            ),
-            (OUTPUT, &["Gain"]),
+            (ENVELOPE, &["Attack", "Hold", "Decay", "Sustain", "Release"]),
+            (OUTPUT, &["Delay", "Gain"]),
             (KEYS, &["Key track", "Root", DETECT_LABEL, "Reverse"]),
             (
                 LOOP,
@@ -2596,7 +2571,7 @@ mod panel_tests {
     }
 
     #[test]
-    fn the_output_pane_holds_only_gain() {
+    fn the_output_pane_holds_only_delay_and_gain() {
         let shapes = Harness::new().shapes();
         for t in ["None", "Cubic", "Sinc", "On"] {
             assert!(find_text(&shapes, t).is_none(), "{t}");
@@ -2612,7 +2587,7 @@ mod panel_tests {
                 }
             });
         }
-        assert_eq!(faces, 1, "one knob");
+        assert_eq!(faces, 2, "Delay and Gain");
         assert!(output.contains(text(&shapes, "Gain").center()));
     }
 
@@ -3059,9 +3034,9 @@ mod panel_tests {
     }
 
     /// The Envelope pane shows no Lin | Exp pills (the curve, Lin by default, is on the
-    /// Generic tab); the Delay knob, which drags like Hold, ends the cluster right of Release.
+    /// Generic tab); the Delay knob, which drags like Hold, sits in the Output pane beside Gain.
     #[test]
-    fn the_envelope_has_no_curve_pills_and_ends_in_the_delay_knob() {
+    fn the_envelope_has_no_curve_pills_and_the_delay_knob_is_in_output_beside_gain() {
         let mut h = Harness::new();
         let shapes = h.shapes();
         for t in ["Lin", "Exp"] {
@@ -3069,11 +3044,14 @@ mod panel_tests {
         }
         assert_eq!(h.get("Envelope Curve"), 0.0, "Lin by default");
         let delay = text(&shapes, "Delay");
-        assert!(plates(&shapes)[ENVELOPE].contains(delay.center()));
+        let plates = plates(&shapes);
+        assert!(plates[OUTPUT].contains(delay.center()), "in Output");
         assert!(
-            delay.left() > text(&shapes, "Release").right(),
-            "right of Release"
+            !plates[ENVELOPE].contains(delay.center()),
+            "not in Envelope"
         );
+        assert!(delay.right() < text(&shapes, "Gain").left(), "left of Gain");
+        assert!(delay.left() > plates[OUTPUT].left());
         let knob = knob_under(&shapes, delay).center();
         h.drag(knob, egui::vec2(0.0, -40.0));
         let moved = h.get("Start Delay");
