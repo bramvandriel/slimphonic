@@ -19,7 +19,7 @@ fn lower_plates(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
     plates(shapes)[5..].to_vec()
 }
 
-/// Both lower rows: three panes of one height ending at one floor, and the panel keeps its
+/// Both lower rows: panes of one height ending at one floor, and the panel keeps its
 /// size in both modes, the size `measure_panel_size` gives.
 #[test]
 fn the_lower_rows_share_one_height_and_the_panel_one_size_in_both_modes() {
@@ -56,14 +56,19 @@ fn the_lower_rows_share_one_height_and_the_panel_one_size_in_both_modes() {
             size
         };
         let titles: Vec<&str> = if mode == 0.0 {
-            vec!["KEYS", "LOOP", "DIRECTION"]
+            vec!["KEYS", "LOOP"]
         } else {
             vec!["SLICING", "SLICE", "PLAY"]
         };
         for title in titles {
             text(&out.shapes, title);
         }
-        seen.push((lower[0].top(), lower[0].bottom(), lower[2].right(), size));
+        seen.push((
+            lower[0].top(),
+            lower[0].bottom(),
+            lower.last().unwrap().right(),
+            size,
+        ));
     }
     assert_eq!(seen[0], seen[1], "the lower row and the panel do not move");
     let measured = measure_panel_size()
@@ -71,6 +76,12 @@ fn the_lower_rows_share_one_height_and_the_panel_one_size_in_both_modes() {
     assert!(
         (measured - seen[0].3).length() < 0.5,
         "{measured:?} vs {:?}",
+        seen[0].3
+    );
+    // Moving Reverse into the Keys pane changed neither dimension.
+    assert!(
+        (seen[0].3 - egui::vec2(787.0, 502.1)).length() < 0.5,
+        "the panel is {:?}",
         seen[0].3
     );
     let width = seen[0].3.x;

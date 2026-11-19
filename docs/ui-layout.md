@@ -777,9 +777,10 @@ are measured (`RowSizes`), so the window never jumps, whatever the mode.
   End, in the same undo step, so the same audio stays selected; in Slicer mode the waveform
   is drawn unreversed. In Slicer mode the Grid snap pill sits beside the toggle (Playback has
   it in its Loop pane; one state).
-- **The lower row in Playback:** Keys (Key track, the Root readout and Detect stacked) |
-  Loop (Grid, Start→0 and End→0; the modes Off, Forward, Ping-Pong and Fwd + release; Xfade
-  on the floor) | Direction (the whole-sample Reverse).
+- **The lower row in Playback:** Keys (Key track, the Root readout, Detect and the
+  whole-sample Reverse stacked, all as wide as the Root row) | Loop (Grid, Start→0 and End→0;
+  the modes Off, Forward, Ping-Pong and Fwd + release; Xfade on the floor), which takes the
+  rest of the width.
 - **The lower row in Slicer mode:** Slicing | Slice | Play.
   - Slicing: the method pills Divisions, Beats, Onsets, Manual, and only the chosen method's
     controls: Count; the grid dropdown (entries that would give more than 64 slices

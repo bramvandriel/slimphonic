@@ -3,8 +3,8 @@
 //! ENVELOPE | OUTPUT; the waveform view (info strip, dim original trace,
 //! edit-applied trace on top, loop markers and crossfade, playhead, envelope
 //! overlay, tempo grid, scrollbar); the Playback | Slicer toggle; the lower
-//! row in two versions of one measured height, Playback's KEYS | LOOP |
-//! DIRECTION and the Slicer's SLICING | SLICE | PLAY (`slice_pane`).
+//! row in two versions of one measured height, Playback's KEYS | LOOP and
+//! the Slicer's SLICING | SLICE | PLAY (`slice_pane`).
 //! Every pane of a row is as tall as the row's tallest, knobs on its floor,
 //! and the rows end level with the display, so the panel never changes size. Every control
 //! reads/writes the same `EffectControl` atomics as the generic panel,
@@ -480,7 +480,6 @@ impl RowSizes {
         let bottom = [
             keys_pane(&mut probe, &p, 0.0, None),
             loop_pane(&mut probe, &p, 0.0, None, false).0,
-            direction_pane(&mut probe, &p, 0.0, None),
         ];
         let view = slice_pane::SliceView::probe(&p);
         let slicer = slice_pane::slicer_row(&mut probe, &p, &view, 0.0, None).rects;
@@ -615,16 +614,14 @@ fn draw_panel(
                 }
                 let bottom = sizes.stretched(&sizes.bottom);
                 keys_pane(ui, &p, sizes.bottom_height, Some(bottom[0]));
-                let clicks = loop_pane(
+                loop_pane(
                     ui,
                     &p,
                     sizes.bottom_height,
                     Some(bottom[1]),
                     cache.snap_to_grid,
                 )
-                .1;
-                direction_pane(ui, &p, sizes.bottom_height, Some(bottom[2]));
-                clicks
+                .1
             })
             .inner;
         if p.detect_clicked.get() {
@@ -1009,8 +1006,9 @@ fn delay_knob(ui: &mut egui::Ui, salt: impl std::hash::Hash, delay: &effects::Ef
     );
 }
 
-/// Key track, Root and Detect stacked under the title; the pills take the Root row's width,
-/// measured on an invisible copy of the row.
+/// Key track, Root, Detect and the whole-sample Reverse stacked under the title; the pills take
+/// the Root row's width, measured on an invisible copy of the row. Reverse is a playback
+/// setting: the Slicer reverses per slice, and this pane is drawn in Playback only.
 fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Keys", height, width, |ui| {
         let salt = p.salt;
@@ -1024,7 +1022,7 @@ fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
                 root_readout(&mut probe, root, tracking);
                 probe.min_rect().width()
             }
-            None => pill_width_for(ui, &["Key track", DETECT_LABEL]),
+            None => pill_width_for(ui, &["Key track", DETECT_LABEL, "Reverse"]),
         };
         if let Some(c) = tracking_ctrl {
             toggle_pill(ui, c, "Key track", row_w).on_hover_text(
@@ -1044,6 +1042,9 @@ fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
                 p.detect_clicked.set(true);
             }
         });
+        if let Some(c) = p.control("Reverse") {
+            toggle_pill(ui, c, "Reverse", row_w).on_hover_text("Play the sample backwards");
+        }
     })
     .0
 }
@@ -1122,17 +1123,6 @@ fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) ->
                 knob(ui, "Gain", (salt, "gain"), gain, KnobSize::L, db_format(1));
             });
         });
-    })
-    .0
-}
-
-/// Whole-sample Reverse, a playback setting: the Slicer reverses per slice.
-fn direction_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
-    titled_pane(ui, "Direction", height, width, |ui| {
-        if let Some(c) = p.control("Reverse") {
-            toggle_pill(ui, c, "Reverse", pill_width_for(ui, &["Reverse"]))
-                .on_hover_text("Play the sample backwards");
-        }
     })
     .0
 }
@@ -2336,7 +2326,11 @@ mod panel_tests {
                 .partial_cmp(&(b.top().round(), b.left()))
                 .unwrap()
         });
-        assert_eq!(plates.len(), TOP_PANES + 3, "{plates:?}");
+        // Playback's lower row has two panes, the Slicer's three.
+        assert!(
+            matches!(plates.len(), n if n == TOP_PANES + 2 || n == TOP_PANES + 3),
+            "{plates:?}"
+        );
         plates
     }
 
@@ -2350,7 +2344,6 @@ mod panel_tests {
     const OUTPUT: usize = 4;
     const KEYS: usize = 5;
     const LOOP: usize = 6;
-    const DIRECTION: usize = 7;
 
     /// The colour `label`'s text is drawn in.
     fn text_colour(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Color32 {
@@ -2455,7 +2448,7 @@ mod panel_tests {
         let shapes = Harness::new().shapes();
         let rows: [&[&str]; 2] = [
             &["SAMPLE", "TUNE", "STRETCH", "ENVELOPE", "OUTPUT"],
-            &["KEYS", "LOOP", "DIRECTION"],
+            &["KEYS", "LOOP"],
         ];
         for row in rows {
             let rects: Vec<_> = row.iter().map(|t| text(&shapes, t)).collect();
@@ -2472,14 +2465,13 @@ mod panel_tests {
 
     /// Every control's label (a pill's or a knob's) sits in its own pane and nowhere else:
     /// the sample's row Sample | Tune | Stretch | Envelope | Output, the playback row Keys |
-    /// Loop | Direction.
     #[test]
     fn each_pane_holds_exactly_its_controls() {
         let mut h = Harness::loaded();
         h.set("Stretch", 1.0);
         let shapes = h.shapes();
         let plates = plates(&shapes);
-        let panes: [(usize, &[&str]); 8] = [
+        let panes: [(usize, &[&str]); 7] = [
             (SAMPLE, &["Normalize", "Swap L/R", "Remove DC"]),
             (TUNE, &["Step", "Fine"]),
             (
@@ -2498,7 +2490,7 @@ mod panel_tests {
                 &["Attack", "Hold", "Decay", "Sustain", "Release", "Delay"],
             ),
             (OUTPUT, &["Gain"]),
-            (KEYS, &["Key track", "Root", DETECT_LABEL]),
+            (KEYS, &["Key track", "Root", DETECT_LABEL, "Reverse"]),
             (
                 LOOP,
                 &[
@@ -2512,7 +2504,6 @@ mod panel_tests {
                     "Xfade",
                 ],
             ),
-            (DIRECTION, &["Reverse"]),
         ];
         for (pane, labels) in panes {
             for label in labels {
@@ -3201,6 +3192,32 @@ mod panel_tests {
             (key_track.top() - modes_top).abs() < 0.5,
             "under the title, as Loop's columns"
         );
+    }
+
+    /// Reverse is the Keys pane's fourth pill, as wide as the others under Detect, and no
+    /// Direction pane is drawn.
+    #[test]
+    fn reverse_sits_under_detect_in_the_keys_pane_and_no_direction_pane_remains() {
+        let shapes = Harness::new().shapes();
+        let pane = plates(&shapes)[KEYS];
+        let (detect, reverse) = (pill(&shapes, DETECT_LABEL), pill(&shapes, "Reverse"));
+        assert!(pane.contains_rect(reverse), "{reverse:?} in {pane:?}");
+        assert!(detect.bottom() < reverse.top());
+        assert!((reverse.left() - detect.left()).abs() < 0.5);
+        assert!((reverse.width() - detect.width()).abs() < 0.5);
+        let drawn = |wanted: &str| {
+            let mut found = false;
+            for s in &shapes {
+                walk(&s.shape, &mut |shape| {
+                    if let egui::Shape::Text(t) = shape {
+                        found |= t.galley.text().eq_ignore_ascii_case(wanted);
+                    }
+                });
+            }
+            found
+        };
+        assert!(!drawn("Direction"));
+        assert_eq!(plates(&shapes).len(), TOP_PANES + 2, "Keys and Loop only");
     }
 
     /// Tune holds Step (the Coarse Tune) over Fine, label-left rows of the small knob, each
