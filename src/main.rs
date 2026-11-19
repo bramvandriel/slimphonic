@@ -2132,6 +2132,8 @@ impl eframe::App for SlimphonicApp {
         // `parameters.rs`).
         self.drain_touch_mailbox();
         self.refresh_latency_caches();
+        // Before any panel draws: the clock `EffectControl::shown_value` reads.
+        atomic_value::set_shown_block(self.audio.as_ref().map_or(0, |a| a.block_serial()));
         self.perf.frame_trace.lap();
         self.service_plugin_callbacks();
         self.perf.frame_trace.mark("plugins");

@@ -635,6 +635,20 @@ impl EffectControl {
         self.heard.delivered(&self.value, serial)
     }
 
+    /// The one read for drawing: the heard value while an adjustment lane moves the control
+    /// (as of the GUI's clock, `atomic_value::shown_block`), else the base. Edits keep
+    /// starting from `value`.
+    pub fn shown_value(&self) -> f32 {
+        self.heard
+            .delivered_near(&self.value, crate::atomic_value::shown_block())
+    }
+
+    /// Whether an adjustment lane is moving the control right now: a window showing it
+    /// keeps repainting while this holds.
+    pub fn is_adjusted(&self) -> bool {
+        self.heard.adjusted_near(crate::atomic_value::shown_block())
+    }
+
     /// The smallest difference a read-back of the plugin's own value counts as a change
     /// (`NativeGui::adopt_param_value`'s `epsilon`).
     pub fn change_epsilon(&self) -> f32 {

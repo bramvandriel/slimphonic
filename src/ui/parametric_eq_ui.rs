@@ -295,15 +295,16 @@ fn band_control(controls: &[EffectControl], band: usize, slot: usize) -> &Effect
     &controls[band * SLOTS_PER_BAND + slot]
 }
 
+/// What the graph and readout draw: the heard values while an Add or Multiply lane moves
+/// a control (`EffectControl::shown_value`). Edits start from `value`, not from this.
 fn read_band(controls: &[EffectControl], band: usize) -> BandValues {
+    let shown = |slot| band_control(controls, band, slot).shown_value();
     BandValues {
-        kind: BandType::from_param_value(band_control(controls, band, SLOT_TYPE).value.get()),
-        freq_hz: band_control(controls, band, SLOT_FREQ).value.get(),
-        gain_db: band_control(controls, band, SLOT_GAIN).value.get(),
-        q: band_control(controls, band, SLOT_Q).value.get(),
-        slope_stages: band_control(controls, band, SLOT_SLOPE)
-            .value
-            .get()
+        kind: BandType::from_param_value(shown(SLOT_TYPE)),
+        freq_hz: shown(SLOT_FREQ),
+        gain_db: shown(SLOT_GAIN),
+        q: shown(SLOT_Q),
+        slope_stages: shown(SLOT_SLOPE)
             .round()
             .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize,
     }
@@ -890,6 +891,10 @@ pub(crate) fn draw_panel(
     }
     let sample_rate = sample_rate.max(1) as f32;
     let bands: [BandValues; BAND_COUNT] = std::array::from_fn(|i| read_band(controls, i));
+    // Nothing else repaints this window for a lane moving a control.
+    if controls.iter().any(EffectControl::is_adjusted) {
+        ui.ctx().request_repaint();
+    }
 
     ui.memory_mut(|m| {
         m.data
@@ -1291,6 +1296,14 @@ fn draw_graph(
 
         if response.dragged() {
             let delta = response.drag_delta();
+            // The drag edits the base, so it starts from the base's position, not from
+            // where a heard value draws the token.
+            let base_freq = band_control(controls, band, SLOT_FREQ).value.get();
+            let base_gain = band_control(controls, band, SLOT_GAIN).value.get();
+            let (x, y) = (
+                freq_to_x(base_freq, rect),
+                db_to_y(base_gain * gain_factor, rect),
+            );
             let new_freq = drag_axis_value(x, delta.x, rect.left()..=rect.right(), |sx| {
                 x_to_freq(sx, rect)
             })
@@ -1311,7 +1324,9 @@ fn draw_graph(
             let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.0 {
                 let (q_min, q_max) = b.kind.q_range();
-                let new_q = (b.q.clamp(q_min, q_max) * (1.0 + scroll * 0.01)).clamp(q_min, q_max);
+                let base_q = band_control(controls, band, SLOT_Q).value.get();
+                let new_q =
+                    (base_q.clamp(q_min, q_max) * (1.0 + scroll * 0.01)).clamp(q_min, q_max);
                 crate::parameters::apply_user_edit(band_control(controls, band, SLOT_Q), new_q);
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
@@ -1698,6 +1713,8 @@ mod band_tests {
 #[cfg(test)]
 mod analyzer_tests;
 
+#[cfg(test)]
+mod heard_tests;
 #[cfg(test)]
 mod heatmap_tests;
 

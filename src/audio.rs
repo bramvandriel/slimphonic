@@ -753,6 +753,11 @@ impl AudioEngine {
         self.stream.is_some()
     }
 
+    /// The newest block serial the callback has started (the GUI clock for heard values).
+    pub fn block_serial(&self) -> u64 {
+        self.shared.block_serial.load(Ordering::Relaxed)
+    }
+
     /// The callback's heartbeat itself, for a GUI-side wait on the audio
     /// thread (`wait_while_callback_runs`).
     pub fn heartbeat_counter(&self) -> &AtomicU64 {

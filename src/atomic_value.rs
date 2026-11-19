@@ -132,6 +132,39 @@ pub const LANE_ADJUST: u32 = 2;
 /// A stamp within this many blocks of the newest block counts as an adjustment in progress.
 const ADJUSTED_WITHIN_BLOCKS: u64 = 2;
 
+/// The newest audio block serial the GUI knows, set once per frame by the app: the clock
+/// every drawing read of a heard value uses, so no panel function is handed a `now`.
+static SHOWN_BLOCK: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own clock, so it never writes the process-wide static its neighbours read.
+    static SHOWN_BLOCK_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The app's once-per-frame write of the engine's newest block serial (0 with no engine).
+pub fn set_shown_block(serial: u64) {
+    SHOWN_BLOCK.store(serial, Ordering::Relaxed);
+}
+
+/// The block serial the GUI draws heard values for.
+pub fn shown_block() -> u64 {
+    #[cfg(test)]
+    if let Some(serial) = SHOWN_BLOCK_OVERRIDE.with(|c| c.get()) {
+        return serial;
+    }
+    SHOWN_BLOCK.load(Ordering::Relaxed)
+}
+
+/// Runs a test with the shown block fixed at `serial` on this thread.
+#[cfg(test)]
+pub fn with_shown_block<R>(serial: u64, f: impl FnOnce() -> R) -> R {
+    SHOWN_BLOCK_OVERRIDE.with(|c| c.set(Some(serial)));
+    let out = f();
+    SHOWN_BLOCK_OVERRIDE.with(|c| c.set(None));
+    out
+}
+
 impl HeardSlot {
     /// The audio pass's one write: `heard` is what the control sounds like in block
     /// `serial`. Raises `value`'s dirty flag, so a plugin's parameter walk runs for it.
