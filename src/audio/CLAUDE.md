@@ -283,7 +283,10 @@ graph" below):
   is in samples, so a tempo change rescales it (and every frozen note-off
   deadline) at the next block, keeping the beat position (`begin_block`).
   `AudioEngine::stop_at(beats)` stops with the playhead on a start position;
-  every caller names where.
+  every caller names where. `seek_anchored(beats, at_ns)` also posts `pending_anchor_ns`: the
+  callback that applies the seek adds the time from `at_ns` to when its block is heard (the
+  block's callback time plus output latency, 1..=2 s, not while rendering) to the position, so
+  an external clock's Start sounds on time; the advanced position is an ordinary seek's.
 - A JACK input feed (`jack/input.rs`, `feed_cycle`) runs inside the process callback before
   `process`, from the same cycle's port buffers, and takes its locks with `try_lock` only; a busy
   lock skips that device's cycle and counts (`StreamEvents::input_feed_missed`). The time it

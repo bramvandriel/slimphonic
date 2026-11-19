@@ -478,7 +478,10 @@ mod live_midi_clock_tests {
         println!("measured {bpm:.3} BPM (sent 125)");
         assert!((bpm - 125.0).abs() < 0.05, "{bpm}");
         let commands = follow.shared.take_commands();
-        assert_eq!(commands.first(), Some(&FollowCommand::Start));
+        assert!(matches!(
+            commands.first(),
+            Some(FollowCommand::Start { .. })
+        ));
         assert_eq!(commands.last(), Some(&FollowCommand::Stop), "Stop on drop");
 
         let arrivals = arrivals.lock_ignore_poison().clone();

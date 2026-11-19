@@ -67,8 +67,8 @@ impl SlimphonicApp {
 
     fn apply_follow_command(&mut self, command: FollowCommand) {
         match command {
-            FollowCommand::Start => self.start_transport_now(Some(0.0)),
-            FollowCommand::Continue => self.start_transport_now(None),
+            FollowCommand::Start { at_ns } => self.start_transport_now(Some(0.0), at_ns),
+            FollowCommand::Continue { at_ns } => self.start_transport_now(None, at_ns),
             FollowCommand::Stop => self.pause_transport(),
             FollowCommand::SongPosition(sixteenths) => {
                 self.seek_transport(midi_sync::spp_to_beats(sixteenths))
@@ -110,7 +110,7 @@ mod tests {
         app.seek_transport(3.0);
         app.push_song_loop(app.audio.as_ref().unwrap());
 
-        app.apply_follow_command(FollowCommand::Start);
+        app.apply_follow_command(FollowCommand::Start { at_ns: 0 });
         assert!(app.playing);
         assert!(driver.pump(256));
         let audio = app.audio.as_ref().unwrap();
@@ -122,5 +122,55 @@ mod tests {
         let at = audio.playhead_beats();
         assert!((1.0..2.0).contains(&at), "looped in the range: {at}");
         assert_eq!(app.transport_start.start_beat, 1.0);
+    }
+
+    /// A Start posts a seek anchored at its arrival and plays; the block that applies it is
+    /// heard later than that, so the playhead is already ahead of the song start.
+    #[test]
+    fn a_follow_start_plays_from_0_advanced_by_the_time_since_it_arrived() {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
+        driver.set_output_latency_ns(21_333_333);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        assert!(driver.pump(1024));
+        // The fake's clock is at 1024 frames (21.33 ms); the Start arrived at 0.
+        app.apply_follow_command(FollowCommand::Start { at_ns: 0 });
+        assert!(app.playing);
+        assert!(driver.pump(1024));
+        // Heard at 21.33 + 21.33 ms: 2048 frames in, then the block plays 1024 more.
+        let frames = app.audio.as_ref().unwrap().playhead_beats() as f64 * 24_000.0;
+        assert!((frames - 3072.0).abs() < 4.0, "{frames}");
+    }
+
+    /// A Continue resumes from where a Stop left the playhead, advanced the same way.
+    #[test]
+    fn a_follow_continue_resumes_from_the_stopped_position_advanced_by_the_lost_time() {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        app.seek_transport(4.0);
+        assert!(driver.pump(1024));
+        app.apply_follow_command(FollowCommand::Stop);
+        assert!(!app.playing);
+        // Zero output latency: the next block is heard at 21.33 ms, that long after the
+        // arrival stamp, so it begins 1024 frames past beat 4 and plays 1024 more.
+        app.apply_follow_command(FollowCommand::Continue { at_ns: 0 });
+        assert!(app.playing);
+        assert!(driver.pump(1024));
+        let frames = app.audio.as_ref().unwrap().playhead_beats() as f64 * 24_000.0 - 96_000.0;
+        assert!((frames - 2048.0).abs() < 4.0, "{frames}");
+    }
+
+    #[test]
+    fn a_follow_stop_and_song_position_work_as_before() {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        app.apply_follow_command(FollowCommand::SongPosition(16));
+        assert!(driver.pump(256));
+        assert_eq!(app.audio.as_ref().unwrap().playhead_beats(), 4.0);
+        app.apply_follow_command(FollowCommand::Start { at_ns: 0 });
+        app.apply_follow_command(FollowCommand::Stop);
+        assert!(!app.playing);
     }
 }

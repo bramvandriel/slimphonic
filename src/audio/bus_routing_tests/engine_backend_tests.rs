@@ -559,3 +559,72 @@ fn extra_outputs_survive_a_backend_switch() {
     engine.retry_backend().unwrap();
     assert_eq!(driver.extra_outputs(), outputs, "the engine asked again");
 }
+
+/// Starts a fake engine at 48 kHz with 21.33 ms of output latency, ten stopped 1024-frame
+/// blocks in (the fake's clock is at 10 240 frames, 213.33 ms).
+fn anchored_start_rig() -> (AudioEngine, FakeDriver) {
+    let (engine, driver) = fake_engine((48_000, 48_000));
+    driver.set_output_latency_ns(21_333_333);
+    driver.pump_blocks(10, 1024);
+    (engine, driver)
+}
+
+/// The playhead (in frames) at the start of the next 1024-frame block after `post` ran, and
+/// the time that block is heard.
+fn playhead_at_next_block(
+    engine: &AudioEngine,
+    driver: &FakeDriver,
+    post: impl FnOnce(&AudioEngine),
+) -> (u64, i64) {
+    post(engine);
+    engine.set_playing(true);
+    let heard = crate::audio_backend::frames_to_ns(10 * 1024, 48_000) + 21_333_333;
+    driver.pump_blocks(1, 1024);
+    let after = engine.shared.playhead_samples.load(Ordering::Relaxed);
+    (after - 1024, heard)
+}
+
+#[test]
+fn an_anchored_seek_starts_the_song_where_it_should_be_by_the_time_it_is_heard() {
+    let (engine, driver) = anchored_start_rig();
+    let anchor = 200_000_000u64;
+    let (start, heard) = playhead_at_next_block(&engine, &driver, |e| e.seek_anchored(0.0, anchor));
+    let expected = ((heard - anchor as i64) as f64 * 48_000.0 / 1e9).round() as i64;
+    assert!(expected > 1000, "{expected}");
+    assert!(
+        (start as i64 - expected).abs() <= 1,
+        "{start} vs {expected}"
+    );
+}
+
+#[test]
+fn an_anchor_still_in_the_future_or_older_than_two_seconds_starts_at_the_position() {
+    for anchor in [400_000_000u64, 0] {
+        let (engine, driver) = anchored_start_rig();
+        // The second case: the block is heard 234 ms after 0, so age the clock past the cap.
+        if anchor == 0 {
+            driver.pump_blocks(100, 1024);
+        }
+        engine.stop_at(0.0);
+        driver.pump_blocks(1, 1024);
+        assert_eq!(engine.shared.playhead_samples.load(Ordering::Relaxed), 0);
+        engine.seek_anchored(0.0, anchor);
+        engine.set_playing(true);
+        driver.pump_blocks(1, 1024);
+        assert_eq!(
+            engine.shared.playhead_samples.load(Ordering::Relaxed),
+            1024,
+            "anchor {anchor}"
+        );
+    }
+}
+
+#[test]
+fn a_plain_seek_starts_exactly_at_its_position_even_after_an_anchored_one_was_replaced() {
+    let (engine, driver) = anchored_start_rig();
+    let (start, _) = playhead_at_next_block(&engine, &driver, |e| {
+        e.seek_anchored(0.0, 200_000_000);
+        e.seek(0.0);
+    });
+    assert_eq!(start, 0);
+}

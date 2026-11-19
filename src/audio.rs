@@ -115,6 +115,13 @@ pub struct AudioBuffer {
 /// beat position.
 const NO_SEEK: u64 = u64::MAX;
 
+/// `pending_anchor_ns`'s "no anchor": `live_events::now_ns` never reaches it.
+const NO_ANCHOR: u64 = u64::MAX;
+
+/// An anchored start older than this is a stale stamp, not lost time: the
+/// seek lands on its position as a plain one does.
+const MAX_ANCHOR_AGE_NS: i64 = 2_000_000_000;
+
 /// What `AudioEngine::reconnect_outputs` did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reconnected {
@@ -251,6 +258,10 @@ pub(crate) struct EngineShared {
     /// none), converted and applied by the callback itself, at that
     /// block's tempo, so `playhead_samples` has exactly one writer.
     pending_seek: AtomicU64,
+    /// With a pending seek: when (`live_events::now_ns`) the seek's position should have been
+    /// heard, `NO_ANCHOR` for a plain seek. The callback advances the playhead by what is
+    /// already late by the time its block is heard (`begin_block`).
+    pending_anchor_ns: AtomicU64,
     /// The engine's monotonic block/frame clock, advanced once per
     /// backend callback and kept across stream rebuilds. Its block count
     /// is the callback's heartbeat: the GUI watchdog rebuilds the stream
@@ -446,6 +457,7 @@ impl EngineShared {
             automation_tracks: Published::new(Vec::new()),
             midi_automation: Published::new(Vec::new()),
             pending_seek: AtomicU64::new(NO_SEEK),
+            pending_anchor_ns: AtomicU64::new(NO_ANCHOR),
             frame_clock: Arc::new(FrameClock::default()),
             output_timing: FrameTiming::default(),
             output_latency_ns: AtomicU64::new(0),
@@ -496,6 +508,19 @@ impl EngineShared {
 
     /// Posts a Stop/seek to `beats` for the next block to apply.
     fn post_seek(&self, beats: f64) {
+        self.pending_anchor_ns.store(NO_ANCHOR, Ordering::Relaxed);
+        self.store_seek(beats);
+    }
+
+    /// `post_seek` for a position that should be heard at `at_ns`: the anchor is stored first,
+    /// so a callback that takes the seek finds it.
+    fn post_seek_anchored(&self, beats: f64, at_ns: u64) {
+        self.pending_anchor_ns
+            .store(at_ns.min(NO_ANCHOR - 1), Ordering::Relaxed);
+        self.store_seek(beats);
+    }
+
+    fn store_seek(&self, beats: f64) {
         self.pending_seek
             .store(beats.max(0.0).to_bits(), Ordering::Relaxed);
     }
@@ -1171,6 +1196,15 @@ impl AudioEngine {
         }
     }
 
+    /// `seek` to `beats` for a start that began at `at_ns` (`live_events::now_ns`, an external
+    /// clock's Start): the block that applies it begins that much later in the song, by the
+    /// time between `at_ns` and when the block is heard, so the song sounds on time.
+    pub fn seek_anchored(&self, beats: f32, at_ns: u64) {
+        if !self.is_rendering() {
+            self.shared.post_seek_anchored(beats as f64, at_ns);
+        }
+    }
+
     /// The ring the callback queues MIDI clock messages into, for the
     /// sender thread.
     pub(crate) fn midi_clock_out_queue(&self) -> Arc<crate::midi_sync::clock_out::ClockOutQueue> {
@@ -1554,8 +1588,10 @@ impl Process for EngineProcess {
         scratch.cost.begin_callback(block.first_frame);
         // A render's synthetic times say nothing about when the device
         // plays a frame.
+        scratch.routing.heard = None;
         if !shared.render.is_active() && !shared.freewheeling.load(Ordering::Relaxed) {
             let heard_ns = block.callback_ns.saturating_add(block.output_latency_ns) as i64;
+            scratch.routing.heard = Some((block.first_frame, heard_ns));
             if shared.timing_restart.swap(false, Ordering::Acquire) {
                 drift.restart();
                 shared.output_timing.restart();

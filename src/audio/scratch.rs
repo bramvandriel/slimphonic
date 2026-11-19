@@ -272,6 +272,9 @@ pub(super) struct RoutingScratch {
     /// When the previous block started (`live_events::now_ns`), for
     /// placing live events; 0 before the first block.
     pub(super) prev_block_start_ns: u64,
+    /// This callback's first output frame and the time it is heard, `None` while a render or a
+    /// freewheel makes the times synthetic: what an anchored seek is measured against.
+    pub(super) heard: Option<(u64, i64)>,
     /// The previous block wrapped the loop partway through, so this one is
     /// the first to evaluate clip-bound automation after the wrap.
     pub(super) wrapped_mid_block: bool,
@@ -347,6 +350,7 @@ impl RoutingScratch {
             last_master_pan_l: f32::NAN,
             last_master_pan_r: f32::NAN,
             prev_block_start_ns: 0,
+            heard: None,
             wrapped_mid_block: false,
             last_reset_generation: 0,
             was_playing: false,

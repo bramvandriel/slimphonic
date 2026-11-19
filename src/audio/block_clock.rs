@@ -1,6 +1,7 @@
 //! The block clock: one block's transport and song position, and the pending seek/stop/tempo handling.
 
 use super::*;
+use crate::audio_backend::frames_to_ns;
 use crate::tempo_map::{SongClock, TempoMap};
 
 /// One block's transport and song position, worked out once by
@@ -97,6 +98,7 @@ pub(super) fn begin_block<'a>(
         stop_at_loop_end,
         master_volume,
         pending_seek,
+        pending_anchor_ns,
         reset_generation,
         panic_generation,
         audio_take,
@@ -129,7 +131,20 @@ pub(super) fn begin_block<'a>(
     let seeked = target != NO_SEEK;
     if seeked {
         let beats = f64::from_bits(target);
-        let samples = anywhere.frame_at_beat(beats).max(0) as u64;
+        let mut samples = anywhere.frame_at_beat(beats).max(0) as u64;
+        // An external clock's Start, posted with when it arrived: this block is heard
+        // `late` after that, so the song begins that far in. The advanced position is an
+        // ordinary seek's from here on (loop latch, players, automation).
+        let anchor = pending_anchor_ns.swap(NO_ANCHOR, Ordering::Relaxed);
+        if anchor != NO_ANCHOR && is_playing {
+            if let Some((first, heard_ns)) = routing_scratch.heard {
+                let heard = heard_ns + frames_to_ns(out_frame.saturating_sub(first), sample_rate);
+                let late = heard - anchor as i64;
+                if (1..=MAX_ANCHOR_AGE_NS).contains(&late) {
+                    samples += (late as i128 * sample_rate as i128 / 1_000_000_000) as u64;
+                }
+            }
+        }
         playhead_samples.store(samples, Ordering::Relaxed);
     }
     // The playhead is kept in samples, so a tempo change alone would move

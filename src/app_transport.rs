@@ -313,20 +313,21 @@ impl SlimphonicApp {
     }
 
     /// Plays at once, with no count-in (an external clock's Start or
-    /// Continue can't wait a bar): from `from_beat` if given, else on
-    /// from the playhead. Already playing, it only seeks.
-    pub(crate) fn start_transport_now(&mut self, from_beat: Option<f32>) {
+    /// Continue can't wait a bar), for a clock message that arrived at `at_ns`
+    /// (`live_events::now_ns`): from `from_beat` if given, else on from the playhead,
+    /// the song beginning that much later than the position by the time the block that
+    /// applies it is heard (`AudioEngine::seek_anchored`).
+    pub(crate) fn start_transport_now(&mut self, from_beat: Option<f32>, at_ns: u64) {
         self.stop_clip_preview();
         self.stop_clip_play();
         let Some(audio) = &self.audio else { return };
+        let at = from_beat.unwrap_or_else(|| audio.playhead_beats());
         if audio.is_counting_in() {
-            let at = from_beat.unwrap_or_else(|| audio.playhead_beats());
             audio.stop_at(at);
-            self.playhead_beats = at;
-        } else if let Some(at) = from_beat {
-            audio.seek(at);
-            self.playhead_beats = at;
+        } else {
+            audio.seek_anchored(at, at_ns);
         }
+        self.playhead_beats = at;
         self.begin_playing();
     }
 

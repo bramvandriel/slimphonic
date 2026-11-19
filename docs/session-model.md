@@ -411,7 +411,11 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   right-click menu): switching mode/port, and applying a followed
   clock's tempo and Start/Continue/Stop/Song Position through the
   same transport paths as the Top menu (`start_transport_now`,
-  `pause_transport`, `seek_transport` in `app_transport.rs`).
+  `pause_transport`, `seek_transport` in `app_transport.rs`). Start and Continue carry
+  their arrival time (`FollowCommand::Start { at_ns }`, `live_events::now_ns`), and the
+  start is an anchored seek: the callback begins the song as far in as the block that
+  applies it is heard after that time (a stamp older than 2 s is ignored), so a follower
+  starts in time instead of late by the GUI wake, the block wait and the output latency.
 - `app_follow.rs` — per-project, non-undoable view and transport choices from the
   Play button's right-click menu. Follow: *Page* eases the Tracks pane's scroll
   over 0.15 s so the playhead sits a third from the left when it leaves the view

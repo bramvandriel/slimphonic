@@ -18,10 +18,10 @@ use crate::midi::{DeviceId, Direction};
 /// A transport message from the clock master.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FollowCommand {
-    /// 0xFA: play from the song start.
-    Start,
-    /// 0xFB: play on from the current position.
-    Continue,
+    /// 0xFA: play from the song start; `at_ns` is when it arrived (`live_events::now_ns`).
+    Start { at_ns: u64 },
+    /// 0xFB: play on from the current position; `at_ns` as for `Start`.
+    Continue { at_ns: u64 },
     /// 0xFC: stop where we are.
     Stop,
     /// 0xF2: move to this many sixteenth notes from the song start.
@@ -36,12 +36,12 @@ pub(crate) enum ClockInput {
 }
 
 /// `None` for anything that isn't clock, transport or song position
-/// (notes, CCs, active sensing, ...).
-pub(crate) fn parse_clock_input(message: &[u8]) -> Option<ClockInput> {
+/// (notes, CCs, active sensing, ...). `at_ns` stamps Start and Continue.
+pub(crate) fn parse_clock_input(message: &[u8], at_ns: u64) -> Option<ClockInput> {
     match *message {
         [0xF8, ..] => Some(ClockInput::Tick),
-        [0xFA, ..] => Some(ClockInput::Command(FollowCommand::Start)),
-        [0xFB, ..] => Some(ClockInput::Command(FollowCommand::Continue)),
+        [0xFA, ..] => Some(ClockInput::Command(FollowCommand::Start { at_ns })),
+        [0xFB, ..] => Some(ClockInput::Command(FollowCommand::Continue { at_ns })),
         [0xFC, ..] => Some(ClockInput::Command(FollowCommand::Stop)),
         [0xF2, lsb, msb, ..] if lsb < 0x80 && msb < 0x80 => Some(ClockInput::Command(
             FollowCommand::SongPosition(((msb as u16) << 7) | lsb as u16),
@@ -85,7 +85,7 @@ pub(crate) fn handle_clock_message(
     now_ns: u64,
     message: &[u8],
 ) -> bool {
-    match parse_clock_input(message) {
+    match parse_clock_input(message, now_ns) {
         Some(ClockInput::Tick) => {
             let was_silent = shared.last_tick_ns.swap(now_ns, Ordering::Relaxed) == 0;
             match estimator.push(stamp_us) {
@@ -159,28 +159,28 @@ mod tests {
 
     #[test]
     fn parses_clock_transport_and_song_position_only() {
-        assert_eq!(parse_clock_input(&[0xF8]), Some(ClockInput::Tick));
+        assert_eq!(parse_clock_input(&[0xF8], 7), Some(ClockInput::Tick));
         assert_eq!(
-            parse_clock_input(&[0xFA]),
-            Some(ClockInput::Command(FollowCommand::Start))
+            parse_clock_input(&[0xFA], 7),
+            Some(ClockInput::Command(FollowCommand::Start { at_ns: 7 }))
         );
         assert_eq!(
-            parse_clock_input(&[0xFB]),
-            Some(ClockInput::Command(FollowCommand::Continue))
+            parse_clock_input(&[0xFB], 7),
+            Some(ClockInput::Command(FollowCommand::Continue { at_ns: 7 }))
         );
         assert_eq!(
-            parse_clock_input(&[0xFC]),
+            parse_clock_input(&[0xFC], 7),
             Some(ClockInput::Command(FollowCommand::Stop))
         );
         // 200 sixteenths: LSB 0x48, MSB 0x01.
         assert_eq!(
-            parse_clock_input(&[0xF2, 0x48, 0x01]),
+            parse_clock_input(&[0xF2, 0x48, 0x01], 7),
             Some(ClockInput::Command(FollowCommand::SongPosition(200)))
         );
-        assert_eq!(parse_clock_input(&[0xF2, 0x48]), None, "truncated");
-        assert_eq!(parse_clock_input(&[0x90, 60, 100]), None);
-        assert_eq!(parse_clock_input(&[0xFE]), None, "active sensing");
-        assert_eq!(parse_clock_input(&[]), None);
+        assert_eq!(parse_clock_input(&[0xF2, 0x48], 7), None, "truncated");
+        assert_eq!(parse_clock_input(&[0x90, 60, 100], 7), None);
+        assert_eq!(parse_clock_input(&[0xFE], 7), None, "active sensing");
+        assert_eq!(parse_clock_input(&[], 7), None);
     }
 
     #[test]
@@ -204,13 +204,13 @@ mod tests {
             &[0xF8]
         ));
         handle_clock_message(&mut estimator, &shared, 0, 0, &[0xF2, 8, 0]);
-        handle_clock_message(&mut estimator, &shared, 0, 0, &[0xFB]);
+        handle_clock_message(&mut estimator, &shared, 0, 9, &[0xFB]);
         assert_eq!(
             shared.take_commands(),
             vec![
-                FollowCommand::Start,
+                FollowCommand::Start { at_ns: 5 },
                 FollowCommand::SongPosition(8),
-                FollowCommand::Continue
+                FollowCommand::Continue { at_ns: 9 }
             ]
         );
         assert!(shared.take_commands().is_empty());
