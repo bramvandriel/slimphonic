@@ -5,7 +5,7 @@
 //! the same paths as the Top menu's own transport, never the MIDI thread
 //! (`SlimphonicApp::poll_midi_sync`).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
@@ -50,6 +50,64 @@ pub(crate) fn parse_clock_input(message: &[u8], at_ns: u64) -> Option<ClockInput
     }
 }
 
+/// Which tick the clock is at, as one consistent reading: how many ticks arrived since the
+/// latest Start, Continue or Song Position (`epoch` counts those), and when the latest one
+/// did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TickStamp {
+    pub(crate) epoch: u64,
+    pub(crate) ticks: u64,
+    pub(crate) at_ns: u64,
+}
+
+/// A [`TickStamp`] behind a seqlock: the MIDI thread is the only writer, the GUI reads without
+/// a lock and retries (or gives up for this frame) while a write is in flight.
+#[derive(Default)]
+struct TickCell {
+    seq: AtomicU64,
+    epoch: AtomicU64,
+    ticks: AtomicU64,
+    at_ns: AtomicU64,
+}
+
+impl TickCell {
+    /// Writer only.
+    fn write(&self, stamp: TickStamp) {
+        let seq = self.seq.load(Ordering::Relaxed);
+        self.seq.store(seq + 1, Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.epoch.store(stamp.epoch, Ordering::Relaxed);
+        self.ticks.store(stamp.ticks, Ordering::Relaxed);
+        self.at_ns.store(stamp.at_ns, Ordering::Relaxed);
+        self.seq.store(seq + 2, Ordering::Release);
+    }
+
+    /// What the writer wrote last; the writer's own read, never in flight.
+    fn written(&self) -> TickStamp {
+        TickStamp {
+            epoch: self.epoch.load(Ordering::Relaxed),
+            ticks: self.ticks.load(Ordering::Relaxed),
+            at_ns: self.at_ns.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The latest stamp as it was written, `None` if a write kept it from settling.
+    fn read(&self) -> Option<TickStamp> {
+        for _ in 0..8 {
+            let before = self.seq.load(Ordering::Acquire);
+            if before & 1 == 1 {
+                continue;
+            }
+            let stamp = self.written();
+            fence(Ordering::Acquire);
+            if self.seq.load(Ordering::Relaxed) == before {
+                return Some(stamp);
+            }
+        }
+        None
+    }
+}
+
 /// What the MIDI thread hands the GUI thread.
 #[derive(Default)]
 pub(crate) struct FollowShared {
@@ -58,6 +116,8 @@ pub(crate) struct FollowShared {
     /// When the last clock tick arrived (`live_events::now_ns`), 0 for
     /// never.
     pub(crate) last_tick_ns: AtomicU64,
+    /// The tick count since the latest reference, with the arrival time of the latest tick.
+    ticks: TickCell,
     /// Transport commands in arrival order; the GUI drains them. Only the
     /// MIDI and GUI threads touch this lock.
     pub(crate) commands: Mutex<Vec<FollowCommand>>,
@@ -66,6 +126,15 @@ pub(crate) struct FollowShared {
 impl FollowShared {
     pub(crate) fn take_commands(&self) -> Vec<FollowCommand> {
         std::mem::take(&mut *self.commands.lock_ignore_poison())
+    }
+
+    /// Where the clock is: `None` until a tick arrived after the latest reference command.
+    /// The GUI knows each reference's position (Start 0, Song Position its own, Continue the
+    /// playhead it resumed from) and trusts the stamp only when `epoch` is the number of
+    /// references it applied: the MIDI thread's count and the command queue are not read
+    /// at one instant.
+    pub(crate) fn tick_stamp(&self) -> Option<TickStamp> {
+        self.ticks.read().filter(|stamp| stamp.ticks > 0)
     }
 
     /// The measured tempo, if there is one yet.
@@ -87,6 +156,12 @@ pub(crate) fn handle_clock_message(
 ) -> bool {
     match parse_clock_input(message, now_ns) {
         Some(ClockInput::Tick) => {
+            let previous = shared.ticks.written();
+            shared.ticks.write(TickStamp {
+                ticks: previous.ticks + 1,
+                at_ns: now_ns,
+                ..previous
+            });
             let was_silent = shared.last_tick_ns.swap(now_ns, Ordering::Relaxed) == 0;
             match estimator.push(stamp_us) {
                 Some(bpm) => {
@@ -97,6 +172,13 @@ pub(crate) fn handle_clock_message(
             }
         }
         Some(ClockInput::Command(command)) => {
+            if !matches!(command, FollowCommand::Stop) {
+                shared.ticks.write(TickStamp {
+                    epoch: shared.ticks.written().epoch + 1,
+                    ticks: 0,
+                    at_ns: 0,
+                });
+            }
             shared.commands.lock_ignore_poison().push(command);
             true
         }
@@ -214,5 +296,56 @@ mod tests {
             ]
         );
         assert!(shared.take_commands().is_empty());
+    }
+
+    #[test]
+    fn ticks_count_from_the_latest_reference_and_each_reference_bumps_the_epoch() {
+        let mut estimator = TempoEstimator::new();
+        let shared = FollowShared::default();
+        let mut tick = |at: u64| handle_clock_message(&mut estimator, &shared, at, at, &[0xF8]);
+        tick(1_000);
+        let first = shared.tick_stamp().unwrap();
+        assert_eq!((first.epoch, first.ticks, first.at_ns), (0, 1, 1_000));
+        tick(2_000);
+        assert_eq!(shared.tick_stamp().unwrap().ticks, 2);
+        for message in [&[0xFA][..], &[0xF2, 8, 0], &[0xFB]] {
+            handle_clock_message(&mut estimator, &shared, 0, 0, message);
+        }
+        assert_eq!(shared.tick_stamp(), None, "no tick since the reference yet");
+        let mut tick = |at: u64| handle_clock_message(&mut estimator, &shared, at, at, &[0xF8]);
+        tick(3_000);
+        let after = shared.tick_stamp().unwrap();
+        assert_eq!((after.epoch, after.ticks, after.at_ns), (3, 1, 3_000));
+        handle_clock_message(&mut estimator, &shared, 0, 0, &[0xFC]);
+        assert_eq!(
+            shared.tick_stamp().unwrap().epoch,
+            3,
+            "a Stop is no reference"
+        );
+    }
+
+    /// A reader racing the writer never sees the count of one tick with the time of another.
+    #[test]
+    fn the_tick_pair_is_read_consistently_while_the_writer_runs() {
+        let shared = Arc::new(FollowShared::default());
+        let writer = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let mut estimator = TempoEstimator::new();
+                for i in 1..=200_000u64 {
+                    // The arrival time is always 10 x the count.
+                    handle_clock_message(&mut estimator, &shared, i, i * 10, &[0xF8]);
+                }
+            })
+        };
+        let mut reads = 0;
+        while !writer.is_finished() {
+            if let Some(stamp) = shared.tick_stamp() {
+                assert_eq!(stamp.at_ns, stamp.ticks * 10);
+                reads += 1;
+            }
+        }
+        writer.join().unwrap();
+        assert!(reads > 0);
     }
 }

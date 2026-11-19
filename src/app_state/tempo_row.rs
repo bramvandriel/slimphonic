@@ -17,6 +17,9 @@ pub(crate) struct TempoRowState {
     pub(crate) shown: bool,
     /// A MIDI clock drives the tempo: the row is an input the compile ignores.
     pub(crate) clock_follow: bool,
+    /// The phase lock's tempo trim as applied to the followed tempo (`1 + trim` times the
+    /// measured BPM is what plays); 0 unless a clock is followed and playing.
+    pub(crate) follow_trim: f64,
     /// The compile of the inputs fingerprinted by the key (`song_map`), so the many readers
     /// in a frame share one cut.
     pub(crate) compiled: RefCell<Option<(u64, Compiled)>>,
@@ -48,6 +51,7 @@ impl TempoRowState {
             height: TrackHeight::STANDARD,
             shown: false,
             clock_follow: false,
+            follow_trim: 0.0,
             compiled: RefCell::new(None),
             widening_reported: false,
             tap: TapRun::default(),

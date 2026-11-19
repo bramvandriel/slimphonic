@@ -7,6 +7,11 @@ use eframe::egui;
 use crate::midi_sync::{self, FollowCommand, SyncChoice, SyncMode};
 use crate::SlimphonicApp;
 
+/// The trim reaches the tempo map at most this often (every change of the map is published to
+/// the engine and rescales its playhead), and only for a change worth that.
+const TRIM_APPLY_INTERVAL_SECS: f64 = 0.05;
+const TRIM_APPLY_STEP: f64 = 2e-5;
+
 impl SlimphonicApp {
     /// The BPM field's sync menu picked `choice`.
     pub(crate) fn choose_midi_sync(&mut self, choice: SyncChoice, ctx: &egui::Context) {
@@ -28,6 +33,7 @@ impl SlimphonicApp {
             self.status.warn(message);
         }
         if self.midi_sync.settings().mode != SyncMode::FollowClock {
+            self.tempo_row.follow_trim = 0.0;
             return;
         }
         // The "EXT" marker and the clock-lost note need a redraw even
@@ -39,6 +45,7 @@ impl SlimphonicApp {
         for command in shared.take_commands() {
             self.apply_follow_command(command);
         }
+        self.steer_phase(&shared);
         if let Some(measured) = shared.measured_bpm() {
             if let Some(bpm) = self
                 .midi_sync
@@ -54,6 +61,9 @@ impl SlimphonicApp {
                 .load(std::sync::atomic::Ordering::Relaxed),
             crate::live_events::now_ns(),
         );
+        if lost {
+            self.release_phase_lock();
+        }
         if lost && self.playing && !self.midi_sync.loss_reported {
             self.midi_sync.loss_reported = true;
             self.status.warn(format!(
@@ -65,6 +75,70 @@ impl SlimphonicApp {
         }
     }
 
+    /// A Start, Continue or Song Position was applied: the clock is at `beats` on its next
+    /// tick, and the lock starts over.
+    fn note_follow_reference(&mut self, beats: f64) {
+        self.release_phase_lock();
+        let phase = &mut self.midi_sync.phase;
+        phase.reference_beats = beats;
+        phase.references_applied += 1;
+    }
+
+    /// The lock lets go: no trim on the followed tempo, nothing remembered of the error.
+    fn release_phase_lock(&mut self) {
+        self.midi_sync.phase.lock.reset();
+        self.midi_sync.phase.last_tick_ns = 0;
+        self.tempo_row.follow_trim = 0.0;
+    }
+
+    /// Once a frame while following: compares where the clock says the song is, at its latest
+    /// tick, with where we play it at that instant, and steers the followed tempo's trim by
+    /// the difference (`midi_sync::phase_lock`). A jump is re-anchored once instead: the
+    /// transport is put on the clock's position as an anchored start is. Not playing: nothing
+    /// to hold.
+    fn steer_phase(&mut self, shared: &midi_sync::FollowShared) {
+        let Some(audio) = self.audio.as_ref().filter(|_| self.playing) else {
+            self.release_phase_lock();
+            return;
+        };
+        let phase = &self.midi_sync.phase;
+        let Some(stamp) = shared
+            .tick_stamp()
+            .filter(|s| s.epoch == phase.references_applied && s.at_ns != phase.last_tick_ns)
+        else {
+            return;
+        };
+        // The Follow offset moves where the clock is read, as it moves the anchor of a start.
+        let at_ns = stamp.at_ns.saturating_add_signed(midi_sync::offset_ns(
+            self.midi_sync.settings().follow_offset_ms,
+        ));
+        let map = self.song_map();
+        let Some(heard) = audio.song_beat_heard_at(at_ns as i64, &map) else {
+            return;
+        };
+        let clock = phase.reference_beats + (stamp.ticks - 1) as f64 / midi_sync::PPQN as f64;
+        let dt = match phase.last_tick_ns {
+            0 => 0.0,
+            last => stamp.at_ns.saturating_sub(last) as f64 / 1e9,
+        };
+        let phase = &mut self.midi_sync.phase;
+        phase.last_tick_ns = stamp.at_ns;
+        if phase
+            .lock
+            .update(map.seconds_at(clock) - map.seconds_at(heard), dt)
+        {
+            audio.seek_anchored(clock as f32, at_ns);
+            self.tempo_row.follow_trim = 0.0;
+            return;
+        }
+        let wanted = phase.lock.trim();
+        let due = self.ui_time - phase.trim_applied_at >= TRIM_APPLY_INTERVAL_SECS;
+        if due && (wanted - self.tempo_row.follow_trim).abs() > TRIM_APPLY_STEP {
+            self.tempo_row.follow_trim = wanted;
+            phase.trim_applied_at = self.ui_time;
+        }
+    }
+
     fn apply_follow_command(&mut self, command: FollowCommand) {
         // The Follow offset moves the anchor: later (+) plays later against the clock.
         let shifted = |at_ns: u64| {
@@ -73,11 +147,23 @@ impl SlimphonicApp {
             ))
         };
         match command {
-            FollowCommand::Start { at_ns } => self.start_transport_now(Some(0.0), shifted(at_ns)),
-            FollowCommand::Continue { at_ns } => self.start_transport_now(None, shifted(at_ns)),
-            FollowCommand::Stop => self.pause_transport(),
+            FollowCommand::Start { at_ns } => {
+                self.start_transport_now(Some(0.0), shifted(at_ns));
+                self.note_follow_reference(0.0);
+            }
+            FollowCommand::Continue { at_ns } => {
+                let from = self.audio.as_ref().map(|a| f64::from(a.playhead_beats()));
+                self.start_transport_now(None, shifted(at_ns));
+                self.note_follow_reference(from.unwrap_or(0.0));
+            }
+            FollowCommand::Stop => {
+                self.pause_transport();
+                self.release_phase_lock();
+            }
             FollowCommand::SongPosition(sixteenths) => {
-                self.seek_transport(midi_sync::spp_to_beats(sixteenths))
+                let beats = midi_sync::spp_to_beats(sixteenths);
+                self.seek_transport(beats);
+                self.note_follow_reference(f64::from(beats));
             }
         }
     }
@@ -97,8 +183,12 @@ impl SlimphonicApp {
 #[cfg(test)]
 mod tests {
     use crate::audio_backend::fake::FakeBackend;
+    use crate::audio_backend::fake::FakeDriver;
     use crate::loop_range::LoopRange;
-    use crate::midi_sync::FollowCommand;
+    use crate::midi_sync::{
+        handle_clock_message, FollowCommand, FollowShared, MidiSync, MidiSyncSettings, SyncMode,
+        TempoEstimator,
+    };
     use crate::SlimphonicApp;
     use eframe::egui;
 
@@ -202,5 +292,172 @@ mod tests {
         app.apply_follow_command(FollowCommand::Start { at_ns: 0 });
         app.apply_follow_command(FollowCommand::Stop);
         assert!(!app.playing);
+    }
+
+    /// A clock master at `bpm` for the phase-lock tests, on the fake backend's synthetic
+    /// clock: `Start` at `start_ns`, then a tick every 1/24 beat.
+    struct Master {
+        shared: FollowShared,
+        estimator: TempoEstimator,
+        bpm: f64,
+        start_ns: u64,
+        sent: u64,
+    }
+
+    impl Master {
+        fn new(bpm: f64) -> Self {
+            Self {
+                shared: FollowShared::default(),
+                estimator: TempoEstimator::new(),
+                bpm,
+                start_ns: 0,
+                sent: 0,
+            }
+        }
+
+        fn send(&mut self, at_ns: u64, message: &[u8]) {
+            handle_clock_message(
+                &mut self.estimator,
+                &self.shared,
+                at_ns / 1000,
+                at_ns,
+                message,
+            );
+        }
+
+        /// Every tick due by `now_ns`, arriving exactly on time.
+        fn deliver_until(&mut self, now_ns: u64) {
+            let period_ns = 60e9 / self.bpm / 24.0;
+            while self.start_ns as f64 + self.sent as f64 * period_ns <= now_ns as f64 {
+                let at = self.start_ns as f64 + self.sent as f64 * period_ns;
+                self.send(at as u64, &[0xF8]);
+                self.sent += 1;
+            }
+        }
+    }
+
+    const BLOCK: usize = 256;
+
+    /// A follower at 120 BPM on a 48 kHz fake backend, `latency_ms` of output latency, its
+    /// first block already pumped.
+    fn follower(latency_ms: u64) -> (SlimphonicApp, FakeDriver) {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
+        driver.set_output_latency_ns(latency_ms * 1_000_000);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        app.midi_sync = MidiSync::new(MidiSyncSettings {
+            mode: SyncMode::FollowClock,
+            ..Default::default()
+        });
+        app.tempo_bpm = 120.0;
+        app.tempo_row.clock_follow = true;
+        assert!(driver.pump(BLOCK));
+        (app, driver)
+    }
+
+    /// The fake clock after `blocks` blocks.
+    fn block_ns(blocks: u64) -> u64 {
+        blocks * BLOCK as u64 * 1_000_000_000 / 48_000
+    }
+
+    /// The master sends Start now and the app applies it as `poll_midi_sync` would.
+    fn start_master(app: &mut SlimphonicApp, master: &mut Master, now_ns: u64) {
+        master.start_ns = now_ns;
+        master.send(now_ns, &[0xFA]);
+        for command in master.shared.take_commands() {
+            app.apply_follow_command(command);
+        }
+    }
+
+    /// Runs `blocks` more blocks from block `from`: the master's ticks arrive, the frame's
+    /// steer runs and the map goes to the engine as the frame update does. Returns the
+    /// largest phase error seen (seconds, absolute) before a steer.
+    fn run_blocks(
+        app: &mut SlimphonicApp,
+        driver: &FakeDriver,
+        master: &mut Master,
+        from: u64,
+        blocks: u64,
+    ) -> f64 {
+        let mut worst = 0.0f64;
+        for b in from..from + blocks {
+            assert!(driver.pump(BLOCK));
+            master.deliver_until(block_ns(b + 1));
+            app.ui_time += BLOCK as f64 / 48_000.0;
+            if let Some(error) = phase_error(app, master) {
+                worst = worst.max(error.abs());
+            }
+            app.steer_phase(&master.shared);
+            app.audio.as_ref().unwrap().publish_map(app.song_map());
+        }
+        worst
+    }
+
+    /// The phase error at the master's latest tick, in seconds: the clock minus what is heard.
+    fn phase_error(app: &SlimphonicApp, master: &Master) -> Option<f64> {
+        let stamp = master.shared.tick_stamp()?;
+        let map = app.song_map();
+        let heard = app
+            .audio
+            .as_ref()?
+            .song_beat_heard_at(stamp.at_ns as i64, &map)?;
+        let clock = app.midi_sync.phase.reference_beats + (stamp.ticks - 1) as f64 / 24.0;
+        Some(map.seconds_at(clock) - map.seconds_at(heard))
+    }
+
+    /// 14 s of a clock 0.033 % faster than the project tempo (the song's default length wraps
+    /// at 16 s): the played tempo is trimmed up, the BPM the field shows is not touched, and
+    /// the phase stays within a few ms.
+    #[test]
+    fn a_slightly_faster_clock_is_followed_by_a_trim_the_displayed_tempo_never_shows() {
+        let (mut app, driver) = follower(20);
+        let mut master = Master::new(120.04);
+        start_master(&mut app, &mut master, block_ns(1));
+        let worst = run_blocks(&mut app, &driver, &mut master, 1, 2_625);
+        assert!(worst < 0.003, "worst phase error {} ms", worst * 1e3);
+        assert_eq!(app.tempo_bpm, 120.0);
+        let played = app.song_map().start_bpm;
+        assert!(played > 120.0 && played < 120.1, "played {played}");
+        let error = phase_error(&app, &master).unwrap();
+        assert!(error.abs() < 0.003, "phase error {} ms", error * 1e3);
+    }
+
+    /// An anchored start whose anchor was lost (the callback took the seek before `playing`)
+    /// shows as a large error: one re-anchor pulls it in, and the trim stays calm after it.
+    #[test]
+    fn a_dropped_start_anchor_is_pulled_in_by_one_re_anchor() {
+        let (mut app, driver) = follower(150);
+        let mut master = Master::new(120.0);
+        start_master(&mut app, &mut master, block_ns(1));
+        // What the race leaves: the seek without its anchor.
+        app.audio.as_ref().unwrap().seek(0.0);
+        let worst = run_blocks(&mut app, &driver, &mut master, 1, 60);
+        assert!(
+            worst > 0.1,
+            "late by the output latency: {} ms",
+            worst * 1e3
+        );
+        let after = run_blocks(&mut app, &driver, &mut master, 61, 1_000);
+        assert!(after < 0.2, "{} ms", after * 1e3);
+        let error = phase_error(&app, &master).unwrap();
+        assert!(error.abs() < 0.003, "phase error {} ms", error * 1e3);
+        assert!(app.tempo_row.follow_trim.abs() < 5e-4);
+    }
+
+    /// Without a followed clock nothing steers the tempo.
+    #[test]
+    fn internal_and_send_modes_never_trim_the_map() {
+        for mode in [SyncMode::Internal, SyncMode::SendClock] {
+            let (mut app, _driver) = follower(0);
+            app.midi_sync = MidiSync::new(MidiSyncSettings {
+                mode,
+                ..Default::default()
+            });
+            app.tempo_row.follow_trim = 0.004;
+            app.refresh_tempo_row();
+            app.poll_midi_sync(&egui::Context::default());
+            assert_eq!(app.tempo_row.follow_trim, 0.0, "{mode:?}");
+            assert_eq!(app.song_map().start_bpm, 120.0, "{mode:?}");
+        }
     }
 }

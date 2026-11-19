@@ -182,6 +182,8 @@ Paths are relative to `src/`.
 | `midi_sync.rs` | External tempo/transport sync over MIDI clock: sync modes and settings (`SyncMode`, `MidiSyncSettings`). |
 | `midi_sync/clock_out.rs` | Audio-thread half of "Send MIDI clock": which messages a block produces, on which frame, into a fixed ring. |
 | `midi_sync/follow.rs` | "Follow MIDI clock": a midir input measuring tempo and queueing transport commands for the GUI thread. |
+| `midi_sync/phase_lock.rs` | The phase lock of "Follow MIDI clock": the PI controller from phase error to a tempo trim, and the session's per-reference bookkeeping (`FollowPhase`). |
+| `midi_sync/phase_lock/tests.rs` | Test-only: the phase lock simulated against a clock with arrival jitter, a tempo mismatch and jumps. |
 | `midi_sync/sender.rs` | The thread that takes time-stamped clock messages from the audio callback and sends each through midir when due. |
 | `midi_sync/tempo.rs` | Tempo estimate from an incoming 24-ppqn clock and the hysteresis that decides when the project follows it. |
 | `param_undo.rs` | Undo comes with the control: the `EditScope` every user edit reports to, the per-editor-window history (`ParamUndo`) and the `Gesture` the main window's app-undo step shares. |
@@ -423,6 +425,31 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   adds it to the smoothed due time, and a stamp already past when the sender thread sees it is
   sent at once (`SenderSchedule::send_due`), so "earlier" reaches only as far as the output
   latency plus the frame's offset in the block.
+  **Phase lock** (`SlimphonicApp::steer_phase`, `midi_sync/phase_lock.rs`): the tempo
+  estimate's 0.01 BPM dead band alone drifts about 5 ms a minute, so once a frame, while a
+  followed clock plays, the error between the clock's song position at its latest tick and the
+  position we play at that instant is turned into a tempo trim. The MIDI thread counts ticks
+  since the latest Start, Continue or Song Position (`FollowShared::tick_stamp`: epoch, ticks
+  and arrival time under a seqlock, so the pair is read consistently without a lock); the
+  GUI knows each reference's position (Start 0, Song Position its own, Continue the playhead
+  it resumed from: `FollowPhase`) and trusts a stamp only when its epoch equals the number of
+  references it applied. Tick `k` is at the reference plus `k / 24` beats; the clock is read at
+  its arrival plus the Follow offset, and our position there is
+  `AudioEngine::song_beat_heard_at` (the latest block's stamped song beat, heard at the
+  output drift line's time for its frame, carried on through the map; nothing new on the
+  audio thread, `None` while no line yet). `PhaseLock::update` smooths the error (0.5 s),
+  then P (gain 0.05, rising to 13 times that at 5 ms: 1 + error / 0.4 ms) plus I (0.01),
+  clamped at +-0.5 % with the integral frozen while clamped. Simulated (1 ms uniform arrival
+  jitter): a clock 0.02 BPM fast is followed to under 1 ms after 10 s with the trim at
+  +0.0166 % and a 0.004 % wobble; an initial 5 ms error is inside 1 ms in 2.9 s with 0.6 ms
+  overshoot. The trim multiplies the tempo of the follow map in `compiled_song_map`
+  (`tempo_row.follow_trim`, applied at most every 50 ms and only for a change over 2e-5);
+  the BPM field never shows it. A smoothed error over 50 ms is not chased: one anchored
+  seek puts the transport on the clock's position and the lock waits a second (this also
+  rescues a lost start anchor, `start_transport_now` posts the seek and then plays). Start,
+  Continue, Song Position, Stop, clock loss and leaving Follow reset it (trim 0). A song
+  that wraps its loop while the clock runs on is re-anchored to the clock about once a
+  second: the follower mirrors the sender's position, not its own loop.
 - `app_follow.rs` — per-project, non-undoable view and transport choices from the
   Play button's right-click menu. Follow: *Page* eases the Tracks pane's scroll
   over 0.15 s so the playhead sits a third from the left when it leaves the view

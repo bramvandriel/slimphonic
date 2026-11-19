@@ -44,7 +44,9 @@ impl SlimphonicApp {
     /// [`Self::song_map`], and whether the cut had to widen its tolerance for the segment limit.
     fn compiled_song_map(&self) -> (TempoMap, bool) {
         let start = self.tempo_bpm.max(1.0);
-        let follow = self.tempo_row.clock_follow.then_some(start);
+        // The phase lock's trim steers the played tempo, never the BPM the field shows.
+        let trimmed = (f64::from(start) * (1.0 + self.tempo_row.follow_trim)) as f32;
+        let follow = self.tempo_row.clock_follow.then_some(trimmed);
         if follow.is_some() || self.tempo_row.instances.is_empty() {
             return (
                 tempo::compile(&PlacedTempoRow::default(), start, follow).map,

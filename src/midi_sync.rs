@@ -14,6 +14,7 @@
 
 pub(crate) mod clock_out;
 mod follow;
+mod phase_lock;
 pub(crate) mod sender;
 mod tempo;
 
@@ -21,8 +22,12 @@ use eframe::egui;
 
 use crate::midi::{DeviceId, Direction};
 
+pub(crate) use clock_out::PPQN;
 pub(crate) use follow::{FollowCommand, FollowShared};
+pub(crate) use phase_lock::FollowPhase;
 pub(crate) use tempo::TempoGate;
+#[cfg(test)]
+pub(crate) use {follow::handle_clock_message, tempo::TempoEstimator};
 
 /// Which way tempo and transport flow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -238,6 +243,8 @@ pub(crate) struct MidiSync {
     follow: Option<follow::FollowConnection>,
     sender: Option<sender::ClockSender>,
     pub(crate) gate: TempoGate,
+    /// The phase lock and what it knows of the clock's reference position.
+    pub(crate) phase: FollowPhase,
     /// The clock-lost note was already shown for the current loss.
     pub(crate) loss_reported: bool,
     last_connect_attempt: f64,
@@ -252,6 +259,7 @@ impl MidiSync {
             follow: None,
             sender: None,
             gate: TempoGate::default(),
+            phase: FollowPhase::default(),
             loss_reported: false,
             last_connect_attempt: f64::NEG_INFINITY,
             last_error: None,
@@ -402,6 +410,8 @@ impl MidiSync {
         }
         self.sender = None;
         self.follow = None;
+        // A new connection counts its references from 0 again.
+        self.phase = FollowPhase::default();
     }
 }
 

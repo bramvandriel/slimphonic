@@ -1,0 +1,98 @@
+//! The phase lock of "Follow MIDI clock": a controller that turns the phase error between the
+//! clock's song position and the one we play (both at the same tick's time) into a small tempo
+//! trim, so a follower stays on the sender's beat over minutes instead of drifting by the
+//! tempo estimate's dead band. Pure arithmetic: the session feeds it the error once per tick
+//! (`SlimphonicApp::steer_phase`) and applies the trim to the follow tempo map.
+//!
+//! The error is smoothed (the MIDI arrival jitter of a tick is about a millisecond, the lock
+//! works in tenths of one), then a proportional-integral law with a gain that grows with the
+//! error: small errors get a gentle push (so the trim barely wobbles in steady state), a
+//! few milliseconds get a firm one (so they close in seconds). The trim is clamped to
+//! [`MAX_TRIM`] and the integral stops while it is clamped. An error past [`REANCHOR_SECS`]
+//! is not chased: the caller re-anchors the transport once and the lock waits out
+//! [`HOLDOFF_SECS`] before it can ask again.
+
+/// How long the error average is, in seconds.
+const SMOOTH_SECS: f64 = 0.5;
+/// Proportional gain (trim per second of error) for a vanishing error.
+const KP: f64 = 0.05;
+/// Integral gain (trim per second of error and per second).
+const KI: f64 = 0.01;
+/// The proportional gain doubles at this much error: 0.4 ms, so a 5 ms error is pushed 13
+/// times harder than a 0.1 ms one.
+const GAIN_KNEE_SECS: f64 = 0.0004;
+/// The most the trim may change the tempo, either way: 0.5 %.
+pub(crate) const MAX_TRIM: f64 = 0.005;
+/// A smoothed error past this is a jump (a sender that moved, a missed start), not drift.
+pub(crate) const REANCHOR_SECS: f64 = 0.05;
+/// After a re-anchor the lock sits still this long, whatever the error says.
+const HOLDOFF_SECS: f64 = 1.0;
+
+#[derive(Debug, Default)]
+pub(crate) struct PhaseLock {
+    smoothed: Option<f64>,
+    integral: f64,
+    trim: f64,
+    holdoff_secs: f64,
+}
+
+impl PhaseLock {
+    /// The tempo trim to apply: the follow tempo times `1 + trim`.
+    pub(crate) fn trim(&self) -> f64 {
+        self.trim
+    }
+
+    /// Forgets everything: a new reference (Start, Continue, Song Position), a Stop, a lost
+    /// clock. The trim is 0 again.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// One tick's phase error in seconds (clock position minus our heard position: positive
+    /// when we are behind), `dt_secs` after the previous one. Returns whether the error is a
+    /// jump the caller must re-anchor the transport for; the lock has reset itself then.
+    pub(crate) fn update(&mut self, error_secs: f64, dt_secs: f64) -> bool {
+        if self.holdoff_secs > 0.0 {
+            self.holdoff_secs -= dt_secs;
+            return false;
+        }
+        let smoothed = match self.smoothed {
+            None => error_secs,
+            Some(s) => s + (1.0 - (-dt_secs / SMOOTH_SECS).exp()) * (error_secs - s),
+        };
+        if smoothed.abs() > REANCHOR_SECS {
+            self.reset();
+            self.holdoff_secs = HOLDOFF_SECS;
+            return true;
+        }
+        self.smoothed = Some(smoothed);
+        let step = KI * smoothed * dt_secs;
+        let gain = KP * (1.0 + smoothed.abs() / GAIN_KNEE_SECS);
+        let wanted = gain * smoothed + self.integral + step;
+        self.trim = wanted.clamp(-MAX_TRIM, MAX_TRIM);
+        // Anti-windup: the integral only learns while the trim is not clamped.
+        if self.trim == wanted {
+            self.integral = (self.integral + step).clamp(-MAX_TRIM, MAX_TRIM);
+        }
+        false
+    }
+}
+
+/// The session's bookkeeping around one [`PhaseLock`] while a clock is followed.
+#[derive(Debug, Default)]
+pub(crate) struct FollowPhase {
+    pub(crate) lock: PhaseLock,
+    /// The clock's song position, in beats, at its first tick after the latest reference
+    /// (Start 0, Song Position its own, Continue where the playhead resumed).
+    pub(crate) reference_beats: f64,
+    /// How many references the session applied; the MIDI thread's stamp must agree
+    /// (`FollowShared::tick_stamp`).
+    pub(crate) references_applied: u64,
+    /// The tick the lock last looked at, so each tick steers once.
+    pub(crate) last_tick_ns: u64,
+    /// When (`ui_time`) the trim last reached the tempo map.
+    pub(crate) trim_applied_at: f64,
+}
+
+#[cfg(test)]
+mod tests;
