@@ -778,9 +778,11 @@ are measured (`RowSizes`), so the window never jumps, whatever the mode.
   it in its Loop pane; one state).
 - **The lower row in Playback:** Keys (Key track, the Root readout, Detect, the
   whole-sample Reverse and Keys keep tempo stacked, the pills all as wide as Keys keep tempo's, the longest label; Keys keep
-  tempo is inactive with Stretch off, and has no pill in Slicer mode) | Loop (Grid, Start→0 and End→0;
-  the modes Off, Forward, Ping-Pong and Fwd + release; Xfade on the floor), which takes the
-  rest of the width.
+  tempo is inactive with Stretch off, and has no pill in Slicer mode) | Loop (its switch in the
+  heading, Loop Mode Off or not: off, everything under it is inactive and inert, as in
+  Stretch, and on again it plays the mode last used, Forward at first
+  (`WaveformCache::last_loop_mode`); the modes Forward, Fwd + release and Ping-Pong stacked;
+  Grid, Start→0 and End→0; Xfade on the floor), which takes the rest of the width.
 - **The lower row in Slicer mode:** Slicing | Slice | Play.
   - Slicing: the method pills Divisions, Beats, Onsets, Manual, and only the chosen method's
     controls: Count; the grid dropdown (entries that would give more than 64 slices

@@ -31,14 +31,14 @@ use super::widgets::{
     adsr_indices, button_pill, compute_waveform_peaks_rms_with, compute_waveform_peaks_with,
     control_choice_pill, control_drag_value, control_pills, db_format, drag_gesture_edge,
     draw_adsr_knob_cluster, dropdown, envelope_curve_overlay_ui, envelope_curve_points,
-    inactive_look, indexed_pills, knob_column, knob_ui_face, label_knob_row_width,
-    label_knob_row_with, labeled_knob_control_sized, percent_of_control, piano_strip,
-    pill_width_for, pill_width_tight, push_to_floor, stretch_last, text_width, titled_pane,
-    titled_pane_with_switch, toggle_pill, value_gesture_edge, waveform_peaks_ui,
-    waveform_playhead_ui, waveform_region_ui, waveform_rms_ui, waveform_scrollbar,
-    widget_state_scope, widget_state_scope_why, AdsrLabels, BrowseDialog, DropdownOpts, IntKnob,
-    KnobFace, KnobFormat, KnobSize, MarkerBand, WaveView, WidgetState, ADSR_KNOB_SPACING,
-    FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
+    inactive_look, knob_column, knob_ui_face, label_knob_row_width, label_knob_row_with,
+    labeled_knob_control_sized, percent_of_control, piano_strip, pill_width_for, pill_width_tight,
+    push_to_floor, stretch_last, text_width, titled_pane, titled_pane_with_switch, toggle_pill,
+    value_gesture_edge, waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui,
+    waveform_rms_ui, waveform_scrollbar, widget_state_scope, widget_state_scope_why, AdsrLabels,
+    BrowseDialog, DropdownOpts, IntKnob, KnobFace, KnobFormat, KnobSize, MarkerBand, PillSpec,
+    WaveView, WidgetState, ADSR_KNOB_SPACING, FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    STEP_FORMAT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 
@@ -67,6 +67,9 @@ pub(crate) struct WaveformCache {
     /// of the transport's `snap_enabled`. Off by default, since most
     /// samples aren't tempo-locked.
     snap_to_grid: bool,
+    /// The loop mode the header switch turns back on: the last one the param held other than
+    /// Off (`None`: Forward).
+    last_loop_mode: Option<f32>,
     /// The unsnapped position of the marker being dragged (its id), so a
     /// snap that pulls the marker back cannot swallow the small per-frame
     /// drag steps; cleared when the pointer is up.
@@ -135,12 +138,18 @@ const FLOOR_PROBE_SALT: usize = 0x0f10_0e00;
 /// The waveform's text when nothing is loaded.
 const EMPTY_TEXT: &str = "No sample \u{2014} browse or drop one on the track";
 
-/// The loop modes' pill labels, in param value order (0..=3).
-const LOOP_MODE_LABELS: [&str; 4] = ["Off", "Forward", "Ping-Pong", "Fwd + release"];
-/// The last mode's hover: its label is short for it.
-const UNTIL_RELEASE_HINT: &str =
-    "Fwd + release: loop forward while the key is held; on release play on past the loop to \
-     the end";
+/// The Loop Mode param's values: 0 is Off, the header switch's off state.
+const LOOP_OFF: f32 = 0.0;
+const LOOP_FORWARD: f32 = 1.0;
+/// The loop mode pills, in the order they stand (the values are the param's, 1..=3).
+const LOOP_MODE_PILLS: [PillSpec<'static>; 3] = [
+    PillSpec::new(1, "Forward"),
+    PillSpec::new(3, "Fwd + release").with_hover(
+        "Fwd + release: loop forward while the key is held; on release play on past the loop to \
+         the end",
+    ),
+    PillSpec::new(2, "Ping-Pong"),
+];
 /// The space between a pane's columns (Loop's), on top of the item spacing.
 const COLUMN_GAP: f32 = 12.0;
 /// The Sample pane's toggles: (param, pill label, hover), one column.
@@ -1126,14 +1135,17 @@ fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) ->
 /// What the Loop pane's buttons asked for this frame.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct LoopClicks {
+    /// The header switch.
+    switch: bool,
     grid: bool,
     start_to_zero: bool,
     end_to_zero: bool,
 }
 
-/// Three columns: Grid, Start→0 and End→0 stacked; the four modes stacked; Xfade on the
-/// floor. With Loop Off everything but the modes is inactive, and Start/End→0 without a
-/// sample too.
+/// The switch in the heading (Loop Mode Off or not), then three columns: the modes Forward,
+/// Fwd + release and Ping-Pong stacked; Grid, Start→0 and End→0 stacked; Xfade on the floor.
+/// With the loop off the whole content is inactive, as the Stretch pane's is; Start/End→0
+/// are inactive without a sample too.
 fn loop_pane(
     ui: &mut egui::Ui,
     p: &Panes,
@@ -1141,18 +1153,23 @@ fn loop_pane(
     width: Option<f32>,
     snap_to_grid: bool,
 ) -> (egui::Rect, LoopClicks) {
-    let loop_on = WidgetState::active_if(p.loop_on());
-    let snaps_on = WidgetState::active_if(p.loop_on() && p.has_sample);
-    let (rect, clicks) = titled_pane(ui, "Loop", height, width, |ui| {
+    let snaps_on = WidgetState::active_if(p.has_sample);
+    let content = |ui: &mut egui::Ui| {
         let mut clicks = LoopClicks::default();
         // Every column runs down to the pane's floor, so Xfade's can stand on it.
         let floor = ui.available_height().max(0.0);
         ui.horizontal_top(|ui| {
+            if let Some(mode) = p.control("Loop Mode") {
+                let labels = LOOP_MODE_PILLS.map(|pill| pill.label);
+                let w = pill_width_for(ui, &labels);
+                column(ui, w, floor, |ui| {
+                    control_pills(ui, mode, &LOOP_MODE_PILLS, w)
+                });
+                ui.add_space(COLUMN_GAP);
+            }
             let w = pill_width_for(ui, &[GRID_LABEL, START_ZERO_LABEL, END_ZERO_LABEL]);
             column(ui, w, floor, |ui| {
-                widget_state_scope(ui, loop_on, |ui| {
-                    clicks.grid = grid_pill(ui, snap_to_grid, w).clicked();
-                });
+                clicks.grid = grid_pill(ui, snap_to_grid, w).clicked();
                 widget_state_scope(ui, snaps_on, |ui| {
                     clicks.start_to_zero = button_pill(ui, START_ZERO_LABEL, false, w)
                         .on_hover_text("Move Loop Start to the nearest zero crossing")
@@ -1162,41 +1179,36 @@ fn loop_pane(
                         .clicked();
                 });
             });
-            ui.add_space(COLUMN_GAP);
-            if let Some(mode) = p.control("Loop Mode") {
-                let w = pill_width_for(ui, &LOOP_MODE_LABELS);
-                column(ui, w, floor, |ui| {
-                    let mut pills = indexed_pills(&LOOP_MODE_LABELS);
-                    pills[3].hover = Some(UNTIL_RELEASE_HINT);
-                    let was_on = p.loop_on();
-                    control_pills(ui, mode, &pills, w);
-                    if !was_on && p.loop_on() {
-                        loop_takes_play_region(p);
-                    }
-                });
-            }
             if p.control("Loop Crossfade").is_some() {
+                ui.add_space(COLUMN_GAP);
                 column(ui, knob_width(ui, "Xfade", KnobSize::M), floor, |ui| {
                     on_floor(ui, p, |ui, salt, p| {
                         let Some(xfade) = p.control("Loop Crossfade") else {
                             return;
                         };
-                        widget_state_scope(ui, loop_on, |ui| {
-                            knob(
-                                ui,
-                                "Xfade",
-                                (salt, "xfade"),
-                                xfade,
-                                KnobSize::M,
-                                percent_of_control(xfade),
-                            );
-                        })
+                        knob(
+                            ui,
+                            "Xfade",
+                            (salt, "xfade"),
+                            xfade,
+                            KnobSize::M,
+                            percent_of_control(xfade),
+                        );
                     });
                 });
             }
         });
         clicks
-    });
+    };
+    if p.control("Loop Mode").is_none() {
+        return titled_pane(ui, "Loop", height, width, content);
+    }
+    let (rect, switch, mut clicks) =
+        titled_pane_with_switch(ui, "Loop", p.loop_on(), height, width, content);
+    clicks.switch = switch.clicked();
+    switch.on_hover_text(
+        "Loop on or off; switching on plays the last loop mode used (Forward at first)",
+    );
     (rect, clicks)
 }
 
@@ -1317,12 +1329,29 @@ fn loop_takes_play_region(p: &Panes) {
     }
 }
 
-/// Applies the Loop pane's clicks: the Grid snap is the panel's own
-/// (independent of the transport's), Start/End→0 move a loop point to
-/// the nearest zero crossing of the edit-applied sample.
+/// Applies the Loop pane's clicks: the header switch (off, or back on in the remembered mode),
+/// the Grid snap, the panel's own (independent of the transport's), and Start/End→0, which
+/// move a loop point to the nearest zero crossing of the edit-applied sample.
 fn apply_loop_clicks(p: &Panes, cache: &mut WaveformCache, clicks: LoopClicks) {
     if clicks.grid {
         cache.snap_to_grid = !cache.snap_to_grid;
+    }
+    if let Some(mode) = p.control("Loop Mode") {
+        // Read after this frame's pill click, and whatever set it (automation, a load).
+        if p.loop_on() {
+            cache.last_loop_mode = Some(mode.value.get());
+        }
+        if clicks.switch {
+            if p.loop_on() {
+                crate::parameters::apply_user_edit(mode, LOOP_OFF);
+            } else {
+                crate::parameters::apply_user_edit(
+                    mode,
+                    cache.last_loop_mode.unwrap_or(LOOP_FORWARD),
+                );
+                loop_takes_play_region(p);
+            }
+        }
     }
     let (Some(loop_start), Some(loop_end), Some(asset)) = (
         p.control("Loop Start"),
@@ -2472,13 +2501,12 @@ mod panel_tests {
             (
                 LOOP,
                 &[
+                    "Forward",
+                    "Fwd + release",
+                    "Ping-Pong",
                     GRID_LABEL,
                     START_ZERO_LABEL,
                     END_ZERO_LABEL,
-                    "Off",
-                    "Forward",
-                    "Ping-Pong",
-                    "Fwd + release",
                     "Xfade",
                 ],
             ),
@@ -2600,14 +2628,16 @@ mod panel_tests {
         }
     }
 
-    /// Loop's columns: Grid, Start→0 and End→0 stacked at one width; past a gap the
-    /// four modes stacked at one width, in param order; Xfade right of the modes.
+    /// Loop's columns, left to right: the modes Forward, Fwd + release and Ping-Pong stacked
+    /// at one width; past a gap Grid, Start→0 and End→0 stacked at one width; Xfade right of
+    /// them. There is no Off pill: the heading's switch is the off.
     #[test]
-    fn the_loop_pane_stacks_its_buttons_and_modes_with_xfade_right_of_them() {
+    fn the_loop_pane_stacks_its_modes_then_its_buttons_with_xfade_right_of_them() {
         let shapes = Harness::new().shapes();
         let pane = plates(&shapes)[LOOP];
+        assert!(find_text(&shapes, "Off").is_none(), "no Off pill");
+        let modes = ["Forward", "Fwd + release", "Ping-Pong"].map(|t| pill(&shapes, t));
         let buttons = [GRID_LABEL, START_ZERO_LABEL, END_ZERO_LABEL].map(|t| pill(&shapes, t));
-        let modes = ["Off", "Forward", "Ping-Pong", "Fwd + release"].map(|t| pill(&shapes, t));
         for column in [&buttons[..], &modes[..]] {
             for pair in column.windows(2) {
                 assert!((pair[0].left() - pair[1].left()).abs() < 0.5, "{column:?}");
@@ -2624,24 +2654,65 @@ mod panel_tests {
             "both start under the title"
         );
         assert!(
-            modes[0].left() - buttons[0].right() >= COLUMN_GAP,
-            "{buttons:?} {modes:?}"
+            buttons[0].left() - modes[0].right() >= COLUMN_GAP,
+            "{modes:?} {buttons:?}"
         );
         let xfade = knob_under(&shapes, text(&shapes, "Xfade"));
         assert!(
-            text(&shapes, "Xfade").left() > modes[0].right(),
+            text(&shapes, "Xfade").left() > buttons[0].right(),
             "{xfade:?}"
         );
         assert!(pane.contains(xfade.center()));
+    }
+
+    /// The Loop heading's switch, at the pane's inner right edge in the heading row.
+    fn loop_switch_pos(h: &mut Harness) -> egui::Pos2 {
+        let shapes = h.shapes();
+        egui::pos2(
+            plates(&shapes)[LOOP].right() - PANE_RIGHT_MARGIN - 2.0,
+            text(&shapes, "LOOP").center().y,
+        )
+    }
+
+    /// The switch turns the loop off and back on in the mode last used, Forward at first; a
+    /// mode chosen with the loop on is the one remembered.
+    #[test]
+    fn the_loop_switch_toggles_between_off_and_the_remembered_mode() {
+        let mut h = Harness::loaded();
+        let at = loop_switch_pos(&mut h);
+        h.click(at);
+        assert_eq!(h.get("Loop Mode"), LOOP_FORWARD, "Forward at first");
+        click_text(&mut h, "Ping-Pong");
+        assert_eq!(h.get("Loop Mode"), 2.0);
+        h.click(at);
+        assert_eq!(h.get("Loop Mode"), LOOP_OFF);
+        h.click(at);
+        assert_eq!(h.get("Loop Mode"), 2.0, "Ping-Pong again");
+        click_text(&mut h, "Fwd + release");
+        h.click(at);
+        h.click(at);
+        assert_eq!(h.get("Loop Mode"), 3.0);
+    }
+
+    /// With the loop off the whole pane but its switch is inactive: a mode pill does nothing.
+    #[test]
+    fn with_loop_off_the_mode_pills_are_inert() {
+        let mut h = Harness::loaded();
+        click_text(&mut h, "Forward");
+        assert_eq!(h.get("Loop Mode"), LOOP_OFF);
+        let off = text_colour(&h.shapes(), "Forward");
+        h.set("Loop Mode", LOOP_FORWARD);
+        assert_ne!(text_colour(&h.shapes(), "Forward"), off, "greyed while off");
     }
 
     /// A click on each mode pill sets Loop Mode to that mode's value.
     #[test]
     fn each_loop_mode_pill_sets_its_mode() {
         let mut h = Harness::loaded();
-        for (value, label) in LOOP_MODE_LABELS.iter().enumerate().rev() {
-            click_text(&mut h, label);
-            assert_eq!(h.get("Loop Mode"), value as f32, "{label}");
+        h.set("Loop Mode", LOOP_FORWARD);
+        for pill in LOOP_MODE_PILLS.iter().rev() {
+            click_text(&mut h, pill.label);
+            assert_eq!(h.get("Loop Mode"), pill.value as f32, "{}", pill.label);
         }
     }
 
@@ -2710,8 +2781,8 @@ mod panel_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let mut cache = WaveformCache::default();
-        // Browse, 3 sample, Playback, Slicer, then Key track, Detect, 4 loop modes, Grid,
-        // Start→0, End→0, Reverse; or the 4 methods, One-shot, Gate, Mono, Poly, Play through,
+        // Browse, 3 sample, Playback, Slicer, then Key track, Detect, 3 loop modes, Grid,
+        // Start→0, End→0, Reverse, Keys keep tempo; or the 4 methods, One-shot, Gate, Mono, Poly, Play through,
         // White keys only (the power switches are not pills, the Stretch pane's are inactive).
         for (mode, pills) in [(0.0, 16), (1.0, 16)] {
             find_control(&handle.controls, "Mode")
@@ -2972,14 +3043,14 @@ mod panel_tests {
         let mut h = Harness::loaded();
         h.set("Play Start", 0.25);
         h.set("Play End", 0.75);
-        let shapes = h.shapes();
-        h.click(text(&shapes, "Forward").center());
+        let at = loop_switch_pos(&mut h);
+        h.click(at);
         assert_eq!(h.get("Loop Mode"), 1.0);
         assert_eq!((h.get("Loop Start"), h.get("Loop End")), (0.25, 0.75));
-        // A loop the user already shaped is left alone when switching modes.
+        // A loop the user already shaped is left alone when switching on again.
         h.set("Loop Mode", 0.0);
         h.set("Loop Start", 0.4);
-        h.click(text(&shapes, "Forward").center());
+        h.click(at);
         assert_eq!(h.get("Loop Start"), 0.4);
     }
 
@@ -3170,7 +3241,7 @@ mod panel_tests {
         }
         assert!(key_track.bottom() < root_box.top() && root_box.bottom() < detect.top());
         assert!((root_label.center().y - root_box.center().y).abs() < 0.5);
-        let modes_top = pill(&shapes, "Off").top();
+        let modes_top = pill(&shapes, "Forward").top();
         assert!(
             (key_track.top() - modes_top).abs() < 0.5,
             "under the title, as Loop's columns"
