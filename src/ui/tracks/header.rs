@@ -267,7 +267,12 @@ pub(super) fn draw_track_name_button(
 
 /// The tempo row's "Tempo": a track's name pill, unlit and inert (no hover, no click), so only
 /// the word shows, at the place an Instrument track's name sits in its row.
-pub(super) fn draw_tempo_label(ui: &mut egui::Ui, row: egui::Rect, selected: bool) {
+pub(super) fn draw_tempo_label(
+    ui: &mut egui::Ui,
+    row: egui::Rect,
+    selected: bool,
+    disabled: Option<&str>,
+) {
     let builder = egui::UiBuilder::new()
         .max_rect(row)
         .layout(egui::Layout::left_to_right(egui::Align::Center));
@@ -281,15 +286,25 @@ pub(super) fn draw_tempo_label(ui: &mut egui::Ui, row: egui::Rect, selected: boo
             egui::vec2(INPUT_KNOB_COL_WIDTH, KNOB_SIZE),
             egui::Sense::hover(),
         );
-        name_pill(
-            ui,
-            false,
-            selected,
-            egui::Color32::TRANSPARENT,
-            "Tempo",
-            None,
-            None,
-        );
+        let response = ui
+            .scope(|ui| {
+                if disabled.is_some() {
+                    crate::ui::widgets::apply_inactive_visuals(ui.visuals_mut());
+                }
+                name_pill(
+                    ui,
+                    false,
+                    selected,
+                    egui::Color32::TRANSPARENT,
+                    "Tempo",
+                    None,
+                    None,
+                )
+            })
+            .inner;
+        if let Some(why) = disabled {
+            response.on_hover_text(why);
+        }
     });
 }
 

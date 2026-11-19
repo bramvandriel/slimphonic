@@ -151,6 +151,13 @@ impl SlimphonicApp {
         self.tempo_row.widening_reported = widened;
     }
 
+    /// Whether the tempo comes from outside the project, so the tempo row is not played and
+    /// takes no edits: following a MIDI clock (Ableton Link will join). Refreshed once a frame
+    /// by `refresh_tempo_row`; Send keeps the row working.
+    pub(crate) fn tempo_from_outside(&self) -> bool {
+        self.tempo_row.clock_follow
+    }
+
     /// Whether the Tracks pane and the Mixer make room for the tempo row this frame: only
     /// "Show tempo row" does it, whatever the row holds.
     pub(crate) fn tempo_row_shown(&self) -> bool {

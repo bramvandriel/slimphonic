@@ -473,6 +473,7 @@ impl SlimphonicApp {
             let secondary_band = self.open_play_range_band();
             let tempo_height = self.tempo_row_height();
             let tempo_state = self.tempo_row_state();
+            let tempo_disabled = self.tempo_from_outside();
             let scroll_output =
                 egui::ScrollArea::vertical()
                     .id_salt("tracks_scroll")
@@ -717,6 +718,7 @@ impl SlimphonicApp {
                                     click: eraser_click,
                                 }),
                                 set_drag: row.set_drag,
+                                disabled: tempo_disabled,
                             };
                             let out = draw_tempo_row(ui, &view_state);
                             row.actions.tempo = out;

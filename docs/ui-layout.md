@@ -209,6 +209,11 @@ conversation, not ad hoc descriptions like "the left panel":
   like a track lane's, the row's `TempoRowOutput` carrying the click, the clear and the menu), the clips drawn by `draw_automation_instances`, the tempo the song plays as one line
   in the playhead colour (clamped to the row's edges outside 40..300), and the start tempo as a triangle at
   beat 0 with a dotted hold line.
+  While the tempo comes from outside (`SlimphonicApp::tempo_from_outside`: Follow MIDI clock, Ableton
+  Link later; Send keeps the row working) the row is drawn inactive (`TempoRowView::disabled`: the
+  pane's grey over the lane, the name in the inactive text) and inert: no lane gestures, menu,
+  drop or start-tempo drag; it still selects and steps its height. The name's hover says why
+  (`tempo_row::DISABLED_HOVER`). The map is already flat at the clock's tempo then (`song_map`).
   Above the rows, the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a
   `RulerOutput` the pane applies after its row loop): a click sets the
   start position and moves the playhead there, snapped while Snap is on (Alt free; no drag-scrub);

@@ -917,3 +917,103 @@ fn a_tempo_clip_is_the_daw_accent_in_the_row() {
         "the clip's border is the accent"
     );
 }
+
+// While the tempo comes from outside (Follow MIDI clock) the row is inactive and inert.
+
+fn in_sync_mode(app: &mut SlimphonicApp, mode: crate::midi_sync::SyncMode) {
+    app.midi_sync = crate::midi_sync::MidiSync::new(crate::midi_sync::MidiSyncSettings {
+        mode,
+        ..Default::default()
+    });
+    app.refresh_tempo_row();
+}
+
+/// Whether one frame fills the lane with the inactive pane colour over its content.
+fn lane_is_greyed(app: &mut SlimphonicApp, ctx: &egui::Context) -> bool {
+    let probe = layout_at(app, ctx, 1200.0);
+    let lane = lane_of(&probe);
+    let grey = crate::ui::widgets::inactive_look(&ctx.global_style().visuals)
+        .pill
+        .gamma_multiply(0.6);
+    shapes(app, ctx)
+        .iter()
+        .any(|s| matches!(s, egui::Shape::Rect(r) if r.rect == lane && r.fill == grey))
+}
+
+#[test]
+fn only_following_a_clock_takes_the_tempo_from_outside() {
+    use crate::midi_sync::SyncMode::{FollowClock, Internal, SendClock};
+    let (mut app, _ctx) = app_with_track();
+    for (mode, outside) in [(Internal, false), (SendClock, false), (FollowClock, true)] {
+        in_sync_mode(&mut app, mode);
+        assert_eq!(app.tempo_from_outside(), outside, "{mode:?}");
+    }
+}
+
+#[test]
+fn the_row_is_drawn_inactive_while_following_and_normal_in_send_and_internal() {
+    use crate::midi_sync::SyncMode::{FollowClock, Internal, SendClock};
+    let (mut app, ctx) = app_with_track();
+    for (mode, greyed) in [(Internal, false), (SendClock, false), (FollowClock, true)] {
+        in_sync_mode(&mut app, mode);
+        assert_eq!(lane_is_greyed(&mut app, &ctx), greyed, "{mode:?}");
+    }
+}
+
+#[test]
+fn a_double_click_on_the_lane_while_following_makes_no_clip_and_no_undo_step() {
+    use crate::midi_sync::SyncMode::{FollowClock, SendClock};
+    let (mut app, ctx) = app_with_track();
+    in_sync_mode(&mut app, FollowClock);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let at = lane_point(&app, &probe, 9.0);
+    let mark = app.undo_mark();
+    click(&mut app, &ctx, at);
+    click(&mut app, &ctx, at);
+    assert!(app.tempo_row.instances.is_empty());
+    assert!(!app.made_step_since(mark));
+    // The same gesture in Send mode makes the clip (a fresh app: a third click would count
+    // as a triple).
+    let (mut app, ctx) = app_with_track();
+    in_sync_mode(&mut app, SendClock);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let at = lane_point(&app, &probe, 9.0);
+    click(&mut app, &ctx, at);
+    click(&mut app, &ctx, at);
+    assert_eq!(app.tempo_row.instances.len(), 1);
+}
+
+#[test]
+fn dragging_the_start_tempo_triangle_while_following_changes_nothing() {
+    let (mut app, ctx) = app_with_track();
+    in_sync_mode(&mut app, crate::midi_sync::SyncMode::FollowClock);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let lane = lane_of(&probe);
+    let x = view_of(&app).beat_to_x(lane, 0.0) + 3.0;
+    let from = egui::pos2(x, held_value_y(lane, percent_of_bpm(120.0)));
+    let to = egui::pos2(x, held_value_y(lane, percent_of_bpm(150.0)));
+    let mark = app.undo_mark();
+    drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
+    assert_eq!(app.tempo_bpm, 120.0);
+    assert!(!app.made_step_since(mark));
+}
+
+#[test]
+fn the_tempo_name_says_why_the_row_is_off_while_following() {
+    let (mut app, ctx) = app_with_track();
+    ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let hover_of = |app: &mut SlimphonicApp| {
+        let probe = layout_at(app, &ctx, 1200.0);
+        let name = super::central_panel_smoke_tests::name_pos(&probe, 0);
+        let at = egui::pos2(name.x, probe.tempo_row.unwrap().center().y);
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = painted_texts(app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        }
+        texts.iter().any(|(t, _)| t == tempo_row::DISABLED_HOVER)
+    };
+    in_sync_mode(&mut app, crate::midi_sync::SyncMode::Internal);
+    assert!(!hover_of(&mut app));
+    in_sync_mode(&mut app, crate::midi_sync::SyncMode::FollowClock);
+    assert!(hover_of(&mut app));
+}
