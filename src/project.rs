@@ -1213,9 +1213,19 @@ pub fn samples_dir(project_dir: &Path) -> PathBuf {
 /// `<stem>.<ext>`, the stem made safe to write on every OS (`names::file_stem`), or
 /// `<stem> (2).<ext>`, `<stem> (3).<ext>`, ... when that name is taken.
 pub fn free_sample_path(samples: &Path, stem: &str, ext: &str) -> PathBuf {
+    sample_path_where(samples, stem, ext, |path| path.exists())
+}
+
+/// `free_sample_path`'s names, the first one `taken` does not say is taken.
+fn sample_path_where(
+    samples: &Path,
+    stem: &str,
+    ext: &str,
+    taken: impl Fn(&Path) -> bool,
+) -> PathBuf {
     use crate::names::{file_stem, unique_name};
     let name = unique_name(&format!("{}.{ext}", file_stem(stem)), |n| {
-        samples.join(n).exists()
+        taken(&samples.join(n))
     });
     samples.join(name)
 }
@@ -1241,12 +1251,16 @@ pub fn copy_into_samples(project_dir: &Path, source: &Path) -> io::Result<PathBu
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
     let mut dest = samples_dir.join(file_name);
     if dest.exists() && !same_file_content(source, &dest).unwrap_or(false) {
+        // The first numbered name that is free or already holds this very file, so a source
+        // copied before is found again instead of copied once more.
         let stem = source
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("sample");
         let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("wav");
-        dest = free_sample_path(&samples_dir, stem, ext);
+        dest = sample_path_where(&samples_dir, stem, ext, |path| {
+            path.exists() && !same_file_content(source, path).unwrap_or(false)
+        });
     }
     if !dest.exists() {
         crate::platform::fs::copy_atomic(source, &dest, crate::platform::fs::Durability::Synced)?;
@@ -1254,8 +1268,25 @@ pub fn copy_into_samples(project_dir: &Path, source: &Path) -> io::Result<PathBu
     Ok(dest)
 }
 
+/// Whether two files hold the same bytes: lengths first, then both streamed in chunks.
 fn same_file_content(a: &Path, b: &Path) -> io::Result<bool> {
-    Ok(std::fs::read(a)? == std::fs::read(b)?)
+    use std::io::Read;
+    let (file_a, file_b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    if file_a.metadata()?.len() != file_b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (io::BufReader::new(file_a), io::BufReader::new(file_b));
+    let (mut chunk_a, mut chunk_b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let n = a.read(&mut chunk_a)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut chunk_b[..n])?;
+        if chunk_a[..n] != chunk_b[..n] {
+            return Ok(false);
+        }
+    }
 }
 
 /// A path relative to `project_dir` with forward slashes; falls back to
@@ -2507,6 +2538,43 @@ mod tests {
         }
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_source_copied_under_a_numbered_name_is_found_again_not_copied_anew() {
+        let dir = temp_dir("copy_numbered");
+        let outside = temp_dir("copy_numbered_src");
+        let (a, b) = (outside.join("a"), outside.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("kick.wav"), b"AAAA").unwrap();
+        std::fs::write(b.join("kick.wav"), b"BBBBB").unwrap();
+        std::fs::write(a.join("same_length.wav"), b"1234").unwrap();
+        std::fs::write(b.join("same_length.wav"), b"1235").unwrap();
+
+        let first = copy_into_samples(&dir, &a.join("kick.wav")).unwrap();
+        let second = copy_into_samples(&dir, &b.join("kick.wav")).unwrap();
+        assert_eq!(first, dir.join("samples/kick.wav"));
+        assert_eq!(second, dir.join("samples/kick (2).wav"));
+        for _ in 0..2 {
+            assert_eq!(
+                copy_into_samples(&dir, &b.join("kick.wav")).unwrap(),
+                second
+            );
+            assert_eq!(copy_into_samples(&dir, &a.join("kick.wav")).unwrap(), first);
+        }
+        // Equal lengths still compare by content.
+        let one = copy_into_samples(&dir, &a.join("same_length.wav")).unwrap();
+        let two = copy_into_samples(&dir, &b.join("same_length.wav")).unwrap();
+        assert_ne!(one, two);
+        assert_eq!(
+            copy_into_samples(&dir, &b.join("same_length.wav")).unwrap(),
+            two
+        );
+        assert_eq!(std::fs::read_dir(dir.join("samples")).unwrap().count(), 4);
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&outside).ok();
     }
 
     #[test]

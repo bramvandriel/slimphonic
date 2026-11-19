@@ -134,10 +134,18 @@ impl ProjectFiles {
                 if let Some(answer) = self.mapped.borrow().get(path) {
                     return answer.clone();
                 }
-                // The original gone, an earlier copy stands in for it.
+                // An earlier copy answers when the original is gone, or when it sits in this
+                // project and the original still has its length: copying again would take
+                // a new numbered name for a file that did not change.
                 let earlier = self.copies.borrow().get(path).cloned();
                 let source = match earlier {
-                    Some(copy) if !path.is_file() && copy.is_file() => copy,
+                    Some(copy)
+                        if copy.is_file()
+                            && (!path.is_file()
+                                || (copy.starts_with(&self.dir) && same_length(path, &copy))) =>
+                    {
+                        copy
+                    }
                     _ => path.to_path_buf(),
                 };
                 let answer = self.copy_in(&source);
@@ -193,6 +201,13 @@ impl ProjectFiles {
             return None;
         }
         Some(self.dir.join(path).to_string_lossy().into_owned())
+    }
+}
+
+fn same_length(a: &Path, b: &Path) -> bool {
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.len() == b.len(),
+        _ => false,
     }
 }
 
@@ -343,6 +358,42 @@ mod tests {
             Some(&moved.join("samples/kick.wav"))
         );
         for dir in [outside, project, moved] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Two kits' `kick.wav` land as `kick.wav` and `kick (2).wav`; every later save, with the
+    /// copies carried over, names the same two and writes nothing, until an original changes.
+    #[test]
+    fn a_later_save_reuses_the_copies_it_made_and_copies_only_a_changed_original() {
+        let (outside, project) = (temp_dir("again_out"), temp_dir("again_proj"));
+        let (a, b) = (outside.join("a"), outside.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let (kick_a, kick_b) = (a.join("kick.wav"), b.join("kick.wav"));
+        std::fs::write(&kick_a, b"AAAA").unwrap();
+        std::fs::write(&kick_b, b"BBBBB").unwrap();
+        let names = |files: &Rc<ProjectFiles>| {
+            files.run(|| [&kick_a, &kick_b].map(|k| abstract_path(&k.to_string_lossy()).unwrap()))
+        };
+        let count = || std::fs::read_dir(project.join("samples")).unwrap().count();
+
+        let first = ProjectFiles::saving(&project, FileCopies::new());
+        let expected = ["samples/kick.wav", "samples/kick (2).wav"].map(String::from);
+        assert_eq!(names(&first), expected);
+        let mut copies = first.copies();
+        for _ in 0..2 {
+            let later = ProjectFiles::saving(&project, copies);
+            assert_eq!(names(&later), expected);
+            assert_eq!(count(), 2, "a later save copied again");
+            copies = later.copies();
+        }
+
+        std::fs::write(&kick_b, b"BBBBBBB").unwrap();
+        let changed = ProjectFiles::saving(&project, copies);
+        assert_eq!(names(&changed)[1], "samples/kick (3).wav");
+        assert_eq!(count(), 3);
+        for dir in [outside, project] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
