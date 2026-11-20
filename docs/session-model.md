@@ -1284,7 +1284,12 @@ mechanism (see `plans/D.Automation.md` for the full design):
   typed value, a graph handle) start from `value`, the base. A knob sets its face through
   `widgets::heard_shown`, which also requests a repaint while `EffectControl::is_adjusted`,
   so a panel needs no repaint of its own for its knobs (a panel's picture or graph still asks
-  for one). Not yet on it: the instrument panels' own graphs.
+  for one). The Sampler's envelope picture, markers and crossfade region and the Triadic
+  Synth's oscillator displays (Waveform and Freedom) draw it too; a picture that is also a drag
+  surface (the Sampler's markers, the dynamics graphs' handles) edits through
+  `EffectControl::rebased` (the set value moved by what the drag moved the drawn one). Not yet
+  on it: the Wummsgeber's shape editor and Offset (the free-draw editor reads and writes the
+  same points); the Drum Kit and the Arpeggiatore draw no picture from parameters.
 - **LFO-macher clips** (`automation/lfo.rs`, `ui/lfo_macher_ui.rs`, design record
   `docs/design-notes.md` "20261024. LFO-macher"): an `AutomationLibraryClip` whose
   `generator: Option<LfoGenerator>` is set is computed, not drawn, the same shape

@@ -2365,3 +2365,66 @@ fn with_every_slice_switched_off_nothing_is_handed_on() {
         assert!(rig.app.tracks[rig.idx].view.kit_send.is_none());
     });
 }
+
+// The pictures follow the heard value under an Add/Multiply lane; a drag edits the set one.
+
+/// The envelope picture's points: the one path in the envelope overlay's colour.
+fn envelope_picture(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Pos2> {
+    let colour = egui::epaint::ColorMode::Solid(theme::palette().playhead.gamma_multiply(0.8));
+    let mut found = Vec::new();
+    for s in shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Path(path) = shape {
+                if path.stroke.color == colour {
+                    found.extend(path.points.iter().copied());
+                }
+            }
+        });
+    }
+    found
+}
+
+#[test]
+fn the_envelope_picture_follows_the_heard_attack_and_returns_to_the_set_one() {
+    use crate::atomic_value::{with_shown_block, LANE_ADJUST};
+    let mut rig = Rig::plain("heard_envelope");
+    let attack = rig.control("Attack").clone();
+    attack.value.set(100.0);
+    attack.heard.set_lanes(LANE_ADJUST);
+    attack.heard.stamp(&attack.value, 10, 1_500.0);
+    rig.idle();
+    let at_base = envelope_picture(&rig.shapes);
+    assert!(at_base.len() > 2, "an envelope is drawn");
+    with_shown_block(10, || rig.idle());
+    let heard = envelope_picture(&rig.shapes);
+    rig.idle();
+    let later = envelope_picture(&rig.shapes);
+    attack.value.set(1_500.0);
+    rig.idle();
+    let at_heard = envelope_picture(&rig.shapes);
+    assert_ne!(heard, at_base, "the slower attack moved the curve");
+    assert_eq!(heard, at_heard, "to the heard attack's curve");
+    assert_eq!(later, at_base, "back at the set attack once the lane ends");
+}
+
+#[test]
+fn a_play_marker_drawn_at_the_heard_position_drags_the_set_one() {
+    use crate::atomic_value::{with_shown_block, LANE_ADJUST};
+    let mut rig = Rig::plain("heard_marker");
+    let end = rig.control("Play End").clone();
+    end.value.set(0.5);
+    end.heard.set_lanes(LANE_ADJUST);
+    end.heard.stamp(&end.value, 10, 1.0);
+    with_shown_block(10, || {
+        rig.idle();
+        let grab =
+            super::panel_tests::marker_at_height(&rig.shapes, 1.0, 0.25) - egui::vec2(6.0, 0.0);
+        rig.drag(grab, egui::vec2(-60.0, 0.0));
+    });
+    // Dragged left from the heard 1.0 by a few tenths; the base moves by as much.
+    let value = end.value.get();
+    assert!(
+        value < 0.5 && value > 0.0,
+        "the set end moved left from 0.5: {value}"
+    );
+}

@@ -1204,3 +1204,51 @@ fn the_filter_pane_s_lfo_row_reads_filter_lfo() {
         assert_eq!(&*h.control(name).meta().module, FILTER_LFO_TITLE, "{name}");
     }
 }
+
+/// The paths drawn inside `screen`: an oscillator display's trace.
+fn traces_in(out: &egui::FullOutput, screen: egui::Rect) -> Vec<Vec<egui::Pos2>> {
+    let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+    let mut found = Vec::new();
+    while let Some(shape) = walk.pop() {
+        match shape {
+            egui::Shape::Vec(v) => walk.extend(v),
+            egui::Shape::Path(p) if p.points.iter().all(|q| screen.expand(1.0).contains(*q)) => {
+                found.push(p.points);
+            }
+            egui::Shape::LineSegment { points, .. }
+                if points.iter().all(|q| screen.expand(1.0).contains(*q)) =>
+            {
+                found.push(points.to_vec());
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+#[test]
+fn an_oscillator_display_draws_the_heard_freedom_and_returns_to_the_set_one() {
+    use crate::atomic_value::{with_shown_block, LANE_ADJUST};
+    let mut h = Harness::new();
+    h.control("Osc 1 Waveform").value.set(2.0);
+    let freedom = h.control("Osc 1 Freedom").clone();
+    freedom.value.set(0.0);
+    freedom.heard.set_lanes(LANE_ADJUST);
+    freedom.heard.stamp(&freedom.value, 10, 0.8);
+    let screen = h.settled().screens[0];
+    let trace = |h: &mut Harness, block: u64| {
+        with_shown_block(block, || {
+            h.frame(vec![]);
+            traces_in(&h.frame(vec![]), screen)
+        })
+    };
+    let at_base = trace(&mut h, 10_000);
+    let heard = trace(&mut h, 10);
+    let later = trace(&mut h, 10_000);
+    freedom.value.set(0.8);
+    let at_heard = trace(&mut h, 10_000);
+    assert!(!at_base.is_empty(), "a trace is drawn");
+    assert_ne!(heard, at_base, "the freedom moved the picture");
+    assert_eq!(heard, at_heard, "to the heard freedom's picture");
+    assert_eq!(later, at_base, "back at the set freedom");
+}

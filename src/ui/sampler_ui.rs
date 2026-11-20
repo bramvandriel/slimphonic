@@ -1546,16 +1546,17 @@ fn draw_display(
         .asset
         .as_ref()
         .map_or(NO_SAMPLE_FRAMES, |a| a.frame_count());
-    let stored = sample_asset::MarkerSet {
-        play_start: play_start.value.get(),
-        play_end: play_end.value.get(),
-        loop_start: loop_start.value.get(),
-        loop_end: loop_end.value.get(),
+    // Drawn at the heard positions; a drag edits the set ones (`EffectControl::rebased`).
+    let drawn = sample_asset::MarkerSet {
+        play_start: super::widgets::heard_shown(ui, play_start),
+        play_end: super::widgets::heard_shown(ui, play_end),
+        loop_start: super::widgets::heard_shown(ui, loop_start),
+        loop_end: super::widgets::heard_shown(ui, loop_end),
     };
-    let set = stored.clamped(frame_count);
+    let set = drawn.clamped(frame_count);
     let (start, end) = (set.loop_start, set.loop_end);
     let loop_len = (end - start).max(0.0);
-    let crossfade_frac = crossfade.value.get().clamp(0.0, 1.0) * loop_len;
+    let crossfade_frac = super::widgets::heard_shown(ui, crossfade).clamp(0.0, 1.0) * loop_len;
     let loop_on = p.loop_on();
     // With Loop Off the markers and crossfade are grey and inert.
     let grey = inactive_look(ui.visuals()).text;
@@ -1602,7 +1603,7 @@ fn draw_display(
     // mapped like the grid, so zoom/pan move it in step.
     let envelope_on = p.control("Envelope").is_none() || p.is_on("Envelope");
     if envelope_on && total_secs > 0.0 {
-        if let Some(params) = read_adsr_params(p.handle) {
+        if let Some(params) = read_adsr_params(ui, p.handle) {
             let visible_points = envelope_visible_points(
                 params,
                 view.scroll_secs,
@@ -1756,13 +1757,13 @@ fn draw_display(
     if edited {
         let next = next.clamped(frame_count);
         for (control, old, new) in [
-            (play_start, stored.play_start, next.play_start),
-            (play_end, stored.play_end, next.play_end),
-            (loop_start, stored.loop_start, next.loop_start),
-            (loop_end, stored.loop_end, next.loop_end),
+            (play_start, drawn.play_start, next.play_start),
+            (play_end, drawn.play_end, next.play_end),
+            (loop_start, drawn.loop_start, next.loop_start),
+            (loop_end, drawn.loop_end, next.loop_end),
         ] {
             if new != old {
-                crate::parameters::apply_user_edit(control, new);
+                crate::parameters::apply_user_edit(control, control.rebased(old, new));
             }
         }
     }
@@ -2076,11 +2077,13 @@ fn envelope_visible_points(
     .collect()
 }
 
-/// The live AHDSR control values as `resampling::AdsrParams`, ms
-/// converted to seconds exactly as the plugin does. `None` if any of the
-/// 8 controls is missing.
-fn read_adsr_params(handle: &InstrumentHandle) -> Option<resampling::AdsrParams> {
-    let get = |name: &str| find_control(&handle.controls, name).map(|c| c.value.get());
+/// The AHDSR control values as the envelope picture draws them (the heard ones under an
+/// Add/Multiply lane) as `resampling::AdsrParams`, ms converted to seconds exactly as the
+/// plugin does. `None` if any of the 8 controls is missing.
+fn read_adsr_params(ui: &egui::Ui, handle: &InstrumentHandle) -> Option<resampling::AdsrParams> {
+    let get = |name: &str| {
+        find_control(&handle.controls, name).map(|c| super::widgets::heard_shown(ui, c))
+    };
     Some(resampling::AdsrParams {
         delay_secs: 0.0,
         // A missing Envelope Curve reads as the plugin's default, Lin.

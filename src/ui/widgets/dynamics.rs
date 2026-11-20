@@ -1034,7 +1034,9 @@ fn dynamics_graph(
         );
     }
     if changed {
-        let threshold = rebased(graph.threshold, shown_threshold, computer.threshold_db);
+        let threshold = graph
+            .threshold
+            .rebased(shown_threshold, computer.threshold_db);
         parameters::apply_user_edit(graph.threshold, threshold);
         if let Some(ratio) = graph.ratio {
             let value = if graph.ratio_is_amount {
@@ -1043,19 +1045,9 @@ fn dynamics_graph(
                 computer.ratio
             };
             let shown = ratio.shown_value();
-            parameters::apply_user_edit(ratio, rebased(ratio, shown, value));
+            parameters::apply_user_edit(ratio, ratio.rebased(shown, value));
         }
     }
-}
-
-/// `control`'s set value moved by what a drag moved the drawn one (`shown` to `new`); `new`
-/// itself when nothing is heard, so a plain drag is exact.
-fn rebased(control: &effects::EffectControl, shown: f32, new: f32) -> f32 {
-    let base = control.value.get();
-    if base == shown {
-        return new;
-    }
-    (base + (new - shown)).clamp(control.min(), control.max())
 }
 
 /// A dynamics panel's top row: the graph, then `extra`, then the waveform overlay read as

@@ -28,8 +28,8 @@ use super::panel_probe::{invisible_probe, PerScale, MEASURED_SIZE_SAFETY_MARGIN}
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
     adsr_indices, control_choice_pill, control_cycle_pill, control_pill_scrollbar, control_pills,
-    indexed_pills, label_and_right_knobs, paint_phosphor_xy, paint_trace, scope_screen,
-    CycleValues, PillSpec, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
+    heard_shown, indexed_pills, label_and_right_knobs, paint_phosphor_xy, paint_trace,
+    scope_screen, CycleValues, PillSpec, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
 };
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
@@ -518,7 +518,9 @@ fn osc_display_block(
     let labels = waveform::names(with_chaos);
     let shape = waveform::waveform_at(
         with_chaos,
-        waveform.map_or(waveform::DEFAULT_WAVE.index() as f32, |w| w.value.get()) as f64,
+        waveform.map_or(waveform::DEFAULT_WAVE.index() as f32, |w| {
+            heard_shown(ui, w)
+        }) as f64,
     );
     if let Some(wf) = waveform {
         control_pill_scrollbar(
@@ -549,7 +551,7 @@ fn osc_display_block(
     }
     let accent = ui.visuals().selection.bg_fill;
     let painter = scope_screen(ui, rects.screen, accent);
-    let freedom_value = freedom.map_or(0.0, |f| f.value.get());
+    let freedom_value = freedom.map_or(0.0, |f| heard_shown(ui, f));
     match shape {
         OscWave::Basic(BasicWave::Noise) => {
             let trace = StaticTrace::noise(freedom_value);

@@ -643,6 +643,17 @@ impl EffectControl {
             .delivered_near(&self.value, crate::atomic_value::shown_block())
     }
 
+    /// The set value moved by what a drag moved the drawn one (`shown` to `new`), clamped to the
+    /// range: how a picture drawn from `shown_value` edits the base. `new` itself when nothing
+    /// is heard (`shown` is the base), so a plain drag is exact.
+    pub fn rebased(&self, shown: f32, new: f32) -> f32 {
+        let base = self.value.get();
+        if base == shown {
+            return new;
+        }
+        (base + (new - shown)).clamp(self.min(), self.max())
+    }
+
     /// Whether an adjustment lane is moving the control right now: a window showing it
     /// keeps repainting while this holds.
     pub fn is_adjusted(&self) -> bool {
@@ -3279,5 +3290,31 @@ mod chain_power_tests {
         chain.set_enabled(false);
         chain.apply_panic(1);
         assert_eq!(counts[0].reset.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[cfg(test)]
+mod rebased_tests {
+    use super::*;
+
+    fn control_at(base: f32) -> EffectControl {
+        crate::ui::panel_probe::probe_controls_from([("X", 0.0, 20.0, base)]).remove(0)
+    }
+
+    #[test]
+    fn a_drag_on_a_heard_picture_moves_the_base_by_what_it_moved_the_drawn_value() {
+        // Base 10, heard 14, dragged to 16: the base moves by 2.
+        assert_eq!(control_at(10.0).rebased(14.0, 16.0), 12.0);
+    }
+
+    #[test]
+    fn with_nothing_heard_the_dragged_value_is_written_exactly() {
+        assert_eq!(control_at(10.0).rebased(10.0, 13.37), 13.37);
+    }
+
+    #[test]
+    fn a_rebased_value_stays_in_the_range() {
+        assert_eq!(control_at(10.0).rebased(14.0, 40.0), 20.0);
+        assert_eq!(control_at(10.0).rebased(14.0, -40.0), 0.0);
     }
 }
