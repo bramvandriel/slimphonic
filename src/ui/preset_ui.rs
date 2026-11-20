@@ -775,7 +775,8 @@ fn load_preset_file(
 /// and the name the bar shows). A window whose bar is not showing (the Generic tab) loads it
 /// with no name to show.
 pub(crate) fn load_dropped_preset(ui: &egui::Ui, path: &Path, target: &PresetTarget<'_>) {
-    let shown = ui.memory(|m| m.data.get_temp::<egui::Id>(bar_key(ui.ctx())));
+    let key = bar_key(ui.ctx());
+    let shown = ui.memory(|m| m.data.get_temp::<egui::Id>(key));
     let last_id = shown.unwrap_or_else(|| egui::Id::new("preset_dropped_without_a_bar"));
     load_preset_file(ui, path, target, last_id);
 }

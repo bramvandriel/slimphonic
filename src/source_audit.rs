@@ -751,3 +751,114 @@ fn the_undo_length_audit_flags_a_planted_read() {
     ];
     assert_eq!(undo_length_reads(&files), ["ui/new_drop.rs:2"]);
 }
+
+/// The egui context lock is not re-entrant: `ctx.memory(|m| ..)`, `.data_mut(..)`, `.input(..)`
+/// and their siblings hold it while the closure runs, so a call that takes the context again
+/// inside (`ui.ctx()`, `ctx.viewport_id()`, `ui.id()`, a helper handed `ui.ctx()`) deadlocks once
+/// a writer waits between the two reads. Compute it before the closure. Single-line closures
+/// only: the first `.memory(|x|` ... call's own parentheses are scanned.
+fn context_call_inside_a_lock_closure(line: &str) -> Option<&'static str> {
+    const OPENERS: [&str; 6] = [
+        ".memory(|",
+        ".memory_mut(|",
+        ".data(|",
+        ".data_mut(|",
+        ".input(|",
+        ".input_mut(|",
+    ];
+    const FORBIDDEN: [&str; 6] = [
+        "ui.ctx()",
+        "ctx.",
+        "ui.id()",
+        "ui.next_auto_id()",
+        "bar_key(",
+        "ui.",
+    ];
+    for opener in OPENERS {
+        let mut from = 0;
+        while let Some(at) = line[from..].find(opener) {
+            let start = from + at + opener.len();
+            from = start;
+            let Some(params_end) = line[start..].find('|') else {
+                continue;
+            };
+            let body_start = start + params_end + 1;
+            let mut depth = 1;
+            let mut body_end = line.len();
+            for (i, c) in line[body_start..].char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            body_end = body_start + i;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let body = &line[body_start..body_end];
+            if let Some(hit) = FORBIDDEN.iter().find(|f| {
+                body.match_indices(**f).any(|(i, _)| {
+                    // `ctx.` and `ui.` as a receiver, not the tail of another name.
+                    !body[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                })
+            }) {
+                return Some(hit);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn no_closure_holding_the_egui_context_lock_takes_the_context_again() {
+    fn walk(dir: &Path, hits: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, hits);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !is_test_module_file(&path)
+                && !path
+                    .file_stem()
+                    .is_some_and(|n| n.to_string_lossy().ends_with("tests"))
+            {
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in production_lines(&source) {
+                    if !line.trim_start().starts_with("//") {
+                        if let Some(call) = context_call_inside_a_lock_closure(line) {
+                            hits.push(format!("{}:{n}: `{call}`", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut hits = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut hits,
+    );
+    assert!(
+        hits.is_empty(),
+        "a context call inside a memory/data/input closure (hoist it above the closure):\n{}",
+        hits.join("\n")
+    );
+}
+
+#[test]
+fn the_context_lock_audit_flags_the_deadlock_shape_and_only_it() {
+    let flagged = context_call_inside_a_lock_closure;
+    // The defect that deadlocked the app, and its siblings.
+    assert!(flagged("let s = ui.memory(|m| m.data.get_temp::<Id>(bar_key(ui.ctx())));").is_some());
+    assert!(flagged("ctx.memory_mut(|m| m.data.insert_temp(ctx.viewport_id(), 1));").is_some());
+    assert!(flagged("let t = ctx.input(|i| i.time + ui.id().value() as f64);").is_some());
+    // Hoisted, or a closure that only reads its own argument.
+    assert!(flagged("let s = ui.memory(|m| m.data.get_temp::<Id>(key));").is_none());
+    assert!(flagged("let f = ctx.input(|i| i.focused) || gui.has_input_focus();").is_none());
+    assert!(flagged("ui.memory_mut(|m| m.data.insert_temp(dir_id, dir));").is_none());
+    // A call after the closure has ended is outside the lock.
+    assert!(flagged("let a = ui.memory(|m| m.focused()).then(|| ui.ctx().clone());").is_none());
+}
