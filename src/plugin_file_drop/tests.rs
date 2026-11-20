@@ -9,19 +9,23 @@ fn a_sample_beats_a_preset_and_a_preset_beats_the_plugin() {
         FileKind::Other,
     ] {
         for takes_samples in [false, true] {
-            for our_preset in [false, true] {
-                let wanted = if kind == FileKind::Audio && takes_samples {
-                    DropUse::Sample
-                } else if our_preset {
-                    DropUse::OurPreset
-                } else {
-                    DropUse::Plugin
-                };
-                assert_eq!(
-                    drop_use(kind, takes_samples, our_preset),
-                    wanted,
-                    "{kind:?} {takes_samples} {our_preset}"
-                );
+            for takes_midi in [false, true] {
+                for our_preset in [false, true] {
+                    let wanted = if kind == FileKind::Audio && takes_samples {
+                        DropUse::Sample
+                    } else if kind == FileKind::Midi && takes_midi {
+                        DropUse::Midi
+                    } else if our_preset {
+                        DropUse::OurPreset
+                    } else {
+                        DropUse::Plugin
+                    };
+                    assert_eq!(
+                        drop_use(kind, takes_samples, takes_midi, our_preset),
+                        wanted,
+                        "{kind:?} {takes_samples} {takes_midi} {our_preset}"
+                    );
+                }
             }
         }
     }

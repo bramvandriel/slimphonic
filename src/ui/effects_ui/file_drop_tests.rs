@@ -593,6 +593,74 @@ impl Drop for TempDir {
     }
 }
 
+/// A `.mid` in `dir` with two notes.
+fn midi_in(dir: &TempDir, name: &str) -> PathBuf {
+    let note = |note, start_beat| crate::midi_file::SmfNote {
+        note,
+        start_beat,
+        length_beats: 1.0,
+        velocity: 100,
+        release_velocity: 64,
+        expressions: Vec::new(),
+    };
+    let path = dir.0.join(name);
+    crate::midi_file::write_smf(
+        &path,
+        &[note(60, 0.0), note(64, 1.0)],
+        120.0,
+        crate::time_signature::TimeSignature::COMMON,
+        None,
+    )
+    .expect("writes");
+    path
+}
+
+/// A `.mid` on an instrument's window is a clip on that track at the playhead, one undo step,
+/// whatever the plugin; an effect's window refuses it in the honest line.
+#[test]
+fn a_midi_file_on_an_instrument_window_makes_a_clip_at_the_playhead() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = window_ctx();
+        let dir = TempDir::new("midi_clip");
+        let mid = midi_in(&dir, "Riff.mid");
+        let mut app = instrument_app_with(fake(true), crate::WrapperTab::Generic);
+        app.playhead_beats = 4.0;
+        let steps = app.undo_mark();
+        drop_on(&ctx, &mut app, &[&mid], draw_instruments);
+        assert_eq!(app.tracks[0].midi_instances.len(), 1);
+        assert_eq!(app.tracks[0].midi_instances[0].start_beat, 4.0);
+        assert!(app.made_step_since(steps));
+        app.undo();
+        assert!(
+            app.tracks[0].midi_instances.is_empty(),
+            "one undo takes it away"
+        );
+        assert!(app.midi_library.is_empty());
+    });
+}
+
+#[test]
+fn a_midi_file_on_an_effect_window_is_refused_and_changes_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = window_ctx();
+        let dir = TempDir::new("midi_effect");
+        let mid = midi_in(&dir, "Riff.mid");
+        let mut app = effect_app_with(fake(false), crate::WrapperTab::Generic);
+        let steps = app.undo_mark();
+        drop_on(&ctx, &mut app, &[&mid], draw_effects);
+        let (severity, text) = notice(&app);
+        assert_eq!(severity, Severity::Warn, "{text}");
+        assert!(
+            text.starts_with(
+                "Fake did not take Riff.mid, a MIDI file (.mid, .midi): it has no way"
+            ),
+            "{text}"
+        );
+        assert!(!app.made_step_since(steps));
+        assert!(app.midi_library.is_empty());
+    });
+}
+
 /// A Triadic Synth preset dropped on the Triadic Synth's window loads as picking it in the
 /// preset bar does: its name shows in the bar, and the window's undo has one step for it.
 #[test]

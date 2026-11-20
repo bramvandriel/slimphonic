@@ -31,8 +31,6 @@ impl SlimphonicApp {
             .map(|i| (i, start));
         let mut skipped = Vec::new();
         for path in files {
-            // Once a file has made the undo step, the rest join it.
-            let joined = self.made_step_since(mark);
             let mut land = |app: &mut Self| match FileKind::of(&path) {
                 FileKind::Audio => app.land_dropped_audio(&path, start, &mut audio_at),
                 FileKind::Midi => app.land_dropped_midi(&path, start, &mut midi_at),
@@ -44,11 +42,7 @@ impl SlimphonicApp {
                         .to_string(),
                 ),
             };
-            if joined {
-                self.within_last_undo_step(&mut land);
-            } else {
-                land(self);
-            }
+            self.land_in_one_step(mark, &mut land);
         }
         match skipped.len() {
             0 => {}
@@ -56,6 +50,20 @@ impl SlimphonicApp {
                 .status
                 .warn(format!("{}: not an audio or MIDI file", skipped[0])),
             n => self.status.warn(format!("{n} files skipped")),
+        }
+    }
+
+    /// Runs `land` as part of the undo step `mark` was taken before: once a file of a drop has
+    /// made the step, the rest join it.
+    pub(crate) fn land_in_one_step(
+        &mut self,
+        mark: crate::app_state::UndoMark,
+        land: impl FnOnce(&mut Self),
+    ) {
+        if self.made_step_since(mark) {
+            self.within_last_undo_step(land);
+        } else {
+            land(self);
         }
     }
 
@@ -108,7 +116,9 @@ impl SlimphonicApp {
         *at = end.map(|e| (idx, e));
     }
 
-    fn land_dropped_midi(
+    /// A MIDI file as a clip on track `at`'s index at its beat (snapped), then the next beat
+    /// after it; a new instrument track when `at` is `None`.
+    pub(crate) fn land_dropped_midi(
         &mut self,
         path: &std::path::Path,
         start: f32,

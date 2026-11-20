@@ -24,6 +24,9 @@ use std::sync::Arc;
 pub(crate) enum DropUse {
     /// Loaded as the track's sample (`SlimphonicApp::load_wav_as_sampler`).
     Sample,
+    /// A MIDI file on an instrument track: a clip on that track at the playhead
+    /// (`land_dropped_midi`, the main window's drop).
+    Midi,
     /// One of our own preset files for this plugin (`presets::is_preset_file`): loaded through
     /// the preset bar's reader, as picking it there would.
     OurPreset,
@@ -32,11 +35,18 @@ pub(crate) enum DropUse {
 }
 
 /// The one rule: an audio file on an instrument that takes samples (`takes_dropped_samples`)
-/// is its sample; our own preset for this plugin (`our_preset`) loads as a preset; anything
-/// else goes to the plugin.
-pub(crate) fn drop_use(kind: FileKind, takes_samples: bool, our_preset: bool) -> DropUse {
+/// is its sample; a MIDI file on a track that takes clips (`takes_midi`) is a clip; our own
+/// preset for this plugin (`our_preset`) loads as a preset; anything else goes to the plugin.
+pub(crate) fn drop_use(
+    kind: FileKind,
+    takes_samples: bool,
+    takes_midi: bool,
+    our_preset: bool,
+) -> DropUse {
     if kind == FileKind::Audio && takes_samples {
         DropUse::Sample
+    } else if kind == FileKind::Midi && takes_midi {
+        DropUse::Midi
     } else if our_preset {
         DropUse::OurPreset
     } else {
@@ -121,7 +131,7 @@ impl SlimphonicApp {
     /// first sample loads (one Sampler holds one); the rest are named on the Status bar. A
     /// window whose track or slot is gone takes nothing.
     pub(crate) fn drop_files_on_plugin_window(&mut self, window: DropWindow, paths: Vec<PathBuf>) {
-        let (plugin, takes_samples, track_index, preset_plugin) = match &window {
+        let (plugin, takes_samples, track_index, preset_plugin, takes_midi) = match &window {
             DropWindow::Instrument(id) => {
                 let Some(idx) = self.tracks.iter().position(|t| t.id == *id) else {
                     return;
@@ -146,10 +156,17 @@ impl SlimphonicApp {
                     takes_dropped_samples(&track.slot),
                     Some(idx),
                     preset_plugin,
+                    // A frozen track takes no new clip, as on the main window.
+                    !track.is_frozen()
+                        && crate::track_hierarchy::accepts_midi_clips(&self.tracks, track.id),
                 )
             }
-            DropWindow::Effect(slot) => (slot.display_name.clone(), false, None, None),
+            DropWindow::Effect(slot) => (slot.display_name.clone(), false, None, None, false),
         };
+        let mark = self.undo_mark();
+        let playhead = self.playhead_beats;
+        // Where the next MIDI file goes: the files of one drop follow each other end to end.
+        let mut midi_at = track_index.map(|idx| (idx, playhead));
         let mut report = DropReport::default();
         let mut sample = None;
         let mut left_out = Vec::new();
@@ -157,9 +174,12 @@ impl SlimphonicApp {
             let our_preset = preset_plugin
                 .as_deref()
                 .is_some_and(|id| crate::presets::is_preset_file(id, &path));
-            match drop_use(FileKind::of(&path), takes_samples, our_preset) {
+            match drop_use(FileKind::of(&path), takes_samples, takes_midi, our_preset) {
                 DropUse::Sample if sample.is_none() => sample = Some(path),
                 DropUse::Sample => left_out.push(file_name(&path)),
+                DropUse::Midi => self.land_in_one_step(mark, |app| {
+                    app.land_dropped_midi(&path, playhead, &mut midi_at)
+                }),
                 DropUse::OurPreset => {
                     if let Some(idx) = track_index {
                         self.tracks[idx].view.pending_preset_drops.push(path);

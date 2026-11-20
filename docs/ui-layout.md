@@ -465,6 +465,9 @@ conversation, not ad hoc descriptions like "the left panel":
   instrument's) goes by one rule, `plugin_file_drop::drop_use`, never by the operating system's
   drop protocol: an audio file on an empty instrument slot or the Sampler loads as its sample
   (`load_wav_as_sampler`, the first of several only, the rest named on the Status bar);
+  a MIDI file on an instrument track's window (`DropUse::Midi`, any plugin) is a clip on that track at
+  the playhead (`land_dropped_midi`, the main window's drop; one undo step, files end to end), an
+  effect's window offers it to the plugin like any other file;
   one of our own preset files for the plugin whose panel has a preset bar (`DropUse::OurPreset`:
   `presets::is_preset_file`, a `.triadic` on the Triadic Synth) is kept on the track and loaded by
   the window's next frame through the bar's own reader (`preset_ui::load_dropped_preset`), as
