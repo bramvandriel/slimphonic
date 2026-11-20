@@ -13,7 +13,7 @@
 //! Regenerate after a deliberate change:
 //! `SLIMPHONIC_UPDATE_GOLDEN=1 cargo test clap_contract`.
 
-use super::plugin_core::{vec_ostream_write, VecOStream};
+use super::plugin_core::{vec_ostream_write, VecOStream, QUERIED_EXTENSIONS};
 use super::*;
 use std::fmt::Write as _;
 
@@ -91,32 +91,6 @@ fn golden_path(clap_file: &std::path::Path, index: usize, plugin_id: &str) -> Pa
         .join("testdata/clap_contract")
         .join(name)
 }
-
-/// Every extension id this host knows, to record which ones answer.
-const KNOWN_EXTENSIONS: &[&[u8]] = &[
-    CLAP_EXT_AUDIO_PORTS,
-    CLAP_EXT_NOTE_PORTS,
-    CLAP_EXT_VOICE_INFO,
-    CLAP_EXT_PARAMS,
-    CLAP_EXT_STATE,
-    CLAP_EXT_LATENCY,
-    CLAP_EXT_TAIL,
-    CLAP_EXT_GUI,
-    CLAP_EXT_TIMER_SUPPORT,
-    CLAP_EXT_THREAD_POOL,
-    CLAP_EXT_CONTEXT_MENU,
-    CLAP_EXT_PRESET_LOAD,
-    CLAP_EXT_STATE_CONTEXT,
-    CLAP_EXT_UNDO,
-    CLAP_EXT_NOTE_NAME,
-    CLAP_EXT_SAMPLER_PLAYHEAD,
-    CLAP_EXT_SAMPLER_SLICES,
-    CLAP_EXT_DYNAMICS_METER,
-    CLAP_EXT_ENVELOPE_PHASE,
-    CLAP_EXT_DRUMKIT_PAD,
-    CLAP_EXT_LUTHIER_READOUTS,
-    CLAP_EXT_MINI_CURVE_DISPLAY,
-];
 
 unsafe fn ext<T>(plugin_ptr: *const ClapPlugin, id: &[u8]) -> Option<&'static T> {
     let p = ((*plugin_ptr).get_extension)(plugin_ptr, id.as_ptr() as *const c_char);
@@ -243,7 +217,7 @@ fn contract(info: &ClapPluginInfo) -> String {
         }
         let _ = writeln!(out, "features {}", features.join(", "));
 
-        let answered: Vec<String> = KNOWN_EXTENSIONS
+        let answered: Vec<String> = QUERIED_EXTENSIONS
             .iter()
             .filter(|id| !((*p).get_extension)(p, id.as_ptr() as *const c_char).is_null())
             .map(|id| String::from_utf8_lossy(&id[..id.len() - 1]).to_string())
@@ -509,4 +483,46 @@ fn a_state_stream_write_refuses_null_and_oversized_input() {
         assert_eq!(vec_ostream_write(&stream, [1u8, 2].as_ptr().cast(), 2), 2);
     }
     assert_eq!(sink.0, [1, 2]);
+}
+
+/// Every `CLAP_EXT_*` the host passes to a plugin's `get_extension` is listed in
+/// `QUERIED_EXTENSIONS`, so the goldens record whether a bundled plugin answers it (a plugin
+/// that loses `clap.render` fails here). Host-side offers (`host_ext*`) are not queries.
+#[test]
+fn every_extension_the_host_queries_is_in_the_contract_list() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/clap_host");
+    let core = std::fs::read_to_string(dir.join("plugin_core.rs")).unwrap();
+    let start = core
+        .find("pub(super) const QUERIED_EXTENSIONS")
+        .expect("the list");
+    let listed_text = &core[start..start + core[start..].find("];").unwrap() + 2];
+    let names = |text: &str| -> Vec<String> {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|w| w.starts_with("CLAP_EXT_"))
+            .map(str::to_string)
+            .collect()
+    };
+    let listed = names(listed_text);
+    assert!(listed.len() >= 22, "the list was not read: {listed:?}");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+        let path = entry.path();
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.extension().is_none_or(|x| x != "rs")
+            || file.starts_with("host_ext")
+            || crate::source_audit::is_test_module_file(&path)
+        {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = text.replace(listed_text, "");
+        for (line, code) in crate::source_audit::production_lines(&text) {
+            for name in names(code) {
+                if !listed.contains(&name) {
+                    missing.push(format!("{file}:{line} {name}"));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "not in QUERIED_EXTENSIONS: {missing:?}");
 }

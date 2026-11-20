@@ -4,6 +4,45 @@
 use super::*;
 use crate::plugin_source::MAX_PLUGIN_STATE_BYTES;
 
+/// Every extension id the host asks a plugin for (stable ids and the draft ids its header calls
+/// compatible), in the order the contract goldens record which of them answer. A new query joins
+/// this list: `contract_tests` checks it against the sources. `clap.state-context` and
+/// `clap.undo` are not queried on the plugin; they stay listed to keep the recorded contract.
+#[cfg(test)]
+pub(super) const QUERIED_EXTENSIONS: &[&[u8]] = &[
+    CLAP_EXT_AUDIO_PORTS,
+    CLAP_EXT_NOTE_PORTS,
+    CLAP_EXT_VOICE_INFO,
+    CLAP_EXT_PARAMS,
+    CLAP_EXT_STATE,
+    CLAP_EXT_LATENCY,
+    CLAP_EXT_TAIL,
+    CLAP_EXT_GUI,
+    CLAP_EXT_TIMER_SUPPORT,
+    CLAP_EXT_THREAD_POOL,
+    CLAP_EXT_CONTEXT_MENU,
+    CLAP_EXT_PRESET_LOAD,
+    CLAP_EXT_STATE_CONTEXT,
+    CLAP_EXT_UNDO,
+    CLAP_EXT_NOTE_NAME,
+    CLAP_EXT_SAMPLER_PLAYHEAD,
+    CLAP_EXT_SAMPLER_SLICES,
+    CLAP_EXT_DYNAMICS_METER,
+    CLAP_EXT_ENVELOPE_PHASE,
+    CLAP_EXT_DRUMKIT_PAD,
+    CLAP_EXT_LUTHIER_READOUTS,
+    CLAP_EXT_MINI_CURVE_DISPLAY,
+    CLAP_EXT_RENDER,
+    CLAP_EXT_TRACK_INFO,
+    CLAP_EXT_PARAM_INDICATION,
+    CLAP_EXT_POSIX_FD_SUPPORT,
+    CLAP_EXT_VOICE_INFO_COMPAT,
+    CLAP_EXT_CONTEXT_MENU_COMPAT,
+    CLAP_EXT_PRESET_LOAD_COMPAT,
+    CLAP_EXT_TRACK_INFO_COMPAT,
+    CLAP_EXT_PARAM_INDICATION_COMPAT,
+];
+
 /// A `clap.context-menu` item decoded for `ui/effects_ui.rs`.
 pub(crate) enum ClapMenuItem {
     Entry {
