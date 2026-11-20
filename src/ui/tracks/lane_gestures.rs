@@ -267,6 +267,137 @@ pub(super) fn placement_screen_rect(
     (x1 > x0).then(|| egui::Rect::from_x_y_ranges(x0..=x1, lane_rect.top()..=lane_rect.bottom()))
 }
 
+/// Whether a new clip of the lane's kind can be placed on `track`'s lane. A MIDI clip on a
+/// track with no instrument could never sound, so nothing is placed there. A Group's lane only
+/// exists while it holds an instrument (`midi_lanes`), and its own slot is always empty. A send
+/// track's notes go to its Bus's port.
+pub(super) fn can_place_new_clip(track: &Track, row: &RowCtx<'_>) -> bool {
+    track.lane_clip_kind() != ClipKind::Midi
+        || row.midi_lanes.contains(&track.id) && track.kind.is_bus_like()
+        || !matches!(track.slot, InstrumentSlot::Empty)
+        || track.kind.takes_midi_clips_without_instrument()
+}
+
+/// What a double-click on empty lane space at `beat` starts, and what the lane's "+" button
+/// starts: a new clip of the lane's kind (placed on its bar and opened by the app), where the
+/// kind has one to start.
+pub(super) fn start_new_clip_at(i: usize, track: &Track, beat: f32, row: &mut RowCtx<'_>) {
+    match track.lane_clip_kind() {
+        ClipKind::Sample => {}
+        ClipKind::Automation => {
+            row.actions.place_new_automation_at = Some((i, beat));
+            row.actions.focus_track_idx = Some(i);
+        }
+        ClipKind::Midi if can_place_new_clip(track, row) => {
+            row.actions.place_new_midi_at = Some((i, beat));
+            row.actions.focus_track_idx = Some(i);
+        }
+        ClipKind::Midi => {}
+    }
+}
+
+/// The hover of the lane's "+" button.
+const LANE_ADD_HOVER: &str = "Add a clip here (same as double-clicking the lane)";
+
+/// The "+" button's rect on `track`'s lane: its left edge at the first bar line at or after the
+/// end of the lane's last clip (the lane's start when empty). `None` when that spot is scrolled
+/// out of view or the lane is too short for it. Also where its click lands, as a beat.
+pub(super) fn lane_add_button_rect(
+    track: &Track,
+    lane_rect: egui::Rect,
+    row: &RowCtx<'_>,
+) -> Option<(egui::Rect, f32)> {
+    let kind = track.lane_clip_kind();
+    let bar = row.beats_per_bar;
+    let end = row.libs.lane_end(track, kind);
+    // The tolerance keeps a clip ending exactly on a bar line from pushing the button a bar on.
+    let beat = ((end / bar) - 1e-4).ceil().max(0.0) * bar;
+    let x = row.view.beat_to_x(lane_rect, beat);
+    let side = (lane_rect.height() - 4.0).min(crate::ui::widgets::PILL_HEIGHT);
+    // A square pill, not an artifact of a squeezed row.
+    if side < 8.0 {
+        return None;
+    }
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(x + 1.0, lane_rect.center().y - side / 2.0),
+        egui::vec2(side, side),
+    );
+    lane_rect.contains_rect(rect).then_some((rect, beat))
+}
+
+/// The lane's "+" button, drawn after the clips so it sits on top: a small square of the
+/// effect pane's "+" box (black, grey outline) after the last clip. A click does what a
+/// double-click on empty lane at its bar does (`start_new_clip_at`). Drawn where a double-click
+/// would place a clip: on Automation lanes and MIDI lanes that take clips; never while a
+/// drag-and-drop is under way, so no preview is covered.
+pub(super) fn lane_add_button(
+    ui: &mut egui::Ui,
+    i: usize,
+    track: &Track,
+    lane_rect: egui::Rect,
+    row: &mut RowCtx<'_>,
+) {
+    let kind = track.lane_clip_kind();
+    let places = match kind {
+        ClipKind::Sample => false,
+        ClipKind::Automation => true,
+        ClipKind::Midi => can_place_new_clip(track, row),
+    };
+    let dragging =
+        row.dragging.is_some() || row.dragging_clip_len.is_some() || row.set_drag.is_some();
+    if !places || dragging {
+        return;
+    }
+    let Some((rect, beat)) = lane_add_button_rect(track, lane_rect, row) else {
+        return;
+    };
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(lane_add_probe_id(track.id), rect));
+    let response = ui
+        .interact(
+            rect,
+            ui.id().with(("lane_add_button", track.id)),
+            egui::Sense::click(),
+        )
+        .on_hover_text(LANE_ADD_HOVER);
+    let visuals = ui.visuals();
+    let stroke = if response.hovered() {
+        visuals.widgets.hovered.bg_stroke
+    } else {
+        visuals.widgets.noninteractive.bg_stroke
+    };
+    let label_color = if response.hovered() {
+        visuals.strong_text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        visuals.widgets.noninteractive.corner_radius,
+        visuals.extreme_bg_color,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "+",
+        egui::FontId::proportional(16.0),
+        label_color,
+    );
+    if response.clicked() {
+        start_new_clip_at(i, track, beat, row);
+    }
+}
+
+/// Where a test finds track `id`'s "+" button.
+#[cfg(test)]
+pub(super) fn lane_add_probe_id(track_id: u64) -> egui::Id {
+    egui::Id::new(("lane_add_probe", track_id))
+}
+
 /// Double-click, click, the rename click and right-click on the lane.
 pub(super) fn lane_clicks(
     ui: &mut egui::Ui,
@@ -283,14 +414,7 @@ pub(super) fn lane_clicks(
     // has one to start. Single click and right-click
     // below are the same for every kind.
     let lane_kind = track.lane_clip_kind();
-    // A MIDI clip on a track with no instrument could never sound, so
-    // nothing is placed there. A Group's lane only exists while it holds
-    // an instrument (`midi_lanes`), and its own slot is always empty. A send
-    // track's notes go to its Bus's port.
-    let can_place_here = lane_kind != ClipKind::Midi
-        || row.midi_lanes.contains(&track.id) && track.kind.is_bus_like()
-        || !matches!(track.slot, InstrumentSlot::Empty)
-        || track.kind.takes_midi_clips_without_instrument();
+    let can_place_here = can_place_new_clip(track, row);
     let click = automation_click.unwrap_or_else(|| {
         lane_click(
             ui,
@@ -321,11 +445,7 @@ pub(super) fn lane_clicks(
                         }
                         row.actions.focus_track_idx = Some(i);
                     }
-                    None if can_place_here => {
-                        row.actions.place_new_midi_at = Some((i, beat));
-                        row.actions.focus_track_idx = Some(i);
-                    }
-                    None => {}
+                    None => start_new_clip_at(i, track, beat, row),
                 },
             }
         }
@@ -690,10 +810,7 @@ pub(super) fn automation_lane(
                 row.actions.open_automation_editor_for = Some(clip_id);
                 row.actions.focus_track_idx = Some(i);
             }
-            LaneAction::PlaceNew { beat, .. } => {
-                row.actions.place_new_automation_at = Some((i, beat));
-                row.actions.focus_track_idx = Some(i);
-            }
+            LaneAction::PlaceNew { beat, .. } => start_new_clip_at(i, track, beat, row),
             LaneAction::Point(edit) => {
                 if matches!(edit, AutomationPointEdit::Insert { .. }) {
                     row.actions.focus_track_idx = Some(i);

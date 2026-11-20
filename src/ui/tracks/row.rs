@@ -387,6 +387,7 @@ pub(super) fn draw_track_lane(
         .flatten()
         .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary));
     draw_lane_contents(ui, i, track, lane_rect, gain_active, row);
+    super::lane_gestures::lane_add_button(ui, i, track, lane_rect, row);
     lane_rect
 }
 

@@ -622,12 +622,12 @@ fn instrument_above_group() -> (SlimphonicApp, egui::Context, TracksLayoutProbe)
     (app, ctx, probe)
 }
 
-fn double_click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
+pub(super) fn double_click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
     click(app, ctx, pos);
     click(app, ctx, pos);
 }
 
-fn open_piano_rolls(app: &SlimphonicApp) -> Vec<u64> {
+pub(super) fn open_piano_rolls(app: &SlimphonicApp) -> Vec<u64> {
     app.midi_library
         .iter()
         .filter(|c| c.show_piano_roll)

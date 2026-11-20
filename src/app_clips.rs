@@ -431,6 +431,19 @@ impl ClipLibraries<'_> {
         }
     }
 
+    /// The beat where `track`'s last placement of `kind` ends; 0 on an empty lane.
+    pub(crate) fn lane_end(&self, track: &Track, kind: ClipKind) -> f32 {
+        let ids: Vec<u64> = match kind {
+            ClipKind::Midi => track.midi_instances.iter().map(|c| c.id).collect(),
+            ClipKind::Sample => track.sample_instances.iter().map(|c| c.id).collect(),
+            ClipKind::Automation => track.automation_instances.iter().map(|c| c.id).collect(),
+        };
+        ids.into_iter()
+            .filter_map(|id| self.span(track, kind, id))
+            .map(|(start, len)| start + len)
+            .fold(0.0, f32::max)
+    }
+
     /// The placement of `kind` under `beat` on `track` (topmost on an
     /// overlap), as `(instance id, the library clip it places)`.
     pub(crate) fn hit(&self, track: &Track, kind: ClipKind, beat: f32) -> Option<(u64, ClipRef)> {

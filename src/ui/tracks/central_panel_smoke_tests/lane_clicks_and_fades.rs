@@ -878,3 +878,165 @@ fn a_box_select_with_nothing_loaded_selects_and_delete_removes_the_clips() {
         let _ = std::fs::remove_file(path);
     });
 }
+
+use super::freeze_links_and_expanded_rows::{double_click, open_piano_rolls};
+use crate::TrackKind;
+
+/// A synth track (row 0) whose one clip is pinned `len` beats long, in a laid-out app.
+fn synth_with_clip(len: f32) -> (SlimphonicApp, egui::Context, TracksLayoutProbe) {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let synth = app.add_track(InstrumentKind::TriadicSynth);
+    place_closed_clip(&mut app, synth);
+    app.tracks[synth].midi_instances[0].placement.length =
+        crate::clip_placement::PlacementLength::Pinned(len);
+    app.selection = crate::Selection::None;
+    let ctx = crate::fonts::context();
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    (app, ctx, probe)
+}
+
+fn add_button_of(ctx: &egui::Context, app: &SlimphonicApp, row: usize) -> Option<egui::Rect> {
+    let id = super::super::lane_gestures::lane_add_probe_id(app.tracks[row].id);
+    ctx.data(|d| d.get_temp::<egui::Rect>(id))
+}
+
+#[test]
+fn a_lane_that_takes_clips_draws_a_plus_at_the_first_bar_line_after_its_last_clip() {
+    let (app, ctx, probe) = synth_with_clip(6.0);
+    let plus = add_button_of(&ctx, &app, 0).expect("the synth lane has a + button");
+    let bar_three = lane_point(&view_of(&app), &probe, 0, 8.0).x;
+    assert!(
+        (plus.left() - bar_three).abs() < 2.0,
+        "{plus:?} vs {bar_three}"
+    );
+    assert_eq!(plus.width(), plus.height(), "a square");
+
+    // A clip ending exactly on a bar line leaves the button on that line.
+    let (app, ctx, probe) = synth_with_clip(8.0);
+    let plus = add_button_of(&ctx, &app, 0).unwrap();
+    let line = lane_point(&view_of(&app), &probe, 0, 8.0).x;
+    assert!((plus.left() - line).abs() < 2.0);
+
+    // An empty lane has it at the lane's start.
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.add_track(InstrumentKind::TriadicSynth);
+    let ctx = crate::fonts::context();
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let plus = add_button_of(&ctx, &app, 0).unwrap();
+    let start = lane_point(&view_of(&app), &probe, 0, 0.0).x;
+    assert!((plus.left() - start).abs() < 2.0);
+}
+
+#[test]
+fn the_plus_makes_the_clip_a_double_click_on_empty_lane_makes_with_the_same_undo_step() {
+    let (mut by_plus, ctx, _) = synth_with_clip(6.0);
+    let plus = add_button_of(&ctx, &by_plus, 0).unwrap();
+    let (mut by_double, ctx2, _) = synth_with_clip(6.0);
+    let beside = add_button_of(&ctx2, &by_double, 0).unwrap();
+    let steps = by_plus.undo.undo_stack.len();
+    click(&mut by_plus, &ctx, plus.center());
+    // Just right of the button, on the same bar.
+    double_click(
+        &mut by_double,
+        &ctx2,
+        beside.right_center() + egui::vec2(8.0, 0.0),
+    );
+    for app in [&by_plus, &by_double] {
+        assert_eq!(app.tracks[0].midi_instances.len(), 2);
+        assert_eq!(app.tracks[0].midi_instances[1].start_beat, 8.0);
+        assert_eq!(
+            open_piano_rolls(app).len(),
+            1,
+            "the new clip's editor opened"
+        );
+    }
+    assert_eq!(
+        by_plus.undo.undo_stack.len(),
+        by_double.undo.undo_stack.len()
+    );
+    assert!(by_plus.undo.undo_stack.len() > steps);
+}
+
+#[test]
+fn an_automation_lane_has_the_plus_and_it_starts_what_a_double_click_starts() {
+    let build = || {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let lane = app.add_automation_track();
+        let clip = app.create_generated_automation_clip(Default::default());
+        app.create_automation_instance(lane, clip, 0.0);
+        let ctx = crate::fonts::context();
+        layout_at(&mut app, &ctx, 1200.0);
+        (app, ctx)
+    };
+    let (mut by_plus, ctx) = build();
+    let plus = add_button_of(&ctx, &by_plus, 0).expect("the automation lane has a + button");
+    let (mut by_double, ctx2) = build();
+    let beside = add_button_of(&ctx2, &by_double, 0).unwrap();
+    assert!(plus.left() > 0.0);
+    click(&mut by_plus, &ctx, plus.center());
+    double_click(
+        &mut by_double,
+        &ctx2,
+        beside.right_center() + egui::vec2(8.0, 0.0),
+    );
+    for app in [&by_plus, &by_double] {
+        assert_eq!(app.automation_library.len(), 2, "a clip was made");
+        assert_eq!(app.tracks[0].automation_instances.len(), 2);
+    }
+    let starts = |app: &SlimphonicApp| {
+        app.tracks[0]
+            .automation_instances
+            .iter()
+            .map(|c| c.start_beat)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(starts(&by_plus), starts(&by_double));
+    assert_eq!(
+        by_plus.undo.undo_stack.len(),
+        by_double.undo.undo_stack.len()
+    );
+}
+
+#[test]
+fn no_plus_on_sample_lanes_frozen_lanes_or_a_track_that_cannot_play_a_clip() {
+    let (mut app, path) = populated_app();
+    let ctx = crate::fonts::context();
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    for (row, track) in app.tracks.iter().enumerate() {
+        let plus = add_button_of(&ctx, &app, row);
+        match track.kind {
+            TrackKind::Sample | TrackKind::Recording => assert!(plus.is_none(), "row {row}"),
+            TrackKind::Automation => assert!(plus.is_some(), "row {row}"),
+            _ => {}
+        }
+    }
+    // The Tempo Track's row has no track to carry one.
+    if let Some(tempo) = probe.tempo_row {
+        let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+        for id in ids {
+            let rect = ctx.data(|d| {
+                d.get_temp::<egui::Rect>(super::super::lane_gestures::lane_add_probe_id(id))
+            });
+            assert!(rect.is_none_or(|r| !tempo.intersects(r)));
+        }
+    }
+    let _ = std::fs::remove_file(path);
+
+    // An instrument track with no instrument could not sound a clip: nothing to add.
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.add_empty_instrument_track();
+    // A context of its own: the probe lives in it, keyed by track id.
+    let ctx = crate::fonts::context();
+    layout_at(&mut app, &ctx, 1200.0);
+    assert!(add_button_of(&ctx, &app, 0).is_none());
+
+    // A frozen lane takes no gestures, so it draws no button either.
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.add_track(InstrumentKind::TriadicSynth);
+    app.tracks[0].frozen = Some(super::clip_selection_and_rename::frozen_at(
+        crate::audio::TapPoint::Dry,
+    ));
+    let ctx = crate::fonts::context();
+    layout_at(&mut app, &ctx, 1200.0);
+    assert!(add_button_of(&ctx, &app, 0).is_none());
+}

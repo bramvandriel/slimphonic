@@ -510,7 +510,7 @@ fn a_frozen_tracks_menu_offers_unfreeze_and_freeze_checks_the_song() {
     assert!(!has("Freeze") && !has("Freeze with effects"));
 }
 
-fn frozen_at(tap: crate::audio::TapPoint) -> crate::Frozen {
+pub(super) fn frozen_at(tap: crate::audio::TapPoint) -> crate::Frozen {
     crate::Frozen {
         render: 1,
         tap,

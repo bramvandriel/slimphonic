@@ -265,7 +265,12 @@ conversation, not ad hoc descriptions like "the left panel":
   track's MIDI destination (`track_hierarchy::midi_destination`: every
   instrument below, at most 16; `docs/session-model.md`, "The MIDI
   destination"), so the engine is unchanged (the track dropdown lists
-  "Group X (n instruments)").
+  "Group X (n instruments)"). Every lane that takes a MIDI or automation clip (not a frozen
+  lane, a Sample or Recording lane, the Tempo Track or a track that cannot sound a clip) draws a
+  small square "+" (the effect pane's black box with the grey outline; `lane_add_button`,
+  `lane_gestures.rs`) at the first bar line after its last clip, the lane's start when empty,
+  hidden while a drag-and-drop runs or that spot is scrolled out of view; its click is the
+  double-click on empty lane at that bar (`start_new_clip_at`, one function for both).
   An instrument plugin dropped on a Group row makes a new Instrument
   track playing it, the Group's last member, in one undo step
   (`add_instrument_into_group`); a Bus takes none.
