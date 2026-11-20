@@ -1311,7 +1311,7 @@ mod tests {
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
         assert_eq!(catalog.plugins.len(), 63);
-        assert_eq!(catalog.hidden.len(), 32);
+        assert_eq!(catalog.hidden.len(), 33);
         let picks = catalog
             .plugins
             .iter()

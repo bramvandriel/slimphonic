@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-14",
+  "generated_at": "2026-11-20",
   "min_app_version": "0.7.2",
   "plugins": [
     {
@@ -4685,6 +4685,10 @@
     {
       "key": "clap:org.surge-synth-team.shortcircuit-xt",
       "name": "Shortcircuit XT"
+    },
+    {
+      "key": "clap:org.baconpaul.six-sines.seven-outs",
+      "name": "Six Sines, Seven Outs"
     }
   ],
   "categories": [
