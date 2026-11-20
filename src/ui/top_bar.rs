@@ -807,7 +807,7 @@ impl SlimphonicApp {
             let width = tempo_field_width(ui);
             ui.add_sized(
                 [width, ui.spacing().interact_size.y],
-                egui::Label::new(format!("{} BPM", tempo_field_text(self.tempo_bpm)))
+                egui::Label::new(format!("{} BPM", tempo_field_text(self.played_bpm())))
                     .sense(egui::Sense::click()),
             )
         };
@@ -977,7 +977,7 @@ impl SlimphonicApp {
             if response.drag_stopped() || response.double_clicked() || response.lost_focus() {
                 self.midi_sync.save_settings();
             }
-            let percent = midi_sync::offset_percent_of_sixteenth(ms, self.tempo_bpm);
+            let percent = midi_sync::offset_percent_of_sixteenth(ms, self.played_bpm());
             ui.weak(format!("{percent:+.0} % of a 16th")).on_hover_text(
                 "The same amount as a share of a sixteenth note at the current tempo.",
             );

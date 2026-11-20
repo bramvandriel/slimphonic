@@ -143,7 +143,7 @@ pub(crate) fn bpm_from_tick_period_us(period_us: f64) -> f64 {
     60_000_000.0 / (period_us.max(1.0) * 24.0)
 }
 
-/// When the project tempo takes a new measured value: at once for a
+/// When the followed tempo (the live override, `played_bpm`) takes a new measured value: at once for a
 /// change over `JUMP_BPM` (a real tempo change), after `SETTLE_SECS` for
 /// a smaller but lasting difference (so the engine doesn't run up to
 /// `JUMP_BPM` off the master for good), never below `IGNORE_BPM`. Keeps
@@ -159,7 +159,7 @@ const SETTLE_SECS: f64 = 4.0;
 
 impl TempoGate {
     /// The tempo to switch to (rounded to 0.01 BPM), if any, given the
-    /// project's `current` tempo and the `measured` one at `now_secs`.
+    /// `current` played tempo and the `measured` one at `now_secs`.
     pub(crate) fn update(&mut self, current: f32, measured: f32, now_secs: f64) -> Option<f32> {
         let difference = (measured - current).abs();
         let adopt = if difference > JUMP_BPM {

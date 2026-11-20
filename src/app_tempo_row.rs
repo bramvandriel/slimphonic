@@ -45,7 +45,8 @@ impl SlimphonicApp {
     fn compiled_song_map(&self) -> (TempoMap, bool) {
         let start = self.tempo_bpm.max(1.0);
         // The phase lock's trim steers the played tempo, never the BPM the field shows.
-        let trimmed = (f64::from(start) * (1.0 + self.tempo_row.follow_trim)) as f32;
+        let trimmed =
+            (f64::from(self.played_bpm().max(1.0)) * (1.0 + self.tempo_row.follow_trim)) as f32;
         let follow = self.tempo_row.clock_follow.then_some(trimmed);
         if follow.is_some() || self.tempo_row.instances.is_empty() {
             return (
@@ -151,6 +152,18 @@ impl SlimphonicApp {
             );
         }
         self.tempo_row.widening_reported = widened;
+    }
+
+    /// The tempo being played right now, before the phase lock's trim: the followed clock's
+    /// measured tempo while following (the project's own until the first measurement), the
+    /// project's `tempo_bpm` otherwise. Every reader that means "the tempo heard now" (the
+    /// BPM field while following, readouts, what panels are told) asks this, never
+    /// `tempo_bpm`, which is the project's and a sync never writes.
+    pub(crate) fn played_bpm(&self) -> f32 {
+        match self.tempo_row.external_bpm {
+            Some(external) if self.tempo_row.clock_follow => external,
+            _ => self.tempo_bpm,
+        }
     }
 
     /// Whether the tempo comes from outside the project, so the tempo row is not played and

@@ -126,7 +126,7 @@ impl SlimphonicApp {
         // The project's key, whatever the spelling: the piano roll colours its notes by it.
         let project_key = self.key;
         let low_octave = self.computer_keys.low_octave;
-        let tempo_bpm = self.tempo_bpm;
+        let tempo_bpm = self.played_bpm();
         let generator_ctxs: std::collections::HashMap<u64, generator_ui::GeneratorPanelCtx<'_>> =
             self.midi_library
                 .iter()
@@ -151,7 +151,7 @@ impl SlimphonicApp {
                             meter,
                             accent,
                             note_key,
-                            tempo_bpm: self.tempo_bpm,
+                            tempo_bpm: self.played_bpm(),
                             transport_playing,
                             audition_tracks: &[],
                         },

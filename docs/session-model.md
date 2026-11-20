@@ -457,6 +457,15 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   waits a second; this also rescues a lost start anchor (`start_transport_now` posts the
   seek and then plays). Absolute position comes only from Start, Continue and Song Position
   (the anchored start). Those, Stop, clock loss and leaving Follow reset the lock (trim 0).
+  The measured tempo is a live override, never the project's: `TempoGate` adopts it into
+  `tempo_row.external_bpm` and `tempo_bpm` is left alone (not unsaved, no undo step, not in
+  the frozen-track digest). `SlimphonicApp::played_bpm()` is the one reader of "the tempo
+  heard now" (the outside tempo while following, `tempo_bpm` in Internal and Send): the BPM
+  field's label, the offset's percent-of-a-sixteenth, the clock-lost Status line and the
+  tempo the instrument, effect and piano-roll panels are told; `compiled_song_map` plays it
+  times `1 + follow_trim`. It stays through a lost clock and a stop (the song plays on at it)
+  and ends when the mode leaves Follow. Export, Freeze and the saved `.mid` files still read
+  the played map until the Link plan's U3 gives them the project's own.
 - `app_follow.rs` — per-project, non-undoable view and transport choices from the
   Play button's right-click menu. Follow: *Page* eases the Tracks pane's scroll
   over 0.15 s so the playhead sits a third from the left when it leaves the view

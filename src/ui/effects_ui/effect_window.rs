@@ -460,6 +460,7 @@ impl SlimphonicApp {
         // The sidechain dropdowns' source list, built once.
         let track_picker = sidechain_picks(&self.tracks);
         let grid = self.snap_grid();
+        let played_bpm = self.played_bpm();
         let visuals = ctx.global_style().visuals.clone();
         // The GUI mirror, never the audio thread's lock, so every open editor
         // is shown every frame (egui tears down a viewport skipped for even
@@ -475,7 +476,7 @@ impl SlimphonicApp {
                         ctx,
                         slot,
                         sample_rate,
-                        self.tempo_bpm,
+                        played_bpm,
                         grid,
                         any_gui_destroyed_at,
                         (chain.role() == effects::EffectRole::Audio)
@@ -529,7 +530,7 @@ impl SlimphonicApp {
                     ctx,
                     slot,
                     sample_rate,
-                    self.tempo_bpm,
+                    self.played_bpm(),
                     grid,
                     any_gui_destroyed_at,
                     Some(crate::RouteTarget::Master),

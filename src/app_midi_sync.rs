@@ -34,6 +34,7 @@ impl SlimphonicApp {
         }
         if self.midi_sync.settings().mode != SyncMode::FollowClock {
             self.tempo_row.follow_trim = 0.0;
+            self.tempo_row.external_bpm = None;
             return;
         }
         // The "EXT" marker and the clock-lost note need a redraw even
@@ -46,15 +47,7 @@ impl SlimphonicApp {
             self.apply_follow_command(command);
         }
         self.steer_phase(&shared);
-        if let Some(measured) = shared.measured_bpm() {
-            if let Some(bpm) = self
-                .midi_sync
-                .gate
-                .update(self.tempo_bpm, measured, self.ui_time)
-            {
-                self.tempo_bpm = bpm;
-            }
-        }
+        self.follow_measured_tempo(&shared);
         let lost = midi_sync::clock_lost(
             shared
                 .last_tick_ns
@@ -68,10 +61,24 @@ impl SlimphonicApp {
             self.midi_sync.loss_reported = true;
             self.status.warn(format!(
                 "External MIDI clock lost; playing on at {:.2} BPM.",
-                self.tempo_bpm
+                self.played_bpm()
             ));
         } else if !lost {
             self.midi_sync.loss_reported = false;
+        }
+    }
+
+    /// Once a frame while following: the tempo measured from the clock, through the gate that
+    /// keeps the field from flickering on jitter. It becomes the live override, not the project's tempo.
+    fn follow_measured_tempo(&mut self, shared: &midi_sync::FollowShared) {
+        if let Some(measured) = shared.measured_bpm() {
+            if let Some(bpm) = self
+                .midi_sync
+                .gate
+                .update(self.played_bpm(), measured, self.ui_time)
+            {
+                self.tempo_row.external_bpm = Some(bpm);
+            }
         }
     }
 
@@ -509,6 +516,48 @@ mod tests {
         assert_eq!(app.midi_sync.phase.reanchors, 0);
     }
 
+    /// Following a 100 BPM clock in a 120 BPM project plays 100 and shows 100, while the
+    /// project keeps its 120: no unsaved work, no undo step, no change of what a frozen track's
+    /// digest reads; Internal plays 120 again.
+    #[test]
+    fn following_a_100_bpm_clock_leaves_the_120_bpm_project_alone() {
+        let (mut app, driver) = follower(0);
+        app.mark_saved();
+        let key = app.change_key();
+        let mark = app.undo_mark();
+        let mut master = Master::new(100.0);
+        start_master(&mut app, &mut master, block_ns(1));
+        for chunk in 0..10 {
+            run_blocks(&mut app, &driver, &mut master, 1 + chunk * 50, 50);
+            app.follow_measured_tempo(&master.shared);
+        }
+        assert!(
+            // The phase lock's trim steers the played tempo a little around the clock's.
+            (app.song_map().start_bpm - 100.0).abs() < 0.5,
+            "played tempo {} {} {:?}",
+            app.song_map().start_bpm,
+            app.tempo_bpm,
+            master.shared.measured_bpm()
+        );
+        assert_eq!(
+            app.played_bpm(),
+            100.0,
+            "what the BPM field shows and plays"
+        );
+        assert_eq!(app.tempo_bpm, 120.0, "the project's tempo");
+        assert!(!app.has_unsaved_work());
+        assert!(!app.made_step_since(mark));
+        assert_eq!(app.change_key(), key, "what a frozen track's digest reads");
+        app.midi_sync = MidiSync::new(MidiSyncSettings::default());
+        app.poll_midi_sync(&egui::Context::default());
+        app.refresh_tempo_row();
+        assert_eq!(
+            app.song_map().start_bpm,
+            120.0,
+            "Internal plays the project's tempo"
+        );
+    }
+
     /// Without a followed clock nothing steers the tempo.
     #[test]
     fn internal_and_send_modes_never_trim_the_map() {
@@ -523,6 +572,27 @@ mod tests {
             app.poll_midi_sync(&egui::Context::default());
             assert_eq!(app.tempo_row.follow_trim, 0.0, "{mode:?}");
             assert_eq!(app.song_map().start_bpm, 120.0, "{mode:?}");
+            assert_eq!(app.played_bpm(), app.tempo_bpm, "{mode:?}");
         }
+    }
+
+    /// A lost clock leaves the override in place (the song plays on at it); it ends with
+    /// following, and a stop does not end it.
+    #[test]
+    fn the_outside_tempo_outlives_a_lost_clock_and_a_stop_and_ends_with_following() {
+        let (mut app, driver) = follower(0);
+        let mut master = Master::new(100.0);
+        start_master(&mut app, &mut master, block_ns(1));
+        run_blocks(&mut app, &driver, &mut master, 1, 100);
+        app.follow_measured_tempo(&master.shared);
+        assert_eq!(app.played_bpm(), 100.0);
+        app.pause_transport();
+        assert_eq!(app.played_bpm(), 100.0, "a stop keeps it");
+        assert_eq!(app.tempo_bpm, 120.0);
+        app.midi_sync = MidiSync::new(MidiSyncSettings::default());
+        app.poll_midi_sync(&egui::Context::default());
+        app.refresh_tempo_row();
+        assert_eq!(app.tempo_row.external_bpm, None, "ending following ends it");
+        assert_eq!(app.played_bpm(), 120.0);
     }
 }

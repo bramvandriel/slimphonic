@@ -751,7 +751,7 @@ impl SlimphonicApp {
         // Read once; every track checks the same global timestamp.
         let any_gui_destroyed_at = self.any_gui_destroyed_at;
         // For the Sampler's tempo/bar grid.
-        let tempo_bpm = self.tempo_bpm;
+        let tempo_bpm = self.played_bpm();
         let meter = self.time_sig();
         // For the wrapper's alphanumeric-keys-to-DAW passthrough.
         let keyboard_as_midi_enabled = self.computer_keys.keyboard_as_midi_enabled;
