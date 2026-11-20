@@ -259,6 +259,7 @@ pub(super) fn draw_effect_editor_window(
                     &mut embedded_gui,
                     &mut gui_hidden_since,
                     any_gui_destroyed_at,
+                    true, // route_drops
                     viewport_id,
                     &slot.display_name,
                     |ui| {
@@ -331,6 +332,8 @@ pub(super) fn draw_effect_editor_window(
                         }
                     },
                 );
+                bar.dropped_files
+                    .extend(take_relayed_drops(&mut embedded_gui));
                 // Keys grabbed by the embedded GUI arrive on its own X11 event
                 // queue (drained by `pump()`), never via `ctx.input`. With its
                 // keys to the DAW the letters play notes, which the caller sends

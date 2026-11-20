@@ -556,6 +556,7 @@ fn draw_instrument_window(
                             embedded_gui,
                             gui_hidden_since,
                             any_gui_destroyed_at,
+                            true, // route_drops
                             viewport_id,
                             &slot_label,
                             |ui| {
@@ -595,6 +596,7 @@ fn draw_instrument_window(
                                 )
                             },
                         );
+                        bar.dropped_files.extend(take_relayed_drops(embedded_gui));
                     }
                     InstrumentSlot::Empty => {
                         ui.weak("No instrument loaded.");

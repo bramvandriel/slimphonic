@@ -901,6 +901,7 @@ fn draw_window_frame(
                 &mut embedded,
                 &mut hidden_since,
                 destroyed_at,
+                false, // route_drops: a dropped file:// would navigate the page
                 "online_libraries",
                 "Online libraries",
                 |ui| {

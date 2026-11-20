@@ -302,7 +302,6 @@ struct Drag {
     source: u32,
     /// min(the source's version, 5): the version the whole drag speaks.
     version: u32,
-    more_types: bool,
     types: Vec<u32>,
     nodes: Vec<WindowNode>,
     /// The plugin window the drag is forwarded to, and its version, once entered.
@@ -366,7 +365,6 @@ impl Relay {
         self.drag = Some(Drag {
             source: enter.source,
             version: enter.version.min(XDND_VERSION),
-            more_types: enter.more_types,
             types: enter
                 .types
                 .into_iter()

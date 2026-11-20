@@ -95,7 +95,10 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   line). The load also hands over what the app would otherwise ask the
   concrete plugin type: `Instantiated::native_gui` (its main-thread
   half) and `Instantiated::facts` (`PluginFacts`: readouts, sidechain and
-  note port, file loading (`loads_files`: `clap.preset-load`, reached by a file dropped on the
+  note port, file loading (three routes bring a file to the plugin: egui's own drop on the wrapper, which the
+  wrapper's checks handle; the XDND relay (`embedded_gui/xdnd_io.rs`) for a drop on the docked native GUI, which
+  reaches an XDND-aware plugin itself or, over the bar or a plugin with no XDND, joins the egui path; and the
+  Generic tab's "Load preset file..."; `loads_files`: `clap.preset-load`, reached by a file dropped on the
   plugin's window through `NativeGui::loads_files`/`load_file` and `plugin_file_drop`; a file is
   offered only when a provider of the plugin's CLAP preset discovery declares its extension and
   names this plugin in the file, else `FileLoad::NotOffered` with the reason; the factory is

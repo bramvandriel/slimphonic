@@ -297,6 +297,7 @@ impl eframe::App for LiveApp {
                     embedded,
                     &mut None,
                     None,
+                    true,
                     "live",
                     "Vital",
                     |ui| {
@@ -1163,6 +1164,7 @@ fn wrapper_sizes_live() {
                         embedded,
                         &mut None,
                         None,
+                        true,
                         "sizes",
                         &label,
                         |ui| {

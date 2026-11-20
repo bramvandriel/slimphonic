@@ -172,6 +172,20 @@ impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {
 /// timers' full rate for a window nobody sees.
 const HIDDEN_GUI_SERVICE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// How often a frame runs while a relayed file drag is in progress.
+const DROP_RELAY_TICK: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The files the XDND relay took from drops on this wrapper's docked GUI since the last frame,
+/// to join the egui-dropped ones (`WrapperBarOutcome::dropped_files`).
+pub(in crate::ui) fn take_relayed_drops(
+    embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
+) -> Vec<std::path::PathBuf> {
+    embedded_gui
+        .as_mut()
+        .map(|win| win.take_dropped_files())
+        .unwrap_or_default()
+}
+
 /// How soon the next frame comes while a companion window is still
 /// looking for its wrapper to dock into.
 const DOCK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
@@ -248,6 +262,7 @@ pub(in crate::ui) fn draw_native_gui_or_fallback(
     embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
     gui_hidden_since: &mut Option<f64>,
     any_gui_destroyed_at: Option<f64>,
+    route_drops: bool,
     overflow_hint_salt: impl std::hash::Hash,
     slot_label: &str,
     draw_fallback: impl FnOnce(&mut egui::Ui),
@@ -358,6 +373,10 @@ pub(in crate::ui) fn draw_native_gui_or_fallback(
         // the ReparentNotify; mapping a frame after a re-dock lets it, so the
         // map isn't lost.
         let just_redocked = docked && !was_docked;
+        // Files dragged from the file manager reach the docked plugin GUI through the XDND
+        // relay (`take_relayed_drops` collects what it took itself); a web page must not get
+        // them (it would navigate to the file), so its caller says no.
+        win.route_os_drops_to_plugin(route_drops && docked && win.plugin_parented());
         // The wrapper, or the plugin's own window inside it, has the keys.
         let focused = ctx.input(|i| i.focused) || win.has_input_focus();
         gui.gui_set_focus(focused);
@@ -423,6 +442,10 @@ pub(in crate::ui) fn draw_native_gui_or_fallback(
         if win.docking() {
             // `try_dock` retries once per frame.
             schedule_native_gui_service(ctx, Some(DOCK_RETRY_INTERVAL), DOCK_RETRY_INTERVAL);
+        }
+        if win.drop_relay_active() {
+            // A relayed drag's timeout needs a frame without any input.
+            schedule_native_gui_service(ctx, Some(DROP_RELAY_TICK), DROP_RELAY_TICK);
         }
     } else {
         draw_fallback(ui);

@@ -59,7 +59,9 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/test_probe_tests.rs` | Test-only: the `slimphonic_test_probe` plugin hosted through the real path (port counts, param metadata, gestures). |
 | `clap_host/vital_tests.rs` | Test-only, live (needs `~/.clap/Vital.clap`, else skips): headless Vital lifecycle and state tests. |
 | `embedded_gui.rs` | Embeds a plugin's native GUI (CLAP or VST3) in a borderless X11 companion window; `wrapper_app_id`, `wm_class_is`. |
-| `embedded_gui/xdnd_relay.rs` | The pure XDND relay for files dropped on a docked plugin window (Linux): `pick_target`, the `Incoming`/`Outgoing` message model, the `Relay` state machine, `parse_uri_list`; no X calls (the I/O layer is `EmbeddedPluginGui`'s, `plans/20261117.PluginFileDrops.md` section 2). |
+| `embedded_gui/xdnd_relay.rs` | The pure XDND relay for files dropped on a docked plugin window (Linux): `pick_target`, the `Incoming`/`Outgoing` message model, the `Relay` state machine, `parse_uri_list`; no X calls (`xdnd_io.rs` makes them, `plans/20261117.PluginFileDrops.md` section 2). |
+| `embedded_gui/xdnd_io.rs` | The relay's X calls on `EmbeddedPluginGui`'s connection: the relay window R (InputOnly, never mapped, created at the first route), `XdndProxy = R` on the wrapper window W (`route`, `proxy_steps`), ClientMessage and SelectionNotify in, `Outgoing` executed (`send_event`, the window-tree snapshot, `XdndTypeList`, `convert_selection`), the plain-data helpers (`message_parts`, `outgoing_event`, `aware_version`, `type_list_of`, `selection_of`); fails closed (`fail`: proxy off W, relay off for that window for good); `SLIMPHONIC_XDND_RELAY=0` turns it off. |
+| `embedded_gui/xdnd_io_tests.rs` | Test-only: the I/O glue without a display (message mapping, property decoding, proxy bookkeeping, the switch, the wrappers' call sites); the X calls themselves have no test. |
 | `embedded_gui/xdnd_relay_tests.rs` | Test-only: window picking, message parsing and rewriting, the relay as input -> output sequences, the uri-list table. |
 | `plugin_gui.rs` | `NativeGui`: the format-agnostic native-GUI trait that `ClapMainThread` and `Vst3Gui` implement, plus restart and text caches. |
 | `crates/clap_abi/` | The raw CLAP C ABI: every `#[repr(C)]` struct and vtable, extension ids and event types, from the 1.2.10 headers. |
@@ -86,7 +88,16 @@ parameter sync, the shared modules, diagnosing a segfault) is in
   via `with_app_id`; a title can't work, winit's X11 `title()` is
   always empty). Docked, the wrapper's visibility alone shows and
   hides the GUI, whatever has focus; a failed dock is logged and
-  floats. `SLIMPHONIC_GUI_DEBUG=1` logs every dock/map/unmap; the
+  floats. Files dragged from the file manager onto the docked GUI: winit marks W `XdndAware`
+  and never reads the position, so while the wrapper shows a Native tab docked, the draw sets
+  `EmbeddedPluginGui::route_os_drops_to_plugin(true)` (`route_drops`: true from the instrument
+  and effect wrappers, false from the Online libraries, whose page would navigate to the file):
+  `XdndProxy = R` on W, and `xdnd_io` relays each drag to the XDND-aware window under the
+  pointer or, over the bar or a plugin without XDND, takes the `text/uri-list` itself
+  (`take_dropped_files`, merged by the wrapper into the files an egui drop brings). `hide()` and
+  `Drop` clear the proxy; any X error or odd reply clears it and keeps it off for that window;
+  `SLIMPHONIC_XDND_RELAY=0` never sets it; `SLIMPHONIC_GUI_DEBUG=1` logs every step (`xdnd:`
+  lines). `SLIMPHONIC_GUI_DEBUG=1` logs every dock/map/unmap; the
   `#[ignore]`d `native_gui_live_docks_and_stays_visible` test checks it all with Vital on the
   real display — see that module's doc comment; an open GUI gets a
   frame only when its timers are due, `NativeGui::pump` returning the

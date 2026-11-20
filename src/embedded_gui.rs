@@ -243,9 +243,13 @@ impl KeyRouter {
     }
 }
 
-// The pure XDND relay; `EmbeddedPluginGui` drives it once wired.
+// The XDND relay for files dropped on a docked plugin window: the pure logic, and the X calls
+// `EmbeddedPluginGui` makes through it.
 #[cfg(target_os = "linux")]
-#[allow(dead_code)] // wired in the next unit
+mod xdnd_io;
+#[cfg(all(test, target_os = "linux"))]
+mod xdnd_io_tests;
+#[cfg(target_os = "linux")]
 mod xdnd_relay;
 #[cfg(all(test, target_os = "linux"))]
 mod xdnd_relay_tests;
@@ -464,6 +468,11 @@ mod linux {
         xembed: Option<XEmbed>,
         /// When `xembed_set_active` last looked for the plug without finding it.
         xembed_looked_at: Option<std::time::Instant>,
+        /// The XDND relay for files dropped on the docked plugin window, created the first time
+        /// a route is asked for (`route_os_drops_to_plugin`); never for a window that is not
+        /// docked, nor when `create` failed (`xdnd_unavailable`).
+        xdnd: Option<super::xdnd_io::XdndIo>,
+        xdnd_unavailable: bool,
     }
 
     /// A GTK plug docked in the companion (the Online libraries' web child) and what it
@@ -586,6 +595,8 @@ mod linux {
                 wake_viewport: Default::default(),
                 xembed: None,
                 xembed_looked_at: None,
+                xdnd: None,
+                xdnd_unavailable: false,
             };
             // A plugin's default until its wrapper says otherwise: keys to
             // the DAW, no notes playing.
@@ -824,6 +835,43 @@ mod linux {
             true
         }
 
+        /// Sends the files dragged from the file manager onto this window's docked plugin GUI to
+        /// the plugin through an XDND relay (`xdnd_io`), or, off, leaves them to winit and the
+        /// egui drop path. On needs the window docked and `SLIMPHONIC_XDND_RELAY` not off; any X
+        /// error turns it off for good. Idempotent, so it may be called every frame; never
+        /// writes a property on a window that is not ours.
+        pub fn route_os_drops_to_plugin(&mut self, on: bool) {
+            let wanted = self
+                .docked_in
+                .filter(|_| on && super::xdnd_io::relay_enabled());
+            if wanted.is_some() && self.xdnd.is_none() && !self.xdnd_unavailable {
+                match super::xdnd_io::XdndIo::create(&self.conn, self.root, self.win_id) {
+                    Ok(io) => self.xdnd = Some(io),
+                    Err(e) => {
+                        gui_debug!("xdnd: no relay for companion {:#x}: {e}", self.win_id);
+                        self.xdnd_unavailable = true;
+                    }
+                }
+            }
+            if let Some(io) = self.xdnd.as_mut() {
+                io.route(&self.conn, wanted);
+            }
+        }
+
+        /// The files the relay took from a drop on the bar or on a plugin without XDND, since
+        /// the last call; the wrapper handles them like an egui file drop.
+        pub fn take_dropped_files(&mut self) -> Vec<std::path::PathBuf> {
+            self.xdnd
+                .as_mut()
+                .map(|io| io.take_paths())
+                .unwrap_or_default()
+        }
+
+        /// A drag is being relayed: frames must keep coming so its timeout can fire.
+        pub fn drop_relay_active(&self) -> bool {
+            self.xdnd.as_ref().is_some_and(|io| io.is_active())
+        }
+
         /// Not docked yet, with `try_dock` attempts left.
         pub fn docking(&self) -> bool {
             self.docked_in.is_none() && self.dock_attempts < MAX_DOCK_ATTEMPTS
@@ -838,6 +886,8 @@ mod linux {
                 return;
             }
             gui_debug!("companion {:#x}: unmap (wrapper hidden)", self.win_id);
+            // The proxy names the wrapper this window is docked in: off before it is left.
+            self.route_os_drops_to_plugin(false);
             let _ = self.conn.unmap_window(self.win_id);
             // Undocked while hidden: an effect wrapper's viewport closes on
             // hide, and destroying it would take the companion and the
@@ -950,6 +1000,11 @@ mod linux {
         /// releases, kept for `route_keys`, and an XEmbed plug's focus request.
         pub fn pump(&mut self) {
             while let Ok(Some(event)) = self.conn.poll_for_event() {
+                if let Some(io) = self.xdnd.as_mut() {
+                    if io.event(&self.conn, &event) {
+                        continue;
+                    }
+                }
                 let (ev, pressed) = match event {
                     Event::KeyPress(ev) => (ev, true),
                     Event::KeyRelease(ev) => (ev, false),
@@ -979,6 +1034,9 @@ mod linux {
                         modifiers: modifiers_of(ev.state),
                     });
                 }
+            }
+            if let Some(io) = self.xdnd.as_mut() {
+                io.tick(&self.conn);
             }
             if let Some(waker) = self.waker.as_mut() {
                 if waker.rearm() == crate::fd_waker::Rearm::BackedOff {
@@ -1021,6 +1079,9 @@ mod linux {
 
     impl Drop for EmbeddedPluginGui {
         fn drop(&mut self) {
+            if let Some(io) = self.xdnd.as_mut() {
+                io.destroy(&self.conn);
+            }
             let _ = self.conn.destroy_window(self.win_id);
             let _ = self.conn.flush();
         }
@@ -1170,6 +1231,13 @@ impl EmbeddedPluginGui {
     pub fn pump(&mut self) {}
     pub fn set_key_grab(&mut self, _grab: KeyGrab) {}
     pub fn xembed_set_active(&mut self, _active: bool) {}
+    pub fn route_os_drops_to_plugin(&mut self, _on: bool) {}
+    pub fn take_dropped_files(&mut self) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+    pub fn drop_relay_active(&self) -> bool {
+        false
+    }
     pub fn route_keys(&mut self, _offer: impl FnMut(GrabbedKey) -> bool) -> RoutedKeys {
         RoutedKeys::default()
     }

@@ -3,7 +3,8 @@
 //!
 //! Named for what they turn on, on unless set to an off spelling (`read`):
 //! `SLIMPHONIC_JACK_AUTO_RECONNECT`, `SLIMPHONIC_REALTIME`, `SLIMPHONIC_INHIBIT`,
-//! `SLIMPHONIC_SUPERVISOR`.
+//! `SLIMPHONIC_SUPERVISOR`, `SLIMPHONIC_XDND_RELAY` (files dropped on a docked plugin window
+//! reach the plugin through the XDND relay; `0` gives winit's own handling back).
 //!
 //! Off unless set to an on spelling (`read_off_by_default`): `SLIMPHONIC_SMOKE`, the debug
 //! switches `SLIMPHONIC_PLUGIN_DEBUG`, `SLIMPHONIC_LATENCY_DEBUG`, `SLIMPHONIC_GUI_DEBUG`,
