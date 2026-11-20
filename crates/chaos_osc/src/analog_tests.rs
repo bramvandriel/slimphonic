@@ -18,6 +18,18 @@ const ALL_WAVES: [BasicWave; 5] = [
 /// `n` stereo samples of one analog copy at `hz`, Chaos `chaos`, its phase
 /// advanced as the synth does (times the copy's rate).
 fn render(wave: BasicWave, chaos: f64, hz: f64, n: usize, seed: u64) -> (Vec<f32>, Vec<f32>) {
+    let (l, r, _) = render_phased(wave, chaos, hz, n, seed);
+    (l, r)
+}
+
+/// [`render`] plus the phase each sample was played at.
+fn render_phased(
+    wave: BasicWave,
+    chaos: f64,
+    hz: f64,
+    n: usize,
+    seed: u64,
+) -> (Vec<f32>, Vec<f32>, Vec<f64>) {
     let set = AnalogSettings::new(chaos, FS);
     let mut osc = AnalogOsc::start(seed);
     let mut temp_draws = Draws::new(seed ^ 1);
@@ -25,14 +37,16 @@ fn render(wave: BasicWave, chaos: f64, hz: f64, n: usize, seed: u64) -> (Vec<f32
     let dt = hz / FS;
     let mut phase = 0.0;
     let (mut l, mut r) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    let mut phases = Vec::with_capacity(n);
     for _ in 0..n {
         let t = AnalogOsc::temperature(&mut temp, &mut temp_draws, &set);
         let (a, b) = osc.sample(wave, phase, dt, &set, t);
+        phases.push(phase);
         phase += dt * osc.rate();
         l.push(a);
         r.push(b);
     }
-    (l, r)
+    (l, r, phases)
 }
 
 #[test]
@@ -83,9 +97,11 @@ fn every_waveform_is_bounded_without_dc_and_repeatable() {
                 let (l, r) = render(wave, chaos, hz, n, 42);
                 assert_eq!((l.clone(), r.clone()), render(wave, chaos, hz, n, 42));
                 for (ch, x) in [("L", &l), ("R", &r)] {
+                    // 2.5: a low note at high Chaos sags past the clean peak, on the
+                    // Saw-Block's own offset of -0.4.
                     let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
                     assert!(
-                        peak.is_finite() && peak < 2.0,
+                        peak.is_finite() && peak < 2.5,
                         "{wave:?} {chaos} {hz} {ch}: {peak}"
                     );
                     let mean = x.iter().map(|&v| v as f64).sum::<f64>() / n as f64;
@@ -216,5 +232,75 @@ fn a_little_chaos_does_not_shift_a_playing_sine_s_phase() {
         }
         let db = 10.0 * (diff / power).log10();
         assert!(db < -40.0, "seed {seed}: {db:.1} dB from the clean sine");
+    }
+}
+
+fn mean(x: &[f32]) -> f64 {
+    x.iter().map(|&v| v as f64).sum::<f64>() / x.len() as f64
+}
+
+/// Whole cycles of the Saw-Block at 250 Hz (192 samples each), the first
+/// `skip` cycles dropped.
+const SB_HZ: f64 = 250.0;
+const SB_CYCLE: usize = 192;
+
+/// The tilt takes the AC part of the Saw-Block only: its own offset stays
+/// where the clean wave has it, at every Chaos.
+#[test]
+fn the_analog_saw_block_keeps_the_clean_waves_mean() {
+    for chaos in [0.01, 0.05, 0.5, 1.0] {
+        let (l, r) = render(BasicWave::SawBlock, chaos, SB_HZ, 100 * SB_CYCLE, 7);
+        for x in [&l, &r] {
+            let m = mean(&x[20 * SB_CYCLE..]);
+            assert!(
+                (m - SAW_BLOCK_MEAN).abs() < 0.01,
+                "chaos {chaos}: mean {m}, clean {SAW_BLOCK_MEAN}"
+            );
+        }
+    }
+    let n = 1000 * SB_CYCLE;
+    let clean: Vec<f32> = (0..n)
+        .map(|i| waveform_sample(BasicWave::SawBlock, i as f64 / SB_CYCLE as f64, 0.005))
+        .collect();
+    assert!((mean(&clean) - SAW_BLOCK_MEAN).abs() < 1e-3);
+}
+
+/// The RMS distance from the clean wave rises with the knob, and a little
+/// Chaos is a little change (it was 0.365 at 0.05 against 0.47 at 0.5).
+#[test]
+fn the_saw_block_deforms_in_proportion_to_chaos() {
+    let rms_diff = |chaos: f64| {
+        let (l, _, phases) = render_phased(BasicWave::SawBlock, chaos, SB_HZ, 100 * SB_CYCLE, 7);
+        let from = 20 * SB_CYCLE;
+        let sum: f64 = (from..l.len())
+            .map(|i| {
+                let clean = waveform_sample(BasicWave::SawBlock, phases[i], SB_HZ / FS) as f64;
+                (l[i] as f64 - clean).powi(2)
+            })
+            .sum();
+        (sum / (l.len() - from) as f64).sqrt()
+    };
+    let levels: Vec<f64> = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0]
+        .iter()
+        .map(|&c| rms_diff(c))
+        .collect();
+    eprintln!("saw-block rms diff at .01 .02 .05 .1 .2 .5 1: {levels:.3?}");
+    assert!(levels.windows(2).all(|w| w[0] < w[1]), "{levels:?}");
+    assert!(levels[2] < 0.25 * levels[5], "{levels:?}");
+}
+
+/// A note starts on the wave's own offset: no bump in its first 5 ms (two
+/// whole cycles at 250 Hz, the first whole number of cycles past 5 ms).
+#[test]
+fn a_saw_block_note_starts_without_a_dc_step() {
+    let (l, r) = render(BasicWave::SawBlock, 0.5, SB_HZ, 100 * SB_CYCLE, 7);
+    let head = 2 * SB_CYCLE;
+    for x in [&l, &r] {
+        let steady = mean(&x[20 * SB_CYCLE..]);
+        let first = mean(&x[..head]);
+        assert!(
+            (first - steady).abs() < 0.05,
+            "head {first}, steady {steady}"
+        );
     }
 }

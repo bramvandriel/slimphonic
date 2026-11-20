@@ -30,6 +30,17 @@ pub enum BasicWave {
     Noise,
 }
 
+/// The Saw-Block's shape: the rise ends this far into the cycle (in the
+/// coordinate shifted so phase 0 is the zero crossing), the plateau there.
+pub(crate) const SAW_BLOCK_RISE_END: f64 = 0.4;
+pub(crate) const SAW_BLOCK_PLATEAU_END: f64 = 0.5;
+pub(crate) const SAW_BLOCK_ZERO_CROSS: f64 = SAW_BLOCK_RISE_END * 0.5;
+/// The clean Saw-Block's exact mean: the rise averages 0, the plateau adds
+/// +1 for its width and the rest of the cycle -1. The analog model's tilt
+/// keeps it, so Chaos never moves the wave's offset.
+pub(crate) const SAW_BLOCK_MEAN: f64 =
+    (SAW_BLOCK_PLATEAU_END - SAW_BLOCK_RISE_END) - (1.0 - SAW_BLOCK_PLATEAU_END);
+
 /// `x.floor()` without the libm call baseline x86-64 makes for it (SSE2
 /// has no rounding instruction): a truncating conversion, one less for a
 /// negative non-integer. Equal to `floor` for every input: from 2^52 up
@@ -172,18 +183,15 @@ pub fn waveform_sample(waveform: BasicWave, phase: f64, dt: f64) -> f32 {
             // ramp. Only the block's drop is a real step; the
             // rise-to-plateau corner is a gentle slope change and left
             // uncorrected.
-            const RISE_END: f64 = 0.4;
-            const PLATEAU_END: f64 = 0.5;
-            const ZERO_CROSS: f64 = RISE_END * 0.5;
-            let q = wrap_once(p + ZERO_CROSS);
-            let mut v = if q < RISE_END {
-                -1.0 + 2.0 * (q / RISE_END)
-            } else if q < PLATEAU_END {
+            let q = wrap_once(p + SAW_BLOCK_ZERO_CROSS);
+            let mut v = if q < SAW_BLOCK_RISE_END {
+                -1.0 + 2.0 * (q / SAW_BLOCK_RISE_END)
+            } else if q < SAW_BLOCK_PLATEAU_END {
                 1.0
             } else {
                 -1.0
             };
-            v -= poly_blep(wrap_once(q - PLATEAU_END + 1.0), dt);
+            v -= poly_blep(wrap_once(q - SAW_BLOCK_PLATEAU_END + 1.0), dt);
             v as f32
         }
         // White noise hashed from the phase accumulator's bits: no RNG

@@ -198,9 +198,9 @@ impl StaticTrace {
     pub(super) fn basic(waveform: BasicWave, chaos: f32) -> Self {
         let mut values = [0.0; STATIC_POINTS];
         if chaos <= 0.0 {
-            // The clean waveform; a tiny phase step keeps the BLEP
-            // corrections to the edges.
-            const DT: f64 = 1e-4;
+            // The clean waveform at the same phase step as the Chaos
+            // picture, so the knob leaving 0 shows no step in the BLEPs.
+            const DT: f64 = 1.0 / (STATIC_POINTS - 1) as f64;
             let clean = AnalogSettings::new(0.0, FS);
             for (i, v) in values.iter_mut().enumerate() {
                 let phase = i as f64 / (STATIC_POINTS - 1) as f64;

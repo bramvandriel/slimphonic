@@ -45,7 +45,10 @@
   analog model per waveform (the sine an orbit read from two turned
   directions, Kepler-timed, precessing, with a moon; the saw's curved
   ramp and finite reset; the block's imprecise width and tilt; the
-  triangle's curved, unequal slopes; the saw-block both), plus per-note
+  triangle's curved, unequal slopes; the saw-block both; the tilt filters the wave's
+  AC part only, `y = HP(x - DC) + DC`, with `basic::SAW_BLOCK_MEAN` (-0.4, derived from the
+  clean shape's own constants) as the Saw-Block's DC, so Chaos never moves its offset or
+  gives a note a start bump), plus per-note
   slop, per-cycle jitter, shape drift with a voice-shared temperature,
   and a little width. `CALIBRATION` is the one table of numbers (a start
   and a max per feature, one straight line between). The sine's

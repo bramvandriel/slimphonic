@@ -42,6 +42,7 @@ use analog_character::{Draws, Drift, DriftRate, Feature};
 
 use crate::basic::{
     floor, poly_blamp, poly_blep, waveform_sample, wrap_once, wrap_phase, BasicWave,
+    SAW_BLOCK_MEAN, SAW_BLOCK_RISE_END,
 };
 
 /// Every number the analog character uses, by feature: off below `start`,
@@ -345,7 +346,7 @@ fn cycle_sample(wave: BasicWave, p: f64, dt: f64, s: &ShapeParams) -> f64 {
             v - (2.0 * w - 1.0)
         }
         BasicWave::SawBlock => {
-            const RISE_END: f64 = 0.4;
+            const RISE_END: f64 = SAW_BLOCK_RISE_END;
             let k = s.ramp_bend;
             let end = s.pulse_width.clamp(RISE_END + 2.0 * dt, 1.0 - 2.0 * dt);
             let q = wrap_once(p + 0.5 * RISE_END);
@@ -498,23 +499,32 @@ impl AnalogOsc {
                 } else {
                     cycle_sample(wave, wrap_phase(phase - delay), dt, &shape)
                 };
-                if matches!(wave, BasicWave::Block | BasicWave::SawBlock) {
-                    (self.tilt_step(0, l, set), self.tilt_step(1, r, set))
-                } else {
-                    (l, r)
+                match wave {
+                    BasicWave::Block => (
+                        self.tilt_step(0, l, 0.0, set),
+                        self.tilt_step(1, r, 0.0, set),
+                    ),
+                    BasicWave::SawBlock => (
+                        self.tilt_step(0, l, SAW_BLOCK_MEAN, set),
+                        self.tilt_step(1, r, SAW_BLOCK_MEAN, set),
+                    ),
+                    _ => (l, r),
                 }
             }
         };
         (l as f32, r as f32)
     }
 
-    /// The coupling capacitor: a one-pole high-pass, y = g·(y₋₁ + x − x₋₁).
+    /// The coupling capacitor: a one-pole high-pass, y = g·(y₋₁ + x − x₋₁),
+    /// on the wave's AC part only: `dc` is the clean wave's own offset, which
+    /// passes unchanged (a note starts at rest on it, with no bump).
     #[inline(always)]
-    fn tilt_step(&mut self, ch: usize, x: f64, set: &AnalogSettings) -> f64 {
+    fn tilt_step(&mut self, ch: usize, x: f64, dc: f64, set: &AnalogSettings) -> f64 {
         let (x1, y1) = self.tilt[ch];
+        let x = x - dc;
         let y = set.tilt_keep * (y1 + x - x1);
         self.tilt[ch] = (x, y);
-        y
+        y + dc
     }
 }
 
