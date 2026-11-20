@@ -124,9 +124,7 @@ fn list_dir(root: &Path) -> Vec<Version> {
 }
 
 /// `unused` (files in `samples/`) without the ones any version under `<project_dir>/versions`
-/// names, so Clean Up followed by Revert loses no sound. Only the plugins can read their state
-/// files, so a version's `project.json` and `plugins/` files are searched for each file's name
-/// instead: a false hit keeps a file, never loses one. `Err` holds the name of the first
+/// names, so Clean Up followed by Revert loses no sound. `Err` holds the name of the first
 /// version that could not be read (the caller then parks nothing).
 pub(crate) fn without_files_versions_name(
     project_dir: &Path,
@@ -134,41 +132,53 @@ pub(crate) fn without_files_versions_name(
 ) -> Result<Vec<PathBuf>, String> {
     let mut remaining = unused;
     for version in list_dir(&project_dir.join(VERSIONS_DIR)) {
-        let unreadable = || {
+        remaining = without_files_named_in(&version.path, remaining).map_err(|()| {
             version
                 .path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
-        };
-        let mut files = vec![version.path.join("project.json")];
-        match std::fs::read_dir(version.path.join("plugins")) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry.map_err(|_| unreadable())?;
-                    if entry.file_type().is_ok_and(|t| t.is_file()) {
-                        files.push(entry.path());
-                    }
+        })?;
+    }
+    Ok(remaining)
+}
+
+/// `remaining` without the files whose name the project-shaped `folder` (a version, an unsaved
+/// project's hidden folder) holds in its `project.json` or `plugins/` files. Only a plugin can
+/// read its state, so the files are searched for each name instead: a false hit keeps a file,
+/// never loses one. `Err` when any of them cannot be read or `project.json` is not JSON.
+pub(crate) fn without_files_named_in(
+    folder: &Path,
+    remaining: Vec<PathBuf>,
+) -> Result<Vec<PathBuf>, ()> {
+    let mut remaining = remaining;
+    let mut files = vec![folder.join("project.json")];
+    match std::fs::read_dir(folder.join("plugins")) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|_| ())?;
+                if entry.file_type().is_ok_and(|t| t.is_file()) {
+                    files.push(entry.path());
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(unreadable()),
         }
-        for (i, file) in files.iter().enumerate() {
-            let bytes = std::fs::read(file).map_err(|_| unreadable())?;
-            // The project file is JSON: a half-written one must not pass as "names nothing".
-            if i == 0 && serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
-                return Err(unreadable());
-            }
-            let text = String::from_utf8_lossy(&bytes);
-            remaining.retain(|path| {
-                let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
-                    return true;
-                };
-                let escaped = serde_json::to_string(&*name).unwrap_or_default();
-                !(text.contains(&*name) || text.contains(escaped.trim_matches('"')))
-            });
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(()),
+    }
+    for (i, file) in files.iter().enumerate() {
+        let bytes = std::fs::read(file).map_err(|_| ())?;
+        // A half-written project file must not pass as "names nothing".
+        if i == 0 && serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
+            return Err(());
         }
+        let text = String::from_utf8_lossy(&bytes);
+        remaining.retain(|path| {
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
+                return true;
+            };
+            let escaped = serde_json::to_string(&*name).unwrap_or_default();
+            !(text.contains(&*name) || text.contains(escaped.trim_matches('"')))
+        });
     }
     Ok(remaining)
 }

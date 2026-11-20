@@ -766,7 +766,7 @@ fn orphaned_unsaved_projects() -> Vec<RecentProject> {
 }
 
 /// How long an orphaned unsaved project is kept.
-const UNSAVED_KEEP_DAYS: u64 = 30;
+pub(crate) const UNSAVED_KEEP_DAYS: u64 = 30;
 
 /// Removes the unsaved folders whose `project.json` (or the folder itself, when there is
 /// none) is older than 30 days; returns how many.

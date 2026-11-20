@@ -2767,16 +2767,11 @@ impl SlimphonicApp {
         files.named_files()
     }
 
-    /// Moves every file under `samples/` no track, library clip or plugin state
-    /// references, and no kept version names, into `samples/.cleaned/`, as one undo step.
-    /// Returns the count; a version that cannot be read skips the whole run (`Err`, the
-    /// Status bar says so), since what it names is unknown.
-    pub(crate) fn cleanup_unused_samples(&mut self) -> Result<usize, String> {
-        let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
-            return Ok(0);
-        };
+    /// Every file the project in `dir` uses, canonicalized: what its plugin states name, each
+    /// instrument's sample and the sample library's clips.
+    pub(crate) fn files_in_use(&self, dir: &Path) -> std::collections::HashSet<PathBuf> {
         let mut keep = std::collections::HashSet::new();
-        for file in self.files_plugin_states_name(&dir) {
+        for file in self.files_plugin_states_name(dir) {
             if let Ok(c) = file.canonicalize() {
                 keep.insert(c);
             }
@@ -2798,6 +2793,18 @@ impl SlimphonicApp {
                 keep.insert(c);
             }
         }
+        keep
+    }
+
+    /// Moves every file under `samples/` no track, library clip or plugin state
+    /// references, and no kept version names, into `samples/.cleaned/`, as one undo step.
+    /// Returns the count; a version that cannot be read skips the whole run (`Err`, the
+    /// Status bar says so), since what it names is unknown.
+    pub(crate) fn cleanup_unused_samples(&mut self) -> Result<usize, String> {
+        let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
+            return Ok(0);
+        };
+        let keep = self.files_in_use(&dir);
         let unused = project::unused_samples(&dir, &keep);
         let unused = crate::app_versions::without_files_versions_name(&dir, unused)
             .map_err(|version| format!("Clean Up skipped: version {version} could not be read"))?;

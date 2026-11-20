@@ -1916,7 +1916,14 @@ be written never fails the save (stderr only).
 `data_housekeeping.rs`, from `on_exit` (only the window's process reaches it; a smoke run and
 tests skip it): `remove_retired_dirs(settings::data_dir())` deletes the folders named in
 `RETIRED_DATA_DIRS` (`web_sounds`), nothing it does not recognise; a symlink of that name is
-unlinked, never followed. One `[housekeeping]` stderr line says what went.
+unlinked, never followed. Then `prune_staged_downloads_on_exit`: files under the online
+libraries' `project-downloads/` older than `settings::UNSAVED_KEEP_DAYS` (30) that the open
+project (`files_in_use`, the set Clean Up keeps), its versions and every unsaved project's hidden
+folder (and their versions) do not name are removed by `prune_staged_downloads`, then the empty
+subfolders; a symlink is never followed or removed, a file with an unreadable or future time is
+kept, and a folder that cannot be read means nothing is pruned that run
+(`app_versions::without_files_named_in` does the searching: names, not a parse, as for Clean
+Up). One `[housekeeping]` stderr line says what went.
 
 ### The supervisor
 
