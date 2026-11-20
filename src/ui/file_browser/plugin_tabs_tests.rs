@@ -249,7 +249,7 @@ fn the_instruments_tab_draws_native_discovered_then_a_collapsed_hidden() {
             y_of(&texts, "Discovered"),
             y_of(&texts, "Hidden"),
         );
-        assert!(native < y_of(&texts, "Slim Test Synth"));
+        assert!(native < y_of(&texts, "Test Synth"));
         assert!(native < discovered && discovered < y_of(&texts, "Plain Synth"));
         assert!(
             y_of(&texts, "Plain Synth") < hidden,
@@ -287,7 +287,7 @@ fn the_effects_tab_puts_hidden_below_its_groups() {
         let texts = frame(&mut app, &ctx, Vec::new());
         let hidden = y_of(&texts, "Hidden");
         for shown in [
-            "Slim Test Delay",
+            "Test Delay",
             "Plain Fx",
             "Native",
             "Discovered",
@@ -333,7 +333,7 @@ fn the_effects_tab_lists_a_midi_effects_group_first() {
         let group = y_of(&texts, MIDI_EFFECTS_GROUP);
         let arp = y_of(&texts, "Arp Thing");
         assert!(group < arp, "{texts:?}");
-        for after in ["Native", "Discovered", "Slim Test Delay", "Plain Fx"] {
+        for after in ["Native", "Discovered", "Test Delay", "Plain Fx"] {
             assert!(arp < y_of(&texts, after), "{after} follows: {texts:?}");
         }
         // Its hover says where it goes.
@@ -381,7 +381,7 @@ fn a_double_click_on_a_midi_effect_appends_it_to_the_selected_tracks_midi_effect
             .remove(0);
         info.features.push("note-effect".into());
         let arp = AnyPluginInfo::from_arc(Arc::new(info));
-        let name = arp.name().to_string();
+        let name = arp.display_name().to_string();
         app.available_plugins = vec![arp];
         let idx = app.add_empty_instrument_track();
         app.select_track(idx);
@@ -419,7 +419,7 @@ fn a_double_click_on_a_midi_effect_adds_it_to_the_selected_groups_midi_chain() {
             .remove(0);
         info.features.push("note-effect".into());
         let arp = AnyPluginInfo::from_arc(Arc::new(info));
-        let name = arp.name().to_string();
+        let name = arp.display_name().to_string();
         app.available_plugins = vec![arp];
         app.left_tab = LeftTab::Effects;
         let group_of = |app: &mut SlimphonicApp, kind: Option<crate::InstrumentKind>| {
@@ -482,12 +482,12 @@ fn the_committed_arpeggiatore_is_listed_in_the_effects_tabs_midi_effects_group_o
         app.available_plugins.push(bundled_arpeggiatore());
         app.left_tab = LeftTab::Effects;
         let texts = frame(&mut app, &ctx, Vec::new());
-        let name = "Slim Arpeggiatore";
+        let name = "Arpeggiatore";
         let rows = texts.iter().filter(|(t, _)| is_text(t, name)).count();
         assert_eq!(rows, 1, "{texts:?}");
         let arp = y_of(&texts, name);
         assert!(y_of(&texts, MIDI_EFFECTS_GROUP) < arp, "{texts:?}");
-        for after in ["Native", "Slim Test Delay", "Plain Fx"] {
+        for after in ["Native", "Test Delay", "Plain Fx"] {
             assert!(arp < y_of(&texts, after), "{after} follows: {texts:?}");
         }
         app.left_tab = LeftTab::Instruments;
@@ -552,7 +552,7 @@ fn the_kind_menu_is_offered_on_third_party_rows_not_native_ones() {
         let ctx = crate::fonts::context();
         let mut app = app();
         app.left_tab = LeftTab::Instruments;
-        let native = open_menu(&mut app, &ctx, "Slim Test Synth");
+        let native = open_menu(&mut app, &ctx, "Test Synth");
         assert!(
             lists(&native, "Hide") && !lists(&native, "Kind"),
             "{native:?}"
@@ -755,7 +755,7 @@ fn the_row_menu_offers_hide_unhide_and_uninstall_and_no_links() {
         let ctx = crate::fonts::context();
         let mut app = app();
         app.left_tab = LeftTab::Instruments;
-        assert_eq!(menu_of(&mut app, &ctx, "Slim Test Synth"), ["Hide"]);
+        assert_eq!(menu_of(&mut app, &ctx, "Test Synth"), ["Hide"]);
         assert_eq!(
             menu_of(&mut app, &ctx, "Plain Synth"),
             ["Hide", "Uninstall"]
@@ -933,7 +933,8 @@ mod effects_grouping {
     fn y_of(texts: &[(String, egui::Rect)], needle: &str) -> f32 {
         texts
             .iter()
-            .find(|(t, _)| t.contains(needle))
+            // A row, not the group header of the same name: the row has its icon before it.
+            .find(|(t, _)| t.ends_with(&format!(" {needle}")))
             .unwrap_or_else(|| panic!("{needle} is not drawn: {texts:?}"))
             .1
             .min
@@ -960,19 +961,11 @@ mod effects_grouping {
         };
         // (group, its bundled effects), in the order the groups are listed.
         let expected: [(&str, &[&str]); 5] = [
-            ("Reverb", &["Slim Reverb"]),
-            ("Delay", &["Slim Delay"]),
-            ("EQ and filters", &["Slim Parametric EQ"]),
-            (
-                "Dynamics",
-                &[
-                    "Slim Compressor",
-                    "Slim Gate",
-                    "Slim Limiter",
-                    "Slim Wummsgeber",
-                ],
-            ),
-            ("Distortion", &["Slim Saturation"]),
+            ("Reverb", &["Reverb"]),
+            ("Delay", &["Delay"]),
+            ("EQ and filters", &["Parametric EQ"]),
+            ("Dynamics", &["Compressor", "Gate", "Limiter", "Wummsgeber"]),
+            ("Distortion", &["Saturation"]),
         ];
         for (i, (group, names)) in expected.iter().enumerate() {
             let top = header_y(group);
@@ -990,7 +983,7 @@ mod effects_grouping {
             .get_mut(LeftTab::Effects)
             .push_str("slim");
         let texts = frame(&mut app, &ctx, Vec::new());
-        assert!(lists(&texts, "Slim Reverb") && lists(&texts, "Slim Gate"));
+        assert!(lists(&texts, "Reverb") && lists(&texts, "Gate"));
         assert!(!lists(&texts, "Dynamics"), "flat under a query: {texts:?}");
     }
 
@@ -1151,7 +1144,7 @@ mod instrument_grouping {
             }
             // Native: the bundled instruments, flat, above Discovered.
             let native = y_of(&texts, "Native");
-            for name in ["Slim Luthier", "Slim Sampler", "Slim Drum Kit"] {
+            for name in ["Luthier", "Sampler", "Drum Kit"] {
                 let y = y_of(&texts, name);
                 assert!(native < y && y < discovered, "{name}: {texts:?}");
             }
@@ -1290,7 +1283,7 @@ mod instrument_grouping {
         with_temp_config_home(|| {
             let ctx = crate::fonts::context();
             let mut app = app();
-            let native = open_menu(&mut app, &ctx, "Slim Luthier");
+            let native = open_menu(&mut app, &ctx, "Luthier");
             assert!(
                 lists(&native, "Hide") && !lists(&native, "Category"),
                 "{native:?}"
@@ -2005,4 +1998,29 @@ mod plugin_tab {
             "the Instruments tab is untouched"
         );
     }
+}
+
+/// The Native group names our plugins without the "Slim " they declare; a third-party plugin
+/// that calls itself "Slim ..." keeps its whole name, and a search finds both spellings.
+#[test]
+fn the_native_group_shows_bundled_names_without_slim_and_search_finds_either_name() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.available_plugins.push(clap(
+            "Slim Spoof",
+            "org.c.spoof",
+            &["instrument"],
+            "/home/u/.clap/spoof.clap",
+        ));
+        app.left_tab = LeftTab::Instruments;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(lists(&texts, "Test Synth") && !lists(&texts, "Slim Test Synth"));
+        assert!(lists(&texts, "Slim Spoof"), "{texts:?}");
+        for query in ["slim", "Test Synth", "slim test"] {
+            *app.browser_filters.get_mut(LeftTab::Instruments) = query.to_string();
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(lists(&texts, "Test Synth"), "{query}: {texts:?}");
+        }
+    });
 }

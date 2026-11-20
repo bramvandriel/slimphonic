@@ -89,7 +89,7 @@ pub(crate) fn plugin_facts(
             .or_else(|| entry.and_then(|e| non_empty(of_entry(e))))
     };
     PluginFacts {
-        name: scanned_or_entry(|p| p.name(), |e| &e.name),
+        name: scanned_or_entry(|p| p.display_name(), |e| &e.name),
         format: spec.label,
         version: scanned.and_then(|p| non_empty(p.version())),
         licence,

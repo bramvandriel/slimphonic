@@ -689,14 +689,6 @@ impl SlimphonicApp {
         self.unique_name_excluding(base, None)
     }
 
-    /// Trims a leading "Slim " off a bundled plugin's declared name
-    /// before it becomes a track or slot label (it only ever truncated to
-    /// "Slim…"). Applied at those call sites only; the raw name is
-    /// kept everywhere else.
-    pub(crate) fn strip_slim_prefix(name: &str) -> &str {
-        name.strip_prefix("Slim ").unwrap_or(name)
-    }
-
     /// `unique_instrument_name`, but track `exclude_idx`'s current name
     /// never counts as a collision (renaming in place).
     pub(crate) fn unique_name_excluding(&self, base: &str, exclude_idx: Option<usize>) -> String {
@@ -731,6 +723,7 @@ impl SlimphonicApp {
         sample: Option<(&Path, &mut crate::load_safety::LoadWarnings)>,
         saved_state: Option<&SavedPluginState>,
     ) -> Option<bool> {
+        let display_name = source.shown_name(display_name);
         match self.try_load_instrument_onto_track(
             idx,
             source,
@@ -761,6 +754,7 @@ impl SlimphonicApp {
         sample: Option<(&Path, &mut crate::load_safety::LoadWarnings)>,
         saved_state: Option<&SavedPluginState>,
     ) -> Result<bool, String> {
+        let display_name = source.shown_name(display_name);
         if self.save.safe_mode {
             self.save.safe_mode_kept += 1;
             return Err(crate::missing_plugin::SAFE_MODE_ERROR.to_string());
@@ -1268,6 +1262,7 @@ impl SlimphonicApp {
         saved_state: Option<&SavedPluginState>,
         at: Option<usize>,
     ) -> Option<(Arc<effects::EffectSlot>, bool)> {
+        let display_name = source.shown_name(display_name);
         match self.try_load_effect(chain, source, display_name, saved_state, at) {
             Ok(loaded) => Some(loaded),
             Err(EffectLoadFailure::ChainFull) => None,
@@ -1289,6 +1284,7 @@ impl SlimphonicApp {
         saved_state: Option<&SavedPluginState>,
         at: Option<usize>,
     ) -> Result<(Arc<effects::EffectSlot>, bool), EffectLoadFailure> {
+        let display_name = source.shown_name(display_name);
         if chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
             self.status.warn(format!(
                 "Effect chain is full (max {}).",
@@ -1366,7 +1362,7 @@ impl SlimphonicApp {
         };
         // Instantiated here, outside any lock; a chain's `edit` only swaps.
         let slot = effects::EffectSlot::from_parts(
-            Self::strip_slim_prefix(display_name).to_string(),
+            source.shown_name(display_name).to_string(),
             source.clone(),
             loaded.controls,
             loaded.plugin,
@@ -1689,7 +1685,7 @@ impl SlimphonicApp {
                 // automation and links aimed at it find it.
                 let missing = MissingPlugin::failed(
                     &source,
-                    Self::strip_slim_prefix(&plugin.display_name),
+                    source.shown_name(&plugin.display_name),
                     crate::app_undo::RemovedEffect {
                         params: plugin.params.clone(),
                         state: saved_state,
@@ -1925,7 +1921,7 @@ impl SlimphonicApp {
         display_name: &str,
     ) -> (usize, bool) {
         self.push_app_undo();
-        let display_name = Self::strip_slim_prefix(display_name);
+        let display_name = source.shown_name(display_name);
         let name = self.unique_instrument_name(display_name);
         let idx = self.add_track_with_name(name);
         let loaded = self
@@ -1963,7 +1959,7 @@ impl SlimphonicApp {
         }
         self.push_app_undo();
         self.stash_outgoing_instrument_state(idx);
-        let display_name = Self::strip_slim_prefix(display_name);
+        let display_name = source.shown_name(display_name);
         let name = self.unique_instrument_name(display_name);
         if self
             .load_instrument_onto_track(idx, source, display_name, &[], None, None)

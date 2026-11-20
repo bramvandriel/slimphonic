@@ -126,10 +126,10 @@ pub(super) fn instrument_picker_ui(
     ui.set_min_width(160.0);
     for plugin in instruments {
         // not a pill: menu entry
-        if ui.button(plugin.name()).clicked() {
+        if ui.button(plugin.display_name()).clicked() {
             on_pick(PickedInstrument::Plugin {
                 source: plugin.source(),
-                name: plugin.name().to_string(),
+                name: plugin.display_name().to_string(),
             });
             ui.close();
         }

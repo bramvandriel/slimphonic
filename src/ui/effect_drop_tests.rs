@@ -1412,11 +1412,11 @@ fn each_blocks_plus_picker_lists_only_its_kind() {
             texts
         };
         let texts = listed(&mut app, midi.left_center() + egui::vec2(20.0, 0.0));
-        assert!(texts.iter().any(|t| t == "Slim Delay"), "{texts:?}");
-        assert!(!texts.iter().any(|t| t == "Slim Gate"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Delay"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Gate"), "{texts:?}");
         let texts = listed(&mut app, audio.left_center() + egui::vec2(20.0, 0.0));
-        assert!(texts.iter().any(|t| t == "Slim Gate"), "{texts:?}");
-        assert!(!texts.iter().any(|t| t == "Slim Delay"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Gate"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Delay"), "{texts:?}");
     });
 }
 

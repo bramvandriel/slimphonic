@@ -290,7 +290,7 @@ impl SlimphonicApp {
                                     ui.weak("No plugins found.");
                                 }
                                 for plugin in &plugins {
-                                    if ui.selectable_label(false, plugin.name()).clicked() {
+                                    if ui.selectable_label(false, plugin.display_name()).clicked() {
                                         picked = Some(plugin.clone());
                                     }
                                 }
@@ -318,7 +318,7 @@ impl SlimphonicApp {
                 egui::Window::new(format!(
                     "Replace {} with {}?",
                     missing.display_name,
-                    plugin.name()
+                    plugin.display_name()
                 ))
                 .id(egui::Id::new("replace_missing_plugin_confirm"))
                 .order(crate::ui::widgets::DIALOG_ORDER)

@@ -839,7 +839,7 @@ pub(super) fn draw_effect_chain_ui(
                         } else {
                             for plugin in available_effects {
                                 // not a pill: menu entry
-                                if ui.button(plugin.name()).clicked() {
+                                if ui.button(plugin.display_name()).clicked() {
                                     result = Some((plugin.clone(), None));
                                 }
                             }

@@ -443,7 +443,7 @@ impl SlimphonicApp {
         }
         let owner = target.owner();
         let source = plugin.source();
-        let name = Self::strip_slim_prefix(plugin.name()).to_string();
+        let name = plugin.display_name().to_string();
         self.push_app_undo();
         let loaded: Result<(), String> = match target {
             MissingTarget::Instrument(track_id) => {

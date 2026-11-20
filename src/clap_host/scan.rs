@@ -139,7 +139,7 @@ impl ClapPluginInfo {
     /// features as words) and the descriptor's description. The row adds the drag hint for
     /// the kind it is listed as.
     pub fn hover_text(&self) -> String {
-        let mut text = self.name.clone();
+        let mut text = self.display_name().to_string();
         let who: Vec<&str> = [self.vendor.as_str(), self.version.as_str()]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -388,7 +388,8 @@ pub(crate) fn scan_libraries(
     let mut seen_ids = std::collections::HashSet::new();
     scan.plugins
         .retain(|p| seen_ids.insert(p.plugin_id.clone()));
-    scan.plugins.sort_by_key(|a| a.name.to_lowercase());
+    scan.plugins
+        .sort_by_key(|a| a.display_name().to_lowercase());
     scan
 }
 

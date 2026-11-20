@@ -245,19 +245,15 @@ pub(crate) fn bus_and_sample_tracks_get_distinct_names_from_each_other() {
 }
 
 #[test]
-pub(crate) fn strip_slim_prefix_trims_only_a_leading_slimphonic() {
-    assert_eq!(
-        SlimphonicApp::strip_slim_prefix("Slim Parametric EQ"),
-        "Parametric EQ"
-    );
-    assert_eq!(SlimphonicApp::strip_slim_prefix("Slim Delay"), "Delay");
-    // Third-party names are untouched.
-    assert_eq!(SlimphonicApp::strip_slim_prefix("Surge XT"), "Surge XT");
+pub(crate) fn a_bundled_plugin_is_shown_without_slim_and_any_other_keeps_its_name() {
+    use crate::plugin_source::shown_name;
+    assert_eq!(shown_name("Slim Parametric EQ", true), "Parametric EQ");
+    assert_eq!(shown_name("Slim Delay", true), "Delay");
+    assert_eq!(shown_name("Surge XT", true), "Surge XT");
+    // A third-party plugin that happens to be named "Slim ..." is not ours.
+    assert_eq!(shown_name("Slim Something", false), "Slim Something");
     // Only with the separating space.
-    assert_eq!(
-        SlimphonicApp::strip_slim_prefix("SlimSomething"),
-        "SlimSomething"
-    );
+    assert_eq!(shown_name("SlimSomething", true), "SlimSomething");
 }
 
 #[test]
@@ -792,4 +788,33 @@ pub(crate) fn loading_the_same_instrument_twice_postfixes_rather_than_prefixes()
         app.tracks[idx_b].name.starts_with(&app.tracks[idx_a].name),
         "expected the second instance's name to extend the first's, e.g. 'Sampler 2'"
     );
+}
+
+#[test]
+fn a_bundled_plugin_loads_under_its_shown_name_as_effect_and_as_instrument() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let path = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+        let delay = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled plugin scans")
+            .remove(0);
+        let declared = delay.name.clone();
+        assert_eq!(
+            declared, "Slim Delay",
+            "the declared name stays for finding it"
+        );
+        let idx = app.add_empty_instrument_track();
+        app.select_track(idx);
+        let info = AnyPluginInfo::from_arc(Arc::new(delay));
+        app.add_effect_to_current_chain(&info);
+        let chain = app.tracks[idx].track.effects.snapshot();
+        assert_eq!(chain[0].display_name, "Delay");
+        let (at, loaded) = app.add_plugin_track(&info.source(), "Slim Delay");
+        assert!(loaded);
+        let InstrumentSlot::Plugin(handle) = &app.tracks[at].slot else {
+            panic!("an instrument slot");
+        };
+        assert_eq!(handle.display_name, "Delay");
+        assert_eq!(app.tracks[at].name, "Delay");
+    });
 }

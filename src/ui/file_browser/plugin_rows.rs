@@ -123,7 +123,7 @@ pub(super) fn plugin_row_ui(
     let response = selectable_row(ui, selected, active, |ui| {
         truncating_label(
             ui,
-            format!("{icon} {}", plugin.name()),
+            format!("{icon} {}", plugin.display_name()),
             egui::Sense::click_and_drag(),
         )
         .on_hover_text(plugin_row_hover(plugin, kind, hidden_by))
@@ -298,6 +298,20 @@ fn kind_menu_label(kind: HostedKind) -> &'static str {
     }
 }
 
+/// `filter_and_rank` for plugins: listed and ranked by the displayed name ("Sampler"), found
+/// by it or by the declared one ("Slim Sampler").
+fn filter_plugins<'a>(plugins: &'a [AnyPluginInfo], filter: &str) -> Vec<&'a AnyPluginInfo> {
+    if !search_active(filter) {
+        return plugins.iter().collect();
+    }
+    rank_matches(
+        plugins,
+        &filter.to_lowercase(),
+        |p| std::borrow::Cow::Owned(format!("{} {}", p.display_name(), p.name()).to_lowercase()),
+        |p| p.display_name(),
+    )
+}
+
 /// The "Hidden" section: one flat list under a header that
 /// is collapsed by default, the hidden plugins and then the files the scan could not load.
 /// While a query is typed the header is a plain label instead (a collapsed one would hide
@@ -310,7 +324,7 @@ pub(super) fn draw_hidden_section(
     filter: &str,
     cx: &mut PluginListCtx<'_, '_>,
 ) {
-    let shown: Vec<AnyPluginInfo> = filter_and_rank(hidden.plugins, filter, |p| p.name())
+    let shown: Vec<AnyPluginInfo> = filter_plugins(hidden.plugins, filter)
         .into_iter()
         .cloned()
         .collect();
@@ -344,7 +358,7 @@ pub(super) struct HiddenRows<'a> {
 impl HiddenRows<'_> {
     /// Nothing in "Hidden" matches `filter`.
     fn is_empty_for(&self, filter: &str) -> bool {
-        filter_and_rank(self.plugins, filter, |p| p.name()).is_empty()
+        filter_plugins(self.plugins, filter).is_empty()
             && filter_and_rank(self.unloadable, filter, |p| &p.name).is_empty()
     }
 }
@@ -454,11 +468,10 @@ pub(super) fn draw_plugin_tree(
         .show(ui, |ui| {
             let mut any = false;
             for section in sections {
-                let shown: Vec<AnyPluginInfo> =
-                    filter_and_rank(section.plugins, filter, |p| p.name())
-                        .into_iter()
-                        .cloned()
-                        .collect();
+                let shown: Vec<AnyPluginInfo> = filter_plugins(section.plugins, filter)
+                    .into_iter()
+                    .cloned()
+                    .collect();
                 if shown.is_empty() {
                     continue;
                 }

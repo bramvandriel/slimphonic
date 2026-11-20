@@ -2325,9 +2325,11 @@ impl eframe::App for SlimphonicApp {
                 DragPayload::Plugin(plugin)
                     if self.web_catalog.prefs.kind_of(plugin) == HostedKind::Instrument =>
                 {
-                    format!("{} {}", icons::INSTRUMENT, plugin.name())
+                    format!("{} {}", icons::INSTRUMENT, plugin.display_name())
                 }
-                DragPayload::Plugin(plugin) => format!("{} {}", icons::EFFECT, plugin.name()),
+                DragPayload::Plugin(plugin) => {
+                    format!("{} {}", icons::EFFECT, plugin.display_name())
+                }
                 DragPayload::EffectSlot { name, .. } => {
                     let verb = if app_effect_move::copy_held(ctx) {
                         "Copy"

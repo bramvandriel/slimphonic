@@ -527,7 +527,9 @@ impl SlimphonicApp {
                                     | DragPayload::NewLfoMacher => {
                                         self.dragged_automation_name(payload)
                                     }
-                                    DragPayload::Plugin(plugin) => plugin.name().to_string(),
+                                    DragPayload::Plugin(plugin) => {
+                                        plugin.display_name().to_string()
+                                    }
                                     DragPayload::EffectSlot { name, .. } => name.clone(),
                                     DragPayload::RouteConnection { .. } => "connection".to_string(),
                                     DragPayload::TrackReorder { .. } => "track".to_string(),

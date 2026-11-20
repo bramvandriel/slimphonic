@@ -195,7 +195,23 @@ fn loaded<P>(
     }
 }
 
+/// The name to show for a plugin declared as `declared`: one of our bundled plugins loses its
+/// leading "Slim " (it only ever truncated to "Slim..."), a third-party plugin that happens to
+/// be named "Slim ..." keeps it. Code that finds a plugin keeps the declared name.
+pub(crate) fn shown_name(declared: &str, bundled: bool) -> &str {
+    if bundled {
+        declared.strip_prefix("Slim ").unwrap_or(declared)
+    } else {
+        declared
+    }
+}
+
 impl PluginSource {
+    /// `shown_name` for a plugin loaded from this source, bundled by where its binary is.
+    pub(crate) fn shown_name<'a>(&self, declared: &'a str) -> &'a str {
+        shown_name(declared, clap_host::is_bundled_plugin_path(self.path()))
+    }
+
     /// A CLAP plugin by library path and id.
     pub fn clap(path: &Path, plugin_id: &str) -> Self {
         PluginSource::Clap {

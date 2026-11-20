@@ -257,7 +257,13 @@ pub(crate) trait ScannedPlugin: Send + Sync + 'static {
     fn in_file_id(&self) -> InFileId<'_>;
     /// The id its `PluginKey` names it by.
     fn key_id(&self) -> Cow<'_, str>;
+    /// The name the plugin declares: what code finds it by.
     fn name(&self) -> &str;
+    /// The name the app shows (`plugin_source::shown_name`): a bundled plugin without its
+    /// "Slim " prefix.
+    fn display_name(&self) -> &str {
+        crate::plugin_source::shown_name(self.name(), self.is_bundled())
+    }
     fn vendor(&self) -> &str {
         ""
     }
