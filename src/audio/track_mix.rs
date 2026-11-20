@@ -678,7 +678,18 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 }
                 match event.kind {
                     TapKind::NoteOn => track.mark_note_on(event.key),
-                    TapKind::NoteOff => track.mark_note_off(event.key),
+                    TapKind::NoteOff => {
+                        // A longer note of this member's own on the key keeps it: on its path
+                        // the Group's off goes unsent (the member's own off ends the key); on
+                        // the other the stage swallows it, but the key stays lit all the same.
+                        if event.channel == 0 && track.own_note_holds(event.key) {
+                            if track.own_note_on_path(event.key, event.is_bypass(), midi_chain) {
+                                return;
+                            }
+                        } else {
+                            track.mark_note_off(event.key);
+                        }
+                    }
                     _ => {}
                 }
             }

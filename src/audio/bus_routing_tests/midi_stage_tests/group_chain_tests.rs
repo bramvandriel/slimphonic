@@ -1377,11 +1377,74 @@ fn a_members_own_bypassing_note_behind_a_latent_group_chain_muted_mid_note_ends_
     }
 }
 
+/// A note of the Group and one of its member's own overlap on key 60, the shorter inside the
+/// longer. Whichever ends first, the longer keeps sounding to its end: its off is the only one,
+/// the shorter's start re-attacks, and nothing is left held after Stop. Over a member without a
+/// chain and with one, and over the paths the two notes take (through the member's chain or
+/// around it; mixed, each ends on its own path).
+#[test]
+fn a_group_note_inside_a_members_own_note_on_its_key_neither_cuts_nor_restarts_it() {
+    const LONG: u32 = 1000;
+    // (what, member has a chain, Group's note around it, member's note around it)
+    let paths = [
+        ("no member chain", false, false, false),
+        ("both through the chain", true, false, false),
+        ("both around the chain", true, true, true),
+        ("Group's through, own around", true, false, true),
+        ("Group's around, own through", true, true, false),
+    ];
+    let mut failures = Vec::new();
+    for (what, chain, group_around, own_around) in paths {
+        for group_shorter in [true, false] {
+            let note = |start: u32, length: u32, around: bool| {
+                if around {
+                    bypassing(60, start, length)
+                } else {
+                    placed(60, start, length)
+                }
+            };
+            let (own, grp) = if group_shorter {
+                (note(0, LONG, own_around), note(300, 300, group_around))
+            } else {
+                (note(300, 300, own_around), note(0, LONG, group_around))
+            };
+            let (a, heard_a) = tracked_track(1);
+            a.set_midi_notes(vec![own]);
+            if chain {
+                a.midi_effects.edit(|s| s.push(transposer(0)));
+            }
+            let group = group_of(&[&a]);
+            group.set_midi_notes(vec![grp]);
+            group.midi_effects.edit(|s| s.push(transposer(0)));
+            let harness = playing(vec![a.clone(), group]);
+            let timeline = timeline_muting(&harness, &a, &heard_a, 0..6, 0..0);
+            let ons: Vec<usize> = timeline.iter().filter(|e| e.1).map(|e| e.2).collect();
+            let offs: Vec<usize> = timeline.iter().filter(|e| !e.1).map(|e| e.2).collect();
+            let case = format!(
+                "{what}, {} note shorter: {timeline:?}",
+                if group_shorter { "Group's" } else { "member's" }
+            );
+            harness.playing.store(false, Ordering::Relaxed);
+            harness.render_block();
+            let held = sounding(&heard_a);
+            if ons != [0, 300] || offs != [LONG as usize] || !held.is_empty() {
+                failures.push(case);
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the longer note sounds to its end, its off the only one, the shorter's start the only \
+         re-attack, nothing held after Stop:\n{}",
+        failures.join("\n")
+    );
+}
+
 /// A member whose own chain delays 64 frames holds, at the end of block 0, a bypassing Group
 /// note's on (264) and off (304) back on that chain's bypass line; the mute in block 1 drops
 /// the on and sends the off, an off for a note it never started. The key it cuts is ended by
-/// that same mute (the chain's output, by its force-end), or, around the chain, would have been
-/// cut by that same off unmuted, one latency later.
+/// that same mute (the chain's output, by its force-end); around the chain the off is withheld
+/// as unmuted, while the member's own longer note holds the key.
 #[test]
 fn a_bypassing_group_note_whose_on_a_muted_members_chain_held_back_ends_only_keys_the_mute_or_its_own_off_would(
 ) {
@@ -1395,20 +1458,13 @@ fn a_bypassing_group_note_whose_on_a_muted_members_chain_held_back_ends_only_key
         (playing(vec![a.clone(), group]), a, heard_a)
     };
     let long = 8 * BLOCK as u32;
-    // The member's own note through its chain: unmuted, the Group's off is swallowed while the
-    // chain holds the key (the off and on at 320 are the member's own note restarted on its
-    // key, as after any Group note on it); muted, the stray off and the chain's force-end both
-    // end it at the mute, and it is restarted at the unmute.
+    // The member's own note through its chain: unmuted, the Group's off at 304 leaves the
+    // longer note sounding to its end; muted, the stray off and the chain's force-end both end
+    // it at the mute, and (as for an own note muted alone) it is not restarted at the unmute.
     let (harness, a, heard_a) = rig(placed(60, 0, long));
     assert_eq!(
         timeline_muting(&harness, &a, &heard_a, 0..12, 0..0),
-        [
-            (60, true, 64),
-            (60, true, 264),
-            (60, false, 320),
-            (60, true, 320),
-            (60, false, 2112)
-        ],
+        [(60, true, 64), (60, true, 264), (60, false, 2112)],
         "through the chain, unmuted"
     );
     let (harness, a, heard_a) = rig(placed(60, 0, long));
@@ -1418,39 +1474,24 @@ fn a_bypassing_group_note_whose_on_a_muted_members_chain_held_back_ends_only_key
             (60, true, 64),
             (60, false, BLOCK),
             (60, false, BLOCK),
-            (60, false, 2 * BLOCK + 64),
-            (60, true, 2 * BLOCK + 64),
             (60, false, 2112)
         ],
         "through the chain, muted in block 1"
     );
     assert!(sounding(&heard_a).is_empty());
-    // The member's own note around its chain: unmuted, the Group's off cuts it at 304, as two
-    // notes on one key on one path do, and it is restarted at the next block; muted, the stray
-    // off cuts it at the mute instead, and it is restarted at the unmute.
+    // The member's own note around its chain: unmuted, the Group's off at 304 is withheld (the
+    // two took the same path) and the longer note sounds to its end; muted, the Group's note
+    // is over before the mute and the member's own note ends at its own off, as without a Group.
     let (harness, a, heard_a) = rig(bypassing(60, 0, long));
     assert_eq!(
         timeline_muting(&harness, &a, &heard_a, 0..12, 0..0),
-        [
-            (60, true, 64),
-            (60, true, 264),
-            (60, false, 304),
-            (60, false, 320),
-            (60, true, 320),
-            (60, false, 2112)
-        ],
+        [(60, true, 64), (60, true, 264), (60, false, 2112)],
         "around the chain, unmuted"
     );
     let (harness, a, heard_a) = rig(bypassing(60, 0, long));
     assert_eq!(
         timeline_muting(&harness, &a, &heard_a, 0..12, 1..2),
-        [
-            (60, true, 64),
-            (60, false, BLOCK),
-            (60, false, 2 * BLOCK + 64),
-            (60, true, 2 * BLOCK + 64),
-            (60, false, 2112)
-        ],
+        [(60, true, 64), (60, false, 2112)],
         "around the chain, muted in block 1"
     );
     assert!(sounding(&heard_a).is_empty());

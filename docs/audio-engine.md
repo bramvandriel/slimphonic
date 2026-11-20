@@ -263,6 +263,18 @@ from there, not chased; a block whose pre-pass did not fold postpones the chase.
 expression values are not restored: the chased note starts plain and takes the next point the
 Group sends.
 
+**Two sources on one key.** A member of a Group whose chain runs can hold one key from two
+sources: the Group's output and its own clips. The longer note sounds to its end, the shorter's
+start re-attacks, and the shorter's off is withheld while the other holds the key on the same
+path (both through the member's chain, both around it, or no chain of its own running):
+`feed_group_event` (`track_mix.rs`) sends no Group off while `TrackHandle::own_note_holds`, and
+`sweep_note_offs` (`schedule.rs`) sends no own off while `HeldNotes::group_holds_on_path`, each
+leaving the key lit so the catch-up does not restart it; the other source's later off ends it. On
+the other path the off is still sent (the stage swallows it while the other path holds), but a
+Group off keeps the key lit. A path-blind withhold would strand the other path's bit, a hanging
+note. Known limit: the decision is made in feed order, so an overlap that starts and ends within
+one block can still cut once. A wrap, a stop and a rechase still end everything.
+
 **The engine follows the stream.** A server may grant another rate than the one asked
 (JACK's is its graph's), so the engine does not own the rate: `rebuild_stream` compares the
 granted rate with `plugin_rate`, the rate every plugin was last activated at, and when they
