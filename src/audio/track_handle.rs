@@ -1525,6 +1525,8 @@ impl TrackHandle {
     /// holding the instrument lock (the ring's single consumer; a missed lock simply does not
     /// call it, so the keys stay queued). `instrument` is the slot's, `None` for a track with
     /// no instrument. `Play` and `ReleasesOnly` with no instrument only capture.
+    // Inlined so the per-block Play path costs what the direct drain call did.
+    #[inline(always)]
     pub(super) fn consume_live(
         &self,
         fate: LiveFate,
