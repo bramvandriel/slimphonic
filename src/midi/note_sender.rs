@@ -44,7 +44,7 @@ pub(crate) enum NoteMessage {
 }
 
 impl OutMessage for NoteMessage {
-    type Held = HeldNotes;
+    type Held = SoundingKeys;
 
     fn bytes(self) -> ([u8; 3], usize) {
         match self {
@@ -86,9 +86,9 @@ pub(crate) type NoteOutQueue = OutQueue<NoteMessage>;
 
 /// The notes the far end is sounding, one bit per key per channel.
 #[derive(Default)]
-pub(crate) struct HeldNotes([u128; 16]);
+pub(crate) struct SoundingKeys(crate::key_set::KeySet);
 
-impl Held<NoteMessage> for HeldNotes {
+impl Held<NoteMessage> for SoundingKeys {
     fn observe(&mut self, message: NoteMessage) {
         match message {
             // A note-on with velocity 0 is a note-off on the wire.
@@ -97,29 +97,24 @@ impl Held<NoteMessage> for HeldNotes {
                 key,
                 velocity,
             } if velocity > 0 => {
-                self.0[usize::from(channel & 0x0F)] |= 1u128 << (key & 0x7F);
+                self.0.insert(channel, key);
             }
             NoteMessage::NoteOn { channel, key, .. }
             | NoteMessage::NoteOff { channel, key, .. } => {
-                self.0[usize::from(channel & 0x0F)] &= !(1u128 << (key & 0x7F));
+                self.0.remove(channel, key);
             }
             _ => {}
         }
     }
 
     fn release(&mut self, emit: &mut dyn FnMut(NoteMessage)) {
-        for (channel, keys) in self.0.iter_mut().enumerate() {
-            for key in 0..128u8 {
-                if *keys & (1u128 << key) != 0 {
-                    emit(NoteMessage::NoteOff {
-                        channel: channel as u8,
-                        key,
-                        velocity: 0,
-                    });
-                }
-            }
-            *keys = 0;
-        }
+        self.0.drain(|channel, key| {
+            emit(NoteMessage::NoteOff {
+                channel,
+                key,
+                velocity: 0,
+            });
+        });
     }
 }
 

@@ -40,13 +40,13 @@ struct Held {
 }
 
 #[derive(Default)]
-pub(crate) struct HeldNotes {
+pub(crate) struct DownKeys {
     held: HashMap<Key, Held>,
     /// The Play helpers' Latch: a key let go leaves its note sounding.
     latch: bool,
 }
 
-impl HeldNotes {
+impl DownKeys {
     /// Records a note-on that went to `copies`; a repeated note-on adds the
     /// tracks it reached this time and retags the ones it reached again.
     /// `instrument_channel` is the channel the instrument received it on,

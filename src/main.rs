@@ -88,6 +88,7 @@ mod grid_assist;
 mod hardware_latency;
 mod headless_frame;
 mod instrument;
+mod key_set;
 #[cfg(test)]
 mod keyboard_chord_tests;
 mod ladspa;

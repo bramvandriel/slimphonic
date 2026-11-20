@@ -20,7 +20,7 @@ pub(crate) use devices::{
     device_id_from_port_name, DeviceEntry, DeviceId, DeviceRegistry, Direction,
 };
 use devices::{PortSource, KEYBOARD_INDEX};
-use held::{HeldNotes, Released};
+use held::{DownKeys, Released};
 use mpe::{MpeInput, MpeOut};
 use routing::LiveRoutes;
 
@@ -33,7 +33,7 @@ use rt_handoff::BoundedMpsc;
 #[derive(Default)]
 struct LiveTargets {
     routes: LiveRoutes,
-    held: HeldNotes,
+    held: DownKeys,
     /// The CC that moved last, linked or not: the Link button's pending
     /// half (`midi_links`).
     last_moved: Option<LastMoved>,

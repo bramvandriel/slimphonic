@@ -6,7 +6,7 @@ fn reached(track: &Arc<TrackHandle>) -> [HeldCopy; 1] {
 
 #[test]
 fn the_instrument_channel_of_a_note_on_comes_back_from_its_note_off() {
-    let mut held = HeldNotes::default();
+    let mut held = DownKeys::default();
     let track = TrackHandle::new(1);
     held.note_on(2, 5, 60, 3, &reached(&track));
     let released = held.note_off(2, 5, 60).unwrap();
@@ -17,7 +17,7 @@ fn the_instrument_channel_of_a_note_on_comes_back_from_its_note_off() {
 
 #[test]
 fn release_all_returns_each_notes_instrument_channel() {
-    let mut held = HeldNotes::default();
+    let mut held = DownKeys::default();
     let track = TrackHandle::new(1);
     held.note_on(2, 5, 60, 3, &reached(&track));
     held.note_on(2, 5, 62, 0, &reached(&track));
@@ -32,7 +32,7 @@ fn release_all_returns_each_notes_instrument_channel() {
 
 #[test]
 fn copies_of_looks_up_a_held_note_without_releasing_it() {
-    let mut held = HeldNotes::default();
+    let mut held = DownKeys::default();
     let track = TrackHandle::new(1);
     held.note_on(2, 5, 60, 5, &reached(&track));
     let (channel, copies) = held.copies_of(2, 5, 60).unwrap();

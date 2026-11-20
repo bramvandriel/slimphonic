@@ -1133,7 +1133,7 @@ tracks through one route table, never through a per-device target list.
   (`LiveEvent::NoteOn { channel }`, kept in the held table so the note-off
   matches), and bend, channel pressure and CC74 become `NoteExpression`s
   (Tuning, Pressure, Brightness) sent to the tracks that note went to
-  (`HeldNotes::copies_of`), never through `track_cc` or the links. Master
+  (`DownKeys::copies_of`), never through `track_cc` or the links. Master
   channel messages stay as for a plain device. An MPE Configuration Message
   (RPN 6) is tracked even while the switch is off; the MIDI thread posts the
   device to `LinkInbox::mpe_configured`, and the GUI (`update_links`) is the

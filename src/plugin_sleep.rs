@@ -89,46 +89,39 @@ pub(crate) fn is_quiet(samples: &[f32]) -> bool {
 /// no allocation.
 #[derive(Default)]
 pub(crate) struct HeldNotes {
-    keys: [u128; 16],
+    keys: crate::key_set::KeySet,
 }
 
 impl HeldNotes {
     pub(crate) fn note_on(&mut self, channel: u8, key: u8) {
-        self.keys[(channel & 0x0F) as usize] |= 1u128 << (key & 0x7F);
+        self.keys.insert(channel, key);
     }
 
     pub(crate) fn note_off(&mut self, channel: u8, key: u8) {
-        self.keys[(channel & 0x0F) as usize] &= !(1u128 << (key & 0x7F));
+        self.keys.remove(channel, key);
     }
 
     /// All notes off on one channel (CC 120 or 123).
     pub(crate) fn channel_off(&mut self, channel: u8) {
-        self.keys[(channel & 0x0F) as usize] = 0;
+        self.keys.clear_channel(channel);
     }
 
     /// Every note gone: a choke, a reset, a deactivation.
     pub(crate) fn clear(&mut self) {
-        self.keys = [0; 16];
+        self.keys.clear();
     }
 
     pub(crate) fn any(&self) -> bool {
-        self.keys.iter().any(|&k| k != 0)
+        self.keys.any()
     }
 
     pub(crate) fn is_held(&self, channel: u8, key: u8) -> bool {
-        self.keys[(channel & 0x0F) as usize] & (1u128 << (key & 0x7F)) != 0
+        self.keys.contains(channel, key)
     }
 
     /// Calls `f(channel, key)` for every held note and forgets them all.
-    pub(crate) fn drain(&mut self, mut f: impl FnMut(u8, u8)) {
-        for (channel, keys) in self.keys.iter_mut().enumerate() {
-            for key in 0..128u8 {
-                if *keys & (1u128 << key) != 0 {
-                    f(channel as u8, key);
-                }
-            }
-            *keys = 0;
-        }
+    pub(crate) fn drain(&mut self, f: impl FnMut(u8, u8)) {
+        self.keys.drain(f);
     }
 
     /// Follows one event of the notes an effect is handed: note-on, note-off and
