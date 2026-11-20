@@ -176,6 +176,13 @@ impl SlimphonicApp {
         match made {
             Some((name, pads)) => {
                 let mut line = format!("Sent {pads} slices to {name}.");
+                let beyond = pads.saturating_sub(drumkit_ui::PAD_COUNT);
+                if beyond > 0 {
+                    line += &format!(
+                        " {}",
+                        drumkit_ui::not_shown_sentence(drumkit_ui::PAD_COUNT, beyond)
+                    );
+                }
                 let over = files.files.len().saturating_sub(KIT_PADS);
                 if over > 0 {
                     line +=

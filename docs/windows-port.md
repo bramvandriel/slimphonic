@@ -148,7 +148,7 @@ carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event
    LFO"), so is the Windows `sampler.clap` (its Envelope Curve still defaults to Exp, not Lin, and it
    has no Slicer mode: no Mode param, no slice table, an older state version),
    so is the Windows `drumkit.clap` (a keyless pad that takes a sample gets no key of its own,
-   so a banked pad stays silent), and there is no Windows `arpeggiatore.clap` at all (Bram,
+   so a pad past 16 stays silent), and there is no Windows `arpeggiatore.clap` at all (Bram,
    2026-11-14).
 3. `cargo build`, then `cargo test`: the Linux-only tests are gated `cfg(all(test, target_os =
    "linux"))`, listed by `grep -rn 'all(test, target_os' src`.

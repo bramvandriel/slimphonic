@@ -245,10 +245,15 @@ fn forty_slices_land_on_forty_pads_with_keys_and_each_slices_gain_and_pitch() {
             .pad_path(39)
             .is_some_and(|p| p.ends_with("Loop slice 40.wav")));
         assert_eq!(rig.pad_path(40), None, "no pad past the slices");
-        let names = crate::ui::drumkit_ui::pad_names(&rig.kit());
-        let name_of = |pad: i16| names.iter().find(|e| e.key == 36 + pad).map(|e| &e.name);
-        assert_eq!(name_of(0).map(String::as_str), Some("Slice 01"));
-        assert_eq!(name_of(39).map(String::as_str), Some("Slice 40"));
+        let names = rig.kit().note_names_cached();
+        let name_of = |pad: usize| {
+            names
+                .iter()
+                .find(|e| e.key == i16::from(keys[pad]))
+                .map(|e| e.name.as_str())
+        };
+        assert_eq!(name_of(0), Some("Slice 01"));
+        assert_eq!(name_of(39), Some("Slice 40"));
 
         let (plain, plain_crossings) = rig.hit(keys[1]);
         assert!(plain > 0.1, "a pad sounds: {plain}");
@@ -261,6 +266,35 @@ fn forty_slices_land_on_forty_pads_with_keys_and_each_slices_gain_and_pitch() {
             (octave - 2.0).abs() < 0.1,
             "an octave up on bank C's pad: {octave}"
         );
+    });
+}
+
+/// 24 slices load all 24 pads in the plugin; the panel shows 16, the Status line names the 8
+/// it does not, and the clip's 24 keys all hit loaded pads.
+#[test]
+fn twenty_four_slices_load_24_pads_and_the_status_line_names_the_eight_not_shown() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("twenty_four", 24);
+        rig.send_and_wait();
+        for pad in 0..24 {
+            assert!(rig.pad_path(pad).is_some(), "pad {}", pad + 1);
+        }
+        assert_eq!(rig.pad_path(24), None);
+        let line = rig.app.status.text().unwrap_or_default().to_string();
+        assert!(line.starts_with("Sent 24 slices to Loop kit."), "{line}");
+        assert!(
+            line.contains("This window shows 16 pads: the other 8 play but are not shown."),
+            "{line}"
+        );
+        let kit = rig.kit();
+        let notes = &rig.app.midi_library.last().expect("the clip").notes;
+        assert_eq!(notes.len(), 24);
+        for note in notes.iter() {
+            let pad = (0..24).find(|&p| crate::ui::drumkit_ui::pad_key(&kit, p) == Some(note.note));
+            assert!(pad.is_some(), "key {} hits no loaded pad", note.note);
+        }
+        let (loud, _) = rig.hit(crate::ui::drumkit_ui::pad_key(&kit, 20).unwrap());
+        assert!(loud > 0.01, "a pad past 16 sounds: {loud}");
     });
 }
 

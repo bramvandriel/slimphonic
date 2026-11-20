@@ -753,7 +753,7 @@ fn the_undo_length_audit_flags_a_planted_read() {
 }
 
 /// Every production line of the Drum Kit's or Groovebox's panel that indexes `controls[..]` by
-/// a pad, as `path:line`: only pads 1 to 16 have parameters, so a banked pad would read another
+/// a pad, as `path:line`: only pads 1 to 16 have parameters, so a pad past 16 would read another
 /// pad's, the bus's or nothing (an out-of-bounds panic from pad 53 on).
 fn pad_indexed_controls(files: &[(String, String)]) -> Vec<String> {
     let mut hits = Vec::new();
@@ -776,7 +776,7 @@ fn a_pads_parameter_is_reached_through_pad_control() {
     let hits = pad_indexed_controls(&production_files());
     assert!(
         hits.is_empty(),
-        "use drumkit_ui::pad_control or pad_mode_control, which are None for a banked pad: {hits:?}"
+        "use drumkit_ui::pad_control or pad_mode_control, which are None past pad 16: {hits:?}"
     );
 }
 

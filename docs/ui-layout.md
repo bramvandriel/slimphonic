@@ -513,7 +513,7 @@ conversation, not ad hoc descriptions like "the left panel":
   Several files go in order, one notice for all at its most severe. The Drum Kit's and the
   Groovebox's pads take their own drops (`drumkit_ui::DragState`): files from the file manager go
   through one function, `drumkit_ui::drop_files_on_pads`. Audio files fill consecutive pads from
-  the selected one (the Drum Kit: to the bank's last pad; the Groovebox: to its 16th row, the rows
+  the selected one (the Drum Kit: to pad 16; the Groovebox: to its 16th row, the rows
   following), the line beside Browse saying "5 files loaded onto pads 3-7; 2 did not fit."; a file
   that is neither audio nor a kit is refused by name ("x.txt is not an audio file or a kit.");
   a kit file (either panel) imports the kit as "Browse for a Drum Kit" does and wins over any
@@ -884,16 +884,19 @@ are measured (`RowSizes`), so the window never jumps, whatever the mode.
 
 ## The Drum Kit's panel
 
-`ui/drumkit_ui.rs`: the preset bar, a row of bank pills, the 4x4 grid of pads, the Pad
-settings. The grid shows one bank of 16 pads, A for pads 1-16, B for 17-32, up to H (128
-pads). The pills are A, every bank holding a sample, the first empty bank after A and the
-bank shown; a pill selects its bank's first pad, and the bank shown is the selected pad's. A
-pad on bank B or later shows its name, plays, takes a dropped sample (the plugin gives it a
-key), clears and renames; its Pad settings show the defaults it plays at, inactive, bound to
-no parameter, their hover saying why: only pads 1-16 have parameters (`pad_control` and
-`pad_mode_control` are `None` for a banked pad, `choke_group_of` is 0, so a banked pad is drawn
-in the no-group colour; no code indexes `controls[]` by a pad itself, an audit checks). Browse
-and Clear work on every pad. The Groovebox shows bank A only.
+`ui/drumkit_ui.rs`: the preset bar, the status row, the 4x4 grid of pads, the Pad settings.
+The panel shows pads 1-16 only (the owner, 2026-11-20: a kit holds any number of pads, its
+interface exposes 16; the pages of 2026-11-17 are gone). The plugin keeps up to 128: pads past
+16 keep their samples, keys and layers and play from their keys and from MIDI clips, a kit
+import loads them all. When a kit holds pads the grid does not show, the status row (under
+the preset bar, the row that already shows the kit's and sample's Status lines, so a kit of
+16 pads or fewer has the same pinned size, 584.4 x 311.4) carries a weak line beside any
+status: "This window shows 16 pads: the other 8 play but are not shown." (`hidden_pads_line`,
+the one home of the count and the sentence, shared with the Groovebox's drop line and Send to
+Drum Kit's Status line). The selected pad is 1-16; a stored one beyond is clamped. Only pads
+1-16 have parameters (`pad_control` and `pad_mode_control` are `None` past pad 16,
+`choke_group_of` is 0; no code indexes `controls[]` by a pad itself, an audit checks). Files
+dropped on the pads fill from the selected pad up to pad 16.
 
 ## `src/ui/` beyond the five regions
 

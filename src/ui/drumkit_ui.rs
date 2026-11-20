@@ -1,6 +1,6 @@
-//! The bundled Drum Kit's dedicated editor panel. A 4x4 pad grid showing one bank of 16
-//! pads (bank A: pads 1-16, on MIDI notes 36..=51 in a fresh kit; banks B to H the pads with
-//! no parameters of their own, picked by the bank pills), each pad colored by its choke group via
+//! The bundled Drum Kit's dedicated editor panel. A 4x4 pad grid of the kit's first 16 pads
+//! (MIDI notes 36..=51 in a fresh kit; a kit may hold more, which play but are not shown, said
+//! in a line under the presets), each pad colored by its choke group via
 //! `name_color::choke_group_color`; pressing a pad plays it until the
 //! button is released, a click selects it and shows its settings (its
 //! Mode, Run / Gate / Envelope, and in Envelope its envelope) in the
@@ -24,8 +24,8 @@ use super::widgets::{adsr_cluster_format, draw_adsr_knob_cluster, AdsrLabels, AD
 use super::widgets::{button_pill, control_pill_row, BrowseDialog, PillSpec, PILL_SPACING};
 use super::widgets::{
     knob_column, knob_control_ui, label_and_right_knobs, pan_knob_control_ui, right_aligned_knob,
-    titled_pane, warmth_knob, widget_state_scope, widget_state_scope_why, InlineRename, KnobFormat,
-    KnobSize, RenameEvent, WidgetState, ADSR_KNOB_SPACING,
+    titled_pane, warmth_knob, widget_state_scope, InlineRename, KnobFormat, KnobSize, RenameEvent,
+    WidgetState, ADSR_KNOB_SPACING,
 };
 use crate::file_kind::{has_extension, FileKind};
 use crate::load_safety::LoadWarnings;
@@ -34,18 +34,13 @@ use clap_abi::{
 };
 
 #[cfg(test)]
-mod bank_tests;
+mod panel_tests;
 mod sfz_import;
 use crate::{name_color, truncate_label, InstrumentHandle};
 
-/// The pads with parameters of their own (the plugin's `PAD_COUNT`): their knobs live in Pad
-/// settings; every later pad plays at the defaults on its layers' own settings (B28).
-const PARAM_PADS: usize = clap_abi::CLAP_DRUMKIT_PAD_COUNT as usize;
-/// The pads one bank shows: the 4x4 grid.
-const BANK_PADS: usize = 16;
-/// Every pad the kit holds, 16 to a bank: banks A to H.
-const ALL_PADS: usize = CLAP_DRUMKIT_MAX_PADS as usize;
-const BANKS: usize = ALL_PADS / BANK_PADS;
+/// The pads the panel shows, and the ones with parameters of their own (the plugin's
+/// `PAD_COUNT`); a kit's later pads play at the defaults on their layers' own settings (B28).
+pub(crate) const PAD_COUNT: usize = clap_abi::CLAP_DRUMKIT_PAD_COUNT as usize;
 /// Must match `plugins/slimphonic_drumkit/src/lib.rs`'s own
 /// `FIRST_PAD_NOTE` exactly.
 const FIRST_PAD_NOTE: u8 = 36;
@@ -63,17 +58,16 @@ pub(crate) const SLOT_VOLUME_DB: usize = 0;
 pub(crate) const SLOT_PAN: usize = 1;
 pub(crate) const SLOT_TUNE: usize = 2;
 pub(crate) const SLOT_CHOKE_GROUP: usize = 3;
-pub(crate) const GLUE_PARAM_ID: usize = PARAM_PADS * SLOTS_PER_PAD;
+pub(crate) const GLUE_PARAM_ID: usize = PAD_COUNT * SLOTS_PER_PAD;
 pub(crate) const WARMTH_PARAM_ID: usize = GLUE_PARAM_ID + 1;
 /// Each pad's Mode (stepped, `MODE_NAMES`): what a note-off does.
 pub(crate) const MODE_BASE_ID: usize = WARMTH_PARAM_ID + 1;
 /// Each pad's eight envelope params, in `widgets::ADSR_PARAM_NAMES`
 /// order, from here on; played only in Envelope mode.
-const ENVELOPE_BASE_ID: usize = MODE_BASE_ID + PARAM_PADS;
+const ENVELOPE_BASE_ID: usize = MODE_BASE_ID + PAD_COUNT;
 const ENVELOPE_SLOTS_PER_PAD: usize = 8;
 /// The bus's Transients knob, 0..100 % with 50 neutral.
-pub(crate) const TRANSIENTS_PARAM_ID: usize =
-    ENVELOPE_BASE_ID + PARAM_PADS * ENVELOPE_SLOTS_PER_PAD;
+pub(crate) const TRANSIENTS_PARAM_ID: usize = ENVELOPE_BASE_ID + PAD_COUNT * ENVELOPE_SLOTS_PER_PAD;
 pub(crate) const PARAM_COUNT: usize = TRANSIENTS_PARAM_ID + 1;
 /// The Mode's values, in order (the plugin's `PadMode`).
 pub(crate) const MODE_NAMES: [&str; 3] = ["Run", "Gate", "Env"];
@@ -102,7 +96,7 @@ pub(crate) fn tapered_knob_format(index: usize) -> Option<KnobFormat> {
 /// measured with.
 pub(crate) fn probe_controls() -> Vec<crate::effects::EffectControl> {
     let mut specs: Vec<(String, f32, f32, f32)> = Vec::with_capacity(PARAM_COUNT);
-    for pad in 1..=PARAM_PADS {
+    for pad in 1..=PAD_COUNT {
         specs.push((format!("Pad {pad} Volume"), -30.0, 6.0, 0.0));
         specs.push((format!("Pad {pad} Pan"), -1.0, 1.0, 0.0));
         specs.push((format!("Pad {pad} Tune"), -24.0, 24.0, 0.0));
@@ -110,7 +104,7 @@ pub(crate) fn probe_controls() -> Vec<crate::effects::EffectControl> {
     }
     specs.push(("Glue".to_string(), 0.0, 100.0, 0.0));
     specs.push(("Warmth".to_string(), 0.0, 100.0, 0.0));
-    for pad in 1..=PARAM_PADS {
+    for pad in 1..=PAD_COUNT {
         specs.push((format!("Pad {pad} Mode"), 0.0, 2.0, 0.0));
     }
     let envelope = [
@@ -123,7 +117,7 @@ pub(crate) fn probe_controls() -> Vec<crate::effects::EffectControl> {
         (0.0, 32_000.0, 3.0),
         (-1.0, 1.0, 0.0),
     ];
-    for pad in 1..=PARAM_PADS {
+    for pad in 1..=PAD_COUNT {
         for (name, (min, max, default)) in ADSR_PARAM_NAMES.iter().zip(envelope) {
             specs.push((format!("Pad {pad} {name}"), min, max, default));
         }
@@ -132,25 +126,25 @@ pub(crate) fn probe_controls() -> Vec<crate::effects::EffectControl> {
     super::panel_probe::probe_controls_from(specs)
 }
 
-/// Pad `pad`'s parameter in `slot`: `None` for a banked pad, which has none (B28), so no
-/// index by pad ever reaches another pad's or the bus's parameter.
+/// Pad `pad`'s parameter in `slot`: `None` for a pad past the first 16, which has none (B28),
+/// so no index by pad ever reaches another pad's or the bus's parameter.
 pub(crate) fn pad_control(
     handle: &InstrumentHandle,
     pad: usize,
     slot: usize,
 ) -> Option<&crate::effects::EffectControl> {
-    if pad >= PARAM_PADS {
+    if pad >= PAD_COUNT {
         return None;
     }
     handle.controls.get(pad * SLOTS_PER_PAD + slot)
 }
 
-/// Pad `pad`'s Mode parameter; `None` for a banked pad or a kit from before pads had a Mode.
+/// Pad `pad`'s Mode parameter; `None` for a pad past the first 16 or a kit from before pads had a Mode.
 pub(crate) fn pad_mode_control(
     handle: &InstrumentHandle,
     pad: usize,
 ) -> Option<&crate::effects::EffectControl> {
-    if pad >= PARAM_PADS {
+    if pad >= PAD_COUNT {
         return None;
     }
     handle.controls.get(MODE_BASE_ID + pad)
@@ -203,15 +197,15 @@ fn set_cc_default(track: &Arc<crate::audio::TrackHandle>, cc: u8, value: u8) -> 
         .unwrap_or(false)
 }
 
-/// The kit's note names keyed by pad (`FIRST_PAD_NOTE + pad`, every bank's; past key 127 for
-/// the last banks, a pad index and no key), whatever key each pad plays on (an SFZ kit's own):
-/// what the pad grid's labels look up. A plugin that reports no pad keys keeps its names.
+/// The kit's note names keyed by panel pad (`FIRST_PAD_NOTE + pad`), whatever key each pad
+/// plays on (an SFZ kit's own): what the pad grid's labels look up. A plugin that reports no
+/// pad keys keeps its names.
 pub(crate) fn pad_names(
     track: &Arc<crate::audio::TrackHandle>,
 ) -> Vec<crate::clap_host::ClapNoteNameEntry> {
     let names = track.note_names_cached();
     let keys = track
-        .with_clap_main_thread(|main| main.drum_pad_keys(ALL_PADS as u32))
+        .with_clap_main_thread(|main| main.drum_pad_keys(PAD_COUNT as u32))
         .unwrap_or_default();
     if keys.is_empty() {
         return names;
@@ -229,16 +223,16 @@ pub(crate) fn pad_names(
         .collect()
 }
 
-/// The MIDI key pad `pad` plays on: the plugin's, else a fresh kit's (36 + pad for the pads
-/// with parameters, none beyond them).
+/// The MIDI key pad `pad` plays on: the plugin's, else a fresh kit's (36 + pad for the first
+/// 16 pads, none beyond them).
 pub(crate) fn pad_key(track: &crate::audio::TrackHandle, pad: usize) -> Option<u8> {
     track
         .with_clap_main_thread(|main| main.drum_pad_key(pad as u32))
         .flatten()
-        .or_else(|| (pad < PARAM_PADS).then(|| FIRST_PAD_NOTE + pad as u8))
+        .or_else(|| (pad < PAD_COUNT).then(|| FIRST_PAD_NOTE + pad as u8))
 }
 
-/// The key one of the first 16 pads plays on, 36 + pad when it has none: a Groovebox row's.
+/// The key one of the first 16 pads plays on, 36 + pad when it has none.
 pub(crate) fn pad_note(track: &crate::audio::TrackHandle, pad: usize) -> u8 {
     pad_key(track, pad).unwrap_or(FIRST_PAD_NOTE + pad as u8)
 }
@@ -301,19 +295,39 @@ pub(crate) fn import_kit(
     crate::load_safety::load_guarded(|| import_kit_from_dir_impl(track, picked))
 }
 
+/// The sentence for `beyond` pads a window with room for `shows` does not show; the one wording
+/// both panels and Send to Drum Kit use.
+pub(crate) fn not_shown_sentence(shows: usize, beyond: usize) -> String {
+    format!("This window shows {shows} pads: the other {beyond} play but are not shown.")
+}
+
+/// That sentence for the pads `track`'s kit holds past the first `shows` (they play from their
+/// keys), `None` when there are none.
+pub(crate) fn hidden_pads_line(
+    track: &Arc<crate::audio::TrackHandle>,
+    shows: usize,
+) -> Option<String> {
+    let beyond = track
+        .with_clap_main_thread(|main| main.drum_pad_keys(CLAP_DRUMKIT_MAX_PADS))
+        .unwrap_or_default()
+        .iter()
+        .skip(shows)
+        .filter(|key| key.is_some())
+        .count();
+    (beyond > 0).then(|| not_shown_sentence(shows, beyond))
+}
+
 /// Applies files dropped from the file manager on a Drum Kit or Groovebox window, the one
 /// rule for both, and returns the one line to show. Nothing is opened before its extension
 /// has classified it (`FileKind`). A kit file wins: the first one imports (`import_kit_from_dir`)
 /// and every other file is named as ignored. Otherwise the audio files load onto consecutive
-/// pads from `pads.start`, up to `pads.end` (the bank's last pad, the Groovebox's last row);
-/// those that do not fit are counted, any file that is not audio is refused by name. Pad loads
-/// mark the project changed but are no undo steps of their own. `shows`: how many pads the
-/// window has room for, so a kit's pads beyond it are named as not shown.
+/// pads from `pads.start`, up to `pads.end` (the window's last pad or row); those that do not
+/// fit are counted, any file that is not audio is refused by name. Pad loads mark the project
+/// changed but are no undo steps of their own.
 pub(crate) fn drop_files_on_pads(
     track: &Arc<crate::audio::TrackHandle>,
     files: &[PathBuf],
     pads: std::ops::Range<usize>,
-    shows: usize,
 ) -> String {
     let name = |p: &Path| crate::plugin_file_drop::file_name(p);
     let join = |names: Vec<String>| names.join(", ");
@@ -321,18 +335,6 @@ pub(crate) fn drop_files_on_pads(
     let mut lines = Vec::new();
     if let Some(kit) = of_kind(FileKind::Kit).next() {
         lines.push(import_kit_from_dir(track, kit));
-        let beyond = track
-            .with_clap_main_thread(|main| main.drum_pad_keys(ALL_PADS as u32))
-            .unwrap_or_default()
-            .iter()
-            .skip(shows)
-            .filter(|key| key.is_some())
-            .count();
-        if beyond > 0 {
-            lines.push(format!(
-                "This window shows {shows} pads: the other {beyond} play but are not shown."
-            ));
-        }
         let ignored: Vec<String> = files
             .iter()
             .filter(|p| !std::ptr::eq(*p, kit))
@@ -511,7 +513,7 @@ fn import_kit_from_dir_impl(
     let mut free_keys = (FIRST_PAD_NOTE..=127).filter(|k| !used_keys.contains(k));
     for pad in kit.pads.len().min(pad_total)..pad_total {
         clear_pad(track, pad);
-        let key = if pad < PARAM_PADS {
+        let key = if pad < PAD_COUNT {
             free_keys.next()
         } else {
             None
@@ -530,14 +532,14 @@ fn import_kit_from_dir_impl(
     } else {
         String::new()
     };
-    let banked = loaded.saturating_sub(BANK_PADS);
-    let banked_note = if banked > 0 {
-        format!(", {banked} on banks B and up")
+    let hidden = loaded.saturating_sub(PAD_COUNT);
+    let hidden_note = if hidden > 0 {
+        format!(", {hidden} beyond the panel's {PAD_COUNT} (played from their keys)")
     } else {
         String::new()
     };
     let base = format!(
-        "Loaded {loaded} pad(s), {loaded_layers} layer(s) from {}{banked_note}{idf_note}",
+        "Loaded {loaded} pad(s), {loaded_layers} layer(s) from {}{hidden_note}{idf_note}",
         sfz_path.file_name().unwrap_or_default().to_string_lossy()
     );
     let message = warnings
@@ -662,7 +664,7 @@ mod import_kit_warning_tests {
         let msg = import_kit_from_dir(&track, &dir.join("full_kit.sfz"));
 
         assert!(msg.starts_with("Loaded 20 pad(s), 40 layer(s)"), "{msg}");
-        assert!(msg.contains("4 on banks B and up"), "{msg}");
+        assert!(msg.contains("4 beyond the panel's 16"), "{msg}");
         assert!(msg.contains("pitcheg_attack"), "{msg}");
         let names = track.note_names_cached();
         let keys: Vec<i16> = names.iter().map(|e| e.key).collect();
@@ -674,7 +676,7 @@ mod import_kit_warning_tests {
             "the panel's pad 1 plays the kit's first key"
         );
         let panel = pad_names(&track);
-        assert_eq!(panel.len(), 20, "every pad, banked ones too");
+        assert_eq!(panel.len(), PAD_COUNT);
         assert_eq!(pad_name(15, &panel), Some("Drum45"));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -818,7 +820,8 @@ pub(crate) fn draw_panel(
     let selected_id = ui.id().with("drumkit_selected_pad");
     let mut selected_pad = ui
         .memory(|m| m.data.get_temp::<usize>(selected_id))
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .min(PAD_COUNT - 1);
 
     // Kits file under the Drum Kit's id whichever of its two ids plays them, so a kit
     // saved from the Groovebox loads in the Drum Kit and back.
@@ -844,18 +847,15 @@ pub(crate) fn draw_panel(
     ui.add_space(4.0);
     draw_kit_browser_dialog(ui, track, &kit_dialog);
     draw_sample_browser_dialog(ui, track, &sample_dialog, selected_pad);
-    // Fetched once for the grid and the bank pills; every pad's tooltip reads it.
-    let mut names = pad_names(track);
-    // The bank shown is the selected pad's; a pill selects its bank's first pad.
-    let bank = selected_pad / BANK_PADS;
     ui.horizontal(|ui| {
-        if let Some(picked) = bank_pills(ui, &names, bank) {
-            selected_pad = picked * BANK_PADS;
-        }
         for dialog in [&kit_dialog, &sample_dialog] {
             if let Some(status) = dialog.status(ui) {
                 ui.weak(status);
             }
+        }
+        // Whenever the kit holds pads the grid does not show, not only after an import.
+        if let Some(line) = hidden_pads_line(track, PAD_COUNT) {
+            ui.weak(line);
         }
     });
     ui.add_space(4.0);
@@ -886,19 +886,17 @@ pub(crate) fn draw_panel(
             )
         });
     let drag = DragState::capture(ui.ctx(), app_drag);
-    // Files from the file manager fill the pads from the selected one to its bank's end, or
+    // Files from the file manager fill the pads from the selected one to pad 16, or
     // import a kit; a drag from the Browser still lands on the pad under it (`draw_pad`).
     if !drag.dropped_files.is_empty() {
-        let bank_end = (selected_pad / BANK_PADS + 1) * BANK_PADS;
-        let status =
-            drop_files_on_pads(track, &drag.dropped_files, selected_pad..bank_end, ALL_PADS);
+        let status = drop_files_on_pads(track, &drag.dropped_files, selected_pad..PAD_COUNT);
         kit_dialog.set_status(ui, status);
-        names = pad_names(track);
     }
     if let Some(text) = ghost_text {
         super::widgets::draw_drag_ghost(ui.ctx(), drag.pos, text);
     }
-    let bank = selected_pad / BANK_PADS;
+    // Fetched once for the whole grid; every pad's tooltip reads it.
+    let names = pad_names(track);
     // F2 / Ctrl+R in this window renames the selected pad.
     if super::widgets::rename_shortcut_pressed(ui.ctx()) {
         start_pad_rename(ui, handle, selected_pad, &names);
@@ -908,10 +906,10 @@ pub(crate) fn draw_panel(
         egui::Grid::new(("drumkit_grid", Arc::as_ptr(handle) as usize))
             .spacing([PAD_SPACING, PAD_SPACING])
             .show(ui, |ui| {
-                // Pad 1 is bottom-left, like an MPC; each bank likewise from its first pad.
+                // Pad 1 is bottom-left, like an MPC.
                 for row in 0..4 {
                     for col in 0..4 {
-                        let pad = bank * BANK_PADS + (3 - row) * 4 + col;
+                        let pad = (3 - row) * 4 + col;
                         if draw_pad(
                             ui,
                             handle,
@@ -933,64 +931,6 @@ pub(crate) fn draw_panel(
     });
     ui.memory_mut(|m| m.data.insert_temp(selected_id, selected_pad));
     drag.app_drag_resolved
-}
-
-/// The bank letter of bank `bank`: A for pads 1-16, B for 17-32, ...
-fn bank_letter(bank: usize) -> char {
-    (b'A' + bank as u8) as char
-}
-
-/// The banks with a pad holding a sample (or a name of its own): what `names` lists.
-fn filled_banks(names: &[crate::clap_host::ClapNoteNameEntry]) -> [bool; BANKS] {
-    let mut filled = [false; BANKS];
-    for entry in names {
-        if let Ok(pad) = usize::try_from(entry.key - i16::from(FIRST_PAD_NOTE)) {
-            if let Some(bank) = filled.get_mut(pad / BANK_PADS) {
-                *bank = true;
-            }
-        }
-    }
-    filled
-}
-
-/// The banks the pills offer: A, every bank holding a sample, the first empty one after A
-/// (always a bank to drop into) and the one shown.
-fn shown_banks(filled: &[bool; BANKS], shown: usize) -> Vec<usize> {
-    let first_empty = (1..BANKS).find(|&b| !filled[b]);
-    (0..BANKS)
-        .filter(|&b| b == 0 || filled[b] || Some(b) == first_empty || b == shown)
-        .collect()
-}
-
-/// A bank pill's width: its letter with a button's padding, measured once per frame.
-fn bank_pill_width(ui: &egui::Ui) -> f32 {
-    let widest = super::widgets::text_width(ui, "W", egui::TextStyle::Button);
-    widest + 2.0 * ui.spacing().button_padding.x
-}
-
-/// The bank pills, the shown one lit; the bank clicked, if any.
-fn bank_pills(
-    ui: &mut egui::Ui,
-    names: &[crate::clap_host::ClapNoteNameEntry],
-    shown: usize,
-) -> Option<usize> {
-    let width = bank_pill_width(ui);
-    let mut picked = None;
-    for bank in shown_banks(&filled_banks(names), shown) {
-        let first = bank * BANK_PADS + 1;
-        let hover = format!(
-            "Bank {}: pads {first}-{}",
-            bank_letter(bank),
-            first + BANK_PADS - 1
-        );
-        if button_pill(ui, &bank_letter(bank).to_string(), bank == shown, width)
-            .on_hover_text(hover)
-            .clicked()
-        {
-            picked = Some(bank);
-        }
-    }
-    picked
 }
 
 /// One Choke Group picker option: a small square in the group's color
@@ -1079,7 +1019,7 @@ fn choke_picker_groups(used: &[u8], own: u8) -> (Vec<u8>, Option<u8>) {
 fn next_choke_group_selectable(handle: &Arc<InstrumentHandle>, pad: usize, used: &[u8]) -> bool {
     match used.last() {
         None => true,
-        Some(&last) => (0..PARAM_PADS).any(|p| p != pad && choke_group_of(handle, p) == last),
+        Some(&last) => (0..PAD_COUNT).any(|p| p != pad && choke_group_of(handle, p) == last),
     }
 }
 
@@ -1113,50 +1053,6 @@ fn pad_settings_contents(
     pad: usize,
 ) {
     let sample_dialog = browse_dialog(handle, "drumkit_sample_browser");
-    if pad < PARAM_PADS {
-        pad_parameters(ui, handle, pad);
-    } else {
-        // A banked pad has no parameters (B28): the pane shows the defaults it plays at,
-        // inactive, bound to a handle of their own so no knob reaches a real parameter.
-        widget_state_scope_why(ui, WidgetState::Inactive, BANKED_PAD_KNOBS, |ui| {
-            pad_parameters(ui, banked_pad_defaults(), 0)
-        });
-    }
-    ui.separator();
-    ui.horizontal(|ui| {
-        if plain_pill_button(ui, "Browse", 0.0)
-            .on_hover_text(format!("Load a sample onto pad {}", pad + 1))
-            .clicked()
-        {
-            sample_dialog.toggle(ui);
-        }
-        if plain_pill_button(ui, "Clear", 0.0)
-            .on_hover_text(format!("Empty pad {}: no sample, no name", pad + 1))
-            .clicked()
-        {
-            let status = if clear_pad(track, pad) {
-                format!("Cleared pad {}.", pad + 1)
-            } else {
-                format!("Could not clear pad {}.", pad + 1)
-            };
-            sample_dialog.set_status(ui, status);
-        }
-    });
-}
-
-/// Why a banked pad's knobs are inactive.
-const BANKED_PAD_KNOBS: &str =
-    "Pads beyond the first 16 play as loaded; their knobs are not available.";
-
-/// What a banked pad plays at, as controls bound to nothing: its inactive Pad settings.
-fn banked_pad_defaults() -> &'static Arc<InstrumentHandle> {
-    static DEFAULTS: std::sync::OnceLock<Arc<InstrumentHandle>> = std::sync::OnceLock::new();
-    DEFAULTS.get_or_init(probe_handle)
-}
-
-/// Pad `pad`'s parameters in Pad settings: Volume, Pan and Tune, the choke group, the Mode
-/// and in Envelope its envelope.
-fn pad_parameters(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize) {
     draw_pad_mix_knobs(ui, handle, pad);
     ui.separator();
 
@@ -1164,7 +1060,7 @@ fn pad_parameters(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize)
     ui.label("choke group");
     // None, then the groups in use, then one square for the next unused
     // letter (clicking it mints a new group); not all 16 slots.
-    let mut used: Vec<u8> = (0..PARAM_PADS)
+    let mut used: Vec<u8> = (0..PAD_COUNT)
         .map(|p| choke_group_of(handle, p))
         .filter(|&g| g > 0)
         .collect();
@@ -1244,6 +1140,26 @@ fn pad_parameters(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize)
             );
         });
     }
+    ui.separator();
+    ui.horizontal(|ui| {
+        if plain_pill_button(ui, "Browse", 0.0)
+            .on_hover_text(format!("Load a sample onto pad {}", pad + 1))
+            .clicked()
+        {
+            sample_dialog.toggle(ui);
+        }
+        if plain_pill_button(ui, "Clear", 0.0)
+            .on_hover_text(format!("Empty pad {}: no sample, no name", pad + 1))
+            .clicked()
+        {
+            let status = if clear_pad(track, pad) {
+                format!("Cleared pad {}.", pad + 1)
+            } else {
+                format!("Could not clear pad {}.", pad + 1)
+            };
+            sample_dialog.set_status(ui, status);
+        }
+    });
 }
 
 /// What each Mode pill says on hover, in `MODE_NAMES` order.
@@ -1521,8 +1437,7 @@ pub(crate) fn draw_pad(
     let color = name_color::choke_group_color(choke_group);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
 
-    // A pad without a key (a banked one never loaded) plays nothing.
-    let note = pad_key(track, pad);
+    let note = pad_note(track, pad);
     // Press-and-hold preview, keyed through `ui.memory()` since this
     // panel needs 16 independent held flags.
     let held_id = ui.id().with(("drumkit_pad_held", pad));
@@ -1537,8 +1452,7 @@ pub(crate) fn draw_pad(
     if rename.is(&pad) {
         // A long-press's preview note is still held: its release never
         // reaches the press-and-hold code below while renaming.
-        let was_held = ui.memory_mut(|m| m.data.remove_temp::<bool>(held_id)) == Some(true);
-        if let (true, Some(note)) = (was_held, note) {
+        if ui.memory_mut(|m| m.data.remove_temp::<bool>(held_id)) == Some(true) {
             track.note_off(note);
         }
         ui.painter().rect_filled(rect, 4.0, color);
@@ -1579,7 +1493,7 @@ pub(crate) fn draw_pad(
     // Darken while pressed, from either the mouse or `is_note_active` (a
     // MIDI keyboard hit darkens the same way). Cosmetic only; never feeds
     // back into the trigger.
-    let is_pressed = mouse_down || note.is_some_and(|note| track.is_note_active(note));
+    let is_pressed = mouse_down || track.is_note_active(note);
     let fill = if is_pressed {
         color.gamma_multiply(0.55)
     } else {
@@ -1650,16 +1564,14 @@ pub(crate) fn draw_pad(
     let was_held = ui
         .memory(|m| m.data.get_temp::<bool>(held_id))
         .unwrap_or(false);
-    if let Some(note) = note {
-        if mouse_down {
-            if !was_held {
-                track.note_on(note, 100);
-            }
-            ui.memory_mut(|m| m.data.insert_temp(held_id, true));
-        } else if was_held {
-            track.note_off(note);
-            ui.memory_mut(|m| m.data.insert_temp(held_id, false));
+    if mouse_down {
+        if !was_held {
+            track.note_on(note, 100);
         }
+        ui.memory_mut(|m| m.data.insert_temp(held_id, true));
+    } else if was_held {
+        track.note_off(note);
+        ui.memory_mut(|m| m.data.insert_temp(held_id, false));
     }
 
     response.clicked() || response.secondary_clicked() || dropped_here
@@ -1906,8 +1818,8 @@ mod layout_tests {
     fn every_pill_is_borderless() {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
-        // The Mode pills, Browse, Clear and the bank pills A and B.
-        crate::ui::panel_probe::assert_pills_are_borderless(7, |ui| {
+        // The Mode pills, Browse and Clear.
+        crate::ui::panel_probe::assert_pills_are_borderless(5, |ui| {
             draw_panel(ui, &handle, &track, None, None);
         });
     }
@@ -2107,7 +2019,7 @@ mod layout_tests {
                 );
             }
         }
-        assert_eq!(pads.len(), BANK_PADS, "one {PAD_SIZE} px tile per pad");
+        assert_eq!(pads.len(), PAD_COUNT, "one {PAD_SIZE} px tile per pad");
         let grid = pads.iter().fold(egui::Rect::NOTHING, |a, b| a.union(*b));
         assert!((grid.height() - SIDE_PANE_HEIGHT).abs() < 0.05);
         let beside: Vec<_> = panes.iter().filter(|p| p.min.x >= grid.max.x).collect();
@@ -2700,7 +2612,7 @@ mod pad_settings_tests {
             let (_, hold, _) = pad_settings_frames(&handle, 9, click_at(pill.center()));
             assert_eq!(mode_of(9), index as f32, "{}", MODE_NAMES[index]);
             assert!(
-                (0..PARAM_PADS)
+                (0..PAD_COUNT)
                     .filter(|&p| p != 9)
                     .all(|p| mode_of(p) == 0.0),
                 "no other pad's"
@@ -2839,10 +2751,10 @@ mod pad_grid_tests {
         out.shapes.iter().for_each(|c| walk(&c.shape, &mut found));
         found.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
         // Pad 1 is bottom-left: reorder the visual rows into pad order.
-        if found.len() != BANK_PADS {
+        if found.len() != PAD_COUNT {
             return found;
         }
-        (0..BANK_PADS)
+        (0..PAD_COUNT)
             .map(|pad| found[(3 - pad / 4) * 4 + pad % 4])
             .collect()
     }
@@ -2880,7 +2792,7 @@ mod pad_grid_tests {
         let ctx = crate::fonts::context();
         let (out, _) = panel_frame(&ctx, &handle, &track, Default::default(), None);
         let before = pad_rects(&out);
-        assert_eq!(before.len(), BANK_PADS);
+        assert_eq!(before.len(), PAD_COUNT);
 
         for pad in [0, 5] {
             let mut rename = InlineRename::default();
@@ -3034,9 +2946,9 @@ mod wilco_w15_tests {
             });
         }
         tiles.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
-        assert_eq!(tiles.len(), BANK_PADS);
+        assert_eq!(tiles.len(), PAD_COUNT);
         let top_left = tiles[0];
-        let bottom_left = tiles[BANK_PADS - 4];
+        let bottom_left = tiles[PAD_COUNT - 4];
         assert!(texts_at(&out, "13")
             .iter()
             .any(|r| top_left.contains_rect(*r)));

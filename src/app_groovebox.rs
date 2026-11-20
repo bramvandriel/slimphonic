@@ -408,12 +408,12 @@ mod tests {
         std::fs::remove_file(&wav).ok();
     }
 
-    /// The Groovebox keeps bank A: a sample on a banked pad (which now gets a key of its
+    /// The Groovebox keeps its 16 rows: a sample on pad 21 (which now gets a key of its
     /// own) adds no row, and the rows keep the first 16 pads' keys.
     #[test]
-    fn a_sample_on_a_banked_pad_adds_no_row() {
+    fn a_sample_on_a_pad_past_16_adds_no_row() {
         let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
-        let wav = tone_wav("banked");
+        let wav = tone_wav("past16");
         let track = app.tracks[idx].track.clone();
         let loaded =
             track.with_clap_main_thread(|main| main.load_drum_pad(20, &wav.display().to_string()));

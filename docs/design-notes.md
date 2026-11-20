@@ -2654,6 +2654,13 @@ Added the same evening: a `manual-link` entry
   The account: `plugins/slimphonic_sampler/CLAUDE.md`, "Slicer mode"; `crates/CLAUDE.md`
   (`sample_asset`, `onsets`, `resampling`); `docs/ui-layout.md`, "The Sampler's panel";
   `docs/session-model.md` (`app_samples.rs`, `app_undo.rs`, `app_slice_kit.rs`).
+  **Withdrawn 2026-11-20 (the owner):** B24 (banks A, B, C ... in the Drum Kit's panel) and the
+  panel part of B26 (the bank pills and the all-128 panel) are gone: "drum kit holds any number
+  of pads, but its interface exposes only 16". The panel shows pads 1-16 and one line when a kit
+  holds more ("This window shows 16 pads: the other N play but are not shown."); B28
+  (parameters for 16 pads only) stands. Send to Drum Kit still sends all slices: slices past
+  16 land on pads 17 and up with their keys, play from them and from the clip, and its Status
+  line says how many are not shown.
   **Reviews:** round 1 (the code, and other DAWs' manuals and forums) and rounds 2 and 3
   (readiness) were folded in before the build; round 4 (2026-11-15, one fresh reviewer, no
   Blocker, five Majors) gave corrections that changed the design: a table is installed only
