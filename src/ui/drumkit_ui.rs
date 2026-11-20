@@ -132,12 +132,41 @@ pub(crate) fn probe_controls() -> Vec<crate::effects::EffectControl> {
     super::panel_probe::probe_controls_from(specs)
 }
 
+/// Pad `pad`'s parameter in `slot`: `None` for a banked pad, which has none (B28), so no
+/// index by pad ever reaches another pad's or the bus's parameter.
+pub(crate) fn pad_control(
+    handle: &InstrumentHandle,
+    pad: usize,
+    slot: usize,
+) -> Option<&crate::effects::EffectControl> {
+    if pad >= PARAM_PADS {
+        return None;
+    }
+    handle.controls.get(pad * SLOTS_PER_PAD + slot)
+}
+
+/// Pad `pad`'s Mode parameter; `None` for a banked pad or a kit from before pads had a Mode.
+pub(crate) fn pad_mode_control(
+    handle: &InstrumentHandle,
+    pad: usize,
+) -> Option<&crate::effects::EffectControl> {
+    if pad >= PARAM_PADS {
+        return None;
+    }
+    handle.controls.get(MODE_BASE_ID + pad)
+}
+
+/// Sets `pad`'s choke group; nothing for a pad without parameters.
+fn set_choke_group(handle: &InstrumentHandle, pad: usize, group: f32) {
+    if let Some(control) = pad_control(handle, pad, SLOT_CHOKE_GROUP) {
+        crate::parameters::apply_user_edit(control, group);
+    }
+}
+
+/// `pad`'s choke group, 0 (none) for a pad without parameters.
 fn choke_group_of(handle: &Arc<InstrumentHandle>, pad: usize) -> u8 {
-    handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP]
-        .value
-        .get()
-        .round()
-        .clamp(0.0, 255.0) as u8
+    pad_control(handle, pad, SLOT_CHOKE_GROUP)
+        .map_or(0, |c| c.value.get().round().clamp(0.0, 255.0) as u8)
 }
 
 /// Loads `path` onto `pad`, via the plugin's own `com.slimphonic.
@@ -1148,10 +1177,7 @@ fn pad_parameters(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize)
             .on_hover_text("None")
             .clicked()
         {
-            crate::parameters::apply_user_edit(
-                &handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP],
-                0.0,
-            );
+            set_choke_group(handle, pad, 0.0);
         }
         for g in &shown {
             if choke_group_button(
@@ -1163,10 +1189,7 @@ fn pad_parameters(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize)
             .on_hover_text(name_color::choke_group_label(*g))
             .clicked()
             {
-                crate::parameters::apply_user_edit(
-                    &handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP],
-                    *g as f32,
-                );
+                set_choke_group(handle, pad, *g as f32);
             }
         }
         if let Some(next) = next {
@@ -1190,10 +1213,7 @@ fn pad_parameters(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize)
                 .on_hover_text(hover)
                 .clicked()
                 {
-                    crate::parameters::apply_user_edit(
-                        &handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP],
-                        next as f32,
-                    );
+                    set_choke_group(handle, pad, next as f32);
                 }
             });
         }
@@ -1201,8 +1221,11 @@ fn pad_parameters(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize)
     ui.separator();
 
     // A build of the kit from before pads had a Mode has none to show.
-    if handle.controls.len() >= PARAM_COUNT {
-        draw_mode_pills(ui, &handle.controls[MODE_BASE_ID + pad]);
+    if let (true, Some(mode)) = (
+        handle.controls.len() >= PARAM_COUNT,
+        pad_mode_control(handle, pad),
+    ) {
+        draw_mode_pills(ui, mode);
         // The knobs only mean something in Envelope. Out of it they are laid
         // out invisibly, so the buttons below never move with the mode.
         let salt = egui::Id::new(("drumkit_pad_envelope", Arc::as_ptr(handle) as usize, pad));
@@ -1253,11 +1276,7 @@ fn draw_mode_pills(ui: &mut egui::Ui, mode: &crate::effects::EffectControl) {
 
 /// `pad`'s Mode, as an index into `MODE_NAMES`.
 pub(crate) fn pad_mode(handle: &Arc<InstrumentHandle>, pad: usize) -> usize {
-    (handle.controls[MODE_BASE_ID + pad]
-        .value
-        .get()
-        .round()
-        .clamp(0.0, 2.0)) as usize
+    pad_mode_control(handle, pad).map_or(0, |c| c.value.get().round().clamp(0.0, 2.0) as usize)
 }
 
 /// Volume, pan and tune side by side, each label over its knob, as the
@@ -1266,17 +1285,23 @@ pub(crate) fn pad_mode(handle: &Arc<InstrumentHandle>, pad: usize) -> usize {
 fn draw_pad_mix_knobs(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize) {
     // "volume", the widest label, measures 42 px; the knob is 28.
     const WIDTH: f32 = KnobSize::L.px() * 1.6;
-    let control = |slot: usize| &handle.controls[pad * SLOTS_PER_PAD + slot];
+    let (Some(volume), Some(pan), Some(tune)) = (
+        pad_control(handle, pad, SLOT_VOLUME_DB),
+        pad_control(handle, pad, SLOT_PAN),
+        pad_control(handle, pad, SLOT_TUNE),
+    ) else {
+        return;
+    };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
         knob_column(ui, "volume", WIDTH, |ui| {
             let id = egui::Id::new(("drumkit_pad_vol", pad));
-            knob_control_ui(ui, id, control(SLOT_VOLUME_DB), KnobSize::L, db_format(1));
+            knob_control_ui(ui, id, volume, KnobSize::L, db_format(1));
         });
         knob_column(ui, "pan", WIDTH, |ui| {
             let id = egui::Id::new(("drumkit_pad_pan", pad));
             let format = crate::ui::BIPOLAR_PAN_FORMAT;
-            pan_knob_control_ui(ui, id, control(SLOT_PAN), KnobSize::L, format);
+            pan_knob_control_ui(ui, id, pan, KnobSize::L, format);
         });
         // The bipolar knob, as for Pan: -24..24 semitones around a 0 = "no
         // tuning" default, so an untouched pad shows an empty ring, not a
@@ -1287,7 +1312,7 @@ fn draw_pad_mix_knobs(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: us
                 decimals: 0,
                 suffix: " st",
             };
-            pan_knob_control_ui(ui, id, control(SLOT_TUNE), KnobSize::L, format);
+            pan_knob_control_ui(ui, id, tune, KnobSize::L, format);
         });
     });
 }

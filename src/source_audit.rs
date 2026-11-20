@@ -752,6 +752,41 @@ fn the_undo_length_audit_flags_a_planted_read() {
     assert_eq!(undo_length_reads(&files), ["ui/new_drop.rs:2"]);
 }
 
+/// Every production line of the Drum Kit's or Groovebox's panel that indexes `controls[..]` by
+/// a pad, as `path:line`: only pads 1 to 16 have parameters, so a banked pad would read another
+/// pad's, the bus's or nothing (an out-of-bounds panic from pad 53 on).
+fn pad_indexed_controls(files: &[(String, String)]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (path, source) in files
+        .iter()
+        .filter(|(path, _)| path == "ui/drumkit_ui.rs" || path == "ui/groovebox_ui.rs")
+    {
+        for (n, line) in production_lines(source) {
+            let by_pad = line.contains("SLOTS_PER_PAD") || line.contains("MODE_BASE_ID +");
+            if line.contains("controls[") && by_pad {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn a_pads_parameter_is_reached_through_pad_control() {
+    let hits = pad_indexed_controls(&production_files());
+    assert!(
+        hits.is_empty(),
+        "use drumkit_ui::pad_control or pad_mode_control, which are None for a banked pad: {hits:?}"
+    );
+}
+
+#[test]
+fn the_pad_control_audit_flags_a_planted_index() {
+    let planted = "fn f(h: &H, pad: usize) {\n    h.controls[pad * SLOTS_PER_PAD + 3];\n}\n";
+    let files = [("ui/drumkit_ui.rs".to_string(), planted.to_string())];
+    assert_eq!(pad_indexed_controls(&files), ["ui/drumkit_ui.rs:2"]);
+}
+
 /// The egui context lock is not re-entrant: `ctx.memory(|m| ..)`, `.data_mut(..)`, `.input(..)`
 /// and their siblings hold it while the closure runs, so a call that takes the context again
 /// inside (`ui.ctx()`, `ctx.viewport_id()`, `ui.id()`, a helper handed `ui.ctx()`) deadlocks once

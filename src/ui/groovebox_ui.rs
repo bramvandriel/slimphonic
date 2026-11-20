@@ -16,7 +16,7 @@ use eframe::egui;
 use super::drumkit_ui::{
     browse_dialog, draw_kit_browser_dialog, draw_pad, envelope_indices, plain_pill_button,
     start_pad_rename, DragState, MODE_BASE_ID, MODE_ENVELOPE, MODE_HELP, MODE_NAMES, PARAM_COUNT,
-    SLOTS_PER_PAD, SLOT_CHOKE_GROUP, SLOT_PAN, SLOT_TUNE, SLOT_VOLUME_DB,
+    SLOT_CHOKE_GROUP, SLOT_PAN, SLOT_TUNE, SLOT_VOLUME_DB,
 };
 use super::effects_ui::AppDrag;
 use super::preset_ui::{BAR_CELL, BAR_GAP};
@@ -788,7 +788,10 @@ fn draw_row(
         ..
     } = *row;
     let current = ed.working.pattern().rows[i].clone();
-    let control = |slot: usize| &handle.controls[i * SLOTS_PER_PAD + slot];
+    let control = |slot: usize| {
+        super::drumkit_ui::pad_control(handle, i, slot)
+            .expect("a Groovebox row is a pad with parameters")
+    };
     let mut action = None;
     #[cfg(test)]
     GEOMETRY.note(
@@ -1089,7 +1092,9 @@ fn mode_dropdown(
     width: f32,
     salt: usize,
 ) {
-    let mode = &handle.controls[MODE_BASE_ID + pad];
+    let Some(mode) = super::drumkit_ui::pad_mode_control(handle, pad) else {
+        return;
+    };
     let current = super::drumkit_ui::pad_mode(handle, pad);
     let mut env_picked = false;
     let combo = ui

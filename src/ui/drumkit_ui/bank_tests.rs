@@ -498,3 +498,140 @@ fn a_kit_dropped_with_audio_files_wins() {
     }
     assert!(said, "the ignored file is named");
 }
+
+impl Rig {
+    /// Selects `pad` (and so shows its bank), as a pill or a click would, then draws a frame.
+    fn select(&mut self, pad: usize) {
+        let id = self.panel.with("drumkit_selected_pad");
+        self.ctx.memory_mut(|m| m.data.insert_temp(id, pad));
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
+    fn values(&self) -> Vec<f32> {
+        self.handle()
+            .controls
+            .iter()
+            .map(|c| c.value.get())
+            .collect()
+    }
+
+    /// Every colour drawn at a pad-sized shape under `centre` that is not a grey: a choke
+    /// group's hue.
+    fn hues_at(&self, centre: egui::Pos2) -> Vec<egui::Color32> {
+        let grey = |c: egui::Color32| {
+            c.a() == 0 || (c.r().abs_diff(c.g()) <= 2 && c.g().abs_diff(c.b()) <= 2)
+        };
+        let mut hues = Vec::new();
+        for s in &self.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                let rect = shape.visual_bounding_rect();
+                if !rect.contains(centre) || rect.width() > PAD_SIZE * 1.1 {
+                    return;
+                }
+                let colours: Vec<egui::Color32> = match shape {
+                    egui::Shape::Mesh(m) => m.vertices.iter().map(|v| v.color).collect(),
+                    egui::Shape::Rect(r) => vec![r.fill],
+                    _ => Vec::new(),
+                };
+                hues.extend(colours.into_iter().filter(|&c| !grey(c)));
+            });
+        }
+        hues
+    }
+
+    /// The pads' centres on the grid shown, by their number's label.
+    fn pad_centres(&self, pads: std::ops::RangeInclusive<usize>) -> Vec<egui::Pos2> {
+        pads.map(|pad| self.at(&pad.to_string())).collect()
+    }
+}
+
+/// Every bank of an empty kit draws a real frame: pad 61 once indexed parameter 243 of 211.
+#[test]
+fn every_bank_of_an_empty_kit_draws_without_panicking() {
+    let mut rig = Rig::new("every_bank");
+    for bank in 0..BANKS {
+        rig.select(bank * BANK_PADS);
+        assert!(
+            rig.has(&format!("PAD {} SETTINGS", bank * BANK_PADS + 1)),
+            "bank {bank}"
+        );
+    }
+}
+
+/// An empty kit has no choke groups, so no pad of any bank is drawn in a group's colour.
+#[test]
+fn no_pad_of_an_empty_kit_is_drawn_in_a_choke_colour() {
+    let mut rig = Rig::new("no_choke_colour");
+    for bank in 0..BANKS {
+        rig.select(bank * BANK_PADS);
+        let pads = bank * BANK_PADS + 1..=(bank + 1) * BANK_PADS;
+        for (pad, centre) in pads.clone().zip(rig.pad_centres(pads)) {
+            assert_eq!(rig.hues_at(centre), vec![], "pad {pad}");
+        }
+    }
+}
+
+/// Glue, Warmth, every Mode and envelope of pads 1 to 16 set away from default: banked pads
+/// still read no choke group and are drawn without a hue.
+#[test]
+fn parameters_of_the_first_pads_never_colour_a_banked_pad() {
+    let mut rig = Rig::new("params_dont_leak");
+    let handle = rig.handle();
+    for control in &handle.controls[GLUE_PARAM_ID..PARAM_COUNT] {
+        crate::parameters::apply_user_edit(control, 2.0);
+    }
+    for pad in PARAM_PADS..ALL_PADS {
+        assert_eq!(choke_group_of(&handle, pad), 0, "pad {pad}");
+        assert!(pad_control(&handle, pad, SLOT_CHOKE_GROUP).is_none());
+        assert!(pad_mode_control(&handle, pad).is_none());
+        assert_eq!(pad_mode(&handle, pad), 0);
+    }
+    for bank in 1..BANKS {
+        rig.select(bank * BANK_PADS);
+        let pads = bank * BANK_PADS + 1..=(bank + 1) * BANK_PADS;
+        for (pad, centre) in pads.clone().zip(rig.pad_centres(pads)) {
+            assert_eq!(rig.hues_at(centre), vec![], "pad {pad}");
+        }
+    }
+}
+
+/// Everything pad 17's pane offers, clicked and dragged, moves no parameter of the plugin.
+#[test]
+fn nothing_in_a_banked_pads_pane_moves_a_parameter() {
+    let mut rig = Rig::new("pane_moves_nothing");
+    rig.select(16);
+    let before = rig.values();
+    for text in ["X", "Run", "Gate", "Env"] {
+        if rig.has(text) {
+            rig.click(text);
+        }
+    }
+    let at = rig
+        .ctx
+        .read_response(egui::Id::new(("drumkit_pad_vol", 0usize)))
+        .expect("the Volume knob is drawn")
+        .rect
+        .center();
+    rig.frame(vec![egui::Event::PointerMoved(at)]);
+    rig.press(at, true);
+    rig.frame(vec![egui::Event::PointerMoved(at - egui::vec2(0.0, 40.0))]);
+    rig.press(at - egui::vec2(0.0, 40.0), false);
+    rig.frame(Vec::new());
+    assert_eq!(rig.values(), before);
+}
+
+/// Pad 17's pane is the banked one: its title, Browse and Clear, and a Browse-less pad 1
+/// is not what it shows; a sample clears from it.
+#[test]
+fn a_banked_pads_pane_offers_browse_and_clear() {
+    let mut rig = Rig::new("banked_pane");
+    rig.select(16);
+    assert!(rig.has("PAD 17 SETTINGS") && rig.has("Browse") && rig.has("Clear"));
+    let kick = rig.wav("kick.wav");
+    assert!(load_pad(&rig.track(), 16, &kick.display().to_string()));
+    rig.frame(Vec::new());
+    assert!(rig.pad_path(16).is_some());
+    rig.click("Clear");
+    assert!(rig.pad_path(16).is_none(), "Clear empties the banked pad");
+}

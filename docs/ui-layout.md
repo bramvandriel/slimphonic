@@ -890,8 +890,10 @@ pads). The pills are A, every bank holding a sample, the first empty bank after 
 bank shown; a pill selects its bank's first pad, and the bank shown is the selected pad's. A
 pad on bank B or later shows its name, plays, takes a dropped sample (the plugin gives it a
 key), clears and renames; its Pad settings show the defaults it plays at, inactive, bound to
-no parameter, their hover saying why: only pads 1-16 have parameters. The Groovebox shows
-bank A only.
+no parameter, their hover saying why: only pads 1-16 have parameters (`pad_control` and
+`pad_mode_control` are `None` for a banked pad, `choke_group_of` is 0, so a banked pad is drawn
+in the no-group colour; no code indexes `controls[]` by a pad itself, an audit checks). Browse
+and Clear work on every pad. The Groovebox shows bank A only.
 
 ## `src/ui/` beyond the five regions
 
