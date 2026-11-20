@@ -120,8 +120,14 @@ impl Rig {
                 sample_secs: FRAMES as f32 / RATE as f32,
                 sample_bpm: 120.0,
             },
-            played_starts: slices.iter().map(|s| s.played_start).collect(),
-            numbers,
+            spans: (slices.iter().zip(numbers))
+                .map(|(s, number)| SliceSpan {
+                    start: s.played_start,
+                    end: s.slice.end,
+                    reverse: s.slice.reverse,
+                    number,
+                })
+                .collect(),
         }
     }
 
@@ -470,8 +476,12 @@ fn slices_past_the_kits_128_pads_are_left_out_and_counted() {
         let mut send = rig.send();
         let slice = send.clip.slices[0];
         send.clip.slices = vec![slice; 130];
-        send.played_starts = vec![0.0; 130];
-        send.numbers = (1..=130).collect();
+        send.spans = (1..=130)
+            .map(|number| SliceSpan {
+                number,
+                ..send.spans[0]
+            })
+            .collect();
         let files = SliceFiles {
             files: (0..130)
                 .map(|index| crate::slice_export::SliceFile {

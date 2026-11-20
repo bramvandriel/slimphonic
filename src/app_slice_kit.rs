@@ -17,16 +17,16 @@ use crate::{SlimphonicApp, Track};
 const KIT_PADS: usize = CLAP_DRUMKIT_MAX_PADS as usize;
 
 /// What the Sampler's "Send to Drum Kit" hands the app: the sample, its edits and the active
-/// slices shown, as To MIDI clip reads them, plus where each starts playing and its number.
+/// slices shown, as To MIDI clip reads them, plus each one's span: where it starts playing and
+/// its number.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KitSend {
     pub source: PathBuf,
     pub edits: sample_asset::SampleEdits,
     pub clip: SliceClipSource,
-    /// `clip.slices[i]`'s start moved back to a zero crossing, as the Sampler plays it.
-    pub played_starts: Vec<f32>,
-    /// `clip.slices[i]`'s number in slice order, as the waveform and the note names show it.
-    pub numbers: Vec<usize>,
+    /// One per `clip.slices` entry, in its order: the start moved back to a zero crossing as
+    /// the Sampler plays it, and the number in slice order the waveform and the note names show.
+    pub spans: Vec<SliceSpan>,
 }
 
 /// A send whose files are being written, kept on the Sampler's track (`TrackView::kit_send`).
@@ -50,7 +50,7 @@ impl SlimphonicApp {
         if track.view.kit_send.is_some() {
             return;
         }
-        let count = send.clip.slices.len();
+        let count = send.spans.len();
         if count == 0 {
             self.status.warn("Send to Drum Kit: no active slices");
             return;
@@ -58,15 +58,7 @@ impl SlimphonicApp {
         let export = SliceExport {
             source: send.source.clone(),
             edits: send.edits,
-            slices: (send.clip.slices.iter().zip(&send.played_starts))
-                .zip(&send.numbers)
-                .map(|((slice, &start), &number)| SliceSpan {
-                    start,
-                    end: slice.end,
-                    reverse: slice.reverse,
-                    number,
-                })
-                .collect(),
+            slices: send.spans.clone(),
             // Where a bake writes: an unsaved project's hidden folder, copied in on save.
             samples: crate::project::samples_dir(self.save.home.dir()),
         };
@@ -153,7 +145,7 @@ impl SlimphonicApp {
                 if !drumkit_ui::load_pad_layers(&kit, pad, &[(path, layer)]) {
                     continue;
                 }
-                let number = send.numbers[file.index];
+                let number = send.spans[file.index].number;
                 drumkit_ui::set_pad_name(&kit, pad, &format!("Slice {number:02}"));
                 slices.push(sample_asset::Slice {
                     key: drumkit_ui::pad_key(&kit, pad),

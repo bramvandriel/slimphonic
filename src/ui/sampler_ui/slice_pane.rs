@@ -187,7 +187,7 @@ impl SliceView {
     }
 
     /// What "Send to Drum Kit" sends: `source` with `edits`, the slices To MIDI clip reads,
-    /// where each starts playing and its number in slice order.
+    /// each one's span (where it starts playing, its number in slice order).
     pub(super) fn kit_send(
         &self,
         source: std::path::PathBuf,
@@ -197,8 +197,15 @@ impl SliceView {
             source,
             edits,
             clip: self.clip_source(),
-            played_starts: self.active().map(|(_, s)| s.played_start).collect(),
-            numbers: self.active().map(|(i, _)| i + 1).collect(),
+            spans: self
+                .active()
+                .map(|(i, s)| crate::slice_export::SliceSpan {
+                    start: s.played_start,
+                    end: s.slice.end,
+                    reverse: s.slice.reverse,
+                    number: i + 1,
+                })
+                .collect(),
         }
     }
 

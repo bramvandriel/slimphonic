@@ -2354,8 +2354,7 @@ fn with_every_slice_switched_off_nothing_is_handed_on() {
             source: rig.wav.clone(),
             edits: sample_asset::SampleEdits::default(),
             clip: source,
-            played_starts: Vec::new(),
-            numbers: Vec::new(),
+            spans: Vec::new(),
         };
         rig.app.send_slices_to_drum_kit(None, id, send);
         assert_eq!(
