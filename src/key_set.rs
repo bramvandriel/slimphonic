@@ -122,7 +122,10 @@ impl AtomicKeySet {
     /// Empties the set (a set with nothing in it costs one load).
     #[inline]
     pub(crate) fn clear(&self) {
-        if self.any.swap(false, Ordering::Relaxed) {
+        // A load first: `stage_stops` clears an idle track's sets every block, and a swap is a
+        // locked read-modify-write. One writer, so load and store are enough.
+        if self.any.load(Ordering::Relaxed) {
+            self.any.store(false, Ordering::Relaxed);
             for word in &self.words {
                 word.store(0, Ordering::Relaxed);
             }
@@ -133,9 +136,10 @@ impl AtomicKeySet {
     /// nothing.
     #[inline]
     pub(crate) fn take_all(&self, mut f: impl FnMut(usize, u64)) {
-        if !self.any.swap(false, Ordering::Relaxed) {
+        if !self.any.load(Ordering::Relaxed) {
             return;
         }
+        self.any.store(false, Ordering::Relaxed);
         for index in 0..Self::WORDS {
             f(index, self.take_word(index));
         }
