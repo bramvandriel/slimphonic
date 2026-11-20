@@ -523,7 +523,7 @@ pub fn draw_name_row(
             .ctx()
             .read_response(crate::ui::widgets::name_field_id(owner))
         {
-            performance_pane::test_geometry::note(ui.ctx(), "name_field", field.rect);
+            performance_pane::GEOMETRY.note(ui.ctx(), "name_field", field.rect);
         }
         if placements.is_empty() {
             return;
@@ -560,7 +560,7 @@ pub fn draw_name_row(
             },
         );
         #[cfg(test)]
-        performance_pane::test_geometry::note(ui.ctx(), "instrument", picker.response.rect);
+        performance_pane::GEOMETRY.note(ui.ctx(), "instrument", picker.response.rect);
     });
     ui.separator();
     renamed
@@ -596,11 +596,11 @@ fn draw_toolbar(
         let grid =
             ui.scope(|ui| grid_snap_controls(ui, "piano_roll_grid", grid_division, snap_enabled));
         #[cfg(test)]
-        performance_pane::test_geometry::note(ui.ctx(), "grid_snap", grid.response.rect);
+        performance_pane::GEOMETRY.note(ui.ctx(), "grid_snap", grid.response.rect);
         ui.separator();
         let ghost = crate::ui::pill_toggle(ui, "Ghost notes", *show_ghost_notes);
         #[cfg(test)]
-        performance_pane::test_geometry::note(ui.ctx(), "ghost_notes", ghost.rect);
+        performance_pane::GEOMETRY.note(ui.ctx(), "ghost_notes", ghost.rect);
         if ghost.clicked() {
             *show_ghost_notes = !*show_ghost_notes;
         }
@@ -611,7 +611,7 @@ fn draw_toolbar(
         let undo_redo =
             ui.scope(|ui| undo_redo_request(ui, history.can_undo(), history.can_redo()));
         #[cfg(test)]
-        performance_pane::test_geometry::note(ui.ctx(), "undo_redo", undo_redo.response.rect);
+        performance_pane::GEOMETRY.note(ui.ctx(), "undo_redo", undo_redo.response.rect);
         history_step = undo_redo.inner;
         // At the window's right edge, above the pane it shows.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -620,7 +620,7 @@ fn draw_toolbar(
                      as written, panel hidden)",
             );
             #[cfg(test)]
-            performance_pane::test_geometry::note(ui.ctx(), "performance_toggle", toggle.rect);
+            performance_pane::GEOMETRY.note(ui.ctx(), "performance_toggle", toggle.rect);
             performance_clicked = toggle.clicked();
         });
     });
@@ -667,7 +667,7 @@ fn draw_mode_pills(ui: &mut egui::Ui, mode: &mut PianoRollMode) {
                 },
             );
             #[cfg(test)]
-            performance_pane::test_geometry::note(ui.ctx(), &format!("mode_{m:?}"), pill.rect);
+            performance_pane::GEOMETRY.note(ui.ctx(), format!("mode_{m:?}"), pill.rect);
             if pill.on_hover_text(m.hover_text()).clicked() {
                 *mode = m;
             }
@@ -1232,7 +1232,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         full_rect.max,
     );
     #[cfg(test)]
-    performance_pane::test_geometry::note(ui.ctx(), "note_grid", grid_rect);
+    performance_pane::GEOMETRY.note(ui.ctx(), "note_grid", grid_rect);
 
     let visuals = ui.visuals().clone();
 

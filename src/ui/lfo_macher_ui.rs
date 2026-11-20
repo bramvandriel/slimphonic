@@ -154,7 +154,7 @@ pub(crate) fn draw_panel(
     };
     let mut ed = Editor::new(clip.id, lfo, clip.mode);
     #[cfg(test)]
-    test_geometry::clear(ui.ctx());
+    GEOMETRY.clear(ui.ctx());
     let accent = ctx.accent;
     let drawn = ui.scope(|ui| {
         *ui.visuals_mut() = theme::plugin_visuals(accent);
@@ -234,12 +234,12 @@ fn header_row(
                 .ctx()
                 .read_response(super::widgets::name_field_id(owner))
                 .map(|r| r.rect);
-            test_geometry::note(
+            GEOMETRY.note_first(
                 ui.ctx(),
-                "header:name".into(),
+                "header:name",
                 name_rect.unwrap_or(egui::Rect::NOTHING),
             );
-            test_geometry::note(ui.ctx(), "header:mode".into(), mode_rect);
+            GEOMETRY.note_first(ui.ctx(), "header:mode", mode_rect);
         }
         #[cfg(not(test))]
         let _ = mode_rect;
@@ -295,7 +295,7 @@ fn equal_pane(
         ui.cursor().top() - ui.spacing().item_spacing.y
     });
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), format!("pane:{title}"), rect);
+    GEOMETRY.note_first(ui.ctx(), format!("pane:{title}"), rect);
     (content_bottom + PANE_MARGIN - rect.top(), rect)
 }
 
@@ -346,7 +346,7 @@ fn shape_pane(
             // curve appears.
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "curve outline".to_string(), rect);
+            GEOMETRY.note_first(ui.ctx(), "curve outline", rect);
             let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
             ui.painter()
                 .rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
@@ -419,7 +419,7 @@ fn shape_detail_knobs(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32)
             .show(ui, ed.working.steps as i32)
         });
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "Steps".to_string(), _rect);
+        GEOMETRY.note_first(ui.ctx(), "Steps", _rect);
         if let Some((value, edge)) = steps {
             ed.change(edge, |l| l.steps = value as u32);
         }
@@ -525,7 +525,7 @@ fn level_pane(
                     button_pill(ui, polarity.label(), ed.working.polarity == polarity, pill);
                 floor = response.rect.bottom();
                 #[cfg(test)]
-                test_geometry::note(
+                GEOMETRY.note_first(
                     ui.ctx(),
                     format!("pill:{}", polarity.label()),
                     response.rect,
@@ -649,7 +649,7 @@ fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 let (rect, response) = ui.allocate_exact_size(thumb, egui::Sense::click());
                 #[cfg(test)]
-                test_geometry::note(ui.ctx(), format!("preset:{name}"), rect);
+                GEOMETRY.note_first(ui.ctx(), format!("preset:{name}"), rect);
                 let hovered = response.hovered();
                 let painter = ui.painter();
                 painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
@@ -811,7 +811,7 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
         egui::Sense::hover(),
     );
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), "view".to_string(), rect);
+    GEOMETRY.note_first(ui.ctx(), "view", rect);
     apply_span_zoom_gesture(
         ui.ctx(),
         rect,
@@ -940,7 +940,7 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
             middle,
         );
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), format!("middle:{name}"), drawn);
+        GEOMETRY.note_first(ui.ctx(), format!("middle:{name}"), drawn);
         #[cfg(not(test))]
         let _ = drawn;
     }
@@ -1159,7 +1159,7 @@ fn rate_pane(
                 mode_pill(ui, ed, true);
                 let out = rate_control(ui, id, "Rate", state, &spec);
                 #[cfg(test)]
-                test_geometry::note(ui.ctx(), "Rate".to_string(), out.response.rect);
+                GEOMETRY.note_first(ui.ctx(), "Rate", out.response.rect);
                 let changed = out.state != state;
                 if let Some(edge) = value_gesture_edge(ui, id, &out.response, changed) {
                     let rate = if out.state.synced {
@@ -1289,8 +1289,8 @@ fn fade_row(
         ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
         #[cfg(test)]
         {
-            test_geometry::note(ui.ctx(), label.to_string(), length.rect);
-            test_geometry::note(ui.ctx(), format!("{label} curve"), curve.rect);
+            GEOMETRY.note_first(ui.ctx(), label, length.rect);
+            GEOMETRY.note_first(ui.ctx(), format!("{label} curve"), curve.rect);
         }
         let new = fade_bars(raw) * bar_beats;
         let changed = (new - beats).abs() > 1e-4;
@@ -1340,7 +1340,7 @@ fn fade_pane(
 fn custom_curve(ui: &mut egui::Ui, ed: &mut Editor, size: egui::Vec2) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), "curve".to_string(), rect);
+    GEOMETRY.note_first(ui.ctx(), "curve", rect);
     let plot = rect.shrink(4.0);
     let painter = ui.painter();
     painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
@@ -1423,7 +1423,7 @@ fn float_knob(
     }
     .show(ui, value);
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), label.to_string(), _rect);
+    GEOMETRY.note_first(ui.ctx(), label, _rect);
     edit
 }
 
@@ -1480,29 +1480,7 @@ pub(crate) fn measured_window_size_in(ctx: egui::Context) -> egui::Vec2 {
 
 /// Where the last frame put each knob and the curve, by label, for the tests.
 #[cfg(test)]
-pub(super) mod test_geometry {
-    use eframe::egui;
-
-    type Found = Vec<(String, egui::Rect)>;
-
-    fn id() -> egui::Id {
-        egui::Id::new("lfo_test_geometry")
-    }
-
-    pub(super) fn clear(ctx: &egui::Context) {
-        ctx.data_mut(|d| d.insert_temp::<Found>(id(), Vec::new()));
-    }
-
-    pub(super) fn note(ctx: &egui::Context, what: String, rect: egui::Rect) {
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Found>(id()).push((what, rect)));
-    }
-
-    pub(crate) fn find(ctx: &egui::Context, what: &str) -> Option<egui::Rect> {
-        ctx.data(|d| d.get_temp::<Found>(id()))
-            .and_then(|all| all.into_iter().find(|(name, _)| name == what))
-            .map(|(_, rect)| rect)
-    }
-}
+const GEOMETRY: super::test_geometry::Geometry = super::test_geometry::Geometry::new("lfo");
 
 #[cfg(test)]
 mod tests;

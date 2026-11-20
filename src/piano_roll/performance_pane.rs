@@ -106,7 +106,7 @@ pub(super) fn overlay(
 ) -> (egui::Ui, Option<PaneOutput>) {
     let area = ui.available_rect_before_wrap();
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), "grid_area", area);
+    GEOMETRY.note(ui.ctx(), "grid_area", area);
     let ctx = ui.ctx().clone();
     // egui repaints while this moves, and only then; the first frame is already in place.
     let slid_in =
@@ -148,14 +148,14 @@ pub(super) fn overlay(
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
                 #[cfg(test)]
-                test_geometry::note(ui.ctx(), "pane", pane_rect);
+                GEOMETRY.note(ui.ctx(), "pane", pane_rect);
                 draw(&mut pane_ui, view)
             })
             .inner;
         output = shown.then_some(drawn);
     } else {
         #[cfg(test)]
-        test_geometry::forget(ui.ctx(), "pane");
+        GEOMETRY.forget(ui.ctx(), "pane");
     }
     ui.advance_cursor_after_rect(area);
     // The parent's own id, so every id the grid and its lanes derive stays what it was.
@@ -208,7 +208,7 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
              MIDI effects exist.",
         );
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), "midi_effects", checkbox.rect);
+    GEOMETRY.note(ui.ctx(), "midi_effects", checkbox.rect);
     if checkbox.changed() {
         editor.change(GestureEdge::Instant, |_, m| {
             *m = if follow {
@@ -247,9 +247,9 @@ fn section_rows(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
         });
     #[cfg(test)]
     {
-        test_geometry::note(ui.ctx(), "rows_viewport", _scroll.inner_rect);
+        GEOMETRY.note(ui.ctx(), "rows_viewport", _scroll.inner_rect);
         let content = egui::Rect::from_min_size(_scroll.inner_rect.min, _scroll.content_size);
-        test_geometry::note(ui.ctx(), "rows_content", content);
+        GEOMETRY.note(ui.ctx(), "rows_content", content);
     }
 }
 
@@ -403,7 +403,7 @@ fn chance_row(ui: &mut egui::Ui, editor: &mut Editor) {
         };
         let (changed, _rect) = knob_cell(ui, "Skew", |ui| skew.show(ui, i32::from(section.skew)));
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "chance_skew", _rect);
+        GEOMETRY.note(ui.ctx(), "chance_skew", _rect);
         if let Some((value, edge)) = changed {
             // `IntKnob` keeps the value within the constant's bounds, which fit an `i8`.
             editor.change(edge, |p, _| p.chance.skew = value as i8);
@@ -419,7 +419,7 @@ fn chance_row(ui: &mut egui::Ui, editor: &mut Editor) {
             )
         });
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "chance_protect_root", toggle.rect);
+        GEOMETRY.note(ui.ctx(), "chance_protect_root", toggle.rect);
         if toggle.changed() {
             editor.change(GestureEdge::Instant, |p, _| p.chance.protect_root = protect);
         }
@@ -455,7 +455,7 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
                     for p in arp_patterns::Pattern::ALL {
                         let _entry = ui.selectable_value(&mut pattern, p, p.name());
                         #[cfg(test)]
-                        test_geometry::note(ui.ctx(), &format!("arp_{}", p.id()), _entry.rect);
+                        GEOMETRY.note(ui.ctx(), format!("arp_{}", p.id()), _entry.rect);
                     }
                 },
             )
@@ -467,7 +467,7 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
             .rect
         });
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "arp_pattern", _rect);
+        GEOMETRY.note(ui.ctx(), "arp_pattern", _rect);
         if pattern != section.pattern {
             editor.change(GestureEdge::Instant, |p, _| p.arp.pattern = pattern);
         }
@@ -485,7 +485,7 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
                     for r in crate::GRID_OPTIONS {
                         let _entry = ui.selectable_value(&mut rate, r, crate::grid_option_label(r));
                         #[cfg(test)]
-                        test_geometry::note(ui.ctx(), &format!("arp_rate_{r}"), _entry.rect);
+                        GEOMETRY.note(ui.ctx(), format!("arp_rate_{r}"), _entry.rect);
                     }
                 },
             )
@@ -494,7 +494,7 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
             .rect
         });
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "arp_rate", _rect);
+        GEOMETRY.note(ui.ctx(), "arp_rate", _rect);
         if rate != section.rate {
             editor.change(GestureEdge::Instant, |p, _| p.arp.rate = rate);
         }
@@ -514,7 +514,7 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
         let (changed, _rect) =
             knob_cell(ui, "Range", |ui| range.show(ui, i32::from(section.range)));
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "arp_range", _rect);
+        GEOMETRY.note(ui.ctx(), "arp_range", _rect);
         if let Some((value, edge)) = changed {
             // `IntKnob` keeps the value within the range, which fits a `u8`.
             editor.change(edge, |p, _| p.arp.range = value as u8);
@@ -553,7 +553,7 @@ fn strum_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
                     for d in StrumDirection::ALL {
                         let _entry = ui.selectable_value(&mut direction, d, d.name());
                         #[cfg(test)]
-                        test_geometry::note(ui.ctx(), &format!("strum_{}", d.id()), _entry.rect);
+                        GEOMETRY.note(ui.ctx(), format!("strum_{}", d.id()), _entry.rect);
                     }
                 },
             )
@@ -565,7 +565,7 @@ fn strum_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             .rect
         });
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "strum_direction", _rect);
+        GEOMETRY.note(ui.ctx(), "strum_direction", _rect);
         if direction != section.direction {
             editor.change(GestureEdge::Instant, |p, _| p.strum.direction = direction);
         }
@@ -586,7 +586,7 @@ fn strum_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
         let (changed, _rect) =
             knob_cell(ui, "Speed", |ui| speed.show(ui, i32::from(section.speed)));
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "strum_speed", _rect);
+        GEOMETRY.note(ui.ctx(), "strum_speed", _rect);
         if let Some((value, edge)) = changed {
             // `IntKnob` keeps the value within the range, which fits a `u8`.
             editor.change(edge, |p, _| p.strum.speed = value as u8);
@@ -684,7 +684,7 @@ impl Amount<'_> {
         };
         let (changed, _rect) = knob_cell(ui, self.caption, |ui| knob.show(ui, i32::from(value)));
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), self.key, _rect);
+        GEOMETRY.note(ui.ctx(), self.key, _rect);
         if let Some((value, edge)) = changed {
             let field = self.field;
             // `IntKnob` keeps the value within the range, which fits a `u8`.
@@ -720,7 +720,7 @@ fn foot(
                 },
             );
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "played_view", toggle.rect);
+            GEOMETRY.note(ui.ctx(), "played_view", toggle.rect);
             if toggle.clicked() {
                 *played_view = !shown;
             }
@@ -732,7 +732,7 @@ fn foot(
                  like the first",
             );
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "vary_per_pass", toggle.rect);
+            GEOMETRY.note(ui.ctx(), "vary_per_pass", toggle.rect);
             if toggle.clicked() {
                 editor.change(GestureEdge::Instant, |p, _| p.vary_per_pass = !vary);
             }
@@ -740,7 +740,7 @@ fn foot(
                 "Roll new random changes for this clip (the old ones come back with undo)",
             );
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "dice", dice.rect);
+            GEOMETRY.note(ui.ctx(), "dice", dice.rect);
             if dice.clicked() {
                 editor.change(GestureEdge::Instant, |p, _| p.seed = xorshift::mix(p.seed));
             }
@@ -748,7 +748,7 @@ fn foot(
         view_line.response.rect.union(settings_line.response.rect)
     });
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), "foot", _foot.inner);
+    GEOMETRY.note(ui.ctx(), "foot", _foot.inner);
 }
 
 /// The Print dropdown: "Print" writes the clip as it plays into plain notes, "Print without
@@ -770,7 +770,7 @@ fn print_dropdown(ui: &mut egui::Ui, performance: &Performance, print: &mut Opti
                      instead (the original stays in the Clips tab)",
                 );
                 #[cfg(test)]
-                test_geometry::note(ui.ctx(), "print_flat", flat.rect);
+                GEOMETRY.note(ui.ctx(), "print_flat", flat.rect);
                 if flat.clicked() {
                     *print = Some(PrintKind::Flat);
                 }
@@ -787,7 +787,7 @@ fn print_dropdown(ui: &mut egui::Ui, performance: &Performance, print: &mut Opti
                     },
                 );
                 #[cfg(test)]
-                test_geometry::note(ui.ctx(), "print_without_arp", without_arp.rect);
+                GEOMETRY.note(ui.ctx(), "print_without_arp", without_arp.rect);
                 if without_arp.clicked() {
                     *print = Some(PrintKind::WithoutArp);
                 }
@@ -795,7 +795,7 @@ fn print_dropdown(ui: &mut egui::Ui, performance: &Performance, print: &mut Opti
             .response
             .on_hover_text("Print: turn what the panel plays into notes of a new clip");
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "print", _dropdown.rect);
+            GEOMETRY.note(ui.ctx(), "print", _dropdown.rect);
         },
     );
 }
@@ -829,7 +829,7 @@ fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
         };
         let (changed, _rect) = knob_cell(ui, "Range", |ui| range_knob.show(ui, section.range));
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "velocity_range", _rect);
+        GEOMETRY.note(ui.ctx(), "velocity_range", _rect);
         if let Some((range, edge)) = changed {
             editor.change(edge, |p, _| p.velocity.range = range);
         }
@@ -850,7 +850,7 @@ fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
             offset.show(ui, i32::from(section.offset))
         });
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "velocity_offset", _rect);
+        GEOMETRY.note(ui.ctx(), "velocity_offset", _rect);
         if let Some((value, edge)) = changed {
             // `IntKnob` keeps the value within the constant's bounds, which fit an `i8`.
             editor.change(edge, |p, _| p.velocity.offset = value as i8);
@@ -862,7 +862,7 @@ fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
                 "Use the average velocity of this clip's notes again; now fixed at {centre:.1}"
             ));
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "reset_centre", reset.rect);
+            GEOMETRY.note(ui.ctx(), "reset_centre", reset.rect);
             if reset.clicked() {
                 editor.change(GestureEdge::Instant, |p, _| p.velocity.centre = None);
             }
@@ -906,14 +906,14 @@ fn section_row(
                 .inner;
             #[cfg(test)]
             {
-                test_geometry::note(ui.ctx(), "row_title", _title);
-                test_geometry::note(ui.ctx(), &format!("{title} title"), _title);
+                GEOMETRY.note(ui.ctx(), "row_title", _title);
+                GEOMETRY.note(ui.ctx(), format!("{title} title"), _title);
             }
             let switch = power_toggle(ui, on);
             #[cfg(test)]
             {
-                test_geometry::note(ui.ctx(), "row_switch", switch.rect);
-                test_geometry::note(ui.ctx(), &format!("{title} switch"), switch.rect);
+                GEOMETRY.note(ui.ctx(), "row_switch", switch.rect);
+                GEOMETRY.note(ui.ctx(), format!("{title} switch"), switch.rect);
             }
             switch
         },
@@ -964,7 +964,7 @@ fn row_line<R>(
     // The knobs' captions hang below the line (`knob_cell`).
     ui.add_space(caption_height);
     #[cfg(test)]
-    test_geometry::note(
+    GEOMETRY.note(
         ui.ctx(),
         "row",
         line.response
@@ -1010,46 +1010,11 @@ fn cell<R>(
         ui.visuals().weak_text_color(),
     );
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), &format!("{caption} caption"), _caption);
+    GEOMETRY.note(ui.ctx(), format!("{caption} caption"), _caption);
     ret
 }
 
+/// Where the pane drew its parts this frame, for the tests' pointer input.
 #[cfg(test)]
-pub(super) mod test_geometry {
-    //! Where the pane drew its parts this frame, for the tests' pointer input.
-    use eframe::egui;
-    use std::collections::HashMap;
-
-    fn id() -> egui::Id {
-        egui::Id::new("performance_pane_test_geometry")
-    }
-
-    pub(in crate::piano_roll) fn note(ctx: &egui::Context, key: &str, rect: egui::Rect) {
-        ctx.data_mut(|d| {
-            let mut map: HashMap<String, egui::Rect> = d.get_temp(id()).unwrap_or_default();
-            map.insert(key.to_string(), rect);
-            d.insert_temp(id(), map);
-        });
-    }
-
-    /// The rect noted for `key`, if any part was ever noted under it.
-    pub(in crate::piano_roll) fn try_get(ctx: &egui::Context, key: &str) -> Option<egui::Rect> {
-        ctx.data(|d| d.get_temp::<HashMap<String, egui::Rect>>(id()))
-            .and_then(|m| m.get(key).copied())
-    }
-
-    /// Drops what was noted for `key`: a part not drawn this frame.
-    pub(in crate::piano_roll) fn forget(ctx: &egui::Context, key: &str) {
-        ctx.data_mut(|d| {
-            let mut map: HashMap<String, egui::Rect> = d.get_temp(id()).unwrap_or_default();
-            map.remove(key);
-            d.insert_temp(id(), map);
-        });
-    }
-
-    pub(in crate::piano_roll) fn get(ctx: &egui::Context, key: &str) -> egui::Rect {
-        ctx.data(|d| d.get_temp::<HashMap<String, egui::Rect>>(id()))
-            .and_then(|m| m.get(key).copied())
-            .unwrap_or_else(|| panic!("no rect noted for {key}"))
-    }
-}
+pub(super) const GEOMETRY: crate::ui::test_geometry::Geometry =
+    crate::ui::test_geometry::Geometry::new("performance_pane");

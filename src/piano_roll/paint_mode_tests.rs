@@ -2,7 +2,7 @@
 //! empty space, and the "last clicked or edited note" every placed note copies.
 
 use super::edit_ops::tests::note;
-use super::performance_pane::test_geometry;
+use super::performance_pane::GEOMETRY;
 use super::pointer_and_key_tests::{
     alt_notch, alt_usable, button, key, press_move_release, two_clicked_notes, value_mods, Harness,
 };
@@ -23,7 +23,7 @@ fn clip_with_a_short_quiet_note(h: &mut Harness) -> MidiClip {
 
 /// Where `beat` on `pitch`'s row is drawn: a little inside the beat, mid-row.
 pub(super) fn at(h: &Harness, clip: &MidiClip, beat: f32, pitch: u8) -> egui::Pos2 {
-    let grid = test_geometry::get(&h.ctx, "note_grid");
+    let grid = GEOMETRY.get(&h.ctx, "note_grid");
     let view = TimelineView::new(clip.visible_bars, clip.scroll_beats, 4.0);
     egui::pos2(
         view.beat_to_x(grid, beat) + 0.5,
@@ -125,7 +125,7 @@ fn clicking_each_mode_pill_switches_to_its_mode() {
         ("mode_Cut", PianoRollMode::Cut),
         ("mode_Edit", PianoRollMode::Edit),
     ] {
-        let at = test_geometry::get(&h.ctx, pill).center();
+        let at = GEOMETRY.get(&h.ctx, pill).center();
         click(&mut h, &mut clip, at);
         assert_eq!(h.mode, mode, "{pill}");
     }
@@ -146,7 +146,7 @@ fn the_second_row_runs_tools_grid_and_snap_ghost_notes_undo_redo_then_performanc
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let mut clip = MidiClip::new(1, "Pills".to_string());
     h.frame(&mut clip, Vec::new());
-    let get = |k: &str| test_geometry::get(&h.ctx, k);
+    let get = |k: &str| GEOMETRY.get(&h.ctx, k);
     let row = [
         "mode_Edit",
         "mode_Paint",
@@ -192,8 +192,8 @@ fn the_first_row_shows_clip_name_then_the_instrument_dropdown_and_an_unplaced_cl
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let mut clip = MidiClip::new(1, "Row".to_string());
     h.frame(&mut clip, Vec::new());
-    assert!(test_geometry::try_get(&h.ctx, "name_field").is_some());
-    assert!(test_geometry::try_get(&h.ctx, "instrument").is_none());
+    assert!(GEOMETRY.try_get(&h.ctx, "name_field").is_some());
+    assert!(GEOMETRY.try_get(&h.ctx, "instrument").is_none());
     // "Clip name", not "Name": the track names on show are not this name.
     let texts = texts(&h);
     assert!(
@@ -207,8 +207,8 @@ fn the_first_row_shows_clip_name_then_the_instrument_dropdown_and_an_unplaced_cl
     h.placements = vec![(7, "Keys".to_string())];
     h.frame(&mut clip, Vec::new());
     let (name, instrument) = (
-        test_geometry::get(&h.ctx, "name_field"),
-        test_geometry::get(&h.ctx, "instrument"),
+        GEOMETRY.get(&h.ctx, "name_field"),
+        GEOMETRY.get(&h.ctx, "instrument"),
     );
     assert!(
         name.right() < instrument.left(),
@@ -224,7 +224,7 @@ fn the_first_row_fits_the_window_with_a_long_track_name() {
     h.placements = vec![(7, "Grand piano with a very long name ".repeat(4))];
     h.frame(&mut clip, Vec::new());
     h.frame(&mut clip, Vec::new());
-    let instrument = test_geometry::get(&h.ctx, "instrument");
+    let instrument = GEOMETRY.get(&h.ctx, "instrument");
     assert!(instrument.right() <= WINDOW_SIZE.x, "{instrument:?}");
     // The room "Clip name" and its field leave the dropdown (393 px measured at scale 1): a
     // realistic track name shows in full.
@@ -301,7 +301,7 @@ fn each_mode_pill_paints_its_own_glyph_and_no_text() {
     let glyphs: Vec<_> = PianoRollMode::ALL
         .iter()
         .map(|m| {
-            let pill = test_geometry::get(&h.ctx, &format!("mode_{m:?}"));
+            let pill = GEOMETRY.get(&h.ctx, &format!("mode_{m:?}"));
             let points = glyph_points(&h, pill);
             assert!(points.len() >= 4, "{m:?} paints a glyph: {points:?}");
             points
@@ -328,7 +328,7 @@ fn the_selected_modes_pill_is_lit_and_the_others_are_not() {
         h.mode = selected;
         h.frame(&mut clip, Vec::new());
         for m in PianoRollMode::ALL {
-            let pill = test_geometry::get(&h.ctx, &format!("mode_{m:?}"));
+            let pill = GEOMETRY.get(&h.ctx, &format!("mode_{m:?}"));
             let face = shapes_in(&h, pill)
                 .into_iter()
                 .find_map(|s| match s {
@@ -356,7 +356,7 @@ fn hovering_a_mode_pill_names_the_mode_and_its_key() {
         .into_iter()
         .zip(["Edit (1)", "Paint (2)", "Cut (3)"])
     {
-        let at = test_geometry::get(&h.ctx, &format!("mode_{m:?}")).center();
+        let at = GEOMETRY.get(&h.ctx, &format!("mode_{m:?}")).center();
         h.frame(&mut clip, vec![egui::Event::PointerMoved(at)]);
         // A tooltip waits for the pointer to rest.
         let shown = (0..40).any(|_| {

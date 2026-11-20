@@ -1,5 +1,5 @@
 use super::edit_ops::tests::note;
-use super::performance_pane::{self, test_geometry, CELL_WIDTH, TITLE_WIDTH};
+use super::performance_pane::{self, CELL_WIDTH, GEOMETRY, TITLE_WIDTH};
 use super::pointer_and_key_tests::{button, key, Harness};
 use super::*;
 use crate::edit_history::UndoStep;
@@ -17,7 +17,7 @@ fn rig(clip: &mut MidiClip) -> Harness {
 }
 
 fn rect(h: &Harness, key: &str) -> egui::Rect {
-    test_geometry::get(&h.ctx, key)
+    GEOMETRY.get(&h.ctx, key)
 }
 
 /// Clicks the centre of the part the pane noted as `part`.
@@ -1004,7 +1004,7 @@ fn a_neutral_panel_opens_no_print_entries() {
     let mut h = rig(&mut clip);
     click(&mut h, &mut clip, "print");
     h.frame(&mut clip, Vec::new());
-    assert_eq!(test_geometry::try_get(&h.ctx, "print_flat"), None);
+    assert_eq!(GEOMETRY.try_get(&h.ctx, "print_flat"), None);
 }
 
 #[test]
@@ -1067,7 +1067,7 @@ fn reset_centre_shows_only_with_a_stored_centre_and_clears_it_as_one_undo_step()
     let mut clip = MidiClip::new(1, "P".to_string());
     performing(&mut clip);
     let mut h = rig(&mut clip);
-    assert_eq!(test_geometry::try_get(&h.ctx, "reset_centre"), None);
+    assert_eq!(GEOMETRY.try_get(&h.ctx, "reset_centre"), None);
 
     clip.performance.velocity.centre = Some(70.25);
     h.frame(&mut clip, Vec::new());
@@ -1121,7 +1121,7 @@ fn whole_width(width: f32) -> f32 {
 fn with_performance_off_the_pane_is_not_drawn_and_the_grid_is_as_wide_as_the_window() {
     let mut clip = MidiClip::new(1, "P".to_string());
     let h = rig(&mut clip);
-    assert_eq!(test_geometry::try_get(&h.ctx, "pane"), None);
+    assert_eq!(GEOMETRY.try_get(&h.ctx, "pane"), None);
     assert_eq!(h.screen(), WINDOW_SIZE);
     assert_eq!(clip.last_grid_width_px, whole_width(WINDOW_SIZE.x));
 }
@@ -1132,7 +1132,7 @@ fn the_pane_has_no_master_switch() {
     shown(&mut clip);
     let h = rig(&mut clip);
     let pane = rect(&h, "pane");
-    assert_eq!(test_geometry::try_get(&h.ctx, "master"), None);
+    assert_eq!(GEOMETRY.try_get(&h.ctx, "master"), None);
     let texts_in_pane: Vec<String> = h
         .shapes
         .iter()
@@ -1211,7 +1211,7 @@ fn halfway_through_the_slide_the_panes_left_edge_is_between_the_windows_edge_and
     let mut clip = MidiClip::new(1, "P".to_string());
     let mut h = rig(&mut clip);
     let between = |h: &Harness| {
-        test_geometry::try_get(&h.ctx, "pane").is_some_and(|pane| {
+        GEOMETRY.try_get(&h.ctx, "pane").is_some_and(|pane| {
             pane.left() > pane_at_rest(h).left() + 1.0 && pane.left() < WINDOW_SIZE.x - 1.0
         })
     };
@@ -1241,7 +1241,7 @@ fn after_the_slide_out_nothing_of_the_pane_is_drawn_or_takes_a_click() {
     let midi_effects = rect(&h, "midi_effects").center();
     click(&mut h, &mut clip, "performance_toggle");
     settle(&mut h, &mut clip);
-    assert_eq!(test_geometry::try_get(&h.ctx, "pane"), None);
+    assert_eq!(GEOMETRY.try_get(&h.ctx, "pane"), None);
     let texts = painted_texts(&h);
     assert!(!texts.iter().any(|t| t == "MIDI effects"), "{texts:?}");
     for at in [range_knob, midi_effects] {

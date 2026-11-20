@@ -1,4 +1,3 @@
-use super::test_geometry::find;
 use super::*;
 use crate::edit_history::UndoStep;
 use crate::midi_generator::steps::Nudge;
@@ -119,7 +118,9 @@ impl Window {
     }
 
     fn rect(&self, what: &str) -> egui::Rect {
-        find(&self.ctx, what).unwrap_or_else(|| panic!("no {what} in the panel"))
+        super::GEOMETRY
+            .try_get(&self.ctx, what)
+            .unwrap_or_else(|| panic!("no {what} in the panel"))
     }
 
     fn generator(&self) -> Schrittmacher {
@@ -729,9 +730,9 @@ fn the_rows_set_the_width_and_the_preset_bar_has_room_for_a_name() {
                 .size;
                 found = Some((
                     size,
-                    find(ui.ctx(), "bar1").unwrap(),
-                    find(ui.ctx(), "bar2").unwrap(),
-                    find(ui.ctx(), "bar3").unwrap(),
+                    super::GEOMETRY.try_get(ui.ctx(), "bar1").unwrap(),
+                    super::GEOMETRY.try_get(ui.ctx(), "bar2").unwrap(),
+                    super::GEOMETRY.try_get(ui.ctx(), "bar3").unwrap(),
                 ));
             });
         });

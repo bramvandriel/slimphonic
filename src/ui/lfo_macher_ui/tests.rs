@@ -140,7 +140,8 @@ impl Window {
 
     /// The centre of the knob labelled `text`.
     fn knob(&self, text: &str) -> egui::Pos2 {
-        super::test_geometry::find(&self.ctx, text)
+        super::GEOMETRY
+            .try_get(&self.ctx, text)
             .unwrap_or_else(|| panic!("no knob {text:?}"))
             .center()
     }
@@ -283,21 +284,25 @@ fn an_edit_re_renders_and_an_undo_of_the_app_restores_the_generator() {
 fn the_custom_curve_shows_only_for_the_custom_shape_and_is_edited_in_place() {
     let mut w = Window::new();
     assert!(
-        super::test_geometry::find(&w.ctx, "curve").is_none(),
+        super::GEOMETRY.try_get(&w.ctx, "curve").is_none(),
         "hidden for a sine"
     );
     // The second frame: the canvas reaches down to where the Level pane ended last frame.
     w.frame(Vec::new());
-    let outline = super::test_geometry::find(&w.ctx, "curve outline").expect("its outline");
+    let outline = super::GEOMETRY
+        .try_get(&w.ctx, "curve outline")
+        .expect("its outline");
     w.click("Custom");
     assert_eq!(w.lfo().shape, LfoShape::Custom);
     assert_eq!(
-        super::test_geometry::find(&w.ctx, "curve"),
+        super::GEOMETRY.try_get(&w.ctx, "curve"),
         Some(outline),
         "the curve fills the outline's place"
     );
     // Drag the first interior point (the default curve's peak at a quarter) upward.
-    let plot = super::test_geometry::find(&w.ctx, "curve").expect("the curve box");
+    let plot = super::GEOMETRY
+        .try_get(&w.ctx, "curve")
+        .expect("the curve box");
     let peak = egui::pos2(
         plot.left() + 4.0 + 0.25 * (plot.width() - 8.0),
         plot.top() + 4.0,
@@ -317,7 +322,8 @@ fn the_custom_curve_shows_only_for_the_custom_shape_and_is_edited_in_place() {
 fn every_pane_is_as_tall_as_the_tallest_whatever_the_shape() {
     let heights = |w: &Window| {
         ["Shape", "Rate", "Level", "Fade"].map(|title| {
-            super::test_geometry::find(&w.ctx, &format!("pane:{title}"))
+            super::GEOMETRY
+                .try_get(&w.ctx, &format!("pane:{title}"))
                 .unwrap_or_else(|| panic!("no {title} pane"))
                 .height()
         })
@@ -344,7 +350,7 @@ fn every_pane_is_as_tall_as_the_tallest_whatever_the_shape() {
 fn the_custom_canvas_ends_level_with_the_down_pill() {
     let mut w = Window::new();
     w.frame(Vec::new());
-    let find = |w: &Window, name: &str| super::test_geometry::find(&w.ctx, name).unwrap();
+    let find = |w: &Window, name: &str| super::GEOMETRY.try_get(&w.ctx, name).unwrap();
     let down = find(&w, "pill:Down").bottom();
     assert!((find(&w, "curve outline").bottom() - down).abs() < 0.5);
     w.click("Custom");
@@ -360,7 +366,7 @@ fn the_custom_canvas_ends_level_with_the_down_pill() {
 #[test]
 fn the_pane_row_ends_where_the_example_run_does() {
     let w = Window::new();
-    let find = |name: &str| super::test_geometry::find(&w.ctx, name).unwrap();
+    let find = |name: &str| super::GEOMETRY.try_get(&w.ctx, name).unwrap();
     let view = find("view");
     let pane = |title: &str| find(&format!("pane:{title}"));
     assert!((pane("Shape").left() - view.left()).abs() < 0.5);
@@ -381,7 +387,7 @@ fn the_pane_row_ends_where_the_example_run_does() {
 #[test]
 fn the_presets_row_is_as_wide_as_the_view() {
     let w = Window::new();
-    let find = |name: &str| super::test_geometry::find(&w.ctx, name).unwrap();
+    let find = |name: &str| super::GEOMETRY.try_get(&w.ctx, name).unwrap();
     let view = find("view");
     let first = find(&format!("preset:{}", FACTORY_NAMES[0]));
     let last = find(&format!("preset:{}", FACTORY_NAMES[6]));
@@ -403,11 +409,9 @@ fn the_rate_and_level_panes_line_up() {
     let (bipolar, up, down) = (w.rect_of("Bipolar"), w.rect_of("Up"), w.rect_of("Down"));
     assert!(bipolar.bottom() <= up.top() && up.bottom() <= down.top());
     assert!((centre_x(bipolar) - centre_x(down)).abs() < 1.0);
-    let knobs_bottom = super::test_geometry::find(&w.ctx, "Centre")
-        .unwrap()
-        .bottom();
+    let knobs_bottom = super::GEOMETRY.try_get(&w.ctx, "Centre").unwrap().bottom();
     assert!(bipolar.top() > knobs_bottom, "under the knobs");
-    let level = super::test_geometry::find(&w.ctx, "pane:Level").unwrap();
+    let level = super::GEOMETRY.try_get(&w.ctx, "pane:Level").unwrap();
     let inner_middle = level.left() + (PANE_LEFT_MARGIN + level.width() - PANE_RIGHT_MARGIN) / 2.0;
     assert!(
         (centre_x(bipolar) - inner_middle).abs() < 1.0,
@@ -415,7 +419,8 @@ fn the_rate_and_level_panes_line_up() {
     );
     // Centre and Depth stand exactly as Rate and Phase do, each in its own pane.
     let pane = |title: &str| {
-        super::test_geometry::find(&w.ctx, &format!("pane:{title}"))
+        super::GEOMETRY
+            .try_get(&w.ctx, &format!("pane:{title}"))
             .unwrap()
             .left()
     };
@@ -607,7 +612,9 @@ fn a_fade_length_steps_by_an_eighth_of_a_bar_up_to_eight_bars() {
 
 /// A point on a fade knob's outer ring, clear of the curve knob on top of it.
 fn fade_ring(w: &Window, label: &str) -> egui::Pos2 {
-    let knob = super::test_geometry::find(&w.ctx, label).unwrap_or_else(|| panic!("no {label}"));
+    let knob = super::GEOMETRY
+        .try_get(&w.ctx, label)
+        .unwrap_or_else(|| panic!("no {label}"));
     egui::pos2(knob.left() + 3.0, knob.center().y)
 }
 
@@ -655,7 +662,7 @@ fn the_curve_knobs_shape_each_fade() {
 #[test]
 fn the_fade_rows_put_the_label_left_and_the_knob_right() {
     let w = Window::new();
-    let find = |name: &str| super::test_geometry::find(&w.ctx, name).unwrap();
+    let find = |name: &str| super::GEOMETRY.try_get(&w.ctx, name).unwrap();
     let (fade_in, fade_out) = (find("Fade in"), find("Fade out"));
     assert!(w.rect_of("Fade in").right() < fade_in.left());
     assert!(
@@ -673,7 +680,8 @@ fn the_fade_rows_put_the_label_left_and_the_knob_right() {
 fn a_thumbnail_loads_its_sound_as_one_edit_and_init_resets() {
     let mut w = Window::new();
     let center = |w: &Window, name: &str| {
-        super::test_geometry::find(&w.ctx, &format!("preset:{name}"))
+        super::GEOMETRY
+            .try_get(&w.ctx, &format!("preset:{name}"))
             .unwrap_or_else(|| panic!("no thumbnail {name}"))
             .center()
     };
@@ -847,7 +855,7 @@ fn vertical_lines_divide_the_three_phases() {
         gesture: GestureEdge::Instant,
     }]);
     w.frame(Vec::new());
-    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let view = super::GEOMETRY.try_get(&w.ctx, "view").expect("the view");
     // 8 + 8 + 8 beats across the view: the lines sit a third and two thirds across.
     let at = |fraction: f32| view.left() + fraction * view.width();
     for fraction in [1.0 / 3.0, 2.0 / 3.0] {
@@ -864,7 +872,7 @@ fn vertical_lines_divide_the_three_phases() {
 
 /// The horizontal lines across the view at `level` percent, with their widths and colours.
 fn level_lines(w: &Window, level: f32) -> Vec<(f32, egui::Color32)> {
-    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let view = super::GEOMETRY.try_get(&w.ctx, "view").expect("the view");
     let y = view.bottom() - level / 100.0 * view.height();
     w.segments
         .iter()
@@ -920,7 +928,7 @@ fn no_line_in_the_view_is_drawn_in_the_accent() {
         ClipMode::Absolute,
     );
     w.frame(Vec::new());
-    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let view = super::GEOMETRY.try_get(&w.ctx, "view").expect("the view");
     // Full-height vertical lines inside the view; the grid's are grey, the accent is not.
     let vertical: Vec<egui::Color32> = w
         .segments
@@ -956,7 +964,7 @@ fn a_down_wave_draws_its_fade_envelope_along_the_bottom() {
         ClipMode::Absolute,
     );
     w.frame(Vec::new());
-    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let view = super::GEOMETRY.try_get(&w.ctx, "view").expect("the view");
     // Half-way into the fade-in the depth is half of 50: the bottom is at 75.
     let x = view.left() + 4.0 / 16.0 * view.width();
     let at = |level: f32| egui::pos2(x, view.bottom() - level / 100.0 * view.height());
@@ -980,7 +988,7 @@ fn dragging_the_fade_in_curve_bends_its_tension_in_one_undo_step() {
     }]);
     w.frame(Vec::new());
     let depth_before = w.history_depth();
-    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let view = super::GEOMETRY.try_get(&w.ctx, "view").expect("the view");
     let total = 16.0; // 8 beats of fade-in, 8 steady
                       // The envelope at the middle of the fade-in: depth 50 at half gain, centre 50.
     let x = view.left() + 4.0 / total * view.width();
@@ -1002,7 +1010,7 @@ fn dragging_the_fade_out_curve_bends_the_fade_outs_tension_and_the_knob_follows(
         gesture: GestureEdge::Instant,
     }]);
     w.frame(Vec::new());
-    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let view = super::GEOMETRY.try_get(&w.ctx, "view").expect("the view");
     // 8 steady beats, then 8 of fade-out: its middle is at 12 of 16.
     let from = egui::pos2(
         view.left() + 12.0 / 16.0 * view.width(),
@@ -1024,7 +1032,7 @@ fn dragging_the_fade_out_curve_bends_the_fade_outs_tension_and_the_knob_follows(
 #[test]
 fn the_wave_itself_is_not_draggable() {
     let mut w = Window::new();
-    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let view = super::GEOMETRY.try_get(&w.ctx, "view").expect("the view");
     let before = (w.lfo(), w.history_depth());
     // No fades: there is no envelope to grab; drag across the wave.
     let from = view.center();
@@ -1035,7 +1043,7 @@ fn the_wave_itself_is_not_draggable() {
 #[test]
 fn ctrl_scroll_zooms_the_view_and_a_middle_drag_pans_it() {
     let mut w = Window::new();
-    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let view = super::GEOMETRY.try_get(&w.ctx, "view").expect("the view");
     let state = |w: &Window| {
         w.ctx
             .memory(|m| {
@@ -1110,7 +1118,8 @@ impl Window {
 
     /// Picks `name` in the header's mode dropdown with real clicks.
     fn pick_mode(&mut self, name: &str) {
-        let at = super::test_geometry::find(&self.ctx, "header:mode")
+        let at = super::GEOMETRY
+            .try_get(&self.ctx, "header:mode")
             .expect("the dropdown")
             .center();
         self.click_at(at);
@@ -1123,8 +1132,12 @@ impl Window {
 #[test]
 fn the_header_row_has_name_dropdown_and_undo_redo_buttons_on_one_centre() {
     let w = Window::new();
-    let name = super::test_geometry::find(&w.ctx, "header:name").expect("the name field");
-    let mode = super::test_geometry::find(&w.ctx, "header:mode").expect("the dropdown");
+    let name = super::GEOMETRY
+        .try_get(&w.ctx, "header:name")
+        .expect("the name field");
+    let mode = super::GEOMETRY
+        .try_get(&w.ctx, "header:mode")
+        .expect("the dropdown");
     let centres = [
         w.rect_of(crate::ui::automation_ui::AUTOMATION_NAME_LABEL)
             .center()
@@ -1144,7 +1157,7 @@ fn the_header_row_has_name_dropdown_and_undo_redo_buttons_on_one_centre() {
         "Name, then the mode, then the buttons"
     );
     // The longer "Automation name" label still leaves the row inside the run view's width.
-    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let view = super::GEOMETRY.try_get(&w.ctx, "view").expect("the view");
     let redo = w.rect_of(crate::ui::icons::REDO);
     assert!(redo.right() <= view.right(), "{redo:?} within {view:?}");
     assert!(!w.text_at.iter().any(|(t, _)| t == "Name"), "no bare Name");
@@ -1239,14 +1252,13 @@ fn centre_defaults_to_50_on_switching_an_untouched_lfo_to_add_or_multiply() {
 #[test]
 fn the_run_view_middle_line_reads_plus_zero_or_times_one() {
     let mut w = Window::new();
-    let label =
-        |w: &Window, text: &str| super::test_geometry::find(&w.ctx, &format!("middle:{text}"));
+    let label = |w: &Window, text: &str| super::GEOMETRY.try_get(&w.ctx, &format!("middle:{text}"));
     assert!(
         label(&w, "+0").is_none() && label(&w, "x1").is_none(),
         "Absolute: no label"
     );
     w.pick_mode("Add");
-    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let view = super::GEOMETRY.try_get(&w.ctx, "view").expect("the view");
     let add = label(&w, "+0").expect("Add reads +0");
     assert!(view.contains_rect(add), "{add:?} in {view:?}");
     assert!(

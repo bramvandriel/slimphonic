@@ -1,7 +1,6 @@
 //! The Groovebox panel through real pointer input, applied to the app as the editor
 //! window applies it.
 
-use super::test_geometry::get;
 use super::*;
 use crate::edit_history::UndoLane;
 use crate::live_events::LiveEvent;
@@ -189,7 +188,7 @@ impl Window {
     }
 
     fn rect(&self, what: &str) -> egui::Rect {
-        get(&self.ctx, what)
+        super::GEOMETRY.get(&self.ctx, what)
     }
 
     fn groovebox(&self) -> Groovebox {
@@ -490,13 +489,7 @@ fn note_length_is_inactive_on_a_run_pad() {
 }
 
 fn has_rect(w: &Window, what: &str) -> bool {
-    w.ctx
-        .data(|d| {
-            d.get_temp::<std::collections::HashMap<String, egui::Rect>>(egui::Id::new(
-                "groovebox_test_geometry",
-            ))
-        })
-        .is_some_and(|m| m.contains_key(what))
+    super::GEOMETRY.try_get(&w.ctx, what).is_some()
 }
 
 #[test]

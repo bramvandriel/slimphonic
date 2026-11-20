@@ -71,6 +71,8 @@ mod button_audit;
 #[cfg(test)]
 mod quiet_frame_tests;
 #[cfg(test)]
+pub(crate) mod test_geometry;
+#[cfg(test)]
 pub(crate) use timeline::RangeGesture;
 pub(crate) use timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,

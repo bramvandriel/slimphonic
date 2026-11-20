@@ -312,7 +312,7 @@ pub(crate) fn draw_panel(
         bake: false,
     };
     #[cfg(test)]
-    test_geometry::clear(ui.ctx());
+    GEOMETRY.clear(ui.ctx());
     let salt = Arc::as_ptr(handle) as usize;
     release_due_auditions(ui.ctx(), std::slice::from_ref(track), salt);
     shortcuts_help(ui.ctx(), salt);
@@ -395,7 +395,7 @@ pub(crate) fn draw_panel(
             let plus =
                 egui::Rect::from_center_size(rect.center(), egui::vec2(cols.pad, ITEM_HEIGHT));
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "plus".to_string(), plus);
+            GEOMETRY.note(ui.ctx(), "plus", plus);
             if rows > 1 {
                 let arrow = (BAR_CELL - BAR_GAP) / 2.0;
                 let at = left + cols.controls()[0].0;
@@ -404,7 +404,7 @@ pub(crate) fn draw_panel(
                     egui::vec2(arrow, ITEM_HEIGHT),
                 );
                 #[cfg(test)]
-                test_geometry::note(ui.ctx(), "minus".to_string(), minus);
+                GEOMETRY.note(ui.ctx(), "minus", minus);
                 let response = ui
                     .put(minus, |ui: &mut egui::Ui| {
                         button_pill(ui, "-", false, arrow)
@@ -484,12 +484,12 @@ fn header_row(
         renamed = super::widgets::name_field(ui, owner, shown, NAME_FIELD_WIDTH);
         #[cfg(test)]
         {
-            test_geometry::note(ui.ctx(), "header:label".to_string(), _label.rect);
+            GEOMETRY.note(ui.ctx(), "header:label", _label.rect);
             let name_rect = ui
                 .ctx()
                 .read_response(super::widgets::name_field_id(owner))
                 .map_or(egui::Rect::NOTHING, |r| r.rect);
-            test_geometry::note(ui.ctx(), "header:name".to_string(), name_rect);
+            GEOMETRY.note(ui.ctx(), "header:name", name_rect);
         }
         let knobs = 3.0 * KnobSize::M.px() + 2.0 * GAP;
         let at = ui.max_rect().right() - knobs - ui.cursor().min.x;
@@ -506,7 +506,7 @@ fn header_row(
                 &controls[index],
             );
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), format!("header:{what}"), _knob.rect);
+            GEOMETRY.note(ui.ctx(), format!("header:{what}"), _knob.rect);
         };
         bus_knob(ui, "glue", GLUE_PARAM_ID, &|ui, id, control| {
             let format = KnobFormat::Percent {
@@ -573,7 +573,7 @@ fn top_bar(
                 let mut kit_button = |ui: &mut egui::Ui| {
                     let browse = plain_pill_button(ui, "Browse", BAR_CELL);
                     #[cfg(test)]
-                    test_geometry::note(ui.ctx(), "browse".to_string(), browse.rect);
+                    GEOMETRY.note(ui.ctx(), "browse", browse.rect);
                     if browse
                         .on_hover_text("Browse for more kits: an .sfz or .idf imports its kit")
                         .clicked()
@@ -590,7 +590,7 @@ fn top_bar(
         }
         let _label = ui.label("Length");
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "length_label".to_string(), _label.rect);
+        GEOMETRY.note(ui.ctx(), "length_label", _label.rect);
         let choices = length_choices(ctx.meter);
         let mut length = ed.working.length;
         crate::ui::widgets::dropdown(
@@ -617,7 +617,7 @@ fn top_bar(
         }
         let clear = button_pill(ui, "Clear", false, cols.clear_pill);
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "clear".to_string(), clear.rect);
+        GEOMETRY.note(ui.ctx(), "clear", clear.rect);
         if clear
             .on_hover_text("Empty every row of this slot")
             .clicked()
@@ -647,7 +647,7 @@ fn top_bar(
                 };
                 let response = button_pill(ui, name, selected, cols.slot_pill);
                 #[cfg(test)]
-                test_geometry::note(ui.ctx(), format!("slot{slot}"), response.rect);
+                GEOMETRY.note(ui.ctx(), format!("slot{slot}"), response.rect);
                 if response.on_hover_text(hover).clicked() {
                     ed.change(GestureEdge::Instant, |g| g.selected = slot);
                 }
@@ -655,7 +655,7 @@ fn top_bar(
         });
         let bake = button_pill(ui, "Bake MIDI", false, cols.top_pill);
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "bake".to_string(), bake.rect);
+        GEOMETRY.note(ui.ctx(), "bake", bake.rect);
         if bake
             .on_hover_text(
                 "Place this slot's pattern on the track as a MIDI clip where it sits, \
@@ -667,7 +667,7 @@ fn top_bar(
         }
     });
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), "bar".to_string(), bar.response.rect);
+    GEOMETRY.note(ui.ctx(), "bar", bar.response.rect);
     let _ = bar;
     draw_kit_browser_dialog(ui, track, &kit_dialog);
     if let Some(status) = kit_dialog.status(ui) {
@@ -698,7 +698,7 @@ fn header(ui: &mut egui::Ui, cols: &Columns, length: usize, left: f32) {
         at(x, width, label);
         let _ = k;
         #[cfg(test)]
-        test_geometry::note(
+        GEOMETRY.note(
             ui.ctx(),
             format!("header{k}"),
             egui::Rect::from_center_size(
@@ -779,7 +779,7 @@ fn draw_row(
     let control = |slot: usize| &handle.controls[i * SLOTS_PER_PAD + slot];
     let mut action = None;
     #[cfg(test)]
-    test_geometry::note(
+    GEOMETRY.note(
         ui.ctx(),
         format!("pad{i}"),
         egui::Rect::from_min_size(ui.cursor().min, egui::vec2(cols.pad, ROW_HEIGHT)),
@@ -816,7 +816,7 @@ fn draw_row(
             )
             .on_hover_text("Volume");
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "ctl0".to_string(), _r.rect);
+            GEOMETRY.note(ui.ctx(), "ctl0", _r.rect);
         });
         cell(ui, row_rect, controls[1].0, cols.knob, |ui| {
             let _r = pan_knob_control_ui(
@@ -828,7 +828,7 @@ fn draw_row(
             )
             .on_hover_text("Pan");
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "ctl1".to_string(), _r.rect);
+            GEOMETRY.note(ui.ctx(), "ctl1", _r.rect);
         });
         cell(ui, row_rect, controls[2].0, cols.knob, |ui| {
             let format = KnobFormat::Raw {
@@ -839,7 +839,7 @@ fn draw_row(
                 pan_knob_control_ui(ui, knob_id("tune"), control(SLOT_TUNE), KnobSize::M, format)
                     .on_hover_text("Tune");
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "ctl2".to_string(), _r.rect);
+            GEOMETRY.note(ui.ctx(), "ctl2", _r.rect);
         });
         cell(ui, row_rect, controls[3].0, cols.knob, |ui| {
             let format = KnobFormat::StepLabels(&CHOKE_LABELS);
@@ -854,7 +854,7 @@ fn draw_row(
                 "Choke group (\u{2013}: none): a hit silences the other pads of its group",
             );
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), "ctl3".to_string(), _r.rect);
+            GEOMETRY.note(ui.ctx(), "ctl3", _r.rect);
         });
         cell(ui, row_rect, controls[MODE_AT].0, cols.mode, |ui| {
             // A build of the kit from before pads had a Mode has none to show.
@@ -902,8 +902,8 @@ fn draw_row(
             });
             #[cfg(test)]
             {
-                test_geometry::note(ui.ctx(), format!("{:?}", knob.id), _rect);
-                test_geometry::note(ui.ctx(), format!("ctl{}", MODE_AT + 1 + k), _rect);
+                GEOMETRY.note(ui.ctx(), format!("{:?}", knob.id), _rect);
+                GEOMETRY.note(ui.ctx(), format!("ctl{}", MODE_AT + 1 + k), _rect);
             }
             if let Some((value, edge)) = edit {
                 ed.change_row(i, edge, |r| match k {
@@ -919,7 +919,7 @@ fn draw_row(
         );
         let rect = egui::Rect::from_min_size(block.min, egui::vec2(cols.steps, ROW_HEIGHT));
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), format!("steps{i}"), rect);
+        GEOMETRY.note(ui.ctx(), format!("steps{i}"), rect);
         let length = row.length;
         let (mut steps, mut pitch, mut pan) = (current.steps, current.pitch, current.pan);
         let response = step_row(
@@ -999,7 +999,7 @@ fn draw_row(
         action = menu.inner.flatten();
     });
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), format!("row{i}"), row_rect);
+    GEOMETRY.note(ui.ctx(), format!("row{i}"), row_rect);
     action
 }
 
@@ -1093,7 +1093,7 @@ fn mode_dropdown(
                         .selectable_label(current == value, label)
                         .on_hover_text(hover);
                     #[cfg(test)]
-                    test_geometry::note(ui.ctx(), format!("mode{pad}_{value}"), item.rect);
+                    GEOMETRY.note(ui.ctx(), format!("mode{pad}_{value}"), item.rect);
                     if item.clicked() {
                         crate::parameters::apply_user_edit(mode, value as f32);
                         env_picked |= value == MODE_ENVELOPE;
@@ -1106,9 +1106,9 @@ fn mode_dropdown(
         .response
         .on_hover_text("What a note-off does to the pad; Env opens its envelope");
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), format!("mode{pad}"), response.rect);
+    GEOMETRY.note(ui.ctx(), format!("mode{pad}"), response.rect);
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), format!("ctl{MODE_AT}"), response.rect);
+    GEOMETRY.note(ui.ctx(), format!("ctl{MODE_AT}"), response.rect);
     envelope_dialog(ui, handle, track, pad, &response, env_picked, salt);
 }
 
@@ -1145,7 +1145,7 @@ fn envelope_dialog(
             let peaks = pad_peaks(ui.ctx(), track, pad);
             let rect = super::widgets::waveform_frame_ui(ui, ENV_VIEW_SIZE.x, ENV_VIEW_SIZE.y).rect;
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), format!("env_view{pad}"), rect);
+            GEOMETRY.note(ui.ctx(), format!("env_view{pad}"), rect);
             let params = pad_adsr(handle, pad);
             let envelope_secs =
                 params.attack_secs + params.hold_secs + params.decay_secs + params.release_secs;
@@ -1452,34 +1452,9 @@ fn measure_panel_size_uncached(
     size + egui::Vec2::splat(super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN)
 }
 
+/// Where the panel drew its parts this frame, for the tests' pointer input.
 #[cfg(test)]
-pub(super) mod test_geometry {
-    //! Where the panel drew its parts this frame, for the tests' pointer input.
-    use eframe::egui;
-    use std::collections::HashMap;
-
-    fn id() -> egui::Id {
-        egui::Id::new("groovebox_test_geometry")
-    }
-
-    pub(in crate::ui) fn clear(ctx: &egui::Context) {
-        ctx.data_mut(|d| d.insert_temp(id(), HashMap::<String, egui::Rect>::new()));
-    }
-
-    pub(in crate::ui) fn note(ctx: &egui::Context, key: String, rect: egui::Rect) {
-        ctx.data_mut(|d| {
-            let mut map: HashMap<String, egui::Rect> = d.get_temp(id()).unwrap_or_default();
-            map.insert(key, rect);
-            d.insert_temp(id(), map);
-        });
-    }
-
-    pub(in crate::ui) fn get(ctx: &egui::Context, key: &str) -> egui::Rect {
-        ctx.data(|d| d.get_temp::<HashMap<String, egui::Rect>>(id()))
-            .and_then(|m| m.get(key).copied())
-            .unwrap_or_else(|| panic!("no rect noted for {key}"))
-    }
-}
+const GEOMETRY: super::test_geometry::Geometry = super::test_geometry::Geometry::new("groovebox");
 
 #[cfg(test)]
 mod tests;

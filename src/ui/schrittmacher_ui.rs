@@ -47,7 +47,7 @@ pub(super) fn draw_panel(
     let mut out = PanelOutput::default();
     let mut editor = Editor::new(clip.id, s);
     #[cfg(test)]
-    test_geometry::clear(ui.ctx());
+    GEOMETRY.clear(ui.ctx());
     release_due_auditions(ui.ctx(), ctx.audition_tracks, clip.id);
     shortcuts_help(ui.ctx(), clip.id);
     let drawn = ui.scope(|ui| {
@@ -68,7 +68,7 @@ pub(super) fn draw_panel(
             ui.ctx().request_repaint();
         }
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "rows".to_string(), rows);
+        GEOMETRY.note_first(ui.ctx(), "rows", rows);
     });
     // The scope's own rect: a `CentralPanel`'s `ui.min_rect()` is its whole space.
     out.size = drawn.response.rect.size();
@@ -220,7 +220,7 @@ fn top_bars(
         out.renamed = super::widgets::name_field(ui, owner, &clip.name, NAME_FIELD_WIDTH);
         #[cfg(test)]
         if let Some(field) = ui.ctx().read_response(super::widgets::name_field_id(owner)) {
-            test_geometry::note(ui.ctx(), "name".to_string(), field.rect);
+            GEOMETRY.note_first(ui.ctx(), "name", field.rect);
         }
     });
     let bar = ui.horizontal(|ui| {
@@ -237,7 +237,7 @@ fn top_bars(
         preset_bar(ui, &target, clip.id as usize, None);
     });
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), "bar1".to_string(), bar.response.rect);
+    GEOMETRY.note_first(ui.ctx(), "bar1", bar.response.rect);
     let _ = bar;
     // A preset load queued by the bar becomes one edit, before the controls below read the
     // generator.
@@ -303,7 +303,7 @@ fn top_bars(
         }
     });
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), "bar2".to_string(), bar.response.rect);
+    GEOMETRY.note_first(ui.ctx(), "bar2", bar.response.rect);
     let _ = bar;
 
     let left = ui.cursor().min.x;
@@ -332,9 +332,9 @@ fn top_bars(
             ui.add_space(left_over - width - ui.spacing().item_spacing.x);
         }
         #[cfg(test)]
-        test_geometry::note(
+        GEOMETRY.note_first(
             ui.ctx(),
-            "bake".to_string(),
+            "bake",
             egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, TOGGLE_SIZE.y)),
         );
         if button(
@@ -346,7 +346,7 @@ fn top_bars(
         }
     });
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), "bar3".to_string(), bar.response.rect);
+    GEOMETRY.note_first(ui.ctx(), "bar3", bar.response.rect);
     let _ = bar;
     step
 }
@@ -427,7 +427,7 @@ fn draw_row(
     ui.horizontal(|ui| {
         let note_size = egui::vec2(metrics.note, TOGGLE_SIZE.y);
         #[cfg(test)]
-        test_geometry::note(
+        GEOMETRY.note_first(
             ui.ctx(),
             format!("note{i}"),
             egui::Rect::from_min_size(ui.cursor().min, note_size),
@@ -502,7 +502,7 @@ fn draw_row(
         let (rect, _) =
             ui.allocate_exact_size(step_row_size(STEPS, STEP_GROUP), egui::Sense::hover());
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), format!("bank{i}"), rect);
+        GEOMETRY.note_first(ui.ctx(), format!("bank{i}"), rect);
         let (mut steps, mut pitch, mut pan) = (row.steps, row.pitch, row.pan);
         let style = StepRowStyle::new(ui, ctx.accent);
         let bank = step_row(
@@ -658,7 +658,7 @@ fn labelled_knob(
     );
     let (edit, _rect) = knob.show(ui, value);
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), format!("{:?}", knob.id), _rect);
+    GEOMETRY.note_first(ui.ctx(), format!("{:?}", knob.id), _rect);
     let text = knob.text(edit.map_or(value, |(v, _)| v));
     ui.allocate_ui_with_layout(
         egui::vec2(column.value, TOGGLE_SIZE.y),
@@ -794,29 +794,8 @@ impl PresetHost for GeneratorPresetHost {
 
 /// Where the tests find the widgets they drive.
 #[cfg(test)]
-pub(super) mod test_geometry {
-    use eframe::egui;
-
-    type Found = Vec<(String, egui::Rect)>;
-
-    fn id() -> egui::Id {
-        egui::Id::new("schrittmacher_test_geometry")
-    }
-
-    pub(super) fn clear(ctx: &egui::Context) {
-        ctx.data_mut(|d| d.insert_temp::<Found>(id(), Vec::new()));
-    }
-
-    pub(super) fn note(ctx: &egui::Context, what: String, rect: egui::Rect) {
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Found>(id()).push((what, rect)));
-    }
-
-    pub(crate) fn find(ctx: &egui::Context, what: &str) -> Option<egui::Rect> {
-        ctx.data(|d| d.get_temp::<Found>(id()))
-            .and_then(|all| all.into_iter().find(|(name, _)| name == what))
-            .map(|(_, rect)| rect)
-    }
-}
+const GEOMETRY: super::test_geometry::Geometry =
+    super::test_geometry::Geometry::new("schrittmacher");
 
 #[cfg(test)]
 mod tests;
