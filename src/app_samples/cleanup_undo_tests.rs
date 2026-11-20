@@ -53,7 +53,7 @@ fn parked(rig: &Rig) -> PathBuf {
 fn cleaning_up_then_undoing_puts_the_file_back_byte_for_byte() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("undo");
-        assert_eq!(r.app.cleanup_unused_samples(), 1);
+        assert_eq!(r.app.cleanup_unused_samples(), Ok(1));
         assert!(!stray(&r).exists() && parked(&r).exists());
         assert!(r.kept.exists(), "a referenced file is never moved");
 
@@ -69,7 +69,7 @@ fn cleaning_up_then_undoing_puts_the_file_back_byte_for_byte() {
 fn redoing_a_clean_up_parks_the_file_again() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("redo");
-        r.app.cleanup_unused_samples();
+        r.app.cleanup_unused_samples().unwrap();
         r.app.undo();
 
         r.app.redo();
@@ -85,7 +85,7 @@ fn a_clean_up_with_nothing_unused_is_no_undo_step() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("nothing");
         std::fs::remove_file(stray(&r)).unwrap();
-        assert_eq!(r.app.cleanup_unused_samples(), 0);
+        assert_eq!(r.app.cleanup_unused_samples(), Ok(0));
         assert!(r.app.undo.undo_stack.is_empty());
     });
 }
@@ -94,7 +94,7 @@ fn a_clean_up_with_nothing_unused_is_no_undo_step() {
 fn closing_the_project_deletes_the_cleaned_folder() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("close");
-        r.app.cleanup_unused_samples();
+        r.app.cleanup_unused_samples().unwrap();
 
         r.app.reset_to_blank_project();
 
@@ -108,7 +108,7 @@ fn closing_the_project_deletes_the_cleaned_folder() {
 fn closing_after_a_save_as_elsewhere_still_deletes_the_old_cleaned_folder() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("save_as_close");
-        r.app.cleanup_unused_samples();
+        r.app.cleanup_unused_samples().unwrap();
         // Save As to a new folder moves the project; the parked files stay where they were.
         let elsewhere = std::env::temp_dir().join(format!(
             "slimphonic_cleanup_elsewhere_{}",
@@ -145,7 +145,7 @@ fn opening_a_project_deletes_a_cleaned_folder_a_crash_left() {
 fn undo_keeps_both_files_and_reports_when_something_is_at_the_original_path() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("collision");
-        r.app.cleanup_unused_samples();
+        r.app.cleanup_unused_samples().unwrap();
         std::fs::write(stray(&r), b"new file").unwrap();
 
         r.app.undo();
@@ -221,5 +221,71 @@ fn delete_leaves_a_file_outside_the_project_alone() {
         assert!(r.app.sample_library.is_empty());
         assert!(r.wav.exists(), "a file outside samples/ stays put");
         assert!(r.app.save.parked_samples.is_empty());
+    });
+}
+
+/// A version folder `20200101-000000-manual` whose project file holds `project_json` and, when
+/// given, a plugin state file holding `state`.
+fn plant_version(rig: &Rig, project_json: &str, state: Option<&str>) -> PathBuf {
+    let version = rig.dir.join("versions").join("20200101-000000-manual");
+    std::fs::create_dir_all(version.join("plugins")).unwrap();
+    std::fs::write(version.join("project.json"), project_json).unwrap();
+    if let Some(state) = state {
+        std::fs::write(version.join("plugins").join("track_0.clapstate"), state).unwrap();
+    }
+    version
+}
+
+#[test]
+fn a_file_only_a_version_names_is_not_cleaned_up_until_the_version_is_gone() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("version_names");
+        let version = plant_version(&r, r#"{"clips": ["samples/stray.wav"]}"#, None);
+
+        assert_eq!(r.app.cleanup_unused_samples(), Ok(0));
+        assert!(stray(&r).exists() && !parked(&r).exists());
+
+        std::fs::remove_dir_all(&version).unwrap();
+        assert_eq!(r.app.cleanup_unused_samples(), Ok(1));
+        assert!(!stray(&r).exists() && parked(&r).exists());
+    });
+}
+
+#[test]
+fn a_file_only_a_versions_plugin_state_names_is_kept_too() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("version_plugin");
+        plant_version(&r, "{}", Some(r#"{"pads":[{"file":"samples/stray.wav"}]}"#));
+
+        assert_eq!(r.app.cleanup_unused_samples(), Ok(0));
+        assert!(stray(&r).exists());
+    });
+}
+
+#[test]
+fn a_file_no_version_names_is_cleaned_up_as_before() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("version_other");
+        plant_version(&r, r#"{"clips": ["samples/other.wav"]}"#, Some("nothing"));
+
+        assert_eq!(r.app.cleanup_unused_samples(), Ok(1));
+        assert!(parked(&r).exists());
+    });
+}
+
+#[test]
+fn an_unreadable_version_skips_the_clean_up_and_parks_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("version_broken");
+        plant_version(&r, "{ half written", None);
+
+        let result = r.app.cleanup_unused_samples();
+
+        assert_eq!(
+            result,
+            Err("Clean Up skipped: version 20200101-000000-manual could not be read".to_string())
+        );
+        assert!(stray(&r).exists() && !parked(&r).exists());
+        assert!(r.app.undo.undo_stack.is_empty() && r.app.save.parked_samples.is_empty());
     });
 }

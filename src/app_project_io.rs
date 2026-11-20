@@ -2768,10 +2768,12 @@ impl SlimphonicApp {
     }
 
     /// Moves every file under `samples/` no track, library clip or plugin state
-    /// references into `samples/.cleaned/`, as one undo step. Returns the count.
-    pub(crate) fn cleanup_unused_samples(&mut self) -> usize {
+    /// references, and no kept version names, into `samples/.cleaned/`, as one undo step.
+    /// Returns the count; a version that cannot be read skips the whole run (`Err`, the
+    /// Status bar says so), since what it names is unknown.
+    pub(crate) fn cleanup_unused_samples(&mut self) -> Result<usize, String> {
         let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
-            return 0;
+            return Ok(0);
         };
         let mut keep = std::collections::HashSet::new();
         for file in self.files_plugin_states_name(&dir) {
@@ -2797,15 +2799,17 @@ impl SlimphonicApp {
             }
         }
         let unused = project::unused_samples(&dir, &keep);
+        let unused = crate::app_versions::without_files_versions_name(&dir, unused)
+            .map_err(|version| format!("Clean Up skipped: version {version} could not be read"))?;
         if unused.is_empty() {
-            return 0;
+            return Ok(0);
         }
 
         self.push_app_undo();
         let parked = project::park_samples(&dir, &unused);
         let count = parked.len();
         self.save.parked_samples.extend(parked);
-        count
+        Ok(count)
     }
 
     /// Makes the files on disk match `target`, the parked list of the snapshot being

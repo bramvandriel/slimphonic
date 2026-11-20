@@ -366,7 +366,7 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
         // The pad still names the original, which is now gone: the copy
         // stands in for it, kept by a cleanup and named by a second save.
         std::fs::remove_file(&outside).unwrap();
-        assert_eq!(app.cleanup_unused_samples(), 0);
+        assert_eq!(app.cleanup_unused_samples(), Ok(0));
         assert!(copy.is_file());
         assert_eq!(
             app.save_project(crate::app_state::SaveTier::Manual)
@@ -389,7 +389,7 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
         assert!(pad_energy(&reopened, 0, 36) > 1.0, "pad 1 plays its sample");
         assert_eq!(pad_energy(&reopened, 0, 38), 0.0, "pad 3 holds nothing");
 
-        assert_eq!(reopened.cleanup_unused_samples(), 0);
+        assert_eq!(reopened.cleanup_unused_samples(), Ok(0));
         assert!(moved.join("samples").join(file_name).is_file());
         assert_eq!(
             reopened

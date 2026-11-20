@@ -514,7 +514,11 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (`open_editor_after_pick`).
   Clean Up Unused WAVs is an undo step too: the files move to `samples/.cleaned/`
   (`SaveState::parked_samples`, in the snapshot; restore reconciles the disk) and are
-  deleted when the project closes or opens another (`purge_parked_samples`).
+  deleted when the project closes or opens another (`purge_parked_samples`). A file any kept
+  version names is not unused (`app_versions::without_files_versions_name` searches each
+  version's `project.json` and `plugins/` files for the file's name, since only a plugin can
+  parse its state); a version that cannot be read skips the run ("Clean Up skipped: version
+  <name> could not be read"). A rotated-out version frees its files for the next Clean Up.
   Parameter undo comes with the control, like automation: every user edit
   goes through `parameters::apply_edit`, which reports the control and its
   value before to the draw's `param_undo::EditScope` (no caller snapshots or

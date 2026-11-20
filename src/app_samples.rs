@@ -1723,7 +1723,7 @@ pub(crate) mod sample_clip_instance_tests {
                 "expected the sample to have been copied into the project's samples/ folder"
             );
 
-            let removed = app.cleanup_unused_samples();
+            let removed = app.cleanup_unused_samples().unwrap();
 
             assert_eq!(
                 removed, 0,

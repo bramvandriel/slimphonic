@@ -275,11 +275,15 @@ impl SlimphonicApp {
             .on_hover_text("Clean up this project's unused WAVs (undo with Ctrl+Z)")
             .clicked()
         {
-            let removed = self.cleanup_unused_samples();
+            let result = self.cleanup_unused_samples();
             self.sample_dir_cache.clear();
             self.preview_decoder.clear();
-            self.status
-                .info(format!("Removed {removed} unused sample file(s)."));
+            match result {
+                Ok(removed) => self
+                    .status
+                    .info(format!("Removed {removed} unused sample file(s).")),
+                Err(skipped) => self.status.warn(skipped),
+            }
         }
     }
 
