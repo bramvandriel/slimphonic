@@ -707,6 +707,12 @@ impl AudioEngine {
         (ns * u128::from(self.sample_rate) / 1_000_000_000) as u64
     }
 
+    /// How many frames after a block's first frame its audio is heard (`heard_lateness`).
+    #[cfg(test)]
+    pub(crate) fn heard_lateness_frames(&self) -> u64 {
+        heard_lateness(&self.shared)
+    }
+
     /// The output's measured line on the wall clock (`clock_drift`).
     pub(crate) fn output_drift_fit(&self) -> Option<crate::clock_drift::DriftFit> {
         self.shared.output_timing.fit()
@@ -1640,11 +1646,13 @@ impl Process for EngineProcess {
             }
         }
         scratch.next_out_frame = block.first_frame;
-        // When this callback's first frame is heard, for MIDI clock out.
+        // When this callback's first frame is heard (output latency and master lateness), for
+        // MIDI clock out.
         scratch.clock_out.begin_callback(
             crate::live_events::now_ns(),
             block.output_latency_ns,
             shared.midi_clock_out_offset_ns.load(Ordering::Relaxed),
+            heard_lateness_ns(shared, sample_rate),
             block.frames,
             sample_rate,
         );

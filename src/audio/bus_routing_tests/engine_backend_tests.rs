@@ -589,6 +589,9 @@ fn an_anchored_seek_starts_the_song_where_it_should_be_by_the_time_it_is_heard()
     let (engine, driver) = anchored_start_rig();
     let anchor = 200_000_000u64;
     let (start, heard) = playhead_at_next_block(&engine, &driver, |e| e.seek_anchored(0.0, anchor));
+    // Heard includes the master path's own delay (the oversampling stage's frames here).
+    let lateness = engine.heard_lateness_frames();
+    let heard = heard + crate::audio_backend::frames_to_ns(lateness, 48_000);
     let expected = ((heard - anchor as i64) as f64 * 48_000.0 / 1e9).round() as i64;
     assert!(expected > 1000, "{expected}");
     assert!(
@@ -627,4 +630,45 @@ fn a_plain_seek_starts_exactly_at_its_position_even_after_an_anchored_one_was_re
         e.seek(0.0);
     });
     assert_eq!(start, 0);
+}
+
+/// A Master effect that delays the output by `frames`: everything is heard that much later.
+fn add_master_latency(engine: &AudioEngine, frames: u32) {
+    let slot = super::sync_latency_tests::latency_slot(frames);
+    engine.master_effects.edit(|slots| slots.push(slot));
+}
+
+#[test]
+fn an_anchored_start_counts_the_master_effects_delay_as_part_of_when_it_is_heard() {
+    let anchor = 200_000_000u64;
+    let mut starts = Vec::new();
+    for latency in [0u32, 512] {
+        let (engine, driver) = anchored_start_rig();
+        add_master_latency(&engine, latency);
+        let (start, _) = playhead_at_next_block(&engine, &driver, |e| e.seek_anchored(0.0, anchor));
+        starts.push(start);
+    }
+    assert_eq!(starts[1] - starts[0], 512, "{starts:?}");
+}
+
+#[test]
+fn midi_clock_ticks_are_due_when_the_master_effects_delay_has_passed() {
+    // A delay of 100 ms swamps the real clock's wobble between the callback and the test.
+    let latency = 4800u32;
+    let mut earliest = Vec::new();
+    for latency in [0, latency] {
+        let (engine, driver) = fake_engine((48_000, 48_000));
+        driver.set_output_latency_ns(0);
+        add_master_latency(&engine, latency);
+        engine.set_midi_clock_out_enabled(true);
+        let queue = engine.midi_clock_out_queue();
+        engine.set_playing(true);
+        let before = crate::live_events::now_ns();
+        driver.pump_blocks(2, 1024);
+        let (due_ns, _) = queue.pop().expect("a start message is queued");
+        earliest.push(due_ns.saturating_sub(before));
+    }
+    let delay_ns = crate::audio_backend::frames_to_ns(latency as u64, 48_000) as u64;
+    assert!(earliest[1] >= delay_ns, "{earliest:?}");
+    assert!(earliest[0] < delay_ns, "{earliest:?}");
 }

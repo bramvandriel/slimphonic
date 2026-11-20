@@ -252,9 +252,12 @@ mod tests {
         app.apply_follow_command(FollowCommand::Start { at_ns: 0 });
         assert!(app.playing);
         assert!(driver.pump(1024));
-        // Heard at 21.33 + 21.33 ms: 2048 frames in, then the block plays 1024 more.
-        let frames = app.audio.as_ref().unwrap().playhead_beats() as f64 * 24_000.0;
-        assert!((frames - 3072.0).abs() < 4.0, "{frames}");
+        // Heard at 21.33 + 21.33 ms plus the master lateness: 2048 frames and that in, then
+        // the block plays 1024 more.
+        let audio = app.audio.as_ref().unwrap();
+        let frames = audio.playhead_beats() as f64 * 24_000.0;
+        let expected = 3072.0 + audio.heard_lateness_frames() as f64;
+        assert!((frames - expected).abs() < 4.0, "{frames}");
     }
 
     /// A Continue resumes from where a Stop left the playhead, advanced the same way.
@@ -272,8 +275,10 @@ mod tests {
         app.apply_follow_command(FollowCommand::Continue { at_ns: 0 });
         assert!(app.playing);
         assert!(driver.pump(1024));
-        let frames = app.audio.as_ref().unwrap().playhead_beats() as f64 * 24_000.0 - 96_000.0;
-        assert!((frames - 2048.0).abs() < 4.0, "{frames}");
+        let audio = app.audio.as_ref().unwrap();
+        let frames = audio.playhead_beats() as f64 * 24_000.0 - 96_000.0;
+        let expected = 2048.0 + audio.heard_lateness_frames() as f64;
+        assert!((frames - expected).abs() < 4.0, "{frames}");
     }
 
     /// The Follow offset shifts the anchor: +5 ms is 240 frames less advanced at 48 kHz,

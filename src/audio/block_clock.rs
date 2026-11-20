@@ -76,6 +76,13 @@ pub(super) fn heard_lateness(shared: &EngineShared) -> u64 {
         + crate::oversampling::latency_frames(factor) as u64
 }
 
+/// `heard_lateness` in ns: what an external sync adds to the time a block's first frame leaves
+/// the device to get the time it is heard (`AudioEngine::song_beat_heard_at` adds the same
+/// frames), so the anchored start and MIDI clock out agree with it.
+pub(super) fn heard_lateness_ns(shared: &EngineShared, sample_rate: u32) -> u64 {
+    frames_to_ns(heard_lateness(shared), sample_rate).max(0) as u64
+}
+
 /// `mix_callback`'s first phase: applies a pending Stop/seek, reads the
 /// transport, finds the loop wrap, and ends every automation override
 /// at the start of a new pass.
@@ -138,7 +145,9 @@ pub(super) fn begin_block<'a>(
         let anchor = pending_anchor_ns.swap(NO_ANCHOR, Ordering::Relaxed);
         if anchor != NO_ANCHOR && is_playing {
             if let Some((first, heard_ns)) = routing_scratch.heard {
-                let heard = heard_ns + frames_to_ns(out_frame.saturating_sub(first), sample_rate);
+                let heard = heard_ns
+                    + frames_to_ns(out_frame.saturating_sub(first), sample_rate)
+                    + heard_lateness_ns(shared, sample_rate) as i64;
                 let late = heard - anchor as i64;
                 if (1..=MAX_ANCHOR_AGE_NS).contains(&late) {
                     samples += (late as i128 * sample_rate as i128 / 1_000_000_000) as u64;

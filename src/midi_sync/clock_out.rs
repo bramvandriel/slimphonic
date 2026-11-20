@@ -365,18 +365,22 @@ pub(crate) struct ClockOutScratch {
 impl ClockOutScratch {
     /// Once per backend callback, before its blocks: `now_ns` is the wall
     /// clock (`live_events::now_ns`), `latency_ns` how long until the
-    /// callback's first frame is heard, `offset_ns` the Send offset added to every due time
-    /// after smoothing (so the smoother still sees the real callback times).
+    /// callback's first frame leaves the device, `lateness_ns` how long the master path delays it
+    /// after that (`block_clock::heard_lateness_ns`), `offset_ns` the Send offset; both are added
+    /// to every due time after smoothing (so the smoother still sees the real callback times).
     pub(crate) fn begin_callback(
         &mut self,
         now_ns: u64,
         latency_ns: u64,
         offset_ns: i64,
+        lateness_ns: u64,
         frames: usize,
         sample_rate: u32,
     ) {
         let smoothed = self.smoother.next(now_ns + latency_ns, frames, sample_rate);
-        self.callback_due_ns = smoothed.saturating_add_signed(offset_ns);
+        self.callback_due_ns = smoothed
+            .saturating_add(lateness_ns)
+            .saturating_add_signed(offset_ns);
         self.frames_into_callback = 0;
     }
 
@@ -763,7 +767,7 @@ mod tests {
             song: crate::tempo_map::SongClock::new(&MAP_120, SR),
         };
         // One callback of two 1000-frame blocks, heard 5 ms from now.
-        scratch.begin_callback(1_000_000_000, 5_000_000, 0, 2000, 48_000);
+        scratch.begin_callback(1_000_000_000, 5_000_000, 0, 0, 2000, 48_000);
         scratch.process_block(true, &block(0), &queue);
         scratch.process_block(true, &block(1000), &queue);
         let got: Vec<_> = std::iter::from_fn(|| queue.pop()).collect();
@@ -800,7 +804,7 @@ mod tests {
         let stamps = |offset_ns: i64| {
             let queue = ClockOutQueue::new();
             let mut scratch = ClockOutScratch::default();
-            scratch.begin_callback(1_000_000_000, 5_000_000, offset_ns, 1000, 48_000);
+            scratch.begin_callback(1_000_000_000, 5_000_000, offset_ns, 0, 1000, 48_000);
             scratch.process_block(true, &block, &queue);
             std::iter::from_fn(|| queue.pop()).collect::<Vec<_>>()
         };
@@ -814,6 +818,34 @@ mod tests {
                 assert_eq!(m.1, p.1);
                 assert_eq!(m.0 as i64, p.0 as i64 + offset);
             }
+        }
+    }
+
+    #[test]
+    fn the_master_lateness_delays_every_due_time_by_its_length() {
+        static MAP_120: crate::tempo_map::TempoMap = crate::tempo_map::TempoMap::flat(120.0);
+        let stamps = |lateness_ns: u64| {
+            let queue = ClockOutQueue::new();
+            let mut scratch = ClockOutScratch::default();
+            scratch.begin_callback(1_000_000_000, 5_000_000, 0, lateness_ns, 1000, 48_000);
+            let block = ClockBlock {
+                is_playing: true,
+                seeked: false,
+                base_sample: 0,
+                frame_count: 1000,
+                wrap_at: None,
+                loop_start: 0,
+                song: crate::tempo_map::SongClock::new(&MAP_120, SR),
+            };
+            scratch.process_block(true, &block, &queue);
+            std::iter::from_fn(|| queue.pop()).collect::<Vec<_>>()
+        };
+        let lateness = crate::audio_backend::frames_to_ns(512, 48_000) as u64;
+        let plain = stamps(0);
+        let late = stamps(lateness);
+        assert_eq!(late.len(), plain.len());
+        for (l, p) in late.iter().zip(&plain) {
+            assert_eq!((l.0 - p.0, l.1), (lateness, p.1));
         }
     }
 

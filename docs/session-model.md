@@ -417,12 +417,15 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   their arrival time (`FollowCommand::Start { at_ns }`, `live_events::now_ns`), and the
   start is an anchored seek: the callback begins the song as far in as the block that
   applies it is heard after that time (a stamp older than 2 s is ignored), so a follower
-  starts in time instead of late by the GUI wake, the block wait and the output latency.
+  starts in time instead of late by the GUI wake, the block wait and the output latency. "Heard"
+  is one thing for every sync: callback time plus output latency plus the master lateness
+  (`heard_lateness_ns`: the path compensation to Master, the Master chain's and oversampling's
+  latency), in the anchored start, in Send's due stamps and in `song_beat_heard_at`.
   Each mode has a signed offset in ms (`MidiSyncSettings::send_offset_ms` / `follow_offset_ms`,
   `OFFSET_RANGE_MS` = -100..=100, saved in `settings.json`, clamped on load). Follow adds it to
   the Start/Continue anchor (+ plays later). Send hands it to the callback as an atomic of
   nanoseconds (`AudioEngine::set_midi_clock_out_offset_ns`); `ClockOutScratch::begin_callback`
-  adds it to the smoothed due time, and a stamp already past when the sender thread sees it is
+  adds it and the master lateness to the smoothed due time, and a stamp already past when the sender thread sees it is
   sent at once (`SenderSchedule::send_due`), so "earlier" reaches only as far as the output
   latency plus the frame's offset in the block.
   **Phase lock** (`SlimphonicApp::steer_phase`, `midi_sync/phase_lock.rs`): the tempo
