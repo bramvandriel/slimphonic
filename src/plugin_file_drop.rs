@@ -5,7 +5,10 @@
 //! (`NativeGui::load_file`, CLAP's `clap.preset-load`) when the plugin's own preset discovery
 //! says it is one of its files, the plugin's answer then deciding, as one step of the
 //! window's undo (its state encoded, so a VST3 plugin's undoes as a CLAP one's); a file it
-//! did not say it opens is not offered (`FileLoad::NotOffered`).
+//! did not say it opens is not offered (`FileLoad::NotOffered`). One of our own presets for
+//! the plugin whose panel has a preset bar (`DropUse::OurPreset`) is kept on the track
+//! (`TrackView::pending_preset_drops`) for the window's next frame to load through the bar's
+//! reader, and one made for another of our plugins is named as such.
 //! Nothing here is particular to an operating system.
 
 use crate::app_state::{Severity, StatusLine};
@@ -21,15 +24,21 @@ use std::sync::Arc;
 pub(crate) enum DropUse {
     /// Loaded as the track's sample (`SlimphonicApp::load_wav_as_sampler`).
     Sample,
+    /// One of our own preset files for this plugin (`presets::is_preset_file`): loaded through
+    /// the preset bar's reader, as picking it there would.
+    OurPreset,
     /// Handed to the window's plugin.
     Plugin,
 }
 
 /// The one rule: an audio file on an instrument that takes samples (`takes_dropped_samples`)
-/// is its sample; anything else goes to the plugin.
-pub(crate) fn drop_use(kind: FileKind, takes_samples: bool) -> DropUse {
+/// is its sample; our own preset for this plugin (`our_preset`) loads as a preset; anything
+/// else goes to the plugin.
+pub(crate) fn drop_use(kind: FileKind, takes_samples: bool, our_preset: bool) -> DropUse {
     if kind == FileKind::Audio && takes_samples {
         DropUse::Sample
+    } else if our_preset {
+        DropUse::OurPreset
     } else {
         DropUse::Plugin
     }
@@ -112,7 +121,7 @@ impl SlimphonicApp {
     /// first sample loads (one Sampler holds one); the rest are named on the Status bar. A
     /// window whose track or slot is gone takes nothing.
     pub(crate) fn drop_files_on_plugin_window(&mut self, window: DropWindow, paths: Vec<PathBuf>) {
-        let (plugin, takes_samples, track_index) = match &window {
+        let (plugin, takes_samples, track_index, preset_plugin) = match &window {
             DropWindow::Instrument(id) => {
                 let Some(idx) = self.tracks.iter().position(|t| t.id == *id) else {
                     return;
@@ -123,18 +132,46 @@ impl SlimphonicApp {
                     InstrumentSlot::Empty => "The empty slot".to_string(),
                     InstrumentSlot::Missing { .. } => track.name.clone(),
                 };
-                (name, takes_dropped_samples(&track.slot), Some(idx))
+                // Only a panel with a preset bar has a reader for our preset files.
+                let preset_plugin = track
+                    .slot
+                    .handle()
+                    .filter(|h| {
+                        crate::ui::BundledInstrumentKind::from_plugin_id(h.plugin_id())
+                            .is_some_and(|kind| kind.has_preset_bar())
+                    })
+                    .map(|h| h.plugin_id().to_string());
+                (
+                    name,
+                    takes_dropped_samples(&track.slot),
+                    Some(idx),
+                    preset_plugin,
+                )
             }
-            DropWindow::Effect(slot) => (slot.display_name.clone(), false, None),
+            DropWindow::Effect(slot) => (slot.display_name.clone(), false, None, None),
         };
         let mut report = DropReport::default();
         let mut sample = None;
         let mut left_out = Vec::new();
         for path in paths {
-            match drop_use(FileKind::of(&path), takes_samples) {
+            let our_preset = preset_plugin
+                .as_deref()
+                .is_some_and(|id| crate::presets::is_preset_file(id, &path));
+            match drop_use(FileKind::of(&path), takes_samples, our_preset) {
                 DropUse::Sample if sample.is_none() => sample = Some(path),
                 DropUse::Sample => left_out.push(file_name(&path)),
+                DropUse::OurPreset => {
+                    if let Some(idx) = track_index {
+                        self.tracks[idx].view.pending_preset_drops.push(path);
+                    }
+                }
                 DropUse::Plugin => {
+                    // One of our other plugins' presets is no file for this plugin to try.
+                    if let Some(owner) = crate::presets::owner_of_preset_file(&path) {
+                        let reason = FileLoad::NotOffered(format!("it is a preset for {owner}"));
+                        report.push(offer_line(&plugin, &path, &reason));
+                        continue;
+                    }
                     let load = self.offer_file(&window, &path);
                     report.push(offer_line(&plugin, &path, &load));
                 }

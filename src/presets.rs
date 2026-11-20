@@ -36,17 +36,32 @@ const PRESET_FORMAT_VERSION: u32 = 1;
 /// save/load — register a real one here once that plugin's own preset
 /// support ships.
 pub(crate) fn preset_extension(plugin_id: &str) -> &'static str {
-    if plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
-        "triadic"
-    } else if plugin_id == crate::BUNDLED_LUTHIER_ID {
-        "luthier"
-    } else if plugin_id == crate::BUNDLED_DRUMKIT_ID {
-        "drumkit"
-    } else if plugin_id == crate::midi_generator::SCHRITTMACHER_PRESET_ID {
-        "schrittmacher"
-    } else {
-        "slimpreset"
-    }
+    OWN_EXTENSIONS
+        .iter()
+        .find(|(id, _, _)| *id == plugin_id)
+        .map_or("slimpreset", |(_, extension, _)| extension)
+}
+
+/// Each plugin that has an extension of its own: its id, the extension and the name to call
+/// it by.
+const OWN_EXTENSIONS: [(&str, &str, &str); 4] = [
+    (crate::BUNDLED_TRIADIC_SYNTH_ID, "triadic", "Triadic Synth"),
+    (crate::BUNDLED_LUTHIER_ID, "luthier", "Luthier"),
+    (crate::BUNDLED_DRUMKIT_ID, "drumkit", "Drum Kit"),
+    (
+        crate::midi_generator::SCHRITTMACHER_PRESET_ID,
+        "schrittmacher",
+        "Schrittmacher",
+    ),
+];
+
+/// The plugin whose own extension `path` has, by name: what a preset file dropped on another
+/// plugin says it is for. `None` for any other file, the generic extension included.
+pub(crate) fn owner_of_preset_file(path: &Path) -> Option<&'static str> {
+    OWN_EXTENSIONS
+        .iter()
+        .find(|(_, extension, _)| crate::file_kind::has_extension(path, &[extension]))
+        .map(|(_, _, name)| *name)
 }
 
 /// The fixed category list, exactly as specified — a plain constant
@@ -503,6 +518,19 @@ mod tests {
             "com.slimphonic.unregistered_synth",
             Path::new("Lead.slimpreset")
         ));
+    }
+
+    #[test]
+    fn a_preset_file_names_the_plugin_whose_extension_it_has() {
+        let owner = |name: &str| owner_of_preset_file(Path::new(name));
+        assert_eq!(owner("Lead.triadic"), Some("Triadic Synth"));
+        assert_eq!(owner("Kit.DRUMKIT"), Some("Drum Kit"));
+        assert_eq!(
+            owner("Lead.slimpreset"),
+            None,
+            "the generic one is nobody's"
+        );
+        assert_eq!(owner("Lead.json"), None);
     }
 
     #[test]

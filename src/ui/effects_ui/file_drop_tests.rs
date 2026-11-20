@@ -471,6 +471,95 @@ impl Drop for TempDir {
     }
 }
 
+/// A Triadic Synth preset dropped on the Triadic Synth's window loads as picking it in the
+/// preset bar does: its name shows in the bar, and the window's undo has one step for it.
+#[test]
+fn a_triadic_preset_dropped_on_the_triadic_synth_loads_through_the_preset_bar() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = window_ctx();
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track_with_clap_plugin(
+            &crate::plugin_library::bundled_clap("slimphonic_triadic_synth", "triadic_synth.clap"),
+            crate::BUNDLED_TRIADIC_SYNTH_ID,
+            "Synth",
+        );
+        app.tracks[idx].view.show_editor = true;
+        app.tracks[idx].view.wrapper_tab = Some(crate::WrapperTab::Native);
+        run_frames(&ctx, &mut app, &[vec![], vec![]], draw_instruments);
+        // A headless viewport draws in the root's pass, so the bar's state is the root's.
+        let name = |ctx: &egui::Context| crate::ui::preset_ui::bar_snapshot(ctx).name().to_string();
+        assert_eq!(name(&ctx), "");
+
+        let dir = TempDir::new("our_preset");
+        let factory = crate::presets::default_load_dir(crate::BUNDLED_TRIADIC_SYNTH_ID)
+            .join("Warm Pad.triadic");
+        let dropped = dir.file("Dropped Pad.triadic", &std::fs::read(factory).unwrap());
+        let controls = app.tracks[idx].slot.handle().unwrap().controls.clone();
+        let values = |controls: &[effects::EffectControl]| {
+            controls.iter().map(|c| c.value.get()).collect::<Vec<_>>()
+        };
+        let before = values(&controls);
+        let pushed = app.tracks[idx].view.param_undo.pushed();
+        drop_on(&ctx, &mut app, &[&dropped], draw_instruments);
+        assert_eq!(name(&ctx), "Dropped Pad", "the bar shows it");
+        assert_ne!(values(&controls), before, "the preset's values are in");
+        assert_eq!(
+            app.tracks[idx].view.param_undo.pushed(),
+            pushed + 1,
+            "one undo step"
+        );
+        assert!(app.tracks[idx].view.pending_preset_drops.is_empty());
+        let track = &mut app.tracks[idx];
+        let host = InstrumentPresetHost::new(&track.track, None, &ctx);
+        assert!(track.view.param_undo.undo(&controls, Some(&host)));
+        assert_eq!(values(&controls), before, "one undo restores the values");
+        assert_eq!(name(&ctx), "", "and the bar's name");
+
+        // Another plugin's preset is named, not tried.
+        let drum = dir.file("Boom.drumkit", b"{}");
+        drop_on(&ctx, &mut app, &[&drum], draw_instruments);
+        let (severity, text) = notice(&app);
+        assert_eq!(severity, Severity::Warn);
+        assert!(
+            text.ends_with("did not take Boom.drumkit: it is a preset for Drum Kit."),
+            "{text}"
+        );
+    });
+}
+
+/// A preset of one of our plugins on the Sampler is refused with the plugin it belongs to,
+/// while an audio file there is still its sample.
+#[test]
+fn a_triadic_preset_on_the_sampler_is_refused_and_audio_is_still_its_sample() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = window_ctx();
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::Sampler);
+        app.tracks[idx].view.show_editor = true;
+        run_frames(&ctx, &mut app, &[vec![]], draw_instruments);
+        let dir = TempDir::new("sampler");
+        let preset = dir.file("Lead.triadic", b"{}");
+        drop_on(&ctx, &mut app, &[&preset], draw_instruments);
+        let (severity, text) = notice(&app);
+        assert_eq!(severity, Severity::Warn);
+        assert!(
+            text.ends_with("did not take Lead.triadic: it is a preset for Triadic Synth."),
+            "{text}"
+        );
+
+        let tone: Vec<f32> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let wav = dir.0.join("tone.wav");
+        wav_writer::write_wav_f32(&wav, 1, 48_000, &tone).unwrap();
+        drop_on(&ctx, &mut app, &[&wav], draw_instruments);
+        let handle = app.tracks[idx].slot.handle().unwrap();
+        assert_eq!(
+            handle.sample_path.lock().unwrap().as_deref(),
+            Some(wav.as_path()),
+            "the sample is loaded"
+        );
+    });
+}
+
 /// A kit file dropped on the Drum Kit's window imports the kit as Browse for a Drum Kit does
 /// (the real plugin), instead of loading onto a pad as a sample.
 #[test]

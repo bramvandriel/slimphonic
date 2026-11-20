@@ -465,7 +465,13 @@ conversation, not ad hoc descriptions like "the left panel":
   instrument's) goes by one rule, `plugin_file_drop::drop_use`, never by the operating system's
   drop protocol: an audio file on an empty instrument slot or the Sampler loads as its sample
   (`load_wav_as_sampler`, the first of several only, the rest named on the Status bar);
-  anything else is handed to the plugin (`NativeGui::load_file`: CLAP `clap.preset-load`,
+  one of our own preset files for the plugin whose panel has a preset bar (`DropUse::OurPreset`:
+  `presets::is_preset_file`, a `.triadic` on the Triadic Synth) is kept on the track and loaded by
+  the window's next frame through the bar's own reader (`preset_ui::load_dropped_preset`), as
+  picking it in the bar: the same undo step, the name the bar shows, the same Status lines (none
+  on success); a preset of another of our plugins is named ("P did not take X: it is a preset
+  for Drum Kit.", `presets::owner_of_preset_file`) and never tried on the plugin; anything else
+  is handed to the plugin (`NativeGui::load_file`: CLAP `clap.preset-load`,
   location kind FILE, the absolute path, the load key the plugin's preset discovery gave, if
   any; offered only when a preset-discovery provider declares the file's extension and names
   this plugin in it; in-process or in its host child), so a kit or a third-party plugin never
@@ -475,8 +481,10 @@ conversation, not ad hoc descriptions like "the left panel":
   a file the plugin does not open is not offered, and gives "P did not take X: it opens .fxp,
   .h2p files." (its declared extensions, five at most then an ellipsis), "...: it holds no preset
   for this plugin." or, for a plugin with no preset-discovery factory, "...: it does not say
-  which files it opens; use its own browser."; a plugin without `clap.preset-load`, and every
-  VST3 (no `.vstpreset` reader), gives "P did not take X, a kit file (.sfz, .idf): it has no way
+  which files it opens; use its own browser."; a VST3 plugin takes a `.vstpreset` made for its
+  own class (a `.vstpreset` for another plugin gives "...: it is a preset for another plugin.",
+  any other file "...: it opens .vstpreset files."; an unreadable one is refused with the
+  reader's reason, `vst3_host/preset_file.rs`); a plugin without `clap.preset-load` gives "P did not take X, a kit file (.sfz, .idf): it has no way
   to load a dropped file; use its own open or import." (the kind and its extensions from
   `FileKind::described`).
   Several files go in order, one notice for all at its most severe. The Drum Kit's and the

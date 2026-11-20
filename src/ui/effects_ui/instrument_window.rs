@@ -302,6 +302,7 @@ fn draw_instrument_window(
     // The engine's handle, named apart from the GUI-side `track`.
     let track_handle = &track.track;
     let preset_host = InstrumentPresetHost::new(track_handle, heartbeat, ctx);
+    let preset_drops = std::mem::take(&mut track.view.pending_preset_drops);
     let mut close_requested = false;
     // Only meaningful for the Drum Kit arm below; every other
     // plugin ignores both. `drumkit_drag_path` is `Some` only
@@ -360,6 +361,16 @@ fn draw_instrument_window(
         );
         let this_focused = ctx.input(|i| i.focused);
         bar.keys.feed(ctx, keyboard_as_midi_enabled, this_focused);
+        if let InstrumentSlot::Plugin(handle) = slot {
+            let target = super::super::preset_ui::PresetTarget {
+                plugin_id: handle.plugin_id(),
+                controls: &handle.controls,
+                host: Some(&preset_host),
+            };
+            for path in &preset_drops {
+                super::super::preset_ui::load_dropped_preset(ui, path, &target);
+            }
+        }
         // This viewport's own local view of the in-flight
         // app-internal drag, built from the ROOT window's
         // authoritative position and release state (`root_

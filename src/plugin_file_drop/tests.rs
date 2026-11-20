@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn only_audio_on_an_instrument_that_takes_samples_is_a_sample() {
+fn a_sample_beats_a_preset_and_a_preset_beats_the_plugin() {
     for kind in [
         FileKind::Audio,
         FileKind::Midi,
@@ -9,16 +9,20 @@ fn only_audio_on_an_instrument_that_takes_samples_is_a_sample() {
         FileKind::Other,
     ] {
         for takes_samples in [false, true] {
-            let wanted = if kind == FileKind::Audio && takes_samples {
-                DropUse::Sample
-            } else {
-                DropUse::Plugin
-            };
-            assert_eq!(
-                drop_use(kind, takes_samples),
-                wanted,
-                "{kind:?} {takes_samples}"
-            );
+            for our_preset in [false, true] {
+                let wanted = if kind == FileKind::Audio && takes_samples {
+                    DropUse::Sample
+                } else if our_preset {
+                    DropUse::OurPreset
+                } else {
+                    DropUse::Plugin
+                };
+                assert_eq!(
+                    drop_use(kind, takes_samples, our_preset),
+                    wanted,
+                    "{kind:?} {takes_samples} {our_preset}"
+                );
+            }
         }
     }
 }

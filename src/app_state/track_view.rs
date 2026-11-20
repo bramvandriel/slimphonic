@@ -55,6 +55,10 @@ pub(crate) struct TrackView {
     /// across closing and reopening the window, emptied when the
     /// instrument is replaced (`ParamUndo::bind`).
     pub(crate) param_undo: crate::param_undo::ParamUndo,
+    /// Our own preset files dropped on this track's editor (`plugin_file_drop::DropUse::
+    /// OurPreset`), loaded by the window's next frame through its preset bar's reader, which
+    /// needs the window's own egui state.
+    pub(crate) pending_preset_drops: Vec<std::path::PathBuf>,
 }
 
 impl TrackView {
@@ -77,6 +81,7 @@ impl TrackView {
             vu_peak_hold_r: hold(),
             input_vu_peak_hold: hold(),
             param_undo: Default::default(),
+            pending_preset_drops: Vec::new(),
         }
     }
 }

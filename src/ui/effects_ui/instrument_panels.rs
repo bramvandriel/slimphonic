@@ -31,6 +31,11 @@ pub(crate) enum BundledInstrumentKind {
 }
 
 impl BundledInstrumentKind {
+    /// Whether its panel draws the preset bar, which a dropped preset file loads through.
+    pub(crate) fn has_preset_bar(self) -> bool {
+        self != Self::Sampler
+    }
+
     pub(crate) fn from_plugin_id(plugin_id: &str) -> Option<Self> {
         if plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID {
             Some(Self::TriadicSynth)

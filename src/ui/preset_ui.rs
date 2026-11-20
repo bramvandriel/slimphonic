@@ -770,6 +770,16 @@ fn load_preset_file(
     true
 }
 
+/// Loads the preset file `path`, dropped on the editor window `ui` draws, as picking it in the
+/// window's preset bar does (`load_preset_file`: the same reader, undo step and Status lines,
+/// and the name the bar shows). A window whose bar is not showing (the Generic tab) loads it
+/// with no name to show.
+pub(crate) fn load_dropped_preset(ui: &egui::Ui, path: &Path, target: &PresetTarget<'_>) {
+    let shown = ui.memory(|m| m.data.get_temp::<egui::Id>(bar_key(ui.ctx())));
+    let last_id = shown.unwrap_or_else(|| egui::Id::new("preset_dropped_without_a_bar"));
+    load_preset_file(ui, path, target, last_id);
+}
+
 /// The state half of a preset load, before its params: the preset's own
 /// state, or for a plugin whose presets carry one but this file has none
 /// (or an unusable one), the Init state. A problem goes to `warnings`, a
