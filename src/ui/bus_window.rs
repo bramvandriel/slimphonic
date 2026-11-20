@@ -672,6 +672,7 @@ pub(crate) fn draw_bus_window(
     let mut action = None;
     ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
         let ctx = &ui.ctx().clone();
+        crate::ui::widgets::note_misdrop(ctx);
         placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
         egui::CentralPanel::default().show_inside(ui, |ui| {
             // The window is as tall as its content, whatever the Kind and Signal show.

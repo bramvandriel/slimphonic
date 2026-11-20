@@ -528,6 +528,7 @@ impl SlimphonicApp {
         let placements = &mut self.window_placements;
         ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
             let ctx = &ui.ctx().clone();
+            crate::ui::widgets::note_misdrop(ctx);
             placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
             if running || waiting {
                 // The job's progress is read from the catalogue each frame.

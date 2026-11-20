@@ -2427,6 +2427,9 @@ impl eframe::App for SlimphonicApp {
         self.draw_freeze_dialog(ctx);
         self.draw_bake_dialog(ctx);
         self.draw_sample_library_manager_window(ctx);
+        if ui::widgets::take_misdrop(ctx) {
+            self.status.info(ui::widgets::NO_FILES_HERE);
+        }
         let effects_space_toggled = self.draw_effect_windows(ctx);
         self.apply_editor_close_policy(ctx, close_editor);
         // Space in an effect editor reaches the transport too.

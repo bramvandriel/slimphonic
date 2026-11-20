@@ -167,6 +167,11 @@ conversation, not ad hoc descriptions like "the left panel":
   Kit track with the kit imported (`add_drum_kit_track_with_kit`, `drumkit_ui::import_kit`), one undo
   step per kit; a kit that loads no pad leaves no track and no step, and the Status line says why.
   Audio and MIDI files land on the focus track at the playhead as one undo step.
+  The windows of their own that take no files (piano roll, automation editor, Bus window, plugin
+  manager, plugin inspector, library dialog) each call `widgets::note_misdrop` in their frame; winit
+  shows every X11 window as accepting a file drag, so a drop there posts "Files can be dropped on the
+  main window, a track's plugin window or a pad" once (`take_misdrop` in `update`) instead of
+  vanishing. The drag cursor itself is not changed (that needs the XDND relay on those windows).
 - **Tracks** (`CentralPanel`, `ui/tracks.rs`) — the track list, top to
   bottom, one row per `Track` regardless of `TrackKind` (see the root `CLAUDE.md`, "Core data-model patterns"). Per row, left to right: a gutter holding
   the hierarchy's indentation (`ui/tracks/indent.rs`: one narrow dark

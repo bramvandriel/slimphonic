@@ -277,6 +277,7 @@ impl SlimphonicApp {
             let plays_keys = clip.generator.is_none();
             ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
                 let ctx = &ui.ctx().clone();
+                crate::ui::widgets::note_misdrop(ctx);
                 window_placements.observe(
                     placement_key,
                     ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),

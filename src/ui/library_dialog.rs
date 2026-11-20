@@ -211,6 +211,7 @@ pub(crate) fn show_window(
     let mut close = false;
     ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
         let ctx = &ui.ctx().clone();
+        crate::ui::widgets::note_misdrop(ctx);
         egui::CentralPanel::default().show_inside(ui, |ui| {
             edits = dialog.show(ui, noun, libraries);
             // The Add tab's Close sits beside Use This Folder; the Manage

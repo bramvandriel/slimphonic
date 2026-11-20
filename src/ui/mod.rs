@@ -69,6 +69,8 @@ pub(crate) use library_dialog::LibraryDialog;
 #[cfg(test)]
 mod button_audit;
 #[cfg(test)]
+mod misdrop_tests;
+#[cfg(test)]
 mod quiet_frame_tests;
 #[cfg(test)]
 pub(crate) mod test_geometry;

@@ -1,5 +1,6 @@
 //! Files dragged in from the OS file manager, read the one way for every window that takes
-//! them (the main window, the Drum Kit, the instrument and effect editors). X11's XDND carries no
+//! them (the main window, the Drum Kit, the instrument and effect editors), and the note that a
+//! window which takes none got a drop. X11's XDND carries no
 //! pointer position, so a drop lands on a selected target, never under the pointer.
 
 use eframe::egui;
@@ -29,6 +30,31 @@ impl OsFileDrop {
                 .collect(),
         })
     }
+}
+
+/// What the Status bar says when files were dropped on a window that takes none.
+pub(crate) const NO_FILES_HERE: &str =
+    "Files can be dropped on the main window, a track's plugin window or a pad";
+
+fn misdrop_id() -> egui::Id {
+    egui::Id::new("files_dropped_on_a_window_that_takes_none")
+}
+
+/// Called each frame by a window of its own (a viewport) that takes no files: winit lets every
+/// X11 window accept a file drag, so a drop there would otherwise vanish without a word. Notes
+/// the drop for the main window's frame (`take_misdrop`), which owns the Status bar.
+pub(crate) fn note_misdrop(ctx: &egui::Context) {
+    if !ctx.input(|i| !i.raw.dropped_files.is_empty()) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(misdrop_id(), true));
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
+}
+
+/// Whether a window that takes no files was dropped on since the last call.
+pub(crate) fn take_misdrop(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(misdrop_id()))
+        .is_some()
 }
 
 #[cfg(test)]

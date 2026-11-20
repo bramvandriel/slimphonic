@@ -137,6 +137,7 @@ impl SlimphonicApp {
                 .map(|(_, name)| name.as_str());
             ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
                 let ctx = &ui.ctx().clone();
+                crate::ui::widgets::note_misdrop(ctx);
                 window_placements.observe(
                     placement_key,
                     ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
