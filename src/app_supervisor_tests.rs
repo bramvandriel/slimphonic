@@ -341,6 +341,10 @@ fn smoke_zero_keeps_the_supervisor() {
     };
     assert!(wanted(false, None, None));
     assert!(wanted(false, Some("0"), None), "SMOKE=0 is no smoke run");
+    assert!(
+        wanted(false, Some(""), None),
+        "SMOKE= (empty) is no smoke run"
+    );
     assert!(!wanted(false, Some("1"), None));
     assert!(!wanted(true, None, None), "the child never supervises");
     assert!(!wanted(false, None, Some("0")));

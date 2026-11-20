@@ -36,3 +36,11 @@ fn an_unknown_value_is_an_error_in_both_tables() {
     assert_eq!(on("maybe"), Err("maybe".to_string()));
     assert_eq!(on_when_set("maybe"), Err("maybe".to_string()));
 }
+
+#[test]
+fn an_empty_value_is_the_switchs_default_in_both_tables() {
+    assert_eq!(on(""), Ok(true), "on by default");
+    assert_eq!(on("  "), Ok(true), "on by default");
+    assert_eq!(on_when_set(""), Ok(false), "off by default");
+    assert_eq!(on_when_set(" "), Ok(false), "off by default");
+}

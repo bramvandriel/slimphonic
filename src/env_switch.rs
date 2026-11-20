@@ -9,6 +9,9 @@
 //! switches `SLIMPHONIC_PLUGIN_DEBUG`, `SLIMPHONIC_LATENCY_DEBUG`, `SLIMPHONIC_GUI_DEBUG`,
 //! `SLIMPHONIC_KEYS_DEBUG`, and `SLIMPHONIC_BENCH_COMPARE`.
 //!
+//! Value table: unset and empty (`SLIMPHONIC_X=`) both mean the switch's default, on for `read`,
+//! off for `read_off_by_default`; an off spelling is off and an on spelling is on in both.
+//!
 //! Variables that carry a value (`SLIMPHONIC_SMOKE_SECS`, `_BACKEND`, `_COST_LOG`,
 //! `_BENCH_BASELINE` ...) are read where they are used.
 
@@ -27,11 +30,12 @@ pub(crate) fn parse(value: Option<&OsStr>) -> Result<bool, String> {
     }
 }
 
-/// `parse` for a switch that is off unless set: unset is off, a set value reads as in `parse`.
+/// `parse` for a switch that is off unless set: unset and empty are off, any other value reads
+/// as in `parse`.
 pub(crate) fn parse_off_by_default(value: Option<&OsStr>) -> Result<bool, String> {
     match value {
-        None => Ok(false),
-        some => parse(some),
+        Some(text) if !text.to_string_lossy().trim().is_empty() => parse(value),
+        _ => Ok(false),
     }
 }
 
