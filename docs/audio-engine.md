@@ -169,7 +169,7 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
   missing, without a note output or whose lock is missed passes its input through (a missed
   lock counts in `lost_effect_lock`). The lists and the silent buffer are `MidiStageScratch`, one
   per `TaskScratch`, allocated once.
-- **Held notes** (`HeldNotes`, per track). Two bits per (channel, key): held by the chain's
+- **Held notes** (`StageKeys`, per track). Two bits per (channel, key): held by the chain's
   output, held by a bypassing note. An off from one path is swallowed while the other holds the
   key; the chain's own ons and offs otherwise go as the plugin sent them. The chain's keys are
   force-ended at the next block that holds the instrument wherever its plugins stop being called
@@ -242,7 +242,7 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
   merged with its own notes in time order. The member's own notes wait in `StageDelays::own` by
   the Group chain's latency, which counts as each member's (`group_midi_latency`) and never as
   the Group's. A Group's force-ends go into `group_out` as offs at frame 0; a member passes a
-  Group off only for a key it holds from the Group (`HeldNotes::group`), so each gets it once,
+  Group off only for a key it holds from the Group (`StageKeys::group`), so each gets it once,
   and an unlink, a mute or a Groovebox Play that takes the instrument ends what it holds.
 - **Sleep.** A MIDI-chain slot loads kept awake (`PluginReadouts::keep_awake`): a MIDI effect's
   audio is silent by nature, so the quiet-output rule would put it to sleep between notes. Its
@@ -253,13 +253,13 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
 **A Group's MIDI chain and its members.** A Group some instrument takes its notes from runs them
 through its MIDI chain once per block, in the pre-pass (`run_group_chains`), into `group_out`,
 which each member plays as its own notes (`feed_group` in `render_track`, each event admitted by
-`HeldNotes::admits_from_group`, which also notes the keys whose note goes around the member's own
+`StageKeys::admits_from_group`, which also notes the keys whose note goes around the member's own
 chain). A member's Group keys end in one function, `TrackHandle::end_group_keys`, each on the path
 its note took: muted, a note that went around its chain gets its off straight to the instrument,
 and one that went through a running chain of its own is ended by that chain's force-end, on the
 key the chain made; a link gone or changed (an unlink, a Groovebox Play taking the instrument)
 sends each off into the stage, through the chain or around it. The pre-pass also keeps `SoundingNotes` (`midi_stage.rs`, on the
-Group's `HeldNotes`): per channel and key whether the output holds the note sounding, its
+Group's `StageKeys`): per channel and key whether the output holds the note sounding, its
 velocity and its `BYPASS` and `LIVE` flags, folded from `group_out` before its write guard goes
 and cleared by a reset of the Group; a track that feeds no member keeps none. A member that sat
 out blocks muted (`TrackHandle::group_chase_due`) or frozen (`resumed`) chases at its first
@@ -275,7 +275,7 @@ sources: the Group's output and its own clips. The longer note sounds to its end
 start re-attacks, and the shorter's off is withheld while the other holds the key on the same
 path (both through the member's chain, both around it, or no chain of its own running):
 `feed_group_event` (`track_mix.rs`) sends no Group off while `TrackHandle::own_note_holds`, and
-`sweep_note_offs` (`schedule.rs`) sends no own off while `HeldNotes::group_holds_on_path`, each
+`sweep_note_offs` (`schedule.rs`) sends no own off while `StageKeys::group_holds_on_path`, each
 leaving the key lit so the catch-up does not restart it; the other source's later off ends it. On
 the other path the off is still sent (the stage swallows it while the other path holds), but a
 Group off keeps the key lit. A path-blind withhold would strand the other path's bit, a hanging

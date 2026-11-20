@@ -383,7 +383,7 @@ fn events_flagged_bypass_skip_the_chain_reach_the_instrument_and_merge_in_time_o
         },
         channels: 2,
         panic_generation: 0,
-        held: &midi_stage::HeldNotes::new(),
+        held: &midi_stage::StageKeys::new(),
         seeked: false,
     };
     let dropouts = DropoutCounters::default();
@@ -727,7 +727,7 @@ fn an_instrument_swap_forgets_the_held_keys_and_the_written_off_later_passes_to_
 
 /// Runs `events` through an empty MIDI chain (which passes them through)
 /// with `held`, and returns what the instrument heard.
-fn through_the_stage(held: &midi_stage::HeldNotes, events: &[TapEvent]) -> Vec<(u8, bool, u32)> {
+fn through_the_stage(held: &midi_stage::StageKeys, events: &[TapEvent]) -> Vec<(u8, bool, u32)> {
     let chain = EffectChain::with_role(crate::effects::EffectRole::Midi);
     let mut scratch = midi_stage::MidiStageScratch::new();
     scratch.collected_mut().extend_from_slice(events);
@@ -774,7 +774,7 @@ fn note(kind: TapKind, offset: u32, bypass: bool) -> TapEvent {
 
 #[test]
 fn an_arpeggiator_like_on_on_off_on_one_key_reaches_the_instrument_as_sent() {
-    let held = midi_stage::HeldNotes::new();
+    let held = midi_stage::StageKeys::new();
     let events = [
         note(TapKind::NoteOn, 10, false),
         note(TapKind::NoteOn, 20, false),
@@ -789,7 +789,7 @@ fn an_arpeggiator_like_on_on_off_on_one_key_reaches_the_instrument_as_sent() {
 #[test]
 fn a_chain_note_and_a_bypassing_note_on_one_key_end_at_the_second_off_in_either_order() {
     for chain_off_first in [true, false] {
-        let held = midi_stage::HeldNotes::new();
+        let held = midi_stage::StageKeys::new();
         let events = [
             note(TapKind::NoteOn, 0, false),
             note(TapKind::NoteOn, 5, true),
@@ -806,7 +806,7 @@ fn a_chain_note_and_a_bypassing_note_on_one_key_end_at_the_second_off_in_either_
 
 #[test]
 fn an_off_for_a_key_nothing_holds_passes_on_either_path() {
-    let held = midi_stage::HeldNotes::new();
+    let held = midi_stage::StageKeys::new();
     let events = [
         note(TapKind::NoteOff, 10, false),
         note(TapKind::NoteOff, 20, true),
@@ -819,7 +819,7 @@ fn an_off_for_a_key_nothing_holds_passes_on_either_path() {
 
 #[test]
 fn a_forget_after_an_instrument_swap_keeps_a_stale_key_from_swallowing_a_later_off() {
-    let held = midi_stage::HeldNotes::new();
+    let held = midi_stage::StageKeys::new();
     through_the_stage(
         &held,
         &[

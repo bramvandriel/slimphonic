@@ -290,8 +290,8 @@ pub struct TrackHandle {
     /// `effects` alone. Its latency counts as the instrument's.
     pub midi_effects: EffectChain,
     /// The keys the MIDI effects stage holds on the instrument, by path, and
-    /// the force-end due for them (`midi_stage::HeldNotes`).
-    pub(super) midi_held: super::midi_stage::HeldNotes,
+    /// the force-end due for them (`midi_stage::StageKeys`).
+    pub(super) midi_held: super::midi_stage::StageKeys,
     /// This track's outgoing connections as the GUI last set them; the
     /// audio thread never reads this, it reads the published
     /// `TrackGraph` built from it (`AudioEngine::commit_routes`).
@@ -553,7 +553,7 @@ impl TrackHandle {
             panic_applied: AtomicU64::new(0),
             effects: EffectChain::new(),
             midi_effects: EffectChain::with_role(crate::effects::EffectRole::Midi),
-            midi_held: super::midi_stage::HeldNotes::new(),
+            midi_held: super::midi_stage::StageKeys::new(),
             staged_routes: Mutex::new(StagedRoutes::default()),
             // Stereo at `MAX_BLOCK_FRAMES`, so neither grows on the audio
             // thread; a device with more than two output channels grows

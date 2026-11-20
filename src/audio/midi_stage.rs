@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::effects::ChainBlock;
+use crate::key_set::AtomicKeySet;
 use crate::note_log::{NoteList, TapEvent, TapKind};
 
 /// The stage's lists and silent buffer, one per task scratch (so per
@@ -42,9 +43,6 @@ impl MidiStageScratch {
         &mut self.collected
     }
 }
-
-/// 16 channels times 128 keys, one bit each.
-const HELD_WORDS: usize = 16 * 128 / 64;
 
 /// Note-ons a `NoteDelayLine` holds, allocated once: a few thousand frames of latency at most. A
 /// note-on is taken below it, an expression or controller `NOTE_RESERVE` below that, a
@@ -370,7 +368,7 @@ impl StageDelays {
 /// (`TrackHandle::drain_live_events_filtered`), so loads and stores, never a read-modify-write.
 pub(super) struct LiveHold {
     pub(super) line: NoteDelayLine,
-    /// Per (channel, key) in `held_index`'s layout: the frames the key's last note-on came out
+    /// Per (channel, key) in `AtomicKeySet::slot`'s layout: the frames the key's last note-on came out
     /// later than it arrived; 0 when it sounded at once or was refused.
     shift: [AtomicU32; 16 * 128],
 }
@@ -384,7 +382,7 @@ impl LiveHold {
     }
 
     fn shift_of(&self, event: &TapEvent) -> &AtomicU32 {
-        &self.shift[held_index(event.channel, event.key)]
+        &self.shift[AtomicKeySet::slot(event.channel, event.key)]
     }
 
     /// Whether this block's live events go through the line: a rule holds note-ons (`rule`),
@@ -457,13 +455,10 @@ impl LiveHold {
 /// since the off they would have sent never comes. Written by the audio thread that renders
 /// the track (and by `TrackHandle::reset_offline`, which holds the instrument as it does);
 /// the GUI only raises `forget`.
-pub(super) struct HeldNotes {
-    chain: [AtomicU64; HELD_WORDS],
-    bypass: [AtomicU64; HELD_WORDS],
-    /// Some bit of `chain` may be set (false: none is), so a track without a chain checks
-    /// one flag a block.
-    chain_any: AtomicBool,
-    bypass_any: AtomicBool,
+pub(super) struct StageKeys {
+    /// A track without a chain checks `chain.any()`, one flag a block.
+    chain: AtomicKeySet,
+    bypass: AtomicKeySet,
     /// The chain's keys are to be ended at the next block that holds the instrument.
     force_due: AtomicBool,
     /// Raised by the GUI when the instrument is replaced or restarts: it holds nothing now,
@@ -475,13 +470,12 @@ pub(super) struct HeldNotes {
     /// output (`group_out`), as fed to it. An off from the Group passes only for a key held so,
     /// so an instrument that never got the on (linked late, swapped, reset) gets no stale off,
     /// and the keys still held end when the link goes (`relink`) or the member is muted.
-    group: [AtomicU64; HELD_WORDS],
+    group: AtomicKeySet,
     /// Of `group`, the keys whose note goes around this member's chain (`BYPASS`): their offs
     /// reach the instrument around it, so ending one is never left to the chain's force-end.
     /// Not `bypass`, which the stage forgets whenever it stops (every muted block, before the
     /// instrument's lock is taken).
-    group_around: [AtomicU64; HELD_WORDS],
-    group_any: AtomicBool,
+    group_around: AtomicKeySet,
     /// The Group (its id; 0: none) whose output the last block fed to the instrument came from.
     group_link: AtomicU64,
     /// The notes held back by a latency they go around, kept with the keys since every event
@@ -493,7 +487,7 @@ pub(super) struct HeldNotes {
 }
 
 /// On a Group whose output its members play (`group_out`): the notes that output holds
-/// sounding after the last block the pre-pass ran, per (channel, key) in `held_bit`'s layout,
+/// sounding after the last block the pre-pass ran, per (channel, key) as `AtomicKeySet` has them,
 /// with what a member needs to start one again: its velocity, whether it goes around the chains
 /// (`BYPASS`) and whether a person plays it (`LIVE`, never chased, as a member's own live keys
 /// are not re-fired on unmute). A member back from a mute or a freeze starts each such note it
@@ -502,21 +496,17 @@ pub(super) struct HeldNotes {
 /// One writer, the Group's pre-pass (`fold`, and a reset of the Group, which `catch_up` applies
 /// there), before `group_out`'s write guard is released; a member reads it later in the same
 /// block, after reading `group_out` (that lock's acquire, and the graph's hand-out of the
-/// member's task, order the writes before the read). Atomics all the same, as `HeldNotes`'s
+/// member's task, order the writes before the read). Atomics all the same, as `StageKeys`'s
 /// are: a reset the pre-pass could not take is acknowledged by the Group's own task, which may
 /// run beside a member's.
 pub(super) struct SoundingNotes {
-    on: [AtomicU64; HELD_WORDS],
-    bypass: [AtomicU64; HELD_WORDS],
-    live: [AtomicU64; HELD_WORDS],
+    on: AtomicKeySet,
+    bypass: AtomicKeySet,
+    live: AtomicKeySet,
     /// Keys whose note-on came in the block `serial` names: a member takes those from
     /// `group_out` itself, so a chase never doubles one.
-    fresh: [AtomicU64; HELD_WORDS],
+    fresh: AtomicKeySet,
     velocity: [AtomicU8; 16 * 128],
-    /// Some bit of `on` may be set.
-    any: AtomicBool,
-    /// Some bit of `fresh` may be set.
-    fresh_any: AtomicBool,
     /// The block whose events were folded in last (0: none): a chase trusts only this block's.
     serial: AtomicU64,
 }
@@ -524,13 +514,11 @@ pub(super) struct SoundingNotes {
 impl SoundingNotes {
     fn new() -> Self {
         Self {
-            on: std::array::from_fn(|_| AtomicU64::new(0)),
-            bypass: std::array::from_fn(|_| AtomicU64::new(0)),
-            live: std::array::from_fn(|_| AtomicU64::new(0)),
-            fresh: std::array::from_fn(|_| AtomicU64::new(0)),
+            on: AtomicKeySet::new(),
+            bypass: AtomicKeySet::new(),
+            live: AtomicKeySet::new(),
+            fresh: AtomicKeySet::new(),
             velocity: std::array::from_fn(|_| AtomicU8::new(0)),
-            any: AtomicBool::new(false),
-            fresh_any: AtomicBool::new(false),
             serial: AtomicU64::new(0),
         }
     }
@@ -538,30 +526,19 @@ impl SoundingNotes {
     /// The pre-pass, once per block it writes `group_out` (`serial`: the block's): that
     /// block's events, in time order, update the record.
     pub(super) fn fold(&self, events: &[TapEvent], serial: u64) {
-        if self.fresh_any.swap(false, Ordering::Relaxed) {
-            for word in &self.fresh {
-                word.store(0, Ordering::Relaxed);
-            }
-        }
-        // One writer, so a load and a store, never a locked read-modify-write.
-        let set = |words: &[AtomicU64; HELD_WORDS], word: usize, bit: u64, on: bool| {
-            let held = words[word].load(Ordering::Relaxed);
-            words[word].store(if on { held | bit } else { held & !bit }, Ordering::Relaxed);
-        };
+        self.fresh.clear();
         for event in events {
-            let (word, bit) = held_bit(event.channel, event.key);
+            let (channel, key) = (event.channel, event.key);
             match event.kind {
                 TapKind::NoteOn => {
-                    set(&self.on, word, bit, true);
-                    set(&self.fresh, word, bit, true);
-                    set(&self.bypass, word, bit, event.is_bypass());
-                    set(&self.live, word, bit, event.is_live());
-                    self.velocity[held_index(event.channel, event.key)]
+                    self.on.set(channel, key, true);
+                    self.fresh.set(channel, key, true);
+                    self.bypass.set(channel, key, event.is_bypass());
+                    self.live.set(channel, key, event.is_live());
+                    self.velocity[AtomicKeySet::slot(channel, key)]
                         .store(event.a as u8, Ordering::Relaxed);
-                    self.any.store(true, Ordering::Relaxed);
-                    self.fresh_any.store(true, Ordering::Relaxed);
                 }
-                TapKind::NoteOff => set(&self.on, word, bit, false),
+                TapKind::NoteOff => self.on.set(channel, key, false),
                 _ => {}
             }
         }
@@ -570,11 +547,7 @@ impl SoundingNotes {
 
     /// Nothing sounds (the Group was reset, or feeds no member and so keeps no record).
     pub(super) fn forget(&self) {
-        if self.any.swap(false, Ordering::Relaxed) {
-            for word in &self.on {
-                word.store(0, Ordering::Relaxed);
-            }
-        }
+        self.on.clear();
     }
 
     /// A member coming back, in block `serial`: `start(note_on)` at frame 0 for each note that
@@ -586,14 +559,12 @@ impl SoundingNotes {
         if self.serial.load(Ordering::Relaxed) != serial {
             return false;
         }
-        if !self.any.load(Ordering::Relaxed) {
+        if !self.on.any() {
             return true;
         }
-        for word in 0..HELD_WORDS {
-            let mut keys = self.on[word].load(Ordering::Relaxed)
-                & !self.live[word].load(Ordering::Relaxed)
-                & !self.fresh[word].load(Ordering::Relaxed);
-            let bypass = self.bypass[word].load(Ordering::Relaxed);
+        for word in 0..AtomicKeySet::WORDS {
+            let mut keys = self.on.word(word) & !self.live.word(word) & !self.fresh.word(word);
+            let bypass = self.bypass.word(word);
             while keys != 0 {
                 let shift = keys.trailing_zeros();
                 keys &= keys - 1;
@@ -612,30 +583,16 @@ impl SoundingNotes {
     }
 }
 
-/// Where a (channel, key) bit lives.
-fn held_bit(channel: u8, key: u8) -> (usize, u64) {
-    let index = held_index(channel, key);
-    (index / 64, 1 << (index % 64))
-}
-
-/// The (channel, key) slot `held_bit` puts in its word.
-fn held_index(channel: u8, key: u8) -> usize {
-    usize::from(channel & 15) * 128 + usize::from(key & 127)
-}
-
-impl HeldNotes {
+impl StageKeys {
     pub(super) fn new() -> Self {
         Self {
-            chain: std::array::from_fn(|_| AtomicU64::new(0)),
-            bypass: std::array::from_fn(|_| AtomicU64::new(0)),
-            chain_any: AtomicBool::new(false),
-            bypass_any: AtomicBool::new(false),
+            chain: AtomicKeySet::new(),
+            bypass: AtomicKeySet::new(),
             force_due: AtomicBool::new(false),
             forget: AtomicBool::new(false),
             shape: AtomicU64::new(0),
-            group: std::array::from_fn(|_| AtomicU64::new(0)),
-            group_around: std::array::from_fn(|_| AtomicU64::new(0)),
-            group_any: AtomicBool::new(false),
+            group: AtomicKeySet::new(),
+            group_around: AtomicKeySet::new(),
             group_link: AtomicU64::new(0),
             delays: StageDelays::new(),
             sounding: SoundingNotes::new(),
@@ -645,23 +602,20 @@ impl HeldNotes {
     /// Notes `event` on its path and says whether it reaches the instrument and the log:
     /// everything does but an off for a key the other path still holds.
     fn passes(&self, event: &TapEvent) -> bool {
-        let (word, bit) = held_bit(event.channel, event.key);
-        let (mine, mine_any, other) = if event.is_bypass() {
-            (&self.bypass, &self.bypass_any, &self.chain)
+        let (channel, key) = (event.channel, event.key);
+        let (mine, other) = if event.is_bypass() {
+            (&self.bypass, &self.chain)
         } else {
-            (&self.chain, &self.chain_any, &self.bypass)
+            (&self.chain, &self.bypass)
         };
-        // One writer, so a load and a store, never a locked read-modify-write.
-        let held = mine[word].load(Ordering::Relaxed);
         match event.kind {
             TapKind::NoteOn => {
-                mine[word].store(held | bit, Ordering::Relaxed);
-                mine_any.store(true, Ordering::Relaxed);
+                mine.set(channel, key, true);
                 true
             }
             TapKind::NoteOff => {
-                mine[word].store(held & !bit, Ordering::Relaxed);
-                other[word].load(Ordering::Relaxed) & bit == 0
+                mine.set(channel, key, false);
+                !other.contains(channel, key)
             }
             _ => true,
         }
@@ -692,17 +646,12 @@ impl HeldNotes {
     pub(super) fn stage_stops(&self) {
         self.end_chain_keys();
         self.delays.bypass.request_flush();
-        if self.bypass_any.load(Ordering::Relaxed) {
-            self.bypass_any.store(false, Ordering::Relaxed);
-            for word in &self.bypass {
-                word.store(0, Ordering::Relaxed);
-            }
-        }
+        self.bypass.clear();
     }
 
     /// The chain's keys are due to end at the next block that holds the instrument.
     fn end_chain_keys(&self) {
-        if self.chain_any.load(Ordering::Relaxed) {
+        if self.chain.any() {
             self.force_due.store(true, Ordering::Relaxed);
         }
     }
@@ -749,11 +698,8 @@ impl HeldNotes {
             return 0;
         }
         if self.forget.swap(false, Ordering::Relaxed) {
-            for word in self.chain.iter().chain(&self.bypass) {
-                word.store(0, Ordering::Relaxed);
-            }
-            self.chain_any.store(false, Ordering::Relaxed);
-            self.bypass_any.store(false, Ordering::Relaxed);
+            self.chain.clear();
+            self.bypass.clear();
             self.force_due.store(false, Ordering::Relaxed);
             self.clear_group_keys();
         }
@@ -762,9 +708,8 @@ impl HeldNotes {
             self.flush_bypass_line(instrument, log, &mut dropped);
             return dropped;
         }
-        self.chain_any.store(false, Ordering::Relaxed);
-        for (word, (chain, bypass)) in self.chain.iter().zip(&self.bypass).enumerate() {
-            let mut keys = chain.swap(0, Ordering::Relaxed) & !bypass.load(Ordering::Relaxed);
+        self.chain.take_all(|word, mut keys| {
+            keys &= !self.bypass.word(word);
             while keys != 0 {
                 let index = word * 64 + keys.trailing_zeros() as usize;
                 keys &= keys - 1;
@@ -778,7 +723,7 @@ impl HeldNotes {
                     }
                 }
             }
-        }
+        });
         self.flush_bypass_line(instrument, log, &mut dropped);
         dropped
     }
@@ -807,27 +752,18 @@ impl HeldNotes {
     /// whether it goes on: everything does but an off for a key the Group's output does not
     /// hold here.
     pub(super) fn admits_from_group(&self, event: &TapEvent) -> bool {
-        let (word, bit) = held_bit(event.channel, event.key);
-        let held = self.group[word].load(Ordering::Relaxed);
-        let around = self.group_around[word].load(Ordering::Relaxed);
+        let (channel, key) = (event.channel, event.key);
+        let held = self.group.contains(channel, key);
         match event.kind {
             TapKind::NoteOn => {
-                self.group[word].store(held | bit, Ordering::Relaxed);
-                self.group_around[word].store(
-                    if event.is_bypass() {
-                        around | bit
-                    } else {
-                        around & !bit
-                    },
-                    Ordering::Relaxed,
-                );
-                self.group_any.store(true, Ordering::Relaxed);
+                self.group.set(channel, key, true);
+                self.group_around.set(channel, key, event.is_bypass());
                 true
             }
             TapKind::NoteOff => {
-                self.group[word].store(held & !bit, Ordering::Relaxed);
-                self.group_around[word].store(around & !bit, Ordering::Relaxed);
-                held & bit != 0
+                self.group.set(channel, key, false);
+                self.group_around.set(channel, key, false);
+                held
             }
             _ => true,
         }
@@ -836,10 +772,8 @@ impl HeldNotes {
     /// Whether the Group's output holds `key` here (channel 0, where scheduled notes sit) on
     /// `around` this member's chain (`None`: the path does not matter, the chain not running).
     pub(super) fn group_holds_on_path(&self, key: u8, around: Option<bool>) -> bool {
-        let (word, bit) = held_bit(0, key);
-        self.group[word].load(Ordering::Relaxed) & bit != 0
-            && around
-                .is_none_or(|a| (self.group_around[word].load(Ordering::Relaxed) & bit != 0) == a)
+        self.group.contains(0, key)
+            && around.is_none_or(|a| self.group_around.contains(0, key) == a)
     }
 
     /// In a block that feeds the instrument: `link` is the Group whose output it plays now (its
@@ -857,18 +791,14 @@ impl HeldNotes {
 
     /// Whether some key may be held from the Group.
     pub(super) fn holds_group_keys(&self) -> bool {
-        self.group_any.load(Ordering::Relaxed)
+        self.group.any()
     }
 
     /// Ends every key held from the Group: `off(channel, key, around)` for each (`around`: its
     /// note went around this member's chain), and the set cleared.
     pub(super) fn end_group_keys(&self, mut off: impl FnMut(u8, u8, bool)) {
-        if !self.group_any.swap(false, Ordering::Relaxed) {
-            return;
-        }
-        for (word, (bits, around)) in self.group.iter().zip(&self.group_around).enumerate() {
-            let mut keys = bits.swap(0, Ordering::Relaxed);
-            let around = around.swap(0, Ordering::Relaxed);
+        self.group.take_all(|word, mut keys| {
+            let around = self.group_around.take_word(word);
             while keys != 0 {
                 let shift = keys.trailing_zeros();
                 keys &= keys - 1;
@@ -879,7 +809,7 @@ impl HeldNotes {
                     around & (1 << shift) != 0,
                 );
             }
-        }
+        });
     }
 
     /// The instrument holds nothing from the Group any more (reset, replaced, restarted).
@@ -889,15 +819,13 @@ impl HeldNotes {
 
     /// Whether the instrument holds `key` on `channel` from the Group's output.
     pub(super) fn group_holds(&self, channel: u8, key: u8) -> bool {
-        let (word, bit) = held_bit(channel, key);
-        self.group[word].load(Ordering::Relaxed) & bit != 0
+        self.group.contains(channel, key)
     }
 
     /// Tests: whether the chain's output holds `key` on `channel`.
     #[cfg(test)]
     pub(super) fn chain_holds(&self, channel: u8, key: u8) -> bool {
-        let (word, bit) = held_bit(channel, key);
-        self.chain[word].load(Ordering::Relaxed) & bit != 0
+        self.chain.contains(channel, key)
     }
 }
 
@@ -929,7 +857,7 @@ pub(super) fn run(
 /// What a track without a running chain does with notes from two sources (its own and its
 /// Group's): `feed` collects them, they are put in time order (at one frame in the order
 /// fed) and replayed into `instrument` with their own `LIVE` flag and written to `log`. No
-/// chain, so `HeldNotes` is not consulted.
+/// chain, so `StageKeys` is not consulted.
 pub(super) fn replay_in_order(
     scratch: &mut MidiStageScratch,
     feed: impl FnOnce(&mut dyn Instrument),
@@ -962,7 +890,7 @@ pub(super) struct StageBlock<'a> {
     pub(super) channels: usize,
     pub(super) panic_generation: u64,
     /// The track's held keys, which the replay keeps and consults, and its delay lines.
-    pub(super) held: &'a HeldNotes,
+    pub(super) held: &'a StageKeys,
     /// A seek was applied at this block's start (`NoteDelayLine::pass`).
     pub(super) seeked: bool,
 }
@@ -973,7 +901,7 @@ pub(super) struct StageBlock<'a> {
 /// the two are merged in time order (at one frame the
 /// chain's output first), and each event is replayed into `instrument`
 /// with its own `LIVE` flag and written to `log`, when there are those,
-/// unless it is an off `HeldNotes` swallows.
+/// unless it is an off `StageKeys` swallows.
 pub(super) fn process_collected(
     chain: &EffectChain,
     scratch: &mut MidiStageScratch,

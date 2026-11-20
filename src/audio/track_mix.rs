@@ -411,7 +411,7 @@ fn run_group_chain(g: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // A force-end due (this block's, or one held back by a block this pass could not run)
     // goes to the members as ordinary offs at frame 0, ahead of the block's notes: each member
     // plays `group_out` once, and passes an off only for a key it holds from the Group
-    // (`HeldNotes::admits_from_group`), so every member gets each off once.
+    // (`StageKeys::admits_from_group`), so every member gets each off once.
     let dropped = track.midi_held.service(None, Some(&mut out));
     DropoutCounters::add(&dropouts.midi_events_dropped, dropped);
     let mut feed = |sink: &mut dyn Instrument| {

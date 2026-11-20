@@ -323,7 +323,7 @@ In full: `docs/audio-engine.md`. Read it before changing how the engine renders 
 
 A track's notes pass its MIDI effects chain before the instrument (`audio/midi_stage.rs`;
 `docs/audio-engine.md`, "The MIDI effects stage"): the stage runs under the instrument lock,
-since the live-key ring has one consumer; `HeldNotes` keeps two bits per key (the chain's
+since the live-key ring has one consumer; `StageKeys` keeps two bits per key (the chain's
 output, a `BYPASS` note) and force-ends the chain's keys wherever its plugins stop being called;
 `NoteDelayLine` holds notes that go around a latent chain back by its latency, and a third
 line, `StageDelays::hold`, holds live note-ons back before the chain (`TrackHandle::drain_live_events_filtered`, reached through `TrackHandle::consume_live`). A Group's chain
