@@ -24,10 +24,11 @@ use super::panel_probe::{
 use super::reverb_ui::{DUCK_ATTACK_FORMAT, DUCK_RELEASE_FORMAT};
 use super::widgets::toggle_pill;
 use super::widgets::{
-    commit_control_edit, control_pill_row, declare_knob_taper, draw_link_marker, indexed_pills,
-    label_knob_row, label_knob_row_width, labeled_knob_control_sized, pane_horizontal_margins,
-    pill_width_tight, rate_control, titled_pane, titled_pane_inner_width, KnobFormat, KnobSize,
-    LabelKnobRow, RateSpec, RateState, KNOB_SPACING, PANEL_ROW_GAP, PILL_SPACING,
+    commit_control_edit, control_pill_row, declare_knob_taper, draw_link_marker, heard_rate_state,
+    indexed_pills, label_knob_row, label_knob_row_width, labeled_knob_control_sized,
+    pane_horizontal_margins, pill_width_tight, rate_control_shown, titled_pane,
+    titled_pane_inner_width, KnobFormat, KnobSize, LabelKnobRow, RateSpec, RateState, KNOB_SPACING,
+    PANEL_ROW_GAP, PILL_SPACING,
 };
 use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -232,7 +233,8 @@ fn time_knob(
         (time_control, ms_format(0))
     };
     declare_knob_taper(active.0, active.1);
-    let out = rate_control(ui, egui::Id::new(salt), label, before, &spec);
+    let shown = heard_rate_state(ui, is_synced, division_control, time_control);
+    let out = rate_control_shown(ui, egui::Id::new(salt), label, before, Some(shown), &spec);
     let (control, was, now) = if is_synced {
         // The control's own value, not `before.division`: a fractional one
         // (a project load) is floored and written back plainly.

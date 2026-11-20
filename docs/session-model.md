@@ -1277,11 +1277,14 @@ mechanism (see `plans/D.Automation.md` for the full design):
   What the GUI draws is the heard value while a lane is current: one clock for the whole UI
   (`atomic_value::shown_block`, set once per frame in `update` from the engine's
   `block_serial`, 0 without an engine) and one read, `EffectControl::shown_value`, which the
-  parametric EQ's graph and readout, every parameter knob (`KnobFace::shown`) and the
-  dynamics graphs' curves use; it falls back to the set value when the lane ends. Edits
-  (a drag, wheel, reset, typed value, a graph handle) start from `value`, the base. A panel
-  showing controls repaints while `EffectControl::is_adjusted`. Not yet on it: the Mixer's
-  strip knobs, nested/rate/VU knobs and the instrument panels' own graphs.
+  parametric EQ's graph and readout, every parameter knob (`KnobFace::shown`: the plugin,
+  strip (Mixer and Tracks Volume, Pan, Input gain and pan; Master's are not parameters),
+  nested (Attack and its tension) and rate (free and synced) knobs) and the dynamics graphs'
+  curves use; it falls back to the set value when the lane ends. Edits (a drag, wheel, reset,
+  typed value, a graph handle) start from `value`, the base. A knob sets its face through
+  `widgets::heard_shown`, which also requests a repaint while `EffectControl::is_adjusted`,
+  so a panel needs no repaint of its own for its knobs (a panel's picture or graph still asks
+  for one). Not yet on it: the instrument panels' own graphs.
 - **LFO-macher clips** (`automation/lfo.rs`, `ui/lfo_macher_ui.rs`, design record
   `docs/design-notes.md` "20261024. LFO-macher"): an `AutomationLibraryClip` whose
   `generator: Option<LfoGenerator>` is set is computed, not drawn, the same shape

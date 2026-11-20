@@ -10,8 +10,8 @@
 
 use super::*;
 use crate::ui::widgets::{
-    commit_control_edit, declare_knob_taper, draw_link_marker, dropdown, knob_column, rate_control,
-    toggle_pill, DropdownOpts, RateSpec, RateState,
+    commit_control_edit, declare_knob_taper, draw_link_marker, dropdown, heard_rate_state,
+    knob_column, rate_control_shown, toggle_pill, DropdownOpts, RateSpec, RateState,
 };
 
 /// The shape matrix, by the plugin's Shape values (`lfo::LfoShape::ALL`:
@@ -343,7 +343,15 @@ fn rate_knob(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, colum
         (rate, hz)
     };
     declare_knob_taper(active.0, active.1);
-    let out = rate_control(ui, egui::Id::new((salt, "lfo_rate")), "rate", before, &spec);
+    let shown = heard_rate_state(ui, synced, division, rate);
+    let out = rate_control_shown(
+        ui,
+        egui::Id::new((salt, "lfo_rate")),
+        "rate",
+        before,
+        Some(shown),
+        &spec,
+    );
     let (control, was, now) = if synced {
         (division, division.value.get(), out.state.division as f32)
     } else {

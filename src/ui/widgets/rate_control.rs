@@ -55,6 +55,39 @@ pub(crate) fn rate_control(
     state: RateState,
     spec: &RateSpec,
 ) -> RateOutput {
+    rate_control_shown(ui, id, label, state, None, spec)
+}
+
+/// The rate a parameter-backed control draws: the heard division while synced, the heard free
+/// value while not (`heard_shown`, which keeps the knob repainting while a lane moves it).
+pub(crate) fn heard_rate_state(
+    ui: &egui::Ui,
+    synced: bool,
+    division: &effects::EffectControl,
+    free: &effects::EffectControl,
+) -> RateState {
+    let (division_now, free_now) = if synced {
+        (heard_shown(ui, division), free.value.get())
+    } else {
+        (division.value.get(), heard_shown(ui, free))
+    };
+    RateState {
+        synced,
+        division: division_now.max(0.0) as usize,
+        free: free_now,
+    }
+}
+
+/// `rate_control` drawing `shown` (a heard state, `heard_rate_state`) instead of `state`;
+/// edits still start from `state`.
+pub(crate) fn rate_control_shown(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    label: &str,
+    state: RateState,
+    shown: Option<RateState>,
+    spec: &RateSpec,
+) -> RateOutput {
     knob_column(ui, label, spec.column_width, |ui| {
         let face = KnobFace {
             fill: PLUGIN_KNOB_FILL,
@@ -65,6 +98,10 @@ pub(crate) fn rate_control(
         let mut out = state;
         let response = if state.synced {
             let last = spec.labels.len().saturating_sub(1) as f32;
+            let face = KnobFace {
+                shown: shown.map(|s| stepped_raw_for(s.division.min(last as usize) as f32)),
+                ..face
+            };
             let (response, division) = stepped_knob_value(
                 ui,
                 id,
@@ -86,13 +123,22 @@ pub(crate) fn rate_control(
                 },
             );
             out.division = division as usize;
-            let shown = out.division.min(spec.labels.len().saturating_sub(1));
+            // The readout follows the knob: the heard division unless the knob is being edited.
+            let read = match shown {
+                Some(s) if !response.changed() && !response.dragged() => s.division,
+                _ => out.division,
+            };
+            let read = read.min(spec.labels.len().saturating_sub(1));
             if spec.readout {
-                ui.label(egui::RichText::new(spec.labels[shown]).small());
+                ui.label(egui::RichText::new(spec.labels[read]).small());
             }
             response
         } else {
             let mut free = state.free;
+            let face = KnobFace {
+                shown: shown.map(|s| s.free),
+                ..face
+            };
             let response = knob_ui_face(
                 ui,
                 id,
@@ -105,8 +151,12 @@ pub(crate) fn rate_control(
                 face,
             );
             out.free = free;
+            let read = match shown {
+                Some(s) if !response.changed() && !response.dragged() => s.free,
+                _ => out.free,
+            };
             if spec.readout {
-                ui.label(egui::RichText::new((spec.free_readout)(out.free)).small());
+                ui.label(egui::RichText::new((spec.free_readout)(read)).small());
             }
             response
         };

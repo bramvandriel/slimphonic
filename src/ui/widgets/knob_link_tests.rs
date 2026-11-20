@@ -210,6 +210,7 @@ fn the_master_volume_knob_bus_trim_and_lfo_fade_knobs_offer_no_link() {
             None,
             false,
             false,
+            None,
         )
         .rect
     }));

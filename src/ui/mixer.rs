@@ -82,6 +82,7 @@ pub(crate) fn strip_param_knob(
         vu.map(|(fill, _)| fill),
         vu.is_some_and(|(_, clipping)| clipping),
         true,
+        Some(super::widgets::heard_shown(ui, control).clamp(param.min, param.max)),
     );
     let edge = super::widgets::knob_gesture_edge(ui, id, &response);
     #[cfg(test)]
@@ -1056,6 +1057,7 @@ impl SlimphonicApp {
                     Some(master_pan_vu_fill),
                     master_pan_vu_clipping,
                     false,
+                    None,
                 );
                 master_pan_rect = pan_response.rect;
                 let pan_edge = super::widgets::knob_gesture_edge(
@@ -1075,6 +1077,7 @@ impl SlimphonicApp {
                     Some(master_vol_vu_fill),
                     master_vol_vu_clipping,
                     false,
+                    None,
                 );
                 master_vol_rect = vol_response.rect;
                 #[cfg(test)]

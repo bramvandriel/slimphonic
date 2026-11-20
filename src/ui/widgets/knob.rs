@@ -303,6 +303,16 @@ fn stepped_knob_control(
     (resp, current, value)
 }
 
+/// The value a parameter knob draws: the heard one while an adjustment lane moves the control
+/// (`EffectControl::shown_value`). The knob keeps repainting while a lane moves it, so every
+/// panel with one animates without asking. Edits start from the base `value`.
+pub(crate) fn heard_shown(ui: &egui::Ui, control: &effects::EffectControl) -> f32 {
+    if control.is_adjusted() {
+        ui.ctx().request_repaint();
+    }
+    control.shown_value()
+}
+
 /// `face` with its shown value on the stepped knob's raw scale, which is what the knob draws.
 fn stepped_face(face: KnobFace, control: &effects::EffectControl) -> KnobFace {
     KnobFace {
@@ -518,7 +528,7 @@ fn control_knob(
     let ring_accent = Some(ui.visuals().selection.bg_fill);
     let face = KnobFace {
         value_in_centre,
-        shown: Some(control.shown_value()),
+        shown: Some(heard_shown(ui, control)),
         ..KnobFace::parameter(ring_accent)
     };
     declare_knob_taper(control, format);
@@ -624,7 +634,7 @@ pub(crate) fn knob_control_ui_in_range(
         default.clamp(min, max),
         format,
         KnobFace {
-            shown: Some(control.shown_value().clamp(min, max)),
+            shown: Some(heard_shown(ui, control).clamp(min, max)),
             ..KnobFace::parameter(ring_accent)
         },
     );
@@ -653,7 +663,7 @@ pub(crate) fn pan_knob_control_ui(
 ) -> egui::Response {
     let face = KnobFace {
         centered: true,
-        shown: Some(control.shown_value()),
+        shown: Some(heard_shown(ui, control)),
         ..KnobFace::parameter(Some(ui.visuals().selection.bg_fill))
     };
     declare_knob_taper(control, format);
@@ -1463,7 +1473,8 @@ fn vu_clip_flicker_on(time: f64, phase: f64, hz: f64) -> bool {
 /// `Some` (the Mixer/Tracks pane's own volume knobs) — `None` leaves the
 /// same transparent face `knob_ui` gets. `clipping` never changes the base
 /// color; it superimposes a white disc that flickers irregularly.
-/// `parameter`: as `KnobFace::parameter` (a track strip's knob, not Master's).
+/// `parameter`: as `KnobFace::parameter` (a track strip's knob, not Master's). `shown`: as
+/// `KnobFace::shown`, the heard value a strip knob draws.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn vu_knob_ui(
     ui: &mut egui::Ui,
@@ -1477,6 +1488,7 @@ pub(crate) fn vu_knob_ui(
     vu_fill: Option<egui::Color32>,
     clipping: bool,
     parameter: bool,
+    shown: Option<f32>,
 ) -> egui::Response {
     let size = size.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
@@ -1492,6 +1504,7 @@ pub(crate) fn vu_knob_ui(
         KnobFace {
             fill: vu_fill,
             parameter,
+            shown,
             ..KnobFace::default()
         },
         KnobPopups::Below,
@@ -1706,6 +1719,50 @@ pub(crate) fn nested_knob_ui(
     accent: egui::Color32,
     parameter: bool,
 ) -> (egui::Response, egui::Response) {
+    nested_knob_ui_shown(
+        ui,
+        outer_id,
+        outer_value,
+        outer_min,
+        outer_max,
+        outer_size,
+        outer_default,
+        outer_format,
+        inner_id,
+        inner_value,
+        inner_min,
+        inner_max,
+        inner_size,
+        inner_default,
+        inner_format,
+        accent,
+        parameter,
+        (None, None),
+    )
+}
+
+/// `nested_knob_ui` drawing `shown` (outer, inner) as `KnobFace::shown`, the heard values.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn nested_knob_ui_shown(
+    ui: &mut egui::Ui,
+    outer_id: egui::Id,
+    outer_value: &mut f32,
+    outer_min: f32,
+    outer_max: f32,
+    outer_size: KnobSize,
+    outer_default: f32,
+    outer_format: KnobFormat,
+    inner_id: egui::Id,
+    inner_value: &mut f32,
+    inner_min: f32,
+    inner_max: f32,
+    inner_size: KnobSize,
+    inner_default: f32,
+    inner_format: KnobFormat,
+    accent: egui::Color32,
+    parameter: bool,
+    shown: (Option<f32>, Option<f32>),
+) -> (egui::Response, egui::Response) {
     let outer_size = outer_size.px();
     let inner_size = inner_size.px();
     // Both knobs need their own opaque black face, same as every other
@@ -1730,7 +1787,10 @@ pub(crate) fn nested_knob_ui(
         outer_max,
         outer_default,
         outer_format,
-        face,
+        KnobFace {
+            shown: shown.0,
+            ..face
+        },
         KnobPopups::Below,
     );
     let inner_rect =
@@ -1744,7 +1804,10 @@ pub(crate) fn nested_knob_ui(
         inner_max,
         inner_default,
         inner_format,
-        face,
+        KnobFace {
+            shown: shown.1,
+            ..face
+        },
         KnobPopups::Below,
     );
     (outer_response, inner_response)
@@ -2548,7 +2611,7 @@ pub(crate) fn warmth_knob(
 /// `nested_knob_ui`). `reverse_inner` mirrors the tension value around
 /// its range's middle, used for Attack whose scale ran the wrong way.
 #[allow(clippy::too_many_arguments)]
-fn nested_knob_control(
+pub(super) fn nested_knob_control(
     ui: &mut egui::Ui,
     outer_label: &str,
     outer_salt: (usize, &str),
@@ -2579,7 +2642,7 @@ fn nested_knob_control(
         let mut outer_v = outer_before;
         let inner_start = mirror(inner_before);
         let mut inner_v = inner_start;
-        let (outer_resp, inner_resp) = nested_knob_ui(
+        let (outer_resp, inner_resp) = nested_knob_ui_shown(
             ui,
             egui::Id::new(outer_salt),
             &mut outer_v,
@@ -2597,6 +2660,10 @@ fn nested_knob_control(
             percent_of_control(inner_control),
             ui.visuals().selection.bg_fill,
             true,
+            (
+                Some(heard_shown(ui, outer_control)),
+                Some(mirror(heard_shown(ui, inner_control))),
+            ),
         );
         // Before `on_hover_text` consumes each response.
         commit_control_edit(outer_control, &outer_resp, outer_before, outer_v);
