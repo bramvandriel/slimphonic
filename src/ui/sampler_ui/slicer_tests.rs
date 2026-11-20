@@ -89,6 +89,39 @@ fn the_lower_rows_share_one_height_and_the_panel_one_size_in_both_modes() {
     assert!(width <= 792.0, "the panel grew to {width}");
 }
 
+/// A readout at the Stretch limit does not widen the panel.
+#[test]
+fn the_stretch_limit_mark_leaves_the_panel_its_size() {
+    let h = Harness::new();
+    h.set("Stretch", 1.0);
+    h.set("Sample Tempo", 300.0);
+    let ctx = crate::fonts::context();
+    let mut cache = WaveformCache::default();
+    let mut size = egui::Vec2::ZERO;
+    let (handle, track) = (&h.handle, &h.track);
+    let mut shapes = Vec::new();
+    let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            size = draw_panel(
+                ui,
+                handle,
+                track,
+                &mut cache,
+                60.0,
+                Default::default(),
+                |_, _| None,
+            )
+            .0;
+        });
+    });
+    shapes.extend(out.shapes);
+    text(&shapes, "x4.00");
+    assert!(
+        (size - egui::vec2(782.0, 500.1)).length() < 0.5,
+        "the panel is {size:?}"
+    );
+}
+
 /// Without a sample the Slicer pill does nothing; with one it switches the Mode.
 #[test]
 fn the_slicer_pill_is_inactive_without_a_sample() {

@@ -15,6 +15,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/adjusted_edit_tests.rs` | Test-only: a control an Add or Multiply lane adjusts, against the test probe: no poll adopts a heard sample; a gesture edit, a patch load and a state load reach the base. |
 | `clap_host/bench.rs` | Test-only, ignored: offline CPU benchmark of each bundled effect, the Triadic Synth and the Sampler through the host. |
 | `clap_host/bundled_plugin_tests.rs` | Test-only: each committed bundled plugin hosted through the real CLAP path; a missing `.clap` fails. |
+| `clap_host/sampler_stretch_limit_tests.rs` | Test-only: the Sampler panel's Stretch bounds (`clip_mix::STRETCH_RATIO_RANGE`) against the length the committed `sampler.clap` plays at an extreme tempo ratio. |
 | `clap_host/bundled_sleep_tests.rs` | Test-only: the bundled plugins' process statuses (sleep, tail, continue) through the real host. |
 | `clap_host/concurrency_tests.rs` | Test-only: every committed `.clap` loaded from disk runs `clap_test_host`'s `process`-versus-main-thread concurrency test. |
 | `clap_host/contract_tests.rs` | Test-only: each bundled plugin's outward contract (descriptor, ports, params, state bytes) compared with `testdata/clap_contract`. |

@@ -1789,31 +1789,39 @@ fn draw_display(
     edits
 }
 
-/// The tempo the display's beats follow: the sample's own while stretched
-/// (the waveform is drawn unstretched), else the song's.
 /// The Stretch pane's note on what Stretch does at these tempos, and its
-/// hover: the factor the sample's length is multiplied by, or that the two
+/// hover: the factor the sample's length is multiplied by (held to the bounds the plugin
+/// holds it to, `clip_mix::STRETCH_RATIO_RANGE`, the hover says "Limit" when it sits on one), or that the two
 /// tempos match (nothing to stretch: set the sample's own tempo).
 fn stretch_note(sample_bpm: f32, song_bpm: f32) -> (String, String) {
     // not song time: a ratio of two tempos
-    let ratio = sample_bpm / song_bpm.max(1.0);
-    if (ratio - 1.0).abs() < 0.0005 {
-        (
+    let wanted = f64::from(sample_bpm / song_bpm.max(1.0));
+    if (wanted - 1.0).abs() < 0.0005 {
+        return (
             "= song".to_string(),
             format!(
                 "The sample's tempo is the song's ({song_bpm:.1} BPM): nothing to stretch. \
                  Set the sample's own tempo to fit it to the song"
             ),
-        )
-    } else {
-        (
-            format!("x{ratio:.2}"),
-            format!(
-                "Plays {ratio:.2} times as long, at the song's {song_bpm:.1} BPM. The render \
-                 starts by itself and plays from the next note"
-            ),
-        )
+        );
     }
+    let (low, high) = (
+        *crate::clip_mix::STRETCH_RATIO_RANGE.start(),
+        *crate::clip_mix::STRETCH_RATIO_RANGE.end(),
+    );
+    let ratio = wanted.clamp(low, high);
+    let mut hover = format!(
+        "Plays {ratio:.2} times as long, at the song's {song_bpm:.1} BPM. The render \
+         starts by itself and plays from the next note"
+    );
+    if ratio <= low || ratio >= high {
+        // The pane has no room for the word beside the factor.
+        hover.push_str(&format!(
+            ". Limit: the tempos ask for {wanted:.2}, Stretch goes no further than {low} to \
+             {high} times"
+        ));
+    }
+    (format!("x{ratio:.2}"), hover)
 }
 
 /// The Bars field: the play region's length in bars at the Sample Tempo (B27). A value
@@ -2115,6 +2123,19 @@ mod panel_tests {
         assert_eq!(stretch_note(144.0, 120.0).0, "x1.20");
         assert_eq!(stretch_note(100.0, 125.0).0, "x0.80");
         assert_eq!(stretch_note(120.0, 120.0).0, "= song");
+    }
+
+    /// The readout shows the factor the plugin plays: held to its bounds, the hover marks one.
+    #[test]
+    fn the_stretch_note_shows_the_clamped_factor_and_says_limit_on_hover() {
+        assert_eq!(stretch_note(300.0, 60.0).0, "x4.00");
+        assert_eq!(stretch_note(30.0, 240.0).0, "x0.25");
+        assert_eq!(stretch_note(240.0, 60.0).0, "x4.00");
+        assert_eq!(stretch_note(150.0, 120.0).0, "x1.25");
+        for (sample, song) in [(300.0, 60.0), (30.0, 240.0), (240.0, 60.0)] {
+            assert!(stretch_note(sample, song).1.contains("Limit"));
+        }
+        assert!(!stretch_note(150.0, 120.0).1.contains("Limit"));
     }
 
     #[test]
