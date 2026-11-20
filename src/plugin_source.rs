@@ -148,6 +148,7 @@ pub(crate) fn detach_effect(
             readouts: gui.as_ref().map(|g| g.readouts()).unwrap_or_default(),
             has_sidechain_port: vst3.has_sidechain_port(),
             has_note_port: vst3.has_event_in(),
+            loads_files: gui.is_some(),
             ..Default::default()
         };
         (gui.map(|g| g as Box<dyn NativeGui>), facts)
@@ -173,6 +174,7 @@ pub(crate) fn detach_instrument(
         let gui = vst3.take_gui_state();
         let facts = PluginFacts {
             readouts: gui.as_ref().map(|g| g.readouts()).unwrap_or_default(),
+            loads_files: gui.is_some(),
             ..Default::default()
         };
         (gui.map(|g| g as Box<dyn NativeGui>), facts)

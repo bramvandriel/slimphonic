@@ -486,3 +486,59 @@ fn a_file_handed_to_a_sandboxed_plugin_is_gated_and_loaded_in_the_child_and_its_
     assert!(gui.load_state(&before));
     assert_eq!(gui.save_state().map(|s| s.encode()), Some(before.encode()));
 }
+
+/// A `.vstpreset` dropped on a sandboxed VST3 plugin is read and checked in the child
+/// (`Request::LoadFile`), reaches the plugin there, and the window's undo state, encoded as the
+/// project keeps it, puts the earlier state back through `decode_state`.
+#[test]
+fn a_vstpreset_handed_to_a_sandboxed_vst3_plugin_loads_in_the_child() {
+    use crate::plugin_gui::FileLoad;
+    use crate::vst3_host::fake_plugin::{COMPONENT_CID, ECHOING_NOTE_EFFECT};
+    use crate::vst3_host::preset_file_tests::vstpreset;
+    let dir = TempDir::new("vstpreset");
+    let source = PluginSource::Vst3 {
+        so_path: ECHOING_NOTE_EFFECT.into(),
+        class_id: COMPONENT_CID,
+    };
+    let mut loaded = instantiate_effect(
+        &source,
+        "Fake",
+        48_000,
+        None,
+        crate::effects::EffectRole::Audio,
+        Hosting::Sandboxed,
+        Some(256),
+    )
+    .expect("the fake loads in a host child");
+    assert!(loaded.facts.loads_files);
+    let gui = loaded
+        .native_gui
+        .as_deref_mut()
+        .expect("a main-thread half");
+    assert!(gui.loads_files());
+    let class = crate::plugin_key::vst3_class_id_hex(&COMPONENT_CID);
+    let first = gui
+        .decode_state(vec![2, 0, 0, 0, 5, 6, 0, 0, 0, 0])
+        .expect("decodes");
+    assert!(gui.load_state(&first));
+    let before = gui.save_state().expect("the fake saves").encode();
+    assert_eq!(
+        gui.load_file(&dir.file(
+            "Mine.vstpreset",
+            &vstpreset(&class, &[(b"Comp", &[51, 204])])
+        )),
+        FileLoad::Loaded
+    );
+    let after = gui.save_state().expect("the fake saves").encode();
+    assert_ne!(before, after, "the load reached the plugin");
+    assert_eq!(
+        gui.load_file(&dir.file(
+            "Theirs.vstpreset",
+            &vstpreset(&"AB".repeat(16), &[(b"Comp", &[1])])
+        )),
+        FileLoad::NotOffered("it is a preset for another plugin".to_string())
+    );
+    let back = gui.decode_state(before.clone()).expect("decodes");
+    assert!(gui.load_state(&back));
+    assert_eq!(gui.save_state().map(|s| s.encode()), Some(before));
+}

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-pub(super) const COMPONENT_CID: TUid = [1; 16];
+pub(crate) const COMPONENT_CID: TUid = [1; 16];
 pub(super) const CONTROLLER_CID: TUid = [2; 16];
 /// Parameter ids, in the controller's order.
 pub(super) const PARAM_IDS: [u32; 2] = [100, 200];
@@ -1764,6 +1764,11 @@ impl FakeVst3Log {
             .into_iter()
             .filter(|c| c.starts_with("view.") || c == "controller.createView")
             .collect()
+    }
+
+    /// The component state the plugin holds (what its last `setState` read).
+    pub(crate) fn component_state(&self) -> Vec<u8> {
+        self.0.component_state.lock().unwrap().clone()
     }
 }
 

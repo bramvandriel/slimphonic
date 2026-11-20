@@ -50,7 +50,7 @@ fn a_vst3_effect_hands_over_its_gui_and_reports_its_buses() {
     let (gui, facts) = crate::plugin_source::detach_effect(&mut plugin);
     assert!(gui.is_some());
     assert!(!facts.has_sidechain_port && !facts.has_note_port);
-    assert!(!facts.loads_files && !facts.context_menu_supported);
+    assert!(facts.loads_files && !facts.context_menu_supported);
     let effect = plugin.as_any_mut().downcast_mut::<Vst3Effect>().unwrap();
     assert!(effect.take_gui_state().is_none(), "nothing left behind");
 }
@@ -68,18 +68,24 @@ fn a_vst3_instrument_hands_over_its_gui() {
     drop(gui);
 }
 
-/// A file dropped on a VST3 plugin's window is not handed to it: our host reads no
-/// `.vstpreset`, so the window gives the "did not take" line (`plugin_file_drop`).
+/// A VST3 plugin's window takes a `.vstpreset` and nothing else: any other file is not
+/// offered, and an unreadable preset is refused with the reason (`plugin_file_drop`).
 #[test]
-fn a_vst3_plugin_takes_no_dropped_file() {
+fn a_vst3_plugin_takes_only_a_vstpreset() {
     use crate::plugin_gui::{FileLoad, NativeGui};
     let state = FakeState::new(config(false));
     let (_instrument, mut gui) = fake_instrument(&state);
-    assert!(!gui.loads_files());
+    assert!(gui.loads_files());
     assert_eq!(
-        gui.load_file(std::path::Path::new("/presets/Warm.vstpreset")),
-        FileLoad::Unsupported
+        gui.load_file(std::path::Path::new("/presets/Warm.fxp")),
+        FileLoad::NotOffered("it opens .vstpreset files".to_string())
     );
+    let FileLoad::Refused(Some(reason)) =
+        gui.load_file(std::path::Path::new("/nowhere/Warm.vstpreset"))
+    else {
+        panic!("a missing file is refused");
+    };
+    assert!(reason.starts_with("it cannot be read"), "{reason}");
 }
 
 pub(super) fn config(audio_in: bool) -> FakeConfig {

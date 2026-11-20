@@ -105,7 +105,6 @@ mod module;
 mod module_info;
 mod param_info;
 mod plugin_core;
-#[allow(dead_code)] // read by `Vst3Gui::load_file`, which the next commit adds
 mod preset_file;
 mod process_objects;
 mod restart;
@@ -179,7 +178,7 @@ mod output_param_tests;
 #[cfg(test)]
 mod param_presentation_tests;
 #[cfg(test)]
-mod preset_file_tests;
+pub(crate) mod preset_file_tests;
 #[cfg(test)]
 mod transport_tests;
 

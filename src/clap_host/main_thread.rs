@@ -1044,6 +1044,10 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
         }
     }
 
+    fn decode_state(&mut self, bytes: Vec<u8>) -> Option<crate::plugin_source::SavedPluginState> {
+        Some(crate::plugin_source::SavedPluginState::Clap(bytes))
+    }
+
     fn init_state(&mut self) -> Option<Vec<u8>> {
         ClapMainThread::init_state(self).map(<[u8]>::to_vec)
     }

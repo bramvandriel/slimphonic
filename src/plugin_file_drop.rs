@@ -4,7 +4,8 @@
 //! reaches the audio decoder. Every other file is offered to the plugin itself
 //! (`NativeGui::load_file`, CLAP's `clap.preset-load`) when the plugin's own preset discovery
 //! says it is one of its files, the plugin's answer then deciding, as one step of the
-//! window's undo; a file it did not say it opens is not offered (`FileLoad::NotOffered`).
+//! window's undo (its state encoded, so a VST3 plugin's undoes as a CLAP one's); a file it
+//! did not say it opens is not offered (`FileLoad::NotOffered`).
 //! Nothing here is particular to an operating system.
 
 use crate::app_state::{Severity, StatusLine};
@@ -160,9 +161,9 @@ impl SlimphonicApp {
     fn offer_file(&mut self, window: &DropWindow, path: &Path) -> FileLoad {
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         let now = self.ui_time;
-        let clap_bytes = |state| match state {
-            Some(crate::plugin_source::SavedPluginState::Clap(bytes)) => Some(bytes),
-            _ => None,
+        // The plugin's state as the undo entry keeps it: encoded, whatever the format.
+        let encoded = |state: Option<crate::plugin_source::SavedPluginState>| {
+            state.map(|state| state.encode())
         };
         match window {
             DropWindow::Instrument(id) => {
@@ -175,7 +176,7 @@ impl SlimphonicApp {
                 if track.track.with_native_gui_mut(|g| g.loads_files()) != Some(true) {
                     return FileLoad::Unsupported;
                 }
-                let before = clap_bytes(track.track.save_instrument_state(heartbeat));
+                let before = encoded(track.track.save_instrument_state(heartbeat));
                 let load = track
                     .track
                     .with_native_gui_mut(|g| g.load_file(path))
@@ -194,7 +195,7 @@ impl SlimphonicApp {
                 if slot.with_native_gui_mut(|g| g.loads_files()) != Some(true) {
                     return FileLoad::Unsupported;
                 }
-                let before = clap_bytes(slot.save_state(heartbeat));
+                let before = encoded(slot.save_state(heartbeat));
                 let load = slot
                     .with_native_gui_mut(|g| g.load_file(path))
                     .unwrap_or(FileLoad::Unsupported);

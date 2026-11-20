@@ -49,6 +49,8 @@ pub(crate) struct Vst3Gui {
     pub(super) last_latency_query: Option<std::time::Instant>,
     /// The plugin's name, for log lines.
     pub(super) name: String,
+    /// The class this instance was made from: what a `.vstpreset` must name to load into it.
+    pub(super) class_id: TUid,
     /// `restartComponent` cycles this instance has had (`plugin_restart`).
     pub(super) restart_limiter: crate::plugin_restart::RestartLimiter,
     /// The no-consumer restart flags already logged once (`restart.rs`).
@@ -670,6 +672,37 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         self.readouts.mark_state_dirty();
     }
 
+    fn loads_files(&mut self) -> bool {
+        true
+    }
+
+    /// A `.vstpreset` made for this plugin's class loads as a state (`load_state`); a file of
+    /// any other kind is not offered, and a preset for another class never reaches the plugin.
+    fn load_file(&mut self, path: &std::path::Path) -> crate::plugin_gui::FileLoad {
+        use crate::plugin_gui::FileLoad;
+        if !crate::file_kind::has_extension(path, &["vstpreset"]) {
+            return FileLoad::NotOffered("it opens .vstpreset files".to_string());
+        }
+        let preset = match super::preset_file::read_preset_file(path) {
+            Ok(preset) => preset,
+            Err(reason) => return FileLoad::Refused(Some(reason)),
+        };
+        let own = crate::plugin_key::vst3_class_id_hex(&self.class_id);
+        if !preset.class_id_hex.eq_ignore_ascii_case(&own) {
+            return FileLoad::NotOffered("it is a preset for another plugin".to_string());
+        }
+        let state = crate::plugin_source::SavedPluginState::Vst3(preset.state);
+        if !crate::plugin_gui::NativeGui::load_state(self, &state) {
+            return FileLoad::Refused(None);
+        }
+        self.note_user_state_load();
+        FileLoad::Loaded
+    }
+
+    fn decode_state(&mut self, bytes: Vec<u8>) -> Option<crate::plugin_source::SavedPluginState> {
+        Vst3SavedState::decode(&bytes).map(crate::plugin_source::SavedPluginState::Vst3)
+    }
+
     fn supported(&mut self) -> bool {
         unsafe { self.ensure_view() }
     }
@@ -963,6 +996,7 @@ pub(super) unsafe fn build_vst3_gui(
     controls: Vec<EffectControl>,
     params: ParamMirror,
     plugin_name: &str,
+    class_id: TUid,
 ) -> Box<Vst3Gui> {
     let WiredHost {
         readouts,
@@ -995,6 +1029,7 @@ pub(super) unsafe fn build_vst3_gui(
         editor: EditorView::default(),
         last_latency_query: None,
         name: plugin_name.to_string(),
+        class_id,
         restart_limiter: Default::default(),
         acknowledged_restart_bits: 0,
         midi_targets: Vec::new(),

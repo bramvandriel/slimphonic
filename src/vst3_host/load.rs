@@ -41,6 +41,7 @@ pub(super) struct LoadedVst3 {
     pub(super) controls: Vec<EffectControl>,
     /// For the run loop's log lines.
     name: String,
+    class_id: TUid,
 }
 
 /// The host objects `load_from_factory` wired to the plugin before its
@@ -399,6 +400,7 @@ pub(super) unsafe fn load_from_factory(
         param_atomics,
         controls,
         name: class.name.to_string(),
+        class_id: *class.class_id,
     })
 }
 
@@ -481,6 +483,7 @@ impl LoadedVst3 {
             self.controls.clone(),
             params.clone(),
             &self.name,
+            self.class_id,
         );
         gui.settle_processor_values();
         // Only an instrument has the event bus a table maps.

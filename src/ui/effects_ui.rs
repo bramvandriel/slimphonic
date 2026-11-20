@@ -145,18 +145,20 @@ impl<'a> InstrumentPresetHost<'a> {
 }
 
 impl crate::param_undo::StateAccess for InstrumentPresetHost<'_> {
+    /// The state in its format's encoded bytes (`SavedPluginState::encode`, which for CLAP,
+    /// the only format with presets, is its `clap.state` as it is).
     fn save_state(&self) -> Option<Vec<u8>> {
-        // Presets and editor undo carry a `clap.state` (`presets::
-        // preset_carries_state`), CLAP's alone.
-        match self.track.save_instrument_state(self.heartbeat)? {
-            crate::plugin_source::SavedPluginState::Clap(bytes) => Some(bytes),
-            _ => None,
-        }
+        Some(self.track.save_instrument_state(self.heartbeat)?.encode())
     }
 
     fn load_state(&self, bytes: &[u8]) -> bool {
-        let state = crate::plugin_source::SavedPluginState::Clap(bytes.to_vec());
-        self.track.load_instrument_state(&state)
+        self.track
+            .with_native_gui_mut(|gui| {
+                let state = gui.decode_state(bytes.to_vec())?;
+                Some(gui.load_state(&state))
+            })
+            .flatten()
+            .unwrap_or(false)
     }
 
     fn note_user_state_load(&self) {
@@ -174,23 +176,23 @@ impl crate::param_undo::StateAccess for InstrumentPresetHost<'_> {
 }
 
 /// An effect slot's plugin state for its window's undo, so an entry holding one (a file the
-/// plugin loaded, `plugin_file_drop`) puts it back; CLAP's alone, as an instrument's. The
-/// effect window runs without the callback's heartbeat, so a save does not wait for values
+/// plugin loaded, `plugin_file_drop`) puts it back, in the format's encoded bytes as an
+/// instrument's. The effect window runs without the callback's heartbeat, so a save does not wait for values
 /// still on their way to the plugin.
 pub(super) struct EffectStateAccess<'a>(pub(super) &'a effects::EffectSlot);
 
 impl crate::param_undo::StateAccess for EffectStateAccess<'_> {
     fn save_state(&self) -> Option<Vec<u8>> {
-        match self.0.save_state(None)? {
-            crate::plugin_source::SavedPluginState::Clap(bytes) => Some(bytes),
-            _ => None,
-        }
+        Some(self.0.save_state(None)?.encode())
     }
 
     fn load_state(&self, bytes: &[u8]) -> bool {
-        let state = crate::plugin_source::SavedPluginState::Clap(bytes.to_vec());
         self.0
-            .with_native_gui_mut(|gui| gui.load_state(&state))
+            .with_native_gui_mut(|gui| {
+                let state = gui.decode_state(bytes.to_vec())?;
+                Some(gui.load_state(&state))
+            })
+            .flatten()
             .unwrap_or(false)
     }
 

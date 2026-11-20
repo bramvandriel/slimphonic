@@ -604,6 +604,7 @@ fn synthetic_gui(
         editor: Default::default(),
         last_latency_query: None,
         name: "Test VST3".to_string(),
+        class_id: [0; 16],
         restart_limiter: Default::default(),
         acknowledged_restart_bits: 0,
         midi_targets: Vec::new(),

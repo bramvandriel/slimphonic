@@ -1,13 +1,18 @@
 //! Test-only: the `.vstpreset` reader (`preset_file.rs`) on hand-built files, valid and
-//! hostile: what it returns, and the reason it gives for each file it refuses.
+//! hostile: what it returns, and the reason it gives for each file it refuses; and a file
+//! handed to a plugin's `Vst3Gui` (`load_file`) against the fake plugin.
 
+use super::fake_plugin::{load, FakeConfig, FakeState, COMPONENT_CID};
 use super::preset_file::{parse, read_capped, read_preset_file};
+use super::*;
+use crate::plugin_gui::{FileLoad, NativeGui};
+use crate::plugin_source::SavedPluginState;
 use std::path::PathBuf;
 
 pub(super) const CLASS_HEX: &str = "00112233445566778899AABBCCDDEEFF";
 
 /// A well-formed file with `chunks` in order, the list at the end as the SDK writes it.
-pub(super) fn vstpreset(class_hex: &str, chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+pub(crate) fn vstpreset(class_hex: &str, chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"VST3");
     out.extend_from_slice(&1i32.to_le_bytes());
@@ -281,4 +286,103 @@ fn random_bytes_and_mangled_presets_never_panic() {
             let _ = parse(&mangled);
         }
     }
+}
+
+/// The fake's own class id as a `.vstpreset` writes it (upper case, as the SDK does).
+fn own_class_hex() -> String {
+    crate::plugin_key::vst3_class_id_hex(&COMPONENT_CID).to_ascii_uppercase()
+}
+
+fn fake_gui(split: bool) -> (Arc<FakeState>, Box<Vst3Gui>) {
+    let state = FakeState::new(FakeConfig {
+        split,
+        audio_in: true,
+    });
+    let loaded = load(&state, None, BusKind::Audio).expect("loads");
+    let parts = unsafe { loaded.finish(48_000, 256) };
+    drop(parts.core);
+    (state, parts.gui)
+}
+
+#[test]
+fn a_preset_for_this_plugin_loads_its_component_and_controller_state() {
+    let dir = TempDir::new("loads");
+    for (split, hex) in [
+        (false, own_class_hex()),
+        (true, own_class_hex().to_ascii_lowercase()),
+    ] {
+        let (state, mut gui) = fake_gui(split);
+        assert!(gui.loads_files());
+        let path = dir.file(
+            "Warm.vstpreset",
+            &vstpreset(&hex, &[(b"Comp", &[51, 204]), (b"Cont", &[9, 8, 7])]),
+        );
+        let dirty = gui.readouts().state_dirty_epoch();
+        assert_eq!(gui.load_file(&path), FileLoad::Loaded);
+        assert_eq!(*state.component_state.lock().unwrap(), vec![51, 204]);
+        assert_eq!(*state.controller_state.lock().unwrap(), vec![9, 8, 7]);
+        assert_eq!(gui.controls[0].value.get(), 51.0 / 255.0, "controls follow");
+        assert_eq!(
+            gui.readouts().state_dirty_epoch(),
+            dirty + 1,
+            "an unsaved change"
+        );
+    }
+}
+
+#[test]
+fn a_preset_for_another_plugin_or_another_kind_of_file_is_not_offered() {
+    let dir = TempDir::new("foreign");
+    let (state, mut gui) = fake_gui(false);
+    let other = dir.file(
+        "Theirs.vstpreset",
+        &vstpreset(&"AB".repeat(16), &[(b"Comp", &[1, 2])]),
+    );
+    assert_eq!(
+        gui.load_file(&other),
+        FileLoad::NotOffered("it is a preset for another plugin".to_string())
+    );
+    let sfz = dir.file("Kit.sfz", b"<region>");
+    assert_eq!(
+        gui.load_file(&sfz),
+        FileLoad::NotOffered("it opens .vstpreset files".to_string())
+    );
+    assert!(
+        state.component_state.lock().unwrap().is_empty(),
+        "untouched"
+    );
+}
+
+#[test]
+fn a_damaged_preset_is_refused_with_the_reader_s_reason_and_a_refusing_plugin_without() {
+    let dir = TempDir::new("damaged");
+    let (state, mut gui) = fake_gui(false);
+    let mut bytes = vstpreset(&own_class_hex(), &[(b"Comp", &[1, 2])]);
+    bytes.truncate(60);
+    assert_eq!(
+        gui.load_file(&dir.file("Cut.vstpreset", &bytes)),
+        FileLoad::Refused(Some(
+            "its chunk list runs past the end of the file".to_string()
+        ))
+    );
+    state.set_fail("component.setState");
+    let good = dir.file(
+        "Good.vstpreset",
+        &vstpreset(&own_class_hex(), &[(b"Comp", &[1, 2])]),
+    );
+    assert_eq!(gui.load_file(&good), FileLoad::Refused(None));
+}
+
+#[test]
+fn a_state_made_of_encoded_bytes_decodes_back_through_the_plugin() {
+    let (_state, mut gui) = fake_gui(false);
+    let saved = Vst3SavedState {
+        component: vec![5],
+        controller: Some(vec![6]),
+    };
+    let Some(SavedPluginState::Vst3(back)) = gui.decode_state(saved.encode()) else {
+        panic!("a VST3 state");
+    };
+    assert_eq!((back.component, back.controller), (vec![5], Some(vec![6])));
+    assert!(gui.decode_state(vec![1, 2]).is_none(), "not an encoding");
 }

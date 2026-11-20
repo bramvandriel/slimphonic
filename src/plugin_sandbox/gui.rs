@@ -612,6 +612,10 @@ impl NativeGui for SandboxedGui {
         true
     }
 
+    fn decode_state(&mut self, bytes: Vec<u8>) -> Option<SavedPluginState> {
+        self.source.decode_state(bytes)
+    }
+
     fn loads_files(&mut self) -> bool {
         self.loads_files && self.failure.is_none()
     }

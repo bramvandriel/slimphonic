@@ -100,7 +100,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   offered only when a provider of the plugin's CLAP preset discovery declares its extension and
   names this plugin in the file, else `FileLoad::NotOffered` with the reason; the factory is
   looked up and a provider first run at the first drop, never at load:
-  `clap_host/preset_discovery.rs`; our VST3 host reads no `.vstpreset`), context menu), taken by `detach_effect`/
+  `clap_host/preset_discovery.rs`; a VST3 plugin takes a `.vstpreset` made for its own class: `vst3_host/preset_file.rs` reads it, `Vst3Gui::load_file` checks the class id and applies it as a state; the window's undo keeps `SavedPluginState::encode` bytes and puts them back through `NativeGui::decode_state` + `load_state`, one path for both formats), context menu), taken by `detach_effect`/
   `detach_instrument` where the format is known; `EffectSlot::from_parts`
   and `TrackHandle::install_instrument` take them, and nothing above
   `plugin_source.rs` downcasts a plugin (`EffectSlot::new`/

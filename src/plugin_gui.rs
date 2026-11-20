@@ -255,6 +255,13 @@ pub(crate) trait NativeGui: Send {
         false
     }
 
+    /// A `SavedPluginState::encode` blob's state back in this plugin's format (`None` when it
+    /// is not one, or the plugin keeps no state): how an undo entry made of encoded bytes
+    /// reaches `load_state` whatever the format.
+    fn decode_state(&mut self, _bytes: Vec<u8>) -> Option<crate::plugin_source::SavedPluginState> {
+        None
+    }
+
     /// Hands the plugin the file at `path` to load as it sees fit (a preset, an instrument
     /// definition), as the user's own edit; what it made of it.
     fn load_file(&mut self, _path: &std::path::Path) -> FileLoad {

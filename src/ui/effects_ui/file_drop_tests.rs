@@ -368,6 +368,82 @@ fn several_files_dropped_at_once_are_each_handled_in_order() {
     });
 }
 
+/// A `.vstpreset` dropped on a VST3 effect's window loads into it when it names the plugin's
+/// class (any case), as one step of the window's undo, which puts the state from before the
+/// drop back; one for another class is not offered and changes nothing.
+#[test]
+fn a_vstpreset_dropped_on_a_vst3_effect_loads_with_one_undo_step() {
+    use crate::vst3_host::fake_plugin::{fake_effect_with_view, COMPONENT_CID};
+    use crate::vst3_host::preset_file_tests::vstpreset;
+    crate::settings::with_temp_config_home(|| {
+        let ctx = window_ctx();
+        let (processor, controls, log) = fake_effect_with_view((200, 100));
+        let source = crate::plugin_source::PluginSource::Vst3 {
+            so_path: "/nowhere/fake.vst3".into(),
+            class_id: COMPONENT_CID,
+        };
+        let slot = effects::EffectSlot::new("Fake".to_string(), source, controls, processor, None);
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let bus = app.add_track(crate::InstrumentKind::Bus);
+        app.tracks[bus]
+            .track
+            .effects
+            .edit(|chain| chain.push(slot.clone()));
+        slot.show_editor.store(true, Ordering::Relaxed);
+        *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
+        // A state of the plugin's own to go back to.
+        let first =
+            crate::plugin_source::SavedPluginState::Vst3(crate::vst3_host::Vst3SavedState {
+                component: vec![5, 6],
+                controller: None,
+            });
+        assert_eq!(
+            slot.with_native_gui_mut(|g| g.load_state(&first)),
+            Some(true)
+        );
+
+        let dir = TempDir::new("vstpreset");
+        let class = crate::plugin_key::vst3_class_id_hex(&COMPONENT_CID);
+        let mine = dir.file(
+            "Mine.vstpreset",
+            &vstpreset(&class, &[(b"Comp", &[51, 204])]),
+        );
+        let theirs = dir.file(
+            "Theirs.vstpreset",
+            &vstpreset(&"AB".repeat(16), &[(b"Comp", &[1])]),
+        );
+
+        drop_on(&ctx, &mut app, &[&mine], draw_effects);
+        assert_eq!(
+            notice(&app),
+            (
+                Severity::Info,
+                "Loaded Mine.vstpreset into Fake.".to_string()
+            )
+        );
+        assert_eq!(log.component_state(), [51, 204]);
+
+        drop_on(&ctx, &mut app, &[&theirs], draw_effects);
+        assert_eq!(
+            notice(&app),
+            (
+                Severity::Warn,
+                "Fake did not take Theirs.vstpreset: it is a preset for another plugin."
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            log.component_state(),
+            [51, 204],
+            "the refused file changed nothing"
+        );
+        let mut undo = slot.param_undo.lock_ignore_poison();
+        assert_eq!(undo.pushed(), 1, "one undo step, for the load alone");
+        assert!(undo.undo(&slot.controls, Some(&EffectStateAccess(&slot))));
+        assert_eq!(log.component_state(), [5, 6], "the state before the drop");
+    });
+}
+
 /// A folder of the test's own, removed when it ends.
 struct TempDir(PathBuf);
 
