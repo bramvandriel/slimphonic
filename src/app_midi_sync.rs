@@ -11,6 +11,10 @@ use crate::SlimphonicApp;
 /// the engine and rescales its playhead), and only for a change worth that.
 const TRIM_APPLY_INTERVAL_SECS: f64 = 0.05;
 const TRIM_APPLY_STEP: f64 = 2e-5;
+/// A Continue's position heard this close (seconds) to where we already play is the phase
+/// lock's to trim: a seek would only be a glitch. Below what the ear takes for a jump and
+/// well above the lock's 0.5 ms settled error.
+const IN_SYNC_SECS: f64 = 0.003;
 
 impl SlimphonicApp {
     /// The BPM field's sync menu picked `choice`.
@@ -110,6 +114,10 @@ impl SlimphonicApp {
             return;
         };
         let phase = &self.midi_sync.phase;
+        // A Song Position waits for its Continue: ticks until then have no position to match.
+        if phase.pending_position.is_some() {
+            return;
+        }
         let Some(stamp) = shared
             .tick_stamp()
             .filter(|s| s.epoch == phase.references_applied && s.at_ns != phase.last_tick_ns)
@@ -167,31 +175,65 @@ impl SlimphonicApp {
 
     fn apply_follow_command(&mut self, command: FollowCommand) {
         // The Follow offset moves the anchor: later (+) plays later against the clock.
-        let shifted = |at_ns: u64| {
-            at_ns.saturating_add_signed(midi_sync::offset_ns(
-                self.midi_sync.settings().follow_offset_ms,
-            ))
-        };
+        let offset = midi_sync::offset_ns(self.midi_sync.settings().follow_offset_ms);
+        let shifted = |at_ns: u64| at_ns.saturating_add_signed(offset);
         match command {
             FollowCommand::Start { at_ns } => {
+                self.midi_sync.phase.pending_position = None;
                 self.start_transport_now(Some(0.0), shifted(at_ns));
                 self.note_follow_reference(0.0);
             }
-            FollowCommand::Continue { at_ns } => {
-                let from = self.audio.as_ref().map(|a| f64::from(a.playhead_beats()));
-                self.start_transport_now(None, shifted(at_ns));
-                self.note_follow_reference(from.unwrap_or(0.0));
-            }
+            FollowCommand::Continue { at_ns } => self.follow_continue(shifted(at_ns)),
             FollowCommand::Stop => {
+                self.midi_sync.phase.pending_position = None;
                 self.pause_transport();
                 self.release_phase_lock();
             }
             FollowCommand::SongPosition(sixteenths) => {
                 let beats = midi_sync::spp_to_beats(sixteenths);
-                self.seek_transport(beats);
+                self.midi_sync.phase.pending_position = Some(beats);
+                // Playing, the Continue that follows places us in one anchored seek; a seek
+                // here too would play from the position un-anchored first. Stopped, the
+                // playhead shows it at once.
+                if !self.playing {
+                    self.seek_transport(beats);
+                }
                 self.note_follow_reference(f64::from(beats));
             }
         }
+    }
+
+    /// MIDI's Continue resumes from the last Song Position, or from where a Stop left the
+    /// playhead. Already playing it carries no position of its own: nothing moves.
+    fn follow_continue(&mut self, at_ns: u64) {
+        let pending = self.midi_sync.phase.pending_position.take();
+        let heard = self
+            .audio
+            .as_ref()
+            .filter(|_| self.playing)
+            .and_then(|audio| audio.song_beat_heard_at(at_ns as i64, &self.played_map()));
+        let Some(position) = pending else {
+            let reference = match heard {
+                Some(heard) => heard,
+                None => self
+                    .audio
+                    .as_ref()
+                    .map_or(0.0, |a| f64::from(a.playhead_beats())),
+            };
+            if !self.playing {
+                self.start_transport_now(None, at_ns);
+            }
+            self.note_follow_reference(reference);
+            return;
+        };
+        let map = self.played_map();
+        let in_sync = heard.is_some_and(|heard| {
+            (map.seconds_at(heard) - map.seconds_at(f64::from(position))).abs() < IN_SYNC_SECS
+        });
+        if !in_sync {
+            self.start_transport_now(Some(position), at_ns);
+        }
+        self.note_follow_reference(f64::from(position));
     }
 
     /// Whether the follow clock is arriving right now (for the BPM
@@ -514,6 +556,124 @@ mod tests {
         assert!(app.audio.as_ref().unwrap().playhead_beats() > at + 8.0);
         assert!(worst < 0.003, "worst phase error {} ms", worst * 1e3);
         assert_eq!(app.midi_sync.phase.reanchors, 0);
+    }
+
+    /// A follower playing in sync, then the master jumps to `sixteenths` (Song Position, then
+    /// Continue stamped now). Returns how many frames the follower's playhead is ahead of where
+    /// that position, heard at the stamp, has reached after one more block.
+    fn frames_ahead_after_a_jump(sixteenths: u16) -> f64 {
+        let (mut app, driver) = follower(20);
+        let mut master = Master::new(120.0);
+        start_master(&mut app, &mut master, block_ns(1));
+        run_blocks(&mut app, &driver, &mut master, 1, 100);
+        app.apply_follow_command(FollowCommand::SongPosition(sixteenths));
+        // The Continue follows its Song Position by a few blocks, as the sender's does.
+        run_blocks(&mut app, &driver, &mut master, 101, 4);
+        let stamp = block_ns(105);
+        app.apply_follow_command(FollowCommand::Continue { at_ns: stamp });
+        assert!(driver.pump(BLOCK));
+        let audio = app.audio.as_ref().unwrap();
+        // The block just pumped is heard one output latency after the clock's reading before it.
+        let heard_at = stamp as f64 + 20e6;
+        let expected = (heard_at - stamp as f64) * 48_000.0 / 1e9
+            + BLOCK as f64
+            + audio.heard_lateness_frames() as f64
+            + sixteenths as f64 * 6_000.0;
+        audio.playhead_beats() as f64 * 24_000.0 - expected
+    }
+
+    /// The owner's two-instance case: a follower already playing is placed by the Song
+    /// Position and Continue the sender's wrap emits, at the moment that position is heard:
+    /// the head start the engine has over the speakers is not counted again.
+    #[test]
+    fn a_follower_playing_through_a_wrap_is_placed_at_the_sent_position_not_ahead_of_it() {
+        let ahead = frames_ahead_after_a_jump(0);
+        assert!(ahead.abs() < 8.0, "ahead by {ahead} frames");
+    }
+
+    #[test]
+    fn a_follower_playing_is_placed_at_a_non_zero_song_position_exactly() {
+        let ahead = frames_ahead_after_a_jump(32);
+        assert!(ahead.abs() < 8.0, "ahead by {ahead} frames");
+    }
+
+    /// A follower whose own loop wraps at the sender's wrap is in sync already: the Song
+    /// Position and Continue move it by nothing, the playhead runs on without a seek.
+    #[test]
+    fn a_follower_already_in_sync_at_the_wrap_passes_through_it_without_a_seek() {
+        let (mut app, driver) = follower(20);
+        app.begin_loop_range_edit();
+        app.apply_loop_range_edit(crate::loop_range::LoopRange::new(0.0, 4.0).unwrap());
+        app.end_loop_range_edit();
+        app.push_song_loop(app.audio.as_ref().unwrap());
+        let mut master = Master::new(120.0);
+        start_master(&mut app, &mut master, block_ns(1));
+        // 4 beats are 2 s: 375 blocks.
+        run_blocks(&mut app, &driver, &mut master, 1, 374);
+        let wrap = block_ns(376);
+        master.start_ns = wrap;
+        master.sent = 0;
+        master.send(wrap, &[0xF2, 0, 0]);
+        master.send(wrap, &[0xFB]);
+        for command in master.shared.take_commands() {
+            app.apply_follow_command(command);
+        }
+        let loop_frames = 96_000.0;
+        let mut last = app.audio.as_ref().unwrap().playhead_beats() as f64 * 24_000.0;
+        for b in 375..475 {
+            run_blocks(&mut app, &driver, &mut master, b, 1);
+            let now = app.audio.as_ref().unwrap().playhead_beats() as f64 * 24_000.0;
+            let step = (now - last).rem_euclid(loop_frames);
+            assert!(
+                (step - BLOCK as f64).abs() < 2.0,
+                "block {b} moved {step} frames"
+            );
+            last = now;
+        }
+        assert_eq!(app.midi_sync.phase.reanchors, 0);
+    }
+
+    /// A Continue with no Song Position before it, while already playing, carries no position:
+    /// nothing is seeked.
+    #[test]
+    fn a_bare_continue_while_playing_seeks_nothing() {
+        let (mut app, driver) = follower(20);
+        let mut master = Master::new(120.0);
+        start_master(&mut app, &mut master, block_ns(1));
+        run_blocks(&mut app, &driver, &mut master, 1, 100);
+        let before = app.audio.as_ref().unwrap().playhead_beats() as f64 * 24_000.0;
+        app.apply_follow_command(FollowCommand::Continue {
+            at_ns: block_ns(101),
+        });
+        assert!(driver.pump(BLOCK));
+        let after = app.audio.as_ref().unwrap().playhead_beats() as f64 * 24_000.0;
+        assert!(
+            (after - before - BLOCK as f64).abs() < 2.0,
+            "moved {}",
+            after - before
+        );
+    }
+
+    /// Start plays from 0 whatever Song Position came before it, and a Stop forgets one.
+    #[test]
+    fn a_start_ignores_a_pending_song_position_and_a_stop_forgets_it() {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        app.apply_follow_command(FollowCommand::SongPosition(32));
+        app.apply_follow_command(FollowCommand::Start { at_ns: 0 });
+        assert!(driver.pump(256));
+        assert!(app.audio.as_ref().unwrap().playhead_beats() < 0.1);
+        app.apply_follow_command(FollowCommand::SongPosition(32));
+        app.apply_follow_command(FollowCommand::Stop);
+        assert!(driver.pump(256));
+        app.apply_follow_command(FollowCommand::Continue { at_ns: 0 });
+        assert!(driver.pump(256));
+        let at = app.audio.as_ref().unwrap().playhead_beats();
+        assert!(
+            at < 1.0,
+            "resumed from the stopped position, not bar 3: {at}"
+        );
     }
 
     /// Following a 100 BPM clock in a 120 BPM project plays 100 and shows 100, while the

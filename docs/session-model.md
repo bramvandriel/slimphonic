@@ -422,6 +422,13 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   is one thing for every sync: callback time plus output latency plus the master lateness
   (`heard_lateness_ns`: the path compensation to Master, the Master chain's and oversampling's
   latency), in the anchored start, in Send's due stamps and in `song_beat_heard_at`.
+  Continue resumes from the last Song Position (`FollowPhase::pending_position`, cleared by
+  Start, Stop and the Continue that uses it), else from where a Stop left the playhead. Stopped,
+  a Song Position moves the playhead at once; playing, it only records the position and the
+  Continue does the one anchored seek (a sender's loop wrap is Song Position then Continue), unless
+  that position heard at the stamp is within `IN_SYNC_SECS` of where we play: then no seek and
+  the phase lock trims (a follower looping the same length passes a wrap untouched). A bare
+  Continue while playing seeks nothing and only re-references the lock to the heard beat.
   Each mode has a signed offset in ms (`MidiSyncSettings::send_offset_ms` / `follow_offset_ms`,
   `OFFSET_RANGE_MS` = -100..=100, saved in `settings.json`, clamped on load). Follow adds it to
   the Start/Continue anchor (+ plays later). Send hands it to the callback as an atomic of

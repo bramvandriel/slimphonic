@@ -114,6 +114,9 @@ pub(crate) struct FollowPhase {
     /// How many references the session applied; the MIDI thread's stamp must agree
     /// (`FollowShared::tick_stamp`).
     pub(crate) references_applied: u64,
+    /// The position (beats) of a Song Position no Start, Continue or Stop has used yet: the
+    /// next Continue resumes from it. While it waits, the lock has no reference to compare.
+    pub(crate) pending_position: Option<f32>,
     /// The tick the lock last looked at, so each tick steers once.
     pub(crate) last_tick_ns: u64,
     /// When (`ui_time`) the trim last reached the tempo map.
