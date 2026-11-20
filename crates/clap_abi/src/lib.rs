@@ -1273,6 +1273,166 @@ pub const CLAP_EXT_PRESET_LOAD_COMPAT: &[u8] = b"clap.preset-load.draft/2\0";
 /// `PLUGIN` (an index into bundled presets) is never constructed.
 pub const CLAP_PRESET_DISCOVERY_LOCATION_FILE: u32 = 0;
 
+pub const CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN: u32 = 1;
+
+pub const CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT: u32 = 1 << 0;
+pub const CLAP_PRESET_DISCOVERY_IS_USER_CONTENT: u32 = 1 << 1;
+pub const CLAP_PRESET_DISCOVERY_IS_DEMO_CONTENT: u32 = 1 << 2;
+pub const CLAP_PRESET_DISCOVERY_IS_FAVORITE: u32 = 1 << 3;
+
+// `factory/preset-discovery.h` + `universal-plugin-id.h`. The plugin's side
+// (the factory and the provider) holds `Option` function pointers: a plugin
+// is foreign code, and a null one must read as "absent", not as undefined
+// behaviour.
+
+pub const CLAP_PRESET_DISCOVERY_FACTORY_ID: &[u8] = b"clap.preset-discovery-factory/2\0";
+/// "The latest draft is 100% compatible" (`preset-discovery.h`).
+pub const CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT: &[u8] =
+    b"clap.preset-discovery-factory/draft-2\0";
+
+/// `clap_timestamp`: seconds since the Unix epoch, 0 = unknown.
+pub type ClapTimestamp = u64;
+
+#[repr(C)]
+pub struct ClapUniversalPluginId {
+    /// The plugin ABI name, lowercase: "clap", "vst3" ...
+    pub abi: *const c_char,
+    pub id: *const c_char,
+}
+
+#[repr(C)]
+pub struct ClapPresetDiscoveryMetadataReceiver {
+    pub receiver_data: *mut c_void,
+    pub on_error:
+        unsafe extern "C" fn(*const ClapPresetDiscoveryMetadataReceiver, i32, *const c_char),
+    pub begin_preset: unsafe extern "C" fn(
+        *const ClapPresetDiscoveryMetadataReceiver,
+        *const c_char,
+        *const c_char,
+    ) -> bool,
+    pub add_plugin_id: unsafe extern "C" fn(
+        *const ClapPresetDiscoveryMetadataReceiver,
+        *const ClapUniversalPluginId,
+    ),
+    pub set_soundpack_id:
+        unsafe extern "C" fn(*const ClapPresetDiscoveryMetadataReceiver, *const c_char),
+    pub set_flags: unsafe extern "C" fn(*const ClapPresetDiscoveryMetadataReceiver, u32),
+    pub add_creator:
+        unsafe extern "C" fn(*const ClapPresetDiscoveryMetadataReceiver, *const c_char),
+    pub set_description:
+        unsafe extern "C" fn(*const ClapPresetDiscoveryMetadataReceiver, *const c_char),
+    pub set_timestamps: unsafe extern "C" fn(
+        *const ClapPresetDiscoveryMetadataReceiver,
+        ClapTimestamp,
+        ClapTimestamp,
+    ),
+    pub add_feature:
+        unsafe extern "C" fn(*const ClapPresetDiscoveryMetadataReceiver, *const c_char),
+    pub add_extra_info: unsafe extern "C" fn(
+        *const ClapPresetDiscoveryMetadataReceiver,
+        *const c_char,
+        *const c_char,
+    ),
+}
+
+#[repr(C)]
+pub struct ClapPresetDiscoveryFiletype {
+    pub name: *const c_char,
+    /// Optional.
+    pub description: *const c_char,
+    /// Without the dot; empty means every file.
+    pub file_extension: *const c_char,
+}
+
+#[repr(C)]
+pub struct ClapPresetDiscoveryLocation {
+    pub flags: u32,
+    pub name: *const c_char,
+    pub kind: u32,
+    pub location: *const c_char,
+}
+
+#[repr(C)]
+pub struct ClapPresetDiscoverySoundpack {
+    pub flags: u32,
+    pub id: *const c_char,
+    pub name: *const c_char,
+    pub description: *const c_char,
+    pub homepage_url: *const c_char,
+    pub vendor: *const c_char,
+    pub image_path: *const c_char,
+    pub release_timestamp: ClapTimestamp,
+}
+
+#[repr(C)]
+pub struct ClapPresetDiscoveryProviderDescriptor {
+    pub clap_version: ClapVersion,
+    pub id: *const c_char,
+    pub name: *const c_char,
+    pub vendor: *const c_char,
+}
+
+#[repr(C)]
+pub struct ClapPresetDiscoveryProvider {
+    pub desc: *const ClapPresetDiscoveryProviderDescriptor,
+    pub provider_data: *mut c_void,
+    pub init: Option<unsafe extern "C" fn(*const ClapPresetDiscoveryProvider) -> bool>,
+    pub destroy: Option<unsafe extern "C" fn(*const ClapPresetDiscoveryProvider)>,
+    pub get_metadata: Option<
+        unsafe extern "C" fn(
+            *const ClapPresetDiscoveryProvider,
+            u32,
+            *const c_char,
+            *const ClapPresetDiscoveryMetadataReceiver,
+        ) -> bool,
+    >,
+    pub get_extension: Option<
+        unsafe extern "C" fn(*const ClapPresetDiscoveryProvider, *const c_char) -> *const c_void,
+    >,
+}
+
+#[repr(C)]
+pub struct ClapPresetDiscoveryIndexer {
+    pub clap_version: ClapVersion,
+    pub name: *const c_char,
+    pub vendor: *const c_char,
+    pub url: *const c_char,
+    pub version: *const c_char,
+    pub indexer_data: *mut c_void,
+    pub declare_filetype: unsafe extern "C" fn(
+        *const ClapPresetDiscoveryIndexer,
+        *const ClapPresetDiscoveryFiletype,
+    ) -> bool,
+    pub declare_location: unsafe extern "C" fn(
+        *const ClapPresetDiscoveryIndexer,
+        *const ClapPresetDiscoveryLocation,
+    ) -> bool,
+    pub declare_soundpack: unsafe extern "C" fn(
+        *const ClapPresetDiscoveryIndexer,
+        *const ClapPresetDiscoverySoundpack,
+    ) -> bool,
+    pub get_extension:
+        unsafe extern "C" fn(*const ClapPresetDiscoveryIndexer, *const c_char) -> *const c_void,
+}
+
+#[repr(C)]
+pub struct ClapPresetDiscoveryFactory {
+    pub count: Option<unsafe extern "C" fn(*const ClapPresetDiscoveryFactory) -> u32>,
+    pub get_descriptor: Option<
+        unsafe extern "C" fn(
+            *const ClapPresetDiscoveryFactory,
+            u32,
+        ) -> *const ClapPresetDiscoveryProviderDescriptor,
+    >,
+    pub create: Option<
+        unsafe extern "C" fn(
+            *const ClapPresetDiscoveryFactory,
+            *const ClapPresetDiscoveryIndexer,
+            *const c_char,
+        ) -> *const ClapPresetDiscoveryProvider,
+    >,
+}
+
 #[repr(C)]
 pub struct ClapPluginPresetLoad {
     pub from_location:
@@ -1710,6 +1870,135 @@ mod layout_tests {
         );
         assert_eq!(size_of::<ClapPluginPosixFdSupport>(), 8);
         assert_eq!(size_of::<ClapHostPosixFdSupport>(), 24);
+    }
+
+    #[test]
+    fn preset_discovery_matches_the_header() {
+        use std::mem::{align_of, offset_of};
+        assert_eq!(
+            CLAP_PRESET_DISCOVERY_FACTORY_ID,
+            b"clap.preset-discovery-factory/2\0"
+        );
+        assert_eq!(
+            CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT,
+            b"clap.preset-discovery-factory/draft-2\0"
+        );
+        assert_eq!(
+            [
+                CLAP_PRESET_DISCOVERY_LOCATION_FILE,
+                CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN
+            ],
+            [0, 1]
+        );
+        assert_eq!(
+            [
+                CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT,
+                CLAP_PRESET_DISCOVERY_IS_USER_CONTENT,
+                CLAP_PRESET_DISCOVERY_IS_DEMO_CONTENT,
+                CLAP_PRESET_DISCOVERY_IS_FAVORITE,
+            ],
+            [1, 2, 4, 8]
+        );
+        assert_eq!(size_of::<ClapTimestamp>(), 8);
+
+        assert_eq!(size_of::<ClapUniversalPluginId>(), 16);
+        assert_eq!(offset_of!(ClapUniversalPluginId, id), 8);
+
+        // receiver_data, then ten function pointers.
+        assert_eq!(size_of::<ClapPresetDiscoveryMetadataReceiver>(), 8 * 11);
+        assert_eq!(offset_of!(ClapPresetDiscoveryMetadataReceiver, on_error), 8);
+        assert_eq!(
+            offset_of!(ClapPresetDiscoveryMetadataReceiver, begin_preset),
+            16
+        );
+        assert_eq!(
+            offset_of!(ClapPresetDiscoveryMetadataReceiver, add_plugin_id),
+            24
+        );
+        assert_eq!(
+            offset_of!(ClapPresetDiscoveryMetadataReceiver, set_soundpack_id),
+            32
+        );
+        assert_eq!(
+            offset_of!(ClapPresetDiscoveryMetadataReceiver, set_flags),
+            40
+        );
+        assert_eq!(
+            offset_of!(ClapPresetDiscoveryMetadataReceiver, add_creator),
+            48
+        );
+        assert_eq!(
+            offset_of!(ClapPresetDiscoveryMetadataReceiver, set_description),
+            56
+        );
+        assert_eq!(
+            offset_of!(ClapPresetDiscoveryMetadataReceiver, set_timestamps),
+            64
+        );
+        assert_eq!(
+            offset_of!(ClapPresetDiscoveryMetadataReceiver, add_feature),
+            72
+        );
+        assert_eq!(
+            offset_of!(ClapPresetDiscoveryMetadataReceiver, add_extra_info),
+            80
+        );
+
+        assert_eq!(size_of::<ClapPresetDiscoveryFiletype>(), 24);
+        assert_eq!(offset_of!(ClapPresetDiscoveryFiletype, description), 8);
+        assert_eq!(offset_of!(ClapPresetDiscoveryFiletype, file_extension), 16);
+
+        assert_eq!(size_of::<ClapPresetDiscoveryLocation>(), 32);
+        assert_eq!(offset_of!(ClapPresetDiscoveryLocation, name), 8);
+        assert_eq!(offset_of!(ClapPresetDiscoveryLocation, kind), 16);
+        assert_eq!(offset_of!(ClapPresetDiscoveryLocation, location), 24);
+
+        assert_eq!(size_of::<ClapPresetDiscoverySoundpack>(), 64);
+        assert_eq!(offset_of!(ClapPresetDiscoverySoundpack, id), 8);
+        assert_eq!(offset_of!(ClapPresetDiscoverySoundpack, name), 16);
+        assert_eq!(offset_of!(ClapPresetDiscoverySoundpack, description), 24);
+        assert_eq!(offset_of!(ClapPresetDiscoverySoundpack, homepage_url), 32);
+        assert_eq!(offset_of!(ClapPresetDiscoverySoundpack, vendor), 40);
+        assert_eq!(offset_of!(ClapPresetDiscoverySoundpack, image_path), 48);
+        assert_eq!(
+            offset_of!(ClapPresetDiscoverySoundpack, release_timestamp),
+            56
+        );
+
+        assert_eq!(size_of::<ClapPresetDiscoveryProviderDescriptor>(), 40);
+        assert_eq!(offset_of!(ClapPresetDiscoveryProviderDescriptor, id), 16);
+        assert_eq!(offset_of!(ClapPresetDiscoveryProviderDescriptor, name), 24);
+        assert_eq!(
+            offset_of!(ClapPresetDiscoveryProviderDescriptor, vendor),
+            32
+        );
+
+        assert_eq!(size_of::<ClapPresetDiscoveryProvider>(), 48);
+        assert_eq!(offset_of!(ClapPresetDiscoveryProvider, provider_data), 8);
+        assert_eq!(offset_of!(ClapPresetDiscoveryProvider, init), 16);
+        assert_eq!(offset_of!(ClapPresetDiscoveryProvider, destroy), 24);
+        assert_eq!(offset_of!(ClapPresetDiscoveryProvider, get_metadata), 32);
+        assert_eq!(offset_of!(ClapPresetDiscoveryProvider, get_extension), 40);
+
+        assert_eq!(size_of::<ClapPresetDiscoveryIndexer>(), 88);
+        assert_eq!(offset_of!(ClapPresetDiscoveryIndexer, name), 16);
+        assert_eq!(offset_of!(ClapPresetDiscoveryIndexer, vendor), 24);
+        assert_eq!(offset_of!(ClapPresetDiscoveryIndexer, url), 32);
+        assert_eq!(offset_of!(ClapPresetDiscoveryIndexer, version), 40);
+        assert_eq!(offset_of!(ClapPresetDiscoveryIndexer, indexer_data), 48);
+        assert_eq!(offset_of!(ClapPresetDiscoveryIndexer, declare_filetype), 56);
+        assert_eq!(offset_of!(ClapPresetDiscoveryIndexer, declare_location), 64);
+        assert_eq!(
+            offset_of!(ClapPresetDiscoveryIndexer, declare_soundpack),
+            72
+        );
+        assert_eq!(offset_of!(ClapPresetDiscoveryIndexer, get_extension), 80);
+        assert_eq!(size_of::<ClapPresetDiscoveryFactory>(), 24);
+        assert_eq!(offset_of!(ClapPresetDiscoveryFactory, get_descriptor), 8);
+        assert_eq!(offset_of!(ClapPresetDiscoveryFactory, create), 16);
+        // A null function pointer from a plugin is representable.
+        assert_eq!(size_of::<Option<unsafe extern "C" fn()>>(), 8);
+        assert_eq!(align_of::<ClapPresetDiscoveryIndexer>(), 8);
     }
 
     #[test]
