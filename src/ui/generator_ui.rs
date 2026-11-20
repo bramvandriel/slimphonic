@@ -4,8 +4,6 @@
 //! undo. The panel never mutates the clip: it returns edits, applied after the viewport
 //! loop (`SlimphonicApp::apply_generator_edits`), because the clip is borrowed there.
 
-use std::sync::Mutex;
-
 use eframe::egui;
 
 use super::preset_ui::BarSnapshot;
@@ -150,19 +148,12 @@ pub(crate) fn step_history(
 /// the result kept per scale: the layout does not depend on a generator's values, every
 /// field has a fixed width.
 pub(crate) fn measured_window_size(kind: GeneratorKind) -> egui::Vec2 {
-    static CACHE: Mutex<Vec<(u32, GeneratorKind, egui::Vec2)>> = Mutex::new(Vec::new());
+    static CACHE: super::panel_probe::PerScale<egui::Vec2, GeneratorKind> =
+        super::panel_probe::PerScale::new();
     let scale = crate::fonts::probe_pixels_per_point();
-    let key = scale.to_bits();
-    if let Ok(cache) = CACHE.lock() {
-        if let Some(found) = cache.iter().find(|e| e.0 == key && e.1 == kind) {
-            return found.2;
-        }
-    }
-    let size = measured_window_size_in(crate::fonts::context_at(scale), kind);
-    if let Ok(mut cache) = CACHE.lock() {
-        cache.push((key, kind, size));
-    }
-    size
+    CACHE.get_or_measure(scale, kind, || {
+        measured_window_size_in(crate::fonts::context_at(scale), kind)
+    })
 }
 
 /// [`measured_window_size`] in `ctx`: the panel's content plus the window's own central

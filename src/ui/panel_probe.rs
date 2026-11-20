@@ -117,34 +117,38 @@ pub(crate) fn probe_frame_in<R>(ctx: egui::Context, draw: impl FnOnce(&mut egui:
     out.expect("the probe frame ran its panel")
 }
 
-/// A panel's measured value kept per display scale (`fonts::probe_pixels_per_point`): the
-/// layout changes with the scale, so a value measured at one scale is wrong at another.
-pub(crate) struct PerScale<T>(Mutex<Vec<(u32, T)>>);
+/// A panel's measured value kept per display scale (`fonts::probe_pixels_per_point`) and,
+/// for a panel whose layout also depends on something (`K`: a Groovebox's rows and length), per
+/// key: the layout changes with the scale, so a value measured at one scale is wrong at another.
+pub(crate) struct PerScale<T, K = ()>(Mutex<Vec<(u32, K, T)>>);
 
-impl<T: Clone> PerScale<T> {
+impl<T: Clone, K: PartialEq + Copy> PerScale<T, K> {
     pub(crate) const fn new() -> Self {
         Self(Mutex::new(Vec::new()))
     }
 
-    /// The value for the current scale; `make` runs on the first ask at that scale (never
-    /// under the lock, so it may itself measure).
-    pub(crate) fn get_or_make(&self, make: impl FnOnce() -> T) -> T {
-        self.get_or_make_at(crate::fonts::probe_pixels_per_point(), make)
-    }
-
-    fn get_or_make_at(&self, scale: f32, make: impl FnOnce() -> T) -> T {
-        let key = scale.to_bits();
+    /// The value for `key` at `scale`; `make` runs on the first ask for that pair (never under
+    /// the lock, so it may itself measure).
+    pub(crate) fn get_or_measure(&self, scale: f32, key: K, make: impl FnOnce() -> T) -> T {
+        let bits = scale.to_bits();
         let found = self
             .0
             .lock_ignore_poison()
             .iter()
-            .find(|e| e.0 == key)
-            .map(|e| e.1.clone());
+            .find(|e| e.0 == bits && e.1 == key)
+            .map(|e| e.2.clone());
         found.unwrap_or_else(|| {
             let value = make();
-            self.0.lock_ignore_poison().push((key, value.clone()));
+            self.0.lock_ignore_poison().push((bits, key, value.clone()));
             value
         })
+    }
+}
+
+impl<T: Clone> PerScale<T> {
+    /// The value for the current scale; `make` runs on the first ask at that scale.
+    pub(crate) fn get_or_make(&self, make: impl FnOnce() -> T) -> T {
+        self.get_or_measure(crate::fonts::probe_pixels_per_point(), (), make)
     }
 
     /// `probe_frame` at the current scale, once per scale.
@@ -416,7 +420,7 @@ mod per_scale_tests {
         let cache = PerScale::<f32>::new();
         let mut made = 0;
         let mut ask = |scale: f32| {
-            cache.get_or_make_at(scale, || {
+            cache.get_or_measure(scale, (), || {
                 made += 1;
                 scale * 100.0
             })
@@ -425,5 +429,22 @@ mod per_scale_tests {
         assert_eq!(ask(1.5), 150.0, "a new scale measures again");
         assert_eq!(ask(1.0), 100.0);
         assert_eq!(made, 2, "a repeated scale is served from the cache");
+    }
+
+    #[test]
+    fn a_keyed_measurement_is_kept_per_scale_and_key() {
+        let cache = PerScale::<f32, u8>::new();
+        let mut made = 0;
+        let mut ask = |scale: f32, key: u8| {
+            cache.get_or_measure(scale, key, || {
+                made += 1;
+                scale * f32::from(key)
+            })
+        };
+        assert_eq!(ask(1.0, 2), 2.0);
+        assert_eq!(ask(1.0, 3), 3.0, "a new key measures again");
+        assert_eq!(ask(2.0, 2), 4.0, "a new scale measures again");
+        assert_eq!(ask(1.0, 2), 2.0);
+        assert_eq!(made, 3, "a repeated pair is served from the cache");
     }
 }

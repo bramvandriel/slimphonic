@@ -1422,20 +1422,30 @@ pub(crate) fn window_content_size(groovebox: &Groovebox, meter: TimeSignature) -
 /// Drum Kit's probe controls (`StyleGuideAndTips.md` section 5), plus the safety margin;
 /// cached per shape, since the window refits whenever a row or the Length changes.
 pub(crate) fn measure_panel_size(groovebox: &Groovebox, meter: TimeSignature) -> egui::Vec2 {
-    type Shape = (u8, u8, u32, u32);
-    thread_local! {
-        static MEASURED: std::cell::RefCell<std::collections::HashMap<Shape, egui::Vec2>> =
-            Default::default();
-    }
+    measure_panel_size_at(crate::fonts::probe_pixels_per_point(), groovebox, meter)
+}
+
+/// [`measure_panel_size`] at an explicit display `scale`.
+fn measure_panel_size_at(scale: f32, groovebox: &Groovebox, meter: TimeSignature) -> egui::Vec2 {
+    // The panel's layout depends on these four alone.
+    static MEASURED: super::panel_probe::PerScale<egui::Vec2, (u8, u8, u32, u32)> =
+        super::panel_probe::PerScale::new();
     let shape = (groovebox.rows, groovebox.length, meter.num, meter.den);
-    if let Some(size) = MEASURED.with(|m| m.borrow().get(&shape).copied()) {
-        return size;
-    }
+    MEASURED.get_or_measure(scale, shape, || {
+        measure_panel_size_uncached(scale, groovebox, meter)
+    })
+}
+
+fn measure_panel_size_uncached(
+    scale: f32,
+    groovebox: &Groovebox,
+    meter: TimeSignature,
+) -> egui::Vec2 {
     let handle = super::drumkit_ui::probe_handle();
     let track = crate::audio::TrackHandle::new(1);
     let mut size = egui::Vec2::ZERO;
     // Two passes: combo boxes and the bar settle their widths on the second.
-    let fonts = crate::fonts::context();
+    let fonts = crate::fonts::context_at(scale);
     for _ in 0..2 {
         let _ = crate::headless_frame::run_frame(&fonts, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
@@ -1453,9 +1463,7 @@ pub(crate) fn measure_panel_size(groovebox: &Groovebox, meter: TimeSignature) ->
             });
         });
     }
-    let size = size + egui::Vec2::splat(super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN);
-    MEASURED.with(|m| m.borrow_mut().insert(shape, size));
-    size
+    size + egui::Vec2::splat(super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN)
 }
 
 #[cfg(test)]

@@ -418,6 +418,21 @@ fn a_slot_button_selects_its_slot_and_keeps_the_others() {
     assert_eq!(g.slots[0].rows[0].steps[0], 100, "slot A kept its step");
 }
 
+/// The cached size at each scale is that scale's own measurement, whichever scale was asked
+/// first. (Today's layout is the same at every scale, so this guards the cache key, not a
+/// difference.)
+#[test]
+fn the_groovebox_size_follows_the_ui_scale() {
+    let g = Groovebox::new(TimeSignature::COMMON);
+    for scale in [1.0, 2.0, 1.0] {
+        assert_eq!(
+            measure_panel_size_at(scale, &g, TimeSignature::COMMON),
+            measure_panel_size_uncached(scale, &g, TimeSignature::COMMON),
+            "scale {scale}"
+        );
+    }
+}
+
 #[test]
 fn the_measured_size_grows_by_one_row_per_row() {
     let mut g = Groovebox::new(TimeSignature::COMMON);

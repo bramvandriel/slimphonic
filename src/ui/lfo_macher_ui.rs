@@ -5,8 +5,6 @@
 //! shapes are the Schrittmacher's: `GestureEdge` says how an edit joins the undo history,
 //! and the window is sized from the panel's own measured layout.
 
-use std::sync::Mutex;
-
 use eframe::egui;
 
 use super::automation_ui::{
@@ -1446,19 +1444,11 @@ fn seed_after(seed: u64, n: u64) -> u64 {
 /// context with the app's fonts (lessons 2 and 5) and kept per scale: every control has a
 /// fixed width, so no generator's values change the layout.
 pub(crate) fn measured_window_size() -> egui::Vec2 {
-    static CACHE: Mutex<Vec<(u32, egui::Vec2)>> = Mutex::new(Vec::new());
+    static CACHE: super::panel_probe::PerScale<egui::Vec2> = super::panel_probe::PerScale::new();
     let scale = crate::fonts::probe_pixels_per_point();
-    let key = scale.to_bits();
-    if let Ok(cache) = CACHE.lock() {
-        if let Some(found) = cache.iter().find(|e| e.0 == key) {
-            return found.1;
-        }
-    }
-    let size = measured_window_size_in(crate::fonts::context_at(scale));
-    if let Ok(mut cache) = CACHE.lock() {
-        cache.push((key, size));
-    }
-    size
+    CACHE.get_or_measure(scale, (), || {
+        measured_window_size_in(crate::fonts::context_at(scale))
+    })
 }
 
 /// [`measured_window_size`] in `ctx`: the panel's content plus the window's own central
