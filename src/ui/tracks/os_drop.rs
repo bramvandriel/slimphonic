@@ -1,5 +1,6 @@
-//! Audio and MIDI files dragged in from the OS file manager onto the main window. X11 gives
-//! no pointer position, so a drop lands on the selected track, or on a new one when none fits.
+//! Files dragged in from the OS file manager onto the main window. X11 gives no pointer
+//! position, so an audio or MIDI file lands on the selected track, or on a new one when none
+//! fits; a kit file makes a Drum Kit track, a project folder opens.
 
 use super::NewTrackDrop;
 use crate::file_kind::FileKind;
@@ -22,6 +23,13 @@ impl SlimphonicApp {
             self.open_dropped_project(&files, at);
             return;
         }
+        // A kit makes a Drum Kit track of its own, one undo step each, ahead of the files that
+        // land on the focus track.
+        let (kits, files): (Vec<PathBuf>, Vec<PathBuf>) =
+            files.into_iter().partition(|p| FileKind::Kit.is(p));
+        for kit in &kits {
+            self.add_drum_kit_track_with_kit(kit);
+        }
         let mark = self.undo_mark();
         // A frozen track takes no new clip: the drop goes to a new track instead.
         let focus = self
@@ -42,7 +50,7 @@ impl SlimphonicApp {
             let mut land = |app: &mut Self| match FileKind::of(&path) {
                 FileKind::Audio => app.land_dropped_audio(&path, start, &mut audio_at),
                 FileKind::Midi => app.land_dropped_midi(&path, start, &mut midi_at),
-                // The Tracks pane takes no kit: it is skipped as any other file.
+                // Kits were made into tracks above; a project was acted on first.
                 FileKind::Kit | FileKind::Project | FileKind::Other => skipped.push(
                     path.file_name()
                         .unwrap_or_default()

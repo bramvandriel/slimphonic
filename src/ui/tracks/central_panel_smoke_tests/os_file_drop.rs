@@ -107,20 +107,70 @@ fn a_dropped_txt_is_refused_with_a_line() {
     assert!(app.tracks[idx].sample_instances.is_empty());
 }
 
+/// A folder of the test's own, removed when the test ends.
+struct TempFolder(PathBuf);
+
+impl TempFolder {
+    fn new(tag: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("slimphonic_os_drop_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
-fn a_dropped_kit_is_refused_with_a_line_as_any_other_file() {
-    let path = std::env::temp_dir().join("slimphonic_os_drop_Kit.SFZ");
+fn a_dropped_kit_makes_a_drum_kit_track_with_its_pads_as_one_undo_step() {
+    let dir = TempFolder::new("kit");
+    wav_writer::write_wav_f32(&dir.0.join("hat.wav"), 1, 48_000, &[0.5; 480]).unwrap();
+    let kit = dir.0.join("Full_Kit.SFZ");
+    std::fs::write(&kit, "<region> sample=hat.wav key=42\n").unwrap();
     let mut app = app();
-    let idx = app.add_track(InstrumentKind::Sample);
-    app.focus_track(idx);
-    let undo_depth = app.undo.undo_stack.len();
-    drop_files(&mut app, &[&path]);
-    assert_eq!(
-        app.status.text(),
-        Some("slimphonic_os_drop_Kit.SFZ: not an audio or MIDI file")
+    let steps = app.undo_mark();
+    drop_files(&mut app, &[&kit]);
+    assert_eq!(app.tracks.len(), 1, "a Drum Kit track");
+    let loaded = app.tracks[0]
+        .track
+        .with_clap_main_thread(|m| m.drum_pad_path(0));
+    assert!(
+        loaded.flatten().is_some_and(|p| p.ends_with("hat.wav")),
+        "its pad loaded"
     );
-    assert_eq!(app.undo.undo_stack.len(), undo_depth);
-    assert!(app.tracks[idx].sample_instances.is_empty());
+    assert!(app.made_step_since(steps));
+    let line = app.status.text().unwrap_or_default().to_string();
+    assert!(
+        line.starts_with(&format!(
+            "New track {} with the kit Full_Kit.SFZ: Loaded 1 pad(s)",
+            app.tracks[0].name
+        )),
+        "{line}"
+    );
+    app.undo();
+    assert!(
+        app.tracks.is_empty(),
+        "one undo takes the track and the kit away"
+    );
+}
+
+#[test]
+fn a_dropped_kit_that_does_not_load_leaves_no_track_and_no_step() {
+    let dir = TempFolder::new("broken");
+    let kit = dir.0.join("Kit.sfz");
+    std::fs::write(&kit, "<region> sample=missing.wav key=42\n").unwrap();
+    let mut app = app();
+    let steps = app.undo_mark();
+    drop_files(&mut app, &[&kit]);
+    assert!(app.tracks.is_empty());
+    assert!(!app.made_step_since(steps));
+    let line = app.status.text().unwrap_or_default().to_string();
+    assert!(line.starts_with("Kit.sfz was not imported: "), "{line}");
 }
 
 #[test]

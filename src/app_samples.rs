@@ -745,6 +745,41 @@ impl SlimphonicApp {
         loaded
     }
 
+    /// A kit file dropped on the Tracks pane: a new Drum Kit track with the kit imported
+    /// (`drumkit_ui::import_kit`, as Browse for a Drum Kit does), one undo step. A kit that
+    /// does not load takes the track away again, leaving the reason on the Status bar; one
+    /// that does names the track and the kit. Whether it loaded.
+    pub(crate) fn add_drum_kit_track_with_kit(&mut self, path: &std::path::Path) -> bool {
+        let mark = self.undo_mark();
+        let source = crate::plugin_source::PluginSource::clap(
+            &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
+            crate::BUNDLED_DRUMKIT_ID,
+        );
+        let made = self.as_one_undo_step(|app| {
+            let (idx, loaded) = app.add_plugin_track(&source, "Drum Kit");
+            if !loaded {
+                return Err("the Drum Kit did not load".to_string());
+            }
+            let kit = app.tracks[idx].track.clone();
+            crate::ui::drumkit_ui::import_kit(&kit, path)
+                .map(|said| (app.tracks[idx].name.clone(), said))
+        });
+        let file = crate::plugin_file_drop::file_name(path);
+        match made {
+            Ok((track, said)) => {
+                self.status
+                    .info(format!("New track {track} with the kit {file}: {said}"));
+                true
+            }
+            Err(reason) => {
+                self.retract_to(mark);
+                self.status
+                    .warn(format!("{file} was not imported: {reason}"));
+                false
+            }
+        }
+    }
+
     /// A Sampler the user just created starts from the Slicer method and knobs last set in any
     /// Sampler (B16); its Mode stays the plugin's default, Playback. No undo step of its own:
     /// it is part of the creation.

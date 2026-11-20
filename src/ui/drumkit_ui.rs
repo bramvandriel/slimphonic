@@ -260,10 +260,16 @@ fn kit_files(dir: &Path) -> Vec<PathBuf> {
 /// a genuinely unexpected panic while parsing/loading becomes a clean
 /// status message instead of taking the process down.
 fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) -> String {
-    match crate::load_safety::load_guarded(|| Ok(import_kit_from_dir_impl(track, picked))) {
-        Ok(msg) => msg,
-        Err(e) => e,
-    }
+    import_kit(track, picked).unwrap_or_else(|e| e)
+}
+
+/// `import_kit_from_dir` telling whether the kit loaded: `Err` when no pad did (no `.sfz`,
+/// unreadable, every sample missing), so a caller that made a track for it can take it back.
+pub(crate) fn import_kit(
+    track: &Arc<crate::audio::TrackHandle>,
+    picked: &Path,
+) -> Result<String, String> {
+    crate::load_safety::load_guarded(|| import_kit_from_dir_impl(track, picked))
 }
 
 /// Applies files dropped from the file manager on a Drum Kit or Groovebox window, the one
@@ -351,9 +357,12 @@ pub(crate) fn drop_files_on_pads(
     lines.join(" ")
 }
 
-fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Path) -> String {
+fn import_kit_from_dir_impl(
+    track: &Arc<crate::audio::TrackHandle>,
+    picked: &Path,
+) -> Result<String, String> {
     let Some(dir) = picked.parent() else {
-        return "Couldn't resolve that file's own folder.".to_string();
+        return Err("Couldn't resolve that file's own folder.".to_string());
     };
     let files = kit_files(dir);
     let sfz_files: Vec<&PathBuf> = files
@@ -372,7 +381,7 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
     let idf_path = files.iter().find(|p| has_extension(p, &["idf"])).cloned();
 
     let Some(sfz_path) = sfz_path else {
-        return "No .sfz file found in that folder — nothing to import.".to_string();
+        return Err("No .sfz file found in that folder — nothing to import.".to_string());
     };
     let mut warnings = LoadWarnings::default();
 
@@ -389,7 +398,7 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
     let instrument = match sfz::parse_file(&sfz_path) {
         Ok(instrument) => instrument,
         Err(e) => {
-            return format!("Couldn't read {}: {e}", sfz_path.display());
+            return Err(format!("Couldn't read {}: {e}", sfz_path.display()));
         }
     };
     let kit = sfz_import::kit_pads(&instrument, dir);
@@ -502,9 +511,14 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
         "Loaded {loaded} pad(s), {loaded_layers} layer(s) from {}{banked_note}{idf_note}",
         sfz_path.file_name().unwrap_or_default().to_string_lossy()
     );
-    warnings
+    let message = warnings
         .into_status_message(&base)
-        .unwrap_or_else(|| format!("{base}."))
+        .unwrap_or_else(|| format!("{base}."));
+    if loaded == 0 {
+        Err(message)
+    } else {
+        Ok(message)
+    }
 }
 
 #[cfg(test)]
