@@ -427,10 +427,13 @@ pub(crate) struct DrawnRows {
 
 /// What the Generic tab's head decided this frame, applied by the caller after the frame
 /// (it needs `&mut self` beyond the borrowed track or slot).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GenericHeadActions {
     /// "Reload plugin" was clicked.
     pub reload: bool,
+    /// The file picked through "Load preset file...", to be handed to the plugin as a dropped
+    /// file is.
+    pub preset_file: Option<PathBuf>,
     /// The sleep checkbox's new state, if it was toggled.
     pub may_sleep: Option<bool>,
     /// The "Keep on one core" checkbox's new state, if it was toggled.
@@ -691,6 +694,9 @@ pub(super) fn draw_generic_panel(
             {
                 head.reload = true;
             }
+            if facts.loads_files {
+                head.preset_file = load_preset_file_pill(ui);
+            }
             if let Some((track, held)) = test_note {
                 test_note_button(ui, track, held);
             }
@@ -759,6 +765,43 @@ pub(super) fn draw_generic_panel(
         drawn
     })
     .inner
+}
+
+/// The Generic tab's "Load preset file..." pill and the file browser it opens (the Sampler's
+/// Browse dialog, `BrowseDialog`); the file picked this frame, if any. Every file is listed:
+/// the plugin's own check, through the same path a dropped file takes, says whether it opens
+/// it.
+fn load_preset_file_pill(ui: &mut egui::Ui) -> Option<PathBuf> {
+    let dialog = super::super::widgets::BrowseDialog::new(ui, "load_preset_file");
+    let label = format!("Load preset file{}", super::super::icons::ELLIPSIS);
+    if super::super::widgets::pill_button(ui, &label)
+        .on_hover_text("Pick a preset file for the plugin, the same as dropping it on this window")
+        .clicked()
+    {
+        dialog.toggle(ui);
+    }
+    // Salted with the pill's own id: an instrument's and an effect's windows can each have one open.
+    let viewport_id = egui::ViewportId::from_hash_of(("load_preset_file", ui.id()));
+    let dir_id = ui.id().with("load_preset_file_dir");
+    dialog.show(ui, viewport_id, "Load preset file", |ui| {
+        let mut dir = ui
+            .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
+            .unwrap_or_else(super::super::file_browser::default_sample_browse_dir);
+        let picked = super::super::file_browser::draw_file_picker(
+            ui,
+            &mut dir,
+            "load_preset_file_scroll",
+            &[],
+            |_: &Path| true,
+            super::super::icons::INSTRUMENT,
+            "Nothing here.",
+            false,
+            false,
+            &mut None,
+        );
+        ui.memory_mut(|m| m.data.insert_temp(dir_id, dir));
+        picked
+    })
 }
 
 /// The Generic tab's "Keep on one core" checkbox and the built-in verdict under it; the

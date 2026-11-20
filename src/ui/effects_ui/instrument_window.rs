@@ -290,6 +290,12 @@ fn draw_instrument_window(
         }))
         .with_sandboxed(slot.handle().and_then(|h| {
             crate::app_tracks::sandbox_row_of(&h.source, track.track.instrument_sandboxed())
+        }))
+        .with_file_loading(slot.handle().is_some_and(|h| {
+            crate::app_tracks::file_loading_row_of(
+                &h.source,
+                track.track.with_native_gui_mut(|g| g.loads_files()) == Some(true),
+            )
         }));
     let test_note_held = &mut track.view.test_note_held;
     let sending_to_kit = track.view.kit_send.is_some();

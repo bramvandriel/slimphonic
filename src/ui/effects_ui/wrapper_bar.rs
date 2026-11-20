@@ -545,7 +545,7 @@ impl SlimphonicApp {
         bar: WrapperBarOutcome,
     ) -> bool {
         self.computer_keys.keyboard_feed.absorb(bar.keys);
-        let heads = bar.head_actions;
+        let mut heads = bar.head_actions;
         let picked = bar.gui_scale_picked.is_some()
             || bar.keys_to_plugin_picked.is_some()
             || heads.may_sleep.is_some()
@@ -592,7 +592,10 @@ impl SlimphonicApp {
         if let Some(action) = bar.missing_action {
             self.apply_missing_action(target.missing(), action);
         }
-        if !bar.dropped_files.is_empty() {
+        // A file picked in "Load preset file..." goes the way a dropped one does.
+        let mut files = bar.dropped_files;
+        files.extend(heads.preset_file.take());
+        if !files.is_empty() {
             let window = match target {
                 WindowTarget::Instrument(id) => {
                     crate::plugin_file_drop::DropWindow::Instrument(*id)
@@ -601,7 +604,7 @@ impl SlimphonicApp {
                     crate::plugin_file_drop::DropWindow::Effect(slot.clone())
                 }
             };
-            self.drop_files_on_plugin_window(window, bar.dropped_files);
+            self.drop_files_on_plugin_window(window, files);
         }
         bar.space_toggled
     }

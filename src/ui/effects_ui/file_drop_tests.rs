@@ -444,6 +444,128 @@ fn a_vstpreset_dropped_on_a_vst3_effect_loads_with_one_undo_step() {
     });
 }
 
+/// Every text drawn this frame, windows included (a headless viewport draws in the root's pass).
+fn drawn_texts(out: &egui::FullOutput) -> Vec<String> {
+    let mut texts = Vec::new();
+    for s in &out.shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                texts.push(t.galley.text().to_string());
+            }
+        });
+    }
+    texts
+}
+
+fn load_preset_file_label() -> String {
+    format!("Load preset file{}", crate::ui::icons::ELLIPSIS)
+}
+
+/// "Load preset file..." is on the Generic tab of a third-party plugin that loads files, and
+/// of no other: not a plugin that loads none, not one of ours.
+#[test]
+fn the_generic_tab_offers_load_preset_file_only_to_a_third_party_plugin_that_loads_files() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = window_ctx();
+        let label = load_preset_file_label();
+        for (loads, offered) in [(true, true), (false, false)] {
+            let mut app = instrument_app_with(fake(loads), crate::WrapperTab::Generic);
+            let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw_instruments);
+            assert_eq!(
+                drawn_texts(&out).contains(&label),
+                offered,
+                "instrument {loads}"
+            );
+            let mut app = effect_app_with(fake(loads), crate::WrapperTab::Generic);
+            let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw_effects);
+            assert_eq!(
+                drawn_texts(&out).contains(&label),
+                offered,
+                "effect {loads}"
+            );
+        }
+        let bundled = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+        let source = crate::plugin_source::PluginSource::clap(&bundled, crate::BUNDLED_DRUMKIT_ID);
+        assert!(
+            !crate::app_tracks::file_loading_row_of(&source, true),
+            "ours have a bar"
+        );
+        let third_party = crate::plugin_source::PluginSource::clap(
+            Path::new("/nowhere/fake.clap"),
+            "com.example.fake",
+        );
+        assert!(crate::app_tracks::file_loading_row_of(&third_party, true));
+        assert!(!crate::app_tracks::file_loading_row_of(&third_party, false));
+    });
+}
+
+/// A file chosen through "Load preset file..." (its outcome driven directly: no dialog opens)
+/// is handed to the plugin the way a dropped one is: the same check, line and one undo step,
+/// for an instrument's window and an effect's.
+#[test]
+fn a_file_chosen_in_load_preset_file_loads_through_the_drop_path_with_one_undo_step() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = window_ctx();
+        let dir = TempDir::new("chosen");
+        let bright = dir.file("Bright.fxp", FAKE_PRESET);
+        let kit = dir.file("Kit.sfz", FAKE_PRESET);
+        let chosen = |file: &Path| WrapperBarOutcome {
+            head_actions: GenericHeadActions {
+                preset_file: Some(file.to_path_buf()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let state = fake(true);
+        let mut app = instrument_app_with(state.clone(), crate::WrapperTab::Generic);
+        // The window's first frame binds its undo to the plugin's controls.
+        run_frames(&ctx, &mut app, &[vec![]], draw_instruments);
+        let target = WindowTarget::Instrument(app.tracks[0].id);
+        let pushed = app.tracks[0].view.param_undo.pushed();
+        app.apply_wrapper_bar(&ctx, &target, chosen(&bright));
+        run_frames(&ctx, &mut app, &[vec![]], draw_instruments);
+        assert_eq!(
+            notice(&app),
+            (Severity::Info, "Loaded Bright.fxp into Fake.".to_string())
+        );
+        assert_eq!(state.preset.load(Ordering::Relaxed), 7);
+        app.apply_wrapper_bar(&ctx, &target, chosen(&kit));
+        assert_eq!(
+            notice(&app),
+            (
+                Severity::Warn,
+                "Fake did not take Kit.sfz: it opens .fxp files.".to_string()
+            )
+        );
+        assert_eq!(state.preset.load(Ordering::Relaxed), 7, "not offered");
+        let track = &mut app.tracks[0];
+        assert_eq!(track.view.param_undo.pushed(), pushed + 1, "one undo step");
+        let controls = track.slot.handle().unwrap().controls.clone();
+        let host = InstrumentPresetHost::new(&track.track, None, &ctx);
+        assert!(track.view.param_undo.undo(&controls, Some(&host)));
+        assert_eq!(state.preset.load(Ordering::Relaxed), 0, "the state before");
+
+        let state = fake(true);
+        let mut app = effect_app_with(state.clone(), crate::WrapperTab::Generic);
+        run_frames(&ctx, &mut app, &[vec![]], draw_effects);
+        let slot = open_effect(&app);
+        let bus = app
+            .tracks
+            .iter()
+            .find(|t| !t.track.effects.snapshot().is_empty());
+        let chain = crate::EffectChainId::Track(bus.expect("the bus").id);
+        let target = WindowTarget::Effect(chain, slot.clone());
+        app.apply_wrapper_bar(&ctx, &target, chosen(&bright));
+        run_frames(&ctx, &mut app, &[vec![]], draw_effects);
+        assert_eq!(state.preset.load(Ordering::Relaxed), 7);
+        let mut undo = slot.param_undo.lock_ignore_poison();
+        assert_eq!(undo.pushed(), 1, "one undo step");
+        assert!(undo.undo(&slot.controls, Some(&EffectStateAccess(&slot))));
+        assert_eq!(state.preset.load(Ordering::Relaxed), 0);
+    });
+}
+
 /// A folder of the test's own, removed when it ends.
 struct TempDir(PathBuf);
 

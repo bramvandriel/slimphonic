@@ -493,7 +493,10 @@ impl SlimphonicApp {
                         .with_sandboxed(crate::app_tracks::sandbox_row_of(
                             &slot.source,
                             slot.sandboxed(),
-                        )),
+                        ))
+                        .with_file_loading(
+                            crate::app_tracks::file_loading_row_of(&slot.source, slot.loads_files),
+                        ),
                         slot.source
                             .key()
                             .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
@@ -543,6 +546,10 @@ impl SlimphonicApp {
                     .with_sandboxed(crate::app_tracks::sandbox_row_of(
                         &slot.source,
                         slot.sandboxed(),
+                    ))
+                    .with_file_loading(crate::app_tracks::file_loading_row_of(
+                        &slot.source,
+                        slot.loads_files,
                     )),
                     slot.source
                         .key()

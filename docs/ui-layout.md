@@ -487,6 +487,12 @@ conversation, not ad hoc descriptions like "the left panel":
   reader's reason, `vst3_host/preset_file.rs`); a plugin without `clap.preset-load` gives "P did not take X, a kit file (.sfz, .idf): it has no way
   to load a dropped file; use its own open or import." (the kind and its extensions from
   `FileKind::described`).
+  The Generic tab of a third-party plugin that loads files (`PluginFacts::loads_files`, from
+  `app_tracks::file_loading_row_of`; never a bundled plugin, whose panel has a preset bar) has a
+  "Load preset file..." pill beside "Reload plugin": it opens the file browser dialog the Sampler's
+  Browse uses (`BrowseDialog`, every file listed) and hands the chosen file to
+  `drop_files_on_plugin_window` through `GenericHeadActions::preset_file`, so the check, the
+  Status line and the undo step are a dropped file's.
   Several files go in order, one notice for all at its most severe. The Drum Kit's and the
   Groovebox's pads take their own drops (`drumkit_ui::DragState`); a kit file dropped on the Drum
   Kit's panel imports the kit as "Browse for a Drum Kit" does.

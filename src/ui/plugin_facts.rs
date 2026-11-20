@@ -36,6 +36,9 @@ pub(crate) struct PluginFacts {
     /// The Generic tab's "Crash protection (sandbox)": whether this instance runs in a host
     /// child; `None` hides the row (bundled and LADSPA plugins).
     pub sandboxed: Option<bool>,
+    /// The Generic tab's "Load preset file...": the plugin takes a file handed to it, and is
+    /// not one of ours (which have a preset bar); the wrapper fills it.
+    pub loads_files: bool,
     /// The Web catalogue entry that lists this plugin, for a missing plugin's Install.
     pub catalogue_id: Option<String>,
 }
@@ -100,6 +103,7 @@ pub(crate) fn plugin_facts(
         host_calls: None,
         one_core: None,
         sandboxed: None,
+        loads_files: false,
         catalogue_id: entry.map(|e| e.catalog_id.clone()),
     }
 }
@@ -154,6 +158,12 @@ impl PluginFacts {
     /// These facts with whether the plugin runs in a host child.
     pub(crate) fn with_sandboxed(mut self, sandboxed: Option<bool>) -> Self {
         self.sandboxed = sandboxed;
+        self
+    }
+
+    /// These facts with whether the Generic tab offers "Load preset file...".
+    pub(crate) fn with_file_loading(mut self, loads_files: bool) -> Self {
+        self.loads_files = loads_files;
         self
     }
 

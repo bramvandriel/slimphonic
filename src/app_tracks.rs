@@ -205,6 +205,12 @@ pub(crate) fn sandbox_row_of(source: &PluginSource, running: bool) -> Option<boo
     (!crate::clap_host::is_bundled_plugin_path(source.path())).then_some(running)
 }
 
+/// Whether `source`'s Generic tab offers "Load preset file...": a plugin that takes a file
+/// handed to it (`loads_files`) and is not bundled, whose own panel has a preset bar.
+pub(crate) fn file_loading_row_of(source: &PluginSource, loads_files: bool) -> bool {
+    loads_files && !crate::clap_host::is_bundled_plugin_path(source.path())
+}
+
 /// Whether `source` must stay on the callback thread.
 fn is_kept_on_one_core(
     source: &PluginSource,
