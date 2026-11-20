@@ -31,14 +31,13 @@ use super::widgets::{
     adsr_indices, button_pill, compute_waveform_peaks_rms_with, compute_waveform_peaks_with,
     control_choice_pill, control_drag_value, control_pills, db_format, drag_gesture_edge,
     draw_adsr_knob_cluster, dropdown, envelope_curve_overlay_ui, envelope_curve_points,
-    inactive_look, knob_column, knob_ui_face, label_knob_row_width, label_knob_row_with,
+    inactive_look, knob_column, label_knob_row_width, label_knob_row_with,
     labeled_knob_control_sized, percent_of_control, piano_strip, pill_width_for, pill_width_tight,
     push_to_floor, stretch_last, text_width, titled_pane, titled_pane_with_switch, toggle_pill,
-    value_gesture_edge, waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui,
-    waveform_rms_ui, waveform_scrollbar, widget_state_scope, widget_state_scope_why, AdsrLabels,
-    BrowseDialog, DropdownOpts, IntKnob, KnobFace, KnobFormat, KnobSize, MarkerBand, PillSpec,
-    WaveView, WidgetState, ADSR_KNOB_SPACING, FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
-    STEP_FORMAT,
+    waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui, waveform_rms_ui,
+    waveform_scrollbar, widget_state_scope, widget_state_scope_why, AdsrLabels, BrowseDialog,
+    DropdownOpts, IntKnob, KnobFormat, KnobSize, MarkerBand, PillSpec, ValueKnob, WaveView,
+    WidgetState, ADSR_KNOB_SPACING, FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 

@@ -254,3 +254,64 @@ fn the_master_volume_knob_bus_trim_and_lfo_fade_knobs_offer_no_link() {
         .rect
     }));
 }
+
+fn value_knob() -> ValueKnob<'static> {
+    ValueKnob {
+        id: egui::Id::new("gain"),
+        range: (0.0, 1.0),
+        default: 0.5,
+        format: RAW,
+        hover: "",
+        accent: egui::Color32::RED,
+        size: KnobSize::M,
+        value_in_centre: false,
+        label: None,
+    }
+}
+
+#[test]
+fn a_value_knob_wheel_run_is_one_undo_step_and_offers_no_link() {
+    let knob = value_knob();
+    assert!(!offers_link(|ui| knob.show(ui, 0.5).1));
+
+    let ctx = crate::fonts::context();
+    let mut value = 0.5;
+    let mut edges = Vec::new();
+    let mut frame = |time: f64, events: Vec<egui::Event>, value: &mut f32| {
+        let input = egui::RawInput {
+            time: Some(time),
+            screen_rect: screen(),
+            events,
+            ..Default::default()
+        };
+        let mut rect = egui::Rect::NOTHING;
+        let mut edit = None;
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                (edit, rect) = knob.show(ui, *value);
+            });
+        });
+        if let Some((new, edge)) = edit {
+            *value = new;
+            edges.push(edge);
+        }
+        rect
+    };
+    let pos = frame(0.0, vec![], &mut value).center();
+    frame(0.01, vec![egui::Event::PointerMoved(pos)], &mut value);
+    let notch = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        phase: egui::TouchPhase::Move,
+        delta: egui::vec2(0.0, -20.0),
+        modifiers: egui::Modifiers::NONE,
+    };
+    for n in 0..4 {
+        frame(0.1 + 0.1 * f64::from(n), vec![notch.clone()], &mut value);
+    }
+    assert!(edges.len() >= 2, "{edges:?}");
+    assert_eq!(edges[0], GestureEdge::Begin);
+    assert!(
+        edges[1..].iter().all(|e| *e == GestureEdge::Continue),
+        "{edges:?}"
+    );
+}

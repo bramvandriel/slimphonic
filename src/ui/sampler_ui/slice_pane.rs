@@ -819,18 +819,19 @@ fn method_controls(
         }
         SliceMethod::Onsets => on_floor(ui, p, |ui, floor_salt, _| {
             ui.horizontal(|ui| {
-                let sensitivity = value_knob(
+                let sensitivity = slice_knob(
                     ui,
                     egui::Id::new((salt, floor_salt, "slice_sensitivity")),
                     SENSITIVITY_LABEL,
-                    knobs.sensitivity,
-                    0.0..=1.0,
+                    "Sensitivity: how many of the hits found become slices, strongest first",
+                    (0.0, 1.0),
                     SliceKnobs::DEFAULT.sensitivity,
                     KnobFormat::Percent {
                         hundred_percent_at: 1.0,
                     },
-                    "Sensitivity: how many of the hits found become slices, strongest first",
-                );
+                )
+                .show(ui, knobs.sensitivity)
+                .0;
                 if let Some((sensitivity, gesture)) = sensitivity {
                     let knobs = SliceKnobs {
                         sensitivity,
@@ -838,19 +839,23 @@ fn method_controls(
                     };
                     push(out, SliceEdit::Knobs(knobs), gesture);
                 }
-                let min_length = value_knob(
+                let min_length = slice_knob(
                     ui,
                     egui::Id::new((salt, floor_salt, "slice_min_length")),
                     MIN_LENGTH_LABEL,
-                    knobs.min_length_ms,
-                    sample_asset::MIN_LENGTH_MS_RANGE,
+                    "Min length: of two hits closer than this, the weaker is no slice",
+                    (
+                        *sample_asset::MIN_LENGTH_MS_RANGE.start(),
+                        *sample_asset::MIN_LENGTH_MS_RANGE.end(),
+                    ),
                     SliceKnobs::DEFAULT.min_length_ms,
                     KnobFormat::LogRaw {
                         decimals: 0,
                         suffix: " ms",
                     },
-                    "Min length: of two hits closer than this, the weaker is no slice",
-                );
+                )
+                .show(ui, knobs.min_length_ms)
+                .0;
                 if let Some((min_length_ms, gesture)) = min_length {
                     let knobs = SliceKnobs {
                         min_length_ms,
@@ -864,41 +869,27 @@ fn method_controls(
     }
 }
 
-/// A labelled knob over a table value (no param): the new value and its undo edge.
-#[allow(clippy::too_many_arguments)]
-fn value_knob(
-    ui: &mut egui::Ui,
+/// A labelled knob over a table value (no param), in the pane's size and accent.
+fn slice_knob<'a>(
+    ui: &egui::Ui,
     id: egui::Id,
-    label: &str,
-    value: f32,
-    range: std::ops::RangeInclusive<f32>,
+    label: &'a str,
+    hover: &'a str,
+    range: (f32, f32),
     default: f32,
     format: KnobFormat,
-    hover: &str,
-) -> Option<(f32, GestureEdge)> {
-    let width = knob_width(ui, label, SLICE_KNOB);
-    knob_column(ui, label, width, |ui| {
-        let mut edited = value;
-        let face = KnobFace {
-            fill: Some(egui::Color32::BLACK),
-            ring_accent: Some(ui.visuals().selection.bg_fill),
-            ..KnobFace::default()
-        };
-        let response = knob_ui_face(
-            ui,
-            id,
-            &mut edited,
-            *range.start(),
-            *range.end(),
-            SLICE_KNOB,
-            default,
-            format,
-            face,
-        )
-        .on_hover_text(hover);
-        let changed = edited != value;
-        value_gesture_edge(ui, id, &response, changed).map(|gesture| (edited, gesture))
-    })
+) -> ValueKnob<'a> {
+    ValueKnob {
+        id,
+        range,
+        default,
+        format,
+        hover,
+        accent: ui.visuals().selection.bg_fill,
+        size: SLICE_KNOB,
+        value_in_centre: false,
+        label: Some((label, knob_width(ui, label, SLICE_KNOB))),
+    }
 }
 
 /// The Beats grid; an entry that would cut more than 64 slices from this sample is inactive.
@@ -984,19 +975,23 @@ fn slice_pane(
             });
             on_floor(ui, p, |ui, floor_salt, _| {
                 ui.horizontal(|ui| {
-                    let gain = value_knob(
+                    let gain = slice_knob(
                         ui,
                         egui::Id::new((p.salt, floor_salt, "slice_gain")),
                         GAIN_LABEL,
-                        gain,
-                        sample_asset::SLICE_GAIN_DB_RANGE,
+                        "Gain: this slice's level",
+                        (
+                            *sample_asset::SLICE_GAIN_DB_RANGE.start(),
+                            *sample_asset::SLICE_GAIN_DB_RANGE.end(),
+                        ),
                         0.0,
                         KnobFormat::Raw {
                             decimals: 1,
                             suffix: " dB",
                         },
-                        "Gain: this slice's level",
-                    );
+                    )
+                    .show(ui, gain)
+                    .0;
                     if let Some(((db, gesture), slice)) = gain.zip(slice) {
                         push(out, SliceEdit::Gain(slice, db), gesture);
                     }

@@ -12,9 +12,9 @@ use crate::midi_performance::{
     VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
 };
 use crate::ui::widgets::{
-    checkbox_ui, dropdown, knob_gesture_edge, knob_ui_face, pill_button, pill_toggle, power_toggle,
-    styled_pane, widget_state_scope, widget_state_scope_why, DropdownOpts, IntKnob, KnobFace,
-    KnobFormat, KnobSize, WidgetState, PANE_LEFT_MARGIN,
+    checkbox_ui, dropdown, pill_button, pill_toggle, power_toggle, styled_pane, widget_state_scope,
+    widget_state_scope_why, DropdownOpts, IntKnob, KnobFormat, KnobSize, ValueKnob, WidgetState,
+    PANE_LEFT_MARGIN,
 };
 use eframe::egui;
 use std::ops::RangeInclusive;
@@ -818,27 +818,23 @@ fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
             .to_string(),
     };
     let switch = section_row(ui, "Velocity", section.enabled, |ui| {
-        let mut range = section.range;
-        let id = ui.id().with("velocity_range");
-        let response = knob_cell(ui, "Range", |ui| {
-            knob_ui_face(
-                ui,
-                id,
-                &mut range,
-                *VELOCITY_RANGE.start(),
-                *VELOCITY_RANGE.end(),
-                KNOB_SIZE,
-                VELOCITY_RANGE_DEFAULT,
-                KnobFormat::Percent {
-                    hundred_percent_at: 1.0,
-                },
-                knob_face(ui),
-            )
-            .on_hover_text(range_hover.as_str())
-        });
+        let range_knob = ValueKnob {
+            id: ui.id().with("velocity_range"),
+            range: (*VELOCITY_RANGE.start(), *VELOCITY_RANGE.end()),
+            default: VELOCITY_RANGE_DEFAULT,
+            format: KnobFormat::Percent {
+                hundred_percent_at: 1.0,
+            },
+            hover: range_hover.as_str(),
+            accent: ui.visuals().selection.bg_fill,
+            size: KNOB_SIZE,
+            value_in_centre: true,
+            label: None,
+        };
+        let (changed, _rect) = knob_cell(ui, "Range", |ui| range_knob.show(ui, section.range));
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), "velocity_range", response.rect);
-        if let Some(edge) = knob_gesture_edge(ui, id, &response) {
+        test_geometry::note(ui.ctx(), "velocity_range", _rect);
+        if let Some((range, edge)) = changed {
             editor.change(edge, |p, _| p.velocity.range = range);
         }
 
@@ -886,16 +882,6 @@ fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.change(GestureEdge::Instant, |p, _| {
             p.velocity.enabled = !section.enabled
         });
-    }
-}
-
-/// The face every knob of the pane wears: the value in the centre, the DAW accent arc.
-fn knob_face(ui: &egui::Ui) -> KnobFace {
-    KnobFace {
-        fill: Some(egui::Color32::BLACK),
-        ring_accent: Some(ui.visuals().selection.bg_fill),
-        value_in_centre: true,
-        ..KnobFace::default()
     }
 }
 

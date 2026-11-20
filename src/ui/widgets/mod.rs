@@ -18,11 +18,11 @@ use crate::InstrumentHandle;
 use dynamics_core::{amount_to_ratio, ratio_to_amount, GainComputer, GainMode};
 
 mod inline_rename;
-mod int_knob;
+mod value_knob;
 pub(crate) use inline_rename::{
     rename_popup_rect, rename_shortcut_pressed, select_all_text, InlineRename, RenameEvent,
 };
-pub(crate) use int_knob::{drag_gesture_edge, IntKnob};
+pub(crate) use value_knob::{drag_gesture_edge, IntKnob, ValueKnob};
 
 mod buttons;
 mod control_widgets;

@@ -17,10 +17,10 @@ use super::timeline::{
     paint_grid_line, TimelineView,
 };
 use super::widgets::{
-    button_pill, drag_gesture_edge, envelope_polyline, knob_column, knob_ui, name_field,
-    nearest_envelope, nested_knob_ui, pill_width_for, pill_width_padded, pill_width_tight,
-    rate_control, tension_after_drag, text_width, titled_pane, undo_redo_request,
-    value_gesture_edge, widget_state_scope, KnobFormat, KnobSize, RateSpec, RateState, WidgetState,
+    button_pill, drag_gesture_edge, envelope_polyline, knob_column, name_field, nearest_envelope,
+    nested_knob_ui, pill_width_for, pill_width_padded, pill_width_tight, rate_control,
+    tension_after_drag, text_width, titled_pane, undo_redo_request, value_gesture_edge,
+    widget_state_scope, IntKnob, KnobFormat, KnobSize, RateSpec, RateState, ValueKnob, WidgetState,
     ENVELOPE_GRAB, NAME_FIELD_WIDTH, PANE_MARGIN,
 };
 use crate::automation::lfo::{
@@ -368,6 +368,7 @@ fn shape_detail_knobs(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32)
             |ui| {
                 if let Some((value, edge)) = float_knob(
                     ui,
+                    None,
                     ed.id("pulse_width"),
                     "Pulse width",
                     ed.working.pulse_width,
@@ -386,6 +387,7 @@ fn shape_detail_knobs(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32)
         widget_state_scope(ui, WidgetState::active_if(shape.has_smooth()), |ui| {
             if let Some((value, edge)) = float_knob(
                 ui,
+                None,
                 ed.id("smooth"),
                 "Smooth",
                 ed.working.smooth,
@@ -400,16 +402,24 @@ fn shape_detail_knobs(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32)
                 ed.change(edge, |l| l.smooth = value);
             }
         });
-        if let Some((value, edge)) = int_knob(
-            ui,
-            ed.id("steps"),
-            "Steps",
-            ed.working.steps as i32,
-            (0, crate::automation::lfo::MAX_STEPS as i32),
-            0,
-            sizes,
-            accent,
-        ) {
+        let (steps, _rect) = knob_column(ui, "Steps", column_width(ui, "Steps", sizes), |ui| {
+            IntKnob {
+                id: ed.id("steps"),
+                min: 0,
+                max: crate::automation::lfo::MAX_STEPS as i32,
+                default: 0,
+                suffix: "",
+                signed: false,
+                hover: "",
+                accent,
+                size: sizes,
+                value_in_centre: false,
+            }
+            .show(ui, ed.working.steps as i32)
+        });
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "Steps".to_string(), _rect);
+        if let Some((value, edge)) = steps {
             ed.change(edge, |l| l.steps = value as u32);
         }
     });
@@ -473,9 +483,9 @@ fn level_pane(
                 let (centre_width, depth_width) = knob_pair_columns(ui);
                 let knobs = centre_width + ui.spacing().item_spacing.x + depth_width;
                 ui.add_space(((ui.available_width() - knobs) / 2.0).max(0.0));
-                if let Some((value, edge)) = float_knob_in(
+                if let Some((value, edge)) = float_knob(
                     ui,
-                    centre_width,
+                    Some(centre_width),
                     ed.id("centre"),
                     "Centre",
                     ed.working.centre,
@@ -487,9 +497,9 @@ fn level_pane(
                 ) {
                     ed.change(edge, |l| l.centre = value);
                 }
-                if let Some((value, edge)) = float_knob_in(
+                if let Some((value, edge)) = float_knob(
                     ui,
-                    depth_width,
+                    Some(depth_width),
                     ed.id("depth"),
                     "Depth",
                     ed.working.depth,
@@ -1165,6 +1175,7 @@ fn rate_pane(
                 widget_state_scope(ui, WidgetState::active_if(!shape.is_random()), |ui| {
                     if let Some((value, edge)) = float_knob(
                         ui,
+                        None,
                         ed.id("phase"),
                         "Phase",
                         ed.working.phase_deg,
@@ -1382,10 +1393,12 @@ fn column_width(ui: &egui::Ui, label: &str, size: KnobSize) -> f32 {
     (text_width(ui, label, egui::TextStyle::Body) + 8.0).max(size.px() + 8.0)
 }
 
-/// A labelled continuous knob: the new value and how it was reached, if it changed.
+/// A labelled continuous knob in a column `width` wide (the label's own when `None`): the new
+/// value and how it was reached, if it changed.
 #[allow(clippy::too_many_arguments)]
 fn float_knob(
     ui: &mut egui::Ui,
+    width: Option<f32>,
     id: egui::Id,
     label: &str,
     value: f32,
@@ -1395,95 +1408,22 @@ fn float_knob(
     size: KnobSize,
     accent: egui::Color32,
 ) -> Option<(f32, GestureEdge)> {
-    let width = column_width(ui, label, size);
-    float_knob_in(
-        ui,
-        width,
+    let width = width.unwrap_or_else(|| column_width(ui, label, size));
+    let (edit, _rect) = ValueKnob {
         id,
-        label,
-        value,
-        (min, max),
+        range: (min, max),
         default,
         format,
-        size,
+        hover: "",
         accent,
-    )
-}
-
-/// [`float_knob`] in a column `width` wide.
-#[allow(clippy::too_many_arguments)]
-fn float_knob_in(
-    ui: &mut egui::Ui,
-    width: f32,
-    id: egui::Id,
-    label: &str,
-    value: f32,
-    (min, max): (f32, f32),
-    default: f32,
-    format: KnobFormat,
-    size: KnobSize,
-    accent: egui::Color32,
-) -> Option<(f32, GestureEdge)> {
-    knob_column(ui, label, width, |ui| {
-        let mut v = value;
-        let response = knob_ui(
-            ui,
-            id,
-            &mut v,
-            min,
-            max,
-            size,
-            default,
-            format,
-            Some(egui::Color32::BLACK),
-            Some(accent),
-        );
-        #[cfg(test)]
-        test_geometry::note(ui.ctx(), label.to_string(), response.rect);
-        value_gesture_edge(ui, id, &response, v != value).map(|edge| (v, edge))
-    })
-}
-
-/// [`float_knob`] for a whole number: the knob's own position stays unrounded in egui
-/// memory while the model gets the rounded value (lesson 4 of `docs/ui-lessons.md`).
-#[allow(clippy::too_many_arguments)]
-fn int_knob(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    label: &str,
-    value: i32,
-    (min, max): (i32, i32),
-    default: i32,
-    size: KnobSize,
-    accent: egui::Color32,
-) -> Option<(i32, GestureEdge)> {
-    knob_column(ui, label, column_width(ui, label, size), |ui| {
-        let raw_id = id.with("raw");
-        let mut raw = ui
-            .memory(|m| m.data.get_temp::<f32>(raw_id))
-            .filter(|r| r.round() as i32 == value)
-            .unwrap_or(value as f32);
-        let response = knob_ui(
-            ui,
-            id,
-            &mut raw,
-            min as f32,
-            max as f32,
-            size,
-            default as f32,
-            KnobFormat::Raw {
-                decimals: 0,
-                suffix: "",
-            },
-            Some(egui::Color32::BLACK),
-            Some(accent),
-        );
-        #[cfg(test)]
-        test_geometry::note(ui.ctx(), label.to_string(), response.rect);
-        ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
-        let new = (raw.round() as i32).clamp(min, max);
-        value_gesture_edge(ui, id, &response, new != value).map(|edge| (new, edge))
-    })
+        size,
+        value_in_centre: false,
+        label: Some((label, width)),
+    }
+    .show(ui, value);
+    #[cfg(test)]
+    test_geometry::note(ui.ctx(), label.to_string(), _rect);
+    edit
 }
 
 /// A seed different from `seed`, from a counter in egui memory so a click makes the same
