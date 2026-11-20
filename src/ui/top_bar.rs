@@ -1728,10 +1728,18 @@ impl SlimphonicApp {
             PickerMode::SaveAs => (format!("Save Into \"{target_name}\""), true, None),
             PickerMode::ExportFolder => (format!("Export Into \"{target_name}\""), true, None),
         };
+        let viewport_id = egui::ViewportId::from_hash_of("folder_picker");
+        let size = egui::vec2(440.0, 400.0);
         let builder = egui::ViewportBuilder::default()
             .with_title(title)
-            .with_inner_size([440.0, 400.0]);
-        let viewport_id = egui::ViewportId::from_hash_of("folder_picker");
+            .with_inner_size(size);
+        let builder = super::window_placement::place_dialog_in_main_window(
+            ctx,
+            builder,
+            viewport_id,
+            size,
+            0.5,
+        );
 
         let mut action: Option<PickerAction> = None;
 

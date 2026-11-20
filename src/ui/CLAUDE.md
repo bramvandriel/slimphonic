@@ -75,7 +75,7 @@ Paths are relative to `src/`.
 | `ui/web_inspector.rs` | The Web catalogue inspector: one entry's details in its own OS window. |
 | `ui/web_tab.rs` | The catalogue rows the plugin tabs' From web section draws (`draw_one`, `from_web_rows`), their state labels and actions, the install question (`draw_download_confirm`, once a frame from `update`: a large download and, for a free closed-source entry, its vendor licence with an "Accept and install" button, remembered per entry and licence URL in `settings.json`); acting only through `WebCatalog` mutators. |
 | `ui/web_tab/licence_tests.rs` | Test-only: the licence question through the row action and the real dialog frames. |
-| `ui/window_placement.rs` | Where an editor window opens: the one placement rule (`window_top_left`, `clamp_on_screen`). |
+| `ui/window_placement.rs` | Where an editor window opens: the one placement rule (`window_top_left`, `clamp_on_screen`); a dialog without an editor key (library dialog, Manage plugins, folder picker) opens inside the main window (`place_dialog_in_main_window`: vertically centred, on a fraction of its width, the library dialog a third in so it covers the Browser). |
 | `ui/wummsgeber_ui.rs` | The Wummsgeber's panel: preset thumbnails strip and the editable cycle view. |
 | `ui/wrapper_overlay.rs` | The plugin wrapper bar's pickers, plugin menu and hover texts in an always-on-top OS window of their own while a native GUI is docked (`BarLayer`), egui's popup and tooltip otherwise. |
 | `fonts.rs` | The app's fonts (DejaVu Sans Condensed, Mono) and text-style sizes; `SMALL_FONT_SIZE` / `small_font()`, the one small-label size (9 pt: "wheel", axis and lane labels, a knob's centre value); the headless measuring context. |

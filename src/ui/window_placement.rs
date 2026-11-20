@@ -7,6 +7,9 @@
 //! spot. A window the user moved reopens where they left it, for this
 //! session only. Either way the whole window is kept on the monitor.
 //!
+//! A dialog that is no editor (`place_dialog_in_main_window`) opens inside the main window,
+//! vertically centred and horizontally centred on a fraction of its width, once per opening.
+//!
 //! All positions are screen coordinates in points, of the window's *outer*
 //! rect (decorations included): that is what `ViewportBuilder::
 //! with_position` sets and `ViewportInfo::outer_rect` reports.
@@ -55,6 +58,52 @@ pub(crate) fn clamp_on_screen(
         .min(monitor.max.y - outer_size.y)
         .max(monitor.min.y);
     egui::pos2(x, y)
+}
+
+/// The top-left of a dialog of outer `size`: centred vertically in the main window `main` and
+/// horizontally on the point `x_fraction` of `main`'s width from its left edge, kept inside
+/// `main` where it fits (a larger one gets `main`'s top-left, so its title bar stays reachable).
+pub(crate) fn dialog_in_main_window(
+    main: egui::Rect,
+    size: egui::Vec2,
+    x_fraction: f32,
+) -> egui::Pos2 {
+    let centre = egui::pos2(main.min.x + main.width() * x_fraction, main.center().y);
+    clamp_on_screen(centre - size / 2.0, size, main)
+}
+
+/// `builder` with the position `dialog_in_main_window` gives a dialog of inner `size`, on the
+/// frames it opens only (it was not drawn the frame before): the dialog stays wherever the
+/// user then drags it. A window manager's own placement stays when the main window's rect is
+/// unknown (headless).
+pub(crate) fn place_dialog_in_main_window(
+    ctx: &egui::Context,
+    builder: egui::ViewportBuilder,
+    viewport: egui::ViewportId,
+    size: egui::Vec2,
+    x_fraction: f32,
+) -> egui::ViewportBuilder {
+    let seen_id = egui::Id::new(("dialog_drawn_at_pass", viewport));
+    let pass = root_pass(ctx);
+    let last = ctx.data(|d| d.get_temp::<u64>(seen_id));
+    ctx.data_mut(|d| d.insert_temp(seen_id, pass));
+    if last.is_some_and(|at| pass.saturating_sub(at) <= 1) {
+        return builder;
+    }
+    let main = ctx.input(|i| {
+        let info = i.raw.viewports.get(&egui::ViewportId::ROOT)?;
+        let decoration = match (info.outer_rect, info.inner_rect) {
+            (Some(o), Some(inner)) => (o.size() - inner.size()).max(egui::Vec2::ZERO),
+            _ => egui::Vec2::ZERO,
+        };
+        Some((info.outer_rect.or(info.inner_rect)?, decoration))
+    });
+    match main {
+        Some((main, decoration)) => {
+            builder.with_position(dialog_in_main_window(main, size + decoration, x_fraction))
+        }
+        None => builder,
+    }
 }
 
 /// The monitor the main window is on. egui reports only its size, so this
@@ -682,6 +731,71 @@ mod tests {
             sent.extend(root_commands(&frame(&ctx, false)));
         }
         assert_eq!(sent, vec![visible]);
+    }
+
+    #[test]
+    fn a_dialog_is_centred_vertically_and_on_the_point_a_third_across() {
+        let main = Rect::from_min_size(pos2(100.0, 50.0), vec2(1200.0, 800.0));
+        let pos = dialog_in_main_window(main, vec2(440.0, 400.0), 1.0 / 3.0);
+        assert_eq!(pos, pos2(100.0 + 400.0 - 220.0, 50.0 + 400.0 - 200.0));
+        let middle = dialog_in_main_window(main, vec2(440.0, 400.0), 0.5);
+        assert_eq!(middle, pos2(100.0 + 600.0 - 220.0, 250.0));
+    }
+
+    #[test]
+    fn a_dialog_stays_inside_the_main_window_where_it_fits() {
+        let main = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0));
+        let size = vec2(440.0, 400.0);
+        assert_eq!(dialog_in_main_window(main, size, 0.0).x, 0.0, "left edge");
+        assert_eq!(
+            dialog_in_main_window(main, size, 1.0).x,
+            560.0,
+            "right edge"
+        );
+        let tall = dialog_in_main_window(main, vec2(300.0, 900.0), 0.5);
+        assert_eq!(
+            tall.y, 0.0,
+            "taller than the window: top-left on the window's"
+        );
+        let wide = dialog_in_main_window(main, vec2(1200.0, 300.0), 0.5);
+        assert_eq!(wide.x, 0.0);
+    }
+
+    #[test]
+    fn a_dialog_is_placed_on_the_frame_it_opens_and_left_alone_while_it_stays_open() {
+        let ctx = egui::Context::default();
+        let vp = egui::ViewportId::from_hash_of("dialog");
+        let placed = |ctx: &egui::Context, with_main: bool| {
+            let mut input = egui::RawInput::default();
+            if with_main {
+                let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+                root.outer_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0)));
+                root.inner_rect = root.outer_rect;
+            }
+            let mut position = None;
+            crate::headless_frame::run_frame(ctx, input, |ui| {
+                let ctx = &ui.ctx().clone();
+                let builder = egui::ViewportBuilder::default();
+                position =
+                    place_dialog_in_main_window(ctx, builder, vp, vec2(440.0, 400.0), 0.5).position;
+            });
+            position
+        };
+        assert_eq!(
+            placed(&ctx, false),
+            None,
+            "no main window rect, no position"
+        );
+        // Not drawn the frame before: opens now.
+        for _ in 0..3 {
+            let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |_| {});
+        }
+        assert_eq!(placed(&ctx, true), Some(pos2(280.0, 150.0)));
+        assert_eq!(placed(&ctx, true), None, "still open: not moved again");
+        for _ in 0..3 {
+            let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |_| {});
+        }
+        assert_eq!(placed(&ctx, true), Some(pos2(280.0, 150.0)), "reopened");
     }
 
     #[test]

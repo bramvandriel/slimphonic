@@ -194,10 +194,19 @@ pub(crate) fn show_window(
     dialog: &mut LibraryDialog,
     libraries: &[(String, PathBuf)],
 ) -> (Vec<LibraryEdit>, bool) {
+    let viewport_id = egui::ViewportId::from_hash_of(id_salt);
+    let size = egui::vec2(440.0, 400.0);
     let builder = egui::ViewportBuilder::default()
         .with_title(title)
-        .with_inner_size([440.0, 400.0]);
-    let viewport_id = egui::ViewportId::from_hash_of(id_salt);
+        .with_inner_size(size);
+    // Over the Browser, the pane that opened it: left of the app's middle.
+    let builder = super::window_placement::place_dialog_in_main_window(
+        ctx,
+        builder,
+        viewport_id,
+        size,
+        1.0 / 3.0,
+    );
     let mut edits = Vec::new();
     let mut close = false;
     ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {

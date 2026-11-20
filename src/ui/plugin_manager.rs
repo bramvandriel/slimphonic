@@ -468,6 +468,8 @@ impl SlimphonicApp {
             .with_min_inner_size(egui::vec2(520.0, 340.0))
             .with_resizable(true);
         let viewport = egui::ViewportId::from_hash_of("plugin_manager");
+        let builder =
+            super::window_placement::place_dialog_in_main_window(ctx, builder, viewport, SIZE, 0.5);
         let mut clicked_item = None;
         let mut clicked_button = None;
         let mut clicks = Clicks::default();
