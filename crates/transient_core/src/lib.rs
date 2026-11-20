@@ -37,4 +37,6 @@ pub const ATTACK_CAP_DB: f32 = 15.0;
 pub const SUSTAIN_CAP_DB: f32 = 24.0;
 
 #[cfg(test)]
+mod detector_tests;
+#[cfg(test)]
 mod tests;

@@ -106,6 +106,12 @@ impl AsymOnePole {
     }
 }
 
+/// The most the fast follower may stand above the slow one. After silence the level before a
+/// hit is the -120 dB floor, so the first hit's rise would be 39 dB against 18 dB for the
+/// hits of a loop and hit the attack cap with distortion; 20 dB leaves every ordinary rise
+/// untouched.
+const MAX_RISE_DB: f32 = 20.0;
+
 /// What one detector hop reports, both in dB and never negative.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Signals {
@@ -171,7 +177,11 @@ impl TransientDetector {
             }
         }
         let f = self.f.process(level_db);
-        let s = self.s.process(level_db);
+        let mut s = self.s.process(level_db);
+        if s < f - MAX_RISE_DB {
+            s = f - MAX_RISE_DB;
+            self.s.snap(s);
+        }
         let t = self.t.process(level_db);
         let h = self.h.process(level_db);
         // Silence and noise floor are not shaped; the weight is smooth so a level crossing
