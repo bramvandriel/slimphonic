@@ -159,6 +159,12 @@ conversation, not ad hoc descriptions like "the left panel":
   (`web_inspector::placement_key`).
 - **Groovebox song pattern in the lane:** a Groovebox with no MIDI draws its pattern from 0 to the song's last bar as a faint clip (`lane_draw::draw_midi_instance`, loop points at every pass), not clickable and not in the model (`app_groovebox_song.rs`).
 - **Groovebox row knobs:** Len writes its number in the knob's centre (`IntKnob::value_in_centre`, the small font, `fonts::SMALL_FONT_SIZE`); Offs and Vel show theirs on hover and drag.
+- **Files dropped on the main window** (`ui/tracks/os_drop.rs`, no position on X11): a folder holding
+  a `project.json`, or a `project.json` itself (`FileKind::Project`), opens that project through File >
+  Open's own path (`request_open_project`, so its question about unsaved work comes first) and
+  nothing else in the drop lands, the rest named as ignored; while a dialog is open, an export or a
+  recording runs, nothing opens and the line says why. Audio and MIDI files land on the focus track
+  at the playhead as one undo step.
 - **Tracks** (`CentralPanel`, `ui/tracks.rs`) — the track list, top to
   bottom, one row per `Track` regardless of `TrackKind` (see the root `CLAUDE.md`, "Core data-model patterns"). Per row, left to right: a gutter holding
   the hierarchy's indentation (`ui/tracks/indent.rs`: one narrow dark

@@ -14,6 +14,14 @@ impl SlimphonicApp {
         if files.is_empty() {
             return;
         }
+        // A project replaces the session: it alone is acted on, the rest named.
+        if let Some(at) = files
+            .iter()
+            .position(|p| FileKind::of_dropped(p) == FileKind::Project)
+        {
+            self.open_dropped_project(&files, at);
+            return;
+        }
         let mark = self.undo_mark();
         // A frozen track takes no new clip: the drop goes to a new track instead.
         let focus = self
@@ -35,7 +43,7 @@ impl SlimphonicApp {
                 FileKind::Audio => app.land_dropped_audio(&path, start, &mut audio_at),
                 FileKind::Midi => app.land_dropped_midi(&path, start, &mut midi_at),
                 // The Tracks pane takes no kit: it is skipped as any other file.
-                FileKind::Kit | FileKind::Other => skipped.push(
+                FileKind::Kit | FileKind::Project | FileKind::Other => skipped.push(
                     path.file_name()
                         .unwrap_or_default()
                         .to_string_lossy()
@@ -51,6 +59,58 @@ impl SlimphonicApp {
                 .warn(format!("{}: not an audio or MIDI file", skipped[0])),
             n => self.status.warn(format!("{n} files skipped")),
         }
+    }
+
+    /// Opens the project a dropped folder or `project.json` names, through File > Open's own
+    /// path (`request_open_project`, which asks about unsaved work first), unless a dialog,
+    /// an export or a recording has the app: then nothing is opened. The other dropped files
+    /// are named as ignored.
+    fn open_dropped_project(&mut self, files: &[PathBuf], at: usize) {
+        let Some(dir) = FileKind::project_folder(&files[at]) else {
+            self.status.warn("That project has no folder to open.");
+            return;
+        };
+        let name = dir.file_name().map_or_else(
+            || dir.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        if let Some(reason) = self.open_blocked_reason() {
+            self.status.warn(format!("Not opening {name}: {reason}."));
+            return;
+        }
+        let ignored: Vec<String> = files
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != at)
+            .map(|(_, p)| crate::plugin_file_drop::file_name(p))
+            .collect();
+        if !ignored.is_empty() {
+            self.status
+                .warn(format!("Opening {name}; ignored: {}.", ignored.join(", ")));
+        }
+        self.request_open_project(dir.to_path_buf());
+    }
+
+    /// Why a project cannot be opened now: a recording or export is running, or a dialog is
+    /// open (its answer would be lost, or would open something else under it).
+    fn open_blocked_reason(&self) -> Option<&'static str> {
+        if self.recording || self.takes.take_running() {
+            return Some("a recording is running");
+        }
+        if self.audio.as_ref().is_some_and(|a| a.is_rendering()) {
+            return Some("an export is running");
+        }
+        let dialogs = &self.dialogs;
+        let asking = self.folder_picker.is_some()
+            || self.export_dialog.is_some()
+            || dialogs.quit_dialog_open
+            || dialogs.new_project_dialog_open
+            || dialogs.open_question.is_some()
+            || dialogs.open_failure.is_some()
+            || dialogs.pending_delete.is_some()
+            || dialogs.pending_feedback_confirm.is_some()
+            || dialogs.revert_open;
+        asking.then_some("a dialog is open")
     }
 
     /// Runs `land` as part of the undo step `mark` was taken before: once a file of a drop has

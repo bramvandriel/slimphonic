@@ -1758,7 +1758,9 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
 - `load_safety.rs` (`LoadWarnings`/`load_guarded`, the two primitives every
   foreign-content load path now uses — see the root `CLAUDE.md`, "Established conventions")
 - `file_kind.rs` (what kind of file a path names before anything opens it: `FileKind::of` is
-  Audio, Midi, Kit or Other by the extension alone, in any case, never reading the file; the
+  Audio, Midi, Kit or Other by the extension alone, in any case, never reading the file (Project
+  too: a file named `project.json`; `of_dropped` also takes a folder holding one, the only look
+  at the disk); the
   Browser's Samples and Clips tabs, the sample and kit pickers, OS file drops and downloaded
   names all ask it, and `FileKind::extensions` lists a kind's extensions for a hint or a
   Status line. Audio's list is `audio_decode::AUDIO_EXTENSIONS`, so it is what decodes. A

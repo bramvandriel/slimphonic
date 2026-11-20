@@ -1,6 +1,8 @@
 //! What kind of file a path names, by its extension: the one answer for the Browser, the
 //! pickers, OS file drops and downloads, and the one list of each kind's extensions. A file
 //! name is foreign text, so only the extension is read: never the file, never an allocation.
+//! A project is told by its name (`project.json`) or, for a dropped folder
+//! (`FileKind::of_dropped`), by that file being in it: the one place that reads the disk.
 
 use std::path::Path;
 
@@ -13,8 +15,13 @@ pub(crate) enum FileKind {
     Midi,
     /// A Drum Kit kit: an `.sfz` (samples) or an `.idf` (pad names).
     Kit,
+    /// A Slimphonic project: its `project.json`, or a folder holding one.
+    Project,
     Other,
 }
+
+/// The file a project folder holds (`project::read`).
+const PROJECT_FILE: &str = "project.json";
 
 const MIDI_EXTENSIONS: &[&str] = &["mid", "midi"];
 const KIT_EXTENSIONS: &[&str] = &["sfz", "idf"];
@@ -24,10 +31,32 @@ impl FileKind {
     const LISTED: [FileKind; 3] = [FileKind::Audio, FileKind::Midi, FileKind::Kit];
 
     pub(crate) fn of(path: &Path) -> FileKind {
+        if path.file_name().is_some_and(|n| n == PROJECT_FILE) {
+            return FileKind::Project;
+        }
         Self::LISTED
             .into_iter()
             .find(|kind| has_extension(path, kind.extensions()))
             .unwrap_or(FileKind::Other)
+    }
+
+    /// `of`, and a folder that holds a `project.json` is a project as well: for what the file
+    /// manager drops, where a project is a folder. Looks only at whether that one file exists.
+    pub(crate) fn of_dropped(path: &Path) -> FileKind {
+        if path.is_dir() && path.join(PROJECT_FILE).is_file() {
+            return FileKind::Project;
+        }
+        Self::of(path)
+    }
+
+    /// The project folder a `Project` path means: the folder itself, or the one holding its
+    /// `project.json`.
+    pub(crate) fn project_folder(path: &Path) -> Option<&Path> {
+        if path.is_dir() {
+            Some(path)
+        } else {
+            path.parent()
+        }
     }
 
     /// Whether `path` is of this kind; as a predicate for a picker's filter.
@@ -35,13 +64,13 @@ impl FileKind {
         Self::of(path) == self
     }
 
-    /// The extensions of this kind, lower case, without the dot (none for `Other`).
+    /// The extensions of this kind, lower case, without the dot (none for `Project` and `Other`).
     pub(crate) fn extensions(self) -> &'static [&'static str] {
         match self {
             FileKind::Audio => audio_decode::AUDIO_EXTENSIONS,
             FileKind::Midi => MIDI_EXTENSIONS,
             FileKind::Kit => KIT_EXTENSIONS,
-            FileKind::Other => &[],
+            FileKind::Project | FileKind::Other => &[],
         }
     }
 
@@ -52,6 +81,7 @@ impl FileKind {
             FileKind::Audio => "an audio file",
             FileKind::Midi => "a MIDI file",
             FileKind::Kit => "a kit file",
+            FileKind::Project => return Some("a project (project.json)".to_string()),
             FileKind::Other => return None,
         };
         let dotted: Vec<String> = self.extensions().iter().map(|e| format!(".{e}")).collect();

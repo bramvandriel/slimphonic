@@ -97,3 +97,34 @@ fn a_kind_is_described_with_the_extensions_of_its_own_table() {
     }
     assert_eq!(FileKind::Other.described(), None);
 }
+
+#[test]
+fn a_project_is_a_file_named_project_json_or_a_folder_holding_one() {
+    let dir = std::env::temp_dir().join(format!("slimphonic_file_kind_{}", std::process::id()));
+    let plain = dir.join("plain");
+    let project = dir.join("song");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("project.json"), "{}").unwrap();
+    assert_eq!(FileKind::of_dropped(&project), FileKind::Project);
+    assert_eq!(
+        FileKind::of_dropped(&project.join("project.json")),
+        FileKind::Project
+    );
+    assert_eq!(
+        FileKind::of(&project.join("project.json")),
+        FileKind::Project
+    );
+    assert_eq!(FileKind::of_dropped(&plain), FileKind::Other);
+    assert_eq!(
+        FileKind::of(&project),
+        FileKind::Other,
+        "of never looks at the disk"
+    );
+    assert_eq!(FileKind::project_folder(&project), Some(project.as_path()));
+    assert_eq!(
+        FileKind::project_folder(&project.join("project.json")),
+        Some(project.as_path())
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

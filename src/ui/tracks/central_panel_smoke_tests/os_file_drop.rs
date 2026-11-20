@@ -199,3 +199,132 @@ fn a_dropped_wav_skips_a_frozen_selected_track_and_makes_a_new_one() {
     assert_eq!(app.tracks[1].sample_instances.len(), 1);
     std::fs::remove_file(&path).ok();
 }
+
+/// A saved project folder holding one track named "Marker", removed when the test ends.
+struct SavedProject(PathBuf);
+
+impl SavedProject {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_os_drop_project_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut saver = app();
+        let idx = saver.add_empty_instrument_track();
+        saver.tracks[idx].name = "Marker".to_string();
+        saver.save_project_as(dir.clone()).expect("saves");
+        saver.remove_session_marker();
+        Self(dir)
+    }
+}
+
+impl Drop for SavedProject {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn track_names(app: &SlimphonicApp) -> Vec<&str> {
+    app.tracks.iter().map(|t| t.name.as_str()).collect()
+}
+
+#[test]
+fn a_dropped_project_folder_and_a_dropped_project_json_each_open_the_project() {
+    crate::settings::with_temp_config_home(|| {
+        let project = SavedProject::new("opens");
+        for dropped in [project.0.clone(), project.0.join("project.json")] {
+            let mut app = app();
+            drop_files(&mut app, &[&dropped]);
+            assert_eq!(track_names(&app), ["Marker"], "{}", dropped.display());
+            app.remove_session_marker();
+        }
+    });
+}
+
+#[test]
+fn a_dropped_project_with_unsaved_work_asks_before_it_opens_anything() {
+    crate::settings::with_temp_config_home(|| {
+        let project = SavedProject::new("asks");
+        let mut app = app();
+        app.add_track(InstrumentKind::Sample);
+        let before: Vec<String> = track_names(&app).iter().map(|n| n.to_string()).collect();
+        drop_files(&mut app, &[&project.0]);
+        assert_eq!(app.dialogs.open_question, Some(project.0.clone()));
+        assert_eq!(
+            track_names(&app),
+            before,
+            "nothing is opened until answered"
+        );
+    });
+}
+
+#[test]
+fn a_project_dropped_among_other_files_opens_and_names_the_rest() {
+    crate::settings::with_temp_config_home(|| {
+        let project = SavedProject::new("rest");
+        let wav = temp_wav("os_drop_beside_project", 44100, 4410);
+        let mut app = app();
+        drop_files(&mut app, &[&wav, &project.0]);
+        assert_eq!(
+            track_names(&app),
+            ["Marker"],
+            "the audio file landed nowhere"
+        );
+        assert_eq!(
+            app.status.text(),
+            Some(
+                format!(
+                    "Opening {}; ignored: {}.",
+                    file_name(&project.0),
+                    file_name(&wav)
+                )
+                .as_str()
+            )
+        );
+        app.remove_session_marker();
+        std::fs::remove_file(&wav).ok();
+    });
+}
+
+#[test]
+fn a_project_is_not_opened_while_recording_or_a_dialog_is_open() {
+    crate::settings::with_temp_config_home(|| {
+        let project = SavedProject::new("blocked");
+        let name = file_name(&project.0);
+        let mut app = app();
+        app.recording = true;
+        drop_files(&mut app, &[&project.0]);
+        assert!(app.tracks.is_empty());
+        assert_eq!(
+            app.status.text(),
+            Some(format!("Not opening {name}: a recording is running.").as_str())
+        );
+        app.recording = false;
+        app.dialogs.quit_dialog_open = true;
+        drop_files(&mut app, &[&project.0]);
+        assert!(app.tracks.is_empty());
+        assert_eq!(
+            app.status.text(),
+            Some(format!("Not opening {name}: a dialog is open.").as_str())
+        );
+    });
+}
+
+#[test]
+fn a_plain_folder_keeps_the_refusal_line() {
+    let dir = std::env::temp_dir().join(format!("slimphonic_os_drop_plain_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = app();
+    drop_files(&mut app, &[&dir]);
+    assert_eq!(
+        app.status.text(),
+        Some(format!("{}: not an audio or MIDI file", file_name(&dir)).as_str())
+    );
+    assert!(app.tracks.is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
+}
