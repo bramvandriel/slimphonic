@@ -613,6 +613,17 @@ impl TrackHandle {
         }
     }
 
+    /// The instrument was replaced or restarted, so it holds nothing and knows no controller
+    /// value: the MIDI effects stage forgets the keys it sent it, every line drops the notes held
+    /// back for it, and the next automation pass re-sends each controller. Atomic requests only.
+    fn forget_instrument_notes(&self) {
+        self.midi_held.request_forget();
+        for line in self.midi_held.delays.lines() {
+            line.request_clear();
+        }
+        self.forget_sent_controllers();
+    }
+
     /// GUI-side: binds (or clears, with `None`) this track's external
     /// input. Dropping the last handle to a capture joins its thread (up
     /// to one blocking read); that last handle always goes on the GUI
@@ -1236,10 +1247,7 @@ impl TrackHandle {
             // Under the lock, so no block sends to the new instrument
             // believing it already has the old one's controller values.
             self.forget_sent_controllers();
-            // Nor any key the MIDI effects stage held on the old one, nor a live key still held
-            // back for it.
-            self.midi_held.request_forget();
-            self.midi_held.delays.hold.line.request_clear();
+            self.forget_instrument_notes();
             std::mem::replace(&mut *guard, instrument)
         };
         *self.readouts.lock_ignore_poison() = facts.readouts;
@@ -1347,13 +1355,12 @@ impl TrackHandle {
     }
 
     /// Stores a finished restart's latency for delay compensation.
-    fn follow_instrument_restart(
+    pub(super) fn follow_instrument_restart(
         &self,
         report: crate::plugin_gui::RestartReport,
     ) -> Option<crate::plugin_gui::RestartReport> {
-        // Restarted, it holds no key the MIDI effects stage sent it.
         if report != crate::plugin_gui::RestartReport::GaveUp {
-            self.midi_held.request_forget();
+            self.forget_instrument_notes();
         }
         let Some((latency, _)) = crate::plugin_host::settled(report) else {
             return Some(report);

@@ -1411,6 +1411,37 @@ fn stop_and_panic_empty_the_held_back_notes_and_nothing_hangs() {
     }
 }
 
+const RESTARTED: crate::plugin_gui::RestartReport = crate::plugin_gui::RestartReport::Restarted {
+    latency: 0,
+    has_sidechain: false,
+};
+
+#[test]
+fn a_restarted_instrument_gets_no_note_held_back_for_it_before_the_restart() {
+    let (track, notes, harness) = holding_back_an_off_and_an_on();
+    track.follow_instrument_restart(RESTARTED);
+    for _ in 0..3 {
+        harness.render_block();
+    }
+    assert!(
+        !heard(&notes).iter().any(|&(key, on, _)| key == 62 && on),
+        "the held-back on never sounds: {:?}",
+        heard(&notes)
+    );
+    assert!(!track.midi_held.delays.is_queued());
+}
+
+#[test]
+fn a_restarted_instrument_gets_its_controllers_again() {
+    let (track, _) = tracked_track(1);
+    track.sent_controllers[7].store(100, Ordering::Relaxed);
+    track.follow_instrument_restart(RESTARTED);
+    assert_eq!(
+        track.sent_controllers[7].load(Ordering::Relaxed),
+        CONTROLLER_UNSENT
+    );
+}
+
 #[test]
 fn a_seek_delivers_the_held_back_offs_and_drops_the_held_back_ons() {
     let (track, notes, harness) = holding_back_an_off_and_an_on();

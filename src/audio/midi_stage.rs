@@ -339,7 +339,7 @@ impl StageDelays {
         }
     }
 
-    fn lines(&self) -> [&NoteDelayLine; 3] {
+    pub(super) fn lines(&self) -> [&NoteDelayLine; 3] {
         [&self.own, &self.bypass, &self.hold.line]
     }
 
