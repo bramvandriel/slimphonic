@@ -46,28 +46,15 @@ struct WindowOutcome {
     /// A claim checked or unchecked in this window's "Claim MIDI" list.
     claim_action: Option<crate::midi::routing::ClaimAction>,
     undo_events: Vec<crate::clap_host::PendingUndoEvent>,
-    space_toggled: bool,
+    /// The bar and window facts both plugin windows report (`apply_wrapper_bar`).
+    bar: WrapperBarOutcome,
     drumkit_drag_resolved: bool,
-    /// Files dropped onto this (non-Drum Kit) editor, from the file manager or the Browser
-    /// (`plugin_file_drop`).
-    dropped_files: Vec<PathBuf>,
     /// A sample picked through the Sampler's "Browse for Sample".
     sampler_browse: Option<PathBuf>,
     /// The Sampler piano strip key the mouse holds this frame.
     sampler_strip_key: Option<u8>,
     /// A preset bar's message for the status bar.
     status: Option<String>,
-    /// The scale pill's pick (`Some(None)`: Auto); the GUI is already destroyed.
-    gui_scale_picked: Option<Option<u16>>,
-    /// The keyboard pill's new state, saved for the plugin after the loop.
-    keys_to_plugin_picked: Option<bool>,
-    /// The Generic tab's Reload and sleep checkbox.
-    head_actions: GenericHeadActions,
-    /// A missing plugin's button pressed in the window.
-    missing_action: Option<MissingAction>,
-    /// The key events this editor's own window saw, for the app's one
-    /// computer-keyboard driver (`SlimphonicApp::apply_keyboard_events`).
-    keys: crate::computer_keyboard::KeyboardFeed,
     /// The Groovebox panel's edits and row commands.
     groovebox: Option<super::super::groovebox_ui::GrooveboxOutput>,
     /// Space in a Groovebox window: Groovebox Play.
@@ -277,7 +264,6 @@ fn draw_instrument_window(
     let mut app_step = None;
     let mut undo_step = None;
     let native_shown = effective_tab == crate::WrapperTab::Native && gui_supported;
-    let mut gui_scale_picked = None;
     let mut generic_claim_action = None;
     let slot = &track.slot;
     let facts = slot
@@ -299,9 +285,6 @@ fn draw_instrument_window(
     let wrapper_tab = &mut track.view.wrapper_tab;
     let embedded_gui = &mut track.view.embedded_gui;
     let gui_hidden_since = &mut track.view.gui_hidden_since;
-    let mut keys_to_plugin_picked = None;
-    let mut head_actions = GenericHeadActions::default();
-    let mut missing_action: Option<MissingAction> = None;
     let wrapper_keyboard_held_notes = &mut track.view.wrapper_keyboard_held_notes;
     // The engine's handle, named apart from the GUI-side `track`.
     let track_handle = &track.track;
@@ -318,12 +301,10 @@ fn draw_instrument_window(
     // editor generically — see the `if !is_drumkit` block inside
     // the closure below for what "resolved" means here (either
     // an app-internal drop or real OS file drops), and
-    // `window_file_drops`, collected after the whole loop,
-    // for how they're applied.
+    // `apply_wrapper_bar`, after the whole loop, for how they're applied.
     let generic_drag_path = (!is_drumkit)
         .then_some(dragging_wav_path.as_deref())
         .flatten();
-    let mut dropped_files: Vec<PathBuf> = Vec::new();
     // A file picked through the Sampler's "Browse for Sample": loaded
     // as the sample (`sampler_browses`).
     let mut sampler_out = super::super::sampler_ui::SamplerPanelOutput::default();
@@ -363,6 +344,7 @@ fn draw_instrument_window(
         );
         let this_focused = ctx.input(|i| i.focused);
         outcome
+            .bar
             .keys
             .feed(ctx, keyboard_as_midi_enabled, this_focused);
         // This viewport's own local view of the in-flight
@@ -419,10 +401,10 @@ fn draw_instrument_window(
             }
             let os_dropped = super::super::widgets::OsFileDrop::capture(ctx).dropped;
             if !os_dropped.is_empty() {
-                dropped_files = os_dropped;
+                outcome.bar.dropped_files = os_dropped;
             } else if arrived && root_drag_released {
                 if let Some(path) = generic_drag_path {
-                    dropped_files = vec![path.to_path_buf()];
+                    outcome.bar.dropped_files = vec![path.to_path_buf()];
                 }
             }
         }
@@ -461,7 +443,7 @@ fn draw_instrument_window(
                     && track_handle
                         .with_native_gui_mut(|g| g.scale_fallback_applied())
                         .unwrap_or(false);
-                gui_scale_picked = gui_scale_pill(
+                outcome.bar.gui_scale_picked = gui_scale_pill(
                     ui,
                     viewport_id,
                     gui_supported,
@@ -473,7 +455,7 @@ fn draw_instrument_window(
                 if let Some(pill) = keyboard_pill(ui, gui_supported, layer, keys_to_plugin, accent)
                 {
                     if pill.clicked() {
-                        keys_to_plugin_picked = Some(!keys_to_plugin);
+                        outcome.bar.keys_to_plugin_picked = Some(!keys_to_plugin);
                     }
                 }
                 external_window_button(
@@ -486,7 +468,7 @@ fn draw_instrument_window(
                 if let Some(failure) = track_handle.instrument_failure() {
                     ui.add_space(WRAPPER_BAR_GAP);
                     if let Some(action) = failed_notice(ui, &slot_label, failure) {
-                        missing_action = Some(action);
+                        outcome.bar.missing_action = Some(action);
                     }
                 } else if track_handle.instrument_not_responding() {
                     ui.add_space(WRAPPER_BAR_GAP);
@@ -517,7 +499,7 @@ fn draw_instrument_window(
         }
         let pushed_before = param_undo.pushed();
         // A new scale: the GUI is created anew after the cooldown this starts.
-        let any_gui_destroyed_at = if gui_scale_picked.is_some() {
+        let any_gui_destroyed_at = if outcome.bar.gui_scale_picked.is_some() {
             destroy_native_gui_for_rescale(
                 &NativeGuiAccess(&**track_handle, Some(&facts.path)),
                 embedded_gui,
@@ -547,7 +529,7 @@ fn draw_instrument_window(
                             viewport_id,
                             &slot_label,
                             |ui| {
-                                head_actions = draw_instrument_panel(
+                                outcome.bar.head_actions = draw_instrument_panel(
                                     ui,
                                     handle,
                                     track_handle,
@@ -591,7 +573,7 @@ fn draw_instrument_window(
                         let install =
                             super::super::plugin_facts::catalogue_id_of(catalog, &plugin.source)
                                 .is_some();
-                        missing_action = missing_panel(ui, plugin, install);
+                        outcome.bar.missing_action = missing_panel(ui, plugin, install);
                     }
                 }
             });
@@ -615,7 +597,7 @@ fn draw_instrument_window(
         // Its own OS window. Ctrl+Space always reaches the main
         // transport, whatever has keyboard focus here.
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space)) {
-            outcome.space_toggled = true;
+            outcome.bar.space_toggled = true;
         }
         // Plain Space toggles the main transport, as everywhere; in a Groovebox window it
         // plays the pattern (Groovebox Play).
@@ -625,7 +607,7 @@ fn draw_instrument_window(
             if is_groovebox {
                 outcome.groovebox_space = true;
             } else {
-                outcome.space_toggled = true;
+                outcome.bar.space_toggled = true;
             }
         }
         // Computer-keyboard-as-MIDI wrapper passthrough. An egui wrapper's
@@ -664,7 +646,7 @@ fn draw_instrument_window(
                         .with_native_gui_mut(|g| g.key_event(key))
                         .unwrap_or(false)
                 });
-                outcome.space_toggled |= routed.transport;
+                outcome.bar.space_toggled |= routed.transport;
                 if playing_keys {
                     play_grabbed_keys(
                         ctx,
@@ -698,17 +680,14 @@ fn draw_instrument_window(
     }
     outcome.closed = close_requested;
     outcome.drumkit_drag_resolved = drumkit_drag_resolved;
-    outcome.dropped_files = dropped_files;
     outcome.sampler_browse = sampler_out.browse;
-    outcome.sampler_strip_key = sampler_out.held_strip_key.or(head_actions.held_key);
+    outcome.sampler_strip_key = sampler_out
+        .held_strip_key
+        .or(outcome.bar.head_actions.held_key);
     outcome.claim_action = generic_claim_action;
     if let Some(status) = sampler_out.status.take() {
         outcome.status = Some(status);
     }
-    outcome.gui_scale_picked = gui_scale_picked;
-    outcome.keys_to_plugin_picked = keys_to_plugin_picked;
-    outcome.head_actions = head_actions;
-    outcome.missing_action = missing_action;
     outcome.groovebox = groovebox_out;
     outcome.app_step = app_step;
     outcome.slice_actions = std::mem::take(&mut sampler_out.slice_actions);
@@ -758,24 +737,15 @@ impl SlimphonicApp {
         let root_drag_released = ctx.input(|i| i.pointer.any_released());
         let root_global_cursor_pos = root_global_cursor_pos(ctx);
         let mut any_drumkit_drag_resolved = false;
-        // Files dropped on some *other* open instrument editor this frame (track id, files),
-        // and a sample picked through a Sampler's Browse (track index, path): applied after
-        // the loop (`drop_files_on_plugin_window`, `load_wav_as_sampler`), which need
-        // `&mut self` beyond `self.tracks`, still borrowed for the remainder of this loop.
-        let mut window_file_drops: Vec<(u64, Vec<PathBuf>)> = Vec::new();
+        // A sample picked through a Sampler's Browse (track index, path): applied after the
+        // loop (`load_wav_as_sampler`), which needs `&mut self` beyond `self.tracks`, still
+        // borrowed for the remainder of this loop.
         let mut sampler_browses: Vec<(usize, PathBuf)> = Vec::new();
         // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
-        // The scale and keyboard pills' picks, saved after the loop.
-        let mut scale_picks = Vec::new();
-        let mut keys_picks = Vec::new();
         let mut claim_actions = Vec::new();
-        // The Generic head's picks, applied after the loop.
-        let mut reload_tracks = Vec::new();
-        let mut missing_actions: Vec<(MissingTarget, MissingAction)> = Vec::new();
-        let mut sleep_picks = Vec::new();
-        let mut one_core_picks = Vec::new();
-        let mut sandbox_picks = Vec::new();
+        // What each window's bar reported, applied after the loop.
+        let mut bars = Vec::new();
         let mut groovebox_outputs = Vec::new();
         let mut closed_windows = Vec::new();
         let mut app_steps = Vec::new();
@@ -818,32 +788,15 @@ impl SlimphonicApp {
                 outcome.sampler_strip_key,
             );
             undo_events.extend(outcome.undo_events);
-            space_toggled |= outcome.space_toggled;
-            self.computer_keys.keyboard_feed.absorb(outcome.keys);
+            bars.push((WindowTarget::Instrument(track.id), outcome.bar));
             any_drumkit_drag_resolved |= outcome.drumkit_drag_resolved;
-            if !outcome.dropped_files.is_empty() {
-                window_file_drops.push((track.id, outcome.dropped_files));
-            }
             if let Some(path) = outcome.sampler_browse {
                 sampler_browses.push((track_index, path));
             }
             if let Some(status) = outcome.status {
                 self.status.info(status);
             }
-            if let Some(pick) = outcome.gui_scale_picked {
-                let key = track.slot.handle().and_then(|h| h.source.key());
-                scale_picks.push((key, pick));
-            }
             claim_actions.extend(outcome.claim_action);
-            if let Some(on) = outcome.keys_to_plugin_picked {
-                keys_picks.push((track.slot.handle().and_then(|h| h.source.key()), on));
-            }
-            if outcome.head_actions.reload {
-                reload_tracks.push(track.id);
-            }
-            if let Some(action) = outcome.missing_action {
-                missing_actions.push((MissingTarget::Instrument(track.id), action));
-            }
             if let Some(out) = outcome.groovebox {
                 groovebox_outputs.push((track.id, out));
             }
@@ -859,35 +812,9 @@ impl SlimphonicApp {
             if outcome.groovebox_space {
                 groovebox_space = Some(track.id);
             }
-            if let Some(on) = outcome.head_actions.may_sleep {
-                let key = track.slot.handle().and_then(|h| h.source.key());
-                sleep_picks.push((key, on, track.track.instrument_readouts()));
-            }
-            if let Some(on) = outcome.head_actions.keep_on_one_core {
-                let key = track.slot.handle().and_then(|h| h.source.key());
-                one_core_picks.push((key, on));
-            }
-            if let Some(on) = outcome.head_actions.crash_protection {
-                if let Some(h) = track.slot.handle() {
-                    let target = MissingTarget::Instrument(track.id);
-                    sandbox_picks.push((h.source.key(), on, target, h.display_name.clone()));
-                }
-            }
         }
-        for (key, on, readouts) in sleep_picks {
-            self.apply_may_sleep_pick(key, on, &readouts);
-        }
-        for (key, on) in one_core_picks {
-            self.apply_keep_on_one_core_pick(key, on);
-        }
-        for (key, on, target, name) in sandbox_picks {
-            self.apply_crash_protection_pick(key, on, target, &name);
-        }
-        for id in reload_tracks {
-            self.reload_instrument(id);
-        }
-        for (target, action) in missing_actions {
-            self.apply_missing_action(target, action);
+        for (target, bar) in bars {
+            space_toggled |= self.apply_wrapper_bar(ctx, &target, bar);
         }
         if let Some(id) = groovebox_space {
             self.toggle_groovebox_play(id);
@@ -910,23 +837,11 @@ impl SlimphonicApp {
         for window in closed_windows {
             self.commit_typed_name(window);
         }
-        for (key, pick) in scale_picks {
-            self.apply_gui_scale_pick(ctx, key, pick);
-        }
-        for (key, on) in keys_picks {
-            self.apply_keys_to_plugin_pick(key, on);
-        }
         for action in claim_actions {
             self.apply_claim_action(action);
         }
         if space_toggled {
             self.toggle_playback_by_space();
-        }
-        for (id, files) in window_file_drops {
-            self.drop_files_on_plugin_window(
-                crate::plugin_file_drop::DropWindow::Instrument(id),
-                files,
-            );
         }
         for (track_index, path) in sampler_browses {
             self.load_wav_as_sampler(track_index, &path);

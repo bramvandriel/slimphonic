@@ -499,7 +499,121 @@ pub(super) fn editor_retry_pill(ui: &mut egui::Ui, plugin: Option<&std::path::Pa
     false
 }
 
+/// What a plugin window's bar, and the window around it, decided this frame: the same for an
+/// instrument's and an effect's, applied by `apply_wrapper_bar` once the window loop ends (it
+/// needs `&mut self` beyond the track or slot the window borrows).
+#[derive(Default)]
+pub(super) struct WrapperBarOutcome {
+    /// Ctrl+Space, or Space where Space is the transport's.
+    pub(super) space_toggled: bool,
+    /// The scale pill's pick (`Some(None)`: Auto); the GUI is already destroyed.
+    pub(super) gui_scale_picked: Option<Option<u16>>,
+    /// The keyboard pill's new state, saved for the plugin.
+    pub(super) keys_to_plugin_picked: Option<bool>,
+    /// The Generic tab's Reload and checkboxes.
+    pub(super) head_actions: GenericHeadActions,
+    /// A missing or crashed plugin's button pressed in the window.
+    pub(super) missing_action: Option<MissingAction>,
+    /// The window's own key events for the app's one computer-keyboard driver.
+    pub(super) keys: crate::computer_keyboard::KeyboardFeed,
+    /// Files dropped on the window, in order.
+    pub(super) dropped_files: Vec<PathBuf>,
+}
+
+/// Which plugin window a `WrapperBarOutcome` came from.
+pub(super) enum WindowTarget {
+    Instrument(u64),
+    Effect(crate::EffectChainId, Arc<effects::EffectSlot>),
+}
+
+impl WindowTarget {
+    fn missing(&self) -> MissingTarget {
+        match self {
+            WindowTarget::Instrument(track) => MissingTarget::Instrument(*track),
+            WindowTarget::Effect(chain, slot) => MissingTarget::Effect(*chain, slot.id),
+        }
+    }
+}
+
 impl SlimphonicApp {
+    /// Applies what `target`'s window decided, in the order the picks always had; returns
+    /// whether Space toggled the transport there (the caller applies it once, for all windows).
+    pub(super) fn apply_wrapper_bar(
+        &mut self,
+        ctx: &egui::Context,
+        target: &WindowTarget,
+        bar: WrapperBarOutcome,
+    ) -> bool {
+        self.computer_keys.keyboard_feed.absorb(bar.keys);
+        let heads = bar.head_actions;
+        let picked = bar.gui_scale_picked.is_some()
+            || bar.keys_to_plugin_picked.is_some()
+            || heads.may_sleep.is_some()
+            || heads.keep_on_one_core.is_some()
+            || heads.crash_protection.is_some();
+        if picked {
+            let (key, readouts, name) = match target {
+                WindowTarget::Effect(_, slot) => (
+                    slot.source.key(),
+                    slot.readouts.clone(),
+                    slot.display_name.clone(),
+                ),
+                WindowTarget::Instrument(id) => {
+                    let Some(track) = self.tracks.iter().find(|t| t.id == *id) else {
+                        return bar.space_toggled;
+                    };
+                    let handle = track.slot.handle();
+                    (
+                        handle.and_then(|h| h.source.key()),
+                        track.track.instrument_readouts(),
+                        handle.map(|h| h.display_name.clone()).unwrap_or_default(),
+                    )
+                }
+            };
+            if let Some(pick) = bar.gui_scale_picked {
+                self.apply_gui_scale_pick(ctx, key.clone(), pick);
+            }
+            if let Some(on) = bar.keys_to_plugin_picked {
+                self.apply_keys_to_plugin_pick(key.clone(), on);
+            }
+            if let Some(on) = heads.may_sleep {
+                self.apply_may_sleep_pick(key.clone(), on, &readouts);
+            }
+            if let Some(on) = heads.keep_on_one_core {
+                self.apply_keep_on_one_core_pick(key.clone(), on);
+            }
+            if let Some(on) = heads.crash_protection {
+                self.apply_crash_protection_pick(key, on, target.missing(), &name);
+            }
+        }
+        if heads.reload {
+            self.reload_plugin(target.missing());
+        }
+        if let Some(action) = bar.missing_action {
+            self.apply_missing_action(target.missing(), action);
+        }
+        if !bar.dropped_files.is_empty() {
+            let window = match target {
+                WindowTarget::Instrument(id) => {
+                    crate::plugin_file_drop::DropWindow::Instrument(*id)
+                }
+                WindowTarget::Effect(_, slot) => {
+                    crate::plugin_file_drop::DropWindow::Effect(slot.clone())
+                }
+            };
+            self.drop_files_on_plugin_window(window, bar.dropped_files);
+        }
+        bar.space_toggled
+    }
+
+    /// Reloads the instrument or effect at `target` from its kept state.
+    fn reload_plugin(&mut self, target: MissingTarget) {
+        match target {
+            MissingTarget::Effect(chain, slot) => self.reload_effect(chain, slot),
+            MissingTarget::Instrument(track) => self.reload_instrument(track),
+        }
+    }
+
     /// A wrapper's scale pill picked `percent` (`None`: Auto) for the plugin
     /// with `key`, its GUI already destroyed: remembered for the plugin, and
     /// the recreate cooldown starts.
@@ -587,10 +701,7 @@ impl SlimphonicApp {
                 .error(format!("Could not save the crash protection setting: {e}"));
             return;
         }
-        match target {
-            MissingTarget::Effect(chain, slot) => self.reload_effect(chain, slot),
-            MissingTarget::Instrument(track) => self.reload_instrument(track),
-        }
+        self.reload_plugin(target);
         // A reload that failed left the old instance and its error in the Status bar.
         if self.runs_sandboxed(target) == Some(on) {
             self.status.info(format!(

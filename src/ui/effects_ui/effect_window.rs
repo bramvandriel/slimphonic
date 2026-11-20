@@ -106,24 +106,18 @@ pub(super) fn draw_effect_editor_window(
     let placement_key = EditorWindow::Effect(slot.id);
     let builder = window_placements.place(builder, placement_key, viewport_id, size.into());
     let mut close_requested = false;
-    let mut space_toggled = false;
+    let mut bar = WrapperBarOutcome::default();
     // The editor window's own parameter undo, over the panel it draws.
     let mut param_undo = slot.param_undo.lock_ignore_poison();
     let mut undo_step = None;
     let native_shown = effective_tab == crate::WrapperTab::Native && gui_supported;
-    let mut gui_scale_picked = None;
-    let mut keys_to_plugin_picked = None;
-    let mut head_actions = GenericHeadActions::default();
-    let mut missing_action: Option<MissingAction> = None;
     let mut new_slot_source: Option<(SlotInput, u64)> = None;
     let mut effect_steps: Vec<EffectStep> = Vec::new();
     let mut playing_keys = false;
     let mut notes = Vec::new();
-    let mut keys_feed = crate::computer_keyboard::KeyboardFeed::default();
-    let mut dropped_files = Vec::new();
     ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
         let ctx = &ui.ctx().clone();
-        dropped_files = super::super::widgets::OsFileDrop::capture(ctx).dropped;
+        bar.dropped_files = super::super::widgets::OsFileDrop::capture(ctx).dropped;
         // Everything this window draws, the bar's Mix knob included, edits into its history.
         let edits = EditScope::enter();
         window_placements.observe(
@@ -138,7 +132,7 @@ pub(super) fn draw_effect_editor_window(
         let layer = BarLayer::for_wrapper(native_shown && gui_embedded, gui_focused);
         let this_focused = ctx.input(|i| i.focused);
         feed_effect_wrapper_keys(
-            &mut keys_feed,
+            &mut bar.keys,
             ctx,
             keys.keyboard_as_midi,
             this_focused,
@@ -180,7 +174,7 @@ pub(super) fn draw_effect_editor_window(
                     && slot
                         .with_native_gui_mut(|g| g.scale_fallback_applied())
                         .unwrap_or(false);
-                gui_scale_picked = gui_scale_pill(
+                bar.gui_scale_picked = gui_scale_pill(
                     ui,
                     slot.id,
                     gui_supported,
@@ -192,7 +186,7 @@ pub(super) fn draw_effect_editor_window(
                 if let Some(pill) = keyboard_pill(ui, gui_supported, layer, keys.to_plugin, accent)
                 {
                     if pill.clicked() {
-                        keys_to_plugin_picked = Some(!keys.to_plugin);
+                        bar.keys_to_plugin_picked = Some(!keys.to_plugin);
                     }
                 }
                 external_window_button(ctx, ui, &access, &slot.display_name);
@@ -200,7 +194,7 @@ pub(super) fn draw_effect_editor_window(
                 if let Some(failure) = slot.failure() {
                     ui.add_space(WRAPPER_BAR_GAP);
                     if let Some(action) = failed_notice(ui, &slot.display_name, failure) {
-                        missing_action = Some(action);
+                        bar.missing_action = Some(action);
                     }
                 } else if slot.not_responding() {
                     ui.add_space(WRAPPER_BAR_GAP);
@@ -242,7 +236,7 @@ pub(super) fn draw_effect_editor_window(
             param_undo.step(step, &slot.controls, Some(&EffectStateAccess(slot)));
         }
         // A new scale: the GUI is created anew after the cooldown this starts.
-        let any_gui_destroyed_at = if gui_scale_picked.is_some() {
+        let any_gui_destroyed_at = if bar.gui_scale_picked.is_some() {
             destroy_native_gui_for_rescale(&access, &mut slot.embedded_gui.lock_ignore_poison());
             Some(ctx.input(|i| i.time))
         } else {
@@ -311,7 +305,7 @@ pub(super) fn draw_effect_editor_window(
                                 }
                             }
                         } else if let Some(missing) = &slot.missing {
-                            missing_action =
+                            bar.missing_action =
                                 missing_panel(ui, missing, facts.catalogue_id.is_some());
                         } else if slot.controls.is_empty() {
                             ui.weak("No adjustable parameters.");
@@ -321,7 +315,7 @@ pub(super) fn draw_effect_editor_window(
                                     slot.with_native_gui_mut(|g| f(g));
                                 };
                             let promoted = control_layout(ui.ctx(), &slot.controls).promoted;
-                            head_actions = draw_generic_panel(
+                            bar.head_actions = draw_generic_panel(
                                 ui,
                                 &slot.controls,
                                 promoted,
@@ -356,7 +350,7 @@ pub(super) fn draw_effect_editor_window(
                         slot.with_native_gui_mut(|g| g.key_event(key))
                             .unwrap_or(false)
                     });
-                    space_toggled |= routed.transport;
+                    bar.space_toggled |= routed.transport;
                     if playing_keys {
                         notes = routed.notes;
                     }
@@ -368,7 +362,7 @@ pub(super) fn draw_effect_editor_window(
             close_requested = true;
         }
         if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            space_toggled = true;
+            bar.space_toggled = true;
         }
     });
     drop(param_undo);
@@ -378,17 +372,11 @@ pub(super) fn draw_effect_editor_window(
         slot.hide_editor(ctx.input(|i| i.time));
     }
     EffectWindowOutcome {
-        space_toggled,
-        gui_scale_picked,
-        keys_to_plugin_picked,
-        head_actions,
-        missing_action,
+        bar,
         new_slot_source,
         effect_steps,
         playing_keys,
         notes,
-        keys: keys_feed,
-        dropped_files,
     }
 }
 
@@ -422,15 +410,8 @@ pub(super) struct EffectWindowKeys {
 /// What one effect editor window decided this frame, applied by the caller.
 #[derive(Default)]
 pub(super) struct EffectWindowOutcome {
-    space_toggled: bool,
-    /// The scale pill's pick (`Some(None)`: Auto); the GUI is already destroyed.
-    gui_scale_picked: Option<Option<u16>>,
-    /// The keyboard pill's new state, saved for the plugin by the caller.
-    keys_to_plugin_picked: Option<bool>,
-    /// The Generic tab's Reload and sleep checkbox.
-    head_actions: GenericHeadActions,
-    /// A missing plugin's button pressed in the window.
-    missing_action: Option<MissingAction>,
+    /// What the bar and the window around it report, the same for an instrument's window.
+    bar: WrapperBarOutcome,
     /// A track picked under "New sidechain input:" or "New MIDI input:"
     /// (its id), to route in.
     new_slot_source: Option<(SlotInput, u64)>,
@@ -440,10 +421,6 @@ pub(super) struct EffectWindowOutcome {
     playing_keys: bool,
     /// The letter and digit (key, pressed) events it grabbed for notes.
     notes: Vec<(egui::Key, bool)>,
-    /// The window's own key events for the computer-keyboard driver.
-    keys: crate::computer_keyboard::KeyboardFeed,
-    /// Files dropped on the window from the file manager, in order.
-    dropped_files: Vec<std::path::PathBuf>,
 }
 
 impl SlimphonicApp {
@@ -457,21 +434,13 @@ impl SlimphonicApp {
         let mut space_toggled = false;
         // `clap.undo`: collected while borrowed, applied after.
         let mut undo_events = Vec::new();
-        // The scale and keyboard pills' picks, saved after the loops.
-        let mut scale_picks = Vec::new();
-        let mut keys_picks = Vec::new();
-        // The Generic head's picks, applied after the loops.
-        let mut reload_slots = Vec::new();
-        let mut missing_actions: Vec<(MissingTarget, MissingAction)> = Vec::new();
-        let mut sleep_picks = Vec::new();
-        let mut one_core_picks = Vec::new();
-        let mut sandbox_picks = Vec::new();
+        // What every window's bar reported, applied after the loops.
+        let mut bars = Vec::new();
         // The letters the effect wrappers grabbed for notes, played after.
         let mut playing_keys = false;
         let mut notes = Vec::new();
         let mut new_slot_sources = Vec::new();
         let mut effect_steps: Vec<EffectStep> = Vec::new();
-        let mut file_drops = Vec::new();
         let prefs = &self.web_catalog.prefs;
         let one_core = |source: &crate::plugin_source::PluginSource| {
             crate::app_tracks::one_core_of(source, crate::app_tracks::KEEP_ON_ONE_CORE, prefs)
@@ -530,37 +499,7 @@ impl SlimphonicApp {
                             .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                         keys_for(slot),
                     );
-                    space_toggled |= outcome.space_toggled;
-                    if let Some(pick) = outcome.gui_scale_picked {
-                        scale_picks.push((slot.source.key(), pick));
-                    }
-                    if let Some(on) = outcome.keys_to_plugin_picked {
-                        keys_picks.push((slot.source.key(), on));
-                    }
-                    if outcome.head_actions.reload {
-                        reload_slots.push((chain_id, slot.id));
-                    }
-                    if let Some(action) = outcome.missing_action {
-                        missing_actions.push((MissingTarget::Effect(chain_id, slot.id), action));
-                    }
-                    if !outcome.dropped_files.is_empty() {
-                        file_drops.push((slot.clone(), outcome.dropped_files));
-                    }
-                    if let Some(on) = outcome.head_actions.may_sleep {
-                        sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
-                    }
-                    if let Some(on) = outcome.head_actions.keep_on_one_core {
-                        one_core_picks.push((slot.source.key(), on));
-                    }
-                    if let Some(on) = outcome.head_actions.crash_protection {
-                        let target = MissingTarget::Effect(chain_id, slot.id);
-                        sandbox_picks.push((
-                            slot.source.key(),
-                            on,
-                            target,
-                            slot.display_name.clone(),
-                        ));
-                    }
+                    bars.push((WindowTarget::Effect(chain_id, slot.clone()), outcome.bar));
                     effect_steps.extend(outcome.effect_steps);
                     if let Some((kind, source)) = outcome.new_slot_source {
                         new_slot_sources.push((
@@ -572,7 +511,6 @@ impl SlimphonicApp {
                     }
                     playing_keys |= outcome.playing_keys;
                     notes.extend(outcome.notes);
-                    self.computer_keys.keyboard_feed.absorb(outcome.keys);
                     if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
                         undo_events.extend(events);
                     }
@@ -611,42 +549,16 @@ impl SlimphonicApp {
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                     keys_for(slot),
                 );
-                space_toggled |= outcome.space_toggled;
-                if let Some(pick) = outcome.gui_scale_picked {
-                    scale_picks.push((slot.source.key(), pick));
-                }
-                if let Some(on) = outcome.keys_to_plugin_picked {
-                    keys_picks.push((slot.source.key(), on));
-                }
-                if outcome.head_actions.reload {
-                    reload_slots.push((crate::EffectChainId::Master, slot.id));
-                }
-                if let Some(action) = outcome.missing_action {
-                    missing_actions.push((
-                        MissingTarget::Effect(crate::EffectChainId::Master, slot.id),
-                        action,
-                    ));
-                }
-                if !outcome.dropped_files.is_empty() {
-                    file_drops.push((slot.clone(), outcome.dropped_files));
-                }
-                if let Some(on) = outcome.head_actions.may_sleep {
-                    sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
-                }
-                if let Some(on) = outcome.head_actions.keep_on_one_core {
-                    one_core_picks.push((slot.source.key(), on));
-                }
-                if let Some(on) = outcome.head_actions.crash_protection {
-                    let target = MissingTarget::Effect(crate::EffectChainId::Master, slot.id);
-                    sandbox_picks.push((slot.source.key(), on, target, slot.display_name.clone()));
-                }
+                bars.push((
+                    WindowTarget::Effect(crate::EffectChainId::Master, slot.clone()),
+                    outcome.bar,
+                ));
                 effect_steps.extend(outcome.effect_steps);
                 if let Some((kind, source)) = outcome.new_slot_source {
                     new_slot_sources.push((kind, slot.clone(), crate::RouteTarget::Master, source));
                 }
                 playing_keys |= outcome.playing_keys;
                 notes.extend(outcome.notes);
-                self.computer_keys.keyboard_feed.absorb(outcome.keys);
                 if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
                     undo_events.extend(events);
                 }
@@ -659,32 +571,8 @@ impl SlimphonicApp {
         for (kind, slot, owner, source) in new_slot_sources {
             self.add_slot_route(kind, &slot, owner, source);
         }
-        for (key, pick) in scale_picks {
-            self.apply_gui_scale_pick(ctx, key, pick);
-        }
-        for (key, on) in keys_picks {
-            self.apply_keys_to_plugin_pick(key, on);
-        }
-        for (key, on, readouts) in sleep_picks {
-            self.apply_may_sleep_pick(key, on, &readouts);
-        }
-        for (key, on) in one_core_picks {
-            self.apply_keep_on_one_core_pick(key, on);
-        }
-        for (key, on, target, name) in sandbox_picks {
-            self.apply_crash_protection_pick(key, on, target, &name);
-        }
-        for (chain, slot_id) in reload_slots {
-            self.reload_effect(chain, slot_id);
-        }
-        for (target, action) in missing_actions {
-            self.apply_missing_action(target, action);
-        }
-        for (slot, files) in file_drops {
-            self.drop_files_on_plugin_window(
-                crate::plugin_file_drop::DropWindow::Effect(slot),
-                files,
-            );
+        for (target, bar) in bars {
+            space_toggled |= self.apply_wrapper_bar(ctx, &target, bar);
         }
 
         self.play_effect_wrapper_keys(ctx, playing_keys, &notes);
