@@ -106,10 +106,10 @@ fn keys_keep_tempo_is_drawn_in_playback_only() {
     let mut h = Harness::loaded();
     h.set("Stretch", 1.0);
     let shapes = h.shapes();
-    h.click(text(&shapes, "Keys keep tempo").center());
+    h.click(text(&shapes, "Keep tempo").center());
     assert_eq!(h.get("Keys Keep Tempo"), 1.0, "live in Playback");
     h.set("Mode", 1.0);
-    assert!(find_text(&h.shapes(), "Keys keep tempo").is_none());
+    assert!(find_text(&h.shapes(), "Keep tempo").is_none());
 }
 
 /// A Sampler track playing a temporary mono WAV with its editor window open, drawn as the

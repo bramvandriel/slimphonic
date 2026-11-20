@@ -180,11 +180,11 @@ const DOUBLE_LABEL: &str = "\u{d7}2";
 const REPITCH_NOTE: &str = " \u{b7} other keys repitch";
 /// The latency is Keys keep tempo's whole cost: 3072 frames, 64 ms at 48 kHz; the cap is
 /// `resampling::KEEP_TEMPO_VOICES`.
-const KEYS_KEEP_TEMPO_LABEL: &str = "Keys keep tempo";
+const KEYS_KEEP_TEMPO_LABEL: &str = "Keep tempo";
 const KEYS_KEEP_TEMPO_HINT: &str =
-    "Every key plays at the song tempo at its own pitch. Adds 64 ms of latency at 48 kHz \
-     (made up for clips, but felt when you play live) and holds at most 12 keys at once; \
-     a 13th takes the oldest. Works with Stretch on";
+    "Keys keep tempo: every key plays at the song tempo at its own pitch. Adds 64 ms of \
+     latency at 48 kHz (made up for clips, but felt when you play live) and holds at most 12 \
+     keys at once; a 13th takes the oldest. Works with Stretch on";
 const BROWSE_LABEL: &str = "Browse for Sample";
 
 /// The edit-control values that change the effective trace, so it's only
@@ -990,8 +990,8 @@ fn delay_knob(ui: &mut egui::Ui, salt: impl std::hash::Hash, delay: &effects::Ef
     );
 }
 
-/// Key track, Root, Detect, the whole-sample Reverse and Keys keep tempo stacked under the
-/// title; the pills take the Root row's width, measured on an invisible copy of the row.
+/// Key track, Root, Detect, the whole-sample Reverse and Keep tempo (the Keys Keep Tempo
+/// switch) stacked under the title; the pills take the Root row's width, measured on an invisible copy of the row.
 /// Reverse and Keys keep tempo are playback settings: the Slicer reverses per slice and keeps
 /// no keys' tempo, and this pane is drawn in Playback only.
 fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
@@ -1001,18 +1001,17 @@ fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
         // The plugin ignores Root while Key track is off.
         let tracking = tracking_ctrl.is_none_or(|c| c.value.get() >= 0.5);
         let root = p.control("Root Key");
-        // The widest label's pill, or the Root row if that is wider.
-        let label_w = pill_width_for(
-            ui,
-            &["Key track", DETECT_LABEL, "Reverse", KEYS_KEEP_TEMPO_LABEL],
-        );
+        // The Root row's width; without Root, the widest label's pill.
         let row_w = match root {
             Some(root) => {
                 let mut probe = invisible_probe(ui, ("sampler_root_row", salt));
                 root_readout(&mut probe, root, tracking);
-                probe.min_rect().width().max(label_w)
+                probe.min_rect().width()
             }
-            None => label_w,
+            None => pill_width_for(
+                ui,
+                &["Key track", DETECT_LABEL, "Reverse", KEYS_KEEP_TEMPO_LABEL],
+            ),
         };
         if let Some(c) = tracking_ctrl {
             toggle_pill(ui, c, "Key track", row_w).on_hover_text(
@@ -2490,13 +2489,7 @@ mod panel_tests {
             (OUTPUT, &["Delay", "Gain"]),
             (
                 KEYS,
-                &[
-                    "Key track",
-                    "Root",
-                    DETECT_LABEL,
-                    "Reverse",
-                    "Keys keep tempo",
-                ],
+                &["Key track", "Root", DETECT_LABEL, "Reverse", "Keep tempo"],
             ),
             (
                 LOOP,
@@ -3216,10 +3209,9 @@ mod panel_tests {
     }
 
     /// Keys stacks Key track, Root and Detect on one left edge under the title, the two
-    /// pills as wide as the Keys keep tempo pill (the longest label), which is wider than the
-    /// Root row.
+    /// pills as wide as the Root row.
     #[test]
-    fn the_keys_pane_stacks_key_track_root_and_detect_as_wide_as_the_longest_pill() {
+    fn the_keys_pane_stacks_key_track_root_and_detect_as_wide_as_the_root_row() {
         let shapes = Harness::new().shapes();
         let pane = plates(&shapes)[KEYS];
         let (key_track, detect) = (pill(&shapes, "Key track"), pill(&shapes, DETECT_LABEL));
@@ -3232,10 +3224,9 @@ mod panel_tests {
                 (pill.left() - root_label.left()).abs() < 0.5,
                 "{pill:?} {root_label:?}"
             );
-            let longest = self::pill(&shapes, "Keys keep tempo").width();
             assert!(
-                (pill.width() - longest).abs() < 0.5 && pill.width() >= root_w,
-                "{pill:?} vs the longest pill {longest}, Root row {root_w}"
+                (pill.width() - root_w).abs() < 0.5,
+                "{pill:?} vs Root row {root_w}"
             );
             assert!(pane.contains_rect(pill));
         }
@@ -3695,8 +3686,8 @@ mod panel_tests {
     fn keys_keep_tempo_sits_in_keys_under_reverse_as_wide_as_the_other_pills() {
         let shapes = Harness::loaded().shapes();
         let keys = plates(&shapes)[KEYS];
-        let label = text(&shapes, "Keys keep tempo");
-        let face = pill(&shapes, "Keys keep tempo");
+        let label = text(&shapes, "Keep tempo");
+        let face = pill(&shapes, "Keep tempo");
         assert!(keys.contains_rect(face), "inside Keys");
         assert!(
             !plates(&shapes)[STRETCH].contains(label.center()),
@@ -3714,12 +3705,12 @@ mod panel_tests {
     fn keys_keep_tempo_is_inactive_without_stretch() {
         let mut h = Harness::loaded();
         assert_eq!(h.get("Keys Keep Tempo"), 0.0);
-        click_text(&mut h, "Keys keep tempo");
+        click_text(&mut h, "Keep tempo");
         assert_eq!(h.get("Keys Keep Tempo"), 0.0, "Stretch is off");
         h.set("Stretch", 1.0);
-        click_text(&mut h, "Keys keep tempo");
+        click_text(&mut h, "Keep tempo");
         assert_eq!(h.get("Keys Keep Tempo"), 1.0);
-        click_text(&mut h, "Keys keep tempo");
+        click_text(&mut h, "Keep tempo");
         assert_eq!(h.get("Keys Keep Tempo"), 0.0);
     }
 

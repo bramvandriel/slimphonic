@@ -787,7 +787,7 @@ are measured (`RowSizes`), so the window never jumps, whatever the mode.
   is drawn unreversed. In Slicer mode the Grid snap pill sits beside the toggle (Playback has
   it in its Loop pane; one state).
 - **The lower row in Playback:** Keys (Key track, the Root readout, Detect, the
-  whole-sample Reverse and Keys keep tempo stacked, the pills all as wide as Keys keep tempo's, the longest label; Keys keep
+  whole-sample Reverse and Keep tempo (the Keys Keep Tempo switch; its hover starts "Keys keep tempo:") stacked, the pills all as wide as the Root row; Keep
   tempo is inactive with Stretch off, and has no pill in Slicer mode) | Loop (its switch in the
   heading, Loop Mode Off or not: off, everything under it is inactive and inert, as in
   Stretch, and on again it plays the mode last used, Forward at first
