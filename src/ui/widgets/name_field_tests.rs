@@ -29,7 +29,7 @@ const EDITORS: [Editor; 5] = [
 enum Close {
     /// The window's own close button.
     Button,
-    /// Escape in the field: it lets go of the typing and the editor closes.
+    /// Escape in the field: the typing is dropped and the editor closes.
     FieldEscape,
     /// Escape in the main window, the field still holding the typing.
     MainWindowEscape,
@@ -269,6 +269,17 @@ fn every_way_of_closing_an_editor_keeps_a_typed_name_as_one_undo_step() {
             let steps = rig.steps();
             rig.close(how);
             assert!(!rig.is_open(), "{editor:?} {how:?}: closed");
+            if matches!(how, Close::FieldEscape) {
+                // Escape in the field cancels: the old name, no step, no typing left behind.
+                assert_eq!(rig.name(), before, "{editor:?} {how:?}");
+                assert_eq!(rig.steps(), steps, "{editor:?} {how:?}: no undo step");
+                assert_eq!(
+                    rig.app.renames.typed_names.take(rig.window),
+                    None,
+                    "{editor:?} {how:?}"
+                );
+                continue;
+            }
             assert_eq!(rig.name(), format!("{before} x"), "{editor:?} {how:?}");
             assert_eq!(rig.steps(), steps + 1, "{editor:?} {how:?}: one undo step");
             rig.app.undo();

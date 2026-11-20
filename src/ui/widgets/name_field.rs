@@ -2,9 +2,10 @@
 //! automation editor, the LFO-macher, the Schrittmacher, the Groovebox), keyed by the
 //! `EditorWindow` it sits in, so a MIDI clip and an automation clip with the same number
 //! never share a buffer. Typing edits a buffer kept in egui memory; Enter or clicking away
-//! hands it back for the app to commit (`SlimphonicApp::commit_editor_name`, one undo step),
-//! as does Escape, which closes the editor too; an editor closing any other way commits what
-//! is still typed (`TypedNames::take`, called by every close). `InlineRename` is the other name field: a
+//! hands it back for the app to commit (`SlimphonicApp::commit_editor_name`, one undo step);
+//! Escape in the field cancels, as in `InlineRename`: the typing is dropped and the name stays.
+//! An editor closing any other way commits what is still typed (`TypedNames::take`, called by
+//! every close, which finds nothing after an Escape). `InlineRename` is the other name field: a
 //! temporary box over a row or a track, opened by a gesture and gone once confirmed.
 
 use crate::editor_window::EditorWindow;
@@ -23,9 +24,9 @@ fn buffer_id(owner: EditorWindow) -> egui::Id {
 }
 
 /// The field, `width` wide, showing `name` until it is typed in. Returns the typed text when
-/// the field lets go of it, changed or not (the commit compares): Enter, a click elsewhere, or
-/// Escape, which also closes the editor (`EditorEscape`), so it keeps the typing as every
-/// other close does.
+/// the field lets go of it, changed or not (the commit compares): Enter or a click elsewhere.
+/// Escape in the field returns nothing and drops the typing; whether it also closes the editor
+/// is `EditorEscape`'s business.
 pub(crate) fn name_field(
     ui: &mut egui::Ui,
     owner: EditorWindow,
@@ -45,7 +46,10 @@ pub(crate) fn name_field(
     });
     if response.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(buffer_id(owner)));
-        return Some(buffer);
+        // Escape takes the keyboard from the field at the frame's start, so it shows here as
+        // a lost focus with the key down: a cancel.
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        return (!escaped).then_some(buffer);
     }
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(buffer_id(owner), buffer));
