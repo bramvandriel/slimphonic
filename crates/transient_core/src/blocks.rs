@@ -128,6 +128,8 @@ pub struct TransientDetector {
     t: AsymOnePole,
     h: AsymOnePole,
     primed: bool,
+    /// Whether the attack pair runs; a band that takes its hits from another reads 0.
+    attack: bool,
 }
 
 impl TransientDetector {
@@ -138,9 +140,17 @@ impl TransientDetector {
             t: AsymOnePole::new(1.0, 50.0, hop_rate_hz),
             h: AsymOnePole::new(1.0, 300.0, hop_rate_hz),
             primed: false,
+            attack: true,
         };
         d.set_times(fast_attack_ms, transient_ms, release_ms, hop_rate_hz);
         d
+    }
+
+    /// The detector of a band whose hits are read elsewhere: its attack reads 0 and the attack
+    /// pair is left idle.
+    pub fn without_attack(mut self) -> Self {
+        self.attack = false;
+        self
     }
 
     /// `release_ms` is the Release knob: the hold's release; the attack pair fall at a tenth
@@ -182,11 +192,15 @@ impl TransientDetector {
                 p.snap(level_db);
             }
         }
-        let f = self.f.process(level_db);
-        let mut s = self.s.process(level_db);
-        if s < f - MAX_RISE_DB {
-            s = f - MAX_RISE_DB;
-            self.s.snap(s);
+        let mut attack_db = 0.0;
+        if self.attack {
+            let f = self.f.process(level_db);
+            let mut s = self.s.process(level_db);
+            if s < f - MAX_RISE_DB {
+                s = f - MAX_RISE_DB;
+                self.s.snap(s);
+            }
+            attack_db = (f - s - DEADBAND_DB).max(0.0);
         }
         let t = self.t.process(level_db);
         let h = self.h.process(level_db);
@@ -194,7 +208,7 @@ impl TransientDetector {
         // the floor does not click.
         let w = floor_weight(level_db);
         Signals {
-            attack_db: w * (f - s - DEADBAND_DB).max(0.0),
+            attack_db: w * attack_db,
             sustain_db: w * (h - t - DEADBAND_DB).max(0.0),
         }
     }
@@ -265,6 +279,11 @@ impl BandGain {
 
     pub fn set_target(&mut self, target: f32) {
         self.step = (target - self.current) / HOP as f32;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn value(&self) -> f32 {
+        self.current
     }
 
     #[inline]

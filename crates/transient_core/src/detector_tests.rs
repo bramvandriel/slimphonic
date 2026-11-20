@@ -165,3 +165,149 @@ fn a_reset_in_the_middle_of_audio_reads_the_next_hit_like_the_start() {
     let held = peak(&attack_trace(&x), 1000.0, 20.0);
     assert!((held - reset).abs() <= 1.1, "{held} against {reset}");
 }
+
+fn shape(params: ShaperParams, x: &[f32]) -> Vec<f32> {
+    let mut shaper = TransientShaper::new(SR);
+    shaper.set_params(&params);
+    let (mut l, mut r) = (x.to_vec(), x.to_vec());
+    for (cl, cr) in l.chunks_mut(HOP).zip(r.chunks_mut(HOP)) {
+        shaper.process_stereo(cl, cr);
+    }
+    l
+}
+
+/// The plugin's defaults with the stages the test names; Link is off so every gain stands
+/// alone.
+fn params(attack: f32, sustain: f32, low: f32) -> ShaperParams {
+    ShaperParams {
+        attack_pct: attack,
+        sustain_pct: sustain,
+        low_pct: low,
+        link: false,
+        ..ShaperParams::default()
+    }
+}
+
+/// The output's content below the 150 Hz split, peak over 40 ms from the first hit.
+fn low_band_peak(out: &[f32], hit_ms: f32) -> f32 {
+    let mut cross = crossover::Lr4Crossover::new(150.0, SR);
+    let low: Vec<f32> = out.iter().map(|&v| cross.split(v).0).collect();
+    let at = samples(hit_ms);
+    low[at..at + samples(40.0)]
+        .iter()
+        .fold(0.0, |m, v| m.max(v.abs()))
+}
+
+fn low_band_hit_gain_db(attack: f32, low: f32) -> f32 {
+    let x = kick_loop(1000.0, 250.0, 8, 0.0);
+    let shaped = low_band_peak(&shape(params(attack, 0.0, low), &x), 1000.0);
+    let flat = low_band_peak(&shape(params(0.0, 0.0, low), &x), 1000.0);
+    20.0 * (shaped / flat).log10()
+}
+
+/// Hashes of `shape(params(a, s, 0.0), kick_loop(1000, 250, 8, 0))` taken before the high
+/// band's attack drove the low band: at Low 0 the low band has no gain at all.
+const LOW_0_HASHES: [(f32, f32, bool, u64); 8] = [
+    (100.0, 0.0, false, 0x1cfe73faa1a2ce7d),
+    (100.0, 0.0, true, 0xc9b1a179654249d7),
+    (0.0, 100.0, false, 0x178d3097c953792d),
+    (0.0, 100.0, true, 0x3333a3e6d98f3db0),
+    (100.0, 100.0, false, 0x703a2c75956568d0),
+    (100.0, 100.0, true, 0x69b09d9c31e5471d),
+    (-100.0, 50.0, false, 0x8a1d4a1a500101b5),
+    (-100.0, 50.0, true, 0x4ced2772c9befd98),
+];
+
+#[test]
+fn at_low_band_share_0_the_output_is_bit_identical_to_before_the_low_band_took_hits() {
+    let x = kick_loop(1000.0, 250.0, 8, 0.0);
+    for (a, s, link, expected) in LOW_0_HASHES {
+        let q = ShaperParams {
+            link,
+            ..params(a, s, 0.0)
+        };
+        assert_eq!(
+            hash(&shape(q, &x)),
+            expected,
+            "attack {a}, sustain {s}, link {link}"
+        );
+    }
+}
+
+#[test]
+fn at_the_default_share_a_kicks_low_band_rises_at_the_hit() {
+    let default = low_band_hit_gain_db(100.0, ShaperParams::default().low_pct);
+    let full = low_band_hit_gain_db(100.0, 100.0);
+    eprintln!(
+        "default {default} full {full} none {}",
+        low_band_hit_gain_db(100.0, 0.0)
+    );
+    assert!(default > 1.0, "{default}");
+    assert!(full > default, "{full} against {default}");
+    // Left over at share 0: the high band's boost leaking into the low content of the output.
+    assert!(low_band_hit_gain_db(100.0, 0.0).abs() < 0.5);
+}
+
+#[test]
+fn a_negative_transient_gain_softens_the_low_bands_hit_too() {
+    let softened = low_band_hit_gain_db(-100.0, 60.0);
+    assert!(softened < -0.2, "{softened}");
+}
+
+#[test]
+fn at_share_1_the_low_bands_attack_gain_is_the_high_bands_at_every_hop() {
+    let x = kick_loop(1000.0, 250.0, 8, 0.0);
+    let mut shaper = TransientShaper::new(SR);
+    shaper.set_params(&params(80.0, 0.0, 100.0));
+    let (mut l, mut r) = (x.clone(), x);
+    let mut moved = 0;
+    for (cl, cr) in l.chunks_mut(HOP).zip(r.chunks_mut(HOP)) {
+        shaper.process_stereo(cl, cr);
+        let (low, high) = shaper.band_gains();
+        assert_eq!(low.to_bits(), high.to_bits());
+        moved += (high != 1.0) as usize;
+    }
+    assert!(moved > 100, "{moved}");
+}
+
+#[test]
+fn the_meter_reads_the_high_band_whatever_the_low_band_share() {
+    let x = kick_loop(1000.0, 250.0, 8, 0.0);
+    let peak_for = |low: f32| {
+        let mut shaper = TransientShaper::new(SR);
+        shaper.set_params(&params(100.0, 0.0, low));
+        let (mut l, mut r) = (x.clone(), x.clone());
+        let mut peak = 0.0f32;
+        for (cl, cr) in l.chunks_mut(HOP).zip(r.chunks_mut(HOP)) {
+            shaper.process_stereo(cl, cr);
+            peak = peak.max(shaper.take_shaping_peak_db());
+        }
+        peak
+    };
+    assert_eq!(peak_for(0.0).to_bits(), peak_for(100.0).to_bits());
+    assert!(peak_for(0.0) > 5.0);
+}
+
+/// Writes the listening files for the low band's share of the hits into
+/// `~/.cache/slimphonic/live/shaper-listen/` (`LISTEN_TAG` names the build: before, after).
+#[test]
+#[ignore]
+fn write_shaper_listening_files() {
+    let tag = std::env::var("LISTEN_TAG").unwrap_or_else(|_| "after".into());
+    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap())
+        .join(".cache/slimphonic/live/shaper-listen");
+    std::fs::create_dir_all(&dir).unwrap();
+    let x = kick_loop(1000.0, 250.0, 8, 0.0);
+    let write = |name: String, y: &[f32]| {
+        let stereo: Vec<f32> = y.iter().flat_map(|&v| [v, v]).collect();
+        wav_writer::write_wav_f32(&dir.join(name), 2, SR as u32, &stereo).unwrap();
+    };
+    write("dry.wav".into(), &x);
+    for (name, low) in [("default", 60.0), ("share0", 0.0), ("share100", 100.0)] {
+        let q = ShaperParams {
+            link: true,
+            ..params(70.0, 0.0, low)
+        };
+        write(format!("{tag}_{name}.wav"), &shape(q, &x));
+    }
+}

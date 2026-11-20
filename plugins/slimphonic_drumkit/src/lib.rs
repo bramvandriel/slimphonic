@@ -2596,7 +2596,9 @@ mod handoff_tests {
             let h = (h ^ l.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
             (h ^ r.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
         });
-        assert_eq!(hash, 0xfba2_bc6f_006f_e661);
+        // Re-pinned when the low band began to take Low band share of the high band's attack:
+        // this bus runs Transients at 70 % on a kick, whose low band now rises with its click.
+        assert_eq!(hash, 0x1439_79f4_05b3_30b3);
     }
 
     /// A quiet steady sample sits under the Glue threshold, so the bus output is the

@@ -145,14 +145,15 @@ fn the_same_scene_at_0_and_minus_50_db_gets_the_same_gain_curve_within_0_2_db() 
 }
 
 #[test]
-fn attack_plus_100_raises_the_first_10_ms_rms_by_at_least_6_db_and_leaves_the_pad_after_200_ms_within_0_3_db(
+fn attack_plus_100_raises_the_first_10_ms_rms_by_at_least_6_db_and_leaves_the_pad_after_200_ms_within_0_4_db(
 ) {
     let x = standard_scene(0.0);
     let run = run_with(p(|q| q.attack_pct = 100.0), &x);
     let rise = change_db(&run, &x, HIT_AT, ms(10.0));
     assert!(rise >= 6.0, "{rise}");
     let pad = change_db(&run, &x, HIT_AT + ms(200.0), ms(100.0));
-    assert!(pad.abs() <= 0.3, "{pad}");
+    // The low band shares the hit's boost, so Link's compensation after it is a little deeper.
+    assert!(pad.abs() <= 0.4, "{pad}");
 }
 
 #[test]
@@ -983,9 +984,10 @@ fn the_playback_chain_is_bit_identical_to_the_one_before_oversampling_existed() 
     let hash = run.out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
         (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
     });
-    // Re-pinned when the followers began to hold under the floor: the scene starts from
-    // digital silence, and the low band's slow start-up ramp now reads a small attack.
-    assert_eq!(hash, 0x3ca4_ae83_9919_4bac);
+    // Re-pinned twice: when the followers began to hold under the floor (the scene starts from
+    // digital silence, and the low band's start-up ramp read a small attack), and when the
+    // low band began to take Low band share of the high band's attack (Low 50 %).
+    assert_eq!(hash, 0x1e7f_965d_aeef_15d4);
 }
 
 fn run_oversampled(params: ShaperParams, input: &[f32]) -> Vec<f32> {

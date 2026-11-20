@@ -341,7 +341,10 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   attack (fast over slow) and a sustain (a held peak over a tracking
   level), both dB differences, so the result does not depend on how loud
   the input is. A 1 dB deadband absorbs bass ripple and a floor fades
-  the shaping out below about -85 dB; Detail bends the attack rise (small
+  the shaping out below about -85 dB (the followers hold still there, and
+  the attack never reads more than `MAX_RISE_DB` = 20 dB, so a hit after
+  silence reads like any other); only the high band has an attack pair, and
+  the low band takes Low band share of that attack gain plus its own tail; Detail bends the attack rise (small
   hits count for more, bounded slope at zero); two Curve knobs bend the
   attack and sustain gains inside their caps (`bend`). The gain goes to
   the bands as a per-hop linear ramp, applied to bands delayed by a fixed

@@ -696,6 +696,12 @@ Letters are chronological. **Done** (`plans/done/`):
   (was Attack), Tail gain (Sustain), Sensitivity (Detail), Transient length (Speed, now a 2..30 ms
   knob), Tail length (Release), Bite/Round and Drop/Fade (the curves), Low band freq (Split), Low
   band share (Low), Auto level (Link), Ceiling (Clip).
+  2026-11-20: the first hit after digital silence measured 39 dB from the -120 dB floor (the 15 dB
+  cap, audible distortion, against 18 dB for a loop's hits), so the detector's fast follower is
+  never read more than 20 dB above the slow one (`MAX_RISE_DB`) and its followers hold still under
+  the floor instead of sinking, so a hit after a break of any length reads the same. Low band share
+  now also shapes hits: the low band takes that share of the high band's attack gain (the low band's
+  own attack pair, 3 ms against the Transient length, was idle at the defaults), the tail unchanged.
 - **20261012. CLAP host round 2** (`plans/20261012.ClapHostRound2.md`,
   two reviews folded in) — R0 (no `flush` on an inactive plugin,
   `destroy` after a failed `init`/`activate`), R5 (an unoffered host

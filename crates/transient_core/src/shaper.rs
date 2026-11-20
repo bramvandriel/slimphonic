@@ -4,7 +4,7 @@
 //! length, even under `HOP`, give the same output as one long block.
 
 use crate::blocks::{
-    bend_exponent, bend_with, detail_curve, BandGain, LevelHop, Signals, TransientDetector,
+    bend_exponent, bend_with, detail_curve, BandGain, LevelHop, TransientDetector,
 };
 use crate::{ATTACK_CAP_DB, HOP, LOOKAHEAD_MS, SUSTAIN_CAP_DB};
 use crossover::StereoLr4;
@@ -16,9 +16,10 @@ use waveshaping::{Adaa, LatencyDelay, OfflineAdaaOversampler2x, SoftClipCubic};
 const CHUNK: usize = 256;
 /// Link's average of the applied gain, in ms.
 const LINK_MS: f32 = 300.0;
-/// Level-follower time constants (ms): the RMS integrator and the fast attack, high / low.
+/// Level-follower time constants (ms): the RMS integrator, high / low, and the high band's
+/// fast attack.
 const RMS_MS: (f32, f32) = (2.0, 10.0);
-const FAST_ATTACK_MS: (f32, f32) = (1.0, 3.0);
+const FAST_ATTACK_MS: f32 = 1.0;
 
 /// The 14 plugin parameters in their raw units (the order of the plan's table).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -172,20 +173,24 @@ impl Derived {
         }
     }
 
-    /// One band's gain in dB from its detector signals: each stage clamped to its cap, then
-    /// bent inside it.
-    fn stage_gain(&self, s: Signals) -> f32 {
-        let mut g = 0.0;
-        if self.attack != 0.0 {
-            let a = detail_curve(s.attack_db, self.detail);
-            let ga = (self.attack * a).clamp(-ATTACK_CAP_DB, ATTACK_CAP_DB);
-            g += self.bent(ga, ATTACK_CAP_DB, self.attack_curve, self.attack_exp);
+    /// The attack stage's gain in dB for an attack reading: clamped to its cap, then bent
+    /// inside it.
+    fn attack_gain(&self, attack_db: f32) -> f32 {
+        if self.attack == 0.0 {
+            return 0.0;
         }
-        if self.sustain != 0.0 {
-            let gs = (self.sustain * s.sustain_db).clamp(-SUSTAIN_CAP_DB, SUSTAIN_CAP_DB);
-            g += self.bent(gs, SUSTAIN_CAP_DB, self.release_curve, self.release_exp);
+        let a = detail_curve(attack_db, self.detail);
+        let ga = (self.attack * a).clamp(-ATTACK_CAP_DB, ATTACK_CAP_DB);
+        self.bent(ga, ATTACK_CAP_DB, self.attack_curve, self.attack_exp)
+    }
+
+    /// The sustain stage's gain in dB for a sustain reading, the same way.
+    fn sustain_gain(&self, sustain_db: f32) -> f32 {
+        if self.sustain == 0.0 {
+            return 0.0;
         }
-        g
+        let gs = (self.sustain * sustain_db).clamp(-SUSTAIN_CAP_DB, SUSTAIN_CAP_DB);
+        self.bent(gs, SUSTAIN_CAP_DB, self.release_curve, self.release_exp)
     }
 }
 
@@ -245,13 +250,14 @@ impl TransientShaper {
             level_low: LevelHop::new(RMS_MS.1, sr),
             level_high: LevelHop::new(RMS_MS.0, sr),
             detector_low: TransientDetector::new(
-                FAST_ATTACK_MS.1,
+                FAST_ATTACK_MS,
                 params.transient_ms,
                 params.release_ms,
                 hop_rate,
-            ),
+            )
+            .without_attack(),
             detector_high: TransientDetector::new(
-                FAST_ATTACK_MS.0,
+                FAST_ATTACK_MS,
                 params.transient_ms,
                 params.release_ms,
                 hop_rate,
@@ -323,14 +329,20 @@ impl TransientShaper {
             let hop_rate = self.sample_rate / HOP as f32;
             let release = sane(p.release_ms, 50.0, 1500.0, 300.0);
             self.detector_low
-                .set_times(FAST_ATTACK_MS.1, p.transient_ms, release, hop_rate);
+                .set_times(FAST_ATTACK_MS, p.transient_ms, release, hop_rate);
             self.detector_high
-                .set_times(FAST_ATTACK_MS.0, p.transient_ms, release, hop_rate);
+                .set_times(FAST_ATTACK_MS, p.transient_ms, release, hop_rate);
         }
         if all || p.split_hz.to_bits() != old.split_hz.to_bits() {
             self.crossover
                 .set_frequency(sane(p.split_hz, 60.0, 1000.0, 250.0));
         }
+    }
+
+    /// The two bands' linear gains as the last hop's ramps stand: (low, high).
+    #[cfg(test)]
+    pub(crate) fn band_gains(&self) -> (f32, f32) {
+        (self.gain_low.value(), self.gain_high.value())
     }
 
     #[cfg(test)]
@@ -398,14 +410,15 @@ impl TransientShaper {
         self.shaping_peak_db.take().unwrap_or(self.shaping_db)
     }
 
+    /// The high band's detector reads the hits for both bands: the low band takes Low band
+    /// share of the high band's attack gain, so a kick's body is shaped with its click, and
+    /// reads its own sustain.
     fn hop(&mut self, low_db: f32, high_db: f32) {
-        let g_low_raw = self
-            .derived
-            .stage_gain(self.detector_low.process_hop(low_db));
-        let g_high = self
-            .derived
-            .stage_gain(self.detector_high.process_hop(high_db));
-        let g_low = self.derived.low * g_low_raw;
+        let high = self.detector_high.process_hop(high_db);
+        let low = self.detector_low.process_hop(low_db);
+        let attack = self.derived.attack_gain(high.attack_db);
+        let g_high = attack + self.derived.sustain_gain(high.sustain_db);
+        let g_low = self.derived.low * (attack + self.derived.sustain_gain(low.sustain_db));
         self.link_db += (1.0 - self.link_coeff) * (0.5 * (g_low + g_high) - self.link_db);
         let compensation = if self.params.link { self.link_db } else { 0.0 };
         self.gain_low
