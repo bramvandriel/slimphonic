@@ -571,7 +571,7 @@ pub(super) fn edit_on_waveform(
         }
         if response.secondary_clicked() {
             let mods = ui.input(|i| i.modifiers);
-            if scheme.rmb_on_item(&mods) == crate::controls::RmbAction::Delete {
+            if scheme.rmb_deletes(&mods) {
                 delete = Some(s.slice);
             }
         }

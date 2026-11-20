@@ -720,10 +720,15 @@ impl Controls {
         }
     }
 
+    /// Whether a right-click on a placed item deletes it now (Shift picks the other action).
+    pub(crate) fn rmb_deletes(&self, mods: &egui::Modifiers) -> bool {
+        self.rmb_on_item(mods) == RmbAction::Delete
+    }
+
     /// Whether a right-button drag erases what it crosses: plain where
     /// right-click deletes, with Shift where it opens the menu.
     pub(crate) fn eraser(&self, secondary_down: bool, mods: &egui::Modifiers) -> bool {
-        secondary_down && self.rmb_on_item(mods) == RmbAction::Delete
+        secondary_down && self.rmb_deletes(mods)
     }
 
     /// Whether a click on a name renames: `shift_click` and `double_click`

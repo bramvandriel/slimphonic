@@ -266,14 +266,16 @@ impl Lane<'_> {
     /// it is open it is drawn here and its pick returned as an edit. The state lives in egui
     /// memory under the lane's id, so the Tracks pane and the piano roll share it.
     fn point_menu(&self, out: &mut Vec<LaneAction>) {
-        use crate::ui::automation_ui::{
-            interior_point_near, point_near, rmb_deletes, LANE_POINT_HIT_RADIUS,
-        };
+        use crate::ui::automation_ui::{interior_point_near, point_near, LANE_POINT_HIT_RADIUS};
         use crate::ui::editor_profile::EditorProfile;
         use crate::ui::point_menu::{draw_point_menu, PointMenu, PointMenuOutcome};
         let ctx = self.ui.ctx();
         let key = self.response.id.with("point_menu");
-        if self.response.secondary_clicked() && !rmb_deletes(self.ui) {
+        if self.response.secondary_clicked()
+            && !self
+                .ui
+                .input(|i| crate::controls::current().rmb_deletes(&i.modifiers))
+        {
             let hit = self
                 .response
                 .interact_pointer_pos()

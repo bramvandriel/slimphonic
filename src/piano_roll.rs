@@ -2330,18 +2330,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     }
                 });
             });
-        let menu_rect = area.response.rect;
-        let (pressed_outside, escape) = ui.input(|i| {
-            let outside = i
-                .pointer
-                .interact_pos()
-                .is_some_and(|p| !menu_rect.contains(p));
-            (
-                i.pointer.any_pressed() && outside,
-                i.key_pressed(egui::Key::Escape),
-            )
-        });
-        if close || escape || (pressed_outside && !menu_opened_now) {
+        let dismissed = crate::ui::widgets::menu_dismissed(ui.ctx(), area.response.rect);
+        if close || (dismissed && !menu_opened_now) {
             ui.data_mut(|d| d.remove::<(u64, egui::Pos2)>(menu_id));
         }
     }
@@ -3060,7 +3050,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 snap: effective_snap,
             };
             let eraser = (lane_response.secondary_clicked()
-                && crate::ui::automation_ui::rmb_deletes(ui))
+                && ui.input(|i| crate::controls::current().rmb_deletes(&i.modifiers)))
             .then(|| ui.input(|i| i.pointer.interact_pos()))
             .flatten()
             .map(|pos| crate::ui::tracks::EraserStroke {

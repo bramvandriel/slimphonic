@@ -729,7 +729,9 @@ fn edit_curve_points_with(
                         .map(|index| CurveEdit::Inserted { index });
                 }
             }
-        } else if response.secondary_clicked() && !rmb_deletes(ui) {
+        } else if response.secondary_clicked()
+            && !ui.input(|i| crate::controls::current().rmb_deletes(&i.modifiers))
+        {
             if let Some(pos) = response.interact_pointer_pos() {
                 if let Some(point_id) =
                     point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS)
@@ -741,7 +743,9 @@ fn edit_curve_points_with(
                     ui.memory_mut(|m| m.data.insert_temp(id.with("point_menu"), menu));
                 }
             }
-        } else if response.secondary_clicked() && rmb_deletes(ui) {
+        } else if response.secondary_clicked()
+            && ui.input(|i| crate::controls::current().rmb_deletes(&i.modifiers))
+        {
             // Right-click on a point removes it; the curve is drawn fresh
             // from consecutive pairs every frame (`segment_screen_points`),
             // so the line to its former neighbors reconnects for free.
@@ -1279,14 +1283,6 @@ pub(crate) fn point_near(
 /// point-drag priority check (`classify_automation_press`). Closure-
 /// mapped so the editor's zoomed/scrolled grid and the lane's clip-local
 /// window can share it without either owning a `TimelineView`.
-/// Whether a right-click, with the modifiers held now, deletes (the
-/// control scheme's choice; Shift picks the other action).
-pub(crate) fn rmb_deletes(ui: &egui::Ui) -> bool {
-    ui.input(|i| {
-        crate::controls::current().rmb_on_item(&i.modifiers) == crate::controls::RmbAction::Delete
-    })
-}
-
 pub(crate) fn interior_point_near(
     points: &[AutomationPoint],
     beat_to_x: &impl Fn(f32) -> f32,

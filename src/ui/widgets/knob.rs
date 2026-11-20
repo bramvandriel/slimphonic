@@ -2147,18 +2147,8 @@ fn knob_at_rect(
                 }
             });
         });
-        let menu_rect = area.response.rect;
-        let (pressed_outside, escape) = ui.input(|i| {
-            let outside = i
-                .pointer
-                .interact_pos()
-                .is_some_and(|p| !menu_rect.contains(p));
-            (
-                i.pointer.any_pressed() && outside,
-                i.key_pressed(egui::Key::Escape),
-            )
-        });
-        if close || escape || (pressed_outside && !right_clicked) {
+        let dismissed = super::menu_dismissed(ui.ctx(), area.response.rect);
+        if close || (dismissed && !right_clicked) {
             ui.memory_mut(|m| m.data.insert_temp(menu_id, false));
         }
     }

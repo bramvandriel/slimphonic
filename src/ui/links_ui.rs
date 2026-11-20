@@ -372,17 +372,7 @@ pub(crate) fn draw_links_dialog(
                         close = true;
                     }
                 });
-                let (pressed_outside, escape) = ui.input(|inp| {
-                    let outside = inp
-                        .pointer
-                        .interact_pos()
-                        .is_some_and(|p| !frame.response.rect.contains(p));
-                    (
-                        inp.pointer.any_pressed() && outside,
-                        inp.key_pressed(egui::Key::Escape),
-                    )
-                });
-                if close || escape || pressed_outside {
+                if close || super::widgets::menu_dismissed(ui.ctx(), frame.response.rect) {
                     ui.data_mut(|d| d.remove::<usize>(menu_key));
                 }
             }
