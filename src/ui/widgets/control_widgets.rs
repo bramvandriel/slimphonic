@@ -6,6 +6,7 @@
 
 use eframe::egui;
 
+use super::DragField;
 use super::{button_pill, commit_control_edit, pill_button_lit, pill_button_look, PillLit};
 use crate::effects::EffectControl;
 use crate::parameters;
@@ -158,26 +159,26 @@ pub(crate) fn toggle_pill(
     response
 }
 
-/// `ctrl` as an `egui::DragValue` (shaped by `configure`), active or
+/// `ctrl` as a [`DragField`] (shaped by `configure`), active or
 /// inactive (`super::widget_state_scope`: greyed and inert, not faded),
 /// committed as a user edit (a drag latches it user-controlled).
 pub(crate) fn control_drag_value(
     ui: &mut egui::Ui,
     ctrl: &EffectControl,
     enabled: bool,
-    configure: impl FnOnce(egui::DragValue<'_>) -> egui::DragValue<'_>,
+    configure: impl FnOnce(DragField<'_, f32>) -> DragField<'_, f32>,
 ) -> egui::Response {
     let before = ctrl.value.get();
     let mut value = before;
     let response = super::widget_state_scope(ui, super::WidgetState::active_if(enabled), |ui| {
-        ui.add(configure(egui::DragValue::new(&mut value)))
+        ui.add(configure(DragField::new(&mut value)))
     });
     commit_control_edit(ctrl, &response, before, value);
     response
 }
 
 /// A value derived from params, not one itself (the Sampler's Bars), as an
-/// `egui::DragValue` shaped by `configure`, active or inactive as
+/// [`DragField`] shaped by `configure`, active or inactive as
 /// [`control_drag_value`]. A drag lands on whole multiples of `drag_step`; a
 /// typed value is taken as typed. `set` gets the user's value and writes the
 /// params it derives from (through `parameters::apply_user_edit`, so a
@@ -188,12 +189,12 @@ pub(crate) fn derived_drag_value(
     value: f64,
     enabled: bool,
     drag_step: f64,
-    configure: impl FnOnce(egui::DragValue<'_>) -> egui::DragValue<'_>,
+    configure: impl FnOnce(DragField<'_, f64>) -> DragField<'_, f64>,
     set: impl FnOnce(f64),
 ) -> egui::Response {
     let mut edited = value;
     let response = super::widget_state_scope(ui, super::WidgetState::active_if(enabled), |ui| {
-        ui.add(configure(egui::DragValue::new(&mut edited)))
+        ui.add(configure(DragField::new(&mut edited)))
     });
     if response.dragged() {
         edited = (edited / drag_step).round() * drag_step;

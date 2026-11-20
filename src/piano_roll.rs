@@ -2946,7 +2946,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 picked = Some(number);
             }
             if crate::ui::flat_field(ui, |ui| {
-                ui.add(egui::DragValue::new(&mut number).range(0..=127))
+                ui.add(crate::ui::widgets::DragField::new(&mut number).range(0..=127))
             })
             .changed()
             {

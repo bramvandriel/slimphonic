@@ -1413,8 +1413,9 @@ mod dropdown_tests {
             };
             crate::headless_frame::run_frame(&ctx, input, |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
-                    let r =
-                        super::super::flat_field(ui, |ui| ui.add(egui::DragValue::new(&mut value)));
+                    let r = super::super::flat_field(ui, |ui| {
+                        ui.add(super::super::DragField::new(&mut value))
+                    });
                     field.set(r.rect);
                 });
             })
@@ -1511,7 +1512,7 @@ mod dropdown_tests {
         ("ui/widgets/knob.rs", "knob popup value box"),
         // Sits in the note selector's two-box widget, drawn flush with its neighbour.
         ("ui/widgets/note_selector.rs", "note selector box"),
-        // The widget wraps every DragValue itself, with its own look per knob size.
+        // The widget wraps every DragField itself, with its own look per knob size.
         ("ui/widgets/control_widgets.rs", "generic control widget"),
         // The generic slider's value box inside a plugin panel (plugin-panel look, own unit).
         ("ui/effects_ui/generic_panel.rs", "plugin panel value box"),
@@ -1531,7 +1532,7 @@ mod dropdown_tests {
             let lines: Vec<&str> = numbered.iter().map(|l| l.1).collect();
             for (n, line) in lines.iter().enumerate() {
                 let field = [
-                    "DragValue::new",
+                    "DragField::new",
                     "TextEdit::singleline",
                     "text_edit_singleline",
                 ]
@@ -1547,5 +1548,43 @@ mod dropdown_tests {
             }
         }
         assert!(offenders.is_empty(), "wrap in flat_field: {offenders:?}");
+    }
+
+    /// The production lines of `text` that build an egui `DragValue` directly.
+    fn drag_value_builders(rel: &str, text: &str) -> Vec<String> {
+        crate::source_audit::production_lines(text)
+            .into_iter()
+            .filter(|(_, line)| {
+                line.contains("DragValue::new") && !line.trim_start().starts_with("//")
+            })
+            .map(|(n, _)| format!("{rel}:{n}"))
+            .collect()
+    }
+
+    /// One numeric field, one behaviour (the control scheme's precision key): `DragField`
+    /// is the only place that builds egui's `DragValue`.
+    #[test]
+    fn drag_value_is_built_only_by_the_shared_drag_field() {
+        let mut offenders = Vec::new();
+        for path in rust_files() {
+            let rel = path.display().to_string();
+            if rel.ends_with("ui/widgets/drag_field.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            offenders.extend(drag_value_builders(&rel, &text));
+        }
+        assert!(
+            offenders.is_empty(),
+            "use widgets::DragField: {offenders:?}"
+        );
+    }
+
+    #[test]
+    fn the_drag_value_audit_flags_a_planted_second_builder() {
+        let planted = "fn f(ui: &mut Ui) {\n    ui.add(egui::DragValue::new(&mut x));\n}\n";
+        assert_eq!(drag_value_builders("x.rs", planted), ["x.rs:2"]);
+        let fine = "fn f(ui: &mut Ui) {\n    ui.add(DragField::new(&mut x));\n}\n";
+        assert!(drag_value_builders("x.rs", fine).is_empty());
     }
 }

@@ -777,7 +777,7 @@ impl SlimphonicApp {
                 let field_id = ui.next_auto_id();
                 let focused = ui.memory(|m| m.has_focus(field_id));
                 ui.add(
-                    egui::DragValue::new(&mut start)
+                    crate::ui::widgets::DragField::new(&mut start)
                         .speed(0.5)
                         .range(crate::time::TEMPO_RANGE)
                         .custom_formatter(move |v, _| {
@@ -960,17 +960,15 @@ impl SlimphonicApp {
             ui.label(label).on_hover_text(hover);
             let response = crate::ui::widgets::flat_field(ui, |ui| {
                 ui.add(
-                    egui::DragValue::new(&mut ms)
+                    crate::ui::widgets::DragField::new(&mut ms)
                         .range(midi_sync::OFFSET_RANGE_MS)
                         .speed(0.5)
                         .fixed_decimals(1)
-                        .suffix(" ms"),
+                        .suffix(" ms")
+                        .reset_to(0.0),
                 )
             });
             let response = response.on_hover_text(hover);
-            if response.double_clicked() {
-                ms = 0.0;
-            }
             if response.changed() || response.double_clicked() {
                 // A drag lands on tenths of a millisecond.
                 ms = (ms * 10.0).round() / 10.0;

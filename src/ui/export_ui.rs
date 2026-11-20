@@ -731,11 +731,12 @@ fn lufs_field(ui: &mut egui::Ui, target: &mut f64, width: f32) -> egui::Response
     let response = super::widgets::flat_field(ui, |ui| {
         ui.add_sized(
             [width, ui.spacing().interact_size.y],
-            egui::DragValue::new(target)
+            super::widgets::DragField::new(target)
                 .range(LUFS_MIN..=LUFS_MAX)
                 .speed(LUFS_STEP)
                 .fixed_decimals(1)
-                .suffix(" LUFS"),
+                .suffix(" LUFS")
+                .reset_to(LUFS_DEFAULT),
         )
     });
     if response.secondary_clicked() {

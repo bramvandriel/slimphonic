@@ -811,14 +811,14 @@ mod corner_tests {
         (rects, lines)
     }
 
-    /// The tempo box's corner (a `flat_field` around a `DragValue`) is the reference: a pill
+    /// The tempo box's corner (a `flat_field` around a `DragField`) is the reference: a pill
     /// of either style, the track name pill and a dropdown draw the same rounded rect, with
     /// no outline that would eat into the hover's corner dots.
     #[test]
     fn every_face_has_the_tempo_boxs_corner_and_no_outline() {
         let (tempo, tempo_lines) = faces(|ui| {
             let mut bpm = 120.0_f64;
-            super::flat_field(ui, |ui| ui.add(egui::DragValue::new(&mut bpm)));
+            super::flat_field(ui, |ui| ui.add(super::DragField::new(&mut bpm)));
         });
         assert_eq!(tempo.len(), 1, "{tempo:?}");
         assert!(!tempo_lines);

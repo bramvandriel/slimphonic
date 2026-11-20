@@ -207,7 +207,7 @@ pub(super) fn value_box_text(text: &str) -> String {
     out
 }
 
-/// A row's value box: a fixed-width `DragValue` over `min..=max` (a drag
+/// A row's value box: a fixed-width `DragField` over `min..=max` (a drag
 /// across it spans the range as the rail does), its text from `format`
 /// fitted by [`value_box_text`], the whole text on hover when cut; a typed
 /// value goes through `parse`. With `step`, the value lands on a step.
@@ -221,7 +221,7 @@ fn value_box(
 ) -> egui::Response {
     let full = format(f64::from(*value));
     let speed = f64::from((max - min).abs()) / f64::from(GENERIC_SLIDER_WIDTH);
-    let drag = egui::DragValue::new(value)
+    let drag = crate::ui::widgets::DragField::new(value)
         .range(min..=max)
         .speed(speed)
         .custom_formatter(|v, _| value_box_text(&format(v)))

@@ -90,6 +90,8 @@ Paths are relative to `src/`.
 | File | Owns |
 |---|---|
 | `ui/widgets/buttons.rs` | `pill_core` and its `PillStyle`s (DAW, PANEL, and TRACK for the Tracks rows' name pill) with the corner-square hover; the DAW helpers `pill`, `pill_sized`, `pill_button(_enabled)`, `pill_toggle`, `daw_toggle_button`; `flat_field`; the drag ghost, undo/redo buttons. Lesson 25. |
+| `ui/widgets/drag_field.rs` | The one numeric drag field (`DragField`, the only place that builds `egui::DragValue`): the drag slows by the control scheme's precision key (egui's own Shift rule cancelled), `reset_to` for a double-click default; callers wrap it in `flat_field`. |
+| `ui/widgets/drag_field_tests.rs` | Test-only: the drag field under every control scheme preset. |
 | `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value; `derived_drag_value` for a value derived from params (a drag lands on whole steps, the setter may refuse). |
 | `ui/widgets/dynamics.rs` | The transfer-curve graph (with its live level dot) and waveform overlay of Gate, Compressor, Limiter, Saturation, plus the Transient Shaper's scroll scope: columns binned on absolute stamps, the right edge gliding at the audio rate (`glide_end`), repaints only while a strip moves; no gain-reduction meter. Curves and dots are `selection_stroke` grey: the palette has no green. |
 | `ui/widgets/envelope_edit.rs` | The fade envelope as a polyline, the one under the pointer and the vertical tension drag; shared by the LFO-macher editor and the Tracks lane's clip fades. |

@@ -26,6 +26,9 @@ pub(crate) use value_knob::{drag_gesture_edge, IntKnob, ValueKnob};
 
 mod buttons;
 mod control_widgets;
+mod drag_field;
+#[cfg(test)]
+mod drag_field_tests;
 mod dynamics;
 mod envelope_edit;
 mod file_drop;
@@ -62,6 +65,7 @@ mod xy_scope;
 
 pub(crate) use buttons::*;
 pub(crate) use control_widgets::*;
+pub(crate) use drag_field::DragField;
 pub(crate) use dynamics::*;
 pub(crate) use envelope_edit::*;
 pub(crate) use file_drop::*;

@@ -36,8 +36,9 @@ use super::widgets::{
     push_to_floor, stretch_last, text_width, titled_pane, titled_pane_with_switch, toggle_pill,
     waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui, waveform_rms_ui,
     waveform_scrollbar, widget_state_scope, widget_state_scope_why, AdsrLabels, BrowseDialog,
-    DropdownOpts, IntKnob, KnobFormat, KnobSize, MarkerBand, PillSpec, ValueKnob, WaveView,
-    WidgetState, ADSR_KNOB_SPACING, FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
+    DragField, DropdownOpts, IntKnob, KnobFormat, KnobSize, MarkerBand, PillSpec, ValueKnob,
+    WaveView, WidgetState, ADSR_KNOB_SPACING, FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    STEP_FORMAT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 
@@ -1082,10 +1083,10 @@ fn note_field_width(ui: &egui::Ui) -> f32 {
 
 /// A field over a MIDI note in `range`, shown as its name and typed as a name or a number:
 /// the Root readout and the Slicer's base key.
-fn note_drag(
-    drag: egui::DragValue<'_>,
+fn note_drag<N: egui::emath::Numeric>(
+    drag: DragField<'_, N>,
     range: std::ops::RangeInclusive<f32>,
-) -> egui::DragValue<'_> {
+) -> DragField<'_, N> {
     drag.speed(0.1)
         .range(range)
         .custom_formatter(|v, _| {
