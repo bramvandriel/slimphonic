@@ -168,8 +168,14 @@ impl TransientDetector {
         self.primed = false;
     }
 
-    /// One hop. The first hop after `reset` snaps every follower to the measured level.
+    /// One hop. The first hop after `reset` snaps every follower to the measured level (a
+    /// start in silence reads the bound's 20 dB rise at the first hit). Under the floor the
+    /// followers hold their values instead of sinking to -120 dB, so a hit after a break of
+    /// any length rises from where the last sound left off.
     pub fn process_hop(&mut self, level_db: f32) -> Signals {
+        if self.primed && level_db <= FLOOR_DB {
+            return Signals::default();
+        }
         if !self.primed {
             self.primed = true;
             for p in [&mut self.f, &mut self.s, &mut self.t, &mut self.h] {

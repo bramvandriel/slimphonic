@@ -38,14 +38,26 @@ fn kick_loop(lead_ms: f32, gap_ms: f32, hits: usize, pad: f32) -> Vec<f32> {
 
 /// The high band's attack_db after every hop, from a detector set as the plugin's default.
 fn attack_trace(x: &[f32]) -> Vec<f32> {
+    attack_trace_resetting(x, usize::MAX)
+}
+
+/// `attack_trace` with the level and the detector reset at sample `reset_at`.
+fn attack_trace_resetting(x: &[f32], reset_at: usize) -> Vec<f32> {
     let hop_rate = SR / HOP as f32;
     let mut cross = crossover::Lr4Crossover::new(150.0, SR);
     let mut level = LevelHop::new(2.0, SR);
     let mut det = TransientDetector::new(1.0, 3.0, 150.0, hop_rate);
-    x.iter()
-        .filter_map(|&v| level.push(cross.split(v).1))
-        .map(|db| det.process_hop(db).attack_db)
-        .collect()
+    let mut trace = Vec::new();
+    for (i, &v) in x.iter().enumerate() {
+        if i == reset_at {
+            level.reset();
+            det.reset();
+        }
+        if let Some(db) = level.push(cross.split(v).1) {
+            trace.push(det.process_hop(db).attack_db);
+        }
+    }
+    trace
 }
 
 /// The largest attack_db of the hop range covering `len_ms` from `at_ms`.
@@ -88,15 +100,68 @@ fn eighth_note_hits_2_to_16_are_bit_identical_to_the_detector_without_the_bound(
 }
 
 #[test]
-fn quarter_note_hits_that_rose_39_db_now_rise_20_db_by_intent() {
+fn quarter_note_hits_that_rose_39_db_now_rise_at_most_20_db_by_intent() {
     let t = attack_trace(&kick_loop(2000.0, 500.0, 16, 0.0));
     for (i, p) in hit_peaks(&t, 2000.0, 500.0, 16).iter().enumerate() {
-        assert!((19.0..=20.5).contains(p), "hit {i}: {p}");
+        assert!((17.5..=19.5).contains(p), "hit {i}: {p}");
     }
 }
 
 #[test]
-fn over_a_minus_60_db_noise_floor_every_hit_is_unchanged() {
+fn over_a_minus_60_db_noise_floor_every_hit_is_unchanged_by_the_bound_and_the_hold() {
     let t = attack_trace(&kick_loop(2000.0, 250.0, 16, 0.001));
     assert_eq!(hash(&t), PAD_LOOP);
+}
+
+/// Kicks at 250 ms, then (after `gap_ms` of digital silence) one more: its peak and the peak
+/// of the second kick of an eighths loop.
+fn peak_after_silence(gap_ms: f32) -> f32 {
+    let mut rng = XorShift64Star::new(0x4b1c);
+    let mut x = vec![0.0f32; samples(500.0 + gap_ms + 300.0)];
+    add_kick(&mut x, samples(200.0), &mut rng);
+    add_kick(&mut x, samples(500.0 + gap_ms), &mut rng);
+    peak(&attack_trace(&x), 500.0 + gap_ms, 20.0)
+}
+
+#[test]
+fn a_hit_after_1_5_and_30_s_of_silence_reads_like_the_hit_after_a_short_break() {
+    // 250 ms gaps: the high band is under the floor well before the next hit.
+    let short = peak_after_silence(250.0);
+    for gap in [1000.0, 5000.0, 30000.0] {
+        let p = peak_after_silence(gap);
+        assert!((p - short).abs() <= 0.5, "{gap} ms: {p} against {short}");
+    }
+}
+
+#[test]
+fn a_tail_fading_through_the_floor_makes_no_jump_in_the_attack_reading() {
+    // A kick, then 3 s of a pure decay from about -40 dB through -85 dB.
+    let mut rng = XorShift64Star::new(0x4b1c);
+    let mut x = vec![0.0f32; samples(3300.0)];
+    add_kick(&mut x, 0, &mut rng);
+    for (k, v) in x.iter_mut().enumerate().skip(samples(300.0)) {
+        let t = (k - samples(300.0)) as f32 / SR;
+        *v += 0.01 * (-t / 0.4).exp() * (TAU * 3000.0 * k as f32 / SR).sin();
+    }
+    let t = attack_trace(&x);
+    let from = samples(400.0) / HOP;
+    let worst = t[from..]
+        .windows(2)
+        .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+    assert!(worst <= 0.5, "{worst}");
+}
+
+#[test]
+fn a_reset_in_the_middle_of_audio_reads_the_next_hit_like_the_start() {
+    let mut rng = XorShift64Star::new(0x4b1c);
+    let mut x = vec![0.0f32; samples(2000.0)];
+    add_kick(&mut x, samples(200.0), &mut rng);
+    add_kick(&mut x, samples(1000.0), &mut rng);
+    let fresh = peak(&attack_trace(&x), 200.0, 20.0);
+    let reset = peak(&attack_trace_resetting(&x, samples(800.0)), 1000.0, 20.0);
+    assert!((fresh - reset).abs() <= 0.5, "{fresh} against {reset}");
+    // A detector that held still reads the same hit a little lower (it starts above -120 dB,
+    // not on the bound): the difference stays within the bound's 1 dB deadband.
+    let held = peak(&attack_trace(&x), 1000.0, 20.0);
+    assert!((held - reset).abs() <= 1.1, "{held} against {reset}");
 }
