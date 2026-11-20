@@ -169,6 +169,34 @@ struct RowState {
     read_only: bool,
 }
 
+const BACKEND_HOVER: &str = "The audio API. Applied at once and kept for the next start; SLIMPHONIC_BACKEND=auto|jack|cpal overrides the saved choice. ALSA is the cpal path (PipeWire's ALSA layer on a modern desktop).";
+
+/// The Backend row's dropdown showing `label`; the option clicked, if it is not `current`.
+fn backend_dropdown(
+    ui: &mut egui::Ui,
+    label: &str,
+    current: crate::settings::BackendSetting,
+) -> Option<crate::settings::BackendSetting> {
+    let mut choice = None;
+    crate::ui::widgets::dropdown(
+        ui,
+        "settings_backend_combo",
+        crate::ui::widgets::DropdownOpts::new(label.to_string()).width(150.0),
+        |ui| {
+            for &option in <crate::settings::BackendSetting as StoredId>::ALL {
+                if ui
+                    .selectable_label(current == option, option.label())
+                    .clicked()
+                    && current != option
+                {
+                    choice = Some(option);
+                }
+            }
+        },
+    );
+    choice
+}
+
 /// The Backend row's word for a running backend name.
 fn running_backend_label(running: &str) -> String {
     crate::settings::BackendSetting::for_backend_name(running)
@@ -1270,7 +1298,7 @@ impl SlimphonicApp {
                     let policy = audio.backend_policy();
                     let forced = report.forced_by_env.is_some();
                     let state = backend_row_state(policy, &report.backend, forced, &report.preferred);
-                    let mut hover = "The audio API. Applied at once and kept for the next start; SLIMPHONIC_BACKEND=auto|jack|cpal overrides the saved choice. ALSA is the cpal path (PipeWire's ALSA layer on a modern desktop).".to_string();
+                    let mut hover = BACKEND_HOVER.to_string();
                     if let Some(forced) = &report.forced_by_env {
                         hover.push_str(&format!("\n\nSLIMPHONIC_BACKEND={forced}"));
                     }
@@ -1286,13 +1314,7 @@ impl SlimphonicApp {
                             ui.label(state.label.as_str()).on_hover_text("Set by SLIMPHONIC_BACKEND");
                         } else {
                             let current = crate::settings::BackendSetting::from_policy(policy);
-                            crate::ui::widgets::dropdown(ui, "settings_backend_combo", crate::ui::widgets::DropdownOpts::new(state.label.clone()).width(150.0), |ui| {
-                                for &option in <crate::settings::BackendSetting as StoredId>::ALL {
-                                    if ui.selectable_label(current == option, option.label()).clicked() && current != option {
-                                        backend_choice = Some(option);
-                                    }
-                                }
-                            });
+                            backend_choice = backend_dropdown(ui, &state.label, current);
                         }
                         if state.retry_shown
                             && crate::ui::widgets::pill_button(ui, "Retry")
@@ -1303,9 +1325,40 @@ impl SlimphonicApp {
                         }
                     });
                     ui.end_row();
+                } else {
+                    // No engine started: the row still offers a way out of the failure, and the
+                    // reason sits under it.
+                    ui.label("Backend").on_hover_text(BACKEND_HOVER);
+                    if std::env::var("SLIMPHONIC_BACKEND").is_ok() {
+                        ui.label("set by SLIMPHONIC_BACKEND");
+                    } else {
+                        let current = crate::settings::load_backend();
+                        backend_choice = backend_dropdown(ui, current.label(), current);
+                    }
+                    ui.end_row();
+                    if let Some(error) = &self.audio_error {
+                        ui.label("Audio");
+                        ui.scope(|ui| {
+                            ui.set_max_width(260.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(error.as_str())
+                                        .color(theme::palette().status_error),
+                                )
+                                .wrap(),
+                            );
+                        });
+                        ui.end_row();
+                    }
                 }
                 if let Some(option) = backend_choice {
-                    if let Some(reason) = stream_change_blocked {
+                    if self.audio.is_none() {
+                        // Nothing runs to rebuild: the choice is kept for the next start.
+                        match crate::settings::save_backend(option) {
+                            Ok(()) => self.status.info(format!("Audio backend {} saved; it takes effect at the next start", option.label())),
+                            Err(e) => self.status.error(format!("Saving the audio backend failed: {e}")),
+                        }
+                    } else if let Some(reason) = stream_change_blocked {
                         self.status.warn(reason.to_string());
                     } else if let Some(audio) = &mut self.audio {
                         match audio.set_backend_policy(option.policy()) {
@@ -2093,6 +2146,88 @@ mod audio_settings_popup_tests {
         frame(&mut app, vec![pressed(true)]);
         frame(&mut app, vec![pressed(false)]);
         (app, driver)
+    }
+
+    /// A popup frame runner for an app with no engine and `error` as its start failure.
+    fn engineless_app(error: &str) -> (SlimphonicApp, egui::Context) {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, Some(error.to_string()));
+        app.dialogs.audio_settings_popup_open = true;
+        (app, ctx)
+    }
+
+    fn popup_frame(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        time: &mut f64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        *time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 800.0),
+            )),
+            time: Some(*time),
+            events,
+            ..Default::default()
+        };
+        crate::headless_frame::run_frame(ctx, input, |ui| app.draw_top_bar(ui))
+    }
+
+    #[test]
+    fn with_no_engine_the_audio_popup_still_offers_the_backend_row_and_the_failure() {
+        crate::settings::with_temp_config_home(|| {
+            let error = "JACK: the server refused client";
+            let (mut app, ctx) = engineless_app(error);
+            let mut time = 0.0;
+            popup_frame(&mut app, &ctx, &mut time, vec![]);
+            let open = popup_frame(&mut app, &ctx, &mut time, vec![]);
+            let find = |t: &str| super::cpu_popup_tests::text_rect(&open, t);
+            assert!(find("Backend").is_some(), "the Backend row");
+            assert!(find(error).is_some(), "the failure line");
+            assert!(
+                find("Auto").is_some(),
+                "the dropdown shows the saved choice"
+            );
+        });
+    }
+
+    #[test]
+    fn choosing_a_backend_with_no_engine_saves_the_setting() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx) = engineless_app("failed");
+            let mut time = 0.0;
+            popup_frame(&mut app, &ctx, &mut time, vec![]);
+            let open = popup_frame(&mut app, &ctx, &mut time, vec![]);
+            let click = |app: &mut SlimphonicApp, time: &mut f64, pos: egui::Pos2| {
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                popup_frame(app, &ctx, time, vec![egui::Event::PointerMoved(pos)]);
+                popup_frame(app, &ctx, time, vec![button(true)]);
+                popup_frame(app, &ctx, time, vec![button(false)])
+            };
+            let combo = super::cpu_popup_tests::text_rect(&open, "Auto")
+                .unwrap()
+                .center();
+            click(&mut app, &mut time, combo);
+            let listed = popup_frame(&mut app, &ctx, &mut time, vec![]);
+            let option =
+                crate::settings::BackendSetting::Only(crate::audio_backend::BackendId::Cpal)
+                    .label();
+            let at = super::cpu_popup_tests::text_rect(&listed, option)
+                .expect("the options list")
+                .center();
+            click(&mut app, &mut time, at);
+            assert_eq!(
+                crate::settings::load_backend(),
+                crate::settings::BackendSetting::Only(crate::audio_backend::BackendId::Cpal)
+            );
+        });
     }
 
     #[test]

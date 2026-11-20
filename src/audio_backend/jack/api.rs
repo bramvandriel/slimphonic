@@ -19,11 +19,12 @@ pub const JACK_USE_EXACT_NAME: c_int = 0x02;
 
 #[allow(dead_code)] // the ABI's full set
 pub const JACK_FAILURE: c_int = 0x01;
-pub const JACK_NAME_NOT_UNIQUE: c_int = 0x02;
+// jack/types.h: 0x02 is JackInvalidOption, the name collision is 0x04.
+pub const JACK_NAME_NOT_UNIQUE: c_int = 0x04;
 #[allow(dead_code)] // the ABI's full set
-pub const JACK_SERVER_STARTED: c_int = 0x04;
+pub const JACK_SERVER_STARTED: c_int = 0x08;
 #[allow(dead_code)] // the ABI's full set
-pub const JACK_SERVER_FAILED: c_int = 0x08;
+pub const JACK_SERVER_FAILED: c_int = 0x10;
 
 pub const PORT_IS_INPUT: c_ulong = 0x01;
 pub const PORT_IS_OUTPUT: c_ulong = 0x02;

@@ -115,6 +115,46 @@ fn an_app_name_collision_retries_without_exact_naming() {
 }
 
 #[test]
+fn the_servers_name_not_unique_status_is_retried_as_the_log_showed_it() {
+    // jack/types.h: JackNameNotUnique is 0x04 (0x02 is JackInvalidOption). A second instance's
+    // refusal arrived as exactly 0x4, with no handle and no Failure bit.
+    let mut calls: Vec<c_int> = Vec::new();
+    let result = open_with(ClientKind::App, &mut |_, options| {
+        calls.push(options);
+        if options & JACK_USE_EXACT_NAME != 0 {
+            (None, 0x4)
+        } else {
+            (Some(9), 0)
+        }
+    });
+    assert_eq!(result, Ok((9, true)));
+    assert_eq!(calls.len(), 2);
+}
+
+#[test]
+fn a_first_try_that_succeeds_is_not_retried() {
+    let mut n = 0;
+    let r = open_with(ClientKind::App, &mut |_, _| {
+        n += 1;
+        (Some(3), 0)
+    });
+    assert_eq!(r, Ok((3, false)));
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn a_refused_retry_reports_the_retrys_status() {
+    let r = open_with::<u8>(ClientKind::App, &mut |_, options| {
+        if options & JACK_USE_EXACT_NAME != 0 {
+            (None, 0x4)
+        } else {
+            (None, JACK_FAILURE)
+        }
+    });
+    assert!(r.unwrap_err().contains("0x1"));
+}
+
+#[test]
 fn a_probe_collision_is_not_retried_and_other_failures_err() {
     let mut n = 0;
     let r = open_with::<u8>(ClientKind::Probe, &mut |_, _| {
