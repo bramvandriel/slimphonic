@@ -15,7 +15,7 @@ use super::widgets::{
     step_row, step_row_size, step_tools_menu, text_width, titled_pane, undo_redo_request, IntKnob,
     KnobSize, StepHit, StepLanes, StepRowStyle, StepTool, NAME_FIELD_WIDTH, STEP_SHORTCUTS,
 };
-use crate::edit_history::GestureEdge;
+use crate::edit_history::{GestureEdge, WorkingCopy};
 use crate::load_safety::LoadWarnings;
 use crate::midi_clip::MidiClip;
 use crate::midi_generator::schrittmacher::{
@@ -72,7 +72,7 @@ pub(super) fn draw_panel(
     });
     // The scope's own rect: a `CentralPanel`'s `ui.min_rect()` is its whole space.
     out.size = drawn.response.rect.size();
-    out.edits = editor.edits;
+    out.edits = editor.edits();
     out
 }
 
@@ -81,46 +81,56 @@ fn rows_width_id(clip_id: u64) -> egui::Id {
     egui::Id::new(("schrittmacher_rows_width", clip_id))
 }
 
-/// The generator being edited this frame and the edits made to it so far.
+/// The generator being edited this frame: its working copy folds the frame's changes into
+/// one edit.
 struct Editor {
     clip_id: u64,
-    working: Schrittmacher,
-    edits: Vec<GeneratorEdit>,
+    working: WorkingCopy<Schrittmacher>,
+    /// The preset bar's state a preset load replaced, kept with that edit.
+    bar_before: Option<BarSnapshot>,
+    /// "Bake MIDI" was clicked: the window bakes the clip after this frame.
+    bake: bool,
 }
 
 impl Editor {
     fn new(clip_id: u64, s: &Schrittmacher) -> Self {
         Self {
             clip_id,
-            working: s.clone(),
-            edits: Vec::new(),
-        }
-    }
-
-    /// Applies `change` to the working copy; a change that alters nothing makes no edit.
-    fn change(&mut self, gesture: GestureEdge, change: impl FnOnce(&mut Schrittmacher)) {
-        let before = self.working.clone();
-        change(&mut self.working);
-        if self.working != before {
-            self.edits.push(GeneratorEdit {
-                clip_id: self.clip_id,
-                generator: Generator::Schrittmacher(self.working.clone()),
-                gesture,
-                bar_before: None,
-                bake: false,
-            });
-        }
-    }
-
-    /// "Bake MIDI": the window bakes the clip after this frame.
-    fn bake(&mut self) {
-        self.edits.push(GeneratorEdit {
-            clip_id: self.clip_id,
-            generator: Generator::Schrittmacher(self.working.clone()),
-            gesture: GestureEdge::Instant,
+            working: WorkingCopy::new(s.clone()),
             bar_before: None,
-            bake: true,
+            bake: false,
+        }
+    }
+
+    fn change(&mut self, gesture: GestureEdge, change: impl FnOnce(&mut Schrittmacher)) {
+        self.working.change(gesture, change);
+    }
+
+    fn bake(&mut self) {
+        self.bake = true;
+    }
+
+    /// The frame's edits: the one folded change, then the bake.
+    fn edits(&self) -> Vec<GeneratorEdit> {
+        let edit = |generator, gesture, bar_before, bake| GeneratorEdit {
+            clip_id: self.clip_id,
+            generator: Generator::Schrittmacher(generator),
+            gesture,
+            bar_before,
+            bake,
+        };
+        let changed = self.working.edge().map(|gesture| {
+            edit(
+                (*self.working).clone(),
+                gesture,
+                self.bar_before.clone(),
+                false,
+            )
         });
+        let baked = self
+            .bake
+            .then(|| edit((*self.working).clone(), GestureEdge::Instant, None, true));
+        changed.into_iter().chain(baked).collect()
     }
 
     fn change_row(
@@ -232,17 +242,14 @@ fn top_bars(
     // A preset load queued by the bar becomes one edit, before the controls below read the
     // generator.
     let bar_before = host.take_bar_before();
-    let edits_before = ed.edits.len();
     for generator in host.take_loaded() {
         let Generator::Schrittmacher(loaded) = generator;
         ed.change(GestureEdge::Instant, |w| *w = loaded);
     }
     // The load's undo entry also restores the bar. Init (or a load that changes nothing) can
     // leave no edit; the bar then changed without a step, as a no-op load always did.
-    if let (Some(bar), true) = (bar_before, ed.edits.len() > edits_before) {
-        if let Some(edit) = ed.edits.last_mut() {
-            edit.bar_before = Some(bar);
-        }
+    if ed.working.edge().is_some() {
+        ed.bar_before = bar_before;
     }
     out.status = host.take_report();
 

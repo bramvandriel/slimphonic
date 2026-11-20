@@ -3,7 +3,7 @@
 //! slides in while the toolbar's Performance toggle is on. A read-only view in, one edit out: `draw_panel` applies the edit and opens
 //! the clip-history step, so the pane never touches the clip.
 
-use crate::edit_history::GestureEdge;
+use crate::edit_history::{GestureEdge, WorkingCopy};
 use crate::midi_performance::{
     MidiEffects, Performance, PrintKind, StrumDirection, ARP_RANGE, CHANCE, CHANCE_DEFAULT,
     CHANCE_SKEW, FLAM_ABOVE, FLAM_LEVEL, FLAM_LEVEL_DEFAULT, FLAM_TIME, FLAM_TIME_DEFAULT,
@@ -60,30 +60,32 @@ pub(super) struct PaneEdit {
     pub(super) edge: GestureEdge,
 }
 
-/// The working copy and the edge of this frame's edits.
-struct Editor {
+/// What the pane edits: the performance and whether the clip follows the track's MIDI effects.
+#[derive(Clone, PartialEq)]
+struct Settings {
     performance: Performance,
     midi_effects: MidiEffects,
-    edge: Option<GestureEdge>,
 }
 
+/// The working copy of this frame's edits, changed through the two-argument closures the
+/// rows are written with.
+struct Editor(WorkingCopy<Settings>);
+
 impl Editor {
-    /// Applies `change`; a change that alters nothing is no edit. A frame's edits fold into
-    /// one, which opens an undo step if any of them did.
     fn change(
         &mut self,
         edge: GestureEdge,
         change: impl FnOnce(&mut Performance, &mut MidiEffects),
     ) {
-        let before = (self.performance.clone(), self.midi_effects);
-        change(&mut self.performance, &mut self.midi_effects);
-        if (&self.performance, self.midi_effects) == (&before.0, before.1) {
-            return;
-        }
-        self.edge = Some(match self.edge {
-            Some(GestureEdge::Continue) | None => edge,
-            Some(opened) => opened,
-        });
+        self.0
+            .change(edge, |s| change(&mut s.performance, &mut s.midi_effects));
+    }
+}
+
+impl std::ops::Deref for Editor {
+    type Target = Settings;
+    fn deref(&self) -> &Settings {
+        &self.0
     }
 }
 
@@ -171,11 +173,10 @@ pub(super) fn overlay(
 /// the MIDI effects checkbox. It shows only while the performance is on: the toolbar's
 /// Performance toggle is its switch.
 fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
-    let mut editor = Editor {
+    let mut editor = Editor(WorkingCopy::new(Settings {
         performance: view.performance.clone(),
         midi_effects: view.midi_effects,
-        edge: None,
-    };
+    }));
     let checkbox_room = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let pane_height = (ui.available_height() - checkbox_room).max(0.0);
     let mut played_view = view.played_view;
@@ -218,15 +219,10 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
         });
     }
 
-    let Editor {
-        performance,
-        midi_effects,
-        edge,
-    } = editor;
     PaneOutput {
-        edit: edge.map(|edge| PaneEdit {
-            performance,
-            midi_effects,
+        edit: editor.0.take().map(|(s, edge)| PaneEdit {
+            performance: s.performance,
+            midi_effects: s.midi_effects,
             edge,
         }),
         played_view,
@@ -673,7 +669,7 @@ struct Amount<'a> {
 
 impl Amount<'_> {
     fn show(&self, ui: &mut egui::Ui, editor: &mut Editor) {
-        let value = *(self.field)(&mut editor.performance);
+        let value = *(self.field)(&mut editor.performance.clone());
         let knob = IntKnob {
             id: ui.id().with(self.key),
             min: i32::from(*self.range.start()),

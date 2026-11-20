@@ -27,8 +27,8 @@ use crate::automation::lfo::{
 use crate::automation::modes::NEUTRAL_PERCENT;
 use crate::automation::tempo::{factor_of_percent, percent_of_factor};
 use crate::automation::{AutomationLibraryClip, AutomationPoint, ClipMode};
-use crate::edit_history::GestureEdge;
 use crate::edit_history::UndoStep;
+use crate::edit_history::{GestureEdge, WorkingCopy};
 use crate::theme;
 use crate::time_signature::GridLine;
 
@@ -105,36 +105,39 @@ pub(crate) struct WindowOutput {
     pub mode: Option<ClipMode>,
 }
 
-/// The generator being edited this frame and the edits made to it so far.
+/// The generator being edited this frame: its working copy folds the frame's changes into
+/// one edit.
 struct Editor {
     clip_id: u64,
-    working: LfoGenerator,
+    working: WorkingCopy<LfoGenerator>,
     /// How the clip combines with the knob: what Level and Centre read as.
     mode: ClipMode,
-    edits: Vec<LfoEdit>,
 }
 
 impl Editor {
     fn new(clip_id: u64, lfo: &LfoGenerator, mode: ClipMode) -> Self {
         Self {
             clip_id,
-            working: lfo.clone(),
+            working: WorkingCopy::new(lfo.clone()),
             mode,
-            edits: Vec::new(),
         }
     }
 
-    /// Applies `change` to the working copy; a change that alters nothing makes no edit.
     fn change(&mut self, gesture: GestureEdge, change: impl FnOnce(&mut LfoGenerator)) {
-        let before = self.working.clone();
-        change(&mut self.working);
-        if self.working != before {
-            self.edits.push(LfoEdit {
-                clip_id: self.clip_id,
-                lfo: self.working.clone(),
+        self.working.change(gesture, change);
+    }
+
+    /// The frame's edit, if a change made one.
+    fn edits(self) -> Vec<LfoEdit> {
+        let clip_id = self.clip_id;
+        (self.working.take())
+            .map(|(lfo, gesture)| LfoEdit {
+                clip_id,
+                lfo,
                 gesture,
-            });
-        }
+            })
+            .into_iter()
+            .collect()
     }
 }
 
@@ -163,7 +166,7 @@ pub(crate) fn draw_panel(
     });
     // The scope's own rect: a `CentralPanel`'s `ui.min_rect()` is its whole space.
     out.size = drawn.response.rect.size();
-    out.edits = ed.edits;
+    out.edits = ed.edits();
     out
 }
 
@@ -641,7 +644,7 @@ fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
     ui.horizontal(|ui| {
         for (i, name) in FACTORY_NAMES.iter().enumerate() {
             let preset = factory_preset(i);
-            let current = ed.working == preset;
+            let current = *ed.working == preset;
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 let (rect, response) = ui.allocate_exact_size(thumb, egui::Sense::click());

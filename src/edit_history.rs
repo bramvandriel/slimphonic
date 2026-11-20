@@ -23,6 +23,50 @@ pub(crate) enum GestureEdge {
     Continue,
 }
 
+/// A generator editor's copy of the state it edits this frame, and the edge of the one undo
+/// step the frame's changes make: a change that alters nothing is no edit, and the frame's
+/// edits fold into one that opens a step if any of them did (`Continue` yields to what opened).
+/// Reads go through `Deref`; writes only through `change`, so none escapes the fold.
+pub(crate) struct WorkingCopy<T> {
+    value: T,
+    edge: Option<GestureEdge>,
+}
+
+impl<T: Clone + PartialEq> WorkingCopy<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self { value, edge: None }
+    }
+
+    pub(crate) fn change(&mut self, edge: GestureEdge, change: impl FnOnce(&mut T)) {
+        let before = self.value.clone();
+        change(&mut self.value);
+        if self.value == before {
+            return;
+        }
+        self.edge = Some(match self.edge {
+            Some(GestureEdge::Continue) | None => edge,
+            Some(opened) => opened,
+        });
+    }
+
+    /// The state and the edge of the frame's one edit, if it made any.
+    pub(crate) fn take(self) -> Option<(T, GestureEdge)> {
+        self.edge.map(|edge| (self.value, edge))
+    }
+
+    /// The edge of the frame's one edit; `None` while nothing changed.
+    pub(crate) fn edge(&self) -> Option<GestureEdge> {
+        self.edge
+    }
+}
+
+impl<T> std::ops::Deref for WorkingCopy<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
 /// The two histories a plugin window's edits go to: the window's own parameter undo (its
 /// knobs and pills) and app undo (a Groovebox's pattern, a Sampler's slice table).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -244,5 +288,23 @@ mod tests {
         assert!(!lanes.can(UndoStep::Redo), "a new edit drops the redo");
         assert_eq!(lanes.take(UndoStep::Undo), Some(UndoLane::App));
         assert_eq!(lanes.take(UndoStep::Undo), Some(UndoLane::Params));
+    }
+
+    #[test]
+    fn a_frames_changes_fold_into_one_edit_that_keeps_the_edge_that_opened_it() {
+        let mut w = WorkingCopy::new(0);
+        w.change(GestureEdge::Instant, |v| *v = 0);
+        assert!(
+            w.edge().is_none(),
+            "a change that alters nothing is no edit"
+        );
+        w.change(GestureEdge::Continue, |v| *v = 1);
+        w.change(GestureEdge::Begin, |v| *v = 2);
+        w.change(GestureEdge::Continue, |v| *v = 3);
+        assert_eq!(w.take(), Some((3, GestureEdge::Begin)));
+        let mut two_instants = WorkingCopy::new(0);
+        two_instants.change(GestureEdge::Instant, |v| *v = 1);
+        two_instants.change(GestureEdge::Instant, |v| *v = 2);
+        assert_eq!(two_instants.take(), Some((2, GestureEdge::Instant)));
     }
 }

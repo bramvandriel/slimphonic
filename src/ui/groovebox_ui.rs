@@ -27,7 +27,7 @@ use super::widgets::{
     KnobFormat, KnobSize, StepHit, StepLanes, StepRowStyle, StepTool, WidgetState,
     NAME_FIELD_WIDTH, PILL_SPACING, STEP_SHORTCUTS,
 };
-use crate::edit_history::GestureEdge;
+use crate::edit_history::{GestureEdge, WorkingCopy};
 use crate::midi_generator::groovebox::{
     length_choices, GrooveRow, Groovebox, MAX_ROWS, MAX_STEPS, SLOT_NAMES,
 };
@@ -106,25 +106,14 @@ pub(crate) struct GrooveboxCtx<'a> {
 
 /// The working copy and the edits made to it this frame.
 struct Editor {
-    working: Groovebox,
-    gesture: Option<GestureEdge>,
+    working: WorkingCopy<Groovebox>,
     /// "Bake MIDI" was clicked.
     bake: bool,
 }
 
 impl Editor {
-    /// Applies `change`; a change that alters nothing makes no edit. A frame's edits fold
-    /// into one, which opens an undo step if any of them did.
     fn change(&mut self, gesture: GestureEdge, change: impl FnOnce(&mut Groovebox)) {
-        let before = self.working.clone();
-        change(&mut self.working);
-        if self.working == before {
-            return;
-        }
-        self.gesture = Some(match self.gesture {
-            Some(GestureEdge::Continue) | None => gesture,
-            Some(opened) => opened,
-        });
+        self.working.change(gesture, change);
     }
 
     fn change_row(
@@ -319,8 +308,7 @@ pub(crate) fn draw_panel(
 ) -> GrooveboxOutput {
     let mut out = GrooveboxOutput::default();
     let mut ed = Editor {
-        working: groovebox.clone(),
-        gesture: None,
+        working: WorkingCopy::new(groovebox.clone()),
         bake: false,
     };
     #[cfg(test)]
@@ -465,9 +453,7 @@ pub(crate) fn draw_panel(
     });
     out.size = drawn.response.rect.size();
     out.bake = ed.bake;
-    if let Some(gesture) = ed.gesture {
-        out.edit = Some((ed.working, gesture));
-    }
+    out.edit = ed.working.take();
     out
 }
 

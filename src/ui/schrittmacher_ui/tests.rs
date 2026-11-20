@@ -894,7 +894,7 @@ fn the_row_menu_functions_edit_one_row() {
         ed.working.rows[7].steps[0], NORMAL,
         "the other rows keep theirs"
     );
-    assert!(ed.edits.iter().all(|e| e.gesture == GestureEdge::Instant));
+    assert!(ed.edits().iter().all(|e| e.gesture == GestureEdge::Instant));
 }
 
 #[test]
@@ -918,8 +918,8 @@ fn fill_lights_every_nth_step_of_one_row_at_the_normal_level() {
         ed.working.rows[1], init.rows[1],
         "the other rows keep theirs"
     );
-    assert_eq!(ed.edits.len(), 1);
-    assert_eq!(ed.edits[0].gesture, GestureEdge::Instant);
+    assert_eq!(ed.edits().len(), 1);
+    assert_eq!(ed.edits()[0].gesture, GestureEdge::Instant);
 }
 
 #[test]
@@ -949,7 +949,7 @@ fn pasting_with_an_empty_clipboard_does_nothing() {
     let ctx = egui::Context::default();
     let mut ed = Editor::new(1, &Schrittmacher::init());
     apply_row_action(&ctx, &mut ed, 0, StepTool::Paste);
-    assert!(ed.edits.is_empty());
+    assert!(ed.edits().is_empty());
 }
 
 #[test]
@@ -975,13 +975,13 @@ fn each_randomize_differs_and_a_seed_can_be_pinned() {
 }
 
 #[test]
-fn two_changes_in_one_frame_compose_and_a_no_op_makes_no_edit() {
+fn two_changes_in_one_frame_are_one_step_and_a_no_op_makes_no_edit() {
     let mut ed = Editor::new(1, &Schrittmacher::init());
     ed.change_row(0, GestureEdge::Instant, |r| r.velocity = 50);
     ed.change_row(1, GestureEdge::Instant, |r| r.length = 8);
     ed.change(GestureEdge::Instant, |_| {});
-    assert_eq!(ed.edits.len(), 2);
-    let Generator::Schrittmacher(last) = &ed.edits[1].generator;
+    assert_eq!(ed.edits().len(), 1);
+    let Generator::Schrittmacher(last) = &ed.edits()[0].generator;
     assert_eq!((last.rows[0].velocity, last.rows[1].length), (50, 8));
 }
 
