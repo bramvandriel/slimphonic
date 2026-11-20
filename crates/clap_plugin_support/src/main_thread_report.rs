@@ -2,10 +2,12 @@
 //! `[main-thread]` `changed` call, noticed on any thread (`process` included). The notice is
 //! wait-free: compare with what the host last heard, set a pending flag, `request_callback`
 //! once; the plugin's `on_main_thread` then serves it. [`VoiceInfoHost`] is the voice-info
-//! extension on top.
+//! extension on top, [`NoteNameHost`] the note-name one.
 
 use crate::{host_extension, request_callback};
-use clap_abi::{ClapHost, ClapHostVoiceInfo, CLAP_EXT_VOICE_INFO};
+use clap_abi::{
+    ClapHost, ClapHostNoteName, ClapHostVoiceInfo, CLAP_EXT_NOTE_NAME, CLAP_EXT_VOICE_INFO,
+};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 /// What the host last heard (one number: a count, a signature) and whether a callback is
@@ -125,6 +127,60 @@ impl VoiceInfoHost {
     /// `get` just answered `count`.
     pub fn answered(&self, count: u32) {
         self.report.heard(count as u64);
+    }
+}
+
+/// The host's `clap.note-name`, looked up once, and what its `changed` last told.
+pub struct NoteNameHost {
+    report: MainThreadReport,
+    /// Looked up in `init`; null if the host has none.
+    ext: AtomicPtr<ClapHostNoteName>,
+}
+
+impl NoteNameHost {
+    /// A fresh instance has reported the names `reported` stands for (a signature the plugin
+    /// chooses; 0 for none).
+    pub const fn new(reported: u64) -> Self {
+        Self {
+            report: MainThreadReport::new(reported),
+            ext: AtomicPtr::new(std::ptr::null_mut()),
+        }
+    }
+
+    /// Looks up the host's extension. Main thread, from `init`.
+    ///
+    /// # Safety
+    /// `host` is null or the plugin's host, which outlives the plugin.
+    pub unsafe fn init(&self, host: *const ClapHost) {
+        let ext = host_extension::<ClapHostNoteName>(host, CLAP_EXT_NOTE_NAME);
+        self.ext.store(
+            ext.map_or(std::ptr::null_mut(), |ext| {
+                ext as *const ClapHostNoteName as *mut ClapHostNoteName
+            }),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Tells the host the names changed. Main thread, with no lock held: the host may read the
+    /// names back at once.
+    ///
+    /// # Safety
+    /// As for [`Self::init`].
+    pub unsafe fn changed(&self, host: *const ClapHost) {
+        let ext = self.ext.load(Ordering::Relaxed);
+        if !ext.is_null() {
+            // SAFETY: from the host's `get_extension`, alive as long as the host; main thread.
+            ((*ext).changed)(host);
+        }
+    }
+
+    /// As [`Self::changed`], once per change of `signature`: the same names again call nothing.
+    ///
+    /// # Safety
+    /// As for [`Self::init`].
+    pub unsafe fn changed_if(&self, signature: u64, host: *const ClapHost) {
+        self.report
+            .tell_if_changed(signature, || self.changed(host));
     }
 }
 

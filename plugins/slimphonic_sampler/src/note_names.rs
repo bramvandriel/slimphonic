@@ -7,7 +7,7 @@
 use crate::derive::lock;
 use crate::{Plugin, Shared};
 use clap_abi::*;
-use clap_plugin_support::{host_extension, write_c_string};
+use clap_plugin_support::write_c_string;
 use std::sync::atomic::Ordering;
 
 /// What the named keys come to, as one number: 0 for none, so a fresh instance has reported
@@ -29,34 +29,14 @@ pub(crate) fn names_signature(slicer: bool, keys: impl Iterator<Item = i16>) -> 
 }
 
 impl Shared {
-    /// Looks up the host's `clap.note-name`. Main thread, from `init`.
-    pub(crate) fn query_host_note_name(&self) {
-        // SAFETY: the host outlives the plugin; `get_extension` may be called from `init` on.
-        let ext = unsafe {
-            host_extension::<ClapHostNoteName>(
-                self.host.load(Ordering::Relaxed),
-                CLAP_EXT_NOTE_NAME,
-            )
-        };
-        self.host_note_name.store(
-            ext.map_or(std::ptr::null_mut(), |ext| {
-                ext as *const ClapHostNoteName as *mut ClapHostNoteName
-            }),
-            Ordering::Relaxed,
-        );
-    }
-
     /// Tells the host the names changed when `signature` differs from what it was last told.
     /// Main thread, with no lock held: the host may read the names back at once.
     pub(crate) fn report_note_names(&self, signature: u64) {
-        if self.note_names_reported.swap(signature, Ordering::Relaxed) == signature {
-            return;
-        }
-        let ext = self.host_note_name.load(Ordering::Relaxed);
-        if !ext.is_null() {
-            // SAFETY: looked up in `init`; the host outlives the plugin; main thread.
-            unsafe { ((*ext).changed)(self.host.load(Ordering::Relaxed)) };
-        }
+        // SAFETY: the host outlives the plugin; main thread.
+        unsafe {
+            self.note_names
+                .changed_if(signature, self.host.load(Ordering::Relaxed))
+        };
     }
 
     /// The `index`-th named key and its slice's number from 1, if any.

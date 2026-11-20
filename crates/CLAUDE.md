@@ -138,7 +138,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `clap_plugin_support` — what every bundled Rust plugin builds on,
   one layer above `clap_abi`: `Instance<Shared, AudioState>` (the
   object behind `plugin_data`, with the one `Sync` argument for the
-  shared/audio split), `MainThreadCell` for main-thread-only state, `MainThreadReport` (ask once, report on the main thread; `VoiceInfoHost` on it),
+  shared/audio split), `MainThreadCell` for main-thread-only state, `MainThreadReport` (ask once, report on the main thread; `VoiceInfoHost`, `NoteNameHost` on it),
   `ParamSpec` + `PluginParams` (a whole `clap.params` from one
   description per parameter), the magic/version/f64-per-param state
   format, the stream and C-string helpers, the null-safe host calls

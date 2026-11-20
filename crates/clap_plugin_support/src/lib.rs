@@ -23,7 +23,7 @@
 //!   [`push_note_off`], `CLAP_EVENT_IS_LIVE` on request);
 //! - [`MainThreadCell`]: main-thread-only state (a GUI) inside the shared
 //!   state;
-//! - [`MainThreadReport`] and [`VoiceInfoHost`]: a value the host must hear about on the main
+//! - [`MainThreadReport`], [`VoiceInfoHost`] and [`NoteNameHost`]: a value the host must hear about on the main
 //!   thread, noticed on any thread, asked for once;
 //! - [`single_plugin_entry!`]: the descriptor, factory and `clap_entry`;
 //! - [`MiniCurveHost`], [`curve_value`], [`MiniCurve`] and
@@ -78,7 +78,7 @@ pub use host::{
 pub use instance::Instance;
 pub use latency::{LatencyCell, PluginLatency};
 pub use main_thread::MainThreadCell;
-pub use main_thread_report::{MainThreadReport, VoiceInfoHost};
+pub use main_thread_report::{MainThreadReport, NoteNameHost, VoiceInfoHost};
 pub use mini_curve::{curve_value, mini_curve_ext, MiniCurve, MiniCurveHost};
 pub use note_events::{note_events, NoteEvent, NoteMatch, TimedNoteEvent};
 pub use note_out::{push_note_off, push_note_on, NotePort, OutNote, PluginNotePorts};

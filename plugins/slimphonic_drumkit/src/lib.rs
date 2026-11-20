@@ -32,10 +32,9 @@ use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     absolute_state_path, abstract_state_path, apply_f64_values, does_nothing, ext, ext_lookup,
-    host_extension, note_events, param_values, parse_leading_number, returns_true,
-    stream_read_exact, stream_write_all, write_c_string, Instance, LatencyCell, NoteEvent,
-    NoteMatch, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode,
-    SleepGap,
+    note_events, param_values, parse_leading_number, returns_true, stream_read_exact,
+    stream_write_all, write_c_string, Instance, LatencyCell, NoteEvent, NoteMatch, NoteNameHost,
+    ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode, SleepGap,
 };
 use pad::{LayerRules, LayerSpec, PadVoice};
 use resampling::AdsrParams;
@@ -551,6 +550,8 @@ struct Shared {
     cc_defaults_epoch: AtomicU32,
     /// Main thread only.
     pad_info: Mutex<Vec<PadInfo>>,
+    /// The host's `clap.note-name`, looked up once in `init`.
+    note_names: NoteNameHost,
 }
 
 /// What only the audio-thread callbacks touch: the samples and voices,
@@ -653,6 +654,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             cc_defaults: std::array::from_fn(|_| AtomicU8::new(0)),
             cc_defaults_epoch: AtomicU32::new(0),
             pad_info: Mutex::new((0..MAX_PADS).map(|_| PadInfo::default()).collect()),
+            note_names: NoteNameHost::new(0),
         },
         AudioState {
             sample_rate,
@@ -1558,11 +1560,20 @@ fn note_names_changed(plugin: *const ClapPlugin) {
     // SAFETY: `plugin` is live; the host outlives it, and every caller
     // runs on the main thread, as `changed` requires.
     unsafe {
-        let host = Plugin::host_of(plugin);
-        if let Some(ext) = host_extension::<ClapHostNoteName>(host, CLAP_EXT_NOTE_NAME) {
-            (ext.changed)(host);
-        }
+        Plugin::shared_of(plugin)
+            .note_names
+            .changed(Plugin::host_of(plugin))
     }
+}
+
+/// Looks up the host's `clap.note-name` once.
+unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
+    clap_abi::ffi_guard(false, || {
+        Plugin::shared_of(plugin)
+            .note_names
+            .init(Plugin::host_of(plugin));
+        true
+    })
 }
 
 // com.slimphonic.drumkit.pad: load a file onto one pad
@@ -1826,7 +1837,7 @@ static GROOVEBOX_INFO: PluginInfo = PluginInfo {
     name: c"Slim Groovebox",
     vendor: c"Slimphonic",
     version: c"0.1.0",
-    description: c"The Drum Kit's 16 pads with a step sequencer: one row of steps per pad",
+    description: c"The Drum Kit's pads with a step sequencer: one row of steps per pad",
     features: &[c"instrument", c"drum-machine"],
 };
 
@@ -1834,7 +1845,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
     ClapPlugin {
         desc,
         plugin_data: new_instance(host).into_plugin_data(),
-        init: returns_true,
+        init: plugin_init,
         destroy: Plugin::destroy,
         activate: plugin_activate,
         deactivate: plugin_deactivate,

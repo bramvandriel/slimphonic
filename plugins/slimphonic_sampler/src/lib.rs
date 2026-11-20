@@ -60,8 +60,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, note_events, param_values, returns_true, transport_tempo,
-    Instance, LatencyCell, NoteEvent, ParamSpec, PluginInfo, PluginLatency, PluginParams,
-    VoiceInfoHost,
+    Instance, LatencyCell, MainThreadReport, NoteEvent, NoteNameHost, ParamSpec, PluginInfo,
+    PluginLatency, PluginParams, VoiceInfoHost,
 };
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -88,7 +88,7 @@ struct Shared {
     /// What the installed table was last resolved for.
     resolved_for: ResolvedFor,
     /// A callback is requested to resolve again, so `process` asks once.
-    slices_callback_pending: AtomicBool,
+    slices_report: MainThreadReport,
     /// Resolves made, so a test can count them.
     #[cfg(test)]
     resolves: AtomicU64,
@@ -105,10 +105,9 @@ struct Shared {
     activated: AtomicBool,
     /// The host's `clap.voice-info` and the Polyphony count it last heard.
     voice_info: VoiceInfoHost,
-    /// The host's `clap.note-name`, looked up in `init`; null if it has none.
-    host_note_name: AtomicPtr<ClapHostNoteName>,
-    /// The named keys the host was last told about (`note_names::names_signature`).
-    note_names_reported: AtomicU64,
+    /// The host's `clap.note-name` and the named keys it was last told about
+    /// (`note_names::names_signature`).
+    note_names: NoteNameHost,
     derive: Arc<DeriveShared>,
     /// The Sinc kernels every voice pool reads, built once with the instance (main thread).
     sinc_bank: Arc<SincBank>,
@@ -233,7 +232,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         slices: Mutex::new(SliceMain::default()),
         slice_install: Mailbox::new(),
         resolved_for: ResolvedFor::new(),
-        slices_callback_pending: AtomicBool::new(false),
+        slices_report: MainThreadReport::new(0),
         #[cfg(test)]
         resolves: AtomicU64::new(0),
         swap: Mailbox::new(),
@@ -243,8 +242,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         keep_tempo_latency: AtomicU32::new(0),
         activated: AtomicBool::new(false),
         voice_info: VoiceInfoHost::new(DEFAULT_POLYPHONY as u32),
-        host_note_name: AtomicPtr::new(std::ptr::null_mut()),
-        note_names_reported: AtomicU64::new(0),
+        note_names: NoteNameHost::new(0),
         sinc_bank: sinc_bank.clone(),
         derive: Arc::new(DeriveShared {
             request: Mutex::new(None),
@@ -319,7 +317,8 @@ unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
         let shared = Plugin::shared_of(plugin);
         // SAFETY: the host outlives the plugin; main thread, from `init`.
         unsafe { shared.voice_info.init(shared.host.load(Ordering::Relaxed)) };
-        shared.query_host_note_name();
+        // SAFETY: as above.
+        unsafe { shared.note_names.init(shared.host.load(Ordering::Relaxed)) };
         shared.start_worker()
     })
 }

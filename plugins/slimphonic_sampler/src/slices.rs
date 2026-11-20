@@ -9,7 +9,7 @@ use crate::derive::lock;
 use crate::note_names::names_signature;
 use crate::{AudioState, Plugin, Shared};
 use clap_abi::*;
-use clap_plugin_support::{request_callback, request_process};
+use clap_plugin_support::request_process;
 use sample_asset::{
     zero_crossing_near, CrossingSearch, OnsetPoint, SampleAsset, SliceMethod, SliceTable,
     MAX_SLICES, SLICE_SNAP_WINDOW_SECS,
@@ -321,18 +321,18 @@ impl Shared {
     /// Any thread: when the params a resolve reads moved since the last one, asks for
     /// `on_main_thread` (once) to resolve again.
     pub(crate) fn request_resolve_if_stale(&self) {
-        if !self.resolved_for.matches(&ResolveInputs::of(&self.params))
-            && !self.slices_callback_pending.swap(true, Ordering::AcqRel)
-        {
-            // SAFETY: the host outlives the plugin; `[thread-safe]`.
-            unsafe { request_callback(self.host.load(Ordering::Relaxed)) };
-        }
+        let stale = !self.resolved_for.matches(&ResolveInputs::of(&self.params));
+        // SAFETY: the host outlives the plugin; `[thread-safe]`.
+        unsafe {
+            self.slices_report
+                .request_when(stale, self.host.load(Ordering::Relaxed))
+        };
     }
 
     /// Main thread: resolves again when the params moved, or when a provisional table's
     /// onsets have arrived.
     pub(crate) fn refresh_slices(&self) {
-        self.slices_callback_pending.store(false, Ordering::Release);
+        self.slices_report.begin_serve();
         let stale_inputs = !self.resolved_for.matches(&ResolveInputs::of(&self.params));
         let onsets_arrived = {
             let main = lock(&self.slices);
