@@ -429,13 +429,15 @@ const ARM_CHOICES: [(ArmState, &str); 3] = [
 ];
 
 const GO_WILD: &str = "Go wild: record now!";
+/// What the Go wild button reads while its recording runs.
+const STOP_RECORDING: &str = "Stop recording";
 
 /// The width the arm pills and Go wild share: the widest label plus 12 px each side.
 fn stack_pill_width(ui: &egui::Ui) -> f32 {
     ARM_CHOICES
         .iter()
         .map(|(_, label)| *label)
-        .chain([GO_WILD])
+        .chain([GO_WILD, STOP_RECORDING])
         .map(|label| super::widgets::pill_width(ui, label))
         .fold(0.0_f32, f32::max)
         + PILL_PADDING
@@ -455,11 +457,13 @@ fn arm_choices(ui: &mut egui::Ui, arm: ArmState) -> Option<ArmState> {
     picked
 }
 
-/// The Go wild button, as wide as the arm pills above it.
-fn go_wild_pill(ui: &mut egui::Ui, connected: bool) -> egui::Response {
+/// The Go wild button, as wide as the arm pills above it; while its recording runs it reads
+/// "Stop recording" and is the main window's Stop.
+fn go_wild_pill(ui: &mut egui::Ui, connected: bool, recording: bool) -> egui::Response {
     let width = stack_pill_width(ui);
     let accent = crate::theme::palette().daw_accent;
-    super::widgets::pill(ui, GO_WILD, Some(width), false, accent, connected)
+    let label = if recording { STOP_RECORDING } else { GO_WILD };
+    super::widgets::pill(ui, label, Some(width), false, accent, connected)
 }
 
 /// What the right pane asks for.
@@ -469,6 +473,8 @@ pub(crate) enum ArmPaneAction {
     /// The Gain knob settled on this many dB over the source's neutral point.
     SetGain(f32),
     RecordNow,
+    /// "Stop recording" (Go wild while its recording runs): the main window's Stop.
+    StopRecording,
 }
 
 /// The right pane: Level, Gain, the three arm-mode pills and Go wild (record now). The arm
@@ -507,8 +513,13 @@ pub(crate) fn draw_arm_pane(
         ui.weak("Recording now: disarms on Stop");
     }
     ui.separator();
-    if go_wild_pill(ui, connected).clicked() {
-        action = Some(ArmPaneAction::RecordNow);
+    let recording = arm == ArmState::RecordNow;
+    if go_wild_pill(ui, connected, recording).clicked() {
+        action = Some(if recording {
+            ArmPaneAction::StopRecording
+        } else {
+            ArmPaneAction::RecordNow
+        });
         // Unlike every other action in this dialog (a source/channel
         // pick, an arm-mode radio), this one actually starts the
         // transport -- closing the dialog behind it, rather than
@@ -951,7 +962,9 @@ mod tests {
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 widths.clear();
                 let stack = ui.scope(|ui| arm_choices(ui, ArmState::Off)).response.rect;
-                let wild = go_wild_pill(ui, true).rect;
+                let wild = go_wild_pill(ui, true, false).rect;
+                let stop = go_wild_pill(ui, true, true).rect;
+                assert!((stop.width() - wild.width()).abs() < 0.5);
                 widths.push((stack.width(), wild.width(), stack_pill_width(ui)));
             });
         });
@@ -960,6 +973,78 @@ mod tests {
             (stack - shared).abs() < 0.5 && (wild - shared).abs() < 0.5,
             "{widths:?}"
         );
+    }
+
+    /// The right pane drawn for a binding armed as `arm`: the action a click on the pill
+    /// labelled `label` returns, and whether that label was painted at all.
+    fn click_arm_pane(arm: ArmState, label: &str) -> (bool, Option<ArmPaneAction>) {
+        let ctx = crate::fonts::context();
+        let binding = AudioInputBinding {
+            origin: crate::InputOrigin::Device {
+                source_id: "s".to_string(),
+                source_channels: 1,
+                source_name: None,
+            },
+            channels: crate::audio_input::InputChannels::Mono(0),
+            display_name: "Test".to_string(),
+            arm,
+        };
+        let mut level = LevelRow::new();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 800.0));
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut action = None;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    action = draw_arm_pane(ui, Some(&binding), None, &mut level, None, 0.016, 0.0);
+                });
+            });
+            (out, action)
+        };
+        let (out, _) = frame(Vec::new());
+        let (out2, _) = frame(Vec::new());
+        let _ = out;
+        let Some(rect) = crate::ui::panel_probe::find_text(&out2.shapes, label) else {
+            return (false, None);
+        };
+        let pos = rect.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![button(true)]);
+        (true, frame(vec![button(false)]).1)
+    }
+
+    #[test]
+    fn go_wild_reads_stop_recording_while_recording_and_a_click_asks_for_the_stop() {
+        let (shown, action) = click_arm_pane(ArmState::RecordNow, STOP_RECORDING);
+        assert!(shown);
+        assert!(
+            matches!(action, Some(ArmPaneAction::StopRecording)),
+            "{action:?}"
+        );
+        let (old_label, _) = click_arm_pane(ArmState::RecordNow, GO_WILD);
+        assert!(!old_label, "Go wild is replaced, not joined");
+    }
+
+    #[test]
+    fn go_wild_reads_as_before_while_not_recording() {
+        let (shown, action) = click_arm_pane(ArmState::Off, GO_WILD);
+        assert!(shown);
+        assert!(
+            matches!(action, Some(ArmPaneAction::RecordNow)),
+            "{action:?}"
+        );
+        let (stop_label, _) = click_arm_pane(ArmState::Off, STOP_RECORDING);
+        assert!(!stop_label);
     }
 
     #[test]

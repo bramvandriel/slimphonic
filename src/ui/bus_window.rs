@@ -126,6 +126,8 @@ pub(crate) enum BusAction {
     SetGain(f32),
     /// Go wild: arm for one take and start the transport.
     RecordNow,
+    /// Go wild's button while its recording runs: the main window's Stop.
+    StopRecording,
     /// A typed latency for the pair of this Input Bus, in frames: the new base, the trim reset.
     SetLatencyBase(u64, u32),
     /// The trim knob of the pair of this Input Bus, let go at this value.
@@ -573,6 +575,7 @@ impl From<ArmPaneAction> for BusAction {
             ArmPaneAction::SetArm(arm) => Self::SetArm(arm),
             ArmPaneAction::SetGain(db) => Self::SetGain(db),
             ArmPaneAction::RecordNow => Self::RecordNow,
+            ArmPaneAction::StopRecording => Self::StopRecording,
         }
     }
 }

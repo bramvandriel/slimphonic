@@ -1001,6 +1001,9 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             Some(InputDialogAction::RecordNow) => {
                 row.actions.record_now_for = Some(i);
             }
+            Some(InputDialogAction::StopRecording) => {
+                row.actions.stop_recording_requested = true;
+            }
             None => {}
         }
         let targets = menu_targets(&name_response, i, track, row);

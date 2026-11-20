@@ -43,6 +43,8 @@ pub(crate) enum InputDialogAction {
     /// The Gain knob settled on this many dB over the source's neutral point.
     SetGain(f32),
     RecordNow,
+    /// Go wild's button while its recording runs: the main window's Stop.
+    StopRecording,
 }
 
 /// What the dialog shows besides the track's own binding: a read-only view.
@@ -161,6 +163,7 @@ impl From<ArmPaneAction> for InputDialogAction {
             ArmPaneAction::SetArm(arm) => Self::SetArm(arm),
             ArmPaneAction::SetGain(db) => Self::SetGain(db),
             ArmPaneAction::RecordNow => Self::RecordNow,
+            ArmPaneAction::StopRecording => Self::StopRecording,
         }
     }
 }

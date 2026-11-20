@@ -754,6 +754,10 @@ impl SlimphonicApp {
                 self.record_now(idx);
                 return;
             }
+            BusAction::StopRecording => {
+                self.stop_all();
+                return;
+            }
             BusAction::SetKind(None) => None,
             BusAction::SetKind(Some(kind)) => match &before {
                 Some(hw) if hw.kind == kind => before.clone(),
@@ -2169,6 +2173,16 @@ mod tests {
             .iter()
             .find(|t| t.id == id)
             .and_then(|t| t.hardware().cloned())
+    }
+
+    #[test]
+    fn stop_recording_is_the_main_windows_stop() {
+        let (mut app, id) = app_with_bus();
+        app.playing = true;
+        app.playhead_beats = 6.0;
+        app.apply_bus_action(id, BusAction::StopRecording);
+        assert!(!app.playing);
+        assert_eq!(app.playhead_beats, 0.0);
     }
 
     #[test]
