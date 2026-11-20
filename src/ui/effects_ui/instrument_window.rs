@@ -39,37 +39,50 @@ struct InstrumentWindowFrame<'a> {
     groovebox_play: Option<(u64, f32, usize)>,
 }
 
-/// What one instrument editor window decided this frame, applied after
-/// the loop (it needs `&mut self` beyond the track).
-#[derive(Default)]
-struct WindowOutcome {
-    /// A claim checked or unchecked in this window's "Claim MIDI" list.
-    claim_action: Option<crate::midi::routing::ClaimAction>,
-    undo_events: Vec<crate::clap_host::PendingUndoEvent>,
-    /// The bar and window facts both plugin windows report (`apply_wrapper_bar`).
-    bar: WrapperBarOutcome,
-    drumkit_drag_resolved: bool,
-    /// A sample picked through the Sampler's "Browse for Sample".
-    sampler_browse: Option<PathBuf>,
-    /// The Sampler piano strip key the mouse holds this frame.
-    sampler_strip_key: Option<u8>,
-    /// A preset bar's message for the status bar.
-    status: Option<String>,
-    /// The Groovebox panel's edits and row commands.
-    groovebox: Option<super::super::groovebox_ui::GrooveboxOutput>,
+/// One thing an instrument editor window decided, applied by the app after the window loop
+/// (it needs `&mut self` beyond the track), in the order the windows reported them.
+enum InstrumentWindowAction {
+    /// A preset bar's or the Sampler's message for the status bar.
+    Status(String),
+    /// The wrapper bar's picks, keys and file drops (`apply_wrapper_bar`).
+    Bar(WrapperBarOutcome),
     /// Space in a Groovebox window: Groovebox Play.
-    groovebox_space: bool,
-    /// The window's close button hid it: the app commits a name still typed in it.
-    closed: bool,
+    GrooveboxPlay,
     /// The window's undo or redo of an app step: a Groovebox's pattern edit or a Sampler's
     /// slice table edit.
-    app_step: Option<crate::edit_history::UndoStep>,
-    /// The Sampler's slice table edits, applied by the app after the loop.
-    slice_actions: Vec<super::super::sampler_ui::SliceAction>,
-    /// The Sampler's "To MIDI clip", placed by the app after the loop.
-    slice_clip: Option<crate::app_midi::SliceClipSource>,
-    /// The Sampler's "Send to Drum Kit", started by the app after the loop.
-    send_to_kit: Option<crate::app_slice_kit::KitSend>,
+    AppStep(crate::edit_history::UndoStep),
+    /// One of the Sampler's slice table edits.
+    Slice(super::super::sampler_ui::SliceAction),
+    /// The Sampler's "To MIDI clip".
+    SliceClip(crate::app_midi::SliceClipSource),
+    /// The Sampler's "Send to Drum Kit".
+    SendToKit(crate::app_slice_kit::KitSend),
+    /// The Groovebox panel's edits and row commands.
+    Groovebox(super::super::groovebox_ui::GrooveboxOutput),
+    /// The window's close button hid it: the app commits a name still typed in it.
+    Closed,
+    /// A claim checked or unchecked in the "Claim MIDI" list.
+    Claim(crate::midi::routing::ClaimAction),
+    /// A sample picked through the Sampler's "Browse for Sample".
+    SamplerBrowse(PathBuf),
+    /// A Drum Kit drag ended over this window: the Browser's own clear never saw it.
+    DragResolved,
+}
+
+/// What one instrument editor window decided this frame.
+#[derive(Default)]
+struct WindowOutcome {
+    /// `clap.undo` events, applied after every window's actions.
+    undo_events: Vec<crate::clap_host::PendingUndoEvent>,
+    /// The Sampler piano strip key the mouse holds this frame.
+    sampler_strip_key: Option<u8>,
+    actions: Vec<InstrumentWindowAction>,
+}
+
+/// One status line per frame: the first set wins, the preset bar's (drawn first) over the
+/// Sampler's, so a second message never silently replaces the first.
+pub(super) fn one_status_line(first: Option<String>, second: Option<String>) -> Option<String> {
+    first.or(second)
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -308,6 +321,9 @@ fn draw_instrument_window(
     // A file picked through the Sampler's "Browse for Sample": loaded
     // as the sample (`sampler_browses`).
     let mut sampler_out = super::super::sampler_ui::SamplerPanelOutput::default();
+    let mut bar = WrapperBarOutcome::default();
+    let mut status = None;
+    let mut groovebox_space = false;
     let groovebox_pattern = track.groovebox.as_ref();
     let mut groovebox_out = None;
     let groovebox_track_name = track.name.as_str();
@@ -343,10 +359,7 @@ fn draw_instrument_window(
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
         );
         let this_focused = ctx.input(|i| i.focused);
-        outcome
-            .bar
-            .keys
-            .feed(ctx, keyboard_as_midi_enabled, this_focused);
+        bar.keys.feed(ctx, keyboard_as_midi_enabled, this_focused);
         // This viewport's own local view of the in-flight
         // app-internal drag, built from the ROOT window's
         // authoritative position and release state (`root_
@@ -401,10 +414,10 @@ fn draw_instrument_window(
             }
             let os_dropped = super::super::widgets::OsFileDrop::capture(ctx).dropped;
             if !os_dropped.is_empty() {
-                outcome.bar.dropped_files = os_dropped;
+                bar.dropped_files = os_dropped;
             } else if arrived && root_drag_released {
                 if let Some(path) = generic_drag_path {
-                    outcome.bar.dropped_files = vec![path.to_path_buf()];
+                    bar.dropped_files = vec![path.to_path_buf()];
                 }
             }
         }
@@ -443,7 +456,7 @@ fn draw_instrument_window(
                     && track_handle
                         .with_native_gui_mut(|g| g.scale_fallback_applied())
                         .unwrap_or(false);
-                outcome.bar.gui_scale_picked = gui_scale_pill(
+                bar.gui_scale_picked = gui_scale_pill(
                     ui,
                     viewport_id,
                     gui_supported,
@@ -455,7 +468,7 @@ fn draw_instrument_window(
                 if let Some(pill) = keyboard_pill(ui, gui_supported, layer, keys_to_plugin, accent)
                 {
                     if pill.clicked() {
-                        outcome.bar.keys_to_plugin_picked = Some(!keys_to_plugin);
+                        bar.keys_to_plugin_picked = Some(!keys_to_plugin);
                     }
                 }
                 external_window_button(
@@ -468,7 +481,7 @@ fn draw_instrument_window(
                 if let Some(failure) = track_handle.instrument_failure() {
                     ui.add_space(WRAPPER_BAR_GAP);
                     if let Some(action) = failed_notice(ui, &slot_label, failure) {
-                        outcome.bar.missing_action = Some(action);
+                        bar.missing_action = Some(action);
                     }
                 } else if track_handle.instrument_not_responding() {
                     ui.add_space(WRAPPER_BAR_GAP);
@@ -499,7 +512,7 @@ fn draw_instrument_window(
         }
         let pushed_before = param_undo.pushed();
         // A new scale: the GUI is created anew after the cooldown this starts.
-        let any_gui_destroyed_at = if outcome.bar.gui_scale_picked.is_some() {
+        let any_gui_destroyed_at = if bar.gui_scale_picked.is_some() {
             destroy_native_gui_for_rescale(
                 &NativeGuiAccess(&**track_handle, Some(&facts.path)),
                 embedded_gui,
@@ -529,7 +542,7 @@ fn draw_instrument_window(
                             viewport_id,
                             &slot_label,
                             |ui| {
-                                outcome.bar.head_actions = draw_instrument_panel(
+                                bar.head_actions = draw_instrument_panel(
                                     ui,
                                     handle,
                                     track_handle,
@@ -573,7 +586,7 @@ fn draw_instrument_window(
                         let install =
                             super::super::plugin_facts::catalogue_id_of(catalog, &plugin.source)
                                 .is_some();
-                        outcome.bar.missing_action = missing_panel(ui, plugin, install);
+                        bar.missing_action = missing_panel(ui, plugin, install);
                     }
                 }
             });
@@ -588,16 +601,14 @@ fn draw_instrument_window(
         if has_app_lane && param_undo.pushed() > pushed_before {
             window_lanes.record(crate::edit_history::UndoLane::Params);
         }
-        if let Some(status) = preset_host.status.take() {
-            outcome.status = Some(status);
-        }
+        status = preset_host.status.take();
         if ctx.input(|i| i.viewport().close_requested()) {
             close_requested = true;
         }
         // Its own OS window. Ctrl+Space always reaches the main
         // transport, whatever has keyboard focus here.
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space)) {
-            outcome.bar.space_toggled = true;
+            bar.space_toggled = true;
         }
         // Plain Space toggles the main transport, as everywhere; in a Groovebox window it
         // plays the pattern (Groovebox Play).
@@ -605,9 +616,9 @@ fn draw_instrument_window(
             && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl)
         {
             if is_groovebox {
-                outcome.groovebox_space = true;
+                groovebox_space = true;
             } else {
-                outcome.bar.space_toggled = true;
+                bar.space_toggled = true;
             }
         }
         // Computer-keyboard-as-MIDI wrapper passthrough. An egui wrapper's
@@ -646,7 +657,7 @@ fn draw_instrument_window(
                         .with_native_gui_mut(|g| g.key_event(key))
                         .unwrap_or(false)
                 });
-                outcome.bar.space_toggled |= routed.transport;
+                bar.space_toggled |= routed.transport;
                 if playing_keys {
                     play_grabbed_keys(
                         ctx,
@@ -678,21 +689,38 @@ fn draw_instrument_window(
         // The window's [X]: a hide, see `Track::hide_editor`.
         track.hide_editor(ctx.input(|i| i.time));
     }
-    outcome.closed = close_requested;
-    outcome.drumkit_drag_resolved = drumkit_drag_resolved;
-    outcome.sampler_browse = sampler_out.browse;
-    outcome.sampler_strip_key = sampler_out
-        .held_strip_key
-        .or(outcome.bar.head_actions.held_key);
-    outcome.claim_action = generic_claim_action;
-    if let Some(status) = sampler_out.status.take() {
-        outcome.status = Some(status);
-    }
-    outcome.groovebox = groovebox_out;
-    outcome.app_step = app_step;
-    outcome.slice_actions = std::mem::take(&mut sampler_out.slice_actions);
-    outcome.slice_clip = sampler_out.slice_clip.take();
-    outcome.send_to_kit = sampler_out.send_to_kit.take();
+    outcome.sampler_strip_key = sampler_out.held_strip_key.or(bar.head_actions.held_key);
+    let status = one_status_line(status, sampler_out.status.take());
+    let actions = &mut outcome.actions;
+    actions.extend(status.map(InstrumentWindowAction::Status));
+    actions.push(InstrumentWindowAction::Bar(bar));
+    actions.extend(groovebox_space.then_some(InstrumentWindowAction::GrooveboxPlay));
+    actions.extend(app_step.map(InstrumentWindowAction::AppStep));
+    actions.extend(
+        sampler_out
+            .slice_actions
+            .into_iter()
+            .map(InstrumentWindowAction::Slice),
+    );
+    actions.extend(
+        sampler_out
+            .slice_clip
+            .map(InstrumentWindowAction::SliceClip),
+    );
+    actions.extend(
+        sampler_out
+            .send_to_kit
+            .map(InstrumentWindowAction::SendToKit),
+    );
+    actions.extend(groovebox_out.map(InstrumentWindowAction::Groovebox));
+    actions.extend(close_requested.then_some(InstrumentWindowAction::Closed));
+    actions.extend(generic_claim_action.map(InstrumentWindowAction::Claim));
+    actions.extend(
+        sampler_out
+            .browse
+            .map(InstrumentWindowAction::SamplerBrowse),
+    );
+    actions.extend(drumkit_drag_resolved.then_some(InstrumentWindowAction::DragResolved));
     outcome
 }
 
@@ -736,23 +764,10 @@ impl SlimphonicApp {
         // from inside its own `show_viewport_immediate` closure.
         let root_drag_released = ctx.input(|i| i.pointer.any_released());
         let root_global_cursor_pos = root_global_cursor_pos(ctx);
-        let mut any_drumkit_drag_resolved = false;
-        // A sample picked through a Sampler's Browse (track index, path): applied after the
-        // loop (`load_wav_as_sampler`), which needs `&mut self` beyond `self.tracks`, still
-        // borrowed for the remainder of this loop.
-        let mut sampler_browses: Vec<(usize, PathBuf)> = Vec::new();
+        // Everything the windows decided, applied after the loop in the order reported.
+        let mut actions: Vec<(u64, InstrumentWindowAction)> = Vec::new();
         // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
-        let mut claim_actions = Vec::new();
-        // What each window's bar reported, applied after the loop.
-        let mut bars = Vec::new();
-        let mut groovebox_outputs = Vec::new();
-        let mut closed_windows = Vec::new();
-        let mut app_steps = Vec::new();
-        let mut slice_actions = Vec::new();
-        let mut slice_clips = Vec::new();
-        let mut kit_sends = Vec::new();
-        let mut groovebox_space = None;
         let claim_devices = claim_devices(self.midi.devices());
         let frame = InstrumentWindowFrame {
             sample_rate: self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(48_000),
@@ -779,7 +794,7 @@ impl SlimphonicApp {
             }),
         };
         let window_placements = &mut self.window_placements;
-        for (track_index, track) in self.tracks.iter_mut().enumerate() {
+        for track in self.tracks.iter_mut() {
             let outcome = draw_instrument_window(ctx, track, &frame, window_placements);
             // A closed or hidden window reports no key, which releases a held one.
             crate::app_clip_preview::step_strip_key(
@@ -788,70 +803,40 @@ impl SlimphonicApp {
                 outcome.sampler_strip_key,
             );
             undo_events.extend(outcome.undo_events);
-            bars.push((WindowTarget::Instrument(track.id), outcome.bar));
-            any_drumkit_drag_resolved |= outcome.drumkit_drag_resolved;
-            if let Some(path) = outcome.sampler_browse {
-                sampler_browses.push((track_index, path));
+            actions.extend(outcome.actions.into_iter().map(|a| (track.id, a)));
+        }
+        for (id, action) in actions {
+            match action {
+                InstrumentWindowAction::Status(status) => self.status.info(status),
+                InstrumentWindowAction::Bar(bar) => {
+                    space_toggled |=
+                        self.apply_wrapper_bar(ctx, &WindowTarget::Instrument(id), bar);
+                }
+                InstrumentWindowAction::GrooveboxPlay => self.toggle_groovebox_play(id),
+                InstrumentWindowAction::AppStep(step) => self.step_window_app_undo(id, step),
+                InstrumentWindowAction::Slice(action) => self.apply_slice_action(id, action),
+                InstrumentWindowAction::SliceClip(source) => self.slices_to_midi_clip(id, &source),
+                InstrumentWindowAction::SendToKit(send) => {
+                    self.send_slices_to_drum_kit(Some(ctx), id, send)
+                }
+                InstrumentWindowAction::Groovebox(out) => self.apply_groovebox_output(id, out),
+                InstrumentWindowAction::Closed => {
+                    self.commit_typed_name(EditorWindow::Instrument(id))
+                }
+                InstrumentWindowAction::Claim(action) => self.apply_claim_action(action),
+                InstrumentWindowAction::SamplerBrowse(path) => {
+                    if let Some(index) = self.tracks.iter().position(|t| t.id == id) {
+                        self.load_wav_as_sampler(index, &path);
+                    }
+                }
+                // The drag ended over this window (or was cancelled there); the Browser
+                // pane's own release-driven clear (`SlimphonicApp::update`) never saw it,
+                // since it happened in a different OS window.
+                InstrumentWindowAction::DragResolved => self.dragging = None,
             }
-            if let Some(status) = outcome.status {
-                self.status.info(status);
-            }
-            claim_actions.extend(outcome.claim_action);
-            if let Some(out) = outcome.groovebox {
-                groovebox_outputs.push((track.id, out));
-            }
-            if outcome.closed {
-                closed_windows.push(EditorWindow::Instrument(track.id));
-            }
-            if let Some(step) = outcome.app_step {
-                app_steps.push((track.id, step));
-            }
-            slice_actions.extend(outcome.slice_actions.into_iter().map(|a| (track.id, a)));
-            slice_clips.extend(outcome.slice_clip.map(|c| (track.id, c)));
-            kit_sends.extend(outcome.send_to_kit.map(|send| (track.id, send)));
-            if outcome.groovebox_space {
-                groovebox_space = Some(track.id);
-            }
-        }
-        for (target, bar) in bars {
-            space_toggled |= self.apply_wrapper_bar(ctx, &target, bar);
-        }
-        if let Some(id) = groovebox_space {
-            self.toggle_groovebox_play(id);
-        }
-        for (id, step) in app_steps {
-            self.step_window_app_undo(id, step);
-        }
-        for (id, action) in slice_actions {
-            self.apply_slice_action(id, action);
-        }
-        for (id, source) in slice_clips {
-            self.slices_to_midi_clip(id, &source);
-        }
-        for (id, send) in kit_sends {
-            self.send_slices_to_drum_kit(Some(ctx), id, send);
-        }
-        for (id, out) in groovebox_outputs {
-            self.apply_groovebox_output(id, out);
-        }
-        for window in closed_windows {
-            self.commit_typed_name(window);
-        }
-        for action in claim_actions {
-            self.apply_claim_action(action);
         }
         if space_toggled {
             self.toggle_playback_by_space();
-        }
-        for (track_index, path) in sampler_browses {
-            self.load_wav_as_sampler(track_index, &path);
-        }
-        if any_drumkit_drag_resolved {
-            // The drag ended over this window (or was cancelled there);
-            // either way, the Browser pane's own release-driven clear
-            // (`SlimphonicApp::update`) never saw it, since it happened
-            // in a different OS window.
-            self.dragging = None;
         }
         apply_undo_events(self, undo_events);
     }

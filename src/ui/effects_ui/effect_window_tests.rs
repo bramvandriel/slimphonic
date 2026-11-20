@@ -1421,3 +1421,20 @@ mod bar_mix_knob_undo {
         assert_eq!(rig.pushed(), 1, "the window's own history took it");
     }
 }
+
+mod status_line_tests {
+    use crate::ui::effects_ui::instrument_window::one_status_line;
+
+    #[test]
+    fn a_preset_status_is_not_overwritten_by_the_sampler_in_the_same_frame() {
+        let preset = Some("Loaded preset Warm".to_string());
+        let sampler = Some("Found 12 slices".to_string());
+        assert_eq!(
+            one_status_line(preset.clone(), sampler.clone()),
+            preset,
+            "the first message set stays"
+        );
+        assert_eq!(one_status_line(None, sampler.clone()), sampler);
+        assert_eq!(one_status_line(None, None), None);
+    }
+}
