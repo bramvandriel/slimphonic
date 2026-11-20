@@ -193,3 +193,58 @@ fn the_wrapper_windows_ask_for_the_drop_relay_and_merge_what_it_took() {
         assert!(file.contains("take_relayed_drops("));
     }
 }
+
+fn relay_atoms() -> super::xdnd_relay::Atoms {
+    super::xdnd_relay::Atoms {
+        enter: 10,
+        position: 11,
+        status: 12,
+        leave: 13,
+        drop: 14,
+        finished: 15,
+        action_copy: 16,
+        uri_list: 17,
+    }
+}
+
+#[test]
+fn a_proxied_xdnd_enter_naming_the_wrapper_window_is_taken_when_routed_for_it() {
+    let atoms = relay_atoms();
+    assert!(relay_takes(0x40, 0x50, Some(0x40), atoms.enter, &atoms));
+}
+
+#[test]
+fn an_xdnd_message_naming_the_relay_window_is_taken() {
+    let atoms = relay_atoms();
+    for kind in [
+        atoms.enter,
+        atoms.position,
+        atoms.leave,
+        atoms.drop,
+        atoms.status,
+        atoms.finished,
+    ] {
+        assert!(relay_takes(0x50, 0x50, Some(0x40), kind, &atoms));
+        assert!(relay_takes(0x50, 0x50, None, kind, &atoms));
+    }
+}
+
+#[test]
+fn an_xdnd_message_naming_a_third_window_is_not_taken() {
+    let atoms = relay_atoms();
+    assert!(!relay_takes(0x99, 0x50, Some(0x40), atoms.enter, &atoms));
+}
+
+#[test]
+fn a_message_that_is_not_xdnd_is_not_taken_whatever_its_window() {
+    let atoms = relay_atoms();
+    assert!(!relay_takes(0x40, 0x50, Some(0x40), 99, &atoms));
+    assert!(!relay_takes(0x50, 0x50, Some(0x40), 99, &atoms));
+}
+
+#[test]
+fn with_no_route_only_the_relay_window_counts() {
+    let atoms = relay_atoms();
+    assert!(!relay_takes(0x40, 0x50, None, atoms.enter, &atoms));
+    assert!(relay_takes(0x50, 0x50, None, atoms.enter, &atoms));
+}

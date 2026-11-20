@@ -93,7 +93,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
   and never reads the position, so while the wrapper shows a Native tab docked, the draw sets
   `EmbeddedPluginGui::route_os_drops_to_plugin(true)` (`route_drops`: true from the instrument
   and effect wrappers, false from the Online libraries, whose page would navigate to the file):
-  `XdndProxy = R` on W, and `xdnd_io` relays each drag to the XDND-aware window under the
+  `XdndProxy = R` on W (a proxied message arrives at R with its window field naming W, not R: `relay_takes` accepts both), and `xdnd_io` relays each drag to the XDND-aware window under the
   pointer or, over the bar or a plugin without XDND, takes the `text/uri-list` itself
   (`take_dropped_files`, merged by the wrapper into the files an egui drop brings). `hide()` and
   `Drop` clear the proxy; any X error or odd reply clears it and keeps it off for that window;

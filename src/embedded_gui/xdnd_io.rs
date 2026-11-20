@@ -162,6 +162,21 @@ pub(super) fn selection_of(reply: GetPropertyReply, incr: u32) -> Selection {
     }
 }
 
+/// Whether the relay takes a ClientMessage: an XDND message (one `parse_client_message` reads)
+/// addressed to R, or to the wrapper window W the proxy stands in for. A proxied drag names the
+/// original target W in the event's window field and is only delivered to R; a plugin window's
+/// Status and Finished come to R with `window == R`.
+pub(super) fn relay_takes(
+    window: u32,
+    r: u32,
+    w: Option<u32>,
+    message_type: u32,
+    atoms: &Atoms,
+) -> bool {
+    (window == r || w == Some(window))
+        && parse_client_message(atoms, message_type, [0; 5]).is_some()
+}
+
 /// A relay message's name for the log.
 fn message_name(atoms: &Atoms, message_type: u32) -> &'static str {
     match message_type {
@@ -191,6 +206,8 @@ pub(super) struct XdndIo {
     /// The target last logged for a Position and for a Status: those repeat on every pointer
     /// move, so only the first after a change is logged.
     logged_to: [Option<u32>; 2],
+    /// The XDND message types logged as not taken since the last Enter, one line each.
+    logged_refused: Vec<u32>,
 }
 
 impl XdndIo {
@@ -238,6 +255,7 @@ impl XdndIo {
             paths: Vec::new(),
             started: Instant::now(),
             logged_to: [None; 2],
+            logged_refused: Vec::new(),
         })
     }
 
@@ -303,10 +321,29 @@ impl XdndIo {
     /// Reads one event off the connection; true when it was R's (consumed here).
     pub(super) fn event(&mut self, conn: &RustConnection, event: &Event) -> bool {
         match event {
-            Event::ClientMessage(ev) if ev.window == self.r => {
-                let incoming = message_parts(ev)
-                    .and_then(|(kind, data)| parse_client_message(&self.atoms.relay, kind, data));
-                if let Some(incoming) = incoming {
+            Event::ClientMessage(ev) => {
+                let Some((kind, data)) = message_parts(ev) else {
+                    return false;
+                };
+                let w = self.routed.as_ref().map(|(w, _)| *w);
+                if !relay_takes(ev.window, self.r, w, kind, &self.atoms.relay) {
+                    let xdnd = parse_client_message(&self.atoms.relay, kind, data).is_some();
+                    if xdnd && !self.logged_refused.contains(&kind) {
+                        self.logged_refused.push(kind);
+                        gui_debug!(
+                            "xdnd: {} for window {:#x} not taken (relay {:#x}, routed {:?})",
+                            message_name(&self.atoms.relay, kind),
+                            ev.window,
+                            self.r,
+                            w
+                        );
+                    }
+                    return false;
+                }
+                if kind == self.atoms.relay.enter {
+                    self.logged_refused.clear();
+                }
+                if let Some(incoming) = parse_client_message(&self.atoms.relay, kind, data) {
                     self.feed(conn, incoming);
                 }
                 true
