@@ -280,6 +280,31 @@ fn restore_notes(notes: &mut [MidiNote], originals: &[MidiNote]) {
     }
 }
 
+/// Applies each edit to the note with its id, taking the `&mut` access (which bumps the
+/// generation `publish_midi_notes` keys on) only when some note ends up different. A drag
+/// held still, or moved less than a snap step, then rebuilds nothing. Returns whether it wrote.
+fn edit_notes_if_changed<F: FnOnce(&mut MidiNote)>(
+    notes: &mut crate::versioned::Versioned<Vec<MidiNote>>,
+    edits: impl IntoIterator<Item = (u64, F)>,
+) -> bool {
+    let changed: Vec<(usize, MidiNote)> = edits
+        .into_iter()
+        .filter_map(|(id, edit)| {
+            let index = notes.iter().position(|n| n.id == id)?;
+            let mut new = notes[index].clone();
+            edit(&mut new);
+            (new != notes[index]).then_some((index, new))
+        })
+        .collect();
+    if changed.is_empty() {
+        return false;
+    }
+    for (index, new) in changed {
+        notes[index] = new;
+    }
+    true
+}
+
 /// Snapshots the state before an edit onto the clip's own history.
 fn push_undo(
     notes: &[MidiNote],
@@ -430,7 +455,7 @@ impl PaintDrag {
         pointer_beat: f32,
         row: u8,
         range: (f32, f32),
-        notes: &mut Vec<MidiNote>,
+        notes: &mut crate::versioned::Versioned<Vec<MidiNote>>,
         next_note_id: &mut u64,
     ) -> bool {
         let row_notes: Vec<(f32, f32)> = notes
@@ -1879,12 +1904,15 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                             SnapGrid::new(*grid_division, meter),
                             effective_snap,
                         );
-                        for (id, new_start, new_length) in resolved {
-                            if let Some(n) = notes.iter_mut().find(|n| n.id == id) {
-                                n.start_beat = new_start;
-                                n.set_length(new_length);
-                            }
-                        }
+                        edit_notes_if_changed(
+                            notes,
+                            resolved.into_iter().map(|(id, new_start, new_length)| {
+                                (id, move |n: &mut MidiNote| {
+                                    n.start_beat = new_start;
+                                    n.set_length(new_length);
+                                })
+                            }),
+                        );
                     }
                     DragState::Value {
                         originals,
@@ -1916,11 +1944,14 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                                 ),
                             };
                             *lower_lane = lane;
-                            for orig in &originals {
-                                if let Some(n) = notes.iter_mut().find(|n| n.id == orig.id) {
-                                    *n = painted(lane, orig, lane_value(lane, orig) + change);
-                                }
-                            }
+                            edit_notes_if_changed(
+                                notes,
+                                originals.iter().map(|orig| {
+                                    (orig.id, move |n: &mut MidiNote| {
+                                        *n = painted(lane, orig, lane_value(lane, orig) + change)
+                                    })
+                                }),
+                            );
                             ui.memory_mut(|m| {
                                 m.data.insert_temp(
                                     drag_id,
@@ -1988,21 +2019,26 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                             } else {
                                 Vec::new()
                             };
-                            for (id, orig_start, orig_note) in &move_set {
-                                if let Some(n) = notes.iter_mut().find(|n| n.id == *id) {
-                                    n.start_beat = starts
+                            edit_notes_if_changed(
+                                notes,
+                                move_set.iter().map(|(id, orig_start, orig_note)| {
+                                    let start = starts
                                         .iter()
                                         .find(|(sid, _)| sid == id)
                                         .map_or(*orig_start, |(_, s)| *s);
-                                    n.note = if move_y {
+                                    let pitch = if move_y {
                                         (*orig_note as i32 - delta_rows)
                                             .clamp(LOW_NOTE as i32, HIGH_NOTE as i32)
                                             as u8
                                     } else {
                                         *orig_note
                                     };
-                                }
-                            }
+                                    (*id, move |n: &mut MidiNote| {
+                                        n.start_beat = start;
+                                        n.note = pitch;
+                                    })
+                                }),
+                            );
                             // Ring the grabbed note while its pitch changes, but
                             // only when it moves alone: a group sweeping over the
                             // grid stays silent.

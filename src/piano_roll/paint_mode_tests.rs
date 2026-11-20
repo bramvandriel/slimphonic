@@ -674,3 +674,20 @@ fn the_velocity_wheel_on_a_note_sets_the_velocity_the_next_painted_note_gets() {
         assert_eq!(clip.default_velocity, 75);
     });
 }
+
+#[test]
+fn a_paint_drag_held_still_writes_nothing_after_the_first_note() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let from = at(&h, &clip, 1.0, 66);
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(from), button(true, from)],
+    );
+    assert_eq!(clip.notes.len(), 1, "the press paints the first note");
+    let generation = clip.notes.generation();
+    for _ in 0..8 {
+        h.frame(&mut clip, vec![]);
+    }
+    assert_eq!(clip.notes.generation(), generation);
+}

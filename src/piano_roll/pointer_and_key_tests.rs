@@ -1486,3 +1486,95 @@ fn an_open_piano_roll_without_edits_does_not_rebuild_the_notes() {
     }
     assert_eq!(clip.notes.generation(), generation);
 }
+
+/// A drag's frames: press at `from`, then each pointer position in `moves`, each one frame.
+/// Returns the notes' generation after the press and after every move.
+fn drag_generations(
+    h: &mut Harness,
+    clip: &mut MidiClip,
+    from: egui::Pos2,
+    moves: &[egui::Pos2],
+) -> Vec<u64> {
+    h.frame(
+        clip,
+        vec![egui::Event::PointerMoved(from), button(true, from)],
+    );
+    let mut generations = vec![clip.notes.generation()];
+    for to in moves {
+        h.frame(clip, vec![egui::Event::PointerMoved(*to)]);
+        generations.push(clip.notes.generation());
+    }
+    generations
+}
+
+/// How many times the generation changed along `generations`.
+fn bumps(generations: &[u64]) -> usize {
+    generations.windows(2).filter(|w| w[0] != w[1]).count()
+}
+
+#[test]
+fn a_move_drag_writes_the_notes_only_when_the_snapped_result_changes() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    let from = egui::pos2(540.0, 200.0);
+    let small = from + egui::vec2(0.0, 5.0); // under half a row
+    let one_row = from + egui::vec2(0.0, ROW_H);
+    let two_rows = from + egui::vec2(0.0, 2.0 * ROW_H);
+    let mut moves = vec![small; 3];
+    moves.extend([one_row; 9]);
+    moves.extend([two_rows; 4]);
+    let g = drag_generations(&mut h, &mut clip, from, &moves);
+    assert_eq!(bumps(&g[..4]), 0, "a sub-step drag changes nothing");
+    assert_eq!(
+        bumps(&g[3..13]),
+        1,
+        "one row is one write, held still adds none"
+    );
+    assert_eq!(bumps(&g[12..]), 1, "the next row is one more");
+}
+
+#[test]
+fn a_move_drag_still_ends_where_it_did_and_takes_one_undo_step() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    let depth = undo_depth(&clip);
+    let before = pitches(&clip);
+    drag_down_from_upper_note(&mut h, &mut clip);
+    assert_eq!(undo_depth(&clip), depth + 1);
+    assert_eq!(pitches(&clip)[0], before[0] - 3, "three rows down");
+}
+
+#[test]
+fn a_resize_drag_writes_the_notes_only_when_the_snapped_result_changes() {
+    let mut h = Harness::new();
+    let mut clip = MidiClip::new(1, "Resize".to_string());
+    clip.notes.push(note(1, 60, 0.0, 1.0));
+    h.frame(&mut clip, vec![]);
+    h.frame(&mut clip, vec![]);
+    let from = super::paint_mode_tests::at(&h, &clip, 0.99, 60);
+    let wide = from + egui::vec2(60.0, 0.0);
+    let mut moves = vec![from + egui::vec2(1.0, 0.0); 3];
+    moves.extend([wide; 9]);
+    let g = drag_generations(&mut h, &mut clip, from, &moves);
+    assert_eq!(bumps(&g[..4]), 0, "a sub-step resize changes nothing");
+    assert_eq!(bumps(&g[3..]), 1, "one write, held still adds none");
+    assert!(clip.notes[0].length_beats > 1.0, "the edge was grabbed");
+    assert_eq!(clip.notes[0].start_beat, 0.0);
+}
+
+#[test]
+fn a_value_drag_writes_the_notes_only_when_the_value_changes() {
+    crate::controls::with_scheme(crate::controls::Controls::default(), || {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        h.modifiers = value_mods();
+        let from = egui::pos2(540.0, 200.0);
+        let up = from + egui::vec2(0.0, -20.0);
+        let mut moves = vec![up];
+        moves.extend([up; 8]);
+        let g = drag_generations(&mut h, &mut clip, from, &moves);
+        h.modifiers = egui::Modifiers::NONE;
+        assert_eq!(bumps(&g), 1, "the value moved once, held still adds none");
+        assert_eq!(velocities(&clip)[0], 110);
+    });
+}
