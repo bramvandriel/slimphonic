@@ -444,6 +444,17 @@ impl SlimphonicApp {
     pub(crate) fn check_audio_watchdog(&mut self) {
         const WATCHDOG_TIMEOUT_SECS: f64 = 2.0;
         let Some(audio) = &mut self.audio else { return };
+        let total = audio
+            .dropouts()
+            .stream_errors
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(line) = self
+            .perf
+            .stream_error_log
+            .due(self.ui_time, total, || audio.take_stream_error_message())
+        {
+            crate::app_state::frame_trace_log(&line);
+        }
         // A render's thread may block on the disk; rebuilding would end it. A request
         // stays pending until the render is over.
         if audio.is_rendering() {

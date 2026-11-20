@@ -176,3 +176,33 @@ fn a_slow_job_line_names_the_job_and_stays_silent_when_quick() {
         Some("slow job kit import 1800 ms: /k/kit.sfz")
     );
 }
+
+#[test]
+fn one_stream_error_is_a_line_with_its_message_and_a_burst_is_one_counted_line() {
+    assert_eq!(
+        stream_error_line(1, "A buffer underrun or overrun occurred."),
+        "audio stream error: A buffer underrun or overrun occurred."
+    );
+    assert_eq!(
+        stream_error_line(14, "underrun"),
+        "audio stream errors: 14 in the last second (last: underrun)"
+    );
+}
+
+#[test]
+fn stream_errors_are_written_at_most_once_a_second_with_their_count() {
+    let mut log = StreamErrorLog::default();
+    let message = || Some("underrun".to_string());
+    assert_eq!(log.due(5.0, 0, message), None, "nothing to say");
+    assert_eq!(
+        log.due(5.0, 1, message).as_deref(),
+        Some("audio stream error: underrun")
+    );
+    assert_eq!(log.due(5.2, 20, message), None, "inside the second");
+    assert_eq!(log.due(5.9, 79, message), None);
+    assert_eq!(
+        log.due(6.0, 79, message).as_deref(),
+        Some("audio stream errors: 78 in the last second (last: underrun)")
+    );
+    assert_eq!(log.due(9.0, 79, message), None, "said once");
+}

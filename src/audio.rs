@@ -327,6 +327,8 @@ pub(crate) struct EngineShared {
     needs_rebuild: AtomicBool,
     /// Why a backend (not the panic loop) set `needs_rebuild`.
     rebuild_reason: crate::audio_backend::RebuildReason,
+    /// The newest stream error's message, for the GUI's log line (`take_stream_error_message`).
+    last_stream_error: crate::audio_backend::RebuildReason,
     /// Set by a backend when the output latency changed; the callback
     /// restarts the timing fit instead of fitting the step as drift.
     timing_restart: AtomicBool,
@@ -479,6 +481,7 @@ impl EngineShared {
             count_in_finished: AtomicBool::new(false),
             needs_rebuild: AtomicBool::new(false),
             rebuild_reason: Default::default(),
+            last_stream_error: Default::default(),
             timing_restart: AtomicBool::new(false),
             freewheeling: AtomicBool::new(false),
             midi_clock_out: Arc::new(crate::midi_sync::clock_out::ClockOutQueue::new()),
@@ -836,6 +839,11 @@ impl AudioEngine {
     /// on read; `None` for the panic loop's own request.
     pub fn take_rebuild_reason(&self) -> Option<String> {
         self.shared.rebuild_reason.take()
+    }
+
+    /// The newest stream error's message, cleared on read.
+    pub fn take_stream_error_message(&self) -> Option<String> {
+        self.shared.last_stream_error.take()
     }
 
     /// See `DropoutCounters`.
@@ -1721,8 +1729,9 @@ impl StreamEvents for EngineShared {
     }
 
     fn stream_error(&self, message: &str) {
+        // Atomics only: this may run on the audio thread. The GUI writes the (stamped) line.
+        self.last_stream_error.set(message);
         self.dropouts.stream_errors.fetch_add(1, Ordering::Relaxed);
-        eprintln!("audio stream error: {message}");
     }
 
     fn shutdown(&self, reason: &str) {

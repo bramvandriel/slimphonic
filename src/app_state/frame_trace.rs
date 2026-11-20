@@ -180,6 +180,48 @@ pub(crate) fn slow_save_line(
     )
 }
 
+/// A burst of stream errors becomes one line per `STREAM_ERROR_LINE_GAP_SECS`.
+const STREAM_ERROR_LINE_GAP_SECS: f64 = 1.0;
+
+/// What the log says about `count` stream errors since its last line; `last` is the newest
+/// error's message. One error keeps its message as the line; more are counted.
+pub(crate) fn stream_error_line(count: u64, last: &str) -> String {
+    if count == 1 {
+        format!("audio stream error: {last}")
+    } else {
+        format!("audio stream errors: {count} in the last second (last: {last})")
+    }
+}
+
+/// Which stream errors the log has already said. The error callback only counts and stores
+/// the message (it may run on the audio thread); the GUI's per-frame pass prints.
+#[derive(Default)]
+pub(crate) struct StreamErrorLog {
+    logged: u64,
+    last_line_at: f64,
+}
+
+impl StreamErrorLog {
+    /// The line to write now, if errors arrived since the last one and a second has passed
+    /// since it. `total` is the engine's running count; `message` fetches the newest message
+    /// (taken only when a line is due).
+    pub(crate) fn due(
+        &mut self,
+        now: f64,
+        total: u64,
+        message: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        if total <= self.logged || now - self.last_line_at < STREAM_ERROR_LINE_GAP_SECS {
+            return None;
+        }
+        let count = total - self.logged;
+        self.logged = total;
+        self.last_line_at = now;
+        let last = message().unwrap_or_default();
+        Some(stream_error_line(count, &last))
+    }
+}
+
 /// Writes `line` to the log (stderr is the log in a GUI run), stamped with the local time.
 pub(crate) fn log(line: &str) {
     match crate::platform::stdout::local_time(std::time::SystemTime::now()) {

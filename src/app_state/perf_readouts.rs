@@ -12,6 +12,8 @@ pub(crate) struct PerfReadouts {
     /// Watchdog rebuilds in a row after which the stream still processed no block: each
     /// doubles the wait before the next (`app_transport::watchdog_wait_secs`).
     pub(crate) watchdog_failures: u32,
+    /// The stream errors already written to the log (`check_audio_watchdog`).
+    pub(crate) stream_error_log: super::StreamErrorLog,
     /// `ui_time` of the last check of the main outputs' links (`check_output_links`, once a
     /// second).
     pub(crate) output_links_checked_at: f64,
@@ -110,6 +112,7 @@ impl PerfReadouts {
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
             watchdog_failures: 0,
+            stream_error_log: Default::default(),
             output_links_checked_at: f64::NEG_INFINITY,
             output_loss_reported: false,
             jack_auto_reconnect: app_transport::jack_auto_reconnect_for_this_run(),
