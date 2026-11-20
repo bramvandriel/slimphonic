@@ -1911,6 +1911,13 @@ project-shaped `.mid` and state files it lacks, reopens the folder and says "Rev
 <label>". Sample paths survive it (`revert_keeps_sample_paths_intact`). A version that cannot
 be written never fails the save (stderr only).
 
+### Data folder housekeeping
+
+`data_housekeeping.rs`, from `on_exit` (only the window's process reaches it; a smoke run and
+tests skip it): `remove_retired_dirs(settings::data_dir())` deletes the folders named in
+`RETIRED_DATA_DIRS` (`web_sounds`), nothing it does not recognise; a symlink of that name is
+unlinked, never followed. One `[housekeeping]` stderr line says what went.
+
 ### The supervisor
 
 `app_supervisor.rs`: the first process of a normal start is a supervisor with no window, audio

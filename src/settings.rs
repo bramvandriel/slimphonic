@@ -667,17 +667,35 @@ pub(crate) fn state_dir() -> Option<PathBuf> {
     {
         // Only the thread that holds the redirect: another test's redirect is deleted when
         // that test ends, which would pull a folder out from under this one.
-        let base = if IN_TEMP_CONFIG_HOME.get() {
-            settings_dir()?
-        } else {
-            unredirected_test_settings_dir()
-        };
-        return Some(base.parent()?.join("slimphonic-state"));
+        return test_sibling_dir("slimphonic-state");
     }
     #[allow(unreachable_code)]
     dirs::state_dir()
         .or_else(dirs::data_local_dir)
         .map(|dir| dir.join("slimphonic"))
+}
+
+/// The app's own data folder (`$XDG_DATA_HOME/slimphonic`, `~/.local/share/slimphonic`): the
+/// online libraries' logins and staging, the web catalogue's installs. Under the same test
+/// redirect as `state_dir()`.
+pub(crate) fn data_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        return test_sibling_dir("slimphonic-data");
+    }
+    #[allow(unreachable_code)]
+    dirs::data_dir().map(|dir| dir.join("slimphonic"))
+}
+
+/// A folder beside the settings folder a test works in, or beside the shared unredirected one.
+#[cfg(test)]
+fn test_sibling_dir(name: &str) -> Option<PathBuf> {
+    let base = if IN_TEMP_CONFIG_HOME.get() {
+        settings_dir()?
+    } else {
+        unredirected_test_settings_dir()
+    };
+    Some(base.parent()?.join(name))
 }
 
 /// The folder holding one session marker per running Slimphonic (`app_state::session_marker`).

@@ -72,6 +72,9 @@ mod clock_drift;
 mod computer_keyboard;
 mod controls;
 mod crash_record;
+mod data_housekeeping;
+#[cfg(test)]
+mod data_housekeeping_tests;
 mod decoded_audio;
 #[cfg(test)]
 mod docs_map_tests;
@@ -2464,6 +2467,7 @@ impl eframe::App for SlimphonicApp {
         self.abandon_export();
         self.takes.finish_takes_for_exit();
         self.purge_parked_samples();
+        self.housekeep_data_dir_on_exit();
         self.graceful_shutdown_plugins();
         if let Some(run) = &self.smoke {
             run.report_shutdown();
