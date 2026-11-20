@@ -482,10 +482,10 @@ impl Pipeline {
     }
 
     /// One event for the next post, admitted as an in-process instrument's queue admits it
-    /// (`note_input::admit`); a refused one is counted as dropped. Never grows `notes`.
+    /// (`note_queue::admit`); a refused one is counted as dropped. Never grows `notes`.
     fn queue(&mut self, event: TapEvent, live: bool) {
-        let class = crate::note_input::class_of_tap(&event);
-        if crate::note_input::admit(self.notes.len(), NOTE_BLOCK_CAPACITY, class) {
+        let class = crate::note_queue::class_of_tap(&event);
+        if crate::note_queue::admit(self.notes.len(), NOTE_BLOCK_CAPACITY, class) {
             self.notes.push(WireEvent::of(&event, live));
             self.pending_flags |= JOB_NOTES;
         } else {

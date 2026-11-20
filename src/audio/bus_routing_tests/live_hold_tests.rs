@@ -639,7 +639,7 @@ fn a_full_hold_refuses_and_counts_the_note_ons_past_its_room_and_their_offs_stil
         press(&track, event, 0, KEYS);
     }
     let ons = drain(&track, &calls, 0, rule, &dropouts);
-    let room = midi_stage::NOTE_DELAY_ROOM - 256;
+    let room = midi_stage::DELAY_NOTE_ROOM;
     assert_eq!(ons.len(), room);
     assert!(ons
         .iter()

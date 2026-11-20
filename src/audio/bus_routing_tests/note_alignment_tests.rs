@@ -481,9 +481,8 @@ fn a_full_delay_queue_drops_and_counts() {
 /// capacity and every note-off, and never grows.
 #[test]
 fn a_delay_queue_full_of_expressions_still_takes_note_ons_and_every_note_off() {
-    use crate::note_input::{
-        NoteBlock, NoteInput, HELD_NOTE_SLOTS, NOTE_DELAY_CAPACITY, NOTE_RESERVE,
-    };
+    use crate::note_input::{NoteBlock, NoteInput, NOTE_DELAY_CAPACITY};
+    use crate::note_queue::{HELD_NOTE_SLOTS, NOTE_RESERVE};
     let mut input = NoteInput::new();
     let dropped = AtomicU64::new(0);
     let event = |kind, key: u8, offset_frames| TapEvent {

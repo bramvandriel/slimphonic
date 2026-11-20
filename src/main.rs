@@ -114,6 +114,7 @@ mod names;
 mod natural_order;
 mod note_input;
 mod note_log;
+mod note_queue;
 mod one_shot;
 mod online_libraries;
 mod oversampling;

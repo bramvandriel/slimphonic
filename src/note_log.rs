@@ -14,9 +14,9 @@ use crate::midi_clip::NoteExpressionKind;
 pub const NOTE_OUT_CAPACITY: usize = 2048;
 
 /// What a log (and every copy of it) is allocated for: the capacity plus the
-/// room releases still get (`note_input::admit`), so none is ever dropped
+/// room releases still get (`note_queue::admit`), so none is ever dropped
 /// and nothing grows.
-pub const NOTE_LOG_ROOM: usize = NOTE_OUT_CAPACITY + crate::note_input::HELD_NOTE_SLOTS;
+pub const NOTE_LOG_ROOM: usize = NOTE_OUT_CAPACITY + crate::note_queue::HELD_NOTE_SLOTS;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TapKind {
@@ -137,13 +137,13 @@ impl TapEvent {
     }
 }
 
-/// Appends `event` to `events` if the log's rule admits it (`note_input::admit` at
+/// Appends `event` to `events` if the log's rule admits it (`note_queue::admit` at
 /// `NOTE_OUT_CAPACITY`) and the storage has room, so it never allocates; `false` when refused,
 /// for the caller to count.
 pub fn push_admitted(events: &mut Vec<TapEvent>, event: TapEvent) -> bool {
-    let class = crate::note_input::class_of_tap(&event);
+    let class = crate::note_queue::class_of_tap(&event);
     let fits = events.len() < events.capacity();
-    let admitted = fits && crate::note_input::admit(events.len(), NOTE_OUT_CAPACITY, class);
+    let admitted = fits && crate::note_queue::admit(events.len(), NOTE_OUT_CAPACITY, class);
     if admitted {
         events.push(event);
     }
@@ -165,7 +165,7 @@ pub fn sort_by_offset(log: &mut [TapEvent]) {
 }
 
 /// A block's notes handed from one holder to the next on the audio thread
-/// (`Effect::take_notes`). Admitted by the log's rule (`note_input::admit` at
+/// (`Effect::take_notes`). Admitted by the log's rule (`note_queue::admit` at
 /// `NOTE_OUT_CAPACITY`) and never past the storage it was built with, so a
 /// push never allocates; what it refuses is counted in `dropped`, for the
 /// reader to add to `DropoutCounters::midi_events_dropped`. `Default` holds

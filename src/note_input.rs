@@ -19,6 +19,7 @@
 //! plugin holds, so none is stuck and none arrives out of place.
 
 use crate::note_log::{TapEvent, TapKind, NOTE_LOG_ROOM};
+use crate::note_queue::{admit, class_of_tap, EventClass, HELD_NOTE_SLOTS};
 use crate::plugin_sleep::HeldNotes;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,82 +33,9 @@ pub const NOTE_DELAY_CAPACITY: usize = 4096;
 /// counted. Matches what a note-port effect's event list is sized for.
 pub const NOTE_BLOCK_CAPACITY: usize = 1024;
 
-/// The notes an instrument can hold at once: 16 channels of 128 keys, the
-/// size `HeldNotes` tracks. Every one of them can need a release in a block.
-pub const HELD_NOTE_SLOTS: usize = 16 * 128;
-
 /// Room for a block's events: the capacity for everything plus the
 /// releases that always get through.
 pub const NOTE_EVENT_ROOM: usize = NOTE_BLOCK_CAPACITY + HELD_NOTE_SLOTS;
-
-/// Expression traffic (bends, pressure, CCs, curve points) stops this many
-/// events below a queue's capacity, so a burst of it at a loop wrap never
-/// crowds out the note-ons that follow.
-pub const NOTE_RESERVE: usize = 256;
-
-/// What an event is worth to a full queue (`admit`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EventClass {
-    /// Ends sound (see `is_release_midi`): always taken.
-    Release,
-    /// Starts a note.
-    Note,
-    /// Bends, pressure, CCs and note expressions: the first to go.
-    Expression,
-}
-
-/// The one admission rule of every note queue: a release is taken while the
-/// queue holds fewer than `cap + HELD_NOTE_SLOTS` (so a full block never
-/// leaves a note hanging), a note-on below `cap`, an expression below
-/// `cap - NOTE_RESERVE`. `cap` is the named capacity the queue was built for,
-/// never `Vec::capacity()`, which may be larger; storage is `cap +
-/// HELD_NOTE_SLOTS`.
-pub fn admit(len: usize, cap: usize, class: EventClass) -> bool {
-    match class {
-        EventClass::Release => len < cap + HELD_NOTE_SLOTS,
-        EventClass::Note => len < cap,
-        EventClass::Expression => len < cap.saturating_sub(NOTE_RESERVE),
-    }
-}
-
-/// The class of a raw MIDI message.
-pub fn class_of_midi(data: [u8; 3]) -> EventClass {
-    if is_release_midi(data) {
-        EventClass::Release
-    } else if data[0] & 0xF0 == 0x90 {
-        EventClass::Note
-    } else {
-        EventClass::Expression
-    }
-}
-
-/// The class of a logged event.
-pub fn class_of_tap(event: &TapEvent) -> EventClass {
-    match event.kind {
-        TapKind::NoteOff => EventClass::Release,
-        TapKind::NoteOn => EventClass::Note,
-        TapKind::ControlChange if is_release_cc(event.key, event.a as u8) => EventClass::Release,
-        TapKind::ControlChange | TapKind::Expression(_) | TapKind::PitchBend => {
-            EventClass::Expression
-        }
-    }
-}
-
-/// Whether a raw MIDI message ends sound: note-off, note-on with velocity 0,
-/// sustain off (CC 64 below 64), all sound off (CC 120), all notes off (CC 123).
-pub fn is_release_midi(data: [u8; 3]) -> bool {
-    match data[0] & 0xF0 {
-        0x80 => true,
-        0x90 => data[2] == 0,
-        0xB0 => is_release_cc(data[1], data[2]),
-        _ => false,
-    }
-}
-
-/// `is_release_midi` for a control change.
-pub fn is_release_cc(cc: u8, value: u8) -> bool {
-    (cc == 64 && value < 64) || cc == 120 || cc == 123
-}
 
 /// What `NoteInput::block` needs to know about the block and the slot.
 pub struct NoteBlock {

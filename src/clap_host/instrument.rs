@@ -140,16 +140,16 @@ impl ClapInstrument {
     }
 
     /// Queues `kind` for the next block, never growing `pending`: per
-    /// `note_input::admit`'s classes; a refused event is counted as dropped.
+    /// `note_queue::admit`'s classes; a refused event is counted as dropped.
     fn queue(&mut self, offset: u32, live: bool, kind: QueuedKind) {
-        use crate::note_input::EventClass;
+        use crate::note_queue::EventClass;
         let class = match &kind {
             QueuedKind::Note { on: true, .. } => EventClass::Note,
             QueuedKind::Note { on: false, .. } => EventClass::Release,
-            QueuedKind::Midi(data) => crate::note_input::class_of_midi(*data),
+            QueuedKind::Midi(data) => crate::note_queue::class_of_midi(*data),
             QueuedKind::Expression { .. } => EventClass::Expression,
         };
-        if !crate::note_input::admit(
+        if !crate::note_queue::admit(
             self.pending.len(),
             crate::note_input::NOTE_BLOCK_CAPACITY,
             class,

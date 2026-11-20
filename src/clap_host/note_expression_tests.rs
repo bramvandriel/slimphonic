@@ -200,7 +200,8 @@ fn a_note_on_past_capacity_is_dropped_and_counted() {
 /// that reserve and every note-off still gets in.
 #[test]
 fn a_queue_full_of_expressions_still_takes_note_ons_and_every_note_off() {
-    use crate::note_input::{HELD_NOTE_SLOTS, NOTE_BLOCK_CAPACITY, NOTE_RESERVE};
+    use crate::note_input::NOTE_BLOCK_CAPACITY;
+    use crate::note_queue::{HELD_NOTE_SLOTS, NOTE_RESERVE};
     let (_state, mut synth) = instrument();
     for _ in 0..NOTE_BLOCK_CAPACITY {
         synth.pitch_bend_at(8192, 0, 0, false);

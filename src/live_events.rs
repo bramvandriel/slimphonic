@@ -58,9 +58,9 @@ pub enum LiveEvent {
 }
 
 impl LiveEvent {
-    /// What a full ring keeps this event for (`note_input::admit`).
-    pub fn class(&self) -> crate::note_input::EventClass {
-        use crate::note_input::{is_release_cc, EventClass};
+    /// What a full ring keeps this event for (`note_queue::admit`).
+    pub fn class(&self) -> crate::note_queue::EventClass {
+        use crate::note_queue::{is_release_cc, EventClass};
         match *self {
             LiveEvent::NoteOn { velocity: 0, .. }
             | LiveEvent::NoteOff { .. }
@@ -458,8 +458,8 @@ impl LiveTiming {
 const CAPACITY: usize = 1024;
 
 /// Slots allocated: the capacity plus the room releases still get
-/// (`note_input::admit`).
-const SLOTS: usize = CAPACITY + crate::note_input::HELD_NOTE_SLOTS;
+/// (`note_queue::admit`).
+const SLOTS: usize = CAPACITY + crate::note_queue::HELD_NOTE_SLOTS;
 
 pub struct LiveEventQueue {
     /// Each event with its arrival time (`now_ns`) and its source.
@@ -527,7 +527,7 @@ impl LiveEventQueue {
         let _guard = self.producer.lock_ignore_poison();
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
-        if !crate::note_input::admit(tail.wrapping_sub(head), CAPACITY, event.class()) {
+        if !crate::note_queue::admit(tail.wrapping_sub(head), CAPACITY, event.class()) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -694,7 +694,7 @@ mod tests {
 
     #[test]
     fn a_ring_full_of_expressions_still_takes_note_ons_and_every_note_off() {
-        use crate::note_input::{HELD_NOTE_SLOTS, NOTE_RESERVE};
+        use crate::note_queue::{HELD_NOTE_SLOTS, NOTE_RESERVE};
         let q = LiveEventQueue::new();
         for _ in 0..CAPACITY + 10 {
             q.push(LiveEvent::PitchBend(8192));

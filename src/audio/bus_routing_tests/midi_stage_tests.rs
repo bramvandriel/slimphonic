@@ -1639,14 +1639,48 @@ fn a_full_delay_line_drops_and_counts_and_allocates_nothing() {
         alloc_counter::thread_free_count(),
     );
     assert_eq!(before, after, "(allocations, frees)");
-    let note_room = midi_stage::NOTE_DELAY_ROOM - 256;
+    let note_room = midi_stage::DELAY_NOTE_ROOM;
     assert_eq!(ons_dropped, (2000 - note_room) as u64);
     assert_eq!(
         dropouts.midi_events_dropped.load(Ordering::Relaxed),
-        ons_dropped + (300 - 256) as u64,
-        "256 releases taken past the note-ons"
+        ons_dropped,
+        "every release taken past the note-ons"
     );
     assert_eq!(dropouts.graph_buffer_miss.load(Ordering::Relaxed), 0);
+}
+
+/// A line holding its fullest room of note-ons still takes the off of every one of them: the
+/// room kept for releases is the one every other note queue keeps, not a smaller one.
+#[test]
+fn a_full_delay_line_still_takes_every_queued_notes_off() {
+    let line = midi_stage::NoteDelayLine::new();
+    let dropouts = DropoutCounters::default();
+    let block = midi_stage::LineBlock {
+        start: 0,
+        frames: BLOCK,
+        seeked: false,
+    };
+    let keys = || (0..midi_stage::DELAY_NOTE_ROOM).map(|i| ((i % 128) as u8, (i / 128) as u8));
+    line.pass(
+        keys().map(|(key, channel)| TapEvent::new(TapKind::NoteOn, key, channel, 90.0, 0)),
+        10_000,
+        &block,
+        &dropouts,
+        |_| {},
+    );
+    assert_eq!(dropouts.midi_events_dropped.load(Ordering::Relaxed), 0);
+    line.pass(
+        keys().map(|(key, channel)| TapEvent::new(TapKind::NoteOff, key, channel, 0.0, 0)),
+        10_000,
+        &block,
+        &dropouts,
+        |_| {},
+    );
+    assert_eq!(
+        dropouts.midi_events_dropped.load(Ordering::Relaxed),
+        0,
+        "every queued note-on's off fits"
+    );
 }
 
 /// What a line sends block by block from `start`, each event with the output frame it came
@@ -1778,7 +1812,7 @@ fn pass_with_answers_the_frame_each_event_comes_out_at_a_pulled_one_later_and_a_
         &block,
         &dropouts,
         |push| {
-            for i in 0..midi_stage::NOTE_DELAY_ROOM {
+            for i in 0..midi_stage::DELAY_NOTE_ROOM + 256 {
                 let event =
                     TapEvent::new(TapKind::NoteOn, (i % 128) as u8, (i / 128) as u8, 90.0, 0);
                 answers.push(push(event, 10_000));

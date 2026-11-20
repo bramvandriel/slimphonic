@@ -172,7 +172,7 @@ them). `note_off_at`'s velocity is now the note's release velocity
 (`/ 127`; 64 by default) for a placed note or audition, where 0 was sent
 before; a live key's note-off still sends 0.
 An instrument's queues hold `NOTE_BLOCK_CAPACITY` events plus room for every release
-(`note_input::admit`: a note-off, choke or sustain off still gets in when the block is
+(`note_queue::admit`: a note-off, choke or sustain off still gets in when the block is
 full; a refused event is counted). VST3 and
 LADSPA ignore expressions. Model and persistence: `docs/session-model.md`,
 "Per-note expressions".
@@ -664,7 +664,7 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
 - **Instruments.** `SandboxedInstrument` runs the same `Pipeline`: its event calls
   (`note_on_at`, `note_off_at`, `note_expression_at`, `control_change_at`, `pitch_bend_at`, with
   their offsets, channels and `live` flags) are queued as `WireEvent`s under the in-process
-  instrument's admission rule (`note_input::admit`, refusals counted), and `render` posts them
+  instrument's admission rule (`note_queue::admit`, refusals counted), and `render` posts them
   with the transport and silence as the call's input; the child replays them in order
   (`TapEvent::replay`) and renders at unity into that silence, and the proxy adds what came back
   `D` frames later into the track at the call's gains, mapped as `ClapInstrument` maps stereo onto

@@ -2,7 +2,8 @@
 //! `instantiate_instrument`.
 
 use super::*;
-use crate::note_input::{admit, EventClass, HELD_NOTE_SLOTS, NOTE_BLOCK_CAPACITY, NOTE_EVENT_ROOM};
+use crate::note_input::{NOTE_BLOCK_CAPACITY, NOTE_EVENT_ROOM};
+use crate::note_queue::{admit, EventClass, HELD_NOTE_SLOTS};
 
 /// Loads `info` as an instrument (`load_vst3` with its event input bus)
 /// and returns a `Box<dyn Instrument>`.
@@ -118,7 +119,7 @@ impl Vst3Instrument {
             // All sized so a block never grows them on the audio thread:
             // every param changed plus the MIDI points; up to
             // `NOTE_EVENT_ROOM` notes queued and delivered per block, and the
-            // MIDI points with the room for releases (`note_input::admit`).
+            // MIDI points with the room for releases (`note_queue::admit`).
             lists: ParamLists::new(&param_ids, MIDI_POINT_CAPACITY + HELD_NOTE_SLOTS),
             param_ids,
             in_flight: params.in_flight(),
@@ -243,7 +244,7 @@ impl Vst3Instrument {
             value,
         };
         // Sustain off and all-notes-off are releases: they still get in.
-        let class = if crate::note_input::is_release_cc(controller, (value * 127.0).round() as u8) {
+        let class = if crate::note_queue::is_release_cc(controller, (value * 127.0).round() as u8) {
             EventClass::Release
         } else {
             EventClass::Note

@@ -141,7 +141,7 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   by `copy_note_log`; a source later than the slot waits nothing and counts
   in `sidechain_misaligned_blocks`, as a late sidechain does. A full log or queue drops and counts
   `midi_events_dropped` (also on the `[smoke]` line). **One admission rule
-  for every queue that carries notes** (`note_input::admit`; the live ring,
+  for every queue that carries notes** (`note_queue::admit`; the live ring,
   a CLAP/VST3 instrument's pending list, the log, the delay queue): an event
   has a class, `Release` (note-off, sustain off, all-notes-off: taken while
   the queue holds fewer than `cap + HELD_NOTE_SLOTS`), `Note` (below `cap`)
@@ -180,7 +180,7 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
 - **Latency.** A chain's slots delay its notes by their latency, so `instrument_latency_in_use`
   adds `midi_effects.total_latency_samples()` (0 while frozen: the file holds it) and delay
   compensation lines the track up. Notes that go around the chain are held back as long by a
-  `NoteDelayLine` (`StageDelays::bypass`; 1024 events, due on the output frame clock, never
+  `NoteDelayLine` (`StageDelays::bypass`; 768 note-ons plus `HELD_NOTE_SLOTS` releases by `note_queue::admit_with`, about 90 KB a track, due on the output frame clock, never
   passing a queued event of its own key), so a bypassing clip stays in time behind a sandboxed or
   otherwise latent MIDI effect. Stop, panic, mute and freeze send what a line holds that ends
   sound and drop its note-ons; a seek drops held-back ons of the song before it; a chain that

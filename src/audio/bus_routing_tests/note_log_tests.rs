@@ -382,7 +382,7 @@ fn a_stale_note_log_read_allocates_nothing() {
 
 #[test]
 fn a_log_full_of_expressions_still_takes_note_ons_and_every_note_off() {
-    use crate::note_input::{HELD_NOTE_SLOTS, NOTE_RESERVE};
+    use crate::note_queue::{HELD_NOTE_SLOTS, NOTE_RESERVE};
     let mut log = Vec::with_capacity(NOTE_LOG_ROOM);
     let mut sink = RecordingSink::new(None, &mut log);
     for i in 0..NOTE_OUT_CAPACITY {

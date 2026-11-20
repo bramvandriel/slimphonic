@@ -46,13 +46,12 @@ impl MidiStageScratch {
 /// 16 channels times 128 keys, one bit each.
 const HELD_WORDS: usize = 16 * 128 / 64;
 
-/// Events a `NoteDelayLine` holds, allocated once. A release is taken while fewer are queued,
-/// a note-on below `DELAY_NOTE_ROOM`, an expression or controller below
-/// `DELAY_EXPRESSION_ROOM`; a refused event is counted in `midi_events_dropped`. The line holds
-/// one latency's worth of notes, a few thousand frames at most.
-pub(super) const NOTE_DELAY_ROOM: usize = 1024;
-const DELAY_NOTE_ROOM: usize = NOTE_DELAY_ROOM - 256;
-const DELAY_EXPRESSION_ROOM: usize = DELAY_NOTE_ROOM - crate::note_input::NOTE_RESERVE;
+/// Note-ons a `NoteDelayLine` holds, allocated once: a few thousand frames of latency at most. A
+/// note-on is taken below it, an expression or controller `NOTE_RESERVE` below that, a
+/// release below it plus `HELD_NOTE_SLOTS` like every other note queue's (`note_queue`), so
+/// every queued note-on's off fits; a refused event is counted in `midi_events_dropped`. The
+/// line's storage is `DELAY_NOTE_ROOM + HELD_NOTE_SLOTS` events, about 90 KB a track.
+pub(super) const DELAY_NOTE_ROOM: usize = 768;
 
 /// Pending work a line does at its next use (`NoteDelayLine::actions`).
 const CLEAR: u8 = 1;
@@ -104,7 +103,9 @@ fn note_key(event: &TapEvent) -> Option<(u8, u8)> {
 impl NoteDelayLine {
     pub(super) fn new() -> Self {
         Self {
-            queue: Mutex::new(Vec::with_capacity(NOTE_DELAY_ROOM)),
+            queue: Mutex::new(Vec::with_capacity(
+                DELAY_NOTE_ROOM + crate::note_queue::HELD_NOTE_SLOTS,
+            )),
             queued: AtomicBool::new(false),
             actions: AtomicU8::new(0),
         }
@@ -285,19 +286,20 @@ impl NoteDelayLine {
 
 /// Whether `event` ends sound: a note-off, a sustain release, all sound or notes off.
 fn ends_sound(event: &TapEvent) -> bool {
-    crate::note_input::class_of_tap(event) == crate::note_input::EventClass::Release
+    crate::note_queue::class_of_tap(event) == crate::note_queue::EventClass::Release
 }
 
 /// Puts `d` into `queue` (due order) after every event due at or before it, never before a
 /// queued event of its own key (it is then due with that one); the frame it is due at, `None`
 /// when the room for its class is gone.
 fn insert(queue: &mut Vec<Delayed>, mut d: Delayed) -> Option<u64> {
-    let room = match crate::note_input::class_of_tap(&d.event) {
-        crate::note_input::EventClass::Release => NOTE_DELAY_ROOM,
-        crate::note_input::EventClass::Note => DELAY_NOTE_ROOM,
-        crate::note_input::EventClass::Expression => DELAY_EXPRESSION_ROOM,
-    };
-    if queue.len() >= room.min(queue.capacity()) {
+    let class = crate::note_queue::class_of_tap(&d.event);
+    if !crate::note_queue::admit_with(
+        queue.len(),
+        DELAY_NOTE_ROOM,
+        crate::note_queue::HELD_NOTE_SLOTS,
+        class,
+    ) {
         return None;
     }
     let key = note_key(&d.event);
