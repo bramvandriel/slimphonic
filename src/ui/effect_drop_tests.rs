@@ -1073,8 +1073,8 @@ fn status(app: &SlimphonicApp) -> String {
     app.status.text().unwrap_or_default().to_string()
 }
 
-/// An instrument track's pane draws its MIDI block, a 1 px separator and its audio chain
-/// left to right; an empty MIDI block is its "+ MIDI effect" box. Master and a Bus
+/// An instrument track's pane draws its MIDI group, a 1 px separator and its audio chain
+/// left to right; an empty MIDI group is its "+ MIDI effects" box. Master and a Bus
 /// track show no MIDI block.
 #[test]
 fn the_pane_of_an_instrument_track_shows_the_midi_block_the_separator_and_the_audio_chain() {
@@ -1110,8 +1110,8 @@ fn the_pane_of_an_instrument_track_shows_the_midi_block_the_separator_and_the_au
                     && stroke.color == separator_color)
         });
         assert!(painted, "the separator is painted");
-        let caption = text_rects(&out, "+ MIDI effect");
-        assert_eq!(caption.len(), 1, "the empty MIDI block's label");
+        let caption = text_rects(&out, MIDI_ADD_LABEL);
+        assert_eq!(caption.len(), 1, "the empty MIDI group's label");
         assert!(midi.contains_rect(caption[0]), "{caption:?} in {midi:?}");
 
         let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
@@ -1126,6 +1126,16 @@ fn the_pane_of_an_instrument_track_shows_the_midi_block_the_separator_and_the_au
             forget_blocks(&ctx);
             frame(&mut app, &ctx, Vec::new());
             assert!(blocks(&ctx).is_none(), "{what} shows no MIDI block");
+            let out = frame(&mut app, &ctx, Vec::new());
+            assert!(
+                text_rects(&out, MIDI_ADD_LABEL).is_empty(),
+                "{what}: no MIDI + box"
+            );
+            assert_eq!(
+                text_rects(&out, AUDIO_ADD_LABEL).len(),
+                1,
+                "{what}: its audio + box"
+            );
         }
     });
 }
@@ -1145,16 +1155,38 @@ fn text_rects(out: &egui::FullOutput, wanted: &str) -> Vec<egui::Rect> {
     found
 }
 
+/// How many lines each text `wanted` was laid out in, in `out`.
+fn galley_rows(out: &egui::FullOutput, wanted: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    for c in &out.shapes {
+        crate::ui::panel_probe::walk(&c.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                if t.galley.text() == wanted {
+                    found.push(t.galley.rows.len());
+                }
+            }
+        });
+    }
+    found
+}
+
+/// What the "+" boxes say, one word per line.
+const MIDI_ADD_LABEL: &str = "+\nMIDI\neffects";
+const AUDIO_ADD_LABEL: &str = "+\nAudio\neffects";
+
+/// The "+" box's width before it took three lines: an empty MIDI chain's "+ MIDI effect".
+const OLD_EMPTY_ADD_BOX_WIDTH: f32 = 99.0;
+
 fn add_box(ctx: &egui::Context, role: crate::effects::EffectRole) -> egui::Rect {
     ctx.data(|d| d.get_temp::<egui::Rect>(super::add_box_probe_id(role)))
         .expect("the chain's + box was drawn")
 }
 
-/// An empty track's two boxes read "+ MIDI effect" and "+ Audio effect", each label inside
-/// its own box, the boxes of one height on one line, side by side, and both inside the pane
+/// An empty track's two boxes read "+ / MIDI / effects" and "+ / Audio / effects" on three
+/// lines, narrower than the old one-line "+ MIDI effect" box, each label inside its own box, the boxes of one height on one line, side by side, and both inside the pane
 /// even in a narrow window.
 #[test]
-fn an_empty_tracks_two_boxes_read_add_midi_effect_and_add_audio_effect_as_a_pair() {
+fn an_empty_tracks_two_boxes_read_plus_midi_effects_and_plus_audio_effects_on_three_lines() {
     use crate::effects::EffectRole;
     crate::settings::with_temp_config_home(|| {
         let (ctx, mut app) = midi_app(&[], &[]);
@@ -1178,10 +1210,15 @@ fn an_empty_tracks_two_boxes_read_add_midi_effect_and_add_audio_effect_as_a_pair
                 add_box(&ctx, EffectRole::Midi),
                 add_box(&ctx, EffectRole::Audio),
             );
-            for (label, rect) in [("+ MIDI effect", midi), ("+ Audio effect", audio)] {
+            for (label, rect) in [(MIDI_ADD_LABEL, midi), (AUDIO_ADD_LABEL, audio)] {
                 let text = text_rects(&out, label);
                 assert_eq!(text.len(), 1, "{label} at {width}");
                 assert!(rect.contains_rect(text[0]), "{label}: {text:?} in {rect:?}");
+                assert_eq!(galley_rows(&out, label), [3], "{label} has three lines");
+                assert!(
+                    rect.width() < OLD_EMPTY_ADD_BOX_WIDTH,
+                    "{label} is narrower than the old box: {rect:?}"
+                );
             }
             assert_eq!(midi.height(), audio.height(), "one height");
             assert_eq!(midi.top(), audio.top(), "one line");
@@ -1193,36 +1230,72 @@ fn an_empty_tracks_two_boxes_read_add_midi_effect_and_add_audio_effect_as_a_pair
                 audio.right() <= width,
                 "inside the pane at {width}: {audio:?}"
             );
-            assert!(
-                text_rects(&out, "+").is_empty(),
-                "no bare + on an empty track"
-            );
         }
     });
 }
 
-/// A chain with slots keeps the bare "+" at its end, as narrow as before: the slots say
-/// what the chain is. The MIDI block stays as narrow as its slot and "+".
+/// A chain with slots keeps the same narrow three-line "+" box as an empty one, and the MIDI
+/// group ends at its "+" box.
 #[test]
-fn a_chain_with_slots_keeps_the_bare_plus_and_the_midi_block_its_narrow_width() {
+fn a_chain_with_slots_keeps_the_same_three_line_plus_box_and_the_midi_group_ends_at_it() {
     use crate::effects::EffectRole;
     crate::settings::with_temp_config_home(|| {
         let (ctx, mut app) = midi_app(&[GATE], &[REVERB]);
         let out = frame(&mut app, &ctx, Vec::new());
-        assert!(text_rects(&out, "+ MIDI effect").is_empty());
-        assert!(text_rects(&out, "+ Audio effect").is_empty());
-        assert_eq!(text_rects(&out, "+").len(), 2, "one bare + per chain");
+        assert_eq!(text_rects(&out, MIDI_ADD_LABEL).len(), 1);
+        assert_eq!(text_rects(&out, AUDIO_ADD_LABEL).len(), 1);
+        assert!(text_rects(&out, "+").is_empty(), "no one-line +");
         let (midi_plus, audio_plus) = (
             add_box(&ctx, EffectRole::Midi),
             add_box(&ctx, EffectRole::Audio),
         );
-        assert_eq!(midi_plus.width(), audio_plus.width());
-        let [midi, _, _] = blocks(&ctx).expect("a MIDI block");
+        assert!(midi_plus.width() < OLD_EMPTY_ADD_BOX_WIDTH, "{midi_plus:?}");
+        assert!(
+            audio_plus.width() < OLD_EMPTY_ADD_BOX_WIDTH,
+            "{audio_plus:?}"
+        );
+        let [midi, _, _] = blocks(&ctx).expect("a MIDI group");
         assert!(midi.contains_rect(midi_plus), "{midi_plus:?} in {midi:?}");
         assert!(
             midi.right() - midi_plus.right() < 8.0,
-            "the block ends at its + box: {midi:?} {midi_plus:?}"
+            "the group ends at its + box: {midi:?} {midi_plus:?}"
         );
+    });
+}
+
+/// Left to right on the one row: the MIDI slots, the MIDI "+" box, the separator, the audio
+/// slots, the audio "+" box.
+#[test]
+fn the_one_row_runs_midi_slots_midi_plus_separator_audio_slots_audio_plus() {
+    use crate::effects::EffectRole;
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, _app) = midi_app(&[GATE, GATE], &[REVERB, REVERB]);
+        let [_, separator, _] = blocks(&ctx).expect("a MIDI group");
+        let mut xs: Vec<f32> = midi_slot_rects(&ctx).iter().map(|r| r.center().x).collect();
+        xs.push(add_box(&ctx, EffectRole::Midi).center().x);
+        xs.push(separator.center().x);
+        xs.extend(slot_rects(&ctx).iter().map(|r| r.center().x));
+        xs.push(add_box(&ctx, EffectRole::Audio).center().x);
+        assert_eq!(xs.len(), 7);
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
+    });
+}
+
+/// With the row scrolled, an audio effect let go over a MIDI slot is refused: the MIDI chain
+/// does not take it, and nor does the audio chain.
+#[test]
+fn an_audio_effect_dropped_over_a_scrolled_midi_group_is_refused() {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[GATE; 3], &[REVERB; 4]);
+        let over = midi_slot_rects(&ctx)[0].center();
+        wheel_over(&mut app, &ctx, over, -60.0);
+        let at = midi_slot_rects(&ctx)[1].center();
+        app.dragging = Some(DragPayload::Plugin(bundled(REVERB.0, REVERB.1)));
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, &ctx, vec![release(at)]);
+        assert_eq!(midi_names(&app, 0), ["Gate"; 3]);
+        assert_eq!(names(&app, 0).len(), 4);
+        assert_eq!(status(&app), "An audio effect belongs in the audio block");
     });
 }
 
@@ -1610,5 +1683,58 @@ fn a_midi_effect_dropped_on_a_groups_row_joins_its_midi_chain_as_one_undo_step()
         assert_eq!(midi_names(&r.app, group), ["Delay"]);
         assert!(r.names(group).is_empty(), "not on its audio chain");
         assert_eq!(r.app.undo.undo_stack.len(), steps + 1, "one undo step");
+    });
+}
+
+// ---- One chain: the MIDI and audio groups scroll as one row ----
+
+/// A wheel turn over `at`, then settling frames (egui eases a scroll over a few frames).
+fn wheel_over(app: &mut SlimphonicApp, ctx: &egui::Context, at: egui::Pos2, dx: f32) {
+    frame(app, ctx, vec![egui::Event::PointerMoved(at)]);
+    frame(
+        app,
+        ctx,
+        vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(dx, 0.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    for _ in 0..40 {
+        frame(app, ctx, Vec::new());
+    }
+}
+
+/// With more effects than the pane is wide, both groups sit on one row with one scroll: a
+/// wheel turn over either group moves the MIDI slots and the audio slots by the same
+/// distance, and the audio group's end is past the pane's edge until it is scrolled.
+#[test]
+fn a_wheel_turn_over_either_group_scrolls_the_one_row_of_both() {
+    crate::settings::with_temp_config_home(|| {
+        let (ctx, mut app) = midi_app(&[GATE; 3], &[REVERB; 4]);
+        let pane = egui::PanelState::load(&ctx, egui::Id::new("bottom_panel"))
+            .expect("the pane was drawn")
+            .rect;
+        let end = |ctx: &egui::Context| add_box(ctx, crate::effects::EffectRole::Audio).right();
+        assert!(end(&ctx) > pane.right(), "the row overflows: {pane:?}");
+        let (midi0, audio0) = (midi_slot_rects(&ctx)[0].left(), slot_rects(&ctx)[0].left());
+        for (over_midi, dx) in [(true, -60.0), (false, 30.0)] {
+            let (m, a) = (midi_slot_rects(&ctx)[0], slot_rects(&ctx)[0]);
+            let at = if over_midi { m.center() } else { a.center() };
+            let before = (m.left(), a.left());
+            wheel_over(&mut app, &ctx, at, dx);
+            let after = (midi_slot_rects(&ctx)[0].left(), slot_rects(&ctx)[0].left());
+            let moved = (after.0 - before.0, after.1 - before.1);
+            assert!(
+                moved.0.abs() > 1.0,
+                "the row scrolled (over_midi {over_midi}): {moved:?}"
+            );
+            assert!(
+                (moved.0 - moved.1).abs() < 0.5,
+                "both groups moved together (over_midi {over_midi}): {moved:?}"
+            );
+        }
+        assert!(midi_slot_rects(&ctx)[0].left() < midi0 && slot_rects(&ctx)[0].left() < audio0);
     });
 }

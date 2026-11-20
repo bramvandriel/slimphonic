@@ -375,7 +375,7 @@ the panel's own knobs were tuned narrower). Instead:
   one `ScrollArea` reads it per frame: if the intended target contains
   *nested* child `ScrollArea`s (the Effects pane's own per-slot
   parameter-list scroller, nested inside the row's outer horizontal
-  scroller), whichever one's own `end()` runs first drains the whole
+  scroller, which holds the MIDI and the audio group alike), whichever one's own `end()` runs first drains the whole
   value — for a nested area, that's always the *inner* one, since it
   finishes before its own parent does. A middle-drag meant to pan the
   outer row instead silently vanished into the first slot's own

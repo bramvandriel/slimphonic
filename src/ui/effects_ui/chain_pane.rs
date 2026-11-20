@@ -154,18 +154,15 @@ pub(crate) fn add_box_probe_id(role: effects::EffectRole) -> egui::Id {
     slot_rects_probe_id(role).with("add_box")
 }
 
-/// Tests only: the pane's MIDI block, its separator and the audio block, as laid out.
+/// Tests only: the pane's MIDI group, its separator and the audio group, as laid out.
 #[cfg(test)]
 pub(crate) const EFFECT_BLOCKS_PROBE_ID: &str = "effect_blocks_probe";
 
-/// The "+" box at the end of a chain that has slots: the slots say what the chain is.
-const ADD_SLOT_WIDTH: f32 = 48.0;
-
-/// What an empty chain's "+" box says: which chain an effect added there joins.
-fn empty_chain_add_label(role: effects::EffectRole) -> &'static str {
+/// What a chain's "+" box says, on three lines: which chain an effect added there joins.
+fn add_box_label(role: effects::EffectRole) -> &'static str {
     match role {
-        effects::EffectRole::Midi => "+ MIDI effect",
-        effects::EffectRole::Audio => "+ Audio effect",
+        effects::EffectRole::Midi => "+\nMIDI\neffects",
+        effects::EffectRole::Audio => "+\nAudio\neffects",
     }
 }
 
@@ -178,74 +175,33 @@ fn add_box_font(style: &egui::Style) -> egui::FontId {
     egui::TextStyle::Body.resolve(style)
 }
 
-/// The width of a chain's "+" box: `ADD_SLOT_WIDTH` beside slots; on an empty chain its
-/// label, measured, with two spaces of breathing room (lesson 2: measured through the pane,
-/// the "+ MIDI effect" box is 99 px wide with its frame, "+ Audio effect" 106 px).
-fn add_box_width(ui: &egui::Ui, role: effects::EffectRole, slots: usize) -> f32 {
-    if slots > 0 {
-        return ADD_SLOT_WIDTH;
-    }
+/// The width of a chain's "+" box: its widest label line, measured, with two spaces of
+/// breathing room (lesson 2). Whole pixels: egui lays the next box out on a whole pixel.
+fn add_box_width(ui: &egui::Ui, role: effects::EffectRole) -> f32 {
     let font = add_box_font(ui.style());
-    let text = ui
-        .painter()
-        .layout_no_wrap(
-            empty_chain_add_label(role).into(),
-            font.clone(),
-            egui::Color32::WHITE,
-        )
-        .size()
-        .x;
-    // Whole pixels, as `ADD_SLOT_WIDTH`: the audio block starts where this block ends, and
-    // egui lays its first box out on a whole pixel.
-    (text + crate::fonts::text_breathing_room(ui.ctx(), &font))
-        .ceil()
-        .max(ADD_SLOT_WIDTH)
+    let widest = add_box_label(role)
+        .lines()
+        .map(|line| {
+            ui.painter()
+                .layout_no_wrap(line.into(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    (widest + crate::fonts::text_breathing_room(ui.ctx(), &font)).ceil()
 }
 
-/// The width of a chain of `slots` boxes drawn by `draw_effect_chain_ui`, its "+" box
-/// included while there is room for another: what the MIDI block is given, so it is as
-/// narrow as its contents.
+/// The width of a chain of `slots` boxes drawn by `draw_chain_group`, its "+" box included
+/// while there is room for another: where the separator after a MIDI group stands.
 fn chain_row_width(ui: &egui::Ui, role: effects::EffectRole, slots: usize) -> f32 {
     let style = ui.style();
     let frame = egui::Frame::group(style).total_margin().sum().x;
     let spacing = style.spacing.item_spacing.x;
     let boxes = (0..slots)
         .map(|_| EFFECT_SLOT_WIDTH)
-        .chain((slots < effects::MAX_CHAIN_LEN).then(|| add_box_width(ui, role, slots)));
+        .chain((slots < effects::MAX_CHAIN_LEN).then(|| add_box_width(ui, role)));
     let (count, inner) = boxes.fold((0usize, 0.0), |(n, w), b| (n + 1, w + b + frame));
     inner + spacing * count.saturating_sub(1) as f32
-}
-
-/// The two blocks of a track's pane, left to right: the MIDI effects, the separator, the
-/// audio effects. The blocks and the separator span the slot row's height; each block's
-/// zone (where a reorder stays a reorder and a drop lands on it) runs to its side of the
-/// separator over the pane's full height.
-struct ChainBlocks {
-    midi: egui::Rect,
-    separator: egui::Rect,
-    audio: egui::Rect,
-    midi_zone: egui::Rect,
-    audio_zone: egui::Rect,
-}
-
-/// `ChainBlocks` in the rest of `ui` for a MIDI chain of `midi_slots`: the MIDI block as
-/// wide as its slots and "+" box, at most half the row (a longer chain scrolls in it).
-fn chain_blocks(ui: &egui::Ui, pane_rect: egui::Rect, midi_slots: usize) -> ChainBlocks {
-    let body = ui.available_rect_before_wrap();
-    let spacing = ui.spacing().item_spacing.x;
-    let width = chain_row_width(ui, effects::EffectRole::Midi, midi_slots).min(body.width() / 2.0);
-    let midi = egui::Rect::from_min_size(body.min, egui::vec2(width, body.height()));
-    let x = ui
-        .painter()
-        .round_to_pixel_center(midi.right() + spacing / 2.0);
-    let audio = egui::Rect::from_min_max(egui::pos2(midi.right() + spacing, body.top()), body.max);
-    ChainBlocks {
-        midi,
-        separator: egui::Rect::from_x_y_ranges(x..=x, body.y_range()),
-        audio,
-        midi_zone: egui::Rect::from_x_y_ranges(pane_rect.left()..=x, pane_rect.y_range()),
-        audio_zone: egui::Rect::from_x_y_ranges(x..=pane_rect.right(), pane_rect.y_range()),
-    }
 }
 
 /// Where the test reads which slot's context menu showed this pass.
@@ -286,14 +242,25 @@ fn slot_menu_target(
     target
 }
 
-/// Draws one effect chain as a row of slot boxes plus a trailing
-/// add-effect zone (a drop target and a button opening a picker of
-/// `available_effects`). Bypass and open act on the shared
-/// `Arc<EffectSlot>`s directly, so this is a free function; an add, a
-/// removal and the end of a reorder drag are returned (`ChainEdits`) for
-/// the app to apply as undo steps. The effect to add goes before
-/// `Some(index)` for a drop (`effect_drop_index`); `None`, the picker,
-/// appends.
+/// One chain of a track's pane row, with what its drops and its "+" picker need.
+pub(super) struct ChainGroup<'a> {
+    pub(super) chain: &'a effects::EffectChain,
+    pub(super) dragging_effect: Option<&'a AnyPluginInfo>,
+    // A slot of this chain carried by a reorder drag that left the pane (`EffectSlot::id`).
+    pub(super) in_hand: Option<u64>,
+    pub(super) available_effects: &'a [AnyPluginInfo],
+    // What the "+" box says on hover, when it needs saying.
+    pub(super) add_hover: Option<&'a str>,
+}
+
+/// What a pane row returns: each group's edits and, per group, the zone where a drag let go
+/// belongs to its chain (one group: the whole pane; two: each side of the separator).
+pub(super) struct ChainRowOutcome {
+    pub(super) edits: Vec<ChainEdits>,
+    pub(super) zones: Vec<egui::Rect>,
+}
+
+/// A single chain in the rest of `ui`: `draw_effect_row` with one group.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_effect_chain_ui(
     ui: &mut egui::Ui,
@@ -301,57 +268,57 @@ pub(super) fn draw_effect_chain_ui(
     selected_slot: &mut Option<u64>,
     accent: egui::Color32,
     dragging_effect: Option<&AnyPluginInfo>,
-    // Past this rect a reorder drag turns into a carried effect (`DragPayload::EffectSlot`);
-    // `in_hand` is such a slot (`EffectSlot::id`) of this chain, resumed when the
-    // pointer is back inside.
     pane_rect: egui::Rect,
     in_hand: Option<u64>,
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     available_effects: &[AnyPluginInfo],
-    // Where a missing plugin's Install looks for its entry; `None` offers none.
     catalog: Option<&Catalog>,
-    // What the "+" box says on hover, when it needs saying.
     add_hover: Option<&str>,
 ) -> ChainEdits {
-    let midi_chain = chain.role() == effects::EffectRole::Midi;
-    let mut result = None;
-    // Each slot box's horizontal span as drawn, for placing a drop.
-    let mut slot_spans: Vec<egui::Rangef> = Vec::new();
-    // Their common vertical span (every slot box is the same height).
-    let mut slot_rows: Option<egui::Rangef> = None;
-    let mut steps: Vec<EffectStep> = Vec::new();
-    let mut removed_slot = None;
-    let mut missing_action: Option<(u64, MissingAction)> = None;
-    let mut reordered_from = None;
-    // Counted from the snapshot drawn below, so the "+" square always
-    // matches what the row shows.
-    let mut slot_count = 0usize;
-    // The whole row accepts a dropped effect, not just the "+" square.
+    let group = ChainGroup {
+        chain,
+        dragging_effect,
+        in_hand,
+        available_effects,
+        add_hover,
+    };
+    let mut row = draw_effect_row(
+        ui,
+        &[group],
+        selected_slot,
+        accent,
+        pane_rect,
+        pointer_pos,
+        pointer_released,
+        catalog,
+    );
+    row.edits.remove(0)
+}
+
+/// Draws a track's chains as one row in the rest of `ui`, inside one horizontal `ScrollArea`:
+/// the groups left to right (a MIDI chain first, when there is one), a separator in the gap
+/// between two groups, each group's slot boxes then its "+" box (`draw_chain_group`). A
+/// reorder stays a reorder, and a drop lands, only in its own group's zone.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_effect_row(
+    ui: &mut egui::Ui,
+    groups: &[ChainGroup],
+    selected_slot: &mut Option<u64>,
+    accent: egui::Color32,
+    // The pane: past it a reorder drag turns into a carried effect.
+    pane_rect: egui::Rect,
+    pointer_pos: Option<egui::Pos2>,
+    pointer_released: bool,
+    catalog: Option<&Catalog>,
+) -> ChainRowOutcome {
+    // The row's scroll state belongs to the last group: the audio chain, as when it stood alone.
+    let chain = groups.last().expect("a row has a group").chain;
     let row_rect = ui.available_rect_before_wrap();
-    // Drag-to-reorder state in `ui.memory()`, keyed per chain: a purely
-    // local gesture that never crosses app boundaries.
-    let reorder_drag_id = ui.id().with((
-        "effect_reorder_drag",
-        chain as *const effects::EffectChain as usize,
-    ));
-    let mut dragging_slot: Option<usize> = ui
-        .memory(|m| m.data.get_temp::<Option<usize>>(reorder_drag_id))
-        .flatten();
-    // The chain's order when the reorder drag started, for its undo step.
-    let reorder_start_id = reorder_drag_id.with("start_order");
-    let mut resumed = false;
-    let mut hand_off: Option<(u64, String)> = None;
-    if let (Some(slot_id), Some(pos)) = (in_hand, pointer_pos) {
-        if pane_rect.contains(pos) {
-            if let Some(idx) = chain.snapshot().iter().position(|s| s.id == slot_id) {
-                ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(idx)));
-                dragging_slot = Some(idx);
-                resumed = true;
-            }
-        }
-    }
-    let mut reorder: Option<(usize, usize)> = None;
+    let mut outcome = ChainRowOutcome {
+        edits: Vec::new(),
+        zones: Vec::new(),
+    };
 
     // Middle-drag panning, as on the timeline -- but written straight
     // into this ScrollArea's own persisted offset (by id, below) rather
@@ -402,94 +369,220 @@ pub(super) fn draw_effect_chain_ui(
         scroll_area = scroll_area.horizontal_scroll_offset(current_offset - pan_delta_x);
     }
     scroll_area.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let mut remove_idx: Option<usize> = None;
+        ui.horizontal(|ui| {
+            let spacing = ui.spacing().item_spacing.x;
+            let origin = ui.cursor().min.x;
+            // Where the separator stands: in the gap after the first group's boxes, which
+            // are as wide as `chain_row_width` says.
+            let split = (groups.len() > 1).then(|| {
+                let first = groups[0].chain;
+                let width = chain_row_width(ui, first.role(), first.snapshot().len());
+                ui.painter()
+                    .round_to_pixel_center(origin + width + spacing / 2.0)
+            });
+            for (i, group) in groups.iter().enumerate() {
+                let side = |rect: egui::Rect| match split {
+                    Some(x) if i == 0 => egui::Rect::from_x_y_ranges(
+                        rect.left()..=x.min(rect.right()),
+                        rect.y_range(),
+                    ),
+                    Some(x) => egui::Rect::from_x_y_ranges(
+                        x.max(rect.left())..=rect.right(),
+                        rect.y_range(),
+                    ),
+                    None => rect,
+                };
+                let (zone, drop_zone) = (side(pane_rect), side(row_rect));
+                outcome.zones.push(zone);
+                outcome.edits.push(draw_chain_group(
+                    ui,
+                    group,
+                    selected_slot,
+                    accent,
+                    zone,
+                    drop_zone,
+                    pointer_pos,
+                    pointer_released,
+                    catalog,
+                ));
+            }
+            if let Some(x) = split {
+                ui.painter().vline(
+                    x,
+                    row_rect.y_range(),
+                    egui::Stroke::new(
+                        theme::BORDER_WIDTH,
+                        ui.visuals().widgets.noninteractive.bg_stroke.color,
+                    ),
+                );
+                #[cfg(test)]
                 {
-                    // The GUI mirror: drawing never touches the audio thread's lock.
-                    let slots: Vec<Arc<effects::EffectSlot>> = chain.snapshot();
-                    slot_count = slots.len();
-                    for (i, slot) in slots.iter().enumerate() {
-                        let bypassed = slot.is_bypassed();
-                        let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
-                        let slot_rect = egui::Rect::from_min_size(ui.cursor().min, slot_size);
-                        // The whole box is the drag source and right-click target,
-                        // registered before its content so the smaller click widgets on
-                        // top still win their clicks (egui's hit-test resolves this).
-                        let drag_id = ui.id().with((
-                            "effect_slot_drag",
-                            chain as *const effects::EffectChain as usize,
-                            slot.id,
-                        ));
-                        let drag_response =
-                            ui.interact(slot_rect, drag_id, egui::Sense::click_and_drag());
-                        // The cursor only changes once a drag is really under
-                        // way; a grab hand on mere hover read as "can't click".
-                        // Primary button specifically -- `Response::dragged()`
-                        // fires for *any* button by default (per its own doc
-                        // comment: "to find out which button(s), use
-                        // dragged_by"), so a middle-mouse pan gesture over
-                        // this slot picked up and reordered it instead of
-                        // panning the row (reported live).
-                        if in_hand.is_none() && drag_response.dragged_by(egui::PointerButton::Primary)
-                        {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                        }
-                        // Same select-then-open shape as a track's own name
-                        // button (plans/done/20260923.
-                        // SelectThenOpenPattern.md): a click selects; a
-                        // click on an already-selected slot opens it; a
-                        // double-click opens it directly either way.
-                        let click = list_click(
-                            ui,
-                            egui::Id::new(("effect_slot", slot.id)),
-                            &drag_response,
-                        );
-                        match select_or_open(click, *selected_slot == Some(slot.id)) {
-                            SelectOpen::Open => {
-                                *selected_slot = Some(slot.id);
-                                open_slot_editor(ui, slot);
-                            }
-                            SelectOpen::Select => *selected_slot = Some(slot.id),
-                            SelectOpen::None => {}
-                        }
-                        if drag_response.drag_started_by(egui::PointerButton::Primary) {
-                            let order: Vec<u64> = slots.iter().map(|s| s.id).collect();
-                            ui.memory_mut(|m| {
-                                m.data.insert_temp(reorder_drag_id, Some(i));
-                                m.data.insert_temp(reorder_start_id, order);
-                            });
-                        }
+                    let width = |g: &ChainGroup| {
+                        chain_row_width(ui, g.chain.role(), g.chain.snapshot().len())
+                    };
+                    let size = |w: f32| egui::vec2(w, row_rect.height());
+                    let midi = egui::Rect::from_min_size(
+                        egui::pos2(origin, row_rect.top()),
+                        size(width(&groups[0])),
+                    );
+                    let audio = egui::Rect::from_min_size(
+                        egui::pos2(midi.right() + spacing, row_rect.top()),
+                        size(width(&groups[1])),
+                    );
+                    let line = egui::Rect::from_x_y_ranges(x..=x, row_rect.y_range());
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(egui::Id::new(EFFECT_BLOCKS_PROBE_ID), [midi, line, audio])
+                    });
+                }
+            }
+        });
+    });
+    outcome
+}
 
-                        // Selection is just this frame's own border color
-                        // changing to the owning track's accent (the same
-                        // bright accent its name button uses) -- no
-                        // separate pane/shade drawn behind or around it,
-                        // per the earlier fix's own regression (a second,
-                        // larger accent-colored outline drawn outside this
-                        // frame's already-visible default border read as
-                        // "another pane behind it," not one changed
-                        // border).
-                        let failure = slot.failure();
-                        // Why the plugin is not running, which the name's hover says.
-                        let trouble = match (&slot.missing, failure) {
-                            (Some(missing), _) => Some(format!(
-                                "{} is missing: {}",
-                                slot.display_name,
-                                missing.reason.describe()
-                            )),
-                            (None, Some(failure)) => Some(format!(
-                                "{} {}; it plays dry until restarted",
-                                slot.display_name,
-                                failure.describe()
-                            )),
-                            (None, None) => None,
-                        };
-                        let border = if *selected_slot == Some(slot.id) {
-                            egui::Stroke::new(theme::BORDER_WIDTH, accent)
-                        } else {
-                            ui.visuals().widgets.noninteractive.bg_stroke
-                        };
-                        let slot_response = egui::Frame::group(ui.style())
+/// One chain's slot boxes and "+" box, drawn left to right in `ui` (a horizontal layout):
+/// a drop target and a button opening a picker of the group's `available_effects`. Bypass
+/// and open act on the shared `Arc<EffectSlot>`s directly; an add, a removal and the end of
+/// a reorder drag are returned (`ChainEdits`) for the app to apply as undo steps. The
+/// effect to add goes before `Some(index)` for a drop (`effect_drop_index`); `None`, the
+/// picker, appends. `zone` is where a reorder drag stays one; `drop_zone` where a dragged
+/// effect lands (and its line shows).
+#[allow(clippy::too_many_arguments)]
+fn draw_chain_group(
+    ui: &mut egui::Ui,
+    group: &ChainGroup,
+    selected_slot: &mut Option<u64>,
+    accent: egui::Color32,
+    pane_rect: egui::Rect,
+    row_rect: egui::Rect,
+    pointer_pos: Option<egui::Pos2>,
+    pointer_released: bool,
+    catalog: Option<&Catalog>,
+) -> ChainEdits {
+    let ChainGroup {
+        chain,
+        dragging_effect,
+        in_hand,
+        available_effects,
+        add_hover,
+    } = *group;
+    let midi_chain = chain.role() == effects::EffectRole::Midi;
+    let mut result = None;
+    // Each slot box's horizontal span as drawn, for placing a drop.
+    let mut slot_spans: Vec<egui::Rangef> = Vec::new();
+    // Their common vertical span (every slot box is the same height).
+    let mut slot_rows: Option<egui::Rangef> = None;
+    let mut steps: Vec<EffectStep> = Vec::new();
+    let mut removed_slot = None;
+    let mut missing_action: Option<(u64, MissingAction)> = None;
+    let mut reordered_from = None;
+    // Counted from the snapshot drawn below, so the "+" square always
+    // matches what the row shows.
+    let mut slot_count: usize;
+    // Drag-to-reorder state in `ui.memory()`, keyed per chain: a purely
+    // local gesture that never crosses app boundaries.
+    let reorder_drag_id = ui.id().with((
+        "effect_reorder_drag",
+        chain as *const effects::EffectChain as usize,
+    ));
+    let mut dragging_slot: Option<usize> = ui
+        .memory(|m| m.data.get_temp::<Option<usize>>(reorder_drag_id))
+        .flatten();
+    // The chain's order when the reorder drag started, for its undo step.
+    let reorder_start_id = reorder_drag_id.with("start_order");
+    let mut resumed = false;
+    let mut hand_off: Option<(u64, String)> = None;
+    if let (Some(slot_id), Some(pos)) = (in_hand, pointer_pos) {
+        if pane_rect.contains(pos) {
+            if let Some(idx) = chain.snapshot().iter().position(|s| s.id == slot_id) {
+                ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(idx)));
+                dragging_slot = Some(idx);
+                resumed = true;
+            }
+        }
+    }
+    let mut reorder: Option<(usize, usize)> = None;
+    let mut remove_idx: Option<usize> = None;
+    {
+        // The GUI mirror: drawing never touches the audio thread's lock.
+        let slots: Vec<Arc<effects::EffectSlot>> = chain.snapshot();
+        slot_count = slots.len();
+        for (i, slot) in slots.iter().enumerate() {
+            let bypassed = slot.is_bypassed();
+            let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
+            let slot_rect = egui::Rect::from_min_size(ui.cursor().min, slot_size);
+            // The whole box is the drag source and right-click target,
+            // registered before its content so the smaller click widgets on
+            // top still win their clicks (egui's hit-test resolves this).
+            let drag_id = ui.id().with((
+                "effect_slot_drag",
+                chain as *const effects::EffectChain as usize,
+                slot.id,
+            ));
+            let drag_response = ui.interact(slot_rect, drag_id, egui::Sense::click_and_drag());
+            // The cursor only changes once a drag is really under
+            // way; a grab hand on mere hover read as "can't click".
+            // Primary button specifically -- `Response::dragged()`
+            // fires for *any* button by default (per its own doc
+            // comment: "to find out which button(s), use
+            // dragged_by"), so a middle-mouse pan gesture over
+            // this slot picked up and reordered it instead of
+            // panning the row (reported live).
+            if in_hand.is_none() && drag_response.dragged_by(egui::PointerButton::Primary) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+            // Same select-then-open shape as a track's own name
+            // button (plans/done/20260923.
+            // SelectThenOpenPattern.md): a click selects; a
+            // click on an already-selected slot opens it; a
+            // double-click opens it directly either way.
+            let click = list_click(ui, egui::Id::new(("effect_slot", slot.id)), &drag_response);
+            match select_or_open(click, *selected_slot == Some(slot.id)) {
+                SelectOpen::Open => {
+                    *selected_slot = Some(slot.id);
+                    open_slot_editor(ui, slot);
+                }
+                SelectOpen::Select => *selected_slot = Some(slot.id),
+                SelectOpen::None => {}
+            }
+            if drag_response.drag_started_by(egui::PointerButton::Primary) {
+                let order: Vec<u64> = slots.iter().map(|s| s.id).collect();
+                ui.memory_mut(|m| {
+                    m.data.insert_temp(reorder_drag_id, Some(i));
+                    m.data.insert_temp(reorder_start_id, order);
+                });
+            }
+
+            // Selection is just this frame's own border color
+            // changing to the owning track's accent (the same
+            // bright accent its name button uses) -- no
+            // separate pane/shade drawn behind or around it,
+            // per the earlier fix's own regression (a second,
+            // larger accent-colored outline drawn outside this
+            // frame's already-visible default border read as
+            // "another pane behind it," not one changed
+            // border).
+            let failure = slot.failure();
+            // Why the plugin is not running, which the name's hover says.
+            let trouble = match (&slot.missing, failure) {
+                (Some(missing), _) => Some(format!(
+                    "{} is missing: {}",
+                    slot.display_name,
+                    missing.reason.describe()
+                )),
+                (None, Some(failure)) => Some(format!(
+                    "{} {}; it plays dry until restarted",
+                    slot.display_name,
+                    failure.describe()
+                )),
+                (None, None) => None,
+            };
+            let border = if *selected_slot == Some(slot.id) {
+                egui::Stroke::new(theme::BORDER_WIDTH, accent)
+            } else {
+                ui.visuals().widgets.noninteractive.bg_stroke
+            };
+            let slot_response = egui::Frame::group(ui.style())
                             .stroke(border)
                             .fill(if bypassed {
                                 ui.visuals().faint_bg_color
@@ -668,187 +761,181 @@ pub(super) fn draw_effect_chain_ui(
                                 });
                             })
                             .response;
-                        // The menu answers a right-click anywhere on the box (header,
-                        // curve, a row's label, empty space), after the content so
-                        // a knob that took it for its value box keeps it.
-                        let menu_target = slot_menu_target(ui, &drag_response, slot_response.rect);
-                        menu_target.context_menu_until_closed(|ui| {
-                            #[cfg(test)]
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(egui::Id::new(EFFECT_SLOT_MENU_PROBE_ID), slot.id)
-                            });
-                            if let Some(missing) = &slot.missing {
-                                let install = catalog
-                                    .and_then(|c| super::super::plugin_facts::catalogue_id_of(c, &missing.source))
-                                    .is_some();
-                                if let Some(action) = missing_menu_items(ui, missing, install) {
-                                    missing_action = Some((slot.id, action));
-                                    ui.close();
-                                }
-                                ui.separator();
-                            }
-                            // Right-click for destructive actions, as elsewhere.
-                            // not a pill: menu entry
-                            if ui.button("Remove").clicked() {
-                                remove_idx = Some(i);
-                                ui.close();
-                            }
-                        });
-                        slot_spans.push(slot_response.rect.x_range());
-                        slot_rows.get_or_insert(slot_response.rect.y_range());
-                        if let Some(from) = dragging_slot {
-                            if from != i {
-                                if let Some(pos) = pointer_pos {
-                                    if slot_response.rect.contains(pos) {
-                                        // Live reflow the instant the drag crosses
-                                        // another slot, as with track reordering.
-                                        reorder = Some((from, i));
-                                    }
-                                }
-                            }
-                        }
+            // The menu answers a right-click anywhere on the box (header,
+            // curve, a row's label, empty space), after the content so
+            // a knob that took it for its value box keeps it.
+            let menu_target = slot_menu_target(ui, &drag_response, slot_response.rect);
+            menu_target.context_menu_until_closed(|ui| {
+                #[cfg(test)]
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(egui::Id::new(EFFECT_SLOT_MENU_PROBE_ID), slot.id));
+                if let Some(missing) = &slot.missing {
+                    let install = catalog
+                        .and_then(|c| {
+                            super::super::plugin_facts::catalogue_id_of(c, &missing.source)
+                        })
+                        .is_some();
+                    if let Some(action) = missing_menu_items(ui, missing, install) {
+                        missing_action = Some((slot.id, action));
+                        ui.close();
                     }
-                    // Out of the pane the reorder becomes a carried effect: the chain goes
-                    // back to its order before the drag.
-                    if let (Some(from), Some(pos)) = (dragging_slot, pointer_pos) {
-                        if !pointer_released && !pane_rect.contains(pos) {
-                            if let Some(carried) = slots.get(from) {
-                                hand_off = Some((carried.id, carried.display_name.clone()));
-                            }
-                            let start = ui.memory_mut(|m| {
-                                m.data.insert_temp(reorder_drag_id, None::<usize>);
-                                m.data.get_temp::<Vec<u64>>(reorder_start_id)
-                            });
-                            if let Some(start) = start {
-                                chain.edit(|slots| {
-                                    slots.sort_by_key(|s| {
-                                        start.iter().position(|id| *id == s.id).unwrap_or(usize::MAX)
-                                    })
-                                });
-                            }
-                            dragging_slot = None;
-                            reorder = None;
-                        }
-                    }
-                    // A "holding" ghost label follows the cursor while reordering
-                    // (local, since there's no `&mut self` for the app-global ghost).
-                    if let Some(from) = dragging_slot {
-                        if let Some(pos) = pointer_pos {
-                            if let Some(dragged_name) =
-                                slots.get(from).map(|s| s.display_name.clone())
-                            {
-                                egui::Area::new(ui.id().with((
-                                    "effect_drag_ghost",
-                                    chain as *const effects::EffectChain as usize,
-                                )))
-                                .fixed_pos(pos + egui::vec2(12.0, 12.0))
-                                .order(egui::Order::Tooltip)
-                                .interactable(false)
-                                .show(ui.ctx(), |ui| {
-                                    egui::Frame::popup(&ui.ctx().global_style()).show(ui, |ui| {
-                                        crate::ui::widgets::icon_label(
-                                            ui,
-                                            crate::ui::icons::PaintedIcon::Plug,
-                                            &dragged_name,
-                                            egui::Sense::hover(),
-                                        );
-                                    });
-                                });
-                            }
-                        }
-                    }
+                    ui.separator();
                 }
-                if let Some((from, to)) = reorder {
-                    chain.edit(|slots| {
-                        let moved = slots.remove(from);
-                        slots.insert(to, moved);
-                    });
-                    // Track the dragged effect from its new spot.
-                    if !pointer_released {
-                        ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(to)));
-                    }
-                }
-                if pointer_released && dragging_slot.is_some() {
-                    let start = ui.memory_mut(|m| {
-                        m.data.insert_temp(reorder_drag_id, None::<usize>);
-                        m.data.get_temp::<Vec<u64>>(reorder_start_id)
-                    });
-                    let now: Vec<u64> = chain.snapshot().iter().map(|s| s.id).collect();
-                    reordered_from = start.filter(|start| *start != now);
-                }
-                if let Some(idx) = remove_idx {
-                    // The app removes it after this pass (an undo step); its
-                    // box was drawn this one last time and takes no drop.
-                    removed_slot = chain.snapshot().get(idx).map(|slot| slot.id);
-                    slot_count = slot_count.saturating_sub(1);
-                }
-
-                let can_add = slot_count < effects::MAX_CHAIN_LEN;
-                if can_add {
-                    // Same `Frame::group` as a real slot box so it lines up.
-                    let weak_color = ui.visuals().weak_text_color();
-                    let width = add_box_width(ui, chain.role(), slot_count);
-                    let label = if slot_count == 0 {
-                        egui::RichText::new(empty_chain_add_label(chain.role()))
-                            .font(add_box_font(ui.style()))
-                    } else {
-                        egui::RichText::new("+").size(16.0)
-                    };
-                    let group_response = egui::Frame::group(ui.style())
-                        .fill(ui.visuals().extreme_bg_color)
-                        .show(ui, |ui| {
-                            ui.set_width(width);
-                            ui.set_height(EFFECT_SLOT_HEIGHT);
-                            ui.centered_and_justified(|ui| {
-                                ui.add(
-                                    egui::Label::new(label.color(weak_color))
-                                        .wrap_mode(egui::TextWrapMode::Extend),
-                                );
-                            });
-                        });
-                    #[cfg(test)]
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(add_box_probe_id(chain.role()), group_response.response.rect)
-                    });
-                    let response = ui.interact(
-                        group_response.response.rect,
-                        ui.id().with((
-                            "add_effect_slot",
-                            chain as *const effects::EffectChain as usize,
-                        )),
-                        egui::Sense::click(),
-                    );
-                    let popup_id = ui.make_persistent_id((
-                        "add_effect_popup",
-                        chain as *const effects::EffectChain as usize,
-                    ));
-                    let response = match add_hover {
-                        Some(text) => response.on_hover_text(text),
-                        None => response,
-                    };
-                    if response.clicked() {
-                        egui::Popup::toggle_id(ui.ctx(), popup_id);
-                    }
-                    picker_popup(popup_id, &response, 160.0, |ui| {
-                        if available_effects.is_empty() {
-                            ui.weak(if midi_chain {
-                                "No MIDI effects found."
-                            } else {
-                                "No effects found."
-                            });
-                        } else {
-                            for plugin in available_effects {
-                                // not a pill: menu entry
-                                if ui.button(plugin.display_name()).clicked() {
-                                    result = Some((plugin.clone(), None));
-                                }
-                            }
-                        }
-                    });
+                // Right-click for destructive actions, as elsewhere.
+                // not a pill: menu entry
+                if ui.button("Remove").clicked() {
+                    remove_idx = Some(i);
+                    ui.close();
                 }
             });
+            slot_spans.push(slot_response.rect.x_range());
+            slot_rows.get_or_insert(slot_response.rect.y_range());
+            if let Some(from) = dragging_slot {
+                if from != i {
+                    if let Some(pos) = pointer_pos {
+                        if slot_response.rect.contains(pos) {
+                            // Live reflow the instant the drag crosses
+                            // another slot, as with track reordering.
+                            reorder = Some((from, i));
+                        }
+                    }
+                }
+            }
+        }
+        // Out of the pane the reorder becomes a carried effect: the chain goes
+        // back to its order before the drag.
+        if let (Some(from), Some(pos)) = (dragging_slot, pointer_pos) {
+            if !pointer_released && !pane_rect.contains(pos) {
+                if let Some(carried) = slots.get(from) {
+                    hand_off = Some((carried.id, carried.display_name.clone()));
+                }
+                let start = ui.memory_mut(|m| {
+                    m.data.insert_temp(reorder_drag_id, None::<usize>);
+                    m.data.get_temp::<Vec<u64>>(reorder_start_id)
+                });
+                if let Some(start) = start {
+                    chain.edit(|slots| {
+                        slots.sort_by_key(|s| {
+                            start
+                                .iter()
+                                .position(|id| *id == s.id)
+                                .unwrap_or(usize::MAX)
+                        })
+                    });
+                }
+                dragging_slot = None;
+                reorder = None;
+            }
+        }
+        // A "holding" ghost label follows the cursor while reordering
+        // (local, since there's no `&mut self` for the app-global ghost).
+        if let Some(from) = dragging_slot {
+            if let Some(pos) = pointer_pos {
+                if let Some(dragged_name) = slots.get(from).map(|s| s.display_name.clone()) {
+                    egui::Area::new(ui.id().with((
+                        "effect_drag_ghost",
+                        chain as *const effects::EffectChain as usize,
+                    )))
+                    .fixed_pos(pos + egui::vec2(12.0, 12.0))
+                    .order(egui::Order::Tooltip)
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(&ui.ctx().global_style()).show(ui, |ui| {
+                            crate::ui::widgets::icon_label(
+                                ui,
+                                crate::ui::icons::PaintedIcon::Plug,
+                                &dragged_name,
+                                egui::Sense::hover(),
+                            );
+                        });
+                    });
+                }
+            }
+        }
+    }
+    if let Some((from, to)) = reorder {
+        chain.edit(|slots| {
+            let moved = slots.remove(from);
+            slots.insert(to, moved);
         });
+        // Track the dragged effect from its new spot.
+        if !pointer_released {
+            ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(to)));
+        }
+    }
+    if pointer_released && dragging_slot.is_some() {
+        let start = ui.memory_mut(|m| {
+            m.data.insert_temp(reorder_drag_id, None::<usize>);
+            m.data.get_temp::<Vec<u64>>(reorder_start_id)
+        });
+        let now: Vec<u64> = chain.snapshot().iter().map(|s| s.id).collect();
+        reordered_from = start.filter(|start| *start != now);
+    }
+    if let Some(idx) = remove_idx {
+        // The app removes it after this pass (an undo step); its
+        // box was drawn this one last time and takes no drop.
+        removed_slot = chain.snapshot().get(idx).map(|slot| slot.id);
+        slot_count = slot_count.saturating_sub(1);
+    }
 
+    let can_add = slot_count < effects::MAX_CHAIN_LEN;
+    if can_add {
+        // Same `Frame::group` as a real slot box so it lines up.
+        let weak_color = ui.visuals().weak_text_color();
+        let width = add_box_width(ui, chain.role());
+        let label = egui::RichText::new(add_box_label(chain.role())).font(add_box_font(ui.style()));
+        let group_response = egui::Frame::group(ui.style())
+            .fill(ui.visuals().extreme_bg_color)
+            .show(ui, |ui| {
+                ui.set_width(width);
+                ui.set_height(EFFECT_SLOT_HEIGHT);
+                ui.centered_and_justified(|ui| {
+                    ui.add(
+                        egui::Label::new(label.color(weak_color))
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                    );
+                });
+            });
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(add_box_probe_id(chain.role()), group_response.response.rect)
+        });
+        let response = ui.interact(
+            group_response.response.rect,
+            ui.id().with((
+                "add_effect_slot",
+                chain as *const effects::EffectChain as usize,
+            )),
+            egui::Sense::click(),
+        );
+        let popup_id = ui.make_persistent_id((
+            "add_effect_popup",
+            chain as *const effects::EffectChain as usize,
+        ));
+        let response = match add_hover {
+            Some(text) => response.on_hover_text(text),
+            None => response,
+        };
+        if response.clicked() {
+            egui::Popup::toggle_id(ui.ctx(), popup_id);
+        }
+        picker_popup(popup_id, &response, 160.0, |ui| {
+            if available_effects.is_empty() {
+                ui.weak(if midi_chain {
+                    "No MIDI effects found."
+                } else {
+                    "No effects found."
+                });
+            } else {
+                for plugin in available_effects {
+                    // not a pill: menu entry
+                    if ui.button(plugin.display_name()).clicked() {
+                        result = Some((plugin.clone(), None));
+                    }
+                }
+            }
+        });
+    }
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
         d.insert_temp(
@@ -1288,67 +1375,39 @@ impl SlimphonicApp {
                         ui.weak(shown_no_effects.unwrap_or_default());
                     }
                     Some(ChainOwner::Track(track)) if shows_midi_block => {
-                        let blocks =
-                            chain_blocks(ui, pane_rect, track.midi_effects.snapshot().len());
-                        ui.painter().vline(
-                            blocks.separator.center().x,
-                            blocks.separator.y_range(),
-                            egui::Stroke::new(
-                                theme::BORDER_WIDTH,
-                                ui.visuals().widgets.noninteractive.bg_stroke.color,
-                            ),
-                        );
-                        #[cfg(test)]
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(
-                                egui::Id::new(EFFECT_BLOCKS_PROBE_ID),
-                                [blocks.midi, blocks.separator, blocks.audio],
-                            )
-                        });
-                        let mut block_ui = |rect: egui::Rect, salt: &str| {
-                            ui.new_child(
-                                egui::UiBuilder::new()
-                                    .id_salt(salt)
-                                    .max_rect(rect)
-                                    .layout(egui::Layout::left_to_right(egui::Align::Min)),
-                            )
-                        };
-                        let (mut midi_ui, mut audio_ui) = (
-                            block_ui(blocks.midi, "midi_block"),
-                            block_ui(blocks.audio, "audio_block"),
-                        );
-                        midi_edits = draw_effect_chain_ui(
-                            &mut midi_ui,
-                            &track.midi_effects,
+                        let groups = [
+                            ChainGroup {
+                                chain: &track.midi_effects,
+                                dragging_effect: dragging_midi_effect.as_ref(),
+                                in_hand: in_hand_midi,
+                                available_effects: &available_midi_effects,
+                                add_hover: shown_is_group.then_some(GROUP_MIDI_BLOCK_HOVER),
+                            },
+                            ChainGroup {
+                                chain: &track.effects,
+                                dragging_effect: dragging_effect.as_ref(),
+                                in_hand,
+                                available_effects: &available_effects,
+                                add_hover: None,
+                            },
+                        ];
+                        let row = draw_effect_row(
+                            ui,
+                            &groups,
                             &mut self.selected_effect_slot,
                             slot_selection_accent,
-                            dragging_midi_effect.as_ref(),
-                            blocks.midi_zone,
-                            in_hand_midi,
+                            pane_rect,
                             pointer_pos,
                             pointer_released,
-                            &available_midi_effects,
                             Some(&self.web_catalog.catalog),
-                            shown_is_group.then_some(GROUP_MIDI_BLOCK_HOVER),
                         );
-                        edits = draw_effect_chain_ui(
-                            &mut audio_ui,
-                            &track.effects,
-                            &mut self.selected_effect_slot,
-                            slot_selection_accent,
-                            dragging_effect.as_ref(),
-                            blocks.audio_zone,
-                            in_hand,
-                            pointer_pos,
-                            pointer_released,
-                            &available_effects,
-                            Some(&self.web_catalog.catalog),
-                            None,
-                        );
+                        let mut drawn = row.edits.into_iter();
+                        midi_edits = drawn.next().unwrap_or_default();
+                        edits = drawn.next().unwrap_or_default();
                         if let Some(id) = shown_track_id {
                             drop_zones = vec![
-                                (crate::EffectChainId::TrackMidi(id), blocks.midi_zone),
-                                (crate::EffectChainId::Track(id), blocks.audio_zone),
+                                (crate::EffectChainId::TrackMidi(id), row.zones[0]),
+                                (crate::EffectChainId::Track(id), row.zones[1]),
                             ];
                         }
                     }

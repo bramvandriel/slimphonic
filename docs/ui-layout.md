@@ -385,16 +385,18 @@ conversation, not ad hoc descriptions like "the left panel":
   current routing. Routing *management* (pulling/dropping cables) lives
   entirely in the Mixer pane; this pane only displays the result.
   A track that plays notes into an instrument, or a Group with an instrument below it
-  (`track_hierarchy::takes_midi_effects`), shows its **MIDI effects** first: a block at the
-  left as narrow as its slots and "+" box (at most half the row; a Group's "+" box says in its
-  hover that its effects act on the notes it sends its instruments), a 1 px separator, then the
-  audio chain. An empty chain's "+" box reads "+ MIDI effect" or "+ Audio effect" (Master's and a
-  Bus's too), as wide as its measured label and as tall as a slot, so an empty track shows the
-  two as a pair; a chain with slots ends in a bare "+" box, its slots saying what it is. Both blocks are the same
-  `draw_effect_chain_ui`. Each takes drops, its "+" picker's entries, and a Browser
+  (`track_hierarchy::takes_midi_effects`), shows its **MIDI effects** first, in one row with the
+  audio chain: the MIDI slots, a "+" box (a Group's says in its hover that its effects act on the
+  notes it sends its instruments), a 1 px separator in the gap, the audio slots, a "+" box. The
+  whole row is one horizontal `ScrollArea` (`draw_effect_row`, its persisted offset keyed on the
+  audio chain), so there is one scrollbar and the separator scrolls with it. A "+" box is narrow, the
+  same whether its chain is empty or not, and says on three centred lines "+", "MIDI" or "Audio",
+  "effects" (Master's and a Bus's too), its width the widest line measured plus breathing room, as
+  tall as a slot. Each group is the same `draw_chain_group`. Each takes drops, its "+" picker's
+  entries, and a Browser
   double-click or row drop only of its own kind (`PluginPrefs::kind_of`); a plugin or slot let
-  go on the other kind's block is refused with a Status bar line, and a carried MIDI slot moves
-  only to another MIDI chain. Master and a Midi track have no MIDI block. A MIDI-chain slot's
+  go on the other kind's group (its zone: each side of the separator, over the pane's height) is refused with a Status bar line, and a carried MIDI slot moves
+  only to another MIDI chain. Master and a Midi track have no MIDI group. A MIDI-chain slot's
   wrapper has no sleep checkbox (it is always kept awake). An
   effect dragged onto the row lands where a vertical line in the
   drop-highlight colour shows (`effect_drop_index`): in a gap or the left

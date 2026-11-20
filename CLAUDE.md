@@ -224,7 +224,7 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
 - **Mixer** (`ui/mixer.rs`) — right: one row per track, aligned with the
   Tracks rows; knobs and the routing cables.
 - **MIDI and audio effects** (`ui/effects_ui.rs`) — bottom: the selected track's
-  or Master's effect chain, a track's MIDI effects in a narrow block at its left.
+  or Master's effect chain, a track's MIDI effects at the left of the same one-scrollbar row.
 - **Plugin wrapper window** (`ui/effects_ui.rs`) — the instrument and
   effect editor windows.
 - **Export dialog** (`ui/export_ui.rs`) — File > Export… (Ctrl+Shift+E):
