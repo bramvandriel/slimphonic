@@ -203,21 +203,37 @@ impl VoicePool {
     }
 
     /// Hands out the stretchers before the block renders, oldest key first. A stretchable key
-    /// finding none left steals the oldest stretched voice's.
+    /// finding none left fades the oldest stretched voice out (the pool's steal, over
+    /// [`STEAL_FADE_SECS`]) and waits, silent and undecided, for that voice's stretcher, which
+    /// [`Self::free_faded_stretchers`] takes the moment the fade is done.
     fn assign_stretchers(&mut self) {
+        let frames = self.steal_fade_frames();
+        let (mut after, mut waiting) = (None, 0);
         loop {
             let Some(kt) = self.kt.as_ref() else {
                 return;
             };
             let next = (self.voices.iter())
-                .filter(|v| v.wants_stretch_decision())
+                .filter(|v| v.wants_stretch_decision() && after.is_none_or(|a| v.age > a))
                 .min_by_key(|v| v.age)
                 .map(|v| (v.age, v.wants_stretch()));
             let Some((age, stretchable)) = next else {
                 return;
             };
+            after = Some(age);
             if stretchable && kt.spares.is_empty() {
-                self.steal_oldest_where(Voice::is_stretching);
+                // One stretcher must come free for every key waiting.
+                waiting += 1;
+                let freeing = (self.voices.iter())
+                    .filter(|v| v.is_stretching() && v.is_ending())
+                    .count();
+                if freeing < waiting {
+                    self.fade_oldest_sounding_where(frames, Voice::is_stretching);
+                }
+                if self.kt.as_ref().is_some_and(|k| k.spares.is_empty()) {
+                    continue;
+                }
+                waiting -= 1;
             }
             let (Some(kt), Some(voice)) = (
                 self.kt.as_mut(),
@@ -229,7 +245,37 @@ impl VoicePool {
         }
     }
 
-    /// Renders every voice, a keep-tempo voice through its stretcher.
+    /// Takes the stretcher of every voice whose fade-out is done: it plays nothing more, and
+    /// a key is waiting for it.
+    fn free_faded_stretchers(&mut self) {
+        let Some(pool) = self.kt.as_mut() else {
+            return;
+        };
+        for voice in self.voices.iter_mut().filter(|v| v.faded_out()) {
+            let Some(state) = voice.kt.as_mut() else {
+                continue;
+            };
+            if let Mode::Stretch(stretcher, _) = std::mem::replace(&mut state.mode, Mode::Bypass) {
+                pool.spares.push(stretcher);
+            }
+        }
+    }
+
+    /// Output frames until a stretcher a waiting key needs comes free, if one waits and one is
+    /// fading out.
+    fn frames_until_a_stretcher_frees(&self) -> Option<usize> {
+        if !self.voices.iter().any(Voice::wants_stretch_decision) {
+            return None;
+        }
+        (self.voices.iter())
+            .filter(|v| v.is_stretching() && v.is_ending())
+            .map(Voice::fade_out_left)
+            .min()
+    }
+
+    /// Renders every voice, a keep-tempo voice through its stretcher. A key waiting for a
+    /// stolen voice's stretcher starts the frame that voice has faded out, inside this block
+    /// if it does (so within [`STEAL_FADE_SECS`] of the key).
     pub(crate) fn render_voices_stereo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
         &mut self,
         left: &L,
@@ -238,13 +284,39 @@ impl VoicePool {
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) {
+        self.free_faded_stretchers();
         self.assign_stretchers();
+        let n = out_l.len().min(out_r.len());
+        let split = self
+            .frames_until_a_stretcher_frees()
+            .filter(|&f| f > 0 && f < n);
+        let Some(split) = split else {
+            self.render_voices(left, right, quality, out_l, out_r);
+            return;
+        };
+        let (head_l, tail_l) = out_l.split_at_mut(split);
+        let (head_r, tail_r) = out_r.split_at_mut(split);
+        self.render_voices(left, right, quality, head_l, head_r);
+        self.free_faded_stretchers();
+        self.assign_stretchers();
+        self.render_voices(left, right, quality, tail_l, tail_r);
+    }
+
+    /// One pass over the voices; a key still waiting for its stretcher plays nothing.
+    fn render_voices<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
+        &mut self,
+        left: &L,
+        right: &R,
+        quality: InterpolationQuality,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
         let bank = self.sinc_bank.as_deref();
         for voice in &mut self.voices {
             match (&mut self.kt, voice.kt.is_some()) {
+                (Some(_), true) if voice.wants_stretch_decision() => {}
                 (Some(kt), true) => {
-                    voice.resolve_keep_tempo(kt);
-                    voice.render_keep_tempo(left, right, quality, bank, out_l, out_r, kt);
+                    voice.render_keep_tempo(left, right, quality, bank, out_l, out_r, kt)
                 }
                 _ => voice.render_stereo(left, right, quality, bank, out_l, out_r),
             }

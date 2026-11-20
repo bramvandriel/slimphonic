@@ -258,7 +258,11 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   on the pushed voice with no search. A steal or a lowered limit fades the oldest voice not
   already ending over `STEAL_FADE_SECS` (2 ms; a voice no block rendered yet is removed:
   cutting it is silent), and the limit counts only voices not ending, in every pool (the
-  Sampler's both modes, every Drum Kit pool); a pool that steals nothing renders bit for bit
+  Sampler's both modes, every Drum Kit pool). So does a Keys Keep Tempo key that finds all 12
+  stretchers taken: it fades the oldest stretched voice (`assign_stretchers`) and waits, silent,
+  for that voice's stretcher, which `free_faded_stretchers` takes the frame the fade is done,
+  inside the block when it ends in it (so the key starts within 2 ms, and no more than 12
+  stretchers are ever in use); a pool that steals nothing renders bit for bit
   as before (`feature_render`'s pins in `voice_end_tests.rs`). `VoicePool::new(capacity)` stores twice the
   polyphony so those fades have room; when the storage still fills, the oldest fading voice
   is cut (the fallback). The cost: about 1 us per note-on at 256 stored voices (scans and

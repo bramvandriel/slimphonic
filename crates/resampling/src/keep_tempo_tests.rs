@@ -155,3 +155,133 @@ fn a_thirteenth_kept_tempo_key_steals_the_oldest() {
     assert!(notes.contains(&80));
     assert!(pool.voices.iter().all(|v| v.is_stretching()));
 }
+
+/// A constant source: a steady sum from the stretched voices, so a cut shows as one step.
+struct Level(f32);
+
+impl PlaybackSource for Level {
+    fn len(&self) -> usize {
+        i64::MAX as usize
+    }
+
+    fn read(&self, _: i64, _: Option<i64>) -> f32 {
+        self.0
+    }
+}
+
+/// Twelve stretched keys, settled; the pool for a thirteenth to steal from.
+fn twelve_settled_stretched_keys() -> VoicePool {
+    let slow_attack = AdsrParams {
+        attack_secs: 0.05,
+        ..held()
+    };
+    let mut pool = keep_tempo_pool(RATE);
+    for note in 0..KEEP_TEMPO_VOICES as u8 {
+        pool.note_on_keep_tempo(40 + note, note as i64, 1.5, slow_attack, 0.0, 1.0, 1.0);
+    }
+    render_level(&mut pool, 8_000);
+    assert!(pool.kt.as_ref().is_some_and(|k| k.spares.is_empty()));
+    pool
+}
+
+/// The left channel of `frames` frames in blocks of 256, the thirteenth key's slow attack too.
+fn render_level(pool: &mut VoicePool, frames: usize) -> Vec<f32> {
+    let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
+    for (l, r) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        pool.render_stereo(&Level(0.5), &Level(0.5), InterpolationQuality::None, l, r);
+    }
+    l
+}
+
+fn thirteenth_key(pool: &mut VoicePool) {
+    let slow_attack = AdsrParams {
+        attack_secs: 0.05,
+        ..held()
+    };
+    pool.note_on_keep_tempo(80, 99, 1.5, slow_attack, 0.0, 1.0, 1.0);
+}
+
+#[test]
+fn a_stretcher_stolen_for_a_thirteenth_key_fades_its_voice_out_without_a_step() {
+    // The same pool twice, one without the thirteenth key: the difference is that key's own
+    // attack and the stolen voice's loss, free of the stretchers' steady ripple.
+    let run = |thirteenth: bool| {
+        let mut pool = twelve_settled_stretched_keys();
+        let mut out = render_level(&mut pool, 256);
+        if thirteenth {
+            thirteenth_key(&mut pool);
+        }
+        out.extend(render_level(&mut pool, 2_048));
+        out
+    };
+    let (with, without) = (run(true), run(false));
+    let diff: Vec<f32> = with.iter().zip(&without).map(|(a, b)| a - b).collect();
+    let jump = (diff.windows(2).map(|w| (w[1] - w[0]).abs())).fold(0.0, f32::max);
+    // A cut drops the stolen voice's whole level in one frame; the fade spreads it over about
+    // a hundred (the voices' level is whatever the stretchers settle at: measured).
+    let voice = without[255] / KEEP_TEMPO_VOICES as f32;
+    assert!(voice > 0.01, "the voices sound: {voice}");
+    assert!(
+        jump < voice / 10.0,
+        "largest step {jump}, a cut's is {voice}"
+    );
+}
+
+#[test]
+fn a_stretcher_shortage_never_has_more_than_twelve_stretchers_in_use() {
+    let mut pool = twelve_settled_stretched_keys();
+    thirteenth_key(&mut pool);
+    for note in 0..3 {
+        pool.note_on_keep_tempo(90 + note, 100 + note as i64, 1.5, held(), 0.0, 1.0, 1.0);
+    }
+    for _ in 0..40 {
+        render_level(&mut pool, 64);
+        let held = pool.voices.iter().filter(|v| v.is_stretching()).count();
+        let spare = pool.kt.as_ref().map_or(0, |k| k.spares.len());
+        assert_eq!(held + spare, KEEP_TEMPO_VOICES);
+    }
+    assert!(pool.voices.iter().filter(|v| v.is_stretching()).count() <= KEEP_TEMPO_VOICES);
+}
+
+#[test]
+fn the_key_waiting_for_a_stolen_stretcher_sounds_within_the_fade() {
+    let fade = (STEAL_FADE_SECS * RATE as f32).round() as usize;
+    let mut pool = twelve_settled_stretched_keys();
+    thirteenth_key(&mut pool);
+    let newest_stretches = |pool: &VoicePool| {
+        pool.voices
+            .iter()
+            .any(|v| v.note == 80 && v.is_stretching())
+    };
+    // Inside the fade it waits; the block that runs past the fade hands it the stretcher.
+    render_level(&mut pool, fade - 8);
+    assert!(!newest_stretches(&pool));
+    let mut pool = twelve_settled_stretched_keys();
+    thirteenth_key(&mut pool);
+    render_level(&mut pool, fade + 8);
+    assert!(newest_stretches(&pool));
+}
+
+#[test]
+fn a_stretcher_shortage_allocates_nothing() {
+    let mut pool = twelve_settled_stretched_keys();
+    let events = || alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count();
+    let before = events();
+    thirteenth_key(&mut pool);
+    render_level_in_place(&mut pool);
+    assert_eq!(events(), before, "no allocation or free");
+}
+
+/// Blocks into buffers made once, so the count sees the pool only.
+fn render_level_in_place(pool: &mut VoicePool) {
+    let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
+    for _ in 0..8 {
+        pool.render_stereo(
+            &Level(0.5),
+            &Level(0.5),
+            InterpolationQuality::None,
+            &mut l,
+            &mut r,
+        );
+    }
+}

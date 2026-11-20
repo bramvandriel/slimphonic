@@ -746,6 +746,17 @@ impl Voice {
                 .is_some_and(|end| end.frame - self.playhead < end.fade_span(self.ratio()))
     }
 
+    /// Whether a block has rendered output from the voice: a keep-tempo voice in its lead is
+    /// still silent, so cutting it is no click.
+    fn has_sounded(&self) -> bool {
+        self.heard && self.kt.as_ref().is_none_or(|k| k.env_lead == 0)
+    }
+
+    /// Output frames left of the voice's fade-out (0 when it has none or is done).
+    fn fade_out_left(&self) -> usize {
+        self.fade_out_len.saturating_sub(self.fade_out_pos) as usize
+    }
+
     fn faded_out(&self) -> bool {
         self.fade_out_len > 0 && self.fade_out_pos >= self.fade_out_len
     }
@@ -1099,22 +1110,33 @@ impl VoicePool {
         self.voices.iter().filter(|v| !v.is_ending()).count()
     }
 
-    /// Fades the oldest voice not already ending over `frames`, or removes it if no block has
-    /// rendered it yet.
+    /// Fades the oldest voice not already ending over `frames`, or removes it if it has made
+    /// no sound yet.
     fn fade_oldest_sounding(&mut self, frames: usize) {
+        self.fade_oldest_sounding_where(frames, |_| true);
+    }
+
+    /// [`Self::fade_oldest_sounding`] for the oldest voice `eligible` accepts; whether there was
+    /// one.
+    fn fade_oldest_sounding_where(
+        &mut self,
+        frames: usize,
+        eligible: impl Fn(&Voice) -> bool,
+    ) -> bool {
         let oldest = (self.voices.iter().enumerate())
-            .filter(|(_, v)| !v.is_ending())
+            .filter(|(_, v)| !v.is_ending() && eligible(v))
             .min_by_key(|(_, v)| v.age)
             .map(|(i, _)| i);
         let Some(i) = oldest else {
-            return;
+            return false;
         };
-        if self.voices[i].heard {
+        if self.voices[i].has_sounded() {
             self.voices[i].fade_out(frames);
         } else {
             let voice = self.voices.remove(i);
             Self::recycle(&mut self.kt, voice);
         }
+        true
     }
 
     /// Makes room for one more voice. Each step is one pass over the voices, so a block of

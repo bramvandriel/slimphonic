@@ -81,7 +81,7 @@ both (`docs/ui-layout.md`, "Sampler"). Design and decisions: `docs/design-notes.
   fade, never a cut: its end, a Gate note-off (the envelope's Release, or the slice fade-out
   with the Envelope switch off), Mono (the sounding slices fade as a new one starts), a
   choke or a wildcard note-off, a steal or a lowered Polyphony (the pool's steals fade in
-  both modes, `resampling::STEAL_FADE_SECS`), and a Mode change (5 ms, both ways). Two stated exceptions cut: `reset` on Stop and a
+  both modes, `resampling::STEAL_FADE_SECS`; so is the Keys Keep Tempo key that takes a stretcher from the oldest stretched voice), and a Mode change (5 ms, both ways). Two stated exceptions cut: `reset` on Stop and a
   sample swap. The whole-sample Reverse is Playback's alone (`Params::edit_toggles`).
 - **The mirror** (reverse per slice). Every build made in Slicer mode has a backwards copy
   of the finished asset (after edits and stretch, band copies included) appended, so frames
