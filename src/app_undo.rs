@@ -750,17 +750,18 @@ impl SlimphonicApp {
         snapshot.revision = crate::edit_history::edit_revision();
         crate::edit_history::note_edit();
         self.push_numbered(snapshot);
-        if self.undo.undo_stack.len() > 50 {
-            self.undo.undo_stack.remove(0);
-        }
         self.undo.redo_stack.clear();
     }
 
-    /// Puts `snapshot` on top of the undo stack as the newest step.
+    /// Puts `snapshot` on top of the undo stack as the newest step, the oldest dropped past
+    /// 50: every push, a redo's included, keeps the cap.
     fn push_numbered(&mut self, mut snapshot: AppSnapshot) {
         self.undo.serial += 1;
         snapshot.serial = self.undo.serial;
         self.undo.undo_stack.push(snapshot);
+        if self.undo.undo_stack.len() > 50 {
+            self.undo.undo_stack.remove(0);
+        }
     }
 
     /// Where the history stands now, to ask later whether a step was made since
@@ -797,15 +798,22 @@ impl SlimphonicApp {
         let mut current = self.snapshot_tracks();
         self.restore_snapshot(snapshot, &mut current);
         self.refresh_bus_children();
+        self.retract_revision(mark.revision);
+    }
+
+    /// Takes the edit revision back to `revision` after a retracted step, unless a write
+    /// since holds the retracted state: the retraction is then an edit of its own, as
+    /// winding back would let a later edit reach the written number.
+    fn retract_revision(&mut self, revision: u64) {
         let autosave = &self.save.autosave;
         let written_since = [autosave.last_full, autosave.last_model]
             .into_iter()
             .flatten()
-            .any(|(revision, _)| revision > mark.revision);
+            .any(|(written, _)| written > revision);
         if written_since {
             crate::edit_history::note_edit();
         } else {
-            crate::edit_history::wind_back(mark.revision);
+            crate::edit_history::wind_back(revision);
         }
     }
 
@@ -942,7 +950,7 @@ impl SlimphonicApp {
             return;
         }
         if let Some(popped) = self.undo.undo_stack.pop() {
-            crate::edit_history::retract_edit(popped.revision);
+            self.retract_revision(popped.revision);
         }
     }
 
@@ -1008,7 +1016,7 @@ impl SlimphonicApp {
         if let Some(made_at) = self.undo.undo_stack.iter().rposition(|s| !s.has_clip(clip)) {
             let removed = self.undo.undo_stack.remove(made_at);
             if made_at == self.undo.undo_stack.len() {
-                crate::edit_history::retract_edit(removed.revision);
+                self.retract_revision(removed.revision);
             }
         }
         for snapshot in self
@@ -2504,6 +2512,47 @@ mod unsaved_rule_tests {
             a.has_unsaved_work(),
             "the next edit does not reach the written number"
         );
+    }
+
+    #[test]
+    fn a_cancelled_step_after_an_autosave_leaves_the_project_unsaved() {
+        let mut a = app();
+        a.push_app_undo();
+        a.mark_saved();
+        a.cancel_pending_undo();
+        assert!(a.has_unsaved_work(), "the disk holds the cancelled step");
+        a.push_app_undo();
+        assert!(
+            a.has_unsaved_work(),
+            "the next edit does not reach the written number"
+        );
+    }
+
+    #[test]
+    fn a_discarded_clip_after_an_autosave_leaves_the_project_unsaved() {
+        let mut a = app();
+        a.push_app_undo();
+        a.mark_saved();
+        a.forget_discarded_clip(crate::ClipRef::Midi(u64::MAX));
+        assert!(a.has_unsaved_work(), "the disk holds the discarded clip");
+        a.push_app_undo();
+        assert!(
+            a.has_unsaved_work(),
+            "the next edit does not reach the written number"
+        );
+    }
+
+    #[test]
+    fn redo_never_grows_the_history_past_fifty_steps() {
+        let mut a = app();
+        for _ in 0..50 {
+            a.push_app_undo();
+        }
+        // Only a redo that arrives with the undo stack already full can overflow it.
+        let extra = a.snapshot_tracks();
+        a.undo.redo_stack.push(extra);
+        a.redo();
+        assert_eq!(a.undo.undo_stack.len(), 50);
     }
 
     #[test]

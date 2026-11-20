@@ -107,18 +107,8 @@ pub(crate) fn edit_revision() -> u64 {
     REVISION.with(|r| r.get())
 }
 
-/// Puts the counter back to `revision`, for a step that was retracted before anything else
-/// moved it: `revision + 1` is the value that step's bump left.
-pub(crate) fn retract_edit(revision: u64) {
-    REVISION.with(|r| {
-        if r.get() == revision + 1 {
-            r.set(revision);
-        }
-    });
-}
-
 /// Puts the counter back to `revision` exactly, for steps taken back as if never made
-/// (`SlimphonicApp::retract_to`).
+/// (`SlimphonicApp::retract_revision`).
 pub(crate) fn wind_back(revision: u64) {
     REVISION.with(|r| r.set(revision));
 }
