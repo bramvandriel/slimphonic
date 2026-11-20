@@ -22,6 +22,21 @@ pub(super) struct Stamped<T> {
     stamp: AtomicU64,
 }
 
+/// What a block does with a track's live ring, decided once in `render_track` (and for a Group
+/// in the pre-pass) and carried out by `TrackHandle::consume_live`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LiveFate {
+    /// Every event reaches the instrument (through the live hold) and the recorder.
+    Play,
+    /// A muted track with an instrument: the recorder gets every event, the instrument only
+    /// note-offs, so a held note ends and nothing queued fires on unmute.
+    ReleasesOnly,
+    /// A muted take track, or a muted track with no instrument: recorder only.
+    CaptureOnly,
+    /// A render or a frozen track: dropped unrecorded; what the live hold still holds ends.
+    Discard,
+}
+
 /// What `Stamped::read` found.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Read<R> {
@@ -1506,15 +1521,35 @@ impl TrackHandle {
         self.effects.deliver_pending_params();
     }
 
-    /// Audio thread, for a muted take track: dates every queued live event for the recorder
-    /// (`BlockCapture::capture`) and plays it nowhere.
-    pub(crate) fn capture_live_events(
+    /// Audio thread, the one place a block settles a track's live ring, always called while
+    /// holding the instrument lock (the ring's single consumer; a missed lock simply does not
+    /// call it, so the keys stay queued). `instrument` is the slot's, `None` for a track with
+    /// no instrument. `Play` and `ReleasesOnly` with no instrument only capture.
+    pub(super) fn consume_live(
         &self,
+        fate: LiveFate,
+        instrument: Option<&mut dyn Instrument>,
         timing: &crate::live_events::LiveTiming,
         capture: &crate::live_events::BlockCapture,
+        dropouts: &DropoutCounters,
     ) {
-        while let Some((event, t_ns, source)) = self.live_events.pop_timed() {
-            capture.capture(event, source, self.id, timing.offset(t_ns));
+        match (fate, instrument) {
+            (LiveFate::Play, Some(instrument)) => {
+                self.drain_live_events(instrument, timing, capture, dropouts)
+            }
+            (LiveFate::ReleasesOnly, Some(instrument)) => {
+                self.drain_live_events_filtered(instrument, timing, capture, dropouts, true)
+            }
+            (LiveFate::Discard, sink) => {
+                self.live_events.discard_all();
+                self.midi_held.delays.hold.release_into(sink);
+            }
+            // Dates every queued event for the recorder and plays it nowhere.
+            (LiveFate::CaptureOnly | LiveFate::Play | LiveFate::ReleasesOnly, _) => {
+                while let Some((event, t_ns, source)) = self.live_events.pop_timed() {
+                    capture.capture(event, source, self.id, timing.offset(t_ns));
+                }
+            }
         }
     }
 
@@ -1542,7 +1577,7 @@ impl TrackHandle {
     /// even with no new event, so a held note sounds on its due frame; otherwise each goes out
     /// at once. A source with no device (the piano roll's keys, a pad, a clip played alone) is
     /// never held. The recorder gets every event at its arrival, before the line.
-    pub(crate) fn drain_live_events_filtered(
+    fn drain_live_events_filtered(
         &self,
         instrument: &mut dyn Instrument,
         timing: &crate::live_events::LiveTiming,
@@ -1608,14 +1643,6 @@ impl TrackHandle {
             _ => {}
         }
         Some((event.tap(offset, source.tap_flags()), source))
-    }
-
-    /// Audio thread, for a block that plays no live input (a render, a frozen track): the
-    /// queued live events are dropped, and what the live hold still holds back ends, its
-    /// offs to `sink` at frame 0.
-    pub(super) fn discard_live_events(&self, sink: Option<&mut dyn Instrument>) {
-        self.live_events.discard_all();
-        self.midi_held.delays.hold.release_into(sink);
     }
 
     /// A live pitch wheel from `midi::handle_midi_message`. Takes pitch

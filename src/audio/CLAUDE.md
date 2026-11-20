@@ -165,7 +165,8 @@ graph" below):
   `// not a tempo bound: <why>`); the played tempo of a map is kept within a quarter of the
   range's start and four times its end (`tempo_map::PLAYED_BPM_FLOOR`/`CEILING`).
 - Every value the audio thread reads live (volume, pan, mute, ...)
-  is a plain atomic owned by `TrackHandle` or `EngineShared`, but one: the song's swing,
+  is a plain atomic owned by `TrackHandle` or `EngineShared`, but for three process-wide statics: `automation_override::EPOCH`
+  and `audio.rs`'s `BLOCK_PERIOD_NS` (each one relaxed load) and the song's swing,
   which the callback reads once per block for Grid assist from `song_swing.rs`'s store
   (`song_swing::current`, two relaxed loads), because the `com.slimphonic.swing` CLAP extension
   reads the same store from a plugin's `process` and has no engine handle to find it on. A value the GUI writes and the
@@ -325,7 +326,7 @@ A track's notes pass its MIDI effects chain before the instrument (`audio/midi_s
 since the live-key ring has one consumer; `HeldNotes` keeps two bits per key (the chain's
 output, a `BYPASS` note) and force-ends the chain's keys wherever its plugins stop being called;
 `NoteDelayLine` holds notes that go around a latent chain back by its latency, and a third
-line, `StageDelays::hold`, holds live note-ons back before the chain (`TrackHandle::drain_live_events_filtered`). A Group's chain
+line, `StageDelays::hold`, holds live note-ons back before the chain (`TrackHandle::drain_live_events_filtered`, reached through `TrackHandle::consume_live`). A Group's chain
 runs once per block in the pre-pass before the graph (`track_mix::run_group_chains`, into
 `group_out`), and `app_midi::note_sink` has two answers: the Group while its chain runs
 (`TrackHandle::midi_effects_run`, the audio thread's own `midi_stage::runs`), else the members.

@@ -779,12 +779,16 @@ fn drained(
         track.live_events.push_at(event, t_ns, source);
     }
     let mut slot = track.instrument.lock_for_test();
-    track.drain_live_events_filtered(
-        slot.as_mut().unwrap().as_mut(),
+    track.consume_live(
+        if releases_only {
+            crate::audio::LiveFate::ReleasesOnly
+        } else {
+            crate::audio::LiveFate::Play
+        },
+        Some(slot.as_mut().unwrap().as_mut()),
         &LIVE_TIMING,
         &crate::live_events::BlockCapture::NONE,
         &crate::audio::DropoutCounters::default(),
-        releases_only,
     );
     drop(slot);
     let calls = calls.lock_ignore_poison().clone();

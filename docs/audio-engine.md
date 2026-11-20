@@ -189,7 +189,7 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
 - **The live hold** (`StageDelays::hold`, a `LiveHold`: a third `NoteDelayLine` and a shift
   per (channel, key)). Play helpers' Grid assist holds a live note-on back until its target;
   the rule is `BlockCapture::hold_frames`. It
-  acts in one place, `TrackHandle::drain_live_events_filtered`, before the MIDI effects and
+  acts in one place, `TrackHandle::drain_live_events_filtered` (reached through `consume_live`), before the MIDI effects and
   every route (a Group's drain in the pre-pass, a member's own line behind a latent Group chain
   adds to it). While a block has a rule or the line holds something, every popped event goes
   through the line in one `pass_with` (it runs with an empty ring too, so a held note sounds on
@@ -204,9 +204,16 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
   zone). A source with no device is never held. Otherwise
   every event goes at once and a note-on sets its key's shift to 0, so no stale shift delays a
   later off. The recorder gets every event at its arrival, before the line. Stop, panic, reset,
-  mute, render and freeze (`discard_live_events`) send what the line holds that ends sound at
+  mute, render and freeze (`LiveFate::Discard`, `ReleasesOnly`) send what the line holds that ends sound at
   frame 0 and drop its ons; an instrument swap clears it; a seek and a loop wrap flush nothing
   (every event in it is live). A full line refuses the note-on and counts it; its off goes at once.
+- **The live ring's fate** (`track_handle::LiveFate`, `TrackHandle::consume_live`): each block settles a
+  track's live ring in one call per site, always while holding the instrument lock, so the
+  ring has one consumer (a missed lock leaves the keys queued for next block). `Play`: every
+  event reaches the instrument and the recorder. `ReleasesOnly`: a muted track with an
+  instrument, the recorder gets everything, the instrument only note-offs. `CaptureOnly`: a
+  muted take track (or a muted track with no instrument), the recorder only. `Discard`: a
+  render and a frozen track, dropped unrecorded, the live hold's pending offs sent.
 - **Grid assist's rule** (`live_events::GridHold`, in `BlockCapture::grid`). The GUI publishes
   one atomic, `EngineShared::grid_assist` (the Top menu's division while the MIDI dialog's Grid
   assist is on, 0 when off; `publish_midi_notes`, stored when it changes); `render_tracks` reads

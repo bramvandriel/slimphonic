@@ -256,3 +256,25 @@ fn harness_drain(harness: &MixHarness, out: &mut Vec<CapturedEvent>) {
         out.push(event);
     }
 }
+
+/// The live ring's single consumer is whoever holds the instrument lock: a block that misses it
+/// leaves the keys queued, and the next block captures them.
+#[test]
+fn a_muted_take_track_captures_its_live_keys_only_while_holding_the_instrument() {
+    let track = track_with_instrument(7);
+    track.set_drain_monitor(true);
+    track.set_muted(true);
+    let harness = MixHarness::new(vec![track.clone()]);
+    track.live_events.push_at(note(60), 1, tagged(1, None));
+    {
+        let _swap = track.instrument.lock_structural();
+        harness.render_frames(256);
+        let mut out = Vec::new();
+        harness_drain(&harness, &mut out);
+        assert!(out.is_empty(), "a block that misses the lock pops nothing");
+    }
+    harness.render_frames(256);
+    let mut out = Vec::new();
+    harness_drain(&harness, &mut out);
+    assert_eq!(out.len(), 1, "the next block captures the queued key");
+}

@@ -315,11 +315,15 @@ fn feed_track_notes(
     note_ons: &mut Vec<Onset>,
 ) {
     let clock = ctx.clock;
-    if clock.rendering {
-        track.discard_live_events(Some(instrument));
-    } else if live {
-        track.drain_live_events(
-            instrument,
+    let fate = if clock.rendering {
+        Some(LiveFate::Discard)
+    } else {
+        live.then_some(LiveFate::Play)
+    };
+    if let Some(fate) = fate {
+        track.consume_live(
+            fate,
+            Some(instrument),
             &clock.live_timing,
             &ctx.capture,
             &ctx.shared.dropouts,
@@ -523,23 +527,22 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             hand_rope_to_input(ctx, i, transport.frame_clock, out_channels, block_len);
             if feeds {
                 // The pre-pass drained the ring.
-            } else if track.drain_monitor.load(Ordering::Relaxed) {
-                // A take track records the live events routed to it while muted, and plays none.
-                track.capture_live_events(&live_timing, capture);
             } else if let Ok(mut slot) = track.instrument.try_lock_audio() {
-                // Any other track drains its ring too, so nothing queued fires on unmute; only
-                // note-offs reach the instrument. A busy instrument leaves the ring for next block.
-                if let Some(instrument) = slot.as_mut() {
-                    track.drain_live_events_filtered(
-                        instrument.as_mut(),
-                        &live_timing,
-                        capture,
-                        dropouts,
-                        true,
-                    );
+                // The ring is only ever popped under the instrument lock; a busy one leaves it
+                // for next block. A take track records the keys routed to it and plays none;
+                // any other track also drains, so nothing queued fires on unmute.
+                let fate = if track.drain_monitor.load(Ordering::Relaxed) {
+                    LiveFate::CaptureOnly
                 } else {
-                    track.capture_live_events(&live_timing, capture);
-                }
+                    LiveFate::ReleasesOnly
+                };
+                track.consume_live(
+                    fate,
+                    slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
+                    &live_timing,
+                    capture,
+                    dropouts,
+                );
             }
         }
         // No MIDI effects stage on a muted track: its chain only keeps up, the keys its output
@@ -778,7 +781,13 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             // Not rendered, but it gets what a muted track's does: pending
             // parameters, its live events dropped. The clips' notes still
             // reach the log, so a MIDI route from this track follows the song.
-            track.discard_live_events(slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument));
+            track.consume_live(
+                LiveFate::Discard,
+                slot.as_mut().map(|i| i.as_mut() as &mut dyn Instrument),
+                &live_timing,
+                capture,
+                dropouts,
+            );
             if let Some(instrument) = slot.as_mut() {
                 instrument.deliver_pending_params();
             }

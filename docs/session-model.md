@@ -1689,7 +1689,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   keeps it silent (`recompute_daw_mutes` raises its `daw_muted`; its Mute is untouched); its
   `daw_muted` is its Bus's otherwise. A MIDI take track hears its claim only while muted
   (`Track::hears_its_claims`: unmuted clips replace the live port) and a muted one still
-  captures the live events routed to it (`TrackHandle::capture_live_events`).
+  captures the live events routed to it (`LiveFate::CaptureOnly`, `TrackHandle::consume_live`).
   A MIDI Output Bus with a port holds the mirror image, a **send track** (`Track::is_send_track`,
   `ensure_child_track`: "MIDI", a `Midi` track, unmuted, a stored route into the Bus so `forward_roped_notes`
   forwards its clip and live notes). `TrackKind::takes_midi_clips_without_instrument` lets a MIDI clip
