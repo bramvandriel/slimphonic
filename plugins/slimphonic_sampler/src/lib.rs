@@ -38,7 +38,6 @@ mod sample_source;
 mod sample_swap;
 mod slices;
 mod state;
-mod voice_info;
 
 use derive::{DeriveRequest, DeriveShared, Derived};
 use note_names::NOTE_NAME_EXT;
@@ -57,12 +56,12 @@ use state::STATE_EXT;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use voice_info::VOICE_INFO_EXT;
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, note_events, param_values, returns_true, transport_tempo,
     Instance, LatencyCell, NoteEvent, ParamSpec, PluginInfo, PluginLatency, PluginParams,
+    VoiceInfoHost,
 };
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -104,14 +103,8 @@ struct Shared {
     keep_tempo_latency: AtomicU32,
     /// `activate` has run: a latency change asks the host to restart only from then on.
     activated: AtomicBool,
-    /// The host's `clap.voice-info`, looked up in `init`; null if it has
-    /// none.
-    host_voice_info: AtomicPtr<ClapHostVoiceInfo>,
-    /// The voice count the host last got, from `get` or `changed`.
-    reported_voice_count: AtomicU32,
-    /// A callback is requested to report a voice-count change, so
-    /// `process` doesn't ask again every block until it runs.
-    voice_info_callback_pending: AtomicBool,
+    /// The host's `clap.voice-info` and the Polyphony count it last heard.
+    voice_info: VoiceInfoHost,
     /// The host's `clap.note-name`, looked up in `init`; null if it has none.
     host_note_name: AtomicPtr<ClapHostNoteName>,
     /// The named keys the host was last told about (`note_names::names_signature`).
@@ -249,9 +242,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         latency: LatencyCell::new(0),
         keep_tempo_latency: AtomicU32::new(0),
         activated: AtomicBool::new(false),
-        host_voice_info: AtomicPtr::new(std::ptr::null_mut()),
-        reported_voice_count: AtomicU32::new(DEFAULT_POLYPHONY as u32),
-        voice_info_callback_pending: AtomicBool::new(false),
+        voice_info: VoiceInfoHost::new(DEFAULT_POLYPHONY as u32),
         host_note_name: AtomicPtr::new(std::ptr::null_mut()),
         note_names_reported: AtomicU64::new(0),
         sinc_bank: sinc_bank.clone(),
@@ -326,7 +317,8 @@ impl Shared {
 unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
     clap_abi::ffi_guard(false, || {
         let shared = Plugin::shared_of(plugin);
-        shared.query_host_voice_info();
+        // SAFETY: the host outlives the plugin; main thread, from `init`.
+        unsafe { shared.voice_info.init(shared.host.load(Ordering::Relaxed)) };
         shared.query_host_note_name();
         shared.start_worker()
     })
@@ -549,6 +541,62 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
     })
 }
+
+// clap.voice-info
+
+impl Shared {
+    /// What `clap.voice-info.get` answers: the Polyphony setting out of a pool built for
+    /// `MAX_POLYPHONY`. Voices are matched by key, not note id, so overlapping notes on one key
+    /// aren't supported.
+    pub(crate) fn voice_info(&self) -> ClapVoiceInfo {
+        ClapVoiceInfo {
+            voice_count: self.params.polyphony_limit() as u32,
+            voice_capacity: MAX_POLYPHONY as u32,
+            flags: 0,
+        }
+    }
+
+    /// Any thread: asks for `on_main_thread` (once) when Polyphony no longer matches what the
+    /// host was told.
+    pub(crate) fn request_voice_info_report(&self) {
+        // SAFETY: the host outlives the plugin; `[thread-safe]`.
+        unsafe {
+            self.voice_info.request(
+                self.params.polyphony_limit() as u32,
+                self.host.load(Ordering::Relaxed),
+            )
+        };
+    }
+
+    /// Main thread: calls the host's `changed` if Polyphony moved since the host last heard.
+    pub(crate) fn report_voice_info(&self) {
+        // SAFETY: the host outlives the plugin; main thread.
+        unsafe {
+            self.voice_info.serve(
+                self.params.polyphony_limit() as u32,
+                self.host.load(Ordering::Relaxed),
+            )
+        };
+    }
+}
+
+unsafe extern "C" fn voice_info_get(plugin: *const ClapPlugin, info: *mut ClapVoiceInfo) -> bool {
+    clap_abi::ffi_guard(false, || {
+        if info.is_null() {
+            return false;
+        }
+        let shared = Plugin::shared_of(plugin);
+        let answer = shared.voice_info();
+        // The host now knows this count; a `changed` for it would be noise.
+        shared.voice_info.answered(answer.voice_count);
+        *info = answer;
+        true
+    })
+}
+
+static VOICE_INFO_EXT: ClapPluginVoiceInfo = ClapPluginVoiceInfo {
+    get: voice_info_get,
+};
 
 // clap.latency
 

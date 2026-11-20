@@ -104,15 +104,15 @@ mod voice;
 use chaos_osc::Calibrations;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, host_extension, host_transport, note_events, param_values,
-    request_callback, returns_true, write_c_string, HostTransport, Instance, NoteEvent, ParamSpec,
-    PluginInfo, PluginParams, SleepGap,
+    does_nothing, ext, ext_lookup, host_transport, note_events, param_values, returns_true,
+    write_c_string, HostTransport, Instance, NoteEvent, ParamSpec, PluginInfo, PluginParams,
+    SleepGap, VoiceInfoHost,
 };
 use comb::{CombLines, CombSettings};
 use dsp::{pow2, FadeSettings, NoiseSlope};
 use params::*;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 #[cfg(test)]
 use voice::STEAL_FADE_SECS;
 use voice::{NoteStack, Voice, VOICE_SLOTS};
@@ -140,14 +140,8 @@ struct Shared {
     params: [AtomicU64; PARAM_COUNT],
     /// The host, for `request_callback` and its `clap.voice-info`.
     host: AtomicPtr<ClapHost>,
-    /// The host's `clap.voice-info`, looked up in `init`; null if it has
-    /// none.
-    host_voice_info: AtomicPtr<ClapHostVoiceInfo>,
-    /// The voice count the host last got, from `get` or `changed`.
-    reported_voice_count: AtomicU32,
-    /// A callback is requested to report a Voices change, so `process`
-    /// doesn't ask again every block until it runs.
-    voice_info_callback_pending: AtomicBool,
+    /// The host's `clap.voice-info` and the Voices count it last heard.
+    voice_info: VoiceInfoHost,
 }
 
 impl Shared {
@@ -156,24 +150,6 @@ impl Shared {
         voice_limit(f64::from_bits(
             self.params[PARAM_VOICES].load(Ordering::Relaxed),
         ))
-    }
-
-    /// Looks up the host's `clap.voice-info`. Main thread, from `init`.
-    fn query_host_voice_info(&self) {
-        // SAFETY: the host outlives the plugin; `get_extension` may be
-        // called from `init` on.
-        let ext = unsafe {
-            host_extension::<ClapHostVoiceInfo>(
-                self.host.load(Ordering::Relaxed),
-                CLAP_EXT_VOICE_INFO,
-            )
-        };
-        self.host_voice_info.store(
-            ext.map_or(std::ptr::null_mut(), |ext| {
-                ext as *const ClapHostVoiceInfo as *mut ClapHostVoiceInfo
-            }),
-            Ordering::Relaxed,
-        );
     }
 
     /// What `clap.voice-info.get` answers: Voices out of `MAX_VOICES`.
@@ -186,36 +162,23 @@ impl Shared {
         }
     }
 
-    /// Any thread: if Voices no longer matches what the host was told,
-    /// asks for `on_main_thread` (once) to tell it. `changed` itself is
-    /// `[main-thread]`.
+    /// Any thread: asks for `on_main_thread` (once) when Voices no longer matches what the host
+    /// was told.
     fn request_voice_info_report(&self) {
-        let count = self.voice_limit() as u32;
-        if count != self.reported_voice_count.load(Ordering::Relaxed)
-            && !self
-                .voice_info_callback_pending
-                .swap(true, Ordering::AcqRel)
-        {
-            // SAFETY: the host outlives the plugin; `[thread-safe]`.
-            unsafe { request_callback(self.host.load(Ordering::Relaxed)) };
-        }
+        // SAFETY: the host outlives the plugin; `[thread-safe]`.
+        unsafe {
+            self.voice_info
+                .request(self.voice_limit() as u32, self.host.load(Ordering::Relaxed))
+        };
     }
 
-    /// Main thread: calls the host's `changed` if Voices moved since the
-    /// host last heard.
+    /// Main thread: calls the host's `changed` if Voices moved since the host last heard.
     fn report_voice_info(&self) {
-        self.voice_info_callback_pending
-            .store(false, Ordering::Release);
-        let count = self.voice_limit() as u32;
-        if self.reported_voice_count.swap(count, Ordering::Relaxed) == count {
-            return;
-        }
-        let ext = self.host_voice_info.load(Ordering::Relaxed);
-        if !ext.is_null() {
-            // SAFETY: from the host's `get_extension`, alive as long as
-            // the host; this is the main thread.
-            unsafe { ((*ext).changed)(self.host.load(Ordering::Relaxed)) };
-        }
+        // SAFETY: the host outlives the plugin; main thread.
+        unsafe {
+            self.voice_info
+                .serve(self.voice_limit() as u32, self.host.load(Ordering::Relaxed))
+        };
     }
 }
 
@@ -450,9 +413,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
     let shared = Shared {
         params,
         host: AtomicPtr::new(host as *mut ClapHost),
-        host_voice_info: AtomicPtr::new(std::ptr::null_mut()),
-        reported_voice_count: AtomicU32::new(voice_limit(PARAM_SPECS[PARAM_VOICES].default) as u32),
-        voice_info_callback_pending: AtomicBool::new(false),
+        voice_info: VoiceInfoHost::new(voice_limit(PARAM_SPECS[PARAM_VOICES].default) as u32),
     };
     Instance::new(host, shared, AudioState::new())
 }
@@ -478,7 +439,9 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
 
 unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
     clap_abi::ffi_guard(false, || {
-        Plugin::shared_of(plugin).query_host_voice_info();
+        let shared = Plugin::shared_of(plugin);
+        // SAFETY: the host outlives the plugin; main thread, from `init`.
+        unsafe { shared.voice_info.init(shared.host.load(Ordering::Relaxed)) };
         true
     })
 }
@@ -725,9 +688,7 @@ unsafe extern "C" fn voice_info_get(plugin: *const ClapPlugin, info: *mut ClapVo
         let shared = Plugin::shared_of(plugin);
         let answer = shared.voice_info();
         // The host now knows this count; a `changed` for it would be noise.
-        shared
-            .reported_voice_count
-            .store(answer.voice_count, Ordering::Relaxed);
+        shared.voice_info.answered(answer.voice_count);
         *info = answer;
         true
     })

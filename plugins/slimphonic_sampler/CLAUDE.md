@@ -23,7 +23,6 @@ file; every file opens with what it owns and what it does not.
 | `src/sample_source.rs` | The default tone and decoding a file. |
 | `src/state.rs` | `clap.state`: version 6 only (params, sample path, slice table; an older one is refused and the host restores params by name and the sample as raw PCM), the raw-PCM blob; a state naming the sample already playing changes only the params and the table. |
 | `src/slices.rs` | The slice table the plugin owns (`SliceMain` behind `Shared::slices`): `resolve_slices` on the main thread (ranked onsets when Slicer mode slices by Onsets, else a provisional Play Start; each start snapped back to a zero crossing of the raw mono sum; the base key written at the first complete resolve), `PlayedSlices` (fixed-size, tagged with the asset generation) to `process` through `Shared::slice_install` and `install_slices` (an older generation retired, a newer one waits in `AudioState::slices_waiting` for its swap), re-resolving when Sample Tempo, Play Start, Play End, Mode or Remove DC move (`ResolvedFor`, one callback), and `com.slimphonic.sampler.slices`. |
-| `src/voice_info.rs` | `clap.voice-info` and the main-thread `changed` report. |
 | `src/ports.rs` | `clap.audio-ports`, `clap.note-ports`. |
 | `src/playhead.rs` | `com.slimphonic.sampler.playhead`, the panel's playhead fraction (a mirror frame f read as 2L - f). |
 | `src/*_tests.rs` | Tests, one file per concern; each opens with `use super::*;` (the crate root). |
