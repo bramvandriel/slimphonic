@@ -91,7 +91,7 @@ pub(crate) fn offer_line(plugin: &str, path: &Path, load: &FileLoad) -> (Severit
     }
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()

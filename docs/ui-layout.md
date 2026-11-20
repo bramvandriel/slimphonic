@@ -494,8 +494,15 @@ conversation, not ad hoc descriptions like "the left panel":
   `drop_files_on_plugin_window` through `GenericHeadActions::preset_file`, so the check, the
   Status line and the undo step are a dropped file's.
   Several files go in order, one notice for all at its most severe. The Drum Kit's and the
-  Groovebox's pads take their own drops (`drumkit_ui::DragState`); a kit file dropped on the Drum
-  Kit's panel imports the kit as "Browse for a Drum Kit" does.
+  Groovebox's pads take their own drops (`drumkit_ui::DragState`): files from the file manager go
+  through one function, `drumkit_ui::drop_files_on_pads`. Audio files fill consecutive pads from
+  the selected one (the Drum Kit: to the bank's last pad; the Groovebox: to its 16th row, the rows
+  following), the line beside Browse saying "5 files loaded onto pads 3-7; 2 did not fit."; a file
+  that is neither audio nor a kit is refused by name ("x.txt is not an audio file or a kit.");
+  a kit file (either panel) imports the kit as "Browse for a Drum Kit" does and wins over any
+  other file in the drop, which the line names as ignored (the Groovebox adds how many of the
+  kit's pads it has no row for). Pad loads are not undo steps (they mark the project changed). A
+  Browser drag still lands on the pad under the pointer (`draw_pad`).
   An effect's bar has a "Sidechain:" dropdown: the tracks routed in, then under "New
   sidechain input:" every other audio track; picking one adds a gain-0 route and sets
   the source (`add_slot_route`, one undo step), and the Mixer shows that rope with

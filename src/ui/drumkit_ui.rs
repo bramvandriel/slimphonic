@@ -266,6 +266,91 @@ fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) ->
     }
 }
 
+/// Applies files dropped from the file manager on a Drum Kit or Groovebox window, the one
+/// rule for both, and returns the one line to show. Nothing is opened before its extension
+/// has classified it (`FileKind`). A kit file wins: the first one imports (`import_kit_from_dir`)
+/// and every other file is named as ignored. Otherwise the audio files load onto consecutive
+/// pads from `pads.start`, up to `pads.end` (the bank's last pad, the Groovebox's last row);
+/// those that do not fit are counted, any file that is not audio is refused by name. Pad loads
+/// mark the project changed but are no undo steps of their own. `shows`: how many pads the
+/// window has room for, so a kit's pads beyond it are named as not shown.
+pub(crate) fn drop_files_on_pads(
+    track: &Arc<crate::audio::TrackHandle>,
+    files: &[PathBuf],
+    pads: std::ops::Range<usize>,
+    shows: usize,
+) -> String {
+    let name = |p: &Path| crate::plugin_file_drop::file_name(p);
+    let join = |names: Vec<String>| names.join(", ");
+    let of_kind = |kind: FileKind| files.iter().filter(move |p| kind.is(p));
+    let mut lines = Vec::new();
+    if let Some(kit) = of_kind(FileKind::Kit).next() {
+        lines.push(import_kit_from_dir(track, kit));
+        let beyond = track
+            .with_clap_main_thread(|main| main.drum_pad_keys(ALL_PADS as u32))
+            .unwrap_or_default()
+            .iter()
+            .skip(shows)
+            .filter(|key| key.is_some())
+            .count();
+        if beyond > 0 {
+            lines.push(format!(
+                "This window shows {shows} pads: the other {beyond} play but are not shown."
+            ));
+        }
+        let ignored: Vec<String> = files
+            .iter()
+            .filter(|p| !std::ptr::eq(*p, kit))
+            .map(|p| name(p))
+            .collect();
+        if !ignored.is_empty() {
+            lines.push(format!("The kit won; ignored: {}.", join(ignored)));
+        }
+        return lines.join(" ");
+    }
+    let refused: Vec<String> = files
+        .iter()
+        .filter(|p| !FileKind::Audio.is(p))
+        .map(|p| name(p))
+        .collect();
+    let mut next = pads.start;
+    let mut loaded = Vec::new();
+    let mut failed = Vec::new();
+    let mut left = 0usize;
+    for path in of_kind(FileKind::Audio) {
+        if next >= pads.end {
+            left += 1;
+        } else if load_pad(track, next, &path.display().to_string()) {
+            loaded.push(name(path));
+            next += 1;
+        } else {
+            failed.push(name(path));
+        }
+    }
+    let mut line = match loaded.len() {
+        0 => String::new(),
+        1 => format!("Loaded {} onto pad {}", loaded[0], pads.start + 1),
+        n => format!("{n} files loaded onto pads {}-{}", pads.start + 1, next),
+    };
+    if left > 0 {
+        let sep = if line.is_empty() { "" } else { "; " };
+        line.push_str(&format!("{sep}{left} did not fit"));
+    }
+    if !line.is_empty() {
+        line.push('.');
+        lines.push(line);
+    }
+    match refused.len() {
+        0 => {}
+        1 => lines.push(format!("{} is not an audio file or a kit.", refused[0])),
+        _ => lines.push(format!("{} are not audio files or kits.", join(refused))),
+    }
+    if !failed.is_empty() {
+        lines.push(format!("Could not load {}.", join(failed)));
+    }
+    lines.join(" ")
+}
+
 fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Path) -> String {
     let Some(dir) = picked.parent() else {
         return "Couldn't resolve that file's own folder.".to_string();
@@ -588,6 +673,10 @@ pub(crate) struct DragState {
     /// this frame — either an OS file drop, or the app's own drag
     /// resolving here (see `app_drag_resolved`'s own doc comment).
     dropped_path: Option<PathBuf>,
+    /// Every file an OS file drop released onto this window this frame, in the file
+    /// manager's order (`drop_files_on_pads`): an OS drop names no pad, so the window applies
+    /// it as one.
+    dropped_files: Vec<PathBuf>,
     /// Whether the app's own Browser-pane drag (not an OS file drop)
     /// ended this frame, over this window, regardless of whether it
     /// landed on a pad — the caller (`SlimphonicApp::draw_instrument_
@@ -617,7 +706,7 @@ impl DragState {
     pub(crate) fn capture(ctx: &egui::Context, app_drag: Option<AppDrag<'_>>) -> Self {
         let ctx_pos = ctx.input(|i| i.pointer.hover_pos());
         let os = super::widgets::OsFileDrop::capture(ctx);
-        let (os_hovering, os_dropped_path) = (os.hovering, os.dropped.into_iter().next());
+        let (os_hovering, os_dropped_path) = (os.hovering, os.dropped.first().cloned());
         let app_local_pos = app_drag.as_ref().and_then(|d| d.local_pos);
         let app_hovering = app_local_pos.is_some();
         let app_drag_resolved = app_drag.as_ref().is_some_and(|d| d.released);
@@ -628,6 +717,7 @@ impl DragState {
             pos: app_local_pos.or(ctx_pos),
             hovering: os_hovering || app_hovering,
             dropped_path: os_dropped_path.or(app_dropped_path),
+            dropped_files: os.dropped,
             app_drag_resolved,
             precise: app_hovering,
         }
@@ -652,6 +742,11 @@ impl DragState {
 
     pub(crate) fn dropped_path(&self) -> Option<&std::path::Path> {
         self.dropped_path.as_deref()
+    }
+
+    /// The files an OS drop released onto the window this frame.
+    pub(crate) fn dropped_files(&self) -> &[PathBuf] {
+        &self.dropped_files
     }
 }
 
@@ -747,11 +842,14 @@ pub(crate) fn draw_panel(
                 d.path.file_name().unwrap_or_default().to_string_lossy()
             )
         });
-    let mut drag = DragState::capture(ui.ctx(), app_drag);
-    // A kit file dropped on the window imports the kit, as Browse for a Drum Kit does, rather
-    // than loading onto a pad as a sample.
-    if let Some(kit) = drag.dropped_path.take_if(|p| FileKind::Kit.is(p)) {
-        kit_dialog.set_status(ui, import_kit_from_dir(track, &kit));
+    let drag = DragState::capture(ui.ctx(), app_drag);
+    // Files from the file manager fill the pads from the selected one to its bank's end, or
+    // import a kit; a drag from the Browser still lands on the pad under it (`draw_pad`).
+    if !drag.dropped_files.is_empty() {
+        let bank_end = (selected_pad / BANK_PADS + 1) * BANK_PADS;
+        let status =
+            drop_files_on_pads(track, &drag.dropped_files, selected_pad..bank_end, ALL_PADS);
+        kit_dialog.set_status(ui, status);
         names = pad_names(track);
     }
     if let Some(text) = ghost_text {
@@ -1495,8 +1593,8 @@ pub(crate) fn draw_pad(
 
     // A pad a sample lands on becomes the selected one, so Pad Settings
     // shows the pad just loaded.
-    let dropped_here = is_drag_target && drag.dropped_path.is_some();
-    if let Some(path) = drag.dropped_path.as_ref().filter(|_| is_drag_target) {
+    let dropped_here = drag.precise && is_drag_target && drag.dropped_path.is_some();
+    if let Some(path) = drag.dropped_path.as_ref().filter(|_| dropped_here) {
         load_pad(track, pad, &path.display().to_string());
     }
     let sample_hint = pad_name(pad, names).unwrap_or("(empty)");
@@ -1605,6 +1703,7 @@ mod pad_rename_tests {
             pos: None,
             hovering: false,
             dropped_path: None,
+            dropped_files: Vec::new(),
             app_drag_resolved: false,
             precise: false,
         }

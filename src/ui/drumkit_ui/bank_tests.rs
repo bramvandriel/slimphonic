@@ -148,6 +148,41 @@ impl Rig {
         self.frame(Vec::new());
     }
 
+    /// An OS drop of several files at once.
+    fn drop_files(&mut self, paths: &[PathBuf]) {
+        self.frame_with(egui::RawInput {
+            dropped_files: paths
+                .iter()
+                .map(|path| egui::DroppedFile {
+                    path: Some(path.clone()),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        self.frame(Vec::new());
+    }
+
+    /// The sample on `pad`, if it holds one.
+    fn pad_path(&self, pad: usize) -> Option<String> {
+        self.track()
+            .with_clap_main_thread(|main| main.drum_pad_path(pad as u32))
+            .flatten()
+    }
+
+    /// A kit of two keys, written next to the samples.
+    fn kit(&self) -> PathBuf {
+        self.wav("hat.wav");
+        self.wav("rim.wav");
+        let path = self.dir.join("full_kit.sfz");
+        std::fs::write(
+            &path,
+            "<region> sample=hat.wav key=42\n<region> sample=rim.wav key=37\n",
+        )
+        .unwrap();
+        path
+    }
+
     /// The peak of a hit on `key`, rendered through the track.
     fn peak_of_key(&self, key: u8) -> f32 {
         let track = self.track();
@@ -390,4 +425,76 @@ fn the_bank_row_adds_one_pill_row_to_the_panel_and_no_width() {
     let size = measure_panel_size();
     assert!((size.x - 584.4).abs() < 0.5, "{size:?}");
     assert!((size.y - 322.4).abs() < 0.5, "{size:?}");
+}
+
+/// Three audio files dropped together fill three consecutive pads from the selected one, and
+/// the panel says so once.
+#[test]
+fn three_files_dropped_together_fill_consecutive_pads() {
+    let mut rig = Rig::new("fill");
+    let files: Vec<PathBuf> = ["a.wav", "b.wav", "c.wav"].map(|n| rig.wav(n)).to_vec();
+    rig.click("3");
+    rig.drop_files(&files);
+    for (k, file) in files.iter().enumerate() {
+        assert_eq!(
+            rig.pad_path(2 + k),
+            Some(file.display().to_string()),
+            "pad {}",
+            3 + k
+        );
+    }
+    assert_eq!(rig.pad_path(1), None);
+    assert_eq!(rig.pad_path(5), None);
+    assert!(rig.has("3 files loaded onto pads 3-5."));
+}
+
+/// Files that run past the bank's last pad are counted, not dropped silently.
+#[test]
+fn files_past_the_banks_last_pad_are_named_in_the_line() {
+    let mut rig = Rig::new("overflow");
+    let files: Vec<PathBuf> = (0..5).map(|n| rig.wav(&format!("f{n}.wav"))).collect();
+    rig.click("15");
+    rig.drop_files(&files);
+    assert!(rig.pad_path(14).is_some() && rig.pad_path(15).is_some());
+    assert_eq!(rig.pad_path(16), None, "bank B is not touched");
+    assert!(rig.has("2 files loaded onto pads 15-16; 3 did not fit."));
+}
+
+/// A file that is neither audio nor a kit is refused once and loads nothing.
+#[test]
+fn a_text_file_dropped_on_the_pads_is_refused_with_one_line() {
+    let mut rig = Rig::new("text");
+    let note = rig.dir.join("notes.txt");
+    std::fs::write(&note, "hello").unwrap();
+    rig.drop_files(&[note]);
+    assert!(rig.has("notes.txt is not an audio file or a kit."));
+    assert_eq!(rig.pad_path(0), None);
+}
+
+/// A kit among audio files imports and the audio files are named as ignored.
+#[test]
+fn a_kit_dropped_with_audio_files_wins() {
+    let mut rig = Rig::new("kitwins");
+    let kit = rig.kit();
+    let loose = rig.wav("loose.wav");
+    rig.drop_files(&[loose, kit]);
+    assert!(
+        rig.pad_path(0).is_some_and(|p| p.ends_with("rim.wav")),
+        "the kit's pads"
+    );
+    assert!(rig.pad_path(1).is_some_and(|p| p.ends_with("hat.wav")));
+    assert_eq!(rig.pad_path(2), None, "loose.wav went nowhere");
+    // One text: the import's report, then the ignored file.
+    let mut said = false;
+    for shape in &rig.shapes {
+        crate::ui::panel_probe::walk(&shape.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                said |= t
+                    .galley
+                    .text()
+                    .ends_with("The kit won; ignored: loose.wav.");
+            }
+        });
+    }
+    assert!(said, "the ignored file is named");
 }

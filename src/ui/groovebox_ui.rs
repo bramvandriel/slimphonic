@@ -346,6 +346,18 @@ pub(crate) fn draw_panel(
         if let Some(text) = ghost_text {
             super::widgets::draw_drag_ghost(ui.ctx(), drag.pos(), text);
         }
+        // Files from the file manager fill the rows' pads from the selected one down (their
+        // rows follow, `grow_groovebox_rows_to_filled_pads`), or import a kit as the Drum Kit
+        // does; the line shows beside the Browse button.
+        if !drag.dropped_files().is_empty() {
+            let status = super::drumkit_ui::drop_files_on_pads(
+                track,
+                drag.dropped_files(),
+                selected..MAX_ROWS,
+                MAX_ROWS,
+            );
+            browse_dialog(handle, "drumkit_kit_browser").set_status(ui, status);
+        }
         let names = super::drumkit_ui::pad_names(track);
         if super::widgets::rename_shortcut_pressed(ui.ctx()) {
             start_pad_rename(ui, handle, selected, &names);

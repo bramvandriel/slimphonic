@@ -561,6 +561,81 @@ fn a_sample_dropped_under_the_rows_fills_the_next_pad_and_its_row() {
     std::fs::remove_file(&wav).ok();
 }
 
+impl Window {
+    /// An OS drop of `paths` on the panel, then a quiet frame.
+    fn drop_files(&mut self, paths: &[std::path::PathBuf]) {
+        self.time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 900.0),
+            )),
+            time: Some(self.time),
+            dropped_files: paths
+                .iter()
+                .map(|path| egui::DroppedFile {
+                    path: Some(path.clone()),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let track = &self.app.tracks[self.idx];
+        let handle = track.slot.handle().unwrap().clone();
+        let engine = track.track.clone();
+        let pattern = track.groovebox.clone().unwrap();
+        crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                let panel = GrooveboxCtx {
+                    meter: TimeSignature::COMMON,
+                    tempo_bpm: 120.0,
+                    transport_playing: false,
+                    play: None,
+                    app_drag: None,
+                    preset_host: None,
+                    track_name: "Beat",
+                    track_id: 0,
+                };
+                draw_panel(ui, &handle, &engine, &pattern, panel);
+            });
+        });
+        self.plain(Vec::new());
+    }
+}
+
+#[test]
+fn files_dropped_on_the_groovebox_fill_pads_and_a_kit_imports() {
+    let mut w = Window::new();
+    let dir = std::env::temp_dir().join(format!("groovebox_multi_drop_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    let write = |name: &str| {
+        let path = dir.join(name);
+        wav_writer::write_wav_f32(&path, 1, 48_000, &tone).unwrap();
+        path
+    };
+    let (a, b) = (write("a.wav"), write("b.wav"));
+    let engine = w.app.tracks[w.idx].track.clone();
+    let pad = |n: u32| {
+        engine
+            .with_clap_main_thread(|m| m.drum_pad_path(n))
+            .flatten()
+    };
+    w.drop_files(&[a.clone(), b.clone()]);
+    assert_eq!(pad(0), Some(a.display().to_string()));
+    assert_eq!(pad(1), Some(b.display().to_string()));
+    w.app.grow_groovebox_rows_to_filled_pads();
+    assert_eq!(w.groovebox().rows, 2, "both rows show");
+
+    let kit = dir.join("full_kit.sfz");
+    std::fs::write(&kit, "<region> sample=a.wav key=40\n").unwrap();
+    w.drop_files(&[kit, write("c.wav")]);
+    assert!(pad(0).is_some_and(|p| p.ends_with("a.wav")));
+    assert_eq!(pad(1), None, "the kit replaced the pads");
+    assert_eq!(pad(2), None, "the audio file beside the kit is ignored");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn the_mode_dropdown_sets_the_pads_mode() {
     let mut w = Window::new();
