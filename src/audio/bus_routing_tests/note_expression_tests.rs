@@ -538,3 +538,53 @@ fn an_unchanged_input_publishes_nothing_and_a_real_change_does() {
     track.set_curved_notes(Vec::new());
     assert_eq!(track.midi_notes.offer_count(), published + 2, "emptied");
 }
+
+#[test]
+fn the_points_of_the_note_that_attacked_last_on_a_key_are_the_only_ones_sent_until_the_key_ends() {
+    let mut player = Player::new(vec![
+        sliding(
+            60,
+            0.0,
+            3.0,
+            &[(0.0, 0.0), (0.5, 1.0), (1.5, 2.0), (2.5, 3.0)],
+        ),
+        sliding(60, 1.0, 1.0, &[(0.0, 7.0)]),
+    ]);
+    // One block a beat: a block's points go to whoever attacked in it or before.
+    let blocks: Vec<Vec<Heard>> = (0..4)
+        .map(|b| player.plain_block(b * BEAT as i64, BEAT as usize))
+        .collect();
+    assert!(
+        blocks[0].contains(&tune(60, 1.0, BEAT / 2)),
+        "before the second note"
+    );
+    assert!(
+        blocks[1].contains(&tune(60, 7.0, 0)),
+        "the second note's own"
+    );
+    assert!(
+        !blocks[1].contains(&tune(60, 2.0, BEAT / 2)),
+        "during the second note"
+    );
+    assert!(
+        !blocks[2].contains(&tune(60, 3.0, BEAT / 2)),
+        "after the second note's end, the key still sounding: {blocks:?}"
+    );
+}
+
+/// A live key's off darkens a key a clip note still books; the catch-up restarts the note.
+#[test]
+fn a_clip_note_whose_key_a_live_off_darkened_is_restarted_by_the_catch_up() {
+    let mut player = Player::new(vec![sliding(60, 0.0, 4.0, &[(0.0, 0.0)])]);
+    player.plain_block(0, BEAT as usize);
+    player.track.mark_note_off(60);
+    let events = player.plain_block(BEAT as i64, BEAT as usize);
+    assert_eq!(
+        events,
+        [
+            Heard::Off(60, 64, 0),
+            Heard::On(60, 90, 0),
+            tune(60, 0.0, 0)
+        ]
+    );
+}

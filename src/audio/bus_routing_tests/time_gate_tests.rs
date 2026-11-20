@@ -1070,13 +1070,15 @@ fn counts(events: &[Ev]) -> std::collections::BTreeMap<&'static str, usize> {
 
 /// Per project (midi, clips, loop): the hash of the event log and of the audio, pinned after
 /// the move onto `time.rs` (plan Z1a); `compare_time_gate_logs` shows what that moved.
-const EVENT_HASHES: [u64; 3] = [0x146ad2d7ef13011e, 0x5201a1b34d978e9d, 0x06c6eade9c5cd43b];
+// midi: same-key overlaps on t1 (keys 64 and 52) no longer send the shorter note's off (2) and the
+// catch-up restart after it (2); the longer note's own off is unchanged.
+const EVENT_HASHES: [u64; 3] = [0xf7174ee663609f13, 0x5201a1b34d978e9d, 0x06c6eade9c5cd43b];
 /// Per system: the clips project resamples, and the resampler's `cos`/`powf` come from the
 /// platform's C maths library, whose last bits differ between glibc and the MSVC runtime.
 #[cfg(not(windows))]
-const AUDIO_HASHES: [u64; 3] = [0xdb2febac9edeed1d, 0x2300fa1d89adcf91, 0x6390f8e4f233d535];
+const AUDIO_HASHES: [u64; 3] = [0xfc10d8d17bfced89, 0x2300fa1d89adcf91, 0x6390f8e4f233d535];
 #[cfg(windows)]
-const AUDIO_HASHES: [u64; 3] = [0xdb2febac9edeed1d, 0x2cd07bf7f247c34d, 0x6390f8e4f233d535];
+const AUDIO_HASHES: [u64; 3] = [0xfc10d8d17bfced89, 0x2cd07bf7f247c34d, 0x6390f8e4f233d535];
 
 #[test]
 fn time_gate_event_logs_match() {

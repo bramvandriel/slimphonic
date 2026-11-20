@@ -275,6 +275,20 @@ Group off keeps the key lit. A path-blind withhold would strand the other path's
 note. Known limit: the decision is made in feed order, so an overlap that starts and ends within
 one block can still cut once. A wrap, a stop and a rechase still end everything.
 
+**Two notes on one key of one track.** A key sounds until the latest end of the notes holding it;
+a new note re-attacks. `queue_onset` (`schedule.rs`) queues the earlier note's off and the new on
+as ever but books the later of the two deadlines (the longer note's beat and release velocity,
+the new onset's path), so a shorter note inside a longer one ends nothing. The catch-up chases
+only a dark key; a chased note whose lit key holds a booked deadline (sounding from an
+earlier-ending note) only extends that deadline (`scheduled_note_off_beat` keeps the beat),
+with no onset. A key a live off darkened while a clip deadline is booked is still restarted (the
+live-key case). Expression points belong to the note that attacked last on the key
+(`TrackHandle::voice_end_beat`, written in `queue_onset`): the earlier, longer note's later points
+are not sent, not even after the later note ends and while the key still sounds. The owner is read
+when a block's points go out, so two attacks inside one block hand the whole block's points to the
+later one. A clip played alone (audition, clip play) fires its notes through the live entry points,
+not this scheduler: its same-key overlaps are the live-key case, not covered.
+
 **The engine follows the stream.** A server may grant another rate than the one asked
 (JACK's is its graph's), so the engine does not own the rate: `rebuild_stream` compares the
 granted rate with `plugin_rate`, the rate every plugin was last activated at, and when they

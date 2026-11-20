@@ -247,6 +247,9 @@ pub struct TrackHandle {
     /// The beat each deadline in `scheduled_off_sample` was booked at (`f64` bits), so a map
     /// install can put it back on its beat.
     pub(super) scheduled_off_beat: [AtomicU64; 128],
+    /// The end beat (`f64` bits) of the clip note that attacked last on each key: the one whose
+    /// expression points the sounding voice takes, whichever deadline the key waits for.
+    voice_end_beat: [AtomicU64; 128],
     /// The `TempoMap::generation` this track's deadlines were last put on (`render_track`).
     pub(super) map_generation_applied: AtomicU64,
     /// Per pitch: the release velocity the scheduled note-off carries,
@@ -527,6 +530,7 @@ impl TrackHandle {
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
             scheduled_off_beat: std::array::from_fn(|_| AtomicU64::new(0)),
+            voice_end_beat: std::array::from_fn(|_| AtomicU64::new(0)),
             map_generation_applied: AtomicU64::new(0),
             scheduled_release: std::array::from_fn(|_| AtomicU8::new(0)),
             scheduled_bypass: std::array::from_fn(|_| AtomicBool::new(false)),
@@ -890,6 +894,27 @@ impl TrackHandle {
     /// the member's chain (`chain_runs`: else every note shares the one path).
     pub(super) fn own_note_on_path(&self, note: u8, around: bool, chain_runs: bool) -> bool {
         !chain_runs || self.scheduled_bypass(note) == around
+    }
+
+    /// Records the end beat of the note that attacks `note` now (see `voice_end_beat`).
+    pub(super) fn set_voice_end_beat(&self, note: u8, end_beat: f64) {
+        if let Some(cell) = self.voice_end_beat.get(note as usize) {
+            cell.store(end_beat.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the note on `note` that ends at `end_beat` is the one that attacked last.
+    pub(super) fn voice_ends_at_beat(&self, note: u8, end_beat: f64) -> bool {
+        self.voice_end_beat
+            .get(note as usize)
+            .is_some_and(|c| c.load(Ordering::Relaxed) == end_beat.to_bits())
+    }
+
+    /// The beat of the deadline booked for `note` (meaningful while one is booked).
+    pub(super) fn scheduled_note_off_beat(&self, note: u8) -> f64 {
+        self.scheduled_off_beat
+            .get(note as usize)
+            .map_or(0.0, |c| f64::from_bits(c.load(Ordering::Relaxed)))
     }
 
     pub(super) fn scheduled_note_off_sample(&self, note: u8) -> i64 {

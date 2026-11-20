@@ -909,3 +909,69 @@ fn every_live_event_kind_through_a_midi_stage_reaches_the_instrument_and_the_log
         "through the chain, logged"
     );
 }
+
+// ---- Two notes on one key of one track ----
+
+/// A same-key note from sample `start` for `length` samples (120 BPM at 48 kHz: 24000 a beat).
+fn key_note(start: f32, length: f32) -> CurvedNote {
+    bypassing(60, start / 24_000.0, length / 24_000.0, false)
+}
+
+/// Every event of blocks of 256 frames from `first_block_start` until past `until`, as
+/// `(kind, key, song sample)`, in time order.
+fn key_events(rig: &mut FlagRig, first_block_start: i64, until: i64) -> Vec<(TapKind, u8, i64)> {
+    let mut all = Vec::new();
+    let mut base = first_block_start;
+    while base < until {
+        for (kind, key, offset, _) in rig.block(base, 256, None, false, None) {
+            all.push((kind, key, base + i64::from(offset)));
+        }
+        base += 256;
+    }
+    all
+}
+
+#[test]
+fn a_short_note_inside_a_long_one_on_its_key_reattacks_once_and_ends_at_the_long_ones_end() {
+    let mut rig = FlagRig::new(vec![key_note(0.0, 1000.0), key_note(300.0, 200.0)]);
+    assert_eq!(
+        key_events(&mut rig, 0, 1500),
+        [
+            (TapKind::NoteOn, 60, 0),
+            (TapKind::NoteOff, 60, 300),
+            (TapKind::NoteOn, 60, 300),
+            (TapKind::NoteOff, 60, 1000),
+        ]
+    );
+}
+
+#[test]
+fn a_note_chased_under_an_earlier_ending_note_on_its_key_extends_it_without_a_restart() {
+    let mut rig = FlagRig::new(vec![key_note(0.0, 1200.0), key_note(600.0, 2400.0)]);
+    // Playback starts at 1000: the first note is chased, the second (started at 600, ending at
+    // 3000) holds the key past it.
+    assert_eq!(
+        key_events(&mut rig, 1000, 3300),
+        [(TapKind::NoteOn, 60, 1000), (TapKind::NoteOff, 60, 3000)]
+    );
+}
+
+#[test]
+fn a_third_note_inside_the_overlap_reattacks_and_the_key_still_ends_last() {
+    let mut rig = FlagRig::new(vec![
+        key_note(0.0, 1000.0),
+        key_note(300.0, 200.0),
+        key_note(600.0, 200.0),
+    ]);
+    assert_eq!(
+        key_events(&mut rig, 0, 1500),
+        [
+            (TapKind::NoteOn, 60, 0),
+            (TapKind::NoteOff, 60, 300),
+            (TapKind::NoteOn, 60, 300),
+            (TapKind::NoteOff, 60, 600),
+            (TapKind::NoteOn, 60, 600),
+            (TapKind::NoteOff, 60, 1000),
+        ]
+    );
+}
