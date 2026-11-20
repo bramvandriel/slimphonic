@@ -163,7 +163,7 @@ impl SlimphonicApp {
     /// The cache key of every clip on a Sample or Recording track, at the current tempo.
     pub(crate) fn wanted_clip_keys(&self) -> Vec<ClipAudioKey> {
         let mut keys = Vec::new();
-        let map = self.song_map();
+        let map = self.played_map();
         for track in self
             .tracks
             .iter()
@@ -217,12 +217,12 @@ impl SlimphonicApp {
         };
         // The schedules are resolved at this tempo, so the map carrying it goes out first
         // (a no-op when it already has) and the schedules say which publish they are from.
-        audio.publish_map(self.song_map());
+        audio.publish_map(self.played_map());
         let (rate, map_generation) = (audio.sample_rate, audio.map_generation());
         self.land_clip_decodes();
         self.ask_for_clip_renders(rate);
 
-        let map = self.song_map();
+        let map = self.played_map();
         let now = self.ui_time;
         let library = &self.sample_library;
         let declick = self.declick_clip_edges;
@@ -957,7 +957,7 @@ mod tests {
         let lane = crate::clip_mix::resolve_track(
             instances,
             &app.sample_library,
-            &app.song_map(),
+            &app.played_map(),
             RATE,
             app.declick_clip_edges,
         );

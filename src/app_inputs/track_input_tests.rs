@@ -197,7 +197,7 @@ fn a_routed_take_lands_on_the_beat_its_audio_belongs_to() {
     assert_eq!(loudest as u32, LATENCY, "the audio arrived that late");
     // The clip skips exactly those frames: its first audible frame is on the punch beat.
     assert_eq!(clip.placement.start_beat, 0.0);
-    let map = rig.app.song_map();
+    let map = rig.app.played_map();
     let skipped = take_writer::frames_to_local_beats(u64::from(LATENCY), RATE, 0.0, &map);
     assert_eq!(clip.placement.trim_start, skipped);
     let visible =

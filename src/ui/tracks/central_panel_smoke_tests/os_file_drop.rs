@@ -185,7 +185,7 @@ fn three_dropped_files_are_one_undo_step() {
     drop_files(&mut app, &[&a, &b, &mid]);
     assert_eq!(app.tracks[idx].sample_instances.len(), 2);
     let first_end = app.tracks[idx].sample_instances[0].start_beat
-        + app.tracks[idx].sample_instances[0].length_beats(&app.sample_library, &app.song_map());
+        + app.tracks[idx].sample_instances[0].length_beats(&app.sample_library, &app.played_map());
     assert!(
         (app.tracks[idx].sample_instances[1].start_beat - first_end).abs() < 0.26,
         "end to end (snapped)"

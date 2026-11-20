@@ -174,7 +174,7 @@ impl SlimphonicApp {
         let Some((idx, sample_id)) = placed else {
             return;
         };
-        let map = self.song_map();
+        let map = self.played_map();
         let end = self.tracks[idx]
             .sample_instances
             .iter()

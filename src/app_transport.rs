@@ -32,9 +32,17 @@ impl SlimphonicApp {
 
     /// The furthest beat any placed clip reaches, or one pass of the longest Groovebox song
     /// pattern (rounded up to a bar) when that is more, or 0.0 for an empty song; sizes both the loop and the Tracks pane's scroll range.
+    ///
+    /// Read on the project's map (a sample clip's length in beats depends on the tempo): what
+    /// an export and a Freeze render cover and what a frozen track's digest names. The loop
+    /// and the End key read the played one (`song_length_beats_on`).
     pub(crate) fn song_length_beats(&self) -> f32 {
+        self.song_length_beats_on(&self.project_map())
+    }
+
+    /// [`Self::song_length_beats`] with sample clips measured on `map`.
+    pub(crate) fn song_length_beats_on(&self, map: &crate::tempo_map::TempoMap) -> f32 {
         let beats_per_bar = self.bar_beats();
-        let map = self.song_map();
         self.tracks
             .iter()
             .flat_map(|track| {
@@ -44,7 +52,7 @@ impl SlimphonicApp {
                 let sample_ends = track
                     .sample_instances
                     .iter()
-                    .map(|inst| inst.start_beat + inst.length_beats(&self.sample_library, &map));
+                    .map(|inst| inst.start_beat + inst.length_beats(&self.sample_library, map));
                 let automation_ends = track.automation_instances.iter().filter_map(|inst| {
                     self.automation_library
                         .iter()
@@ -75,8 +83,9 @@ impl SlimphonicApp {
     /// through an empty bar. The allowance is 1 ms at the song tempo, or 1/100 000 of the
     /// content's length when that is more (the ratio step's error grows with the clip).
     pub(crate) fn content_bars(&self) -> f32 {
-        let beats = self.song_length_beats();
-        let bpm_there = self.song_map().bpm_at(f64::from(beats)) as f32;
+        let map = self.played_map();
+        let beats = self.song_length_beats_on(&map);
+        let bpm_there = map.bpm_at(f64::from(beats)) as f32;
         let allowance = crate::time::beat_at_seconds_f32(0.001, bpm_there).max(beats * 1e-5);
         ((beats - allowance).max(0.0) / self.bar_beats()).ceil()
     }
@@ -1234,6 +1243,27 @@ mod song_end_tests {
             stretch,
         });
         app
+    }
+
+    /// A sample clip left at its own speed is as many beats as the tempo makes it: the song's
+    /// length for an export and a digest is the project's, a followed clock does not move it;
+    /// the loop and the End key, which meet the engine, read the played tempo.
+    #[test]
+    fn the_song_length_is_the_projects_while_the_loop_follows_the_played_tempo() {
+        let mut app = app_with_loop(
+            crate::clip_mix::ClipStretch::default(),
+            PlacementLength::FollowsClip,
+        );
+        app.tempo_bpm = 120.0;
+        let internal = app.song_length_beats();
+        app.tempo_row.clock_follow = true;
+        app.tempo_row.external_bpm = Some(100.0);
+        assert_eq!(app.song_length_beats(), internal);
+        let played = app.song_length_beats_on(&app.played_map());
+        assert!(
+            played < internal,
+            "{played} beats at 100, {internal} at 120"
+        );
     }
 
     /// The stretch's rounding leaves the loop a hair over four bars; the song still loops

@@ -114,7 +114,7 @@ impl SlimphonicApp {
         let audio = self.audio.as_ref()?;
         audio
             .transport_stamps()
-            .beat_at_ns(now_ns, &self.song_map())
+            .beat_at_ns(now_ns, &self.played_map())
     }
 
     /// The pending pair: the parameter the user touched last and the CC

@@ -1265,6 +1265,12 @@ impl AudioEngine {
         self.shared.publish_map(map);
     }
 
+    /// Tests: the start tempo of the map last published.
+    #[cfg(test)]
+    pub(crate) fn published_start_bpm(&self) -> f64 {
+        self.shared.published_start_bpm()
+    }
+
     /// The generation of the map last published: clip schedules carry the one they were
     /// resolved with (`ClipSchedule::map_generation`).
     pub fn map_generation(&self) -> u64 {

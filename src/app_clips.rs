@@ -494,7 +494,7 @@ impl SlimphonicApp {
             sample: &self.sample_library,
             automation: &self.automation_library,
             beats_per_bar: self.bar_beats(),
-            map: self.song_map(),
+            map: self.played_map(),
         }
     }
 
@@ -1250,7 +1250,7 @@ impl SlimphonicApp {
         let Some(plan) = self.tracks_view.clip_trim.take() else {
             return;
         };
-        let sample_map = self.song_map();
+        let sample_map = self.played_map();
         let trimmed = |(owner, kind, state): &(LaneOwner, ClipKind, InstanceDragState)| {
             *owner == trim.owner
                 && *kind == trim.kind
@@ -1383,7 +1383,7 @@ impl SlimphonicApp {
             ClipInstanceCopy::Sample(c) => (
                 self.ids.next_sample_instance_id,
                 c.placement.start_beat,
-                c.length_beats(&self.sample_library, &self.song_map()),
+                c.length_beats(&self.sample_library, &self.played_map()),
             ),
             ClipInstanceCopy::Automation(c) => (
                 self.ids.next_automation_instance_id,

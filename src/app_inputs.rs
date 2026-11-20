@@ -1707,7 +1707,7 @@ impl SlimphonicApp {
         frames: u64,
     ) {
         let trim = trim_frames.min(frames);
-        let map = self.song_map();
+        let map = self.played_map();
         let to_beats = |frames| {
             take_writer::frames_to_local_beats(frames, sample_rate, f64::from(start_beat), &map)
         };
@@ -2547,7 +2547,7 @@ pub(crate) mod take_tests {
         let placed = &app.tracks[idx].sample_instances;
         assert_eq!(placed.len(), 1, "what was recorded is placed");
         assert_eq!(placed[0].placement.start_beat, 4.0);
-        let expected = take_writer::frames_to_local_beats(4096, 48_000, 4.0, &app.song_map());
+        let expected = take_writer::frames_to_local_beats(4096, 48_000, 4.0, &app.played_map());
         assert!((pinned_length(&placed[0]) - expected).abs() < 1e-4);
 
         // Still playing and armed: no new take until the track stops
@@ -2660,7 +2660,7 @@ pub(crate) mod take_tests {
         let placed = &app.tracks[idx].sample_instances;
         assert_eq!(placed.len(), 1, "the take on the old capture is placed");
         // 4800 frames at the rate it was captured at: 0.1 s.
-        let expected = take_writer::frames_to_local_beats(4800, 48_000, 4.0, &app.song_map());
+        let expected = take_writer::frames_to_local_beats(4800, 48_000, 4.0, &app.played_map());
         assert!((pinned_length(&placed[0]) - expected).abs() < 1e-4);
 
         // Settled: no reconnect loop.
@@ -2798,7 +2798,7 @@ pub(crate) mod take_tests {
             "{message}"
         );
         let expected =
-            take_writer::frames_to_local_beats((BLOCK * 8) as u64, 48_000, 4.0, &app.song_map());
+            take_writer::frames_to_local_beats((BLOCK * 8) as u64, 48_000, 4.0, &app.played_map());
         assert!((pinned_length(&app.tracks[idx].sample_instances[0]) - expected).abs() < 1e-4);
         let written = written.lock().unwrap();
         assert!(written[..BLOCK * 4].iter().all(|&s| s == 0.5));

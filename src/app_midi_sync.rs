@@ -120,7 +120,7 @@ impl SlimphonicApp {
         let at_ns = stamp.at_ns.saturating_add_signed(midi_sync::offset_ns(
             self.midi_sync.settings().follow_offset_ms,
         ));
-        let map = self.song_map();
+        let map = self.played_map();
         let Some(heard) = audio.song_beat_heard_at(at_ns as i64, &map) else {
             return;
         };
@@ -419,7 +419,7 @@ mod tests {
                 worst = worst.max(error.abs());
             }
             app.steer_phase(&master.shared);
-            app.audio.as_ref().unwrap().publish_map(app.song_map());
+            app.audio.as_ref().unwrap().publish_map(app.played_map());
         }
         worst
     }
@@ -428,7 +428,7 @@ mod tests {
     /// within a beat.
     fn phase_error(app: &SlimphonicApp, master: &Master) -> Option<f64> {
         let stamp = master.shared.tick_stamp()?;
-        let map = app.song_map();
+        let map = app.played_map();
         let heard = app
             .audio
             .as_ref()?
@@ -449,7 +449,7 @@ mod tests {
         let worst = run_blocks(&mut app, &driver, &mut master, 1, 2_625);
         assert!(worst < 0.003, "worst phase error {} ms", worst * 1e3);
         assert_eq!(app.tempo_bpm, 120.0);
-        let played = app.song_map().start_bpm;
+        let played = app.played_map().start_bpm;
         assert!(played > 120.0 && played < 120.1, "played {played}");
         let error = phase_error(&app, &master).unwrap();
         assert!(error.abs() < 0.003, "phase error {} ms", error * 1e3);
@@ -533,9 +533,9 @@ mod tests {
         }
         assert!(
             // The phase lock's trim steers the played tempo a little around the clock's.
-            (app.song_map().start_bpm - 100.0).abs() < 0.5,
+            (app.played_map().start_bpm - 100.0).abs() < 0.5,
             "played tempo {} {} {:?}",
-            app.song_map().start_bpm,
+            app.played_map().start_bpm,
             app.tempo_bpm,
             master.shared.measured_bpm()
         );
@@ -552,7 +552,7 @@ mod tests {
         app.poll_midi_sync(&egui::Context::default());
         app.refresh_tempo_row();
         assert_eq!(
-            app.song_map().start_bpm,
+            app.played_map().start_bpm,
             120.0,
             "Internal plays the project's tempo"
         );
@@ -571,7 +571,7 @@ mod tests {
             app.refresh_tempo_row();
             app.poll_midi_sync(&egui::Context::default());
             assert_eq!(app.tempo_row.follow_trim, 0.0, "{mode:?}");
-            assert_eq!(app.song_map().start_bpm, 120.0, "{mode:?}");
+            assert_eq!(app.played_map().start_bpm, 120.0, "{mode:?}");
             assert_eq!(app.played_bpm(), app.tempo_bpm, "{mode:?}");
         }
     }

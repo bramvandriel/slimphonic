@@ -25,7 +25,7 @@ pub(crate) struct TempoRowState {
     /// The phase lock's tempo trim as applied to the followed tempo (`1 + trim` times the
     /// measured BPM is what plays); 0 unless a clock is followed and playing.
     pub(crate) follow_trim: f64,
-    /// The compile of the inputs fingerprinted by the key (`song_map`), so the many readers
+    /// The compile of the inputs fingerprinted by the key (`project_map`), so the many readers
     /// in a frame share one cut.
     pub(crate) compiled: RefCell<Option<(u64, Compiled)>>,
     /// Whether the Status bar already said the cut had to widen its tolerance.

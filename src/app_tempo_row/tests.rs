@@ -75,10 +75,10 @@ fn on_row(app: &mut SlimphonicApp, clip: u64, start: f32) {
 fn the_song_map_is_flat_without_clips_and_follows_the_row_with_them() {
     let mut app = new_app();
     app.tempo_bpm = 120.0;
-    assert!(app.song_map().is_flat());
+    assert!(app.played_map().is_flat());
     let ramp = tempo_ramp(&mut app, 120.0, 180.0, 4.0);
     on_row(&mut app, ramp, 4.0);
-    let map = app.song_map();
+    let map = app.played_map();
     assert!(!map.is_flat());
     assert_eq!(map.seconds_at(4.0), 2.0);
     assert!((map.bpm_at(50.0) - 180.0).abs() < 1e-3);
@@ -89,8 +89,8 @@ fn the_song_map_is_flat_without_clips_and_follows_the_row_with_them() {
     let neutral = adjustment(&mut calm, 1.0, 2.0);
     on_row(&mut calm, level, 0.0);
     on_row(&mut calm, neutral, 1.0);
-    assert!(calm.song_map().is_flat());
-    assert_eq!(calm.song_map(), crate::tempo_map::TempoMap::flat(120.0));
+    assert!(calm.played_map().is_flat());
+    assert_eq!(calm.played_map(), crate::tempo_map::TempoMap::flat(120.0));
 }
 
 #[test]
@@ -99,10 +99,10 @@ fn a_clock_drives_the_tempo_and_the_row_is_not_played() {
     app.tempo_bpm = 100.0;
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     on_row(&mut app, ramp, 0.0);
-    assert!(!app.song_map().is_flat());
+    assert!(!app.played_map().is_flat());
     app.tempo_row.clock_follow = true;
     app.tempo_bpm = 133.0;
-    assert_eq!(app.song_map(), crate::tempo_map::TempoMap::flat(133.0));
+    assert_eq!(app.played_map(), crate::tempo_map::TempoMap::flat(133.0));
 }
 
 #[test]
@@ -110,18 +110,18 @@ fn an_edit_to_the_row_or_a_clip_in_it_recompiles_the_map() {
     let mut app = new_app();
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     on_row(&mut app, ramp, 0.0);
-    let before = app.song_map();
+    let before = app.played_map();
     app.automation_library
         .iter_mut()
         .find(|c| c.id == ramp)
         .unwrap()
         .points[1]
         .value = percent_of_bpm(150.0);
-    let after = app.song_map();
+    let after = app.played_map();
     assert_ne!(before, after);
     assert!((after.bpm_at(10.0) - 150.0).abs() < 1e-3);
     app.tempo_row.instances[0].placement.start_beat = 8.0;
-    assert_ne!(after, app.song_map());
+    assert_ne!(after, app.played_map());
 }
 
 #[test]
@@ -266,14 +266,14 @@ fn undo_and_redo_bring_the_row_back_and_leave_the_clock_tempo_alone() {
         app.tempo_row.height,
         crate::track_layout::TrackHeight::STANDARD
     );
-    assert!(app.song_map().is_flat());
+    assert!(app.played_map().is_flat());
     app.redo();
     assert_eq!(app.tempo_row.instances.len(), 1);
     assert_eq!(
         app.tempo_row.height.state,
         crate::track_layout::HeightState::Collapsed
     );
-    assert!(!app.song_map().is_flat());
+    assert!(!app.played_map().is_flat());
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn a_tempo_row_round_trips_through_the_project_file() {
             state: crate::track_layout::HeightState::Collapsed,
             expanded_multiple: None,
         };
-        let map = app.song_map();
+        let map = app.played_map();
         app.save_project_as(dir.0.clone()).expect("save");
 
         let mut reopened = new_app();
@@ -327,7 +327,7 @@ fn a_tempo_row_round_trips_through_the_project_file() {
             reopened.tempo_row.height.state,
             crate::track_layout::HeightState::Collapsed
         );
-        assert_eq!(reopened.song_map(), map);
+        assert_eq!(reopened.played_map(), map);
     });
 }
 
@@ -499,11 +499,11 @@ fn hiding_the_row_keeps_its_clips_playing() {
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     on_row(&mut app, ramp, 0.0);
     app.set_tempo_row_shown(true);
-    let map = app.song_map();
+    let map = app.played_map();
     app.set_tempo_row_shown(false);
     assert!(!app.tempo_row_shown());
-    assert!(!app.song_map().is_flat());
-    assert_eq!(app.song_map(), map);
+    assert!(!app.played_map().is_flat());
+    assert_eq!(app.played_map(), map);
 }
 
 #[test]
@@ -614,7 +614,7 @@ fn the_tempo_lfo_renders_at_the_start_tempo_and_two_frames_publish_the_same_map_
         app.refresh_generated_automation();
         app.refresh_tempo_row();
         let audio = app.audio.as_ref().unwrap();
-        audio.publish_map(app.song_map());
+        audio.publish_map(app.played_map());
         audio.map_generation()
     };
     let first = frame(&mut app);
@@ -638,10 +638,10 @@ fn a_rate_change_recompiles_the_tempo_map() {
     );
     let key = app.tempo_row_key(100.0);
     assert_eq!(key, app.tempo_row_key(100.0), "a frame without a change");
-    let before = app.song_map();
+    let before = app.played_map();
     set_rate(&mut app, id, LfoRate::Hz(3.0));
     assert_ne!(key, app.tempo_row_key(100.0));
-    assert_ne!(before, app.song_map());
+    assert_ne!(before, app.played_map());
 }
 
 #[test]
@@ -685,7 +685,7 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
         app.tempo_bpm = 110.0;
         let id = lfo_on_row(&mut app, 8.0);
         set_rate(&mut app, id, LfoRate::Hz(1.5));
-        let map = app.song_map();
+        let map = app.played_map();
         app.save_project_as(dir.0.clone()).expect("save");
 
         let mut reopened = new_app();
@@ -695,7 +695,7 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
         assert_eq!((clip.domain, clip.mode), ADJUSTMENT_CLIP);
         assert_eq!(clip.generator().unwrap().rate, LfoRate::Hz(1.5));
         assert_eq!(reopened.tempo_row.instances.len(), 1);
-        assert_eq!(reopened.song_map(), map);
+        assert_eq!(reopened.played_map(), map);
 
         // A tempo generator in any other mode is still refused, with its placements.
         let path = dir.0.join("project.json");

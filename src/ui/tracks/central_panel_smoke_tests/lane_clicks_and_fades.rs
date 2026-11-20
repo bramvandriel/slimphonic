@@ -420,7 +420,7 @@ fn sample_clip_box(app: &mut SlimphonicApp, ctx: &egui::Context) -> (egui::Rect,
     let lane = probe.rows[2].1;
     let view = view_of(app);
     let inst = &app.tracks[2].sample_instances[0];
-    let len = inst.length_beats(&app.sample_library, &app.song_map());
+    let len = inst.length_beats(&app.sample_library, &app.played_map());
     (
         lane,
         view.beat_to_x(lane, inst.start_beat),
@@ -549,7 +549,7 @@ fn dragging_the_lower_right_grip_stretches_and_is_one_undo_step() {
         };
         assert!(ratio > 1.0, "dragged out lengthens: {ratio}");
         assert_eq!(inst.start_beat, 1.0, "the start stays");
-        let after = inst.length_beats(&app.sample_library, &app.song_map());
+        let after = inst.length_beats(&app.sample_library, &app.played_map());
         assert!(after > before, "{after} vs {before}");
         assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
         app.undo();

@@ -33,24 +33,54 @@ pub(crate) struct RowClip {
 }
 
 impl SlimphonicApp {
-    /// The song's tempo map as the GUI reads and publishes it: the tempo row compiled around
-    /// the start tempo, a flat map at the clock's tempo while a MIDI clock drives it, and flat
-    /// when the row is empty. The compile is kept until its inputs change, so the many readers
-    /// of one frame share one cut.
-    pub(crate) fn song_map(&self) -> TempoMap {
-        self.compiled_song_map().0
+    /// The project's own tempo map: the tempo row compiled around the start tempo, flat when
+    /// the row is empty. What is saved, exported, frozen and hashed, whatever tempo is being
+    /// played; the compile is kept until its inputs change, so the many readers of one frame
+    /// share one cut.
+    pub(crate) fn project_map(&self) -> TempoMap {
+        self.compiled_project_map().0
     }
 
-    /// [`Self::song_map`], and whether the cut had to widen its tolerance for the segment limit.
-    fn compiled_song_map(&self) -> (TempoMap, bool) {
-        let start = self.tempo_bpm.max(1.0);
+    /// The map the engine plays and the playhead follows: the project's map, or while the
+    /// tempo comes from outside the flat outside tempo with the phase lock's trim. An export
+    /// or a Freeze render holds the engine, so it reads the project map for its length.
+    pub(crate) fn played_map(&self) -> TempoMap {
+        let rendering = self.audio.as_ref().is_some_and(|a| a.is_rendering());
+        if !self.tempo_row.clock_follow || rendering {
+            return self.project_map();
+        }
         // The phase lock's trim steers the played tempo, never the BPM the field shows.
         let trimmed =
             (f64::from(self.played_bpm().max(1.0)) * (1.0 + self.tempo_row.follow_trim)) as f32;
-        let follow = self.tempo_row.clock_follow.then_some(trimmed);
-        if follow.is_some() || self.tempo_row.instances.is_empty() {
+        tempo::compile(
+            &PlacedTempoRow::default(),
+            self.tempo_bpm.max(1.0),
+            Some(trimmed),
+        )
+        .map
+    }
+
+    /// Runs `begin` (a render's `begin_render` or `begin_track_render`) with the project map
+    /// the engine's published one: a render takes its tempo from there. While it runs,
+    /// `played_map` is the project map, so the per-frame publish keeps it; the frame after it
+    /// ends the played map goes out again. `None` without an engine.
+    pub(crate) fn begin_render_on_project_map<R>(
+        &mut self,
+        begin: impl FnOnce(&mut crate::audio::AudioEngine) -> R,
+    ) -> Option<R> {
+        let map = self.project_map();
+        let audio = self.audio.as_mut()?;
+        audio.publish_map(map);
+        Some(begin(audio))
+    }
+
+    /// [`Self::project_map`], and whether the cut had to widen its tolerance for the segment
+    /// limit.
+    fn compiled_project_map(&self) -> (TempoMap, bool) {
+        let start = self.tempo_bpm.max(1.0);
+        if self.tempo_row.instances.is_empty() {
             return (
-                tempo::compile(&PlacedTempoRow::default(), start, follow).map,
+                tempo::compile(&PlacedTempoRow::default(), start, None).map,
                 false,
             );
         }
@@ -95,7 +125,7 @@ impl SlimphonicApp {
         PlacedTempoRow::new(tempo_clips, adjustments)
     }
 
-    /// What `compiled_song_map` depends on, as one hash: the start tempo, every placement and
+    /// What `compiled_project_map` depends on, as one hash: the start tempo, every placement and
     /// the curve and length of each clip it names.
     fn tempo_row_key(&self, start: f32) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -144,7 +174,7 @@ impl SlimphonicApp {
             self.midi_clock_receiving(),
         )
         .editable;
-        let widened = self.compiled_song_map().1;
+        let widened = self.compiled_project_map().1;
         if widened && !self.tempo_row.widening_reported {
             self.status.warn(
                 "The tempo row has too many changes: the tempo curve is played coarser or cut short."

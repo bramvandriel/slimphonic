@@ -569,15 +569,15 @@ impl SlimphonicApp {
         let started = std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Could not create {}: {e}", dir.display()))
             .and_then(|()| {
-                self.audio
-                    .as_mut()
-                    .expect("checked above")
-                    .begin_track_render(
+                self.begin_render_on_project_map(|audio| {
+                    audio.begin_track_render(
                         taps.clone(),
                         end_beats,
                         audio::render_temp_dir(&dir),
                         prep.paced_by,
                     )
+                })
+                .expect("checked above")
             });
         match started {
             Ok(progress) => {
@@ -593,7 +593,7 @@ impl SlimphonicApp {
                     // After the plugins went offline: that switch is not an edit.
                     generation: self.change_key(),
                     end_beats,
-                    map: self.song_map(),
+                    map: self.project_map(),
                     meter_denominator: self.time_sig_den,
                     offline_plugins: true,
                     cancelling: false,
@@ -865,7 +865,7 @@ impl SlimphonicApp {
         let Some(rate) = self.audio.as_ref().map(|a| a.sample_rate) else {
             return;
         };
-        let map = self.song_map();
+        let map = self.played_map();
         let song = crate::tempo_map::SongClock::new(&map, rate as f64);
         for idx in 0..self.tracks.len() {
             let (id, handle) = (self.tracks[idx].id, self.tracks[idx].track.clone());
@@ -1306,7 +1306,7 @@ impl SlimphonicApp {
     /// What track `track_id`'s render at `tap` would hear, as hashes. Pure:
     /// it reads the session and changes nothing.
     pub(crate) fn freeze_digest(&self, track_id: u64, tap: TapPoint) -> FreezeDigest {
-        self.freeze_digest_on(&self.song_map(), track_id, tap)
+        self.freeze_digest_on(&self.project_map(), track_id, tap)
     }
 
     /// [`Self::freeze_digest`] on `map`, which a stale check compares by its whole shape.
@@ -2930,7 +2930,7 @@ mod tests {
     #[test]
     fn a_changed_tempo_map_changes_the_digest_and_names_the_tempo() {
         let r = rig();
-        let flat = r.app.song_map();
+        let flat = r.app.project_map();
         let ramp = crate::tempo_map::test_ramp_map();
         let on_flat = r.app.freeze_digest_on(&flat, r.id, TapPoint::Dry);
         assert_eq!(on_flat, r.app.freeze_digest(r.id, TapPoint::Dry));
@@ -3031,5 +3031,73 @@ mod tests {
         assert!(r.app.tracks[r.idx].is_frozen());
         r.play(10);
         assert!(r.played() > 0, "the file plays");
+    }
+
+    /// The app follows a 100 BPM clock: the tempo played is the clock's, the project's stays.
+    fn follow_a_100_bpm_clock(app: &mut SlimphonicApp) {
+        app.tempo_row.clock_follow = true;
+        app.tempo_row.external_bpm = Some(100.0);
+    }
+
+    #[test]
+    fn following_a_clock_and_its_trim_steps_leave_a_frozen_tracks_digest_alone() {
+        let mut r = frozen_rig(TapPoint::Dry);
+        let before = r.app.freeze_digest(r.id, TapPoint::Dry);
+        follow_a_100_bpm_clock(&mut r.app);
+        for trim in [0.0, 0.0021, 0.004, -0.003, 0.005] {
+            r.app.tempo_row.follow_trim = trim;
+            assert_eq!(r.app.freeze_digest(r.id, TapPoint::Dry), before, "{trim}");
+            assert!(!goes_stale(&mut r.app, r.id), "stale at trim {trim}");
+        }
+        r.app.tempo_row.clock_follow = false;
+        r.app.tempo_row.external_bpm = None;
+        assert_eq!(r.app.freeze_digest(r.id, TapPoint::Dry), before);
+    }
+
+    #[test]
+    fn a_freeze_while_following_renders_the_project_and_the_engine_returns_to_the_played_map() {
+        let mut r = rig();
+        follow_a_100_bpm_clock(&mut r.app);
+        let audio = r.app.audio.as_ref().unwrap();
+        audio.publish_map(r.app.played_map());
+        assert_eq!(audio.published_start_bpm(), 100.0);
+        let end_beats = f64::from(r.app.song_length_beats());
+        r.app.begin_freeze(&[r.id], TapPoint::Dry);
+        assert!(r.app.freeze.is_running(), "{:?}", r.app.status.text());
+        let audio = r.app.audio.as_ref().unwrap();
+        assert_eq!(audio.published_start_bpm(), 120.0, "the render's tempo");
+        assert_eq!(r.app.played_map().start_bpm, 120.0, "held for the render");
+        finish(&mut r.app);
+        let frozen = r.app.tracks[r.idx].frozen.as_ref().expect("frozen");
+        // 120 BPM: two beats a second.
+        assert!((frozen.song_end_secs - end_beats / 2.0).abs() < 1e-9);
+        assert!(
+            !goes_stale(&mut r.app, r.id),
+            "stale after a follower's freeze"
+        );
+        assert!((r.app.played_map().start_bpm - 100.0).abs() < 0.5);
+    }
+
+    /// FNV-1a: a hash that does not change with the toolchain.
+    fn fnv(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn in_internal_mode_the_project_map_is_the_played_map_and_a_freeze_is_bit_identical() {
+        let mut r = rig();
+        assert_eq!(r.app.project_map(), r.app.played_map());
+        r.freeze(TapPoint::Dry);
+        let files = r.frozen_files();
+        assert_eq!(files.len(), 1);
+        let bytes = std::fs::read(&files[0]).unwrap();
+        // Taken on the code before the two maps were told apart.
+        assert_eq!(
+            (bytes.len(), fnv(&bytes)),
+            (960_044, 2_279_684_120_802_790_349)
+        );
+        assert_eq!(r.app.project_map(), r.app.played_map());
     }
 }

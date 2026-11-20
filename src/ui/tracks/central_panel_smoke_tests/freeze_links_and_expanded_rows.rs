@@ -267,7 +267,7 @@ fn a_waveform_fills_its_untrimmed_clip_at_any_tempo() {
         );
         assert!(
             (app.tracks[track].sample_instances[0]
-                .length_beats(&app.sample_library, &app.song_map())
+                .length_beats(&app.sample_library, &app.played_map())
                 - beats)
                 .abs()
                 < 0.01

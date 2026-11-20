@@ -149,7 +149,7 @@ impl SlimphonicApp {
             self.click_ruler_at(0.0);
         }
         if plain && pressed(egui::Key::End) {
-            let end = self.song_length_beats();
+            let end = self.song_length_beats_on(&self.played_map());
             self.click_ruler_at(end);
         }
         if (ctrl && shift && !alt && pressed(egui::Key::R)) || (plain && pressed(egui::Key::F9)) {

@@ -955,7 +955,7 @@ impl SlimphonicApp {
         ExportContext {
             song_beats: self.song_length_beats(),
             loop_range: self.song_loop.range.map(|r| (r.start(), r.end())),
-            map: self.song_map(),
+            map: self.project_map(),
             bar_beats: self.bar_beats(),
             project_rate: self.audio.as_ref().map_or(48_000, |a| a.sample_rate),
             project_name: self.project_name.clone(),
@@ -2423,6 +2423,41 @@ mod tests {
             assert!(!audio.is_rendering());
             assert!(audio.has_stream());
             assert!(!app.playing);
+            std::fs::remove_dir_all(&out).ok();
+        });
+    }
+
+    /// A 120 BPM project exported while following a 100 BPM clock renders at its own tempo,
+    /// and the engine is back on the clock's tempo once the render ends.
+    #[test]
+    fn an_export_while_following_a_100_bpm_clock_renders_at_the_projects_120() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            app.tempo_row.clock_follow = true;
+            app.tempo_row.external_bpm = Some(100.0);
+            let beats = app.song_length_beats();
+            assert_eq!(app.export_context().song_beats, beats);
+            let out = temp_out("following");
+            start_with(&mut app, &out, &[Family::Wav]);
+            click_export(&ctx, &mut app);
+            pump(&ctx, &mut app);
+
+            let dlg = app.export_dialog.as_ref().unwrap();
+            let Stage::Done(report) = &dlg.stage else {
+                panic!("not done: {:?}", dlg.notice);
+            };
+            let written = report.result.as_ref().unwrap().files[0]
+                .result
+                .as_ref()
+                .unwrap();
+            assert_eq!(
+                written.frames,
+                (48_000.0 * 60.0 / 120.0 * f64::from(beats)) as u64
+            );
+            // What the next frame publishes is what the follower plays again.
+            assert!(!app.audio.as_ref().unwrap().is_rendering());
+            assert!((app.played_map().start_bpm - 100.0).abs() < 0.5);
             std::fs::remove_dir_all(&out).ok();
         });
     }

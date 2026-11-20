@@ -1282,7 +1282,7 @@ pub(crate) mod sample_clip_instance_tests {
         let clip = &app.tracks[idx].sample_instances[0];
         assert_eq!(clip.start_beat, 2.0);
         // 1 second at the default 120 BPM is exactly 2 beats.
-        let length = clip.length_beats(&app.sample_library, &app.song_map());
+        let length = clip.length_beats(&app.sample_library, &app.played_map());
         assert!(
             (length - 2.0).abs() < 0.01,
             "expected ~2 beats for a 1-second sample at 120 BPM, got {length}"
@@ -1425,7 +1425,7 @@ pub(crate) mod sample_clip_instance_tests {
             "position on the lane must be untouched"
         );
         assert_eq!(
-            inst.length_beats(&app.sample_library, &app.song_map()),
+            inst.length_beats(&app.sample_library, &app.played_map()),
             1.5,
             "the user's own resize must be untouched"
         );
@@ -2119,7 +2119,7 @@ pub(crate) mod wav_meta_tests {
             app.tracks[0]
                 .sample_instances
                 .iter()
-                .map(|i| i.length_beats(&app.sample_library, &app.song_map()))
+                .map(|i| i.length_beats(&app.sample_library, &app.played_map()))
                 .collect()
         };
         let before = beats(&app);

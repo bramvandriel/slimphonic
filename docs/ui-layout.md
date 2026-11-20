@@ -226,7 +226,7 @@ conversation, not ad hoc descriptions like "the left panel":
   Link later; Send keeps the row working) the row is drawn inactive (`TempoRowView::disabled`: the
   pane's grey over the lane, the name in the inactive text) and inert: no lane gestures, menu,
   drop or start-tempo drag; it still selects and steps its height. The name's hover says why
-  (`tempo_row::DISABLED_HOVER`). The map is already flat at the clock's tempo then (`song_map`).
+  (`tempo_row::DISABLED_HOVER`). The map is already flat at the clock's tempo then (`played_map`).
   Above the rows, the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a
   `RulerOutput` the pane applies after its row loop): a click sets the
   start position and moves the playhead there, snapped while Snap is on (Alt free; no drag-scrub);

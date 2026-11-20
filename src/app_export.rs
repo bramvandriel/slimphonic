@@ -217,10 +217,9 @@ impl SlimphonicApp {
             stems_through_master: dlg.choices.stems_through_master,
             paced_by,
         };
-        let started = match self.audio.as_mut() {
-            Some(audio) => audio.begin_render(job),
-            None => Err("There is no audio engine to render with.".to_string()),
-        };
+        let started = self
+            .begin_render_on_project_map(|audio| audio.begin_render(job))
+            .unwrap_or_else(|| Err("There is no audio engine to render with.".to_string()));
         match started {
             Ok(progress) => {
                 dlg.notice = restart_note;
@@ -447,7 +446,7 @@ impl SlimphonicApp {
         if self.audio.is_none() {
             return Err("There is no audio engine to record with.".to_string());
         }
-        let map = self.song_map();
+        let map = self.project_map();
         let tail = match choices.tail {
             crate::audio::TailMode::Cut => 0.0,
             crate::audio::TailMode::RingOut => PASS_RING_OUT_SECS,

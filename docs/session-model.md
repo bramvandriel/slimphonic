@@ -17,7 +17,7 @@ Paths are relative to `src/`.
 | `app_autosave.rs` | The autosave scheduler: `autosave_tick` (polled with the dirty check) asks `AutosaveState::due` and runs `save_project(tier)`; what blocks it; the take-start hook; a failure shown once. |
 | `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |
 | `app_automation/mode_tests.rs` | Test-only: a lane's clips published one entry per target and mode (only Absolute clips crossfade). |
-| `app_tempo_row.rs` | The tempo row in the session: `song_map()` (the row compiled around the start tempo, flat at the clock's tempo while a MIDI clock drives it, cached until an input changes), `placed_tempo_row`, `refresh_tempo_row` (clock flag, the segment-limit Status line), and the placement rule (`clip_fits`, `place_automation_instance`). |
+| `app_tempo_row.rs` | The tempo row in the session: `project_map()` (the row compiled around the start tempo, cached until an input changes) and `played_map()` (the project map, or flat at the clock's tempo while a MIDI clock drives it), `placed_tempo_row`, `refresh_tempo_row` (clock flag, the segment-limit Status line), and the placement rule (`clip_fits`, `place_automation_instance`). |
 | `app_tempo_menu.rs` | The tempo menu and the start-tempo triangle in the session: Tap (`tempo_tap.rs`, one undo step per run), `tempo_field_value` (stopped: without adjustments; playing: heard) and the start-tempo edits, which alone ask to restretch. |
 | `app_tempo_menu/tests.rs` | Test-only: the menu, Tap and the field through the real top bar. |
 | `app_tempo_row/tests.rs` | Test-only: the song map, the placement rule, undo, save and load and a bad file for the tempo row. |
@@ -100,6 +100,7 @@ Paths are relative to `src/`.
 | `app_project_io/bus_hardware_tests.rs` | Test-only: a Bus's hardware through the project file: the round trip, a vanished port, hardware on a non-Bus. |
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
 | `app_project_io/stale_reference_tests.rs` | Test-only: a saved project's references to missing or stale ids. |
+| `app_project_io/project_map_tests.rs` | Test-only: a save while following a clock writes the project's tempo into the `.mid` files. |
 | `app_project_io/atomic_write_tests.rs` | Test-only: a save never destroys the project it replaces: atomic writes, sweeps that spare foreign files, Save As into a non-empty folder, unchanged files not rewritten. |
 | `app_project_io/autosave_tests.rs` | Test-only: the Full and Model tiers through a real folder: no plugin asked, no media copied, state and parameter values on reload, the revision, a failure shown once. |
 | `app_project_io/save_cost_bench.rs` | Test-only: `bench_save_project_cost` (ignored): what a save costs on 8 synths, 100 clips and a 50 MB sample. |
@@ -445,7 +446,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   clamped at +-0.5 % with the integral frozen while clamped. Simulated (1 ms uniform arrival
   jitter): a clock 0.02 BPM fast is followed to under 1 ms after 10 s with the trim at
   +0.0166 % and a 0.004 % wobble; an initial 5 ms error is inside 1 ms in 2.9 s with 0.6 ms
-  overshoot. The trim multiplies the tempo of the follow map in `compiled_song_map`
+  overshoot. The trim multiplies the tempo of the played map in `played_map`
   (`tempo_row.follow_trim`, applied at most every 50 ms and only for a change over 2e-5);
   the BPM field never shows it. The lock compares phase within a beat, never absolute
   position: the error is `clock - heard` wrapped into (-0.5, +0.5] beats
@@ -462,10 +463,17 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   the frozen-track digest). `SlimphonicApp::played_bpm()` is the one reader of "the tempo
   heard now" (the outside tempo while following, `tempo_bpm` in Internal and Send): the BPM
   field's label, the offset's percent-of-a-sixteenth, the clock-lost Status line and the
-  tempo the instrument, effect and piano-roll panels are told; `compiled_song_map` plays it
+  tempo the instrument, effect and piano-roll panels are told; `played_map` plays it
   times `1 + follow_trim`. It stays through a lost clock and a stop (the song plays on at it)
-  and ends when the mode leaves Follow. Export, Freeze and the saved `.mid` files still read
-  the played map until the Link plan's U3 gives them the project's own.
+  and ends when the mode leaves Follow. Two maps: `project_map()` is the project's own tempo and Tempo Track
+  (what is saved in the `.mid` files, exported, frozen and hashed into a freeze's digest, and what
+  `song_length_beats()` measures sample clips on); `played_map()` is what the engine plays and
+  the playhead follows. They are the same map unless a clock is followed. An export or a Freeze
+  render holds the engine: `begin_render_on_project_map` publishes the project map just before
+  `begin_render`, and while `is_rendering` `played_map()` is the project map, so the per-frame
+  publish keeps it; the frame after the render the played map goes out again. The live transport
+  is stopped for a render. A frozen track plays its file at sample rate whatever the tempo, as in
+  Internal mode when the tempo changes (its start sample is recomputed, `refresh_frozen_audio`).
 - `app_follow.rs` — per-project, non-undoable view and transport choices from the
   Play button's right-click menu. Follow: *Page* eases the Tracks pane's scroll
   over 0.15 s so the playhead sits a third from the left when it leaves the view
@@ -775,7 +783,8 @@ inventing a third way to shape new state.
   `seconds_at(start_beat)`, its length, trim and fades are fixed in seconds at `bpm_at(start_beat)`
   (a `ToTempo` clip stretches by that ratio), and it is drawn to `beat_at(start + length)`
   (`TempoMap::drawn_len_beats`); there is no audio stretching on a ramp. The fade, trim and stretch drags put the edge on the pointer's beat through the map (`TempoMap::local_len_beats`, `secs_between`; `apply_resize_on_map`, `stretched_on_map`, `dragged_fade_secs_on_map`); a clip's `.mid` file carries the song's tempo changes from where the clip first sits (`midi_file::ClipTempo`, a ramp stepped within 0.5 BPM). Readers of song time
-  take the map (`SlimphonicApp::song_map()`): the Export dialog's length line, Freeze's crop and
+  take the map (`SlimphonicApp::project_map()` for what is rendered, hashed or saved,
+  `played_map()` for what plays now): the Export dialog's length line, Freeze's crop and
   digest (a changed map marks a freeze stale), a generated (LFO-macher) clip's render (cached per
   (tempo, length), rendered at `bpm_at(placement start)`) and Feel (milliseconds converted at
   the tempo where the note's pair starts). The song tempo, the tempo field, clock follow and the
@@ -1402,9 +1411,9 @@ drop, the drop below the tracks, click-to-place, paste (`clip_fits`,
 `automation::tempo::compile` cuts the row (evaluated in `f32` by `evaluate_tempo_row`) into
 segments within 0.05 BPM of the true tempo, at most 1024 (the tolerance doubles past that and the
 Status bar says so); a row that never leaves the start tempo compiles to the flat map exactly,
-so the time gate holds. `SlimphonicApp::song_map()` is that compile (cached by a fingerprint of
-its inputs), flat at the clock's tempo while a MIDI clock drives the tempo, and is what every
-GUI-side reader and the published map use. The row's clips never reach `resolve_automation_tracks`.
+so the time gate holds. `SlimphonicApp::project_map()` is that compile (cached by a fingerprint of
+its inputs); `played_map()` is it, or flat at the clock's tempo while a MIDI clock drives the tempo,
+and is what the lane drawing and the published map use. The row's clips never reach `resolve_automation_tracks`.
 
 ### Recording automation from a linked knob
 

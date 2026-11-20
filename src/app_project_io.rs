@@ -2340,7 +2340,7 @@ impl SlimphonicApp {
         let midi_dir = dir.join("midi");
         std::fs::create_dir_all(&midi_dir).map_err(|e| e.to_string())?;
 
-        let song_map = self.song_map();
+        let song_map = self.project_map();
         let mut midi_library_data = Vec::with_capacity(self.midi_library.len());
         // Every `.mid` this save writes, swept against disk below so a
         // renamed or deleted clip's file doesn't linger.
@@ -3154,3 +3154,6 @@ mod song_key_tests;
 
 #[cfg(test)]
 mod clip_mode_tests;
+
+#[cfg(test)]
+mod project_map_tests;

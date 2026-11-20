@@ -393,7 +393,7 @@ impl SlimphonicApp {
         let live = !self.takes.midi_takes.is_empty()
             || self.groovebox_play.is_some()
             || self.tracks.iter().any(|t| self.plays_song_pattern(t));
-        let (meter, map) = (self.time_sig(), self.song_map());
+        let (meter, map) = (self.time_sig(), self.played_map());
         let keys = (!live).then(|| self.placed_notes_keys(beats_per_bar, meter, &map));
         let mut by_destination = None;
         for (i, track) in self.tracks.iter().enumerate() {

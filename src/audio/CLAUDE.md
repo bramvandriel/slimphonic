@@ -147,7 +147,7 @@ graph" below):
   `/ tempo` and the like; a line that is not song time carries `// not song time: <why>`).
 - The tempo is not an atomic but the **tempo map** (`tempo_map.rs`), handed over like any
   other GUI-built value: the GUI compiles it (the tempo row's clips cut into segments, flat from the start tempo
-  without clips or while a MIDI clock drives it: `SlimphonicApp::song_map`) and publishes it on
+  without clips or while a MIDI clock drives it: `SlimphonicApp::played_map`; a render runs on `project_map`, published before `begin_render`) and publishes it on
   change (`AudioEngine::publish_map`, `publish_if_changed`, each offer a new `map_generation`); `mix_callback` calls `tempo_map.refresh()` and then makes the one
   `tempo_map.current()` of the whole engine (`time_audit.rs` checks it) before `begin_block`,
   so a block, its workers included, converts song time through one map. Readers get it as a
