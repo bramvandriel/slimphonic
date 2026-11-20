@@ -10,6 +10,7 @@ fn at(day: u32, hour: u32) -> Option<LocalTime> {
         day,
         hour,
         minute: 0,
+        second: 0,
     })
 }
 

@@ -804,17 +804,7 @@ fn a_row_started_ctrl_set_copy_keeps_the_selection_whatever_the_outcome() {
         box_both(&mut app, &ctx, track);
         if frozen {
             app.tracks[track].frozen = Some(crate::Frozen {
-                render: 1,
-                tap: crate::audio::TapPoint::Dry,
-                start_beat: 0.0,
-                frames: 1,
-                sample_rate: 48_000,
-                song_end_secs: 2.0,
-                meter_denominator: 4,
-                song_end_beats: 4.0,
-                stale: false,
-                stale_why: String::new(),
-                baseline: None,
+                ..crate::Frozen::stub()
             });
         }
         let probe = layout_at(&mut app, &ctx, 1200.0);

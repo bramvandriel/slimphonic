@@ -491,17 +491,7 @@ fn a_frozen_tracks_menu_offers_unfreeze_and_freeze_checks_the_song() {
         Some("Nothing to freeze: the song is empty.")
     );
     app.tracks[0].frozen = Some(crate::Frozen {
-        render: 1,
-        tap: crate::audio::TapPoint::Dry,
-        start_beat: 0.0,
-        frames: 1,
-        sample_rate: 48_000,
-        song_end_secs: 2.0,
-        meter_denominator: 4,
-        song_end_beats: 4.0,
-        stale: false,
-        stale_why: String::new(),
-        baseline: None,
+        ..crate::Frozen::stub()
     });
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let texts = right_click_texts(&mut app, &ctx, name_pos(&probe, 0));
@@ -512,17 +502,8 @@ fn a_frozen_tracks_menu_offers_unfreeze_and_freeze_checks_the_song() {
 
 pub(super) fn frozen_at(tap: crate::audio::TapPoint) -> crate::Frozen {
     crate::Frozen {
-        render: 1,
         tap,
-        start_beat: 0.0,
-        frames: 1,
-        sample_rate: 48_000,
-        song_end_secs: 2.0,
-        meter_denominator: 4,
-        song_end_beats: 4.0,
-        stale: false,
-        stale_why: String::new(),
-        baseline: None,
+        ..crate::Frozen::stub()
     }
 }
 

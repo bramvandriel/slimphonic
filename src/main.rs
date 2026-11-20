@@ -1024,6 +1024,26 @@ struct Frozen {
     baseline: Option<app_freeze::FreezeDigest>,
 }
 
+#[cfg(test)]
+impl Frozen {
+    /// A fresh Dry render of one frame for tests to adjust with `..Frozen::stub()`.
+    fn stub() -> Self {
+        Frozen {
+            render: 1,
+            tap: audio::TapPoint::Dry,
+            start_beat: 0.0,
+            frames: 1,
+            sample_rate: 48_000,
+            song_end_secs: 2.0,
+            meter_denominator: 4,
+            song_end_beats: 4.0,
+            stale: false,
+            stale_why: String::new(),
+            baseline: None,
+        }
+    }
+}
+
 struct Track {
     /// Stable identity independent of list position (editor windows are
     /// keyed on it), saved in the project.

@@ -252,17 +252,8 @@ fn a_key_on_a_plain_instrument_is_recorded_on_its_own_lane() {
 fn freeze(app: &mut SlimphonicApp, id: u64) {
     let track = app.tracks.iter_mut().find(|t| t.id == id).unwrap();
     track.frozen = Some(crate::Frozen {
-        render: 1,
-        tap: crate::audio::TapPoint::Dry,
-        start_beat: 0.0,
         frames: 96_000,
-        sample_rate: 48_000,
-        song_end_secs: 2.0,
-        meter_denominator: 4,
-        song_end_beats: 4.0,
-        stale: false,
-        stale_why: String::new(),
-        baseline: None,
+        ..crate::Frozen::stub()
     });
 }
 

@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-/// A moment on the local clock, to the minute.
+/// A moment on the local clock, to the second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LocalTime {
     pub year: i32,
@@ -11,6 +11,7 @@ pub(crate) struct LocalTime {
     pub day: u32,
     pub hour: u32,
     pub minute: u32,
+    pub second: u32,
 }
 
 /// Which of the process's output streams to move.
@@ -187,6 +188,8 @@ pub(crate) fn local_time(time: SystemTime) -> Option<LocalTime> {
         day: u32::try_from(tm.tm_mday).ok()?,
         hour: u32::try_from(tm.tm_hour).ok()?,
         minute: u32::try_from(tm.tm_min).ok()?,
+        // tm_sec reaches 60 on a leap second.
+        second: u32::try_from(tm.tm_sec).ok()?,
     })
 }
 
@@ -220,6 +223,7 @@ pub(crate) fn local_time(time: SystemTime) -> Option<LocalTime> {
         day: u32::from(local.wDay),
         hour: u32::from(local.wHour),
         minute: u32::from(local.wMinute),
+        second: u32::from(local.wSecond),
     })
 }
 
@@ -237,6 +241,6 @@ mod tests {
         let now = local_time(SystemTime::now()).expect("the OS knows the time");
         assert!(now.year >= 2026);
         assert!((1..=12).contains(&now.month) && (1..=31).contains(&now.day));
-        assert!(now.hour < 24 && now.minute < 60);
+        assert!(now.hour < 24 && now.minute < 60 && now.second < 61);
     }
 }

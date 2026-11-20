@@ -99,7 +99,7 @@ pub(crate) fn slow_save_line(tier: &str, took: Duration, files: u32, bytes: u64)
 /// Writes `line` to the log (stderr is the log in a GUI run), stamped with the local time.
 pub(crate) fn log(line: &str) {
     match crate::platform::stdout::local_time(std::time::SystemTime::now()) {
-        Some(t) => eprintln!("[{:02}:{:02}] {line}", t.hour, t.minute),
+        Some(t) => eprintln!("[{:02}:{:02}:{:02}] {line}", t.hour, t.minute, t.second),
         None => eprintln!("{line}"),
     }
 }

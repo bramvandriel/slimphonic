@@ -381,17 +381,8 @@ mod tests {
 
     fn frozen(tap: audio::TapPoint) -> crate::Frozen {
         crate::Frozen {
-            render: 1,
             tap,
-            start_beat: 0.0,
-            frames: 1,
-            sample_rate: 48_000,
-            song_end_secs: 2.0,
-            meter_denominator: 4,
-            song_end_beats: 4.0,
-            stale: false,
-            stale_why: String::new(),
-            baseline: None,
+            ..crate::Frozen::stub()
         }
     }
 

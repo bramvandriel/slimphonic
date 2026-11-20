@@ -2047,17 +2047,11 @@ mod tests {
         });
         r.app.freeze.cache.insert((r.id, 1), 48_000, buffer);
         r.app.tracks[r.idx].frozen = Some(Frozen {
-            render: 1,
-            tap: TapPoint::Dry,
             start_beat: 4.0,
             frames: 4800,
-            sample_rate: 48_000,
             song_end_secs: 4.0,
-            meter_denominator: 4,
             song_end_beats: 8.0,
-            stale: false,
-            stale_why: String::new(),
-            baseline: None,
+            ..Frozen::stub()
         });
         r.app.tempo_bpm = 120.0;
         r.app.refresh_frozen_audio();
@@ -2232,17 +2226,8 @@ mod tests {
 
     fn frozen_at(tap: TapPoint) -> Frozen {
         Frozen {
-            render: 1,
             tap,
-            start_beat: 0.0,
-            frames: 1,
-            sample_rate: 48_000,
-            song_end_secs: 2.0,
-            meter_denominator: 4,
-            song_end_beats: 4.0,
-            stale: false,
-            stale_why: String::new(),
-            baseline: None,
+            ..Frozen::stub()
         }
     }
 

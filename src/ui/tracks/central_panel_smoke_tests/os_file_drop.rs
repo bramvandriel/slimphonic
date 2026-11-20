@@ -184,17 +184,10 @@ fn a_dropped_wav_skips_a_frozen_selected_track_and_makes_a_new_one() {
     let mut app = app();
     let idx = app.add_track(InstrumentKind::Sample);
     app.tracks[idx].frozen = Some(crate::Frozen {
-        render: 1,
-        tap: crate::audio::TapPoint::Dry,
-        start_beat: 0.0,
         frames: 4800,
-        sample_rate: 48_000,
         song_end_secs: 4.0,
-        meter_denominator: 4,
         song_end_beats: 8.0,
-        stale: false,
-        stale_why: String::new(),
-        baseline: None,
+        ..crate::Frozen::stub()
     });
     app.focus_track(idx);
     drop_files(&mut app, &[&path]);
