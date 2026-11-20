@@ -96,6 +96,18 @@ impl UndoLanes {
         self.redo.clear();
     }
 
+    /// An app step of this window was undone or redone elsewhere (the main window): its newest
+    /// app entry moves over for the opposite step.
+    pub(crate) fn follow_app_step(&mut self, step: UndoStep) {
+        let (from, to) = match step {
+            UndoStep::Undo => (&mut self.undo, &mut self.redo),
+            UndoStep::Redo => (&mut self.redo, &mut self.undo),
+        };
+        if let Some(i) = from.iter().rposition(|l| *l == UndoLane::App) {
+            to.push(from.remove(i));
+        }
+    }
+
     pub(crate) fn can(&self, step: UndoStep) -> bool {
         match step {
             UndoStep::Undo => !self.undo.is_empty(),

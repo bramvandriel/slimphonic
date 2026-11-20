@@ -137,6 +137,9 @@ pub(crate) struct AppSnapshot {
     /// The step's number in the order steps were made (`UndoState::serial`); set when it is
     /// pushed onto the undo stack.
     serial: u64,
+    /// The track whose plugin window made this step (`record_window_step`); `None` for a step
+    /// from anywhere else. A window's Ctrl+Z takes only its own.
+    origin: Option<u64>,
     tracks: Vec<TrackSnap>,
     midi_library: Vec<midi_clip::MidiClip>,
     sample_library: Vec<SampleLibraryClip>,
@@ -470,6 +473,7 @@ impl SlimphonicApp {
         AppSnapshot {
             revision: 0,
             serial: 0,
+            origin: None,
             tracks: self
                 .tracks
                 .iter()
@@ -1094,9 +1098,7 @@ impl SlimphonicApp {
         let checkpoint = |app: &mut Self| {
             app.push_app_undo();
             app.stash_outgoing_instrument_state(idx);
-            app.tracks[idx]
-                .window_lanes
-                .record(crate::edit_history::UndoLane::App);
+            app.record_window_step(idx);
         };
         // A Sampler takes every table `SliceTable` writes.
         self.gesture_step(gesture, checkpoint, |app| {
@@ -1504,29 +1506,41 @@ impl SlimphonicApp {
             return;
         }
         match step {
-            crate::edit_history::UndoStep::Undo => self.undo(),
-            crate::edit_history::UndoStep::Redo => self.redo(),
-        }
+            crate::edit_history::UndoStep::Undo => self.undo_step(),
+            crate::edit_history::UndoStep::Redo => self.redo_step(),
+        };
     }
 
-    /// Whether the step `step` would take belongs to track `track_id`'s plugin window: it
-    /// changes the track's Groovebox pattern or carries its instrument's whole state (a slice
-    /// table edit, a Groovebox row that emptied its pad).
+    /// Whether the step `step` would take was made by track `track_id`'s plugin window.
     fn top_step_is_the_windows(&self, track_id: u64, step: crate::edit_history::UndoStep) -> bool {
         let stack = match step {
             crate::edit_history::UndoStep::Undo => &self.undo.undo_stack,
             crate::edit_history::UndoStep::Redo => &self.undo.redo_stack,
         };
-        let Some(top) = stack.last() else {
-            return false;
-        };
-        let current = self.tracks.iter().find(|t| t.id == track_id);
-        let saved = top.tracks.iter().find(|t| t.id == track_id);
-        match (current, saved) {
-            (Some(current), Some(saved)) => {
-                current.groovebox != saved.groovebox || saved.instrument_state.is_some()
-            }
-            _ => false,
+        stack.last().is_some_and(|top| top.origin == Some(track_id))
+    }
+
+    /// Marks the step just pushed as made by track `idx`'s plugin window and gives it its place
+    /// in the window's undo order, so the window's Ctrl+Z finds it and no other window's does.
+    pub(crate) fn record_window_step(&mut self, idx: usize) {
+        let id = self.tracks[idx].id;
+        if let Some(top) = self.undo.undo_stack.last_mut() {
+            top.origin = Some(id);
+        }
+        self.tracks[idx]
+            .window_lanes
+            .record(crate::edit_history::UndoLane::App);
+    }
+
+    /// The window lanes follow a main-window undo or redo of a window's step, so the window's
+    /// next Ctrl+Z goes to what is really its newest edit.
+    fn window_step_taken_elsewhere(
+        &mut self,
+        origin: Option<u64>,
+        step: crate::edit_history::UndoStep,
+    ) {
+        if let Some(track) = origin.and_then(|id| self.tracks.iter_mut().find(|t| t.id == id)) {
+            track.window_lanes.follow_app_step(step);
         }
     }
 
@@ -1576,14 +1590,27 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn undo(&mut self) {
+        let origin = self.undo_step();
+        self.window_step_taken_elsewhere(origin, crate::edit_history::UndoStep::Undo);
+    }
+
+    pub(crate) fn redo(&mut self) {
+        let origin = self.redo_step();
+        self.window_step_taken_elsewhere(origin, crate::edit_history::UndoStep::Redo);
+    }
+
+    /// Undoes the newest step; the track whose window made it, if one did.
+    fn undo_step(&mut self) -> Option<u64> {
         self.commit_param_gesture();
         if let Some(snapshot) = self.undo.undo_stack.pop() {
             let mut current = self.snapshot_tracks();
+            current.origin = snapshot.origin;
+            let origin = snapshot.origin;
             if !self.move_on_disk(&snapshot, &mut current) {
                 // The state stays as it is, and every older step names files that
                 // stand differently now.
                 self.undo.undo_stack.clear();
-                return;
+                return None;
             }
             // Before the restore, which may report a problem of its own.
             self.status.info("Undo");
@@ -1593,16 +1620,21 @@ impl SlimphonicApp {
             crate::edit_history::note_edit();
             self.undo.redo_stack.push(current);
             self.pending_track_removal.clear();
+            return origin;
         }
+        None
     }
 
-    pub(crate) fn redo(&mut self) {
+    /// Redoes the newest undone step; the track whose window made it, if one did.
+    fn redo_step(&mut self) -> Option<u64> {
         self.commit_param_gesture();
         if let Some(snapshot) = self.undo.redo_stack.pop() {
             let mut current = self.snapshot_tracks();
+            current.origin = snapshot.origin;
+            let origin = snapshot.origin;
             if !self.move_on_disk(&snapshot, &mut current) {
                 self.undo.redo_stack.clear();
-                return;
+                return None;
             }
             self.status.info("Redo");
             self.restore_snapshot(snapshot, &mut current);
@@ -1611,7 +1643,9 @@ impl SlimphonicApp {
             crate::edit_history::note_edit();
             self.push_numbered(current);
             self.pending_track_removal.clear();
+            return origin;
         }
+        None
     }
 
     /// Marks the current state as the last saved one (after a save, or a

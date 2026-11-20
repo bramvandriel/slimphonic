@@ -6,7 +6,6 @@
 //! brings the sample back.
 
 use crate::edit_history::GestureEdge;
-use crate::edit_history::UndoLane;
 use crate::midi_generator::groovebox::Groovebox;
 use crate::{SlimphonicApp, Track};
 
@@ -49,7 +48,7 @@ impl SlimphonicApp {
         }
         let checkpoint = |app: &mut Self| {
             app.push_app_undo();
-            app.tracks[idx].window_lanes.record(UndoLane::App);
+            app.record_window_step(idx);
         };
         self.gesture_step(gesture, checkpoint, |app| {
             app.tracks[idx].groovebox = Some(groovebox)
@@ -214,7 +213,7 @@ impl SlimphonicApp {
         self.push_app_undo();
         self.stash_outgoing_instrument_state(idx);
         self.tracks[idx].groovebox = Some(init);
-        self.tracks[idx].window_lanes.record(UndoLane::App);
+        self.record_window_step(idx);
         self.tracks[idx].track.with_clap_main_thread(|main| {
             for pad in 0..crate::midi_generator::groovebox::MAX_ROWS {
                 main.clear_drum_pad(pad as u32);
@@ -238,7 +237,7 @@ impl SlimphonicApp {
         self.push_app_undo();
         self.stash_outgoing_instrument_state(idx);
         self.tracks[idx].groovebox = Some(groovebox);
-        self.tracks[idx].window_lanes.record(UndoLane::App);
+        self.record_window_step(idx);
         self.tracks[idx]
             .track
             .with_clap_main_thread(|main| main.clear_drum_pad(pad as u32));
@@ -248,7 +247,7 @@ impl SlimphonicApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit_history::UndoStep;
+    use crate::edit_history::{UndoLane, UndoStep};
     use std::path::PathBuf;
 
     fn drumkit() -> PathBuf {
@@ -494,6 +493,42 @@ mod tests {
             .status
             .text()
             .is_some_and(|m| m.contains("outside this window")));
+    }
+
+    #[test]
+    fn a_main_window_undo_of_a_pattern_edit_leaves_the_windows_next_ctrl_z_on_its_knob() {
+        let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
+        let id = app.tracks[idx].id;
+        app.tracks[idx].window_lanes.record(UndoLane::Params);
+        let mut g = app.tracks[idx].groovebox.clone().unwrap();
+        g.pattern_mut().rows[0].steps[0] = 100;
+        app.apply_groovebox_edit(id, g, GestureEdge::Instant);
+        app.undo();
+        assert_eq!(
+            app.tracks[idx].window_lanes.take(UndoStep::Undo),
+            Some(UndoLane::Params),
+            "the pattern step is gone: the window's newest edit is its knob"
+        );
+    }
+
+    #[test]
+    fn a_main_window_instrument_swap_is_not_the_windows_step() {
+        let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
+        let id = app.tracks[idx].id;
+        let mut g = app.tracks[idx].groovebox.clone().unwrap();
+        g.pattern_mut().rows[0].steps[0] = 100;
+        app.apply_groovebox_edit(id, g, GestureEdge::Instant);
+        app.change_instrument_to_clap_plugin(
+            idx,
+            &drumkit(),
+            crate::BUNDLED_DRUMKIT_ID,
+            "Slim Drum Kit",
+        );
+        app.step_window_app_undo(id, UndoStep::Undo);
+        assert!(
+            app.tracks[idx].groovebox.is_none(),
+            "the window's Ctrl+Z left the newer swap alone"
+        );
     }
 
     #[test]
