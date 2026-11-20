@@ -33,6 +33,8 @@ shared run loop and fd waker are described with CLAP in
 | `vst3_host/param_info.rs` | How a VST3 parameter is presented: `control_meta`, `UnitNames`, and value text both ways from the controller. |
 | `vst3_host/param_presentation_tests.rs` | Test-only: step counts, lists, units, program changes, value text and the slot's Bypass against the fake plugin. |
 | `vst3_host/plugin_core.rs` | `Vst3Core`, the instance both halves share, its saved state (`Vst3SavedState`) and the audio-role `setProcessing`. |
+| `vst3_host/preset_file.rs` | A `.vstpreset` file read as untrusted input (`read_preset_file`): header, chunk list, the `Comp` and `Cont` chunks as a `Vst3SavedState`, the class id it was made for; capped at 128 MiB, every offset checked, every refusal a short reason. |
+| `vst3_host/preset_file_tests.rs` | Test-only: the reader on hand-built valid and hostile files (truncated, overflowing, negative, huge counts, noise); `vstpreset` builds one. |
 | `vst3_host/process_objects.rs` | The host objects `process()` gets: parameter changes, the input event list and a MIDI effect's output one (`NoteOutListObj`), the note mapping both ways (`QueuedNote`), the in-memory state stream, the `ProcessContext`. |
 | `vst3_host/restart.rs` | `restartComponent`, every flag, on the shared suspend handshake (`Vst3RestartHandoff`, `CycleResult`). |
 | `vst3_host/restart_tests.rs` | Test-only: `restartComponent` against the fake plugin, with no stream and through the engine; live against Surge XT. |
