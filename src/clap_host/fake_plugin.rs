@@ -1323,7 +1323,7 @@ impl FakeFactory {
             create_and_activate(
                 library.lib.clone(),
                 &self.factory,
-                PresetDiscovery::new(self.discovery_factory()),
+                PresetDiscovery::with_factory(self.discovery_factory()),
                 c"com.slimphonic.fake",
                 name,
                 48_000,

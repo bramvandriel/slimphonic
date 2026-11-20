@@ -98,33 +98,34 @@ fn a_plugin_of_no_host_format_has_no_gui_and_default_facts() {
     assert!(!facts.has_sidechain_port && !facts.has_note_port && !facts.loads_files);
 }
 
-/// What a plugin's preset providers declare reaches the facts of an effect and of an
-/// instrument, lowercase and without the dot; a plugin with no factory declares none.
+/// Loading a plugin runs no preset-discovery provider: the first file dropped creates one to
+/// read the declarations and one to check the file, the second only the check.
 #[test]
-fn the_facts_carry_the_file_types_the_plugin_declares() {
-    let declaring = || {
-        let state = Arc::new(FakeState::default());
-        *state.discovery.lock_ignore_poison() =
-            Some(crate::clap_host::fake_plugin::FakeDiscovery {
-                types: vec![
-                    (None, Some("FXP".to_string())),
-                    (None, Some(".h2p".to_string())),
-                    (None, Some("fxp".to_string())),
-                    (None, None),
-                ],
-            });
-        state
-    };
-    let (mut effect, _) = crate::clap_host::fake_plugin::fake_effect(declaring(), "Fake");
-    assert_eq!(
-        detach_effect(&mut effect).1.preset_file_types,
-        ["fxp", "h2p"]
-    );
-    let (mut synth, _) = fake_instrument(declaring(), "Fake Synth", BLOCK);
-    assert_eq!(
-        detach_instrument(&mut synth).1.preset_file_types,
-        ["fxp", "h2p"]
-    );
-    let (mut plain, _) = fake_instrument(Arc::new(FakeState::default()), "Fake Synth", BLOCK);
-    assert!(detach_instrument(&mut plain).1.preset_file_types.is_empty());
+fn loading_a_plugin_creates_no_discovery_provider_until_a_file_is_dropped() {
+    use crate::clap_host::fake_plugin::{FakeDiscovery, FAKE_PRESET};
+    let state = Arc::new(FakeState::default());
+    state
+        .answers
+        .lock_ignore_poison()
+        .push(c"clap.preset-load/2");
+    *state.discovery.lock_ignore_poison() = Some(FakeDiscovery {
+        types: vec![(None, Some("fxp".to_string()))],
+    });
+    let (mut effect, _) = crate::clap_host::fake_plugin::fake_effect(state.clone(), "Fake");
+    let (gui, facts) = detach_effect(&mut effect);
+    let mut gui = gui.expect("a main-thread half");
+    assert!(facts.loads_files);
+    let creates = || state.discovery_creates.load(Ordering::Relaxed);
+    assert_eq!(creates(), 0, "nothing at load");
+    let dir =
+        std::env::temp_dir().join(format!("slimphonic_lazy_discovery_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.fxp"), dir.join("b.fxp"));
+    std::fs::write(&a, FAKE_PRESET).unwrap();
+    std::fs::write(&b, FAKE_PRESET).unwrap();
+    gui.load_file(&a);
+    assert_eq!(creates(), 2, "declarations, then the check");
+    gui.load_file(&b);
+    assert_eq!(creates(), 3, "the declarations are not read again");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -96,11 +96,11 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   concrete plugin type: `Instantiated::native_gui` (its main-thread
   half) and `Instantiated::facts` (`PluginFacts`: readouts, sidechain and
   note port, file loading (`loads_files`: `clap.preset-load`, reached by a file dropped on the
-  plugin's window through `NativeGui::loads_files`/`load_file` and `plugin_file_drop`, and
-  `preset_file_types`, the extensions the plugin's CLAP preset discovery declares; a file is
-  offered only when a provider declares its extension and names this plugin in the file, else
-  `FileLoad::NotOffered` with the reason: `clap_host/preset_discovery.rs`; our VST3 host reads
-  no `.vstpreset`), context menu), taken by `detach_effect`/
+  plugin's window through `NativeGui::loads_files`/`load_file` and `plugin_file_drop`; a file is
+  offered only when a provider of the plugin's CLAP preset discovery declares its extension and
+  names this plugin in the file, else `FileLoad::NotOffered` with the reason; the factory is
+  looked up and a provider first run at the first drop, never at load:
+  `clap_host/preset_discovery.rs`; our VST3 host reads no `.vstpreset`), context menu), taken by `detach_effect`/
   `detach_instrument` where the format is known; `EffectSlot::from_parts`
   and `TrackHandle::install_instrument` take them, and nothing above
   `plugin_source.rs` downcasts a plugin (`EffectSlot::new`/

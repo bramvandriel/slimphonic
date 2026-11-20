@@ -644,11 +644,6 @@ impl ClapInstrument {
         self.core.preset_load_ext.is_some()
     }
 
-    /// The file extensions the plugin's preset providers declare (`PluginFacts::preset_file_types`).
-    pub fn preset_file_types(&self) -> Vec<String> {
-        self.core.preset_file_types()
-    }
-
     /// The GUI's lock-free view of this instance's Sampler playhead.
     pub fn readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
         self.readouts.clone()

@@ -143,7 +143,7 @@ fn audio_on_the_sampler_s_window_loads_as_its_sample() {
 /// What the installed CLAP plugins make of a dropped file, for the record: each plugin in
 /// `~/.clap`, `/usr/lib/clap` and `/usr/local/lib/clap` listed through the probe child and
 /// loaded in a host child (a crash takes only the child), with whether it answers
-/// `clap.preset-load` and the file extensions its preset providers declare; then the file at `SLIMPHONIC_DROP_PROBE_FILE`, when set, handed to
+/// `clap.preset-load` and what it says it opens (the answer for a file of no kind); then the file at `SLIMPHONIC_DROP_PROBE_FILE`, when set, handed to
 /// every plugin that does. Run once by hand:
 /// `SLIMPHONIC_DROP_PROBE_FILE=<file> cargo test installed_clap_plugins_and_dropped_files --
 /// --ignored --nocapture --test-threads=1`.
@@ -203,21 +203,20 @@ fn installed_clap_plugins_and_dropped_files() {
                 };
                 match loaded {
                     Ok((facts, gui)) => {
-                        let types = if facts.preset_file_types.is_empty() {
-                            "no preset-discovery factory (or no extension declared)".to_string()
-                        } else {
-                            format!("opens .{}", facts.preset_file_types.join(", ."))
-                        };
-                        // The gated answer: the plugin is offered the file only when it
-                        // declares it.
-                        let answer = match (&file, facts.loads_files, gui) {
-                            (Some(file), true, Some(mut gui)) => {
-                                format!("\t{:?}", gui.load_file(file))
-                            }
-                            _ => String::new(),
+                        // The gated answer, in the child: a file named for no kind shows what
+                        // the plugin says it opens; the real file is offered only when the
+                        // plugin declares it.
+                        let (kinds, answer) = match gui {
+                            Some(mut gui) if facts.loads_files => (
+                                format!("\t{:?}", gui.load_file(Path::new("probe.__none__"))),
+                                file.as_ref()
+                                    .map(|f| format!("\t{:?}", gui.load_file(f)))
+                                    .unwrap_or_default(),
+                            ),
+                            _ => (String::new(), String::new()),
                         };
                         eprintln!(
-                            "[drop-probe] {}\t{:?}\tpreset-load: {}\t{types}{answer}",
+                            "[drop-probe] {}\t{:?}\tpreset-load: {}{kinds}{answer}",
                             plugin.name, plugin.kind, facts.loads_files
                         );
                     }

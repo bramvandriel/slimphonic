@@ -120,9 +120,6 @@ pub(crate) struct PluginFacts {
     pub has_note_port: bool,
     /// The plugin can be handed a file dropped on its window (`NativeGui::loads_files`).
     pub loads_files: bool,
-    /// The file extensions it declares it opens (CLAP preset discovery), lowercase, without
-    /// the dot; empty when it declares none or has no factory.
-    pub preset_file_types: Vec<String>,
     pub context_menu_supported: bool,
     /// The latency known at load, for a plugin whose main-thread half is not here to ask (a
     /// sandboxed one); a main-thread half's own answer wins.
@@ -141,7 +138,6 @@ pub(crate) fn detach_effect(
             has_sidechain_port: clap.has_sidechain_port(),
             has_note_port: clap.has_note_port(),
             loads_files: clap.loads_files(),
-            preset_file_types: clap.preset_file_types(),
             context_menu_supported: clap.context_menu_supported(),
             ..Default::default()
         };
@@ -170,7 +166,6 @@ pub(crate) fn detach_instrument(
         let facts = PluginFacts {
             readouts: clap.readouts(),
             loads_files: clap.loads_files(),
-            preset_file_types: clap.preset_file_types(),
             ..Default::default()
         };
         (native_gui, facts)

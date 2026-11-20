@@ -382,7 +382,6 @@ fn instantiate(
     Ok(Loaded {
         controls: specs,
         loads_files: loaded.facts.loads_files,
-        preset_file_types: loaded.facts.preset_file_types.clone(),
         state_refused: loaded.state_refused,
         state: start_state,
         init_state,

@@ -15,8 +15,8 @@ pub(super) struct ClapLibrary {
     pub(super) entry: *const ClapPluginEntry,
     /// `get_factory(CLAP_PLUGIN_FACTORY_ID)`; null when the file has none.
     pub(super) factory: *const ClapPluginFactory,
-    /// The preset-discovery factory under either id; `None` when the file has none.
-    pub(super) preset_discovery: Option<Arc<PresetDiscovery>>,
+    /// Its preset-discovery factory, looked up at the first drop (`preset_discovery.rs`).
+    pub(super) preset_discovery: Arc<PresetDiscovery>,
 }
 
 // The entry and factory are process-wide objects of a library that is
@@ -83,20 +83,12 @@ pub(super) fn open_library(path: &std::path::Path) -> Result<Arc<ClapLibrary>, O
         }
         let factory = ((*entry).get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char)
             as *const ClapPluginFactory;
-        let discovery = |id: &[u8]| {
-            ((*entry).get_factory)(id.as_ptr() as *const c_char)
-                as *const ClapPresetDiscoveryFactory
-        };
-        let mut discovery_factory = discovery(CLAP_PRESET_DISCOVERY_FACTORY_ID);
-        if discovery_factory.is_null() {
-            discovery_factory = discovery(CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT);
-        }
         Ok(Arc::new(ClapLibrary {
             lib,
             #[cfg(test)]
             entry,
             factory,
-            preset_discovery: PresetDiscovery::new(discovery_factory),
+            preset_discovery: PresetDiscovery::lazy(entry),
         }))
     })
 }

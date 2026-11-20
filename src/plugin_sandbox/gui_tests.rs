@@ -51,6 +51,8 @@ pub(crate) struct FakeGuiSeen {
     scales: Vec<f64>,
     /// The X11 window `set_parent` was last given.
     parent: u64,
+    /// Preset-discovery providers created in the child so far.
+    discovery_creates: usize,
 }
 
 /// In the child: the fake with an embeddable, resizable window, for `source` at
@@ -101,6 +103,7 @@ pub(super) fn fake_gui(act: FakeGuiAct) -> FakeGuiSeen {
         sizes: std::mem::take(&mut *state.gui_size_calls.lock_ignore_poison()),
         scales: std::mem::take(&mut *state.gui_scales.lock_ignore_poison()),
         parent: state.gui_parent.load(Ordering::Relaxed),
+        discovery_creates: state.discovery_creates.load(Ordering::Relaxed),
     }
 }
 
@@ -427,17 +430,35 @@ impl Drop for TempDir {
     }
 }
 
+/// Loading a plugin in its child runs no preset-discovery provider; the first file dropped
+/// creates one for the declarations and one for the check, the second only the check.
+#[test]
+fn a_sandboxed_plugin_runs_no_discovery_provider_until_a_file_is_dropped() {
+    let dir = TempDir::new("lazy");
+    let mut loaded = sandboxed_fake();
+    let gui = loaded
+        .native_gui
+        .as_deref_mut()
+        .expect("a main-thread half");
+    let creates =
+        |gui: &mut dyn NativeGui| ask_fake(sandboxed(gui), FakeGuiAct::Nothing).discovery_creates;
+    assert_eq!(creates(gui), 0, "nothing at load");
+    gui.load_file(&dir.file("a.fxp", FAKE_PRESET));
+    assert_eq!(creates(gui), 2);
+    gui.load_file(&dir.file("b.fxp", FAKE_PRESET));
+    assert_eq!(creates(gui), 3, "the declarations are read once");
+}
+
 /// A file dropped on a sandboxed plugin's window is checked against the plugin's preset
 /// discovery in the child and reaches the plugin there (`Request::LoadFile`); the answer comes
 /// back, a file that is not its own is not offered, and a load is undone through the state the
-/// window kept, as in-process. The facts carry the declared file types.
+/// window kept, as in-process.
 #[test]
 fn a_file_handed_to_a_sandboxed_plugin_is_gated_and_loaded_in_the_child_and_its_answer_returns() {
     use crate::plugin_gui::FileLoad;
     let dir = TempDir::new("gate");
     let mut loaded = sandboxed_fake();
     assert!(loaded.facts.loads_files);
-    assert_eq!(loaded.facts.preset_file_types, ["fxp"]);
     let gui = loaded
         .native_gui
         .as_deref_mut()

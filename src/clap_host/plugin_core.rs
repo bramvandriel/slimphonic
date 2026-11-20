@@ -177,7 +177,7 @@ pub(crate) struct ClapPluginCore {
     pub(super) preset_load_ext: Option<*const ClapPluginPresetLoad>,
     /// The library's preset-discovery factory: which files this plugin opens, and whether one
     /// is for it (`preset_discovery.rs`). `None` when the library has none.
-    pub(super) preset_discovery: Option<Arc<PresetDiscovery>>,
+    pub(super) preset_discovery: Arc<PresetDiscovery>,
     /// The plugin's CLAP id, as a preset names it.
     pub(super) plugin_id: String,
     /// `clap.note-name` (the Drum Kit names its pads).
@@ -642,14 +642,6 @@ impl ClapPluginCore {
         }
     }
 
-    /// The extensions this plugin's preset providers declare (none without a factory).
-    pub(super) fn preset_file_types(&self) -> Vec<String> {
-        self.preset_discovery
-            .as_ref()
-            .map(|d| d.extensions())
-            .unwrap_or_default()
-    }
-
     /// Loads the preset file at `path` (the only location kind this host
     /// supports), the preset `load_key` names inside it when the plugin gave one.
     /// Returns whether the call was accepted; the result
@@ -792,7 +784,7 @@ pub(super) unsafe fn load_and_activate(
 pub(super) unsafe fn create_and_activate(
     lib: Arc<LeakedLibrary>,
     factory_ptr: *const ClapPluginFactory,
-    preset_discovery: Option<Arc<PresetDiscovery>>,
+    preset_discovery: Arc<PresetDiscovery>,
     plugin_id_c: &CStr,
     name: &str,
     sample_rate: u32,

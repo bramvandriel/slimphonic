@@ -387,11 +387,6 @@ impl ClapEffect {
         self.core.preset_load_ext.is_some()
     }
 
-    /// The file extensions the plugin's preset providers declare (`PluginFacts::preset_file_types`).
-    pub fn preset_file_types(&self) -> Vec<String> {
-        self.core.preset_file_types()
-    }
-
     /// See `ClapPluginCore::inject_param_value_for_test`.
     #[cfg(test)]
     pub fn inject_param_value_for_test(&mut self, index: usize, value: f32) {

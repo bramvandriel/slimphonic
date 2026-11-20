@@ -51,33 +51,74 @@ pub(crate) struct PresetMatch {
     pub load_key: Option<String>,
 }
 
-/// A plugin's preset-discovery factory with its declarations read once. Shared by every
-/// instance of the library.
+/// A plugin's preset-discovery factory, looked up and its declarations read only when first
+/// asked (the first file dropped on the plugin's window): loading a plugin runs no provider,
+/// and a library without the factory costs nothing. Shared by every instance of the library.
 pub(crate) struct PresetDiscovery {
-    factory: *const ClapPresetDiscoveryFactory,
+    /// The library's entry, asked for the factory; null when the factory was given.
+    entry: *const ClapPluginEntry,
+    factory: OnceLock<FactoryPtr>,
     types: OnceLock<Vec<PresetFileType>>,
 }
 
-// The factory belongs to a library that is never unloaded, and the header makes its methods
-// thread-safe; a provider is only ever touched inside one call.
+struct FactoryPtr(*const ClapPresetDiscoveryFactory);
+
+// The entry and factory belong to a library that is never unloaded, and the header makes the
+// factory's methods thread-safe; a provider is only ever touched inside one call.
 unsafe impl Send for PresetDiscovery {}
 unsafe impl Sync for PresetDiscovery {}
+unsafe impl Send for FactoryPtr {}
+unsafe impl Sync for FactoryPtr {}
 
 impl PresetDiscovery {
-    /// `None` for a library without the factory.
-    pub(super) fn new(factory: *const ClapPresetDiscoveryFactory) -> Option<Arc<Self>> {
-        (!factory.is_null()).then(|| {
-            Arc::new(Self {
-                factory,
-                types: OnceLock::new(),
-            })
+    /// For a library whose entry is initialized: the factory is asked for at first use.
+    pub(super) fn lazy(entry: *const ClapPluginEntry) -> Arc<Self> {
+        Arc::new(Self {
+            entry,
+            factory: OnceLock::new(),
+            types: OnceLock::new(),
         })
+    }
+
+    /// For a factory already in hand (null: the plugin has none).
+    #[cfg(test)]
+    pub(super) fn with_factory(factory: *const ClapPresetDiscoveryFactory) -> Arc<Self> {
+        let this = Self::lazy(std::ptr::null());
+        let _ = this.factory.set(FactoryPtr(factory));
+        this
+    }
+
+    /// The factory under either id, `get_factory` being a pointer lookup by the spec; null
+    /// when the plugin has none.
+    fn factory(&self) -> *const ClapPresetDiscoveryFactory {
+        self.factory
+            .get_or_init(|| {
+                if self.entry.is_null() {
+                    return FactoryPtr(std::ptr::null());
+                }
+                let _entry = crate::plugin_library::lock_module_entry();
+                let ask = |id: &[u8]| unsafe {
+                    ((*self.entry).get_factory)(id.as_ptr() as *const c_char)
+                        as *const ClapPresetDiscoveryFactory
+                };
+                let mut found = ask(CLAP_PRESET_DISCOVERY_FACTORY_ID);
+                if found.is_null() {
+                    found = ask(CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT);
+                }
+                FactoryPtr(found)
+            })
+            .0
+    }
+
+    /// Whether the plugin has a preset-discovery factory.
+    pub(crate) fn exists(&self) -> bool {
+        !self.factory().is_null()
     }
 
     /// Every declared file type, asked of the plugin the first time only.
     pub(crate) fn file_types(&self) -> &[PresetFileType] {
         self.types
-            .get_or_init(|| unsafe { declared_file_types(self.factory) })
+            .get_or_init(|| unsafe { declared_file_types(self.factory()) })
     }
 
     /// The distinct extensions the plugin declared, lowercase, wildcards left out.
@@ -98,7 +139,7 @@ impl PresetDiscovery {
         path: &std::path::Path,
         plugin_id: &str,
     ) -> Result<Option<PresetMatch>, String> {
-        unsafe { find_presets(self.factory, self.file_types(), path, plugin_id) }
+        unsafe { find_presets(self.factory(), self.file_types(), path, plugin_id) }
     }
 }
 

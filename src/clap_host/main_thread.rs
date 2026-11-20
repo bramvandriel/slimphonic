@@ -424,11 +424,12 @@ impl ClapMainThread {
         if self.core.preset_load_ext.is_none() {
             return FileLoad::Unsupported;
         }
-        let Some(discovery) = self.core.preset_discovery.clone() else {
+        let discovery = self.core.preset_discovery.clone();
+        if !discovery.exists() {
             return FileLoad::NotOffered(
                 "it does not say which files it opens; use its own browser".to_string(),
             );
-        };
+        }
         let load_key = match discovery.presets_for(path, &self.core.plugin_id) {
             Ok(Some(found)) => found.load_key,
             Ok(None) => return FileLoad::NotOffered(not_its_file(&discovery, path)),
