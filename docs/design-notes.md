@@ -1441,8 +1441,9 @@ Letters are chronological. **Done** (`plans/done/`):
   `plugin_file_drop::drop_use`): audio loads as the sample only on an empty slot or the
   Sampler, anything else goes to the plugin through `clap.preset-load` as a file; the probe of
   the installed plugins found Sforzando refusing an `.sfz` that way while Surge XT and
-  Zebralette3 answer "loaded"; VST3 has no `.vstpreset` reader here, and forwarding the drop
-  to the plugin's embedded window was set aside.
+  Zebralette3 answer "loaded"; VST3 had no `.vstpreset` reader then, and forwarding the drop
+  to the plugin's embedded window was set aside; both were built on 2026-11-20 (see
+  "20261117. Files dropped on plugin windows" below).
 - **20261004. Test-suite review** — every test timed and assessed; the
   speed and cleanup work shipped on 2026-10-08 (`Tests: ...` commits up to
   `d409910`: the `fft` crate built optimized in dev, the monitor-drift
@@ -2701,3 +2702,38 @@ Added the same evening: a `manual-link` entry
   search), cutting a lane clip into clips, an effects chain per slice (one stereo output; it
   needs multi-output plugins), a Pitch method, "16 Levels", REX import, adding a point at the
   playhead while the sample plays.
+- **20261117. Files dropped on plugin windows** — `plans/20261117.PluginFileDrops.md` (units
+  1-10, built 2026-11-20) and `plans/20261120.XdndLiveTest.md`. Bram's ask: Sforzando must take
+  a dropped file (an X11 solution that does not block Windows or macOS), no plugin may say
+  "loaded" to a file it cannot use, `.vstpreset` files must be droppable. Decided: a file is
+  offered to a plugin only when it says it can take it, never a blind `from_location`. CLAP:
+  the preset-discovery factory declares file types and `get_metadata` names the plugin
+  (`clap_host/preset_discovery.rs`, read lazily at the first drop, once per library, nothing at
+  load or scan; the gate sits in `ClapMainThread::load_preset_file` and passes the found
+  `load_key`; `FileLoad::NotOffered` carries the honest Status line). VST3: a `.vstpreset`
+  whose class id is the plugin's (`vst3_host/preset_file.rs`, untrusted-input reader, applied
+  through `load_state`, `load_file` on `Vst3Gui`, sandboxed through `LoadFile`). Window undo is
+  format-neutral (`SavedPluginState::encode`/`decode_state`). `DropUse` is
+  `Sample`, `Midi`, `OurPreset`, `Plugin`; our own preset on its plugin's window loads through
+  the preset bar's reader, a MIDI file on an instrument window becomes a clip at the playhead,
+  and the Generic tab has a "Load preset file…" pill for plugins that take files. Small cases
+  built: several files fill consecutive pads of the Drum Kit and Groovebox (a kit imports), a
+  project folder or `project.json` on the main window opens it (asking about unsaved work), a
+  kit file makes a new Drum Kit track, and windows that take no files say so in one Status line
+  (`widgets::note_misdrop`). The XDND relay (`embedded_gui/xdnd_relay.rs` pure,
+  `xdnd_io.rs` I/O; `SLIMPHONIC_XDND_RELAY=0` turns it off) points winit's wrapper window's
+  `XdndProxy` at a relay window and forwards or rewrites the XDND messages to the plugin's own
+  window, or takes the drop itself over the bar; it is off for the Online libraries window.
+  **Its X code has never run against a display: the pure logic is tested, the I/O is
+  unverified, pending Bram's live test (`plans/20261120.XdndLiveTest.md`).** Probe of the
+  installed plugins' declared file types (sandboxed child, an `.sfz` offered): Graillon 3
+  `.patch`, ChowMultiTool `.chowpreset`, Zebralette3 `.h2p`, Surge XT `.fxp`, sforzando
+  `.nonya` (a placeholder: it never takes an `.sfz` through preset-load, so Sforzando depends
+  on the relay), Six Sines and Six Sines Seven Outs have preset-load but no discovery factory
+  ("does not say which files it opens"); ChowKick, Dexed, Dragonfly x4, Fire, Odin2, TAL x3,
+  TeAr, Vital and Surge XT Effects have no preset-load. Not built: positioned drops (onto a
+  lane, a pad, the Browser as a library), dropping a `.clap`/`.vst3` to install it, dragging
+  files out of the app (winit and egui have no drag-source API), the floating-companion
+  variant of the relay, and any change of the drag cursor on windows that take no files (winit
+  marks every X11 window as accepting). Windows and macOS: the plugin's own child window takes
+  the drop with no host work, the relay seam is a no-op there (`docs/windows-port.md`).
