@@ -243,6 +243,13 @@ impl KeyRouter {
     }
 }
 
+// The pure XDND relay; `EmbeddedPluginGui` drives it once wired.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // wired in the next unit
+mod xdnd_relay;
+#[cfg(all(test, target_os = "linux"))]
+mod xdnd_relay_tests;
+
 #[cfg(target_os = "linux")]
 mod linux {
     use eframe::egui;

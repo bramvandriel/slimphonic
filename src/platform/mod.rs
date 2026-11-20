@@ -56,7 +56,7 @@ mod tests {
 
     /// Files (or directories, ending in `/`) under `src/` allowed to name the OS, each with why.
     /// Test modules are exempt everywhere (`production_lines`).
-    const ALLOWED: [(&str, &str); 9] = [
+    const ALLOWED: [(&str, &str); 10] = [
         ("platform/", "the seams themselves"),
         (
             "fd_waker.rs",
@@ -65,6 +65,10 @@ mod tests {
         (
             "embedded_gui.rs",
             "X11 embedding: the fd source sits in its cfg-gated Linux arm",
+        ),
+        (
+            "embedded_gui/",
+            "the X11 relay's uri-list reader keeps a path's raw bytes (Unix `OsString`)",
         ),
         (
             "ui/native_gui_live_tests.rs",

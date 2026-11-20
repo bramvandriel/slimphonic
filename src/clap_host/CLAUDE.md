@@ -59,6 +59,8 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/test_probe_tests.rs` | Test-only: the `slimphonic_test_probe` plugin hosted through the real path (port counts, param metadata, gestures). |
 | `clap_host/vital_tests.rs` | Test-only, live (needs `~/.clap/Vital.clap`, else skips): headless Vital lifecycle and state tests. |
 | `embedded_gui.rs` | Embeds a plugin's native GUI (CLAP or VST3) in a borderless X11 companion window; `wrapper_app_id`, `wm_class_is`. |
+| `embedded_gui/xdnd_relay.rs` | The pure XDND relay for files dropped on a docked plugin window (Linux): `pick_target`, the `Incoming`/`Outgoing` message model, the `Relay` state machine, `parse_uri_list`; no X calls (the I/O layer is `EmbeddedPluginGui`'s, `plans/20261117.PluginFileDrops.md` section 2). |
+| `embedded_gui/xdnd_relay_tests.rs` | Test-only: window picking, message parsing and rewriting, the relay as input -> output sequences, the uri-list table. |
 | `plugin_gui.rs` | `NativeGui`: the format-agnostic native-GUI trait that `ClapMainThread` and `Vst3Gui` implement, plus restart and text caches. |
 | `crates/clap_abi/` | The raw CLAP C ABI: every `#[repr(C)]` struct and vtable, extension ids and event types, from the 1.2.10 headers. |
 
