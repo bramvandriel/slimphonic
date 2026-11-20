@@ -292,7 +292,12 @@ pub(crate) fn import_kit(
     track: &Arc<crate::audio::TrackHandle>,
     picked: &Path,
 ) -> Result<String, String> {
-    crate::load_safety::load_guarded(|| import_kit_from_dir_impl(track, picked))
+    let started = std::time::Instant::now();
+    let result = crate::load_safety::load_guarded(|| import_kit_from_dir_impl(track, picked));
+    crate::app_state::log_slow_job("kit import", started.elapsed(), || {
+        picked.display().to_string()
+    });
+    result
 }
 
 /// The sentence for `beyond` pads a window with room for `shows` does not show; the one wording
@@ -354,6 +359,7 @@ pub(crate) fn drop_files_on_pads(
     let mut loaded = Vec::new();
     let mut failed = Vec::new();
     let mut left = 0usize;
+    let started = std::time::Instant::now();
     for path in of_kind(FileKind::Audio) {
         if next >= pads.end {
             left += 1;
@@ -364,6 +370,9 @@ pub(crate) fn drop_files_on_pads(
             failed.push(name(path));
         }
     }
+    crate::app_state::log_slow_job("pad file drop", started.elapsed(), || {
+        format!("{} files loaded, {} failed", loaded.len(), failed.len())
+    });
     let mut line = match loaded.len() {
         0 => String::new(),
         1 => format!("Loaded {} onto pad {}", loaded[0], pads.start + 1),

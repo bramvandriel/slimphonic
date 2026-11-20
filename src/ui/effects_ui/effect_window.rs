@@ -472,6 +472,7 @@ impl SlimphonicApp {
             for chain in handle.effect_chains() {
                 let chain_id = crate::EffectChainId::track(track.id, chain.role());
                 for slot in &chain.snapshot() {
+                    let drawn = std::time::Instant::now();
                     let outcome = draw_effect_editor_window(
                         ctx,
                         slot,
@@ -506,6 +507,9 @@ impl SlimphonicApp {
                             .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                         keys_for(slot),
                     );
+                    self.perf.frame_trace.note_window(drawn.elapsed(), || {
+                        format!("effect window {} on {}", slot.display_name, track.name)
+                    });
                     bars.push((WindowTarget::Effect(chain_id, slot.clone()), outcome.bar));
                     effect_steps.extend(outcome.effect_steps);
                     if let Some((kind, source)) = outcome.new_slot_source {
@@ -526,6 +530,7 @@ impl SlimphonicApp {
         }
         if let Some(slots) = self.audio.as_ref().map(|a| a.master_effects.snapshot()) {
             for slot in &slots {
+                let drawn = std::time::Instant::now();
                 let outcome = draw_effect_editor_window(
                     ctx,
                     slot,
@@ -560,6 +565,9 @@ impl SlimphonicApp {
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                     keys_for(slot),
                 );
+                self.perf.frame_trace.note_window(drawn.elapsed(), || {
+                    format!("effect window {} on Master", slot.display_name)
+                });
                 bars.push((
                     WindowTarget::Effect(crate::EffectChainId::Master, slot.clone()),
                     outcome.bar,

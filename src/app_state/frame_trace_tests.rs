@@ -83,3 +83,96 @@ fn the_line_formats_as_a_pure_function() {
         "slow save (Full) 3426 ms: 0 files copied (0.0 MB), 1262 checked (1268.0 MB read)"
     );
 }
+
+#[test]
+fn a_fast_frame_builds_no_window_name_and_prints_nothing() {
+    let t0 = Instant::now();
+    let mut trace = FrameTrace::default();
+    trace.start_at(t0);
+    let mut built = 0;
+    for took in [3, 40, 99] {
+        trace.note_window(ms(took), || {
+            built += 1;
+            "never".to_string()
+        });
+    }
+    assert_eq!(built, 0, "no name is built for a window under 100 ms");
+    assert_eq!(trace.finish_at(t0 + ms(150)), None);
+}
+
+#[test]
+fn a_slow_frame_names_the_slowest_window_over_100_ms() {
+    let t0 = Instant::now();
+    let mut trace = FrameTrace::default();
+    trace.start_at(t0);
+    trace.mark_at("top menu", t0 + ms(2));
+    trace.mark_at("instrument windows", t0 + ms(1500));
+    let mut built = Vec::new();
+    for (took, name) in [(120, "Bass"), (900, "Drum Kit"), (400, "Pad")] {
+        trace.note_window(ms(took), || {
+            built.push(name);
+            name.to_string()
+        });
+    }
+    assert_eq!(
+        built,
+        ["Bass", "Drum Kit"],
+        "a window slower than the best is named"
+    );
+    assert_eq!(
+        trace.finish_at(t0 + ms(1510)).as_deref(),
+        Some("slow frame 1510 ms: instrument windows 1498 ms; slowest window: Drum Kit 900 ms")
+    );
+    trace.start_at(t0 + ms(2000));
+    assert_eq!(
+        trace.finish_at(t0 + ms(2010)),
+        None,
+        "a new frame forgets it"
+    );
+}
+
+#[test]
+fn native_gui_time_is_named_when_it_is_listed_and_the_new_marks_fit() {
+    let t0 = Instant::now();
+    let mut trace = FrameTrace::default();
+    trace.start_at(t0);
+    let names = [
+        "pre-draw",
+        "top menu",
+        "browser",
+        "mixer",
+        "effects pane",
+        "tracks",
+        "instrument windows",
+        "piano roll windows",
+        "automation editors",
+        "bus window",
+        "dialogs",
+        "effect windows",
+        "draw",
+    ];
+    for (i, name) in names.iter().enumerate() {
+        trace.mark_at(name, t0 + ms(20 * (i as u64 + 1)));
+    }
+    trace.note_native_gui(ms(700));
+    let line = trace.finish_at(t0 + ms(800)).unwrap();
+    assert!(names.iter().all(|name| line.contains(name)), "{line}");
+    assert!(
+        line.ends_with(", native gui 700 ms (inside the windows)"),
+        "{line}"
+    );
+    trace.note_native_gui(ms(4));
+    assert!(!trace
+        .finish_at(t0 + ms(800))
+        .unwrap()
+        .contains("native gui"));
+}
+
+#[test]
+fn a_slow_job_line_names_the_job_and_stays_silent_when_quick() {
+    assert_eq!(slow_job_line("kit import", ms(200), "/k/kit.sfz"), None);
+    assert_eq!(
+        slow_job_line("kit import", ms(1800), "/k/kit.sfz").as_deref(),
+        Some("slow job kit import 1800 ms: /k/kit.sfz")
+    );
+}

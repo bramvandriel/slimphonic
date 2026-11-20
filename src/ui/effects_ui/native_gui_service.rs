@@ -267,6 +267,45 @@ pub(in crate::ui) fn draw_native_gui_or_fallback(
     slot_label: &str,
     draw_fallback: impl FnOnce(&mut egui::Ui),
 ) {
+    // The frame trace's "native gui" time: the plugin's service, without the fallback panel.
+    let started = std::time::Instant::now();
+    let mut fallback_took = std::time::Duration::ZERO;
+    draw_native_gui_or_fallback_inner(
+        ctx,
+        ui,
+        active_tab_is_native,
+        gui,
+        gui_scale,
+        embedded_gui,
+        gui_hidden_since,
+        any_gui_destroyed_at,
+        route_drops,
+        overflow_hint_salt,
+        slot_label,
+        |ui| {
+            let fallback_started = std::time::Instant::now();
+            draw_fallback(ui);
+            fallback_took = fallback_started.elapsed();
+        },
+    );
+    crate::app_state::add_native_gui_time(started.elapsed().saturating_sub(fallback_took));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_native_gui_or_fallback_inner(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    active_tab_is_native: bool,
+    gui: &dyn PluginGuiAccess,
+    gui_scale: f32,
+    embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
+    gui_hidden_since: &mut Option<f64>,
+    any_gui_destroyed_at: Option<f64>,
+    route_drops: bool,
+    overflow_hint_salt: impl std::hash::Hash,
+    slot_label: &str,
+    draw_fallback: impl FnOnce(&mut egui::Ui),
+) {
     if !active_tab_is_native {
         // Switched away from the Native tab while embedded: hide, don't
         // destroy; the hidden clock starts (once: this runs every frame

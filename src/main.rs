@@ -2375,6 +2375,7 @@ impl eframe::App for SlimphonicApp {
             }
         }
 
+        self.perf.frame_trace.mark("pre-draw");
         self.refresh_track_layout();
         self.follow_playhead_view();
         if self.tracks_view.follow_animation.is_some() {
@@ -2382,12 +2383,18 @@ impl eframe::App for SlimphonicApp {
         }
         self.update_eraser(ctx);
         self.with_main_window_edits(ctx, |app| {
+            app.perf.frame_trace.lap();
             app.draw_top_bar(ui);
+            app.perf.frame_trace.mark("top menu");
             app.draw_file_browser(ui);
+            app.perf.frame_trace.mark("browser");
             app.draw_mixer(ui);
+            app.perf.frame_trace.mark("mixer");
             app.draw_bottom_panel(ui);
             app.take_slot_editor_request(ctx);
+            app.perf.frame_trace.mark("effects pane");
             app.draw_central_panel(ui);
+            app.perf.frame_trace.mark("tracks");
         });
         self.draw_shortcuts_help(ctx);
         // The one editor policy (`app_tracks.rs`): Escape in the root window is read here,
@@ -2404,17 +2411,23 @@ impl eframe::App for SlimphonicApp {
         // already resolved by the time it returns) nor `draw_instrument_
         // windows` (clears it itself via `any_drumkit_drag_resolved`
         // when it resolves one) claimed.
+        self.perf.frame_trace.lap();
         self.draw_instrument_windows(ctx);
+        self.perf.frame_trace.mark("instrument windows");
         if ctx.input(|i| i.pointer.any_released()) {
             self.end_unclaimed_drag();
         }
 
         self.draw_piano_roll_windows(ctx);
+        self.perf.frame_trace.mark("piano roll windows");
         // After the main window, the instrument wrappers and the piano rolls fed the computer
         // keyboard; the effect wrappers, drawn below, are applied on the next frame.
         self.apply_keyboard_events(ctx);
+        self.perf.frame_trace.lap();
         self.draw_automation_editor_windows(ctx);
+        self.perf.frame_trace.mark("automation editors");
         self.draw_bus_window(ctx);
+        self.perf.frame_trace.mark("bus window");
         self.draw_web_inspector(ctx);
         self.draw_plugin_manager(ctx);
         self.draw_download_confirm(ctx);
@@ -2430,7 +2443,9 @@ impl eframe::App for SlimphonicApp {
         if ui::widgets::take_misdrop(ctx) {
             self.status.info(ui::widgets::NO_FILES_HERE);
         }
+        self.perf.frame_trace.mark("dialogs");
         let effects_space_toggled = self.draw_effect_windows(ctx);
+        self.perf.frame_trace.mark("effect windows");
         self.apply_editor_close_policy(ctx, close_editor);
         // Space in an effect editor reaches the transport too.
         if effects_space_toggled {

@@ -802,7 +802,13 @@ impl SlimphonicApp {
     /// or loading `path` becomes a clean status message instead of taking
     /// the process down. Whether the Sampler took the sample.
     pub(crate) fn load_wav_as_sampler(&mut self, idx: usize, path: &std::path::Path) -> bool {
-        match crate::load_safety::load_guarded(|| Ok(self.load_wav_as_sampler_impl(idx, path))) {
+        let started = std::time::Instant::now();
+        let result =
+            crate::load_safety::load_guarded(|| Ok(self.load_wav_as_sampler_impl(idx, path)));
+        crate::app_state::log_slow_job("sampler load", started.elapsed(), || {
+            path.display().to_string()
+        });
+        match result {
             Ok(loaded) => loaded,
             Err(e) => {
                 self.status.error(e);

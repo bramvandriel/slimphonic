@@ -1,6 +1,8 @@
 //! Where a slow GUI frame went: the app's frame starts a trace, each per-frame pass that can
 //! block marks the time since the previous mark, and a frame past `SLOW_FRAME` writes one
-//! line to `slimphonic.log` naming the marks that took any time. No allocation per frame.
+//! line to `slimphonic.log` naming the marks that took any time, and the one editor window
+//! that took 100 ms or more, by name. No allocation in a fast frame: a window's name is built
+//! only once it is known to be slow.
 
 use std::time::{Duration, Instant};
 
@@ -10,13 +12,33 @@ pub(crate) const SLOW_FRAME: Duration = Duration::from_millis(200);
 pub(crate) const SLOW_SAVE: Duration = Duration::from_millis(100);
 /// A mark under this is left out of the line.
 const LISTED_MARK: Duration = Duration::from_millis(5);
-pub(crate) const MAX_MARKS: usize = 12;
+/// A window drawn for longer than this is a candidate for the line's "slowest window".
+pub(crate) const SLOW_WINDOW: Duration = Duration::from_millis(100);
+/// A GUI-thread job (a kit import, a sample decode) longer than this is logged on its own.
+pub(crate) const SLOW_JOB: Duration = Duration::from_millis(200);
+pub(crate) const MAX_MARKS: usize = 24;
 
 pub(crate) struct FrameTrace {
     started: Instant,
     last: Instant,
     marks: [(&'static str, Duration); MAX_MARKS],
     len: usize,
+    /// The slowest window this frame over `SLOW_WINDOW`: its name and its draw time.
+    slowest_window: Option<(String, Duration)>,
+    /// Time spent in native plugin GUI service this frame (`add_native_gui_time`), counted
+    /// again inside the window marks it happened in.
+    native_gui: Duration,
+}
+
+thread_local! {
+    /// The GUI thread's native plugin GUI time since the frame started.
+    static NATIVE_GUI: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// Adds `took` to this frame's native plugin GUI time (a plugin's own main-thread work, the
+/// pump and the embedding, not the generic panel drawn beside it).
+pub(crate) fn add_native_gui_time(took: Duration) {
+    NATIVE_GUI.with(|t| t.set(t.get() + took));
 }
 
 impl Default for FrameTrace {
@@ -27,6 +49,8 @@ impl Default for FrameTrace {
             last: now,
             marks: [("", Duration::ZERO); MAX_MARKS],
             len: 0,
+            slowest_window: None,
+            native_gui: Duration::ZERO,
         }
     }
 }
@@ -47,15 +71,36 @@ impl FrameTrace {
         self.mark_at(name, Instant::now());
     }
 
+    /// Notes that one window took `took` to draw; `name` runs only when that is the slowest
+    /// window over `SLOW_WINDOW` so far this frame.
+    pub(crate) fn note_window(&mut self, took: Duration, name: impl FnOnce() -> String) {
+        let slower = self
+            .slowest_window
+            .as_ref()
+            .is_none_or(|(_, best)| took > *best);
+        if took >= SLOW_WINDOW && slower {
+            self.slowest_window = Some((name(), took));
+        }
+    }
+
     /// The frame's line when it took longer than `SLOW_FRAME`.
-    pub(crate) fn finish(&self) -> Option<String> {
+    pub(crate) fn finish(&mut self) -> Option<String> {
+        self.note_native_gui(NATIVE_GUI.with(|t| t.replace(Duration::ZERO)));
         self.finish_at(Instant::now())
+    }
+
+    /// Sets the native plugin GUI time the line names.
+    pub(crate) fn note_native_gui(&mut self, took: Duration) {
+        self.native_gui = took;
     }
 
     pub(crate) fn start_at(&mut self, now: Instant) {
         self.started = now;
         self.last = now;
         self.len = 0;
+        self.slowest_window = None;
+        self.native_gui = Duration::ZERO;
+        NATIVE_GUI.with(|t| t.set(Duration::ZERO));
     }
 
     pub(crate) fn lap_at(&mut self, now: Instant) {
@@ -72,7 +117,19 @@ impl FrameTrace {
 
     pub(crate) fn finish_at(&self, now: Instant) -> Option<String> {
         let total = now.saturating_duration_since(self.started);
-        (total > SLOW_FRAME).then(|| slow_frame_line(total, &self.marks[..self.len]))
+        (total > SLOW_FRAME).then(|| {
+            let mut line = slow_frame_line(total, &self.marks[..self.len]);
+            if self.native_gui >= LISTED_MARK {
+                line.push_str(&format!(
+                    ", native gui {} ms (inside the windows)",
+                    self.native_gui.as_millis()
+                ));
+            }
+            if let Some((name, took)) = &self.slowest_window {
+                line.push_str(&slowest_window_suffix(name, *took));
+            }
+            line
+        })
     }
 }
 
@@ -85,6 +142,25 @@ pub(crate) fn slow_frame_line(total: Duration, marks: &[(&str, Duration)]) -> St
         sep = ", ";
     }
     line
+}
+
+/// "; slowest window: Drum Kit (Track 3) 7500 ms", the end of a slow frame's line.
+pub(crate) fn slowest_window_suffix(name: &str, took: Duration) -> String {
+    format!("; slowest window: {name} {} ms", took.as_millis())
+}
+
+/// "slow job kit import 1800 ms: /home/x/kit.sfz", or `None` when `took` is within `SLOW_JOB`.
+pub(crate) fn slow_job_line(name: &str, took: Duration, detail: &str) -> Option<String> {
+    (took > SLOW_JOB).then(|| format!("slow job {name} {} ms: {detail}", took.as_millis()))
+}
+
+/// Logs a GUI-thread job that took longer than `SLOW_JOB`; `detail` is built only then.
+pub(crate) fn log_slow_job(name: &str, took: Duration, detail: impl FnOnce() -> String) {
+    if took > SLOW_JOB {
+        if let Some(line) = slow_job_line(name, took, &detail()) {
+            log(&line);
+        }
+    }
 }
 
 /// "slow save (Full) 3426 ms: 0 files copied (0.0 MB), 1262 checked (1268.0 MB read)".

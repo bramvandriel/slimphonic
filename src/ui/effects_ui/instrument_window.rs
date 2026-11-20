@@ -813,8 +813,13 @@ impl SlimphonicApp {
             }),
         };
         let window_placements = &mut self.window_placements;
+        let frame_trace = &mut self.perf.frame_trace;
         for track in self.tracks.iter_mut() {
+            let drawn = std::time::Instant::now();
             let outcome = draw_instrument_window(ctx, track, &frame, window_placements);
+            frame_trace.note_window(drawn.elapsed(), || {
+                format!("instrument window of {}", track.name)
+            });
             // A closed or hidden window reports no key, which releases a held one.
             crate::app_clip_preview::step_strip_key(
                 &mut track.view.sampler_strip_key_held,
