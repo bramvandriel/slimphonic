@@ -681,7 +681,7 @@ fn report(name: &str, label: &str, m: &Measured) {
 #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
 fn bench_clap_host() {
     let baseline_dir = std::env::var_os("SLIMPHONIC_BENCH_BASELINE").map(PathBuf::from);
-    let compare = std::env::var_os("SLIMPHONIC_BENCH_COMPARE").is_some();
+    let compare = crate::env_switch::read_off_by_default("SLIMPHONIC_BENCH_COMPARE");
     let baseline = baseline_dir.as_deref();
     println!(
         "[bench] µs per {FRAMES}-frame block (median of {BATCHES} x {BATCH_BLOCKS}){}",
@@ -980,7 +980,7 @@ type VoicesPatch = (&'static str, Vec<(&'static str, f32)>, Option<usize>, u8);
 #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
 fn bench_triadic_synth_voices() {
     let baseline_dir = std::env::var_os("SLIMPHONIC_BENCH_BASELINE").map(PathBuf::from);
-    let compare = std::env::var_os("SLIMPHONIC_BENCH_COMPARE").is_some();
+    let compare = crate::env_switch::read_off_by_default("SLIMPHONIC_BENCH_COMPARE");
     let (dir, file) = ("slimphonic_triadic_synth", "triadic_synth.clap");
     let current = plugin_path(dir, file, None).expect("the current .clap");
     let old = baseline_dir
@@ -1655,7 +1655,7 @@ fn luthier_subject(
 #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
 fn bench_luthier() {
     let baseline_dir = std::env::var_os("SLIMPHONIC_BENCH_BASELINE").map(PathBuf::from);
-    let compare = std::env::var_os("SLIMPHONIC_BENCH_COMPARE").is_some();
+    let compare = crate::env_switch::read_off_by_default("SLIMPHONIC_BENCH_COMPARE");
     let (dir, file) = ("slimphonic_luthier", "luthier.clap");
     let only = std::env::var("SLIMPHONIC_BENCH_ONLY").ok();
     for &(name, preset, script) in LUTHIER_SCENARIOS {

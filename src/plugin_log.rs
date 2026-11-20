@@ -233,7 +233,7 @@ impl LogReporter {
 /// (`app_log.rs`). Read once.
 pub(crate) fn plugin_debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("SLIMPHONIC_PLUGIN_DEBUG").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| crate::env_switch::read_off_by_default("SLIMPHONIC_PLUGIN_DEBUG"))
 }
 
 pub(crate) fn shows_on_stderr(severity: i32, show_debug: bool) -> bool {

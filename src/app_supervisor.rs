@@ -11,6 +11,12 @@ use std::time::{Duration, Instant};
 
 use crate::{platform, web_catalog::tools};
 
+/// Whether this process, if it is the first of a start, should supervise: not the child, not a
+/// smoke run, not switched off.
+pub(crate) fn supervision_wanted(child: bool, smoke: bool, switched_on: bool) -> bool {
+    !child && !smoke && switched_on
+}
+
 /// Marks the child process: it runs the app itself.
 const CHILD_ENV: &str = "SLIMPHONIC_CHILD";
 
@@ -25,12 +31,14 @@ static CHILD_PID: AtomicU32 = AtomicU32::new(0);
 
 /// `Some(exit code)` when this process was the supervisor and its child has ended for good;
 /// `None` when this process runs the app (the child, a smoke run, a test, or the supervisor
-/// switched off with `SLIMPHONIC_NO_SUPERVISOR=1`).
+/// switched off with `SLIMPHONIC_SUPERVISOR=0`).
 pub(crate) fn supervise() -> Option<i32> {
     if cfg!(test)
-        || std::env::var_os(CHILD_ENV).is_some()
-        || std::env::var_os("SLIMPHONIC_SMOKE").is_some()
-        || std::env::var_os("SLIMPHONIC_NO_SUPERVISOR").is_some_and(|v| v == "1")
+        || !supervision_wanted(
+            std::env::var_os(CHILD_ENV).is_some(),
+            crate::app_smoke::requested(),
+            crate::env_switch::read("SLIMPHONIC_SUPERVISOR"),
+        )
     {
         return None;
     }

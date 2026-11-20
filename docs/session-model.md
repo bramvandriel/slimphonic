@@ -1919,7 +1919,7 @@ non-zero code, or code 0, since a clean quit removes the marker before it exits,
 marker left is a plugin's `exit`) with `sessions/<child pid>.json` still on disk prints
 "Slimphonic stopped (<signal or code>); restarting", waits a second and starts the child again,
 which recovers the project from that marker; a second crash within 60 s, or a crash with no
-marker, ends it with the code. `SLIMPHONIC_SMOKE`, `SLIMPHONIC_NO_SUPERVISOR=1` and tests run the
+marker, ends it with the code. `SLIMPHONIC_SMOKE`, `SLIMPHONIC_SUPERVISOR=0` and tests run the
 app in the process itself.
 
 ### Safe mode

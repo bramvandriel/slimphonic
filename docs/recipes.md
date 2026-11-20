@@ -44,6 +44,7 @@ Guards that can trip a change: `docs/guards.md`.
 
 ## Code
 
+- Read a boolean `SLIMPHONIC_*` switch: `env_switch::read` (on unless an off spelling) or `read_off_by_default` (`src/env_switch.rs`, which lists every switch); a value-carrying variable is read where it is used. A source audit fails a hand-rolled read.
 - Ask whether an action made an undo step, or take its steps back when it turned out to do nothing: `let mark = app.undo_mark()`, then `made_step_since(mark)` / `retract_to(mark)` (`src/app_undo.rs`), never the stack's length.
 - Delay a dry path by the plugin's latency: `waveshaping::LatencyDelay` (`crates/waveshaping`, fixed at the offline length); for a short, changing delay the Saturation's `AlignDelay` (`plugins/slimphonic_saturation/src/dsp.rs`).
 - What kind of file is this: `FileKind::of(path)` (`src/file_kind.rs`); list a kind's extensions: `FileKind::extensions`; a plugin's preset file: `presets::is_preset_file`.

@@ -30,7 +30,7 @@
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn debug_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("SLIMPHONIC_GUI_DEBUG").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| crate::env_switch::read_off_by_default("SLIMPHONIC_GUI_DEBUG"))
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(unused_macros))]

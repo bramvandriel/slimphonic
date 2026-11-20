@@ -328,6 +328,65 @@ fn the_vst3_bundle_subdir_is_one_literal() {
     );
 }
 
+/// A boolean `SLIMPHONIC_*` switch is read through `env_switch`, so one value table holds
+/// (`SLIMPHONIC_SMOKE=0` once read as a smoke run here and as none there). The variables that
+/// carry a value are read where they are used.
+#[test]
+fn boolean_env_switches_are_read_through_env_switch() {
+    const VALUES: [&str; 14] = [
+        "SMOKE_SECS",
+        "BACKEND",
+        "COST_LOG",
+        "COST_LOG_READ",
+        "PRESETS_OUT",
+        "PRESETS_WAV",
+        "BENCH_BASELINE",
+        "BENCH_ONLY",
+        "LIVE_CLAP",
+        "LIVE_SOURCE",
+        "PULSE_LIVE",
+        "BENCH_PROFILE",
+        "SLICER_BREAK",
+        "UPDATE_GOLDEN",
+    ];
+    fn walk(dir: &Path, hits: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, hits);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !is_test_module_file(&path)
+                && !path
+                    .file_stem()
+                    .is_some_and(|n| n.to_string_lossy().ends_with("tests"))
+                && !path.ends_with("env_switch.rs")
+            {
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in production_lines(&source) {
+                    let reads = ["var_os(\"SLIMPHONIC_", "var(\"SLIMPHONIC_"]
+                        .iter()
+                        .any(|needle| line.contains(needle));
+                    let carries_a_value = VALUES
+                        .iter()
+                        .any(|name| line.contains(&format!("\"SLIMPHONIC_{name}\"")));
+                    if reads && !carries_a_value && !line.trim_start().starts_with("//") {
+                        hits.push(format!("{}:{n}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    let mut hits = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut hits,
+    );
+    assert!(
+        hits.is_empty(),
+        "boolean switches read by hand; use env_switch::read or read_off_by_default: {hits:?}"
+    );
+}
+
 /// A bundled plugin's path is a fact of `plugin_library::bundled_clap`; a literal
 /// `plugins/slimphonic_<x>/<file>.clap` anywhere else would miss the per-target folder.
 #[test]

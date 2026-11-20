@@ -1161,7 +1161,7 @@ impl SlimphonicApp {
             &measurement.port,
             measurement.approximate,
         );
-        if std::env::var_os("SLIMPHONIC_LATENCY_DEBUG").is_some_and(|v| v == "1") {
+        if crate::env_switch::read_off_by_default("SLIMPHONIC_LATENCY_DEBUG") {
             let rate = self.audio.as_ref().map_or(48_000, |a| a.sample_rate);
             for line in hardware_latency::debug_lines(
                 &measurement.ping.plan,

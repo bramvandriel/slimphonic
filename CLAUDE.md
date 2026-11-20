@@ -119,10 +119,10 @@ one area file your files belong to; do not read the rest of `docs/`.
   desktop Linux grants real-time thread priority, so the audio thread
   needs no special group (`rt_priority::raise_audio_thread_priority_async`).
   Test builds never request it (one `cargo test` run would use up the
-  user's whole RealtimeKit allowance); `SLIMPHONIC_NO_REALTIME=1` skips it
+  user's whole RealtimeKit allowance); `SLIMPHONIC_REALTIME=0` skips it
   at runtime. While the transport plays, a take records or an export runs, the app holds
   off system suspend (`platform/suspend.rs`, over the same `zbus`);
-  `SLIMPHONIC_NO_INHIBIT=1` skips that. Under JACK the app raises the callback
+  `SLIMPHONIC_INHIBIT=0` skips that. Under JACK the app raises the callback
   thread itself (PipeWire's own request fails on this machine's portal) and the pool's
   workers join at exactly that priority. Every OS call (these, the core count, CPU pressure) sits behind
   `src/platform/`, a stub elsewhere; a test keeps them out of the audio and

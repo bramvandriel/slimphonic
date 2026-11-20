@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::app_supervisor::{forward_terminate, run};
+use crate::app_supervisor::{forward_terminate, run, supervision_wanted};
 use crate::web_catalog::tools::spawn_inheriting;
 
 /// A scratch folder removed on drop, named by the supervisor's pid and the role.
@@ -329,4 +329,20 @@ fn the_parent_forwards_sigterm_to_the_child() {
     };
     // The child exits 0 on the forwarded signal; the supervisor returns that code.
     assert_eq!(status.code(), Some(0));
+}
+
+#[test]
+fn smoke_zero_keeps_the_supervisor() {
+    use crate::env_switch::{parse, parse_off_by_default};
+    use std::ffi::OsStr;
+    let wanted = |child: bool, smoke: Option<&str>, switch: Option<&str>| {
+        let smoke = parse_off_by_default(smoke.map(OsStr::new)).unwrap();
+        supervision_wanted(child, smoke, parse(switch.map(OsStr::new)).unwrap())
+    };
+    assert!(wanted(false, None, None));
+    assert!(wanted(false, Some("0"), None), "SMOKE=0 is no smoke run");
+    assert!(!wanted(false, Some("1"), None));
+    assert!(!wanted(true, None, None), "the child never supervises");
+    assert!(!wanted(false, None, Some("0")));
+    assert!(wanted(false, None, Some("1")));
 }

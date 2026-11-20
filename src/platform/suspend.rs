@@ -84,11 +84,6 @@ fn system_locks() -> Vec<Box<dyn SuspendLock>> {
     Vec::new()
 }
 
-/// Whether `SLIMPHONIC_NO_INHIBIT`'s value turns the lock off: anything but empty or `0`.
-pub(crate) fn disabled_by_env(value: Option<&std::ffi::OsStr>) -> bool {
-    value.is_some_and(|v| !v.is_empty() && v != "0")
-}
-
 enum Msg {
     /// `Some(reason)`: hold the system awake; `None`: let go.
     Want(Option<String>),
@@ -128,26 +123,22 @@ impl SuspendInhibitor {
         }
     }
 
-    /// `lock`, unless `env` (`SLIMPHONIC_NO_INHIBIT`'s value) turns it off.
-    pub(crate) fn unless_disabled_by(
-        env: Option<&std::ffi::OsStr>,
-        lock: Box<dyn SuspendLock>,
-    ) -> Self {
-        if disabled_by_env(env) {
-            Self::disabled()
-        } else {
+    /// `lock` when `on` (`SLIMPHONIC_INHIBIT`'s value), else one that asks nothing.
+    pub(crate) fn when_on(on: bool, lock: Box<dyn SuspendLock>) -> Self {
+        if on {
             Self::new(lock)
+        } else {
+            Self::disabled()
         }
     }
 
-    /// The app's own: the system lock unless `SLIMPHONIC_NO_INHIBIT` is set. Test builds never
+    /// The app's own: the system lock unless `SLIMPHONIC_INHIBIT=0`. Test builds never
     /// talk to the bus (a test gives its own lock through `new`).
     pub(crate) fn for_this_run() -> Self {
         if cfg!(test) {
             return Self::disabled();
         }
-        let env = std::env::var_os("SLIMPHONIC_NO_INHIBIT");
-        Self::unless_disabled_by(env.as_deref(), system_lock())
+        Self::when_on(crate::env_switch::read("SLIMPHONIC_INHIBIT"), system_lock())
     }
 
     /// Holds the system awake (`wanted`) or lets go. Sends to the worker only on a change; the

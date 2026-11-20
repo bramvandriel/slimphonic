@@ -92,17 +92,18 @@ fn a_failing_lock_is_logged_once_and_never_released() {
 }
 
 #[test]
-fn slimphonic_no_inhibit_asks_nothing() {
+fn slimphonic_inhibit_zero_asks_nothing() {
     for (value, asks) in [
-        (Some("1"), false),
-        (Some("yes"), false),
-        (Some("0"), true),
+        (Some("0"), false),
+        (Some("off"), false),
+        (Some("1"), true),
+        (Some("yes"), true),
         (Some(""), true),
         (None, true),
     ] {
         let fake = FakeLock::default();
-        let env = value.map(std::ffi::OsStr::new);
-        let mut inhibitor = SuspendInhibitor::unless_disabled_by(env, Box::new(fake.clone()));
+        let on = crate::env_switch::parse(value.map(std::ffi::OsStr::new)).unwrap();
+        let mut inhibitor = SuspendInhibitor::when_on(on, Box::new(fake.clone()));
         inhibitor.set(true, "Playing");
         inhibitor.settle();
         assert_eq!(!fake.calls().is_empty(), asks, "{value:?}");

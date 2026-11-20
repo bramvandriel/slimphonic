@@ -219,7 +219,7 @@ pub fn note_for_physical_key(key: Key, layout: KeyboardLayout) -> Option<u8> {
 /// hunting a hung chord. One cached read, so it costs a load when off.
 pub fn keys_debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("SLIMPHONIC_KEYS_DEBUG").is_some_and(|v| v != "0"))
+    *ON.get_or_init(|| crate::env_switch::read_off_by_default("SLIMPHONIC_KEYS_DEBUG"))
 }
 
 /// One trace line, when `keys_debug`.

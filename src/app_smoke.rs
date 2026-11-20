@@ -326,7 +326,7 @@ fn end_without_frames(shared: &RunShared, ctx: &egui::Context) {
 
 /// Whether `SLIMPHONIC_SMOKE` is set (to anything but `0`): readable before the app exists.
 pub(crate) fn requested() -> bool {
-    std::env::var("SLIMPHONIC_SMOKE").is_ok_and(|v| v != "0" && !v.is_empty())
+    crate::env_switch::read_off_by_default("SLIMPHONIC_SMOKE")
 }
 
 /// `SLIMPHONIC_SMOKE_SECS`, falling back to the default when unset or not

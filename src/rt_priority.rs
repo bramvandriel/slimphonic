@@ -401,18 +401,15 @@ pub(crate) fn allow_realtime_in_this_test_run() {
 ///   allowance (25 actions per 20 s per user by default), leaving their
 ///   other audio apps, PipeWire clients included, without real-time
 ///   priority for a while;
-/// - with `SLIMPHONIC_NO_REALTIME` set to anything but empty or `0`
-///   (read once), so the "not real-time" warning path can be tried on a
-///   machine where real-time works.
+/// - with `SLIMPHONIC_REALTIME=0` (read once), so the "not real-time"
+///   warning path can be tried on a machine where real-time works.
 fn realtime_disabled() -> Option<&'static str> {
     if cfg!(test) && !REALTIME_ALLOWED_IN_TEST.load(Ordering::Relaxed) {
         return Some("test build");
     }
     static DISABLED_BY_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let disabled = *DISABLED_BY_ENV.get_or_init(|| {
-        std::env::var_os("SLIMPHONIC_NO_REALTIME").is_some_and(|v| !v.is_empty() && v != "0")
-    });
-    disabled.then_some("disabled by SLIMPHONIC_NO_REALTIME")
+    let disabled = *DISABLED_BY_ENV.get_or_init(|| !crate::env_switch::read("SLIMPHONIC_REALTIME"));
+    disabled.then_some("disabled by SLIMPHONIC_REALTIME=0")
 }
 
 /// Direct `SCHED_FIFO` priority. Only reachable with `CAP_SYS_NICE` or an
