@@ -39,8 +39,6 @@ mod note_events;
 pub(crate) use main_thread::ALL_RESCANS_LOGGED;
 mod params;
 mod plugin_core;
-// Until `ClapMainThread::load_preset_file` asks it.
-#[allow(dead_code)]
 mod preset_discovery;
 mod restart;
 mod scan;

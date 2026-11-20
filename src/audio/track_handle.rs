@@ -395,7 +395,7 @@ pub struct TrackHandle {
     /// Whether the current instrument implements `clap.preset-load`;
     /// read once in `set_instrument` so the editor doesn't lock
     /// `instrument` every frame to ask.
-    pub(super) instrument_preset_load_supported: AtomicBool,
+    pub(super) instrument_loads_files: AtomicBool,
     /// This track's bound external input (Recording tracks only, `plans/
     /// 20260919.AudioInput.md`), if connected. Published on
     /// connect/disconnect; `input_capture` reads the GUI's copy.
@@ -583,7 +583,7 @@ impl TrackHandle {
             live_events: crate::live_events::LiveEventQueue::new(),
             readouts: Mutex::new(Arc::new(Default::default())),
             instrument_latency: AtomicU32::new(0),
-            instrument_preset_load_supported: AtomicBool::new(false),
+            instrument_loads_files: AtomicBool::new(false),
             last_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
             last_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
             last_input_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
@@ -1251,8 +1251,8 @@ impl TrackHandle {
             std::mem::replace(&mut *guard, instrument)
         };
         *self.readouts.lock_ignore_poison() = facts.readouts;
-        self.instrument_preset_load_supported
-            .store(facts.preset_load_supported, Ordering::Relaxed);
+        self.instrument_loads_files
+            .store(facts.loads_files, Ordering::Relaxed);
         drop(old_gui);
         drop(old_instrument);
     }
@@ -1272,10 +1272,9 @@ impl TrackHandle {
 
     // kept for a future Browser preset drop (Bram, 2026-10-18)
     #[allow(dead_code)]
-    /// See `instrument_preset_load_supported`.
-    pub fn instrument_preset_load_supported(&self) -> bool {
-        self.instrument_preset_load_supported
-            .load(Ordering::Relaxed)
+    /// See `instrument_loads_files`.
+    pub fn instrument_loads_files(&self) -> bool {
+        self.instrument_loads_files.load(Ordering::Relaxed)
     }
 
     /// The instrument's note names (`NativeGui::note_names`), cached on its main-thread half;

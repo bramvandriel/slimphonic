@@ -87,7 +87,7 @@ pub(crate) struct SandboxedGui {
     /// The "keep awake" the child was last told (it starts out letting the plugin sleep).
     told_keep_awake: bool,
     window: ChildWindow,
-    /// The plugin loads a file it is handed (`PluginFacts::preset_load_supported`).
+    /// The plugin loads a file it is handed (`PluginFacts::loads_files`).
     pub(super) loads_files: bool,
 }
 

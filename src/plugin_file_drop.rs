@@ -1,9 +1,11 @@
 //! Files dropped on a plugin's window, from the file manager or the Browser: the one rule
 //! for what each is for, and its application. A file dropped there is foreign: its name
 //! decides (`FileKind`), and only an audio file on an instrument that takes samples ever
-//! reaches the audio decoder. Every other file is handed to the plugin itself
-//! (`NativeGui::load_file`, CLAP's `clap.preset-load`), the plugin's own answer deciding, as
-//! one step of the window's undo; nothing here is particular to an operating system.
+//! reaches the audio decoder. Every other file is offered to the plugin itself
+//! (`NativeGui::load_file`, CLAP's `clap.preset-load`) when the plugin's own preset discovery
+//! says it is one of its files, the plugin's answer then deciding, as one step of the
+//! window's undo; a file it did not say it opens is not offered (`FileLoad::NotOffered`).
+//! Nothing here is particular to an operating system.
 
 use crate::app_state::{Severity, StatusLine};
 use crate::file_kind::FileKind;
@@ -67,11 +69,15 @@ pub(crate) fn offer_line(plugin: &str, path: &Path, load: &FileLoad) -> (Severit
             (
                 Severity::Warn,
                 format!(
-                    "{plugin} did not take {file}{what}. Its window cannot receive files \
-                     dropped from the file manager: use the plugin's own open or import."
+                    "{plugin} did not take {file}{what}: it has no way to load a dropped \
+                     file; use its own open or import."
                 ),
             )
         }
+        FileLoad::NotOffered(reason) => (
+            Severity::Warn,
+            format!("{plugin} did not take {file}: {reason}."),
+        ),
     }
 }
 

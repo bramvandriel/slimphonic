@@ -9,10 +9,11 @@ use super::effect_window_tests::wrapper_one_bar::{
 };
 use super::*;
 use crate::app_state::Severity;
-use crate::clap_host::fake_plugin::FakeState;
+use crate::clap_host::fake_plugin::{FakeDiscovery, FakeState, FAKE_PRESET, OTHER_PRESET};
 use std::path::{Path, PathBuf};
 
-/// The fake plugin with a state; with `clap.preset-load` when `loads_files`, taking `.fxp`.
+/// The fake plugin with a state; with `clap.preset-load` when `loads_files`, taking `.fxp`, and
+/// a preset-discovery factory declaring `fxp` (`fake_without_factory` has none).
 fn fake(loads_files: bool) -> Arc<FakeState> {
     let state = Arc::new(FakeState::default());
     let mut answers = state.answers.lock_ignore_poison();
@@ -20,8 +21,18 @@ fn fake(loads_files: bool) -> Arc<FakeState> {
     if loads_files {
         answers.push(c"clap.preset-load/2");
         *state.preset_extension.lock_ignore_poison() = Some("fxp");
+        *state.discovery.lock_ignore_poison() = Some(FakeDiscovery {
+            types: vec![(Some("Fake preset".to_string()), Some("fxp".to_string()))],
+        });
     }
     drop(answers);
+    state
+}
+
+/// `fake(true)` without the preset-discovery factory: it loads files but does not say which.
+fn fake_without_factory() -> Arc<FakeState> {
+    let state = fake(true);
+    *state.discovery.lock_ignore_poison() = None;
     state
 }
 
@@ -89,8 +100,8 @@ fn an_sfz_dropped_on_a_third_party_instrument_is_never_decoded_as_audio() {
         assert_eq!(severity, Severity::Warn, "{text}");
         assert!(
             text.starts_with(
-                "Fake did not take UprightPianoKW-20220221.sfz, a kit file (.sfz, .idf). \
-                 Its window cannot receive files dropped from the file manager"
+                "Fake did not take UprightPianoKW-20220221.sfz, a kit file (.sfz, .idf): \
+                 it has no way to load a dropped file"
             ),
             "{text}"
         );
@@ -113,17 +124,14 @@ fn a_file_the_instrument_accepts_loads_through_preset_load_as_one_undo_step() {
         let state = fake(true);
         let mut app = instrument_app_with(state.clone(), crate::WrapperTab::Generic);
         let pushed = app.tracks[0].view.param_undo.pushed();
-        drop_on(
-            &ctx,
-            &mut app,
-            &[Path::new("/presets/Bright.fxp")],
-            draw_instruments,
-        );
+        let dir = TempDir::new("accepts");
+        let bright = dir.file("Bright.fxp", FAKE_PRESET);
+        drop_on(&ctx, &mut app, &[&bright], draw_instruments);
         assert_eq!(
             *state.preset_calls.lock_ignore_poison(),
             [(
                 clap_abi::CLAP_PRESET_DISCOVERY_LOCATION_FILE,
-                "/presets/Bright.fxp".to_string(),
+                bright.to_string_lossy().into_owned(),
                 true
             )]
         );
@@ -150,28 +158,22 @@ fn a_refused_file_says_so_in_the_plugin_s_words_and_changes_nothing() {
         let state = fake(true);
         let mut app = instrument_app_with(state.clone(), crate::WrapperTab::Generic);
         let pushed = app.tracks[0].view.param_undo.pushed();
-        drop_on(
-            &ctx,
-            &mut app,
-            &[Path::new("/presets/notes.txt")],
-            draw_instruments,
-        );
+        let dir = TempDir::new("refused");
+        let bad = dir.file("Bad.fxp", FAKE_PRESET);
+        // The provider names the file, the plugin itself declines it.
+        *state.preset_extension.lock_ignore_poison() = Some("zzz");
+        drop_on(&ctx, &mut app, &[&bad], draw_instruments);
         assert_eq!(
             notice(&app),
-            (Severity::Warn, "Fake did not load notes.txt.".to_string())
+            (Severity::Warn, "Fake did not load Bad.fxp.".to_string())
         );
         *state.preset_error.lock_ignore_poison() = Some(c"unknown opcode <foo> at line 3");
-        drop_on(
-            &ctx,
-            &mut app,
-            &[Path::new("/kits/Piano.sfz")],
-            draw_instruments,
-        );
+        drop_on(&ctx, &mut app, &[&bad], draw_instruments);
         assert_eq!(
             notice(&app),
             (
                 Severity::Warn,
-                "Fake did not load Piano.sfz: unknown opcode <foo> at line 3".to_string()
+                "Fake did not load Bad.fxp: unknown opcode <foo> at line 3".to_string()
             )
         );
         assert_eq!(state.preset.load(Ordering::Relaxed), 0);
@@ -184,20 +186,76 @@ fn a_refused_file_says_so_in_the_plugin_s_words_and_changes_nothing() {
     });
 }
 
-/// Audio on a third-party instrument is offered to the plugin first, then the "did not take"
-/// line: it neither replaces the instrument nor loads a Sampler, nor sends the plugin PCM.
+/// A file of a kind the plugin does not open is never offered to it: its `from_location` is
+/// not called, and the line says what the plugin does open. An `.fxp` that is for another
+/// plugin is refused too; a plugin without a factory is not offered anything.
 #[test]
-fn audio_dropped_on_a_third_party_instrument_is_offered_to_it_and_loads_no_sampler() {
+fn a_file_the_plugin_does_not_open_is_not_offered_to_it() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = window_ctx();
+        let dir = TempDir::new("not_offered");
+        let state = fake(true);
+        let mut app = instrument_app_with(state.clone(), crate::WrapperTab::Generic);
+        let pushed = app.tracks[0].view.param_undo.pushed();
+        let sfz = dir.file("Kit.sfz", FAKE_PRESET);
+        drop_on(&ctx, &mut app, &[&sfz], draw_instruments);
+        assert_eq!(
+            notice(&app),
+            (
+                Severity::Warn,
+                "Fake did not take Kit.sfz: it opens .fxp files.".to_string()
+            )
+        );
+        let theirs = dir.file("Theirs.fxp", OTHER_PRESET);
+        drop_on(&ctx, &mut app, &[&theirs], draw_instruments);
+        assert_eq!(
+            notice(&app),
+            (
+                Severity::Warn,
+                "Fake did not take Theirs.fxp: it holds no preset for this plugin.".to_string()
+            )
+        );
+        assert!(state.preset_calls.lock_ignore_poison().is_empty());
+        assert_eq!(
+            app.tracks[0].view.param_undo.pushed(),
+            pushed,
+            "no undo step"
+        );
+
+        let state = fake_without_factory();
+        let mut app = instrument_app_with(state.clone(), crate::WrapperTab::Generic);
+        let mine = dir.file("Mine.fxp", FAKE_PRESET);
+        drop_on(&ctx, &mut app, &[&mine], draw_instruments);
+        assert_eq!(
+            notice(&app),
+            (
+                Severity::Warn,
+                "Fake did not take Mine.fxp: it does not say which files it opens; use its own \
+                 browser."
+                    .to_string()
+            )
+        );
+        assert!(state.preset_calls.lock_ignore_poison().is_empty());
+    });
+}
+
+/// Audio on a third-party instrument is not one of the plugin's files, so it gets the "did not
+/// take" line: it neither replaces the instrument nor loads a Sampler, nor sends the plugin PCM.
+#[test]
+fn audio_dropped_on_a_third_party_instrument_loads_no_sampler() {
     crate::settings::with_temp_config_home(|| {
         let ctx = window_ctx();
         let state = fake(true);
         let mut app = instrument_app_with(state.clone(), crate::WrapperTab::Generic);
         let wav = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_fixtures/tone.wav");
         drop_on(&ctx, &mut app, &[&wav], draw_instruments);
-        assert_eq!(state.preset_calls.lock_ignore_poison().len(), 1, "offered");
+        assert!(
+            state.preset_calls.lock_ignore_poison().is_empty(),
+            "not offered"
+        );
         let (severity, text) = notice(&app);
         assert_eq!(severity, Severity::Warn);
-        assert_eq!(text, "Fake did not load tone.wav.");
+        assert_eq!(text, "Fake did not take tone.wav: it opens .fxp files.");
         assert_eq!(instrument_name(&app), "Fake");
         assert_eq!(state.state_loads.load(Ordering::Relaxed), 0, "no PCM state");
         let state = fake(false);
@@ -227,12 +285,9 @@ fn an_effect_window_hands_a_dropped_file_to_its_plugin_with_undo() {
                 effect_app_with(state.clone(), crate::WrapperTab::Generic)
             };
             let slot = open_effect(&app);
-            drop_on(
-                &ctx,
-                &mut app,
-                &[Path::new("/presets/Wide.fxp")],
-                draw_effects,
-            );
+            let dir = TempDir::new("effect");
+            let wide = dir.file("Wide.fxp", FAKE_PRESET);
+            drop_on(&ctx, &mut app, &[&wide], draw_effects);
             assert_eq!(
                 state.preset.load(Ordering::Relaxed),
                 7,
@@ -260,7 +315,7 @@ fn an_effect_window_hands_a_dropped_file_to_its_plugin_with_undo() {
         let (severity, text) = notice(&app);
         assert_eq!(severity, Severity::Warn);
         assert!(
-            text.starts_with("Fake did not take Piano.sfz, a kit file (.sfz, .idf)."),
+            text.starts_with("Fake did not take Piano.sfz, a kit file (.sfz, .idf):"),
             "{text}"
         );
     });
@@ -283,28 +338,30 @@ fn several_files_dropped_at_once_are_each_handled_in_order() {
         let ctx = window_ctx();
         let state = fake(true);
         let mut app = instrument_app_with(state.clone(), crate::WrapperTab::Generic);
-        drop_on(
-            &ctx,
-            &mut app,
-            &[
-                Path::new("/presets/A.fxp"),
-                Path::new("/kits/B.sfz"),
-                Path::new("/presets/C.fxp"),
-            ],
-            draw_instruments,
+        let dir = TempDir::new("several");
+        let (a, b, c) = (
+            dir.file("A.fxp", FAKE_PRESET),
+            dir.file("B.sfz", FAKE_PRESET),
+            dir.file("C.fxp", FAKE_PRESET),
         );
+        drop_on(&ctx, &mut app, &[&a, &b, &c], draw_instruments);
         let calls: Vec<String> = state
             .preset_calls
             .lock_ignore_poison()
             .iter()
             .map(|(_, path, _)| path.clone())
             .collect();
-        assert_eq!(calls, ["/presets/A.fxp", "/kits/B.sfz", "/presets/C.fxp"]);
+        assert_eq!(
+            calls,
+            [a.to_string_lossy(), c.to_string_lossy()],
+            "the .sfz is not offered"
+        );
         assert_eq!(
             notice(&app),
             (
                 Severity::Warn,
-                "Loaded A.fxp into Fake. Fake did not load B.sfz. Loaded C.fxp into Fake."
+                "Loaded A.fxp into Fake. Fake did not take B.sfz: it opens .fxp files. Loaded C.fxp \
+                 into Fake."
                     .to_string()
             )
         );
@@ -323,6 +380,12 @@ impl TempDir {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
+    }
+
+    fn file(&self, name: &str, content: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, content).unwrap();
+        path
     }
 }
 

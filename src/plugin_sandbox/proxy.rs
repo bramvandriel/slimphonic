@@ -129,7 +129,7 @@ fn instantiate(
         loaded.init_state,
         loaded.note_names,
     );
-    gui.loads_files = loaded.preset_load_supported;
+    gui.loads_files = loaded.loads_files;
     Ok(Instantiated {
         plugin: pipeline,
         controls,
@@ -139,7 +139,8 @@ fn instantiate(
             readouts,
             has_sidechain_port: facts.has_sidechain,
             has_note_port: facts.has_note_input,
-            preset_load_supported: loaded.preset_load_supported,
+            loads_files: loaded.loads_files,
+            preset_file_types: loaded.preset_file_types,
             // The plugin's own context menu is not forwarded (Bram, 2026-11-12: dropped under
             // the sandbox), so the wrapper bar offers none.
             context_menu_supported: false,

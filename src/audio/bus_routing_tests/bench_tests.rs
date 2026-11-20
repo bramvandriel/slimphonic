@@ -838,7 +838,7 @@ fn heavy_synth_track(
         .downcast_mut::<ClapInstrument>()?
         .main_thread_mut()?;
     let before = main.save_state();
-    let accepted = main.load_preset(&preset.to_string_lossy());
+    let accepted = main.load_preset(&preset.to_string_lossy(), None);
     let mut result = None;
     for _ in 0..400 {
         main.run_requested_main_thread_callback();

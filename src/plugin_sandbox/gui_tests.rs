@@ -9,7 +9,9 @@
 use super::failure_tests::find;
 use super::link::{Reply, Request};
 use super::{instantiate_effect, Hosting, SandboxedGui};
-use crate::clap_host::fake_plugin::{fake_effect_sized, FakeState};
+use crate::clap_host::fake_plugin::{
+    fake_effect_sized, FakeDiscovery, FakeState, FAKE_PRESET, OTHER_PRESET,
+};
 use crate::effects::{Effect, EffectSlot, MAX_BLOCK_FRAMES};
 use crate::lock::LockIgnorePoison;
 use crate::plugin_gui::NativeGui;
@@ -66,6 +68,9 @@ pub(super) fn fake_with_gui(source: &PluginSource) -> Option<Instantiated<Box<dy
             .lock_ignore_poison()
             .push(c"clap.preset-load/2");
         *state.preset_extension.lock_ignore_poison() = Some("fxp");
+        *state.discovery.lock_ignore_poison() = Some(FakeDiscovery {
+            types: vec![(Some("Fake preset".to_string()), Some("fxp".to_string()))],
+        });
         state.gui_embeddable.store(true, Ordering::Relaxed);
         state.gui_resizable.store(true, Ordering::Relaxed);
         Arc::new(state)
@@ -395,14 +400,44 @@ fn a_sandboxed_plugin_marking_dirty_during_a_host_state_load_leaves_the_project_
     });
 }
 
-/// A file dropped on a sandboxed plugin's window reaches the plugin in the child
-/// (`Request::LoadFile`) and its answer comes back; a load is undone through the state the
-/// window kept, as in-process.
+/// A folder of the test's own, removed when it ends.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_sandbox_drop_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn file(&self, name: &str, content: &[u8]) -> std::path::PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A file dropped on a sandboxed plugin's window is checked against the plugin's preset
+/// discovery in the child and reaches the plugin there (`Request::LoadFile`); the answer comes
+/// back, a file that is not its own is not offered, and a load is undone through the state the
+/// window kept, as in-process. The facts carry the declared file types.
 #[test]
-fn a_file_handed_to_a_sandboxed_plugin_is_loaded_in_the_child_and_its_answer_returns() {
+fn a_file_handed_to_a_sandboxed_plugin_is_gated_and_loaded_in_the_child_and_its_answer_returns() {
     use crate::plugin_gui::FileLoad;
+    let dir = TempDir::new("gate");
     let mut loaded = sandboxed_fake();
-    assert!(loaded.facts.preset_load_supported);
+    assert!(loaded.facts.loads_files);
+    assert_eq!(loaded.facts.preset_file_types, ["fxp"]);
     let gui = loaded
         .native_gui
         .as_deref_mut()
@@ -410,7 +445,7 @@ fn a_file_handed_to_a_sandboxed_plugin_is_loaded_in_the_child_and_its_answer_ret
     assert!(gui.loads_files());
     let before = gui.save_state().expect("the fake saves");
     assert_eq!(
-        gui.load_file(Path::new("/presets/Warm.fxp")),
+        gui.load_file(&dir.file("Warm.fxp", FAKE_PRESET)),
         FileLoad::Loaded
     );
     let after = gui.save_state().expect("the fake saves");
@@ -420,8 +455,12 @@ fn a_file_handed_to_a_sandboxed_plugin_is_loaded_in_the_child_and_its_answer_ret
         "the load reached the plugin"
     );
     assert_eq!(
-        gui.load_file(Path::new("/presets/notes.txt")),
-        FileLoad::Refused(None)
+        gui.load_file(&dir.file("Kit.sfz", FAKE_PRESET)),
+        FileLoad::NotOffered("it opens .fxp files".to_string())
+    );
+    assert_eq!(
+        gui.load_file(&dir.file("Theirs.fxp", OTHER_PRESET)),
+        FileLoad::NotOffered("it holds no preset for this plugin".to_string())
     );
     assert!(gui.load_state(&before));
     assert_eq!(gui.save_state().map(|s| s.encode()), Some(before.encode()));

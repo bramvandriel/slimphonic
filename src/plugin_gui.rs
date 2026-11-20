@@ -249,8 +249,8 @@ pub(crate) trait NativeGui: Send {
     /// change: the load itself is silent, being also how a project opens.
     fn note_user_state_load(&mut self) {}
 
-    /// Whether the plugin loads a file the user hands it (CLAP `clap.preset-load`), so a
-    /// file dropped on its window is offered to it (`plugin_file_drop`).
+    /// Whether the plugin can be handed a file the user drops on its window (CLAP
+    /// `clap.preset-load`); whether it is offered a given file is `load_file`'s check.
     fn loads_files(&mut self) -> bool {
         false
     }
@@ -329,6 +329,9 @@ pub(crate) enum FileLoad {
     Refused(Option<String>),
     /// It has no way to load a file.
     Unsupported,
+    /// The file was not offered to it: it does not open files of this kind, or says nothing
+    /// about which it does. The reason is for the user, finishing "did not take <file>: ".
+    NotOffered(String),
 }
 
 /// What `NativeGui::service_restart` needs from whoever holds the plugin's

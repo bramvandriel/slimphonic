@@ -1076,7 +1076,9 @@ unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char)
 pub(super) struct FakeFactory {
     factory: ClapPluginFactory,
     state: Arc<FakeState>,
-    discovery: Box<FakeDiscoveryFactory>,
+    /// Leaked: the host keeps the factory pointer past the `FakeFactory` (a real plugin's
+    /// factory lives as long as its library).
+    discovery: &'static FakeDiscoveryFactory,
 }
 
 #[repr(C)]
@@ -1279,14 +1281,14 @@ impl FakeFactory {
                 get_plugin_descriptor,
                 create_plugin,
             },
-            discovery: Box::new(FakeDiscoveryFactory {
+            discovery: Box::leak(Box::new(FakeDiscoveryFactory {
                 factory: ClapPresetDiscoveryFactory {
                     count: Some(discovery_count),
                     get_descriptor: Some(discovery_descriptor),
                     create: Some(discovery_create),
                 },
                 state: state.clone(),
-            }),
+            })),
             state,
         })
     }

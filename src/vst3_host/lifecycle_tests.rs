@@ -50,7 +50,7 @@ fn a_vst3_effect_hands_over_its_gui_and_reports_its_buses() {
     let (gui, facts) = crate::plugin_source::detach_effect(&mut plugin);
     assert!(gui.is_some());
     assert!(!facts.has_sidechain_port && !facts.has_note_port);
-    assert!(!facts.preset_load_supported && !facts.context_menu_supported);
+    assert!(!facts.loads_files && !facts.context_menu_supported);
     let effect = plugin.as_any_mut().downcast_mut::<Vst3Effect>().unwrap();
     assert!(effect.take_gui_state().is_none(), "nothing left behind");
 }
@@ -64,7 +64,7 @@ fn a_vst3_instrument_hands_over_its_gui() {
     let mut plugin: Box<dyn crate::instrument::Instrument> = Box::new(instrument);
     let (taken, facts) = crate::plugin_source::detach_instrument(&mut plugin);
     assert!(taken.is_none());
-    assert!(!facts.preset_load_supported);
+    assert!(!facts.loads_files);
     drop(gui);
 }
 

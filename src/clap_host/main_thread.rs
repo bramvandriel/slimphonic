@@ -405,27 +405,41 @@ impl ClapMainThread {
 
     /// See `ClapPluginCore::load_preset`. Always the user's pick, so an
     /// accepted load counts as an unsaved change.
-    pub fn load_preset(&self, path: &str) -> bool {
-        let accepted = self.core.load_preset(path);
+    pub fn load_preset(&self, path: &str, load_key: Option<&str>) -> bool {
+        let accepted = self.core.load_preset(path, load_key);
         if accepted {
             self.core.host_changed_state();
         }
         accepted
     }
 
-    /// `clap.preset-load` from the file at `path`: the plugin's answer, with the message it
-    /// gave `on_error`, which outranks a `true`. A plugin that reports later than its return
-    /// is taken at its return. Re-reads every parameter after a load, as `load_state` does.
+    /// `clap.preset-load` from the file at `path`, offered only when the plugin's preset
+    /// discovery says it is one of its own (`preset_discovery`): a provider declares the
+    /// extension and names this plugin in the file, whose load key the load then carries.
+    /// Otherwise `NotOffered` with the reason; a blind offer would have plugins answer "loaded"
+    /// to files they cannot use. Then the plugin's answer, with the message it gave `on_error`,
+    /// which outranks a `true`. A plugin that reports later than its return is taken at its
+    /// return. Re-reads every parameter after a load, as `load_state` does.
     pub fn load_preset_file(&mut self, path: &std::path::Path) -> FileLoad {
         if self.core.preset_load_ext.is_none() {
             return FileLoad::Unsupported;
         }
+        let Some(discovery) = self.core.preset_discovery.clone() else {
+            return FileLoad::NotOffered(
+                "it does not say which files it opens; use its own browser".to_string(),
+            );
+        };
+        let load_key = match discovery.presets_for(path, &self.core.plugin_id) {
+            Ok(Some(found)) => found.load_key,
+            Ok(None) => return FileLoad::NotOffered(not_its_file(&discovery, path)),
+            Err(message) => return FileLoad::Refused(Some(message)),
+        };
         // A late report of an earlier load is not this one's.
         self.take_preset_result();
         let Some(location) = path.to_str() else {
             return FileLoad::Refused(Some("its path is not valid text".to_string()));
         };
-        let accepted = self.load_preset(location);
+        let accepted = self.load_preset(location, load_key.as_deref());
         match (accepted, self.take_preset_result()) {
             (_, Some(Err(message))) => FileLoad::Refused(Some(message)),
             (false, _) => FileLoad::Refused(None),
@@ -1239,4 +1253,27 @@ fn read_grown<T: Clone + Default>(
     }
     buf.truncate(len);
     Some(buf)
+}
+
+/// Why a file no provider named a preset in is not offered: the plugin opens other kinds
+/// (its declared extensions, at most five), or it declares this kind but the file is not for it.
+fn not_its_file(discovery: &PresetDiscovery, path: &std::path::Path) -> String {
+    const SHOWN: usize = 5;
+    let extensions = discovery.extensions();
+    let own_kind = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| extensions.iter().any(|x| x.eq_ignore_ascii_case(e)));
+    if extensions.is_empty() || own_kind {
+        return "it holds no preset for this plugin".to_string();
+    }
+    let mut list: Vec<String> = extensions
+        .iter()
+        .take(SHOWN)
+        .map(|e| format!(".{e}"))
+        .collect();
+    if extensions.len() > SHOWN {
+        list.push(crate::ui::icons::ELLIPSIS.to_string());
+    }
+    format!("it opens {} files", list.join(", "))
 }

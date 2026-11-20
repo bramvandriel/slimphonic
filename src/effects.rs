@@ -861,7 +861,7 @@ pub struct EffectSlot {
     pub has_note_port: AtomicBool,
     // kept for a future Browser preset drop (Bram, 2026-10-18)
     #[allow(dead_code)]
-    pub preset_load_supported: bool,
+    pub loads_files: bool,
     pub context_menu_supported: bool,
     /// The plugin's main-thread half and the calls that reach it.
     pub host: crate::plugin_host::PluginHost,
@@ -968,7 +968,7 @@ impl EffectSlot {
             readouts: facts.readouts,
             has_sidechain_port: AtomicBool::new(facts.has_sidechain_port),
             has_note_port: AtomicBool::new(facts.has_note_port),
-            preset_load_supported: facts.preset_load_supported,
+            loads_files: facts.loads_files,
             context_menu_supported: facts.context_menu_supported,
             host,
             latency: AtomicU32::new(latency),

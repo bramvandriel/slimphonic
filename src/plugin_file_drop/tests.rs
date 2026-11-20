@@ -66,15 +66,26 @@ fn each_answer_of_the_plugin_has_its_line() {
         offer_line("Vital", path, &FileLoad::Unsupported),
         (
             Severity::Warn,
-            "Vital did not take Upright Piano.sfz, a kit file (.sfz, .idf). Its window cannot \
-             receive files dropped from the file manager: use the plugin's own open or import."
+            "Vital did not take Upright Piano.sfz, a kit file (.sfz, .idf): it has no way to \
+             load a dropped file; use its own open or import."
                 .to_string()
         )
     );
     assert_eq!(
+        offer_line(
+            "Surge XT",
+            path,
+            &FileLoad::NotOffered("it opens .fxp, .h2p files".to_string())
+        ),
+        (
+            Severity::Warn,
+            "Surge XT did not take Upright Piano.sfz: it opens .fxp, .h2p files.".to_string()
+        )
+    );
+    assert_eq!(
         offer_line("Vital", Path::new("/a/notes.txt"), &FileLoad::Unsupported).1,
-        "Vital did not take notes.txt. Its window cannot receive files dropped from the file \
-         manager: use the plugin's own open or import."
+        "Vital did not take notes.txt: it has no way to load a dropped file; use its own open \
+         or import."
     );
 }
 
@@ -103,7 +114,7 @@ fn audio_on_an_empty_instrument_loads_the_sampler_and_only_the_first_sample() {
         assert_eq!(*handle.sample_path.lock_ignore_poison(), Some(tone()));
         let text = app.status.text().unwrap_or_default().to_string();
         assert!(
-            text.starts_with("The empty slot did not take Kit.sfz, a kit file (.sfz, .idf)."),
+            text.starts_with("The empty slot did not take Kit.sfz, a kit file (.sfz, .idf):"),
             "{text}"
         );
         assert!(
@@ -132,7 +143,7 @@ fn audio_on_the_sampler_s_window_loads_as_its_sample() {
 /// What the installed CLAP plugins make of a dropped file, for the record: each plugin in
 /// `~/.clap`, `/usr/lib/clap` and `/usr/local/lib/clap` listed through the probe child and
 /// loaded in a host child (a crash takes only the child), with whether it answers
-/// `clap.preset-load`; then the file at `SLIMPHONIC_DROP_PROBE_FILE`, when set, handed to
+/// `clap.preset-load` and the file extensions its preset providers declare; then the file at `SLIMPHONIC_DROP_PROBE_FILE`, when set, handed to
 /// every plugin that does. Run once by hand:
 /// `SLIMPHONIC_DROP_PROBE_FILE=<file> cargo test installed_clap_plugins_and_dropped_files --
 /// --ignored --nocapture --test-threads=1`.
@@ -174,7 +185,7 @@ fn installed_clap_plugins_and_dropped_files() {
                         Hosting::Sandboxed,
                         Some(256),
                     )
-                    .map(|i| (i.facts.preset_load_supported, i.native_gui)),
+                    .map(|i| (i.facts, i.native_gui)),
                     kind => instantiate_effect(
                         &source,
                         &plugin.name,
@@ -188,19 +199,26 @@ fn installed_clap_plugins_and_dropped_files() {
                         Hosting::Sandboxed,
                         Some(256),
                     )
-                    .map(|i| (i.facts.preset_load_supported, i.native_gui)),
+                    .map(|i| (i.facts, i.native_gui)),
                 };
                 match loaded {
-                    Ok((loads_files, gui)) => {
-                        let answer = match (&file, loads_files, gui) {
+                    Ok((facts, gui)) => {
+                        let types = if facts.preset_file_types.is_empty() {
+                            "no preset-discovery factory (or no extension declared)".to_string()
+                        } else {
+                            format!("opens .{}", facts.preset_file_types.join(", ."))
+                        };
+                        // The gated answer: the plugin is offered the file only when it
+                        // declares it.
+                        let answer = match (&file, facts.loads_files, gui) {
                             (Some(file), true, Some(mut gui)) => {
                                 format!("\t{:?}", gui.load_file(file))
                             }
                             _ => String::new(),
                         };
                         eprintln!(
-                            "[drop-probe] {}\t{:?}\tpreset-load: {loads_files}{answer}",
-                            plugin.name, plugin.kind
+                            "[drop-probe] {}\t{:?}\tpreset-load: {}\t{types}{answer}",
+                            plugin.name, plugin.kind, facts.loads_files
                         );
                     }
                     Err(e) => eprintln!("[drop-probe] {}: did not load: {e}", plugin.name),

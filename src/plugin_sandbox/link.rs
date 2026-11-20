@@ -161,8 +161,10 @@ pub(crate) struct Load {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Loaded {
     pub controls: Vec<ControlSpec>,
-    /// `PluginFacts::preset_load_supported`.
-    pub preset_load_supported: bool,
+    /// `PluginFacts::loads_files`.
+    pub loads_files: bool,
+    /// `PluginFacts::preset_file_types`.
+    pub preset_file_types: Vec<String>,
     /// A state was given and refused (`Instantiated::state_refused`).
     pub state_refused: bool,
     /// When no state was given: the plugin's state right after the load, the fallback a save

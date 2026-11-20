@@ -466,13 +466,19 @@ conversation, not ad hoc descriptions like "the left panel":
   drop protocol: an audio file on an empty instrument slot or the Sampler loads as its sample
   (`load_wav_as_sampler`, the first of several only, the rest named on the Status bar);
   anything else is handed to the plugin (`NativeGui::load_file`: CLAP `clap.preset-load`,
-  location kind FILE, the absolute path, no load key; in-process or in its host child), so a
-  kit or a third-party plugin never reaches the audio decoder. An accepted load is one step of
+  location kind FILE, the absolute path, the load key the plugin's preset discovery gave, if
+  any; offered only when a preset-discovery provider declares the file's extension and names
+  this plugin in it; in-process or in its host child), so a kit or a third-party plugin never
+  reaches the audio decoder. An accepted load is one step of
   the window's undo holding the plugin's state from before it ("Loaded X into P.", Info); a
   refusal says so, in the plugin's words when it gave `on_error` any ("P did not load X: ...");
-  a plugin without the extension, and every VST3 (no `.vstpreset` reader), gives "P did not take
-  X, a kit file (.sfz, .idf). Its window cannot receive files dropped from the file manager: use
-  the plugin's own open or import." (the kind and its extensions from `FileKind::described`).
+  a file the plugin does not open is not offered, and gives "P did not take X: it opens .fxp,
+  .h2p files." (its declared extensions, five at most then an ellipsis), "...: it holds no preset
+  for this plugin." or, for a plugin with no preset-discovery factory, "...: it does not say
+  which files it opens; use its own browser."; a plugin without `clap.preset-load`, and every
+  VST3 (no `.vstpreset` reader), gives "P did not take X, a kit file (.sfz, .idf): it has no way
+  to load a dropped file; use its own open or import." (the kind and its extensions from
+  `FileKind::described`).
   Several files go in order, one notice for all at its most severe. The Drum Kit's and the
   Groovebox's pads take their own drops (`drumkit_ui::DragState`); a kit file dropped on the Drum
   Kit's panel imports the kit as "Browse for a Drum Kit" does.

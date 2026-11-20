@@ -64,7 +64,7 @@ fn the_bundled_gate_s_facts_equal_what_its_clap_effect_answers() {
     let expected = (
         clap.has_sidechain_port(),
         clap.has_note_port(),
-        clap.preset_load_supported(),
+        clap.loads_files(),
         clap.context_menu_supported(),
         Arc::as_ptr(&clap.readouts()),
     );
@@ -74,7 +74,7 @@ fn the_bundled_gate_s_facts_equal_what_its_clap_effect_answers() {
         (
             facts.has_sidechain_port,
             facts.has_note_port,
-            facts.preset_load_supported,
+            facts.loads_files,
             facts.context_menu_supported,
             Arc::as_ptr(&facts.readouts),
         ),
@@ -95,5 +95,36 @@ fn a_plugin_of_no_host_format_has_no_gui_and_default_facts() {
     let mut plugin: Box<dyn Effect> = Box::new(crate::effects::NoopEffect);
     let (gui, facts) = detach_effect(&mut plugin);
     assert!(gui.is_none());
-    assert!(!facts.has_sidechain_port && !facts.has_note_port && !facts.preset_load_supported);
+    assert!(!facts.has_sidechain_port && !facts.has_note_port && !facts.loads_files);
+}
+
+/// What a plugin's preset providers declare reaches the facts of an effect and of an
+/// instrument, lowercase and without the dot; a plugin with no factory declares none.
+#[test]
+fn the_facts_carry_the_file_types_the_plugin_declares() {
+    let declaring = || {
+        let state = Arc::new(FakeState::default());
+        *state.discovery.lock_ignore_poison() =
+            Some(crate::clap_host::fake_plugin::FakeDiscovery {
+                types: vec![
+                    (None, Some("FXP".to_string())),
+                    (None, Some(".h2p".to_string())),
+                    (None, Some("fxp".to_string())),
+                    (None, None),
+                ],
+            });
+        state
+    };
+    let (mut effect, _) = crate::clap_host::fake_plugin::fake_effect(declaring(), "Fake");
+    assert_eq!(
+        detach_effect(&mut effect).1.preset_file_types,
+        ["fxp", "h2p"]
+    );
+    let (mut synth, _) = fake_instrument(declaring(), "Fake Synth", BLOCK);
+    assert_eq!(
+        detach_instrument(&mut synth).1.preset_file_types,
+        ["fxp", "h2p"]
+    );
+    let (mut plain, _) = fake_instrument(Arc::new(FakeState::default()), "Fake Synth", BLOCK);
+    assert!(detach_instrument(&mut plain).1.preset_file_types.is_empty());
 }

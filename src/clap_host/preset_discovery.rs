@@ -386,7 +386,9 @@ fn receiver_for(rec: &Received) -> ClapPresetDiscoveryMetadataReceiver {
 /// Whether `path` holds a preset for the CLAP plugin `plugin_id`, by the providers of
 /// `factory` that declare its extension (or every file). `Ok(Some)` carries the first such
 /// preset's load key; `Ok(None)` is no provider claiming the file, or none naming this plugin;
-/// `Err` is a provider's own error when no other provider found a preset.
+/// `Err` is a provider's own error when no other provider found a preset. The app asks
+/// through `PresetDiscovery::presets_for`, which reads the declarations once.
+#[cfg(test)]
 pub(super) unsafe fn presets_for(
     factory: *const ClapPresetDiscoveryFactory,
     path: &std::path::Path,

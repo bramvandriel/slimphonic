@@ -177,10 +177,8 @@ pub(crate) struct ClapPluginCore {
     pub(super) preset_load_ext: Option<*const ClapPluginPresetLoad>,
     /// The library's preset-discovery factory: which files this plugin opens, and whether one
     /// is for it (`preset_discovery.rs`). `None` when the library has none.
-    #[allow(dead_code)]
     pub(super) preset_discovery: Option<Arc<PresetDiscovery>>,
     /// The plugin's CLAP id, as a preset names it.
-    #[allow(dead_code)]
     pub(super) plugin_id: String,
     /// `clap.note-name` (the Drum Kit names its pads).
     pub(super) note_name_ext: Option<*const ClapPluginNoteName>,
@@ -644,22 +642,36 @@ impl ClapPluginCore {
         }
     }
 
+    /// The extensions this plugin's preset providers declare (none without a factory).
+    pub(super) fn preset_file_types(&self) -> Vec<String> {
+        self.preset_discovery
+            .as_ref()
+            .map(|d| d.extensions())
+            .unwrap_or_default()
+    }
+
     /// Loads the preset file at `path` (the only location kind this host
-    /// supports). Returns whether the call was accepted; the result
+    /// supports), the preset `load_key` names inside it when the plugin gave one.
+    /// Returns whether the call was accepted; the result
     /// arrives via `ClapMainThread::take_preset_result`. `[main-thread]`.
-    pub(super) fn load_preset(&self, path: &str) -> bool {
+    pub(super) fn load_preset(&self, path: &str, load_key: Option<&str>) -> bool {
         let Some(ext) = self.preset_load_ext else {
             return false;
         };
         let Ok(location) = std::ffi::CString::new(path) else {
             return false;
         };
+        let key = match load_key.map(std::ffi::CString::new) {
+            Some(Ok(key)) => Some(key),
+            Some(Err(_)) => return false,
+            None => None,
+        };
         unsafe {
             ((*ext).from_location)(
                 self.plugin_ptr,
                 CLAP_PRESET_DISCOVERY_LOCATION_FILE,
                 location.as_ptr(),
-                std::ptr::null(),
+                key.as_ref().map_or(std::ptr::null(), |k| k.as_ptr()),
             )
         }
     }

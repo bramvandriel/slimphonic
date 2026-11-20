@@ -95,9 +95,12 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   line). The load also hands over what the app would otherwise ask the
   concrete plugin type: `Instantiated::native_gui` (its main-thread
   half) and `Instantiated::facts` (`PluginFacts`: readouts, sidechain and
-  note port, preset load (`clap.preset-load`, reached by a file dropped on the plugin's window:
-  `NativeGui::loads_files`/`load_file`, `plugin_file_drop`; our VST3 host reads no `.vstpreset`),
-  context menu), taken by `detach_effect`/
+  note port, file loading (`loads_files`: `clap.preset-load`, reached by a file dropped on the
+  plugin's window through `NativeGui::loads_files`/`load_file` and `plugin_file_drop`, and
+  `preset_file_types`, the extensions the plugin's CLAP preset discovery declares; a file is
+  offered only when a provider declares its extension and names this plugin in the file, else
+  `FileLoad::NotOffered` with the reason: `clap_host/preset_discovery.rs`; our VST3 host reads
+  no `.vstpreset`), context menu), taken by `detach_effect`/
   `detach_instrument` where the format is known; `EffectSlot::from_parts`
   and `TrackHandle::install_instrument` take them, and nothing above
   `plugin_source.rs` downcasts a plugin (`EffectSlot::new`/
@@ -791,7 +794,7 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
   carries the values, which the app's controls take (`ParamMirror::resync`, as in-process), and
   the plugin's edits from before the load are dropped. `load_file` (a file dropped on the
   window, `plugin_file_drop`) sends `LoadFile { after: posted, path }` the same way: the child
-  hands the file to the plugin's `clap.preset-load` and answers `FileLoaded` with what it made
+  checks the file against the plugin's preset discovery, hands it to `clap.preset-load` when it is the plugin's own, and answers `FileLoaded` with what it made
   of it and, after a load, the values, taken as `LoadState`'s. A sandboxed plugin's own state change
   (`mark_dirty`, `setDirty`; CLAP and VST3, effects and instruments) marks the project unsaved as
   in-process: the child pushes `StateDirty` unasked, at most once a tick, when its readouts'
