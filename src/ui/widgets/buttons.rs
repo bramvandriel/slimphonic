@@ -450,9 +450,15 @@ pub(crate) fn flat_field(
     response
 }
 
+/// The font of every pill label and of the "+" glyphs beside them (the lane's "+" button, the
+/// effect pane's add box: the body style is this size too).
+pub(crate) fn pill_font() -> egui::FontId {
+    egui::FontId::proportional(crate::UI_FONT_SIZE)
+}
+
 /// The width a text pill needs for `text`: its measured label plus the button padding.
 pub(crate) fn pill_width(ui: &egui::Ui, text: &str) -> f32 {
-    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    let font = pill_font();
     ui.painter()
         .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
         .size()

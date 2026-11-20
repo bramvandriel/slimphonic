@@ -299,10 +299,13 @@ pub(super) fn start_new_clip_at(i: usize, track: &Track, beat: f32, row: &mut Ro
 /// The hover of the lane's "+" button.
 const LANE_ADD_HOVER: &str = "Add a clip here (same as double-clicking the lane)";
 
-/// The "+" button's rect on `track`'s lane: its left edge at the first bar line at or after the
-/// end of the lane's last clip (the lane's start when empty). `None` when that spot is scrolled
-/// out of view or the lane is too short for it. Also where its click lands, as a beat.
+/// The "+" button's rect on `track`'s lane: its left edge one item spacing after the first bar
+/// line at or after the end of the lane's last clip (the lane's start when empty). `None` when
+/// the lane is too short for the glyph or the button lies wholly outside the lane; a button
+/// half out of view keeps its full rect (the caller clips it). Also where its click lands, as a
+/// beat.
 pub(super) fn lane_add_button_rect(
+    ui: &egui::Ui,
     track: &Track,
     lane_rect: egui::Rect,
     row: &RowCtx<'_>,
@@ -313,16 +316,27 @@ pub(super) fn lane_add_button_rect(
     // The tolerance keeps a clip ending exactly on a bar line from pushing the button a bar on.
     let beat = ((end / bar) - 1e-4).ceil().max(0.0) * bar;
     let x = row.view.beat_to_x(lane_rect, beat);
-    let side = (lane_rect.height() - 4.0).min(crate::ui::widgets::PILL_HEIGHT);
-    // A square pill, not an artifact of a squeezed row.
-    if side < 8.0 {
+    // The square grows with the glyph, never squeezes it.
+    let glyph = ui
+        .painter()
+        .layout_no_wrap(
+            "+".into(),
+            crate::ui::widgets::pill_font(),
+            egui::Color32::WHITE,
+        )
+        .size();
+    let side = crate::ui::widgets::PILL_HEIGHT.max(glyph.x.max(glyph.y) + 4.0);
+    if side > lane_rect.height() - 4.0 {
         return None;
     }
     let rect = egui::Rect::from_min_size(
-        egui::pos2(x + 1.0, lane_rect.center().y - side / 2.0),
+        egui::pos2(
+            x + ui.spacing().item_spacing.x,
+            lane_rect.center().y - side / 2.0,
+        ),
         egui::vec2(side, side),
     );
-    lane_rect.contains_rect(rect).then_some((rect, beat))
+    lane_rect.intersects(rect).then_some((rect, beat))
 }
 
 /// The lane's "+" button, drawn after the clips so it sits on top: a small square of the
@@ -348,15 +362,20 @@ pub(super) fn lane_add_button(
     if !places || dragging {
         return;
     }
-    let Some((rect, beat)) = lane_add_button_rect(track, lane_rect, row) else {
+    let Some((rect, beat)) = lane_add_button_rect(ui, track, lane_rect, row) else {
         return;
     };
     #[cfg(test)]
     ui.ctx()
         .data_mut(|d| d.insert_temp(lane_add_probe_id(track.id), rect));
+    // Clipped like the clips: the part outside the lane is neither drawn nor clickable.
+    let visible = rect.intersect(lane_rect).intersect(ui.clip_rect());
+    if !visible.is_positive() {
+        return;
+    }
     let response = ui
         .interact(
-            rect,
+            visible,
             ui.id().with(("lane_add_button", track.id)),
             egui::Sense::click(),
         )
@@ -372,7 +391,7 @@ pub(super) fn lane_add_button(
     } else {
         visuals.weak_text_color()
     };
-    let painter = ui.painter();
+    let painter = ui.painter().with_clip_rect(visible);
     painter.rect(
         rect,
         visuals.widgets.noninteractive.corner_radius,
@@ -384,7 +403,7 @@ pub(super) fn lane_add_button(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         "+",
-        egui::FontId::proportional(16.0),
+        crate::ui::widgets::pill_font(),
         label_color,
     );
     if response.clicked() {

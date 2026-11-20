@@ -895,6 +895,9 @@ fn synth_with_clip(len: f32) -> (SlimphonicApp, egui::Context, TracksLayoutProbe
     (app, ctx, probe)
 }
 
+/// The room between a bar line and the "+" button: the item spacing.
+const GAP: f32 = 8.0;
+
 fn add_button_of(ctx: &egui::Context, app: &SlimphonicApp, row: usize) -> Option<egui::Rect> {
     let id = super::super::lane_gestures::lane_add_probe_id(app.tracks[row].id);
     ctx.data(|d| d.get_temp::<egui::Rect>(id))
@@ -906,7 +909,7 @@ fn a_lane_that_takes_clips_draws_a_plus_at_the_first_bar_line_after_its_last_cli
     let plus = add_button_of(&ctx, &app, 0).expect("the synth lane has a + button");
     let bar_three = lane_point(&view_of(&app), &probe, 0, 8.0).x;
     assert!(
-        (plus.left() - bar_three).abs() < 2.0,
+        (plus.left() - bar_three - GAP).abs() < 2.0,
         "{plus:?} vs {bar_three}"
     );
     assert_eq!(plus.width(), plus.height(), "a square");
@@ -915,7 +918,7 @@ fn a_lane_that_takes_clips_draws_a_plus_at_the_first_bar_line_after_its_last_cli
     let (app, ctx, probe) = synth_with_clip(8.0);
     let plus = add_button_of(&ctx, &app, 0).unwrap();
     let line = lane_point(&view_of(&app), &probe, 0, 8.0).x;
-    assert!((plus.left() - line).abs() < 2.0);
+    assert!((plus.left() - line - GAP).abs() < 2.0);
 
     // An empty lane has it at the lane's start.
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
@@ -924,7 +927,7 @@ fn a_lane_that_takes_clips_draws_a_plus_at_the_first_bar_line_after_its_last_cli
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let plus = add_button_of(&ctx, &app, 0).unwrap();
     let start = lane_point(&view_of(&app), &probe, 0, 0.0).x;
-    assert!((plus.left() - start).abs() < 2.0);
+    assert!((plus.left() - start - GAP).abs() < 2.0);
 }
 
 #[test]
@@ -1039,4 +1042,104 @@ fn no_plus_on_sample_lanes_frozen_lanes_or_a_track_that_cannot_play_a_clip() {
     let ctx = crate::fonts::context();
     layout_at(&mut app, &ctx, 1200.0);
     assert!(add_button_of(&ctx, &app, 0).is_none());
+}
+
+fn texts_of(shape: &egui::Shape, out: &mut Vec<(String, egui::FontId)>) {
+    match shape {
+        egui::Shape::Text(text) => {
+            let font = text.galley.job.sections[0].format.font_id.clone();
+            out.push((text.galley.text().to_string(), font));
+        }
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts_of(s, out)),
+        _ => {}
+    }
+}
+
+fn drawn_texts(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<(String, egui::FontId)> {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 700.0),
+        )),
+        ..Default::default()
+    };
+    let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+        app.draw_central_panel(ui);
+    });
+    let mut out = Vec::new();
+    output
+        .shapes
+        .iter()
+        .for_each(|s| texts_of(&s.shape, &mut out));
+    out
+}
+
+#[test]
+fn the_lane_plus_glyph_has_the_font_of_the_add_track_label() {
+    let (mut app, ctx, _) = synth_with_clip(6.0);
+    let texts = drawn_texts(&mut app, &ctx);
+    let font_of = |label: &str| {
+        texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label} drawn"))
+            .1
+            .clone()
+    };
+    assert_eq!(font_of("+"), font_of(ADD_TRACK_LABEL));
+    let plus = add_button_of(&ctx, &app, 0).unwrap();
+    assert!(
+        plus.height() >= font_of("+").size,
+        "the square fits the glyph"
+    );
+}
+
+/// Scrolls the timeline so the first row's "+" button has `into` of its width left of the
+/// lane's left edge, and returns its rect, the lane's and the app.
+fn scrolled_plus(into: f32) -> (SlimphonicApp, egui::Context, egui::Rect, egui::Rect) {
+    let (mut app, ctx, probe) = synth_with_clip(6.0);
+    let lane = probe.rows[0].1;
+    let plus = add_button_of(&ctx, &app, 0).unwrap();
+    let per_px = app.tracks_view.tracks_visible_bars * app.bar_beats() / lane.width();
+    let shift = plus.left() - lane.left() + into * plus.width();
+    app.tracks_view.tracks_scroll_beats += shift * per_px;
+    layout_at(&mut app, &ctx, 1200.0);
+    ctx.data_mut(|d| {
+        d.remove::<egui::Rect>(super::super::lane_gestures::lane_add_probe_id(
+            app.tracks[0].id,
+        ))
+    });
+    layout_at(&mut app, &ctx, 1200.0);
+    let plus = add_button_of(&ctx, &app, 0);
+    (app, ctx, plus.unwrap_or(egui::Rect::NOTHING), lane)
+}
+
+#[test]
+fn a_plus_half_past_the_lane_edge_is_drawn_clipped_and_its_visible_half_clicks() {
+    let (mut app, ctx, plus, lane) = scrolled_plus(0.5);
+    assert!(
+        plus.left() < lane.left() && plus.right() > lane.left(),
+        "{plus:?} {lane:?}"
+    );
+    let before = app.tracks[0].midi_instances.len();
+    let visible = egui::pos2(lane.left() + 2.0, lane.center().y);
+    click(&mut app, &ctx, visible);
+    assert_eq!(
+        app.tracks[0].midi_instances.len(),
+        before + 1,
+        "the visible half clicked"
+    );
+}
+
+#[test]
+fn a_plus_wholly_past_the_lane_edge_is_not_drawn_and_takes_no_click() {
+    let (mut app, ctx, plus, lane) = scrolled_plus(1.5);
+    assert!(plus == egui::Rect::NOTHING, "{plus:?} {lane:?}");
+    let before = app.tracks[0].midi_instances.len();
+    click(
+        &mut app,
+        &ctx,
+        egui::pos2(lane.left() + 2.0, lane.center().y),
+    );
+    assert_eq!(app.tracks[0].midi_instances.len(), before);
 }
