@@ -2222,12 +2222,10 @@ impl SlimphonicApp {
         }
         let took = started.elapsed();
         if took > crate::app_state::SLOW_SAVE {
-            let (copied, bytes) = files.copied();
             crate::app_state::frame_trace_log(&crate::app_state::slow_save_line(
                 &format!("{tier:?}"),
                 took,
-                copied,
-                bytes,
+                files.copied(),
             ));
         }
         Ok(files

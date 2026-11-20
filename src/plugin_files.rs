@@ -48,9 +48,19 @@ pub(crate) struct ProjectFiles {
     copies: RefCell<FileCopies>,
     /// Whether a copy waits for the disk: the save's tier decides.
     durability: Durability,
-    /// The files and bytes this scope copied into the project, for the slow-save log line.
-    copied: Cell<(u32, u64)>,
+    /// What this scope copied into the project and what it only checked, for the slow-save line.
+    copied: Cell<CopyCounts>,
     warnings: RefCell<LoadWarnings>,
+}
+
+/// What a save did with the outside files states name: files really written into `samples/`,
+/// and files whose copy was already there (`checked`), with the bytes read to prove them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CopyCounts {
+    pub(crate) files: u32,
+    pub(crate) bytes: u64,
+    pub(crate) checked: u32,
+    pub(crate) read: u64,
 }
 
 /// An outside file a project save copied in, to its copy.
@@ -113,8 +123,8 @@ impl ProjectFiles {
         f()
     }
 
-    /// How many files and bytes this scope copied into the project.
-    pub(crate) fn copied(&self) -> (u32, u64) {
+    /// What this scope copied into the project and what it only checked.
+    pub(crate) fn copied(&self) -> CopyCounts {
         self.copied.get()
     }
 
@@ -189,13 +199,25 @@ impl ProjectFiles {
         } else if !path.is_file() {
             return None;
         } else {
-            match crate::project::copy_into_samples_counting(&self.dir, path, self.durability) {
-                Ok((copy, bytes)) => {
-                    if bytes > 0 {
-                        let (files, total) = self.copied.get();
-                        self.copied.set((files + 1, total + bytes));
+            let unclaimed = |copy: &Path| !self.named.borrow().contains(copy);
+            match crate::project::copy_into_samples_counting(
+                &self.dir,
+                path,
+                self.durability,
+                Some(&unclaimed),
+            ) {
+                Ok(done) => {
+                    let mut counts = self.copied.get();
+                    if done.written > 0 {
+                        counts.files += 1;
+                        counts.bytes += done.written;
                     }
-                    copy
+                    if done.checked {
+                        counts.checked += 1;
+                        counts.read += done.read;
+                    }
+                    self.copied.set(counts);
+                    done.path
                 }
                 Err(e) => {
                     self.warnings.borrow_mut().push(format!(
@@ -411,6 +433,117 @@ mod tests {
         let changed = ProjectFiles::saving(&project, copies, Durability::Synced);
         assert_eq!(names(&changed)[1], "samples/kick (3).wav");
         assert_eq!(count(), 3);
+        for dir in [outside, project] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    fn set_age(path: &Path, to: std::time::SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(to)
+            .unwrap();
+    }
+
+    fn save_names(project: &Path, sources: &[PathBuf]) -> (Vec<String>, CopyCounts) {
+        let save = ProjectFiles::saving(project, FileCopies::new(), Durability::Synced);
+        let names = save.run(|| {
+            sources
+                .iter()
+                .map(|s| abstract_path(&s.to_string_lossy()).unwrap())
+                .collect()
+        });
+        (names, save.copied())
+    }
+
+    /// After a restart the copies map is empty: a copy of the same length that is not older
+    /// than its source is taken as the source's copy without reading either file.
+    #[test]
+    fn a_fresh_save_takes_an_existing_copy_of_the_same_length_and_age_without_reading_it() {
+        let (outside, project) = (temp_dir("fresh_out"), temp_dir("fresh_proj"));
+        let sources: Vec<PathBuf> = (0..5)
+            .map(|n| {
+                let path = outside.join(format!("kick{n}.wav"));
+                std::fs::write(&path, format!("sample {n}")).unwrap();
+                set_age(
+                    &path,
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(600),
+                );
+                path
+            })
+            .collect();
+        let (first_names, first) = save_names(&project, &sources);
+        assert_eq!((first.files, first.checked), (5, 0));
+
+        let (names, again) = save_names(&project, &sources);
+        assert_eq!(names, first_names);
+        assert_eq!(
+            again,
+            CopyCounts {
+                checked: 5,
+                ..Default::default()
+            },
+            "nothing written, nothing read"
+        );
+        for dir in [outside, project] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A source newer than its copy is compared: unchanged bytes are reused (and counted as
+    /// read), changed bytes of the same length are copied under a new name.
+    #[test]
+    fn a_source_newer_than_its_copy_is_compared_and_copied_when_it_differs() {
+        let (outside, project) = (temp_dir("newer_out"), temp_dir("newer_proj"));
+        let (same, changed) = (outside.join("same.wav"), outside.join("changed.wav"));
+        std::fs::write(&same, b"AAAA").unwrap();
+        std::fs::write(&changed, b"BBBB").unwrap();
+        let sources = [same.clone(), changed.clone()];
+        let (names, _) = save_names(&project, &sources);
+
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::write(&changed, b"CCCC").unwrap();
+        for source in &sources {
+            set_age(source, later);
+        }
+        let (again, counts) = save_names(&project, &sources);
+        assert_eq!(again[0], names[0]);
+        assert_eq!(again[1], "samples/changed (2).wav");
+        assert_eq!(
+            counts,
+            CopyCounts {
+                files: 1,
+                bytes: 4,
+                checked: 1,
+                read: 8,
+            }
+        );
+        assert_eq!(
+            std::fs::read(project.join("samples/changed.wav")).unwrap(),
+            b"BBBB"
+        );
+        for dir in [outside, project] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Two different files of one name and length: the second is never taken for the first's
+    /// copy on age alone while the first is already answered in the same save.
+    #[test]
+    fn two_sources_of_one_name_and_length_in_one_save_keep_their_own_content() {
+        let (outside, project) = (temp_dir("pair_out"), temp_dir("pair_proj"));
+        let (a, b) = (outside.join("a"), outside.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let (kick_a, kick_b) = (a.join("kick.wav"), b.join("kick.wav"));
+        std::fs::write(&kick_a, b"AAAA").unwrap();
+        std::fs::write(&kick_b, b"BBBB").unwrap();
+        let (_, _) = save_names(&project, &[kick_a.clone(), kick_b.clone()]);
+        let (names, counts) = save_names(&project, &[kick_a, kick_b]);
+        assert_eq!(names, ["samples/kick.wav", "samples/kick (2).wav"]);
+        assert_eq!(counts.files, 0);
         for dir in [outside, project] {
             let _ = std::fs::remove_dir_all(dir);
         }

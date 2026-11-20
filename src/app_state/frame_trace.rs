@@ -87,12 +87,20 @@ pub(crate) fn slow_frame_line(total: Duration, marks: &[(&str, Duration)]) -> St
     line
 }
 
-/// "slow save (Manual) 2300 ms: 12 files, 45.0 MB copied into samples/".
-pub(crate) fn slow_save_line(tier: &str, took: Duration, files: u32, bytes: u64) -> String {
+/// "slow save (Full) 3426 ms: 0 files copied (0.0 MB), 1262 checked (1268.0 MB read)".
+pub(crate) fn slow_save_line(
+    tier: &str,
+    took: Duration,
+    copies: crate::plugin_files::CopyCounts,
+) -> String {
+    let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
     format!(
-        "slow save ({tier}) {} ms: {files} files, {:.1} MB copied into samples/",
+        "slow save ({tier}) {} ms: {} files copied ({:.1} MB), {} checked ({:.1} MB read)",
         took.as_millis(),
-        bytes as f64 / (1024.0 * 1024.0)
+        copies.files,
+        mb(copies.bytes),
+        copies.checked,
+        mb(copies.read)
     )
 }
 

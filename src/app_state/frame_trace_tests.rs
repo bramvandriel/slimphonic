@@ -1,4 +1,5 @@
 use super::frame_trace::*;
+use crate::plugin_files::CopyCounts;
 use std::time::{Duration, Instant};
 
 fn ms(n: u64) -> Duration {
@@ -62,8 +63,23 @@ fn the_line_formats_as_a_pure_function() {
         "slow frame 240 ms: b 5 ms, c 100 ms"
     );
     assert_eq!(slow_frame_line(ms(240), &[]), "slow frame 240 ms");
+    let mb = 1024 * 1024;
+    let written = CopyCounts {
+        files: 12,
+        bytes: 45 * mb,
+        ..Default::default()
+    };
     assert_eq!(
-        slow_save_line("Manual", ms(2300), 12, 45 * 1024 * 1024),
-        "slow save (Manual) 2300 ms: 12 files, 45.0 MB copied into samples/"
+        slow_save_line("Manual", ms(2300), written),
+        "slow save (Manual) 2300 ms: 12 files copied (45.0 MB), 0 checked (0.0 MB read)"
+    );
+    let nothing_written = CopyCounts {
+        checked: 1262,
+        read: 1268 * mb,
+        ..Default::default()
+    };
+    assert_eq!(
+        slow_save_line("Full", ms(3426), nothing_written),
+        "slow save (Full) 3426 ms: 0 files copied (0.0 MB), 1262 checked (1268.0 MB read)"
     );
 }

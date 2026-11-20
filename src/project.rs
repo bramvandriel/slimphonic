@@ -1243,27 +1243,64 @@ pub fn copy_into_samples(
     source: &Path,
     durability: crate::platform::fs::Durability,
 ) -> io::Result<PathBuf> {
-    copy_into_samples_counting(project_dir, source, durability).map(|(path, _)| path)
+    copy_into_samples_counting(project_dir, source, durability, None).map(|done| done.path)
 }
 
-/// `copy_into_samples`, also saying how many bytes it wrote (0 when the file was there).
+/// What `copy_into_samples_counting` did for one file.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CopyOutcome {
+    /// The file inside `samples/`.
+    pub path: PathBuf,
+    /// Bytes written (0 when the file was already there, or already inside `samples/`).
+    pub written: u64,
+    /// The copy was already there and was checked against the source.
+    pub checked: bool,
+    /// Bytes read to prove a copy identical (both files, in full); 0 when its length and
+    /// modification time vouched for it.
+    pub read: u64,
+}
+
+/// `copy_into_samples`, also saying what it wrote and what it only checked. With
+/// `age_vouches`, an existing copy for which it answers true is taken as the source's copy
+/// when its length and modification time say so (`copy_is_current`) instead of being read in
+/// full; any other is compared byte by byte. The caller refuses a copy another source already
+/// answered for in the same save: two files of one name and length would pass as one.
 pub fn copy_into_samples_counting(
     project_dir: &Path,
     source: &Path,
     durability: crate::platform::fs::Durability,
-) -> io::Result<(PathBuf, u64)> {
+    age_vouches: Option<&dyn Fn(&Path) -> bool>,
+) -> io::Result<CopyOutcome> {
     let samples_dir = samples_dir(project_dir);
     std::fs::create_dir_all(&samples_dir)?;
+    let mut outcome = CopyOutcome {
+        path: source.to_path_buf(),
+        written: 0,
+        checked: false,
+        read: 0,
+    };
 
     if is_in_samples_dir(project_dir, source) {
-        return Ok((source.to_path_buf(), 0));
+        return Ok(outcome);
     }
 
     let file_name = source
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    let len = std::fs::metadata(source)?.len();
+    let read = std::cell::Cell::new(0u64);
+    let identical = |copy: &Path| {
+        if age_vouches.is_some_and(|vouches| vouches(copy)) && copy_is_current(source, copy) {
+            return true;
+        }
+        let same = same_file_content(source, copy).unwrap_or(false);
+        if same {
+            read.set(read.get() + 2 * len);
+        }
+        same
+    };
     let mut dest = samples_dir.join(file_name);
-    if dest.exists() && !same_file_content(source, &dest).unwrap_or(false) {
+    if dest.exists() && !identical(&dest) {
         // The first numbered name that is free or already holds this very file, so a source
         // copied before is found again instead of copied once more.
         let stem = source
@@ -1272,14 +1309,32 @@ pub fn copy_into_samples_counting(
             .unwrap_or("sample");
         let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("wav");
         dest = sample_path_where(&samples_dir, stem, ext, |path| {
-            path.exists() && !same_file_content(source, path).unwrap_or(false)
+            path.exists() && !identical(path)
         });
     }
-    let mut written = 0;
-    if !dest.exists() {
-        written = crate::platform::fs::copy_atomic(source, &dest, durability)?;
+    if dest.exists() {
+        outcome.checked = true;
+    } else {
+        outcome.written = crate::platform::fs::copy_atomic(source, &dest, durability)?;
     }
-    Ok((dest, written))
+    outcome.read = read.get();
+    outcome.path = dest;
+    Ok(outcome)
+}
+
+/// Whether `copy` can be taken as the copy of `source` without reading either: the same
+/// length and not older than the source, so it was made from it at or after its last change.
+/// Accepted risk: a source rewritten in place to the same length within the file system's
+/// timestamp resolution, or a different file of the same name and length that is older than
+/// the copy, passes as unchanged.
+fn copy_is_current(source: &Path, copy: &Path) -> bool {
+    let (Ok(from), Ok(to)) = (std::fs::metadata(source), std::fs::metadata(copy)) else {
+        return false;
+    };
+    match (from.modified(), to.modified()) {
+        (Ok(from_time), Ok(to_time)) => from.len() == to.len() && to_time >= from_time,
+        _ => false,
+    }
 }
 
 /// Whether two files hold the same bytes: lengths first, then both streamed in chunks.
