@@ -175,6 +175,13 @@ pub(crate) struct ClapPluginCore {
     pub(super) state_ext: Option<*const ClapPluginState>,
     pub(super) context_menu_ext: Option<*const ClapPluginContextMenu>,
     pub(super) preset_load_ext: Option<*const ClapPluginPresetLoad>,
+    /// The library's preset-discovery factory: which files this plugin opens, and whether one
+    /// is for it (`preset_discovery.rs`). `None` when the library has none.
+    #[allow(dead_code)]
+    pub(super) preset_discovery: Option<Arc<PresetDiscovery>>,
+    /// The plugin's CLAP id, as a preset names it.
+    #[allow(dead_code)]
+    pub(super) plugin_id: String,
     /// `clap.note-name` (the Drum Kit names its pads).
     pub(super) note_name_ext: Option<*const ClapPluginNoteName>,
     /// Slimphonic's own extensions, `None` on every other plugin.
@@ -756,6 +763,7 @@ pub(super) unsafe fn load_and_activate(
     create_and_activate(
         library.lib.clone(),
         library.factory,
+        library.preset_discovery.clone(),
         &plugin_id_c,
         name,
         sample_rate,
@@ -772,6 +780,7 @@ pub(super) unsafe fn load_and_activate(
 pub(super) unsafe fn create_and_activate(
     lib: Arc<LeakedLibrary>,
     factory_ptr: *const ClapPluginFactory,
+    preset_discovery: Option<Arc<PresetDiscovery>>,
     plugin_id_c: &CStr,
     name: &str,
     sample_rate: u32,
@@ -863,6 +872,8 @@ pub(super) unsafe fn create_and_activate(
             plugin_ptr,
             &[CLAP_EXT_PRESET_LOAD, CLAP_EXT_PRESET_LOAD_COMPAT],
         ),
+        preset_discovery,
+        plugin_id: plugin_id_c.to_string_lossy().into_owned(),
         note_name_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_NOTE_NAME),
         drumkit_pad_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DRUMKIT_PAD),
         sampler_playhead_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_SAMPLER_PLAYHEAD),

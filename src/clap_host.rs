@@ -39,6 +39,9 @@ mod note_events;
 pub(crate) use main_thread::ALL_RESCANS_LOGGED;
 mod params;
 mod plugin_core;
+// Until `ClapMainThread::load_preset_file` asks it.
+#[allow(dead_code)]
+mod preset_discovery;
 mod restart;
 mod scan;
 mod sleep;
@@ -56,6 +59,7 @@ use mini_curve::MiniCurve;
 pub(crate) use mini_curve::{axis_hints, DYNAMIC_RENDER_INTERVAL};
 use params::*;
 pub use plugin_core::*;
+use preset_discovery::PresetDiscovery;
 pub use scan::*;
 use sleep::AudioSleep;
 
@@ -89,6 +93,8 @@ mod param_cookie_tests;
 mod port_channel_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod posix_fd_tests;
+#[cfg(test)]
+mod preset_discovery_tests;
 #[cfg(test)]
 mod song_swing_tests;
 #[cfg(test)]

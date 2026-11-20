@@ -35,6 +35,22 @@ pub(crate) struct SeenNoteEvent {
     pub flags: u32,
 }
 
+/// What the fake's preset-discovery provider declares: `(name, extension)` per file type, a
+/// `None` for a null pointer.
+#[derive(Clone, Default)]
+pub(crate) struct FakeDiscovery {
+    pub types: Vec<(Option<String>, Option<String>)>,
+}
+
+/// The fake's own id, which `get_metadata` names for `FAKE_PRESET`.
+pub(crate) const FAKE_PLUGIN_ID: &str = "com.slimphonic.fake";
+/// A file starting with this is one preset for the fake (no load key); `OTHER_PRESET` one for
+/// another plugin; `CONTAINER_PRESET` two presets, the first (key `k1`) for another plugin and
+/// the second (key `k2`) for the fake. Any other file holds no preset.
+pub(crate) const FAKE_PRESET: &[u8] = b"FAKE";
+pub(crate) const OTHER_PRESET: &[u8] = b"OTHER";
+pub(crate) const CONTAINER_PRESET: &[u8] = b"BOTH";
+
 /// What the fake plugin does and what it saw. Shared with the test.
 #[derive(Default)]
 pub(crate) struct FakeState {
@@ -79,6 +95,13 @@ pub(crate) struct FakeState {
     /// Every `from_location` call: the location kind, the location, and whether the load
     /// key was null.
     pub preset_calls: std::sync::Mutex<Vec<(u32, String, bool)>>,
+    /// The preset-discovery factory the fake offers (`None`: it has none). One provider that
+    /// declares these file types.
+    pub discovery: std::sync::Mutex<Option<FakeDiscovery>>,
+    /// Providers the host created and destroyed, and the paths it asked `get_metadata` about.
+    pub discovery_creates: AtomicUsize,
+    pub discovery_destroys: AtomicUsize,
+    pub metadata_calls: std::sync::Mutex<Vec<String>>,
     /// What `clap.mini-curve-display`'s `get_curve_count` answers.
     pub curve_count: std::sync::atomic::AtomicU32,
     /// `render` calls, and those made while not observed (a host bug).
@@ -1053,6 +1076,127 @@ unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char)
 pub(super) struct FakeFactory {
     factory: ClapPluginFactory,
     state: Arc<FakeState>,
+    discovery: Box<FakeDiscoveryFactory>,
+}
+
+#[repr(C)]
+struct FakeDiscoveryFactory {
+    factory: ClapPresetDiscoveryFactory,
+    state: Arc<FakeState>,
+}
+
+#[repr(C)]
+struct FakeProvider {
+    provider: ClapPresetDiscoveryProvider,
+    state: Arc<FakeState>,
+    indexer: *const ClapPresetDiscoveryIndexer,
+}
+
+static PROVIDER_ID: &CStr = c"com.slimphonic.fake.presets";
+// Raw pointers into static strings.
+struct SyncDescriptor(ClapPresetDiscoveryProviderDescriptor);
+unsafe impl Sync for SyncDescriptor {}
+static PROVIDER_DESC: SyncDescriptor = SyncDescriptor(ClapPresetDiscoveryProviderDescriptor {
+    clap_version: CLAP_VERSION,
+    id: PROVIDER_ID.as_ptr(),
+    name: c"Fake presets".as_ptr(),
+    vendor: std::ptr::null(),
+});
+
+unsafe extern "C" fn discovery_count(_: *const ClapPresetDiscoveryFactory) -> u32 {
+    1
+}
+unsafe extern "C" fn discovery_descriptor(
+    _: *const ClapPresetDiscoveryFactory,
+    index: u32,
+) -> *const ClapPresetDiscoveryProviderDescriptor {
+    if index == 0 {
+        &PROVIDER_DESC.0
+    } else {
+        std::ptr::null()
+    }
+}
+unsafe extern "C" fn discovery_create(
+    factory: *const ClapPresetDiscoveryFactory,
+    indexer: *const ClapPresetDiscoveryIndexer,
+    _: *const c_char,
+) -> *const ClapPresetDiscoveryProvider {
+    let state = (*(factory as *const FakeDiscoveryFactory)).state.clone();
+    state.discovery_creates.fetch_add(1, Ordering::Relaxed);
+    Box::into_raw(Box::new(FakeProvider {
+        provider: ClapPresetDiscoveryProvider {
+            desc: &PROVIDER_DESC.0,
+            provider_data: std::ptr::null_mut(),
+            init: Some(provider_init),
+            destroy: Some(provider_destroy),
+            get_metadata: Some(provider_get_metadata),
+            get_extension: None,
+        },
+        state,
+        indexer,
+    })) as *const ClapPresetDiscoveryProvider
+}
+unsafe extern "C" fn provider_init(provider: *const ClapPresetDiscoveryProvider) -> bool {
+    let me = &*(provider as *const FakeProvider);
+    let config = me.state.discovery.lock_ignore_poison().clone();
+    for (name, extension) in config.unwrap_or_default().types {
+        let name = name.map(|n| CString::new(n).unwrap());
+        let extension = extension.map(|e| CString::new(e).unwrap());
+        let filetype = ClapPresetDiscoveryFiletype {
+            name: name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr()),
+            description: std::ptr::null(),
+            file_extension: extension.as_ref().map_or(std::ptr::null(), |e| e.as_ptr()),
+        };
+        ((*me.indexer).declare_filetype)(me.indexer, &filetype);
+    }
+    true
+}
+unsafe extern "C" fn provider_destroy(provider: *const ClapPresetDiscoveryProvider) {
+    let me = Box::from_raw(provider as *mut FakeProvider);
+    me.state.discovery_destroys.fetch_add(1, Ordering::Relaxed);
+}
+unsafe extern "C" fn provider_get_metadata(
+    provider: *const ClapPresetDiscoveryProvider,
+    kind: u32,
+    location: *const c_char,
+    receiver: *const ClapPresetDiscoveryMetadataReceiver,
+) -> bool {
+    let me = &*(provider as *const FakeProvider);
+    let path = CStr::from_ptr(location).to_string_lossy().into_owned();
+    me.state
+        .metadata_calls
+        .lock_ignore_poison()
+        .push(path.clone());
+    if kind != CLAP_PRESET_DISCOVERY_LOCATION_FILE {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(&path) else {
+        ((*receiver).on_error)(receiver, 2, c"cannot read the file".as_ptr());
+        return false;
+    };
+    let r = &*receiver;
+    let add = |abi: &CStr, id: &CStr| {
+        let id = ClapUniversalPluginId {
+            abi: abi.as_ptr(),
+            id: id.as_ptr(),
+        };
+        (r.add_plugin_id)(receiver, &id);
+    };
+    let mine = CString::new(FAKE_PLUGIN_ID).unwrap();
+    if bytes.starts_with(FAKE_PRESET) {
+        (r.begin_preset)(receiver, c"Mine".as_ptr(), std::ptr::null());
+        add(c"clap", &mine);
+    } else if bytes.starts_with(OTHER_PRESET) {
+        (r.begin_preset)(receiver, c"Theirs".as_ptr(), std::ptr::null());
+        add(c"clap", c"com.other.plugin");
+    } else if bytes.starts_with(CONTAINER_PRESET) {
+        (r.begin_preset)(receiver, c"First".as_ptr(), c"k1".as_ptr());
+        add(c"clap", c"com.other.plugin");
+        (r.begin_preset)(receiver, c"Second".as_ptr(), c"k2".as_ptr());
+        add(c"vst3", &mine);
+        add(c"clap", &mine);
+    }
+    true
 }
 
 unsafe extern "C" fn get_plugin_count(_: *const ClapPluginFactory) -> u32 {
@@ -1135,8 +1279,25 @@ impl FakeFactory {
                 get_plugin_descriptor,
                 create_plugin,
             },
+            discovery: Box::new(FakeDiscoveryFactory {
+                factory: ClapPresetDiscoveryFactory {
+                    count: Some(discovery_count),
+                    get_descriptor: Some(discovery_descriptor),
+                    create: Some(discovery_create),
+                },
+                state: state.clone(),
+            }),
             state,
         })
+    }
+
+    /// The fake's preset-discovery factory; null while `FakeState::discovery` is `None`.
+    pub(super) fn discovery_factory(&self) -> *const ClapPresetDiscoveryFactory {
+        if self.state.discovery.lock_ignore_poison().is_some() {
+            &self.discovery.factory
+        } else {
+            std::ptr::null()
+        }
     }
 
     /// Creates, inits and activates the fake through the host's real path
@@ -1160,6 +1321,7 @@ impl FakeFactory {
             create_and_activate(
                 library.lib.clone(),
                 &self.factory,
+                PresetDiscovery::new(self.discovery_factory()),
                 c"com.slimphonic.fake",
                 name,
                 48_000,

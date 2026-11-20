@@ -44,6 +44,8 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/plugin_core.rs` | `ClapPluginCore`, one hosted instance shared by both halves: load, activation, warm-up block, state output, context menu. |
 | `clap_host/port_channel_tests.rs` | Test-only: mono and stereo ports against the track stream through the real host (`plugin_channels`, the shared rule), with `fake_plugin`. |
 | `clap_host/posix_fd_tests.rs` | Test-only: `clap.posix-fd-support`, host side: fds join the run loop, the waker flags the instance, `on_fd` is called. |
+| `clap_host/preset_discovery.rs` | CLAP preset discovery (`factory/preset-discovery.h`): `declared_file_types` (the file types each provider declares) and `presets_for` (whether a file holds a preset for this plugin, with its load key), every plugin pointer read defensively and capped; `PresetDiscovery`, a library's factory with its declarations cached. |
+| `clap_host/preset_discovery_tests.rs` | Test-only: the declared types and their caps, which presets a file holds for which plugin, no factory, every provider destroyed, against the fake plugin's factory. |
 | `clap_host/restart.rs` | A real `request_restart`: CLAP's cycle on the shared suspend handshake (`RestartHandoff`, `RestartResult`). |
 | `clap_host/restart_tests.rs` | Test-only: the restart handshake and audio-ports rescans against the fake plugin, through the engine on the fake backend. |
 | `clap_host/scan.rs` | Plugin search paths (`scan_roots`), the scan and its descriptors (`ClapPluginInfo`, category tables). |
