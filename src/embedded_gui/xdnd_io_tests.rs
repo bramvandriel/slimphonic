@@ -248,3 +248,31 @@ fn with_no_route_only_the_relay_window_counts() {
     assert!(!relay_takes(0x40, 0x50, None, atoms.enter, &atoms));
     assert!(relay_takes(0x50, 0x50, None, atoms.enter, &atoms));
 }
+
+#[test]
+fn a_property_reply_is_described_by_its_type_and_first_value() {
+    assert_eq!(describe_property(&atoms32(&[5])), "ATOM 5");
+    assert_eq!(
+        describe_property(&reply(
+            32,
+            u32::from(AtomEnum::CARDINAL),
+            7u32.to_ne_bytes().to_vec(),
+            0
+        )),
+        "CARDINAL 7"
+    );
+    assert_eq!(
+        describe_property(&reply(
+            32,
+            u32::from(AtomEnum::WINDOW),
+            0x40_0001u32.to_ne_bytes().to_vec(),
+            0
+        )),
+        "WINDOW 0x400001"
+    );
+    assert_eq!(describe_property(&reply(32, 0, Vec::new(), 0)), "absent");
+    assert_eq!(
+        describe_property(&reply(8, 400, vec![1], 0)),
+        "atom 400 (no 32-bit value)"
+    );
+}
