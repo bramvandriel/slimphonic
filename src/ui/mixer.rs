@@ -283,7 +283,8 @@ fn connector_pair_ui(
     // Only a primary drag pulls a cable or turns the gain: a right drag is the eraser.
     if response.dragged_by(egui::PointerButton::Primary) {
         if gain_drag {
-            *value = (*value - response.drag_delta().y * 0.6).clamp(0.0, crate::VOLUME_MAX);
+            *value = (*value - response.drag_delta().y * 0.6 * super::widgets::fine_scale(ui))
+                .clamp(0.0, crate::VOLUME_MAX);
         } else if has_out && !pulling_cable {
             if let (Some(press), Some(cur)) = (press, cur) {
                 pulling_cable = press.distance(cur) > CABLE_PULL_RADIUS;

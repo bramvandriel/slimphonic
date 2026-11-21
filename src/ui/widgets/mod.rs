@@ -65,7 +65,7 @@ mod xy_scope;
 
 pub(crate) use buttons::*;
 pub(crate) use control_widgets::*;
-pub(crate) use drag_field::DragField;
+pub(crate) use drag_field::{fine_scale, DragField};
 pub(crate) use dynamics::*;
 pub(crate) use envelope_edit::*;
 pub(crate) use file_drop::*;

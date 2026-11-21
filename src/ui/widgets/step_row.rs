@@ -27,8 +27,6 @@ const GROUP_GAP: f32 = 7.0;
 /// The row's height, which is the hit area's.
 const ROW_HEIGHT: f32 = 24.0;
 const CELL_HEIGHT: f32 = 16.0;
-/// A cell's drag moves its velocity by this share of the range per pixel: the knob's.
-const DRAG_FRACTION_PER_PIXEL: f32 = 0.6 / 100.0;
 const MAX_VELOCITY: u8 = 127;
 /// Level units per velocity-wheel notch; the precision modifier gives one.
 const WHEEL_LEVEL_STEP: i32 = 5;
@@ -403,7 +401,11 @@ pub(crate) fn step_row(
             match drag.kind {
                 DragKind::Velocity { raw } => {
                     let range = f32::from(MAX_VELOCITY);
-                    let raw = (raw - response.drag_delta().y * DRAG_FRACTION_PER_PIXEL * range)
+                    let raw = (raw
+                        - response.drag_delta().y
+                            * knob::KNOB_TRAVEL_PER_PIXEL
+                            * fine_scale(ui)
+                            * range)
                         .clamp(0.0, range);
                     drag.kind = DragKind::Velocity { raw };
                     let velocity = raw.round() as u8;

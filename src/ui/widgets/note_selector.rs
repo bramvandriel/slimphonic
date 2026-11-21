@@ -11,7 +11,6 @@ use crate::edit_history::GestureEdge;
 use crate::midi_clip::{note_name_in_key, pitch_class_name_in_key, NoteKey, NOTE_NAMES};
 
 /// The knob's drag pace: this share of the range per pixel.
-const DRAG_FRACTION_PER_PIXEL: f32 = 0.6 / 100.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Part {
@@ -236,11 +235,11 @@ fn part_box(
     let open_id = id.with("open");
     let mut event = None;
     if response.dragged() {
-        // The knob's pace: a full travel is `1 / DRAG_FRACTION_PER_PIXEL` pixels, shared
+        // The knob's pace: a full travel is `1 / KNOB_TRAVEL_PER_PIXEL` pixels, shared
         // by this box's values.
-        let pixels_per_step = 1.0 / DRAG_FRACTION_PER_PIXEL / part.values(range) as f32;
+        let pixels_per_step = 1.0 / knob::KNOB_TRAVEL_PER_PIXEL / part.values(range) as f32;
         let mut acc: f32 = ui.memory(|m| m.data.get_temp(acc_id)).unwrap_or(0.0);
-        acc -= response.drag_delta().y;
+        acc -= response.drag_delta().y * fine_scale(ui);
         let steps = (acc / pixels_per_step).trunc();
         acc -= steps * pixels_per_step;
         ui.memory_mut(|m| m.data.insert_temp(acc_id, acc));

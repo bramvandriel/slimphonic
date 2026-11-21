@@ -1473,7 +1473,7 @@ bottom; there is no Relink), and Ctrl+L links the pair at once. A linked knob ca
 
 The mouse gestures are one scheme, `controls::Controls`
 (`plans/20261019.ControlSchemes.md`): the *precision* modifier (bypass snap
-while dragging, fine knob moves), the *copy* modifier (a drag starting on a
+while dragging; a tenth of the travel on every knob, the Mixer gain needle, the EQ band tokens, the transfer-curve handles and the step and note-selector drags, all through `widgets::fine_scale`), the *copy* modifier (a drag starting on a
 clip or note moves a copy), the *selection* modifier (a click toggles one
 item; held when a box starts on empty space, the box adds), the right-click
 action on a placed item (*delete* or *menu*; Shift+right-click does the

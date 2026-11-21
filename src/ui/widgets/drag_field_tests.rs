@@ -199,3 +199,165 @@ fn a_double_click_puts_the_field_back_to_its_reset_and_a_field_without_one_keeps
         }
     }
 }
+
+/// One frame of a lone knob at `value` with `held` down; returns the knob's rect.
+fn knob_frame(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    held: egui::Modifiers,
+    value: &mut f32,
+) -> egui::Rect {
+    let mut rect = egui::Rect::NOTHING;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(300.0, 300.0),
+        )),
+        modifiers: held,
+        events,
+        ..Default::default()
+    };
+    crate::headless_frame::run_frame(ctx, input, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            let r = super::knob::knob_ui(
+                ui,
+                egui::Id::new("fine_knob"),
+                value,
+                0.0,
+                1.0,
+                super::KnobSize::M,
+                0.5,
+                super::KnobFormat::Raw {
+                    decimals: 2,
+                    suffix: "",
+                },
+                None,
+                None,
+            );
+            rect = r.rect;
+        });
+    });
+    rect
+}
+
+/// Drags a knob 40 points up with `held` down; returns how far the value moved.
+fn knob_drag_with(held: egui::Modifiers) -> f32 {
+    let ctx = crate::fonts::context();
+    let mut value = 0.5_f32;
+    let rect = knob_frame(&ctx, vec![], held, &mut value);
+    let start = rect.center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: held,
+    };
+    knob_frame(
+        &ctx,
+        vec![egui::Event::PointerMoved(start)],
+        held,
+        &mut value,
+    );
+    knob_frame(&ctx, vec![button(true)], held, &mut value);
+    let mut at = start;
+    for _ in 0..8 {
+        at.y -= 5.0;
+        knob_frame(&ctx, vec![egui::Event::PointerMoved(at)], held, &mut value);
+    }
+    knob_frame(&ctx, vec![button(false)], held, &mut value);
+    value - 0.5
+}
+
+/// One wheel notch over a knob with `held` down, reported as egui does (horizontal under
+/// Shift); returns how far the value moved.
+fn knob_wheel_with(held: egui::Modifiers) -> f32 {
+    let ctx = crate::fonts::context();
+    let mut value = 0.5_f32;
+    let rect = knob_frame(&ctx, vec![], held, &mut value);
+    knob_frame(
+        &ctx,
+        vec![egui::Event::PointerMoved(rect.center())],
+        held,
+        &mut value,
+    );
+    let delta = if held.shift {
+        egui::vec2(5.0, 0.0)
+    } else {
+        egui::vec2(0.0, 5.0)
+    };
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        phase: egui::TouchPhase::Move,
+        delta,
+        modifiers: held,
+    };
+    knob_frame(&ctx, vec![wheel], held, &mut value);
+    knob_frame(&ctx, vec![], held, &mut value);
+    value - 0.5
+}
+
+/// A scheme whose precision key is `key`.
+fn scheme_with_precision(key: Modifier) -> controls::Controls {
+    controls::snap_bypass_cases()
+        .into_iter()
+        .map(|c| c.1)
+        .find(|s| s.precision() == key)
+        .unwrap_or_else(|| panic!("a preset whose precision key is {key:?}"))
+}
+
+#[test]
+fn fine_scale_is_a_tenth_with_the_precision_key_held_and_one_without() {
+    for key in [Modifier::Shift, Modifier::Ctrl] {
+        let scheme = scheme_with_precision(key);
+        let ctx = crate::fonts::context();
+        let scale = |held| {
+            let mut out = 0.0;
+            let input = egui::RawInput {
+                modifiers: held,
+                ..Default::default()
+            };
+            controls::with_scheme(scheme, || {
+                crate::headless_frame::run_frame(&ctx, input, |ui| out = super::fine_scale(ui));
+            });
+            out
+        };
+        assert_eq!(scale(egui::Modifiers::NONE), 1.0, "{key:?}");
+        assert!((scale(mods_of(key)) - 0.1).abs() < 1e-6, "{key:?}");
+    }
+}
+
+#[test]
+fn a_knob_dragged_with_the_precision_key_moves_a_tenth_as_far() {
+    for key in [Modifier::Shift, Modifier::Ctrl] {
+        let scheme = scheme_with_precision(key);
+        let (plain, fine) = controls::with_scheme(scheme, || {
+            (
+                knob_drag_with(egui::Modifiers::NONE),
+                knob_drag_with(mods_of(key)),
+            )
+        });
+        assert!(plain > 0.05, "{key:?}: the plain drag moved the knob");
+        assert!(
+            (fine * 10.0 - plain).abs() < plain * 0.1,
+            "{key:?}: {fine} vs {plain}"
+        );
+    }
+}
+
+#[test]
+fn a_wheel_notch_over_a_knob_with_the_precision_key_moves_a_tenth_as_far() {
+    for key in [Modifier::Shift, Modifier::Ctrl] {
+        let scheme = scheme_with_precision(key);
+        let (plain, fine) = controls::with_scheme(scheme, || {
+            (
+                knob_wheel_with(egui::Modifiers::NONE),
+                knob_wheel_with(mods_of(key)),
+            )
+        });
+        assert!(plain != 0.0, "{key:?}: the plain wheel moved the knob");
+        assert!(
+            (fine * 10.0 - plain).abs() < plain.abs() * 0.1,
+            "{key:?}: {fine} vs {plain}"
+        );
+    }
+}

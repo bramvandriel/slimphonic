@@ -1295,7 +1295,7 @@ fn draw_graph(
         let response = ui.interact(token_rect, id, egui::Sense::click_and_drag());
 
         if response.dragged() {
-            let delta = response.drag_delta();
+            let delta = response.drag_delta() * super::widgets::fine_scale(ui);
             // The drag edits the base, so it starts from the base's position, not from
             // where a heard value draws the token.
             let base_freq = band_control(controls, band, SLOT_FREQ).value.get();

@@ -2014,6 +2014,10 @@ pub(crate) fn claim_wheel(ui: &egui::Ui) {
         .input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
 }
 
+/// Share of a knob's travel per pixel dragged; the other drag widgets that turn like a knob
+/// use it too.
+pub(crate) const KNOB_TRAVEL_PER_PIXEL: f32 = 0.6 / 100.0;
+
 /// The interactive/drawing guts of a knob at an allocated `rect`, so
 /// `nested_knob_ui` can place two around one center. Drag/scroll adjust
 /// with a live popup, double-click resets, right-click opens the value box
@@ -2037,17 +2041,24 @@ fn knob_at_rect(
     let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
     let mut show_value_popup = false;
 
+    let fine = fine_scale(ui);
     if response.dragged() {
         let delta = -response.drag_delta().y;
-        *value = step_knob_value(*value, min, max, delta * 0.6 / 100.0, format);
+        *value = step_knob_value(
+            *value,
+            min,
+            max,
+            delta * KNOB_TRAVEL_PER_PIXEL * fine,
+            format,
+        );
         response.mark_changed();
         show_value_popup = true;
     }
 
     if response.hovered() {
-        let scroll = ui.input(|i| raw_scroll_delta(i).y);
+        let scroll = ui.input(wheel_delta);
         if scroll != 0.0 {
-            *value = step_knob_value(*value, min, max, scroll * 0.1 / 100.0, format);
+            *value = step_knob_value(*value, min, max, scroll * 0.1 / 100.0 * fine, format);
             response.mark_changed();
             show_value_popup = true;
         }

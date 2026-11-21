@@ -168,7 +168,7 @@ pub(crate) fn transfer_curve_graph(
 
     let mut changed = false;
     if response.dragged() {
-        let delta = response.drag_delta();
+        let delta = response.drag_delta() * super::fine_scale(ui);
         match grabbed {
             Some(TransferCurveHandle::Threshold) => {
                 let new_threshold = drag_axis_value(

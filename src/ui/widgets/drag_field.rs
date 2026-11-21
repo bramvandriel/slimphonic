@@ -11,6 +11,17 @@ use egui::emath::Numeric;
 /// factor, which this replaces).
 pub(crate) const FINE_DRAG_DIVISOR: f64 = 10.0;
 
+/// The factor every drag site multiplies its travel by: [`FINE_DRAG_DIVISOR`] slower while the
+/// scheme's precision key is held, else 1. Read outside any egui closure.
+pub(crate) fn fine_scale(ui: &egui::Ui) -> f32 {
+    let modifiers = ui.input(|i| i.modifiers);
+    if crate::controls::current().fine(&modifiers) {
+        1.0 / FINE_DRAG_DIVISOR as f32
+    } else {
+        1.0
+    }
+}
+
 type Formatter<'a> = Box<dyn Fn(f64, RangeInclusive<usize>) -> String + 'a>;
 type Parser<'a> = Box<dyn Fn(&str) -> Option<f64> + 'a>;
 
