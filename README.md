@@ -81,6 +81,7 @@ tools/install_clap_plugins.sh
 | `plugins/` | The bundled CLAP plugins, one Cargo project each |
 | `tools/` | The plugin install script and a `clap.gui` probe |
 | `third_party/clap/` | The header-only CLAP SDK (MIT), the reference `crates/clap_abi` is transcribed from |
+| `third_party/ableton_link/` | Ableton Link (GPL-2.0-or-later, used under GPL-3.0-or-later) and asio (BSL-1.0), vendored unmodified with their licences and a `NOTICE`; the app's Ableton Link support builds on them |
 | `CLAUDE.md` | The architecture in brief, the real-time rules, the conventions and an index; detail sits in a `CLAUDE.md` next to the code (`src/ui/`, `src/clap_host/`, `plugins/`, ...) |
 | `docs/` | The longer references: the design-notes history, the session model, plugin hosting |
 | `scripts/ritual.sh` | The before-commit checks in one command |
@@ -117,3 +118,5 @@ The app also writes its messages (and what plugins print) to `~/.cache/slimphoni
 (at most 2 MB, plus the previous file as `slimphonic.log.1`): look there after a crash.
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.
+
+Slimphonic supports Ableton Link. Ableton and Link are trademarks of Ableton AG; this does not imply endorsement by Ableton. The Link badge and logo are not used.

@@ -897,3 +897,72 @@ fn the_context_lock_audit_flags_the_deadlock_shape_and_only_it() {
     // A call after the closure has ended is outside the lock.
     assert!(flagged("let a = ui.memory(|m| m.focused()).then(|| ui.ctx().clone());").is_none());
 }
+
+/// Link's own headers that carry no licence text upstream (the tag's files, unmodified).
+const LINK_HEADERS_WITHOUT_LICENCE_TEXT: [&str; 2] = [
+    "include/ableton/util/Log.hpp",
+    "include/ableton/link_audio/NetworkMetrics.hpp",
+];
+
+#[test]
+fn vendored_link_and_asio_keep_their_licences() {
+    fn headers(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                headers(&path, out);
+            } else if path.extension().is_some_and(|e| e == "hpp" || e == "ipp") {
+                out.push(path);
+            }
+        }
+    }
+    fn first_lines(path: &Path) -> String {
+        use std::io::BufRead;
+        let file = std::fs::File::open(path).unwrap();
+        std::io::BufReader::new(file)
+            .lines()
+            .take(40)
+            .map_while(Result::ok)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("third_party/ableton_link");
+    for file in ["LICENSE.md", "GNU-GPL-v2.0.md", "asio/LICENSE_1_0.txt"] {
+        assert!(root.join(file).is_file(), "{file} is missing");
+    }
+    let notice = std::fs::read_to_string(root.join("NOTICE")).unwrap();
+    for phrase in [
+        "GPL-2.0-or-later",
+        "GPL-3.0-or-later",
+        "Boost Software License",
+    ] {
+        assert!(notice.contains(phrase), "NOTICE no longer names {phrase}");
+    }
+    let mut link = Vec::new();
+    headers(&root.join("include"), &mut link);
+    let mut asio = Vec::new();
+    headers(&root.join("asio/include"), &mut asio);
+    assert!(
+        link.len() > 50 && asio.len() > 300,
+        "the vendored headers are gone"
+    );
+    let mut bad = Vec::new();
+    for path in &link {
+        let rel = rel_slash(path, &root);
+        if !LINK_HEADERS_WITHOUT_LICENCE_TEXT.contains(&rel.as_str())
+            && !first_lines(path).contains("either version 2 of the License")
+        {
+            bad.push(rel);
+        }
+    }
+    for path in &asio {
+        if !first_lines(path).contains("Boost Software License, Version 1.0") {
+            bad.push(rel_slash(path, &root));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "vendored files lost their licence header (restore them unmodified, see third_party/ableton_link/README.md):\n{}",
+        bad.join("\n")
+    );
+}
