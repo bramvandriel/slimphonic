@@ -61,6 +61,23 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   stop: the playhead parks on the range end and `playing` clears. Clip play
   sets it when its range leaves the audible window; a block crossing the
   end plays up to one block past it. No allocation, no lock.
+- **Anchored start** (`seek_anchored(beats, at_ns)`, `pending_anchor_ns`): one heard time for
+  every sync (`block_clock::anchor_lead_ns`: the callback time plus output latency plus the
+  master lateness). An anchor already past when its block is heard (up to `MAX_ANCHOR_AGE_NS`)
+  starts the song that far in. An anchor still ahead holds the transport: while the block ends
+  before the anchor is heard, `begin_block` renders it as stopped (silence from the tracks, no
+  notes, playhead unmoved) and puts the seek back with `compare_exchange` on `pending_seek`, so
+  a newer GUI post wins; the anchor is only read, never taken, while held. An anchor more than
+  `MAX_ANCHOR_AGE_NS` ahead is not waited for (applied at once, as one that old is). An anchor
+  inside a callback cuts it: `process` finds the first frame heard at or after the anchor
+  (`anchor_split_frame`) and `render_in_blocks` ends a chunk there, so the chunk before holds and
+  the chunk from it starts the song on its exact frame (the callback's extra hardware outputs,
+  which only a single chunk can write, are lost for that one callback and counted). With no
+  anchor pending a block pays two atomic loads in `process` and one in `begin_block`'s seek test.
+- **`beats_played`** (`RoutingScratch`, stamped as `latest_beats_played`): the beats played
+  since the latest start, each playing block adding what it advanced along the map. Loop wraps and
+  seeks neither reset nor rewind it; a start resets it. `beats_played_heard_at(ns, map)` carries
+  the latest stamp on exactly as `song_beat_heard_at` does.
 - **Render mode** (`audio/render.rs`, Export): `AudioEngine::
   begin_render(RenderJob)` drops the device stream, sets
   `EngineShared::render` (`RenderMode`, off for playback) and runs a fresh

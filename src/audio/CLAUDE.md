@@ -49,7 +49,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/render.rs` | Offline rendering, Export's core: the live engine pumped at full speed on an `OfflineStream` into a temporary 32-bit float WAV of the master. |
 | `audio/metronome.rs` | The master bus's metronome click generator, where its clicks fall in a block, and `render_metronome`/`render_click` (the click mixed onto the output). |
 | `audio/automation.rs` | Track-bound and clip-bound automation per block: `apply_track_automation` (Absolute lanes move the knob, Add and Multiply lanes stamp the heard value), `slot_input_latency`, `send_clip_automation`. |
-| `audio/block_clock.rs` | `BlockClock`, `begin_block` (pending Stop/seek, transport, loop wrap, the pass's `cycle` when it wraps), `heard_lateness` and `heard_lateness_ns` (the one master delay every external sync adds to a heard time: the anchored start, MIDI clock out, `song_beat_heard_at`), `rescale_ratio`. |
+| `audio/block_clock.rs` | `BlockClock`, `begin_block` (pending Stop/seek, transport, loop wrap, the pass's `cycle` when it wraps), `heard_lateness` and `heard_lateness_ns` (the one master delay every external sync adds to a heard time: the anchored start, MIDI clock out, `song_beat_heard_at`), `anchor_lead_ns`/`anchor_holds`/`anchor_split_frame` (the anchored start's one heard-time arithmetic), `beats_played`, `rescale_ratio`. |
 | `audio/import_resample.rs` | Import-time resampling (`resample_stereo_sinc`, `StreamingResampler`) and the `load_audio_file_resampled*` loaders. |
 | `audio/import_resample/tests.rs` | Test-only: every supported audio format decodes and resamples from `test_fixtures/`. |
 | `audio/latency_compensation.rs` | Plugin-delay compensation arithmetic (`compute_latency_compensation_into`), pure. |
@@ -288,7 +288,9 @@ graph" below):
   callback that applies the seek adds the time from `at_ns` to when its block is heard (the
   block's callback time plus output latency plus the master lateness `heard_lateness_ns`,
   1..=2 s, not while rendering) to the position, so
-  an external clock's Start sounds on time; the advanced position is an ordinary seek's.
+  an external clock's Start sounds on time; the advanced position is an ordinary seek's. An anchor
+  still ahead holds the transport and splits the callback at its frame (`docs/audio-engine.md`,
+  "Anchored start").
 - A JACK input feed (`jack/input.rs`, `feed_cycle`) runs inside the process callback before
   `process`, from the same cycle's port buffers, and takes its locks with `try_lock` only; a busy
   lock skips that device's cycle and counts (`StreamEvents::input_feed_missed`). The time it

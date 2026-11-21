@@ -601,8 +601,8 @@ fn an_anchored_seek_starts_the_song_where_it_should_be_by_the_time_it_is_heard()
 }
 
 #[test]
-fn an_anchor_still_in_the_future_or_older_than_two_seconds_starts_at_the_position() {
-    for anchor in [400_000_000u64, 0] {
+fn an_anchor_more_than_two_seconds_away_starts_at_the_position() {
+    for anchor in [3_000_000_000u64, 0] {
         let (engine, driver) = anchored_start_rig();
         // The second case: the block is heard 234 ms after 0, so age the clock past the cap.
         if anchor == 0 {
@@ -630,6 +630,351 @@ fn a_plain_seek_starts_exactly_at_its_position_even_after_an_anchored_one_was_re
         e.seek(0.0);
     });
     assert_eq!(start, 0);
+}
+
+/// A constant level while a note is held, logging every note-on pitch.
+struct GateInstrument {
+    held: bool,
+    on: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Instrument for GateInstrument {
+    fn note_on(&mut self, note: u8, _velocity: u8) {
+        self.held = true;
+        self.on.lock_ignore_poison().push(note);
+    }
+    fn note_off(&mut self, _note: u8) {
+        self.held = false;
+    }
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        out_channels: usize,
+        _sample_rate: u32,
+        gain_l: f32,
+        gain_r: f32,
+        _transport: &crate::instrument::TransportInfo,
+    ) {
+        if !self.held {
+            return;
+        }
+        for frame in output.chunks_mut(out_channels) {
+            if let [l, r, ..] = frame {
+                *l += gain_l;
+                *r += gain_r;
+            }
+        }
+    }
+    fn reset(&mut self) {
+        self.held = false;
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// The anchored-start rig with three tracks that each hold a note from beat 0, played in
+/// callbacks of `block` frames, `master_latency` frames of Master delay in place.
+struct HeldStart {
+    engine: AudioEngine,
+    driver: FakeDriver,
+    /// The fake's frame clock: where the next callback's first frame is.
+    clock: u64,
+    block: usize,
+    on: Arc<Mutex<Vec<u8>>>,
+}
+
+impl HeldStart {
+    fn new(block: usize, master_latency: u32) -> Self {
+        let (engine, driver) = anchored_start_rig();
+        add_master_latency(&engine, master_latency);
+        let on = Arc::new(Mutex::new(Vec::with_capacity(64)));
+        for (id, pitch) in [(1u64, 60u8), (2, 64), (3, 67)] {
+            let track = engine.add_track(id);
+            let held = false;
+            track.set_instrument(Some(Box::new(GateInstrument {
+                held,
+                on: on.clone(),
+            })));
+            track.set_output_gain(10.0 * id as f32);
+            track.set_routes_to_master(true);
+            track.set_midi_notes(vec![PlacedMidiNote {
+                note: pitch,
+                start_beat: 0.0,
+                length_beats: 100.0,
+                velocity: 100,
+                release_velocity: 64,
+                expressions: Default::default(),
+                bypass: false,
+            }]);
+        }
+        let mut rig = Self {
+            engine,
+            driver,
+            clock: 10 * 1024,
+            block,
+            on,
+        };
+        // Installs the tracks and the delay before anything is measured.
+        rig.pump(2);
+        rig
+    }
+
+    fn pump_frames(&mut self, frames: usize) {
+        self.driver.pump_blocks(1, frames);
+        self.clock += frames as u64;
+    }
+
+    fn pump(&mut self, blocks: usize) {
+        for _ in 0..blocks {
+            self.pump_frames(self.block);
+        }
+    }
+
+    /// When output frame `frame` is heard: the fake's output latency and the Master delay.
+    fn heard_ns(&self, frame: u64) -> i64 {
+        let lateness = self.engine.heard_lateness_frames();
+        crate::audio_backend::frames_to_ns(frame + lateness, 48_000) + 21_333_333
+    }
+
+    fn playhead(&self) -> u64 {
+        self.engine.shared.playhead_samples.load(Ordering::Relaxed)
+    }
+
+    /// Posts a start at `beats` anchored just before `frame` is heard, so that frame is the
+    /// first the song sounds on, and starts the transport.
+    fn start_at(&self, beats: f32, frame: u64) {
+        self.anchor_at(beats, frame);
+        self.engine.set_playing(true);
+    }
+
+    fn anchor_at(&self, beats: f32, frame: u64) {
+        let anchor = (self.heard_ns(frame) - 5_000) as u64;
+        self.engine.seek_anchored(beats, anchor);
+    }
+
+    /// Pumps blocks until the playhead leaves where the hold kept it; the output frame the
+    /// song's first frame (at `position`, in frames) was rendered on.
+    fn started_at(&mut self, position: u64) -> u64 {
+        let held = self.playhead();
+        for _ in 0..2000 {
+            let before = self.clock;
+            self.pump(1);
+            let now = self.playhead();
+            if now != held {
+                return before + self.block as u64 - (now - position);
+            }
+        }
+        panic!("the song never started");
+    }
+
+    fn output_is_silent(&self) -> bool {
+        self.driver.output().iter().all(|s| *s == 0.0)
+    }
+}
+
+#[test]
+fn an_anchored_start_100_ms_ahead_begins_on_the_frame_heard_then() {
+    for block in [64, 256, 1024] {
+        let mut rig = HeldStart::new(block, 512);
+        assert!(rig.engine.heard_lateness_frames() >= 512);
+        let target = rig.clock + 4800 + 13;
+        rig.start_at(0.0, target);
+        let started = rig.started_at(0);
+        assert!(
+            (started as i64 - target as i64).abs() <= 1,
+            "block {block}: {started} vs {target}"
+        );
+    }
+}
+
+#[test]
+fn a_held_block_renders_silence_and_schedules_no_notes() {
+    let mut rig = HeldStart::new(256, 0);
+    rig.start_at(0.0, rig.clock + 2400);
+    for _ in 0..5 {
+        rig.pump(1);
+        assert!(rig.output_is_silent());
+        assert!(rig.on.lock_ignore_poison().is_empty());
+        assert_eq!(rig.playhead(), 0);
+    }
+    rig.started_at(0);
+    assert_eq!(rig.on.lock_ignore_poison().len(), 3);
+    assert!(!rig.output_is_silent());
+}
+
+#[test]
+fn a_plain_seek_posted_during_the_hold_starts_at_once_at_its_position() {
+    let mut rig = HeldStart::new(256, 0);
+    rig.start_at(0.0, rig.clock + 4800);
+    rig.pump(3);
+    rig.engine.seek(1.0);
+    rig.pump(1);
+    assert_eq!(rig.playhead(), 24_000 + 256);
+}
+
+#[test]
+fn an_anchored_seek_posted_during_the_hold_holds_for_its_own_anchor() {
+    let mut rig = HeldStart::new(256, 0);
+    rig.start_at(0.0, rig.clock + 4800);
+    rig.pump(3);
+    let target = rig.clock + 2000 + 7;
+    rig.anchor_at(1.0, target);
+    let started = rig.started_at(24_000);
+    assert!(
+        (started as i64 - target as i64).abs() <= 1,
+        "{started} vs {target}"
+    );
+}
+
+#[test]
+fn an_anchor_more_than_two_seconds_ahead_is_applied_at_once_and_one_under_it_is_held() {
+    for (ahead_ns, played) in [(2_500_000_000i64, 256), (1_900_000_000, 0)] {
+        let mut rig = HeldStart::new(256, 0);
+        let anchor = rig.heard_ns(rig.clock) + ahead_ns;
+        rig.engine.seek_anchored(0.0, anchor as u64);
+        rig.engine.set_playing(true);
+        rig.pump(1);
+        assert_eq!(rig.playhead(), played, "{ahead_ns} ns ahead");
+    }
+}
+
+#[test]
+fn a_split_callback_renders_the_start_exactly_as_two_callbacks_would() {
+    let (mut split, mut apart) = (HeldStart::new(1024, 512), HeldStart::new(1024, 512));
+    let target = split.clock + 300;
+    split.start_at(0.0, target);
+    apart.start_at(0.0, target);
+    split.pump(1);
+    apart.pump_frames(300);
+    apart.pump_frames(724);
+    assert_eq!(split.playhead(), 724);
+    assert_eq!(apart.playhead(), 724);
+    let (whole, second) = (split.driver.output(), apart.driver.output());
+    assert!(
+        second.iter().any(|s| *s != 0.0),
+        "the start is audible in the block"
+    );
+    let same = whole[600..]
+        .iter()
+        .zip(&second)
+        .all(|(a, b)| a.to_bits() == b.to_bits());
+    assert!(
+        same,
+        "the chunk from the anchor differs from a callback of its own"
+    );
+}
+
+#[test]
+fn the_parallel_graph_equals_the_serial_mix_for_a_held_then_started_run() {
+    let pool = Arc::new(crate::thread_pool::ThreadPool::with_workers(3));
+    let mut runs = Vec::new();
+    for parallel in [false, true] {
+        let mut rig = HeldStart::new(512, 128);
+        if parallel {
+            rig.engine
+                .shared
+                .enable_graph_for_test(pool.clone(), 3, Some(3));
+        }
+        rig.start_at(0.0, rig.clock + 2000 + 11);
+        let mut heard = Vec::new();
+        for _ in 0..12 {
+            rig.pump(1);
+            heard.extend(rig.driver.output().iter().map(|s| s.to_bits()));
+        }
+        runs.push(heard);
+    }
+    assert!(runs[0].iter().any(|bits| *bits != 0));
+    assert!(
+        runs[0] == runs[1],
+        "the parallel run differs from the serial one"
+    );
+}
+
+#[test]
+fn held_blocks_and_the_split_block_neither_allocate_nor_free() {
+    let mut rig = HeldStart::new(1024, 0);
+    // The first cycle warms every buffer up.
+    rig.start_at(0.0, rig.clock + 3000 + 17);
+    rig.started_at(0);
+    rig.engine.stop_at(0.0);
+    rig.pump(2);
+    rig.engine.collect_retired();
+    rig.on.lock_ignore_poison().clear();
+    rig.start_at(0.0, rig.clock + 3000 + 17);
+    let (allocs, frees) = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    rig.started_at(0);
+    assert_eq!(
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count()
+        ),
+        (allocs, frees),
+        "a held or split block allocates or frees"
+    );
+}
+
+fn beats_played(engine: &AudioEngine) -> f64 {
+    engine.shared.transport_stamps.read().latest_beats_played
+}
+
+#[test]
+fn beats_played_grows_by_tempo_times_time_ignores_a_wrap_and_a_seek_and_resets_at_a_start() {
+    let (engine, driver) = fake_engine((48_000, 48_000));
+    // Two beats long: the loop wraps every 48 000 frames; 120 BPM is 24 000 frames a beat.
+    engine.set_song_end_beats(2.0);
+    engine.set_playing(true);
+    driver.pump_blocks(1, 1000);
+    assert_eq!(beats_played(&engine), 0.0);
+    driver.pump_blocks(60, 1000);
+    // 61 blocks in, 60 000 frames played: past the wrap, 2.5 beats.
+    assert!(
+        (beats_played(&engine) - 2.5).abs() < 1e-9,
+        "{}",
+        beats_played(&engine)
+    );
+    engine.seek(0.25);
+    driver.pump_blocks(12, 1000);
+    // The seek added no beats and took none away: 72 000 frames played.
+    assert!(
+        (beats_played(&engine) - 3.0).abs() < 1e-9,
+        "{}",
+        beats_played(&engine)
+    );
+    engine.set_playing(false);
+    driver.pump_blocks(2, 1000);
+    engine.set_playing(true);
+    driver.pump_blocks(1, 1000);
+    assert_eq!(beats_played(&engine), 0.0);
+    driver.pump_blocks(24, 1000);
+    assert!(
+        (beats_played(&engine) - 1.0).abs() < 1e-9,
+        "{}",
+        beats_played(&engine)
+    );
+}
+
+#[test]
+fn beats_played_heard_at_carries_on_from_the_latest_block_as_song_beat_heard_at_does() {
+    let (engine, driver) = fake_engine((48_000, 48_000));
+    engine.set_song_end_beats(100.0);
+    engine.seek(1.0);
+    engine.set_playing(true);
+    driver.pump_blocks(300, 1024);
+    let map = TempoMap::flat(120.0);
+    let ns = crate::audio_backend::frames_to_ns(300 * 1024 + 4800, 48_000);
+    let song = engine
+        .song_beat_heard_at(ns, &map)
+        .expect("the fit is there");
+    let played = engine
+        .beats_played_heard_at(ns, &map)
+        .expect("the fit is there");
+    // The song began at beat 1, so what it played is its beat less that.
+    assert!((song - 1.0 - played).abs() < 1e-9, "{song} {played}");
+    assert!(played > beats_played(&engine), "{played}");
 }
 
 /// A Master effect that delays the output by `frames`: everything is heard that much later.

@@ -65,6 +65,9 @@ pub(crate) struct TransportStamps {
     pub prev_block_start_ns: u64,
     pub prev_song_sample: u64,
     pub prev_song_beat: f64,
+    /// Beats played from the latest start to the latest block's first frame: loop wraps and
+    /// seeks neither reset nor rewind it.
+    pub latest_beats_played: f64,
 }
 
 impl TransportStamps {
@@ -91,7 +94,7 @@ impl TransportStamps {
     }
 }
 
-const FIELDS: usize = 18;
+const FIELDS: usize = 19;
 
 /// What the callback stamps for one block (`TransportStampCell::publish_block`): the block
 /// renders `frames` output frames from output `frame`, starting at song position `song_sample`
@@ -106,6 +109,8 @@ pub(crate) struct BlockStamp {
     pub playing: bool,
     pub lateness: u64,
     pub block_start_ns: u64,
+    /// Beats played from the latest start to the block's first frame (`RoutingScratch::beats_played`).
+    pub beats_played: f64,
 }
 
 /// [`TransportStamps`] behind a seqlock: the audio callback writes one per
@@ -142,6 +147,7 @@ impl TransportStampCell {
             playing,
             lateness,
             block_start_ns,
+            beats_played,
         } = block;
         let mut s = self.load_fields();
         let lateness = if playing { lateness } else { 0 };
@@ -166,6 +172,7 @@ impl TransportStampCell {
         s.latest_song_beat = song_beat;
         s.latest_playing = playing;
         s.latest_block_start_ns = block_start_ns;
+        s.latest_beats_played = beats_played;
 
         let seq = self.seq.load(Ordering::Relaxed);
         self.seq.store(seq + 1, Ordering::Relaxed);
@@ -213,6 +220,7 @@ impl TransportStampCell {
             latest_song_beat: f64::from_bits(v[15]),
             play_start_song_beat: f64::from_bits(v[16]),
             prev_song_beat: f64::from_bits(v[17]),
+            latest_beats_played: f64::from_bits(v[18]),
         }
     }
 }
@@ -237,6 +245,7 @@ fn to_array(s: &TransportStamps) -> [u64; FIELDS] {
         s.latest_song_beat.to_bits(),
         s.play_start_song_beat.to_bits(),
         s.prev_song_beat.to_bits(),
+        s.latest_beats_played.to_bits(),
     ]
 }
 
@@ -368,6 +377,7 @@ mod tests {
             playing: false,
             lateness: 5,
             block_start_ns: 1_000,
+            ..Default::default()
         });
         cell.publish_block(BlockStamp {
             frame: 256,
@@ -377,6 +387,7 @@ mod tests {
             playing: true,
             lateness: 20,
             block_start_ns: 2_000,
+            ..Default::default()
         });
         cell.publish_block(BlockStamp {
             frame: 512,
@@ -386,6 +397,7 @@ mod tests {
             playing: true,
             lateness: 30,
             block_start_ns: 3_000,
+            ..Default::default()
         });
         let s = cell.read();
         assert_eq!((s.play_starts, s.play_start_frame), (1, 256));
@@ -400,6 +412,7 @@ mod tests {
             playing: false,
             lateness: 30,
             block_start_ns: 4_000,
+            ..Default::default()
         });
         let s = cell.read();
         assert_eq!((s.play_stops, s.play_stop_frame), (1, 768));
@@ -426,6 +439,7 @@ mod tests {
             playing: true,
             lateness: 0,
             block_start_ns: 123_456_789,
+            ..Default::default()
         });
         assert_eq!(cell.read().latest_block_start_ns, 123_456_789);
         cell.publish_block(BlockStamp {
@@ -436,6 +450,7 @@ mod tests {
             playing: true,
             lateness: 0,
             block_start_ns: 987_654_321,
+            ..Default::default()
         });
         let s = cell.read();
         assert_eq!(s.latest_block_start_ns, 987_654_321);
@@ -456,6 +471,7 @@ mod tests {
             playing: true,
             lateness: 0,
             block_start_ns: 10_000_000_000,
+            ..Default::default()
         });
         let s = cell.read();
         let at = |ns| s.beat_at_ns(ns, &FLAT_120).unwrap();
@@ -471,6 +487,7 @@ mod tests {
             playing: false,
             lateness: 0,
             block_start_ns: 11_000_000_000,
+            ..Default::default()
         });
         assert_eq!(cell.read().beat_at_ns(11, &FLAT_120), None, "stopped");
         assert_eq!(
@@ -494,6 +511,7 @@ mod tests {
             playing: true,
             lateness: 0,
             block_start_ns: 10_000_000_000,
+            ..Default::default()
         });
         cell.publish_block(BlockStamp {
             frame: 512,
@@ -503,6 +521,7 @@ mod tests {
             playing: true,
             lateness: 0,
             block_start_ns: 10_010_000_000,
+            ..Default::default()
         });
         let s = cell.read();
         let before = s.beat_at_ns(10_005_000_000, &FLAT_120).unwrap();
@@ -522,6 +541,7 @@ mod tests {
             playing: true,
             lateness: 0,
             block_start_ns: 5,
+            ..Default::default()
         });
         cell.publish_block(BlockStamp {
             frame: 256,
@@ -531,6 +551,7 @@ mod tests {
             playing: true,
             lateness: 0,
             block_start_ns: 9,
+            ..Default::default()
         });
         let s = cell.read();
         assert_eq!((s.prev_block_start_ns, s.prev_song_sample), (5, 100));
@@ -557,6 +578,7 @@ mod tests {
             prev_block_start_ns: 0,
             prev_song_sample: 0,
             prev_song_beat: 0.0,
+            latest_beats_played: 0.0,
         };
         assert_eq!(resolve_start(StartAnchor::PlayStart { after: 3 }, &s), None);
         assert_eq!(
@@ -617,6 +639,7 @@ mod tests {
             playing: true,
             lateness: 20,
             block_start_ns: 1_000,
+            ..Default::default()
         });
         let s = cell.read();
         let (_, start) = resolve_start(StartAnchor::Now, &s).unwrap();

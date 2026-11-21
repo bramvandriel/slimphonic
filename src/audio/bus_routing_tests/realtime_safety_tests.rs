@@ -362,7 +362,7 @@ fn a_callback_longer_than_max_block_frames_renders_in_blocks() {
     // Sized like the real callback's state, for at most one block.
     let mut scratch = BlockScratch::new(max);
     let mut block_frames = Vec::new();
-    let panicked = render_in_blocks(&mut output, 2, &mut 0, |block| {
+    let panicked = render_in_blocks(&mut output, 2, &mut 0, None, |block| {
         block_frames.push(block.len() / 2);
         harness.mix_block(block, &mut scratch);
     });
@@ -386,7 +386,7 @@ fn a_panicking_block_is_silenced_without_the_rest_of_the_callback() {
     let mut output = vec![0.0f32; (max * 2 + 10) * 2];
     let mut calls = 0;
     let mut consecutive = 0;
-    let panicked = render_in_blocks(&mut output, 2, &mut consecutive, |block| {
+    let panicked = render_in_blocks(&mut output, 2, &mut consecutive, None, |block| {
         calls += 1;
         block.fill(1.0);
         if calls == 2 {
@@ -410,14 +410,15 @@ fn consecutive_panics_count_chunks_across_callbacks() {
     // Three callbacks of three chunks each, all panicking.
     for _ in 0..3 {
         let mut output = vec![0.0f32; max * 3 * 2];
-        let panicked = render_in_blocks(&mut output, 2, &mut consecutive, |_| panic!("always"));
+        let panicked =
+            render_in_blocks(&mut output, 2, &mut consecutive, None, |_| panic!("always"));
         assert_eq!(panicked, 3);
     }
     assert_eq!(consecutive, 9);
     assert!(consecutive >= REBUILD_AFTER_CONSECUTIVE_PANICS);
     // One good chunk resets it.
     let mut output = vec![0.0f32; 16];
-    render_in_blocks(&mut output, 2, &mut consecutive, |_| {});
+    render_in_blocks(&mut output, 2, &mut consecutive, None, |_| {});
     assert_eq!(consecutive, 0);
 }
 

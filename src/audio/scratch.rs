@@ -251,6 +251,9 @@ pub(super) struct RoutingScratch {
     pub(super) frames_since_wrap: u64,
     /// Frames played since the latest Play, as of the end of the previous block.
     pub(super) frames_since_play: u64,
+    /// Beats played since the latest start, as of the end of the previous block: what the
+    /// blocks advanced along the tempo map, so a loop wrap or a seek adds to it, never undoes it.
+    pub(super) beats_played: f64,
     /// `in_edges[j]`: every `(source, gain)` routed into `j`, in `order` of
     /// the source (then edge order), so a pulled sum adds in the order the
     /// old push did.
@@ -340,6 +343,7 @@ impl RoutingScratch {
             sidechain_wait: Vec::with_capacity(tracks),
             frames_since_wrap: u64::MAX,
             frames_since_play: 0,
+            beats_played: 0.0,
             in_edges: (0..tracks)
                 .map(|_| Vec::with_capacity(ROUTING_EDGES_RESERVED))
                 .collect(),

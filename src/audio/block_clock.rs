@@ -63,6 +63,8 @@ pub(super) struct BlockClock<'a> {
     /// Frames played from the latest Play to the start of this block, loop wraps and seeks
     /// included, or `u64::MAX` while stopped (the smoke run's measuring span).
     pub(super) frames_since_play: u64,
+    /// Beats played since the latest start, up to this block's first frame.
+    pub(super) beats_played: f64,
 }
 
 /// How many output frames after a block's first frame its audio is heard:
@@ -81,6 +83,80 @@ pub(super) fn heard_lateness(shared: &EngineShared) -> u64 {
 /// frames), so the anchored start and MIDI clock out agree with it.
 pub(super) fn heard_lateness_ns(shared: &EngineShared, sample_rate: u32) -> u64 {
     frames_to_ns(heard_lateness(shared), sample_rate).max(0) as u64
+}
+
+/// How long before `anchor_ns` (an anchored start's wall time) output frame `frame` is heard,
+/// negative once it is past: the one heard-time arithmetic of the anchored start, whether
+/// `begin_block` holds or advances by it or `anchor_split_frame` cuts a callback at it. `None`
+/// without a heard time (a render, freewheeling).
+fn anchor_lead_ns(
+    shared: &EngineShared,
+    heard: Option<(u64, i64)>,
+    frame: u64,
+    anchor_ns: u64,
+    sample_rate: u32,
+) -> Option<i64> {
+    let (first, heard_ns) = heard?;
+    let heard = heard_ns
+        + frames_to_ns(frame.saturating_sub(first), sample_rate)
+        + heard_lateness_ns(shared, sample_rate) as i64;
+    Some(anchor_ns as i64 - heard)
+}
+
+/// Whether a block of `frame_count` frames from `out_frame` ends before an anchored start's
+/// time is heard (no frame of it reaches the anchor), so the transport holds: an anchor more
+/// than `MAX_ANCHOR_AGE_NS` ahead is not waited for, as one that old is not caught up with.
+fn anchor_holds(
+    shared: &EngineShared,
+    heard: Option<(u64, i64)>,
+    anchor_ns: u64,
+    out_frame: u64,
+    frame_count: usize,
+    sample_rate: u32,
+) -> bool {
+    let lead = |frame| anchor_lead_ns(shared, heard, frame, anchor_ns, sample_rate);
+    anchor_ns != NO_ANCHOR
+        && lead(out_frame + frame_count as u64 - 1).is_some_and(|last| last > 0)
+        && lead(out_frame).is_some_and(|first| first <= MAX_ANCHOR_AGE_NS)
+}
+
+/// The frame of a callback of `frames` frames from `first_frame` (see `RoutingScratch::heard`)
+/// where an anchored start's time is reached, when that is neither its first frame nor beyond
+/// it: `process` cuts the callback there, so the chunk before holds (`anchor_holds`) and the one
+/// from it starts the song.
+pub(super) fn anchor_split_frame(
+    shared: &EngineShared,
+    heard: Option<(u64, i64)>,
+    anchor_ns: u64,
+    frames: usize,
+    sample_rate: u32,
+) -> Option<usize> {
+    let (first_frame, _) = heard?;
+    let lead = |k: usize| {
+        anchor_lead_ns(
+            shared,
+            heard,
+            first_frame + k as u64,
+            anchor_ns,
+            sample_rate,
+        )
+        .unwrap_or(i64::MIN)
+    };
+    let ahead = lead(0);
+    if !(1..=MAX_ANCHOR_AGE_NS).contains(&ahead) {
+        return None;
+    }
+    let estimate = (ahead as i128 * sample_rate as i128 + 999_999_999) / 1_000_000_000;
+    // The estimate may be a frame off from the nanosecond truncations; settle it on the first
+    // frame that is heard at or after the anchor.
+    let mut k = (estimate as usize).clamp(1, frames);
+    while k > 1 && lead(k - 1) <= 0 {
+        k -= 1;
+    }
+    while k < frames && lead(k) > 0 {
+        k += 1;
+    }
+    (k < frames).then_some(k)
 }
 
 /// `mix_callback`'s first phase: applies a pending Stop/seek, reads the
@@ -135,7 +211,27 @@ pub(super) fn begin_block<'a>(
     // Stop/seek posts its beat here instead, converted by the map this block
     // runs on, so a tempo change posted alongside it can't move it.
     let target = pending_seek.swap(NO_SEEK, Ordering::Relaxed);
-    let seeked = target != NO_SEEK;
+    let mut seeked = target != NO_SEEK;
+    // An anchored start heard after this block ends holds the transport: the block is stopped,
+    // and the seek goes back for the next one unless the GUI posted a newer seek meanwhile
+    // (then its own anchor, stored before its seek, is the one in place). The anchor is only
+    // read, so it never overwrites a newer one.
+    if seeked
+        && is_playing
+        && anchor_holds(
+            shared,
+            routing_scratch.heard,
+            pending_anchor_ns.load(Ordering::Relaxed),
+            out_frame,
+            frame_count,
+            sample_rate,
+        )
+    {
+        let _ =
+            pending_seek.compare_exchange(NO_SEEK, target, Ordering::Relaxed, Ordering::Relaxed);
+        seeked = false;
+        is_playing = false;
+    }
     if seeked {
         let beats = f64::from_bits(target);
         let mut samples = anywhere.frame_at_beat(beats).max(0) as u64;
@@ -144,11 +240,14 @@ pub(super) fn begin_block<'a>(
         // ordinary seek's from here on (loop latch, players, automation).
         let anchor = pending_anchor_ns.swap(NO_ANCHOR, Ordering::Relaxed);
         if anchor != NO_ANCHOR && is_playing {
-            if let Some((first, heard_ns)) = routing_scratch.heard {
-                let heard = heard_ns
-                    + frames_to_ns(out_frame.saturating_sub(first), sample_rate)
-                    + heard_lateness_ns(shared, sample_rate) as i64;
-                let late = heard - anchor as i64;
+            let lead = anchor_lead_ns(
+                shared,
+                routing_scratch.heard,
+                out_frame,
+                anchor,
+                sample_rate,
+            );
+            if let Some(late) = lead.map(|lead| -lead) {
                 if (1..=MAX_ANCHOR_AGE_NS).contains(&late) {
                     samples += (late as i128 * sample_rate as i128 / 1_000_000_000) as u64;
                 }
@@ -343,6 +442,20 @@ pub(super) fn begin_block<'a>(
         song = song.hinted_over(stretch(from, len));
     }
     let song_pos_beats = song.beat_at_frame(effective_base as f64);
+    // What this block advances the beats played by, along the map (a wrap adds the stretch
+    // after it); the stamp carries the count at the block's first frame.
+    let beats_played = if started {
+        0.0
+    } else {
+        routing_scratch.beats_played
+    };
+    if is_playing {
+        let mut advanced = song.beat_at_frame((effective_base + first_len) as f64) - song_pos_beats;
+        if let Some((from, len)) = second {
+            advanced += song.beat_at_frame((from + len) as f64) - song.beat_at_frame(from as f64);
+        }
+        routing_scratch.beats_played = beats_played + advanced;
+    }
     // CLAP's per-frame tempo increment across the first stretch; a flat map has none.
     let tempo_inc = if map.is_flat() || first_len == 0 {
         0.0
@@ -396,6 +509,7 @@ pub(super) fn begin_block<'a>(
         playhead_remapped,
         frames_since_wrap,
         frames_since_play,
+        beats_played,
         frame_count,
         live_timing,
         seeked,

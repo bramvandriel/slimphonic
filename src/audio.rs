@@ -728,6 +728,24 @@ impl AudioEngine {
     /// callback does nothing more for it. A loop wrap between the block and `ns` is not seen (the
     /// lock compares phase within a beat, which a wrap of whole beats leaves alone).
     pub(crate) fn song_beat_heard_at(&self, ns: i64, map: &TempoMap) -> Option<f64> {
+        self.heard_at(ns, map).map(|(_, beat)| beat)
+    }
+
+    /// The beats played since the latest start at wall-clock time `ns`: `song_beat_heard_at`'s
+    /// extrapolation, added to the beats the latest block had played (`beats_played`, which a
+    /// loop wrap or a seek does not move).
+    #[cfg_attr(not(test), allow(dead_code))] // the Link lock reads it (unit U11)
+    pub(crate) fn beats_played_heard_at(&self, ns: i64, map: &TempoMap) -> Option<f64> {
+        self.heard_at(ns, map)
+            .map(|(stamps, beat)| stamps.latest_beats_played + beat - stamps.latest_song_beat)
+    }
+
+    /// The latest stamps and the song beat heard at `ns` (see `song_beat_heard_at`).
+    fn heard_at(
+        &self,
+        ns: i64,
+        map: &TempoMap,
+    ) -> Option<(crate::take_timing::TransportStamps, f64)> {
         let stamps = self.shared.transport_stamps.read();
         if !stamps.latest_playing {
             return None;
@@ -737,11 +755,14 @@ impl AudioEngine {
         let from = map.seconds_at(stamps.latest_song_beat);
         let elapsed = (ns as f64 - heard_ns) / 1e9;
         if from + elapsed >= 0.0 {
-            return Some(map.beat_at(from + elapsed));
+            return Some((stamps, map.beat_at(from + elapsed)));
         }
         // Back past the song start (a block right after a loop wrap, a tick just before it):
         // the map ends there, so mirror the forward stretch (exact for the flat follow map).
-        Some(2.0 * stamps.latest_song_beat - map.beat_at(from - elapsed))
+        Some((
+            stamps,
+            2.0 * stamps.latest_song_beat - map.beat_at(from - elapsed),
+        ))
     }
 
     /// Tells the engine which kinds of take run: plugins see either as
@@ -1678,7 +1699,21 @@ impl Process for EngineProcess {
         // splitting a callback is exact.
         // The extra outputs belong to the callback as a whole: only a single chunk (every
         // backend that has them, JACK, refuses more than `MAX_BLOCK_FRAMES`) can write them.
-        let single_chunk = block.frames <= crate::effects::MAX_BLOCK_FRAMES;
+        // An anchored start that falls inside the callback cuts it there (two chunks).
+        let split = (shared.playing.load(Ordering::Relaxed)
+            && shared.pending_seek.load(Ordering::Relaxed) != NO_SEEK)
+            .then(|| shared.pending_anchor_ns.load(Ordering::Relaxed))
+            .filter(|anchor| *anchor != NO_ANCHOR)
+            .and_then(|anchor| {
+                block_clock::anchor_split_frame(
+                    shared,
+                    scratch.routing.heard,
+                    anchor,
+                    block.frames,
+                    sample_rate,
+                )
+            });
+        let single_chunk = block.frames <= crate::effects::MAX_BLOCK_FRAMES && split.is_none();
         let mut hardware = HardwareBlock {
             extra_outputs: std::mem::replace(&mut block.extra_outputs, ExtraOutputs::empty()),
             heard_ns: block.callback_ns.saturating_add(block.output_latency_ns),
@@ -1688,11 +1723,12 @@ impl Process for EngineProcess {
             DropoutCounters::add(&shared.dropouts.hardware_out_lost, 1);
             hardware.extra_outputs = ExtraOutputs::empty();
         }
-        let panicked = render_in_blocks(block.output, out_channels, consecutive_panics, |b| {
-            crate::lock::as_audio_thread(|| {
-                mix_callback(b, out_channels, sample_rate, shared, scratch, &mut hardware)
+        let panicked =
+            render_in_blocks(block.output, out_channels, consecutive_panics, split, |b| {
+                crate::lock::as_audio_thread(|| {
+                    mix_callback(b, out_channels, sample_rate, shared, scratch, &mut hardware)
+                });
             });
-        });
         // Counted, not printed: this is the audio thread (the GUI reports
         // `DropoutCounters`).
         DropoutCounters::add(&shared.dropouts.panicked_blocks, panicked);
@@ -1771,16 +1807,27 @@ const REBUILD_AFTER_CONSECUTIVE_PANICS: u32 = 8;
 /// GUI's transport kept "working", so a panicking chunk is silenced
 /// instead. `consecutive_panics` counts panicking chunks in a row, across
 /// callbacks (any chunk that renders resets it). Returns how many chunks
-/// panicked in this call.
+/// panicked in this call. A `split_frame` strictly inside the callback also ends a chunk
+/// there (an anchored start, `block_clock::anchor_split_frame`).
 fn render_in_blocks(
     output: &mut [f32],
     out_channels: usize,
     consecutive_panics: &mut u32,
+    split_frame: Option<usize>,
     mut mix_block: impl FnMut(&mut [f32]),
 ) -> u32 {
     let mut panicked = 0;
-    let chunk_len = crate::effects::MAX_BLOCK_FRAMES * out_channels.max(1);
-    for block in output.chunks_mut(chunk_len) {
+    let channels = out_channels.max(1);
+    let chunk_len = crate::effects::MAX_BLOCK_FRAMES * channels;
+    // Where a chunk must end (`split_frame` is strictly inside the callback).
+    let split = split_frame.map_or(usize::MAX, |frame| frame * channels);
+    let (mut rest, mut done) = (output, 0);
+    while !rest.is_empty() {
+        let mut len = rest.len().min(chunk_len);
+        if (done + 1..done + len).contains(&split) {
+            len = split - done;
+        }
+        let (block, tail) = std::mem::take(&mut rest).split_at_mut(len);
         let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mix_block(block)));
         if mixed.is_err() {
             block.fill(0.0);
@@ -1789,6 +1836,7 @@ fn render_in_blocks(
         } else {
             *consecutive_panics = 0;
         }
+        (rest, done) = (tail, done + len);
     }
     panicked
 }
@@ -1959,6 +2007,7 @@ fn mix_callback(
             playing: clock.is_playing,
             lateness: heard_lateness(shared),
             block_start_ns: clock.transport.system_time_ns as u64,
+            beats_played: clock.beats_played,
         });
     scratch.next_out_frame += frame_count as u64;
     scratch.clock_out.process_block(
