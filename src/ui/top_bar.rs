@@ -998,13 +998,21 @@ impl SlimphonicApp {
         }
         ui.separator();
         let mut link_on = self.link.on;
+        let view = self.link_view();
         // not a pill: Sync menu entry
-        if ui
-            .checkbox(&mut link_on, self.link_view().menu_label)
-            .changed()
-        {
+        if ui.checkbox(&mut link_on, view.menu_label).changed() {
             self.set_link_enabled(link_on, &ui.ctx().clone());
             ui.close();
+        }
+        if let Some(label) = view.start_stop_label {
+            let mut sync = self.link.start_stop_sync;
+            ui.horizontal(|ui| {
+                ui.add_space(ui.spacing().indent);
+                // not a pill: Sync menu entry
+                if ui.checkbox(&mut sync, label).changed() {
+                    self.set_link_start_stop_sync(sync);
+                }
+            });
         }
     }
 

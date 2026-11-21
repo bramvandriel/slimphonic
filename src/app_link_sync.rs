@@ -43,8 +43,19 @@ impl SlimphonicApp {
         }
     }
 
+    /// The Start Stop Sync checkbox: remembered across restarts; the poll hands it to the
+    /// session.
+    pub(crate) fn set_link_start_stop_sync(&mut self, on: bool) {
+        self.link.start_stop_sync = on;
+        if let Err(e) = crate::settings::save_link_start_stop_sync(on) {
+            self.status
+                .error(format!("Could not save the Start Stop Sync setting: {e}"));
+        }
+    }
+
     /// Start-up: Link comes back if it was left on, once the engine exists.
     pub(crate) fn start_up_link(&mut self, ctx: &egui::Context) {
+        self.link.start_stop_sync = crate::settings::load_link_start_stop_sync();
         if crate::settings::load_link_enabled() {
             if let Err(why) = self.enable_link(ctx) {
                 self.status.warn(format!("Ableton Link is not on: {why}."));
@@ -60,6 +71,7 @@ impl SlimphonicApp {
         audio.link().set_quantum(self.time_sig().quarters_per_bar());
         self.link.on = true;
         self.link.disabling = false;
+        self.link.forget_play_state(false);
         if self.playing {
             self.send_link_align();
         }
@@ -76,6 +88,7 @@ impl SlimphonicApp {
         self.link.alone_since = None;
         self.link.refs = None;
         self.link.launch = None;
+        self.link.forget_play_state(false);
         self.release_phase_lock();
         self.tempo_row.external_bpm = None;
         if let Some(audio) = &self.audio {
@@ -115,6 +128,10 @@ impl SlimphonicApp {
             self.release_phase_lock();
             return;
         }
+        let want = self.link.start_stop_sync;
+        if self.link.sync_applied != want && link.set_start_stop_sync(want) {
+            self.link.forget_play_state(want);
+        }
         let serial = audio.block_serial();
         if serial != self.link.seen_serial {
             self.link.seen_serial = serial;
@@ -144,6 +161,7 @@ impl SlimphonicApp {
         }
         if let Some(reading) = &reading {
             self.poll_link_launch(reading);
+            self.poll_link_start_stop(reading);
         }
         // The answer is waited for at frame speed (a late read costs a bar); then the instant
         // is re-read about every frame.
@@ -216,6 +234,16 @@ impl SlimphonicApp {
     /// Asks Link to put our song beat on its timeline at the next playing block. Not during an
     /// export: its pass is not announced to peers.
     pub(crate) fn send_link_align(&mut self) {
+        self.post_link_align(false);
+    }
+
+    /// The align of a start: with Start Stop Sync on it tells the session the song plays in
+    /// the same commit.
+    pub(crate) fn send_link_start_align(&mut self) {
+        self.post_link_align(true);
+    }
+
+    fn post_link_align(&mut self, announce: bool) {
         let Some(audio) = self
             .audio
             .as_ref()
@@ -223,8 +251,78 @@ impl SlimphonicApp {
         else {
             return;
         };
-        self.link.align_seq = audio.link().request_align();
+        if announce && self.link.sync_applied {
+            let (seq, epoch) = audio.link().request_align_playing();
+            self.link.align_seq = seq;
+            self.link.announced = Some((epoch, true));
+        } else {
+            self.link.align_seq = audio.link().request_align();
+        }
         self.link.wide_next = true;
+    }
+
+    /// Tells the session our song stopped (Start Stop Sync on, not during an export). Nothing
+    /// is sent when the session already shows a stop, as after a peer's.
+    pub(crate) fn announce_link_stop(&mut self) {
+        let Some(audio) = self
+            .audio
+            .as_ref()
+            .filter(|a| self.link.on && self.link.sync_applied && !a.is_rendering())
+        else {
+            return;
+        };
+        if self.link.announced.is_none() && self.link.seen_playing == Some(false) {
+            return;
+        }
+        let epoch = audio.link().request_playing(false);
+        self.link.announced = Some((epoch, false));
+    }
+
+    /// Once a frame with Start Stop Sync applied: a play state that changed without our
+    /// announcing it is a peer's. Our own announcement is answered by the reading that carries
+    /// its epoch, and the first reading after the option was applied is only the baseline, so
+    /// a session that already plays does not start us.
+    fn poll_link_start_stop(&mut self, reading: &LinkReading) {
+        if !self.link.sync_applied {
+            return;
+        }
+        let playing = reading.stamp.playing != 0;
+        if let Some((epoch, on)) = self.link.announced {
+            if reading.epoch < epoch {
+                return;
+            }
+            self.link.announced = None;
+            self.link.seen_playing = Some(on);
+        }
+        match self.link.seen_playing {
+            None if reading.our_ns > self.link.baseline_after_ns => {
+                self.link.seen_playing = Some(playing);
+            }
+            Some(seen) if seen != playing => {
+                self.link.seen_playing = Some(playing);
+                self.follow_peer_play_state(playing);
+            }
+            _ => {}
+        }
+    }
+
+    /// A peer's start launches us from the start position the way Play does (quantized, no
+    /// announcement: the session already plays); its stop pauses. A launch of ours that
+    /// waits is not started twice.
+    fn follow_peer_play_state(&mut self, playing: bool) {
+        let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
+        if playing {
+            if self.playing || counting_in || self.link.launch.is_some() {
+                return;
+            }
+            self.stop_clip_preview();
+            self.stop_clip_play();
+            self.start_link_launch(false);
+        } else if self.link.launch.is_some() {
+            self.cancel_link_launch();
+        } else {
+            self.pause_transport();
+        }
     }
 
     /// The playhead was moved: alone Link follows it (an align); with peers the session's bars
@@ -272,15 +370,16 @@ impl SlimphonicApp {
     /// Play with peers: asks Link for a launch of the song at the playhead; the song starts when
     /// the reading with its answer arrives (`poll_link_launch`). False when the play is not one
     /// to launch (Link off, alone, an export running): the caller starts as usual.
-    pub(crate) fn start_link_launch(&mut self) -> bool {
+    /// `announce`: with Start Stop Sync on, the launch also tells the session the song plays.
+    pub(crate) fn start_link_launch(&mut self, announce: bool) -> bool {
         let beat = self.audio.as_ref().map(|a| a.playhead_beats());
         match beat {
-            Some(beat) if self.link_has_peers() => self.post_link_launch(beat),
+            Some(beat) if self.link_has_peers() => self.post_link_launch(beat, announce),
             _ => false,
         }
     }
 
-    fn post_link_launch(&mut self, beat: f32) -> bool {
+    fn post_link_launch(&mut self, beat: f32, announce: bool) -> bool {
         let Some(audio) = self
             .audio
             .as_ref()
@@ -288,8 +387,17 @@ impl SlimphonicApp {
         else {
             return false;
         };
+        let announce = announce && self.link.sync_applied;
+        let seq = if announce {
+            let (seq, epoch) = audio.link().request_launch_playing(f64::from(beat));
+            self.link.announced = Some((epoch, true));
+            seq
+        } else {
+            audio.link().request_launch(f64::from(beat))
+        };
         self.link.launch = Some(Launch {
-            seq: audio.link().request_launch(f64::from(beat)),
+            seq,
+            announced: announce,
             beat,
             posted_ns: crate::live_events::now_ns(),
             starts_base: audio.transport_stamps().play_starts,
@@ -302,8 +410,9 @@ impl SlimphonicApp {
     /// A seek while a launch waits: the launch starts over from the new position, the same way
     /// Play makes one (a plain seek would drop the hold and start the song at once).
     pub(crate) fn relaunch_link_at(&mut self, beat: f32) {
+        let announce = self.link.launch.is_some_and(|l| l.announced);
         self.stop_transport_at(beat);
-        self.post_link_launch(beat);
+        self.post_link_launch(beat, announce);
     }
 
     /// Escape or a second Play while a launch waits: a plain Stop, nothing plays.

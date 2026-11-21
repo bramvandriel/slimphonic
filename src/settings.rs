@@ -64,6 +64,7 @@ struct SettingsFile {
     /// Ableton Link is on (remembered across restarts, like the sync mode).
     #[serde(default)]
     link_enabled: Option<bool>,
+    link_start_stop_sync: Option<bool>,
     /// Project folders opened or saved, most recent first, capped at
     /// `RECENT_PROJECTS_MAX`; display order comes from each `project.json`'s
     /// mtime.
@@ -1370,6 +1371,18 @@ pub(crate) fn save_link_enabled(on: bool) -> Result<(), String> {
     save(WriteKind::User, |file| file.link_enabled = Some(on))
 }
 
+/// Whether Ableton Link's Start Stop Sync was left on; off if never saved.
+pub(crate) fn load_link_start_stop_sync() -> bool {
+    read_settings_or_default()
+        .link_start_stop_sync
+        .unwrap_or(false)
+}
+
+/// Saves whether Start Stop Sync is on, leaving other settings untouched.
+pub(crate) fn save_link_start_stop_sync(on: bool) -> Result<(), String> {
+    save(WriteKind::User, |file| file.link_start_stop_sync = Some(on))
+}
+
 /// The remembered computer-keyboard octave and spelling, each defaulted on its own: a file
 /// without the octave loads 4, one without the spelling (or with one this version cannot
 /// read, reported) loads plain names.
@@ -1942,6 +1955,23 @@ mod tests {
             assert!(load_link_enabled(), "other settings don't clobber it");
             save_link_enabled(false).unwrap();
             assert!(!load_link_enabled());
+        });
+    }
+
+    #[test]
+    fn link_start_stop_sync_round_trips_and_defaults_to_off() {
+        with_temp_config_home(|| {
+            assert!(!load_link_start_stop_sync());
+            save_link_start_stop_sync(true).unwrap();
+            assert!(load_link_start_stop_sync());
+            save_link_enabled(true).unwrap();
+            assert!(
+                load_link_start_stop_sync(),
+                "other settings don't clobber it"
+            );
+            save_link_start_stop_sync(false).unwrap();
+            assert!(!load_link_start_stop_sync());
+            assert!(load_link_enabled());
         });
     }
 

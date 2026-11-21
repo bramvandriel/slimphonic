@@ -71,6 +71,12 @@ impl SessionCell {
         }
     }
 
+    /// A test plays the callback holding the claim.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&self, on: bool) {
+        self.claimed.store(on, Ordering::Release);
+    }
+
     /// Runs `f` on the session if nobody else holds the claim; `None` when it is taken.
     pub(super) fn with<R>(
         &self,
@@ -110,10 +116,11 @@ struct RequestCell {
 }
 
 impl RequestCell {
-    fn post(&self, flag: u32, store: impl FnOnce(&Self)) {
+    /// Returns the request's epoch: a reading whose epoch is at least that has it applied.
+    fn post(&self, flag: u32, store: impl FnOnce(&Self)) -> u64 {
         store(self);
         self.flags.fetch_or(flag, Ordering::Release);
-        self.epoch.fetch_add(1, Ordering::Release);
+        self.epoch.fetch_add(1, Ordering::Release) + 1
     }
 }
 
@@ -252,7 +259,13 @@ impl LinkAudio {
     /// for the next). Alone the beat lands there; with peers it lands at the next time with the
     /// same phase. Returns the request's number, which `AppliedAlign::seq` reaches once applied.
     pub fn request_align(&self) -> u64 {
-        self.post_align(None)
+        self.post_align(None, false).0
+    }
+
+    /// `request_align` that also tells the session the song plays (Start Stop Sync), in the
+    /// same tick. Returns the align's number and the request's epoch.
+    pub fn request_align_playing(&self) -> (u64, u64) {
+        self.post_align(None, true)
     }
 
     /// Asks Link to put `beat` on its timeline for the song to start on: the next block, playing
@@ -261,26 +274,52 @@ impl LinkAudio {
     /// where Link's beat was at its `at_us`, from which the GUI finds the instant the beat is
     /// `beat`. A newer align or launch replaces this one.
     pub fn request_launch(&self, beat: f64) -> u64 {
-        self.post_align(Some(beat))
+        self.post_align(Some(beat), false).0
+    }
+
+    /// `request_launch` that also tells the session the song plays, in the launch's own
+    /// commit. Returns the launch's number and the request's epoch.
+    pub fn request_launch_playing(&self, beat: f64) -> (u64, u64) {
+        self.post_align(Some(beat), true)
     }
 
     /// The one align request path: the beat comes from the playing block (`launch` None) or
-    /// from the GUI.
-    fn post_align(&self, launch: Option<f64>) -> u64 {
+    /// from the GUI; `announce` adds the play state to the same request.
+    fn post_align(&self, launch: Option<f64>, announce: bool) -> (u64, u64) {
         let mut seq = 0;
-        self.request.post(ALIGN_BEAT, |r| {
+        let flags = if announce {
+            ALIGN_BEAT | SET_PLAYING
+        } else {
+            ALIGN_BEAT
+        };
+        let epoch = self.request.post(flags, |r| {
             r.launch_beat
                 .store(launch.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
             r.launching.store(launch.is_some(), Ordering::Relaxed);
+            if announce {
+                r.playing.store(1, Ordering::Relaxed);
+            }
             seq = r.align_seq.fetch_add(1, Ordering::Release) + 1;
         });
-        seq
+        (seq, epoch)
     }
 
-    pub fn request_playing(&self, playing: bool) {
+    /// Tells the session the song plays or stops. Returns the request's epoch.
+    pub fn request_playing(&self, playing: bool) -> u64 {
         self.request.post(SET_PLAYING, |r| {
             r.playing.store(playing.into(), Ordering::Relaxed)
-        });
+        })
+    }
+
+    /// GUI: switches the session's Start Stop Sync through the owner claim. False while the
+    /// callback holds the claim (or no session exists): the caller tries again next frame.
+    pub fn set_start_stop_sync(&self, on: bool) -> bool {
+        let Some(cell) = self.slot.with_published(|cell| cell.clone()) else {
+            return false;
+        };
+        cell.with(|s| s.as_ref().map(|s| s.set_start_stop_sync(on)))
+            .flatten()
+            .is_some()
     }
 
     /// How many ticks were not published for a clock-read gap over 50 µs.
@@ -406,8 +445,15 @@ impl LinkAudio {
             } else {
                 0
             };
+            // A play announcement that came with the align waits with it, so Link gets the beat
+            // and the play state in one commit.
             let deferred = if back.taken & ALIGN_BEAT != 0 && align.is_none() {
                 ALIGN_BEAT
+                    | if r.playing.load(Ordering::Relaxed) != 0 {
+                        back.taken & SET_PLAYING
+                    } else {
+                        0
+                    }
             } else {
                 0
             };
@@ -460,7 +506,7 @@ impl LinkAudio {
     }
 
     #[cfg(test)]
-    pub(super) fn cell(&self) -> Option<Arc<SessionCell>> {
+    pub(crate) fn cell(&self) -> Option<Arc<SessionCell>> {
         self.slot.with_published(|cell| cell.clone())
     }
 

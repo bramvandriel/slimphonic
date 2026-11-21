@@ -190,7 +190,7 @@ impl SlimphonicApp {
             self.cancel_link_launch();
         } else if self.playing || counting_in {
             self.pause_transport();
-        } else if self.start_link_launch() {
+        } else if self.start_link_launch(true) {
             // Beside peers the song waits for the session's bar: no count-in.
         } else if self
             .count_in
@@ -240,7 +240,7 @@ impl SlimphonicApp {
         self.transport_start.play_or_pause();
         // A launch starts on the session's bar already; any other start is aligned to it.
         if !std::mem::take(&mut self.link.own_start) {
-            self.send_link_align();
+            self.send_link_start_align();
         }
     }
 
@@ -304,11 +304,15 @@ impl SlimphonicApp {
     /// its own: `stop_all` decides where.
     pub(crate) fn stop_transport_at(&mut self, beat: f32) {
         let was_playing = self.playing;
-        if self.link.launch.take().is_some() {
+        let launch = self.link.launch.take();
+        if launch.is_some() {
             self.link.refs = None;
         }
         if let Some(audio) = &self.audio {
             audio.stop_at(beat);
+        }
+        if was_playing || launch.is_some_and(|l| l.announced) {
+            self.announce_link_stop();
         }
         self.playing = false;
         self.playhead_beats = beat;

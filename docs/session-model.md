@@ -98,6 +98,7 @@ Paths are relative to `src/`.
 | `app_link_sync.rs` | Ableton Link, session side: switching it (exclusive with Follow MIDI clock, saved), the per-frame poll into `external_bpm`, the user's tempo going to the session, the align requests and the feed of Follow's phase lock (`steer_to`), quit teardown. |
 | `app_link_sync_tests/lock.rs` | Test-only: the phase lock Link shares with Follow, on simulated clocks (`live_events::TEST_NOW_NS`) and a `FakeLink`: extreme tempos, drift, latency change, joining, loops, aligns, export. |
 | `app_link_sync_tests/lock/launch.rs` | Test-only: Play with peers on the same simulated clocks: the quantized launch (4/4, 7/8, 6/8), its wait and progress, cancel, count-in, a seek while playing, export busy. |
+| `app_link_sync_tests/lock/start_stop.rs` | Test-only: Start Stop Sync on the same simulated clocks: our Play and Stop announced, a peer's start launched and its stop followed, a session already playing ignored, the echo and an export. |
 | `app_midi_sync.rs` | External MIDI clock sync, session side: mode switching from the BPM menu and applying a followed clock. |
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, run-loop fds, the `clap.log` drain, track hints. |
 | `app_project_io.rs` | Project new/open/save and the sample-folder housekeeping that runs while saving. |

@@ -19,14 +19,14 @@ fn quantum(sim: &Sim) -> f64 {
 }
 
 /// Play from `start`, stopped: the playhead is moved, then Play pressed.
-fn press_play_at(sim: &mut Sim, start: f32) {
+pub(super) fn press_play_at(sim: &mut Sim, start: f32) {
     sim.r.app.seek_transport(start);
     sim.step();
     sim.r.app.toggle_playback();
 }
 
 /// Steps until the song's first frame was rendered; the seconds the wait took.
-fn wait_for_first_frame(sim: &mut Sim) -> f64 {
+pub(super) fn wait_for_first_frame(sim: &mut Sim) -> f64 {
     let from = sim.blocks;
     while sim.audio().transport_stamps().play_starts == 0 {
         assert!(sim.blocks - from < 4_000, "the song never started");
@@ -37,7 +37,7 @@ fn wait_for_first_frame(sim: &mut Sim) -> f64 {
 
 /// The session's phase minus the start position at the instant the song's first frame is
 /// heard, in output frames: the fake session's own clock, not the lock's error signal.
-fn first_frame_error_frames(sim: &Sim, start: f32) -> f64 {
+pub(super) fn first_frame_error_frames(sim: &Sim, start: f32) -> f64 {
     let stamps = sim.audio().transport_stamps();
     let heard = stamps.play_start_frame + stamps.play_start_lateness;
     let heard_us = (heard as f64 / RATE * 1e6) as i64 + (sim.latency_ns / 1_000) as i64;

@@ -20,6 +20,7 @@ struct State {
     ticks: usize,
     app_ticks: usize,
     commits: usize,
+    play_commits: usize,
 }
 
 impl State {
@@ -57,6 +58,7 @@ impl State {
             self.request_beat(req.beat, at, req.quantum);
         }
         if req.flags & SET_PLAYING != 0 {
+            self.play_commits += 1;
             self.playing = req.playing != 0;
             self.play_time_us = at;
         }
@@ -93,6 +95,7 @@ impl FakeLink {
             ticks: 0,
             app_ticks: 0,
             commits: 0,
+            play_commits: 0,
         })))
     }
     fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
@@ -134,6 +137,21 @@ impl FakeLink {
             let at = s.link_now();
             s.set_tempo(bpm, at);
         });
+    }
+    /// Whether the session plays, and how many requests told it so (ours, not a peer's).
+    pub fn is_playing(&self) -> bool {
+        self.with(|s| s.playing)
+    }
+    pub fn play_commits(&self) -> usize {
+        self.with(|s| s.play_commits)
+    }
+    /// Whether Start Stop Sync is on in the session.
+    pub fn start_stop_sync(&self) -> bool {
+        self.with(|s| s.sync)
+    }
+    /// The session was playing before we came, whatever our option says.
+    pub fn was_playing_when_we_joined(&self) {
+        self.with(|s| s.playing = true);
     }
     /// A peer's start or stop reaches us only while Start Stop Sync is on.
     pub fn peer_sets_playing(&self, playing: bool) {

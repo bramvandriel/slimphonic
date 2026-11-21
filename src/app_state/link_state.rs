@@ -32,6 +32,18 @@ pub(crate) struct LinkState {
     pub(crate) launch: Option<Launch>,
     /// The launch's own start is under way: `begin_playing` aligns every other start.
     pub(crate) own_start: bool,
+    /// Start Stop Sync as the user wants it (saved), and as the session has it: the poll
+    /// applies the difference through the owner claim, one try a frame.
+    pub(crate) start_stop_sync: bool,
+    pub(crate) sync_applied: bool,
+    /// The session's play state the last time nothing of ours was in flight: a stamp that
+    /// differs is a peer's start or stop. `None` until a reading after the option was applied.
+    pub(crate) seen_playing: Option<bool>,
+    /// Our clock when the option was applied: only a reading made after it sets the baseline.
+    pub(crate) baseline_after_ns: u64,
+    /// A play state we announced and the request epoch that carries it: the stamps before that
+    /// epoch is applied say nothing about peers.
+    pub(crate) announced: Option<(u64, bool)>,
 }
 
 /// Play with peers: the song waits for the session's bar (`SlimphonicApp::start_link_launch`).
@@ -50,6 +62,8 @@ pub(crate) struct Launch {
     pub(crate) bars_late: u32,
     /// Our clock's instant of the first frame, once the reading arrived.
     pub(crate) at_ns: Option<u64>,
+    /// This launch told the session the song plays (Start Stop Sync): a cancel tells it stops.
+    pub(crate) announced: bool,
 }
 
 /// A Link beat and the beats we had played at the same heard instant: their differences from
@@ -79,7 +93,21 @@ impl LinkState {
             wide_next: false,
             launch: None,
             own_start: false,
+            start_stop_sync: false,
+            sync_applied: false,
+            seen_playing: None,
+            baseline_after_ns: 0,
+            announced: None,
         }
+    }
+
+    /// A new session has Start Stop Sync off and nothing announced; with `applied` the option
+    /// was just set on the session and the baseline is read afresh.
+    pub(crate) fn forget_play_state(&mut self, applied: bool) {
+        self.sync_applied = applied;
+        self.seen_playing = None;
+        self.announced = None;
+        self.baseline_after_ns = crate::live_events::now_ns();
     }
 
     /// How far the wait for a launch has come, 0 to 1 (0 until the instant is known); `None`

@@ -15,6 +15,8 @@ const NO_PEERS_HINT: &str = "No peers found. Other Ableton Link apps must be on 
 pub(crate) struct LinkView {
     /// The sync menu's checkbox label.
     pub(crate) menu_label: String,
+    /// The Start Stop Sync checkbox's label under the entry: offered only while Link is on.
+    pub(crate) start_stop_label: Option<&'static str>,
     /// The peer count beside the BPM field, in the place of "EXT" (`None` while off); 9+ caps it.
     pub(crate) marker: Option<String>,
     /// The BPM field's tooltip while on (`None` while off: the sync mode's own text stays).
@@ -34,6 +36,7 @@ pub(crate) fn link_view(on: bool, peers: usize, alone_secs: f64) -> LinkView {
     if !on {
         return LinkView {
             menu_label: "Ableton Link: Disabled".to_string(),
+            start_stop_label: None,
             marker: None,
             tooltip: None,
         };
@@ -45,6 +48,7 @@ pub(crate) fn link_view(on: bool, peers: usize, alone_secs: f64) -> LinkView {
     }
     LinkView {
         menu_label: format!("Ableton Link: Enabled ({})", peers_text(peers)),
+        start_stop_label: Some("Start Stop Sync"),
         marker: Some(if peers > 9 {
             "9+".to_string()
         } else {

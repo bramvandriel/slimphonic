@@ -6,6 +6,7 @@ use super::{in_temp_settings, rig, Rig};
 use crate::midi_sync::phase_lock::wrap_phase;
 
 mod launch;
+mod start_stop;
 
 const RATE: f64 = 48_000.0;
 

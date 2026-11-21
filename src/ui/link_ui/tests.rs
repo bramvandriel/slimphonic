@@ -21,6 +21,19 @@ fn the_menu_label_names_ableton_link_and_its_peers() {
 }
 
 #[test]
+fn start_stop_sync_is_offered_under_the_entry_only_while_link_is_on() {
+    assert_eq!(link_view(false, 0, 0.0).start_stop_label, None);
+    assert_eq!(
+        link_view(true, 0, 0.0).start_stop_label,
+        Some("Start Stop Sync")
+    );
+    assert_eq!(
+        link_view(true, 3, 0.0).start_stop_label,
+        Some("Start Stop Sync")
+    );
+}
+
+#[test]
 fn the_marker_is_the_peer_count_capped_at_nine_and_absent_while_off() {
     assert_eq!(link_view(false, 3, 0.0).marker, None);
     assert_eq!(link_view(true, 0, 0.0).marker.as_deref(), Some("0"));
