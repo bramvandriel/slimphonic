@@ -306,7 +306,7 @@ conversation, not ad hoc descriptions like "the left panel":
   (`piano_roll::draw_name_row`): the clip's **Clip name** field (200 px; "Clip name", not "Name", so it is not read as one of the track names on show) and, once the clip is placed,
   the **Instrument** dropdown picking the track it plays through (a name too long for the 760 px
   window is cut short). The second (`draw_toolbar`): the mode pills | Grid and Snap | **Ghost
-  notes** | undo and redo, then Performance at the window's right edge. F1 shows the shortcut list;
+  notes** (three states, `MidiClip.ghost_notes`: off, on, Expand, which also outlines every ghost an octave up and down in a dimmer colour; a click or Alt + V steps it; the pill is `widgets::pill_cycle`, `PillLit::Bright` in Expand) | undo and redo, then Performance at the window's right edge. A key held with the mouse in the key column takes a subtler tint on a white key than on a black one (`PRESSED_WHITE_KEY_BLEND`). F1 shows the shortcut list;
   there is no button for it.
   The other editors label their name the same way (`automation_ui::CLIP_NAME_LABEL`,
   `AUTOMATION_NAME_LABEL`): the automation clip editor and the LFO-macher "Automation name"; the

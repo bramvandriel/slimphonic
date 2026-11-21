@@ -1541,7 +1541,7 @@ fn a_sounding_pitch_tints_its_row_and_key_with_the_muted_note_colour_and_not_the
 fn a_key_held_in_the_key_column_is_painted_in_the_note_colour_and_not_the_selection_stroke() {
     let note_color = crate::theme::palette().clip_fill;
     let muted = crate::theme::muted_accent(note_color);
-    let pressed = crate::blend_color(muted, note_color, 0.7);
+    let pressed = crate::blend_color(muted, note_color, 0.35);
     let mut clip = MidiClip::new(1, "P".to_string());
     *clip.notes = vec![note(1, 60, 1.0, 1.0)];
     let mut h = rig(&mut clip);
@@ -1720,6 +1720,42 @@ fn a_selected_off_key_note_has_the_off_key_fill_and_the_selection_outline() {
         .map(|r| r.stroke.color)
         .collect();
     assert_eq!(strokes, vec![palette.selection_stroke]);
+}
+
+#[test]
+fn clicking_ghost_notes_steps_on_expand_off_on_and_paints_the_octave_copies_dimmer() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    h.ghosts = vec![GhostClip {
+        notes: vec![note(10, 60, 0.0, 1.0)],
+        transpose_beats: 0.0,
+    }];
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, Vec::new());
+    let full = crate::theme::palette().ghost_note.gamma_multiply(0.35);
+    let strokes = |h: &Harness, clip: &MidiClip, pitch| {
+        let centre = grid_point(h, clip, 0.0, pitch).lerp(grid_point(h, clip, 1.0, pitch), 0.5);
+        rects_at(h, centre)
+            .iter()
+            .map(|r| r.stroke.color)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(clip.ghost_notes, GhostNotes::On);
+    assert_eq!(strokes(&h, &clip, 60), vec![full]);
+    assert!(strokes(&h, &clip, 72).is_empty());
+    click(&mut h, &mut clip, "ghost_notes");
+    assert_eq!(clip.ghost_notes, GhostNotes::Expand);
+    h.frame(&mut clip, Vec::new());
+    assert_eq!(strokes(&h, &clip, 60), vec![full]);
+    for pitch in [48, 72] {
+        assert_eq!(strokes(&h, &clip, pitch), vec![full.gamma_multiply(0.5)]);
+    }
+    click(&mut h, &mut clip, "ghost_notes");
+    assert_eq!(clip.ghost_notes, GhostNotes::Off);
+    h.frame(&mut clip, Vec::new());
+    assert!(strokes(&h, &clip, 60).is_empty());
+    click(&mut h, &mut clip, "ghost_notes");
+    assert_eq!(clip.ghost_notes, GhostNotes::On);
 }
 
 #[test]

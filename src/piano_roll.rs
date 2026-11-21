@@ -8,8 +8,9 @@ mod performance_pane;
 mod played_view;
 
 use crate::midi_clip::{
-    note_name_in_key, note_name_override, pitch_class_name_in_key, LowerLane, MidiAutomationLane,
-    MidiAutomationTarget, MidiClip, MidiNote, NoteExpression, NoteExpressionKind, UndoSnapshot,
+    note_name_in_key, note_name_override, pitch_class_name_in_key, GhostNotes, LowerLane,
+    MidiAutomationLane, MidiAutomationTarget, MidiClip, MidiNote, NoteExpression,
+    NoteExpressionKind, UndoSnapshot,
 };
 use edit_ops::*;
 
@@ -90,7 +91,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("{velocity_wheel} over a note", "Its velocity, 5 per notch (1 with the precision modifier, with Alt as the key); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value"),
             ("Right-drag in the lower lane", "Draw a straight line; on release it sets the selected notes it spans (every note when none is selected) to the line's value at their start; Esc cancels"),
             ("{snap}", "Ignore the grid while dragging"),
-            ("Alt + V", "Toggle ghost notes"),
+            ("Alt + V", "Step ghost notes: off, on, expanded"),
             ("Alt + S", "Toggle snap to grid (Option + S on a Mac); the same Snap as the Tracks pane"),
             ("{delete}", "Delete whatever note(s) it touches, and clears the selection"),
             ("{menu}", "A note's menu (Delete note)"),
@@ -602,7 +603,7 @@ fn draw_toolbar(
     let MidiClip {
         grid_division,
         history,
-        show_ghost_notes,
+        ghost_notes,
         show_shortcuts_help,
         performance,
         ..
@@ -623,14 +624,21 @@ fn draw_toolbar(
         #[cfg(test)]
         performance_pane::GEOMETRY.note(ui.ctx(), "grid_snap", grid.response.rect);
         ui.separator();
-        let ghost = crate::ui::pill_toggle(ui, "Ghost notes", *show_ghost_notes);
+        let lit = match *ghost_notes {
+            GhostNotes::Off => crate::ui::widgets::PillLit::Off,
+            GhostNotes::On => crate::ui::widgets::PillLit::Selected,
+            GhostNotes::Expand => crate::ui::widgets::PillLit::Bright,
+        };
+        let ghost = crate::ui::pill_cycle(ui, "Ghost notes", lit);
         #[cfg(test)]
         performance_pane::GEOMETRY.note(ui.ctx(), "ghost_notes", ghost.rect);
         if ghost.clicked() {
-            *show_ghost_notes = !*show_ghost_notes;
+            *ghost_notes = ghost_notes.next();
         }
         ghost.on_hover_text(
-            "Show other tracks' MIDI clips that play at the same time, for reference",
+            "Ghost notes: off, on (other tracks' MIDI clips that play at the same time, for \
+             reference), expanded (each also an octave up and down, dimmer). Click or Alt + V \
+             to step",
         );
         ui.separator();
         let undo_redo =
@@ -720,7 +728,7 @@ fn handle_edit_shortcuts(
         notes,
         selected_notes,
         history,
-        show_ghost_notes,
+        ghost_notes,
         grid_division,
         next_note_id,
         default_velocity,
@@ -798,7 +806,7 @@ fn handle_edit_shortcuts(
         });
 
     if ghost_toggle {
-        *show_ghost_notes = !*show_ghost_notes;
+        *ghost_notes = ghost_notes.next();
     }
     if select_all {
         selected_notes.clear();
@@ -1138,17 +1146,41 @@ fn note_flash(playhead: Option<f32>, start: f32, bar_beats: f32) -> f32 {
     1.0 - ((playhead - start) / (bar_beats / 16.0)).clamp(0.0, 1.0)
 }
 
+/// How strong a ghost note's outline is, of the palette's ghost colour.
+const GHOST_OUTLINE_ALPHA: f32 = 0.35;
+/// How much of that an Expand octave copy keeps.
+const GHOST_OCTAVE_DIM: f32 = 0.5;
+
+/// The rows one ghost note outlines in `state`: its own pitch, and in `Expand` the octave
+/// below and above (`true` = the dimmer outline), left out where they leave the keyboard.
+fn ghost_rows(pitch: u8, state: GhostNotes) -> impl Iterator<Item = (u8, bool)> {
+    let copies = (state == GhostNotes::Expand)
+        .then_some([-12i32, 12])
+        .into_iter()
+        .flatten();
+    let own = state.shown().then_some((pitch, false));
+    own.into_iter().chain(copies.filter_map(move |d| {
+        let p = pitch as i32 + d;
+        (0..=127).contains(&p).then_some((p as u8, true))
+    }))
+}
+
 /// What a sounding pitch tints its row with, all from the colour the notes are drawn in: the
 /// grid row and a black key take it muted as a track row's tint, a white key a little more of
-/// it, so the two keys stay apart; a key held down with the mouse most of it, so a press reads
-/// as a press.
+/// it, so the two keys stay apart; a key held down with the mouse more of it (a white key
+/// less than a black one, which is already dark), so a press reads as a press.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SoundingTint {
     row: egui::Color32,
     black_key: egui::Color32,
     white_key: egui::Color32,
-    pressed_key: egui::Color32,
+    pressed_white_key: egui::Color32,
+    pressed_black_key: egui::Color32,
 }
+
+/// How much of the note colour a mouse-held white / black key takes.
+const PRESSED_WHITE_KEY_BLEND: f32 = 0.35;
+const PRESSED_BLACK_KEY_BLEND: f32 = 0.7;
 
 impl SoundingTint {
     fn of(note_color: egui::Color32) -> Self {
@@ -1157,7 +1189,8 @@ impl SoundingTint {
             row,
             black_key: row,
             white_key: crate::blend_color(row, note_color, 0.2),
-            pressed_key: crate::blend_color(row, note_color, 0.7),
+            pressed_white_key: crate::blend_color(row, note_color, PRESSED_WHITE_KEY_BLEND),
+            pressed_black_key: crate::blend_color(row, note_color, PRESSED_BLACK_KEY_BLEND),
         }
     }
 }
@@ -1173,7 +1206,7 @@ struct NoteGridCtx<'a> {
     default_velocity: &'a mut u8,
     grid_division: &'a mut u32,
     next_note_id: &'a mut u64,
-    show_ghost_notes: &'a mut bool,
+    ghost_notes: &'a mut GhostNotes,
     /// Each note as it plays, while the played view is on and the panel changes notes.
     played: Option<&'a crate::midi_performance::PlayedNotes>,
     loop_start: f32,
@@ -1219,7 +1252,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         default_velocity,
         grid_division,
         next_note_id,
-        show_ghost_notes,
+        ghost_notes,
         played,
         loop_start,
         loop_end,
@@ -1424,27 +1457,36 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     };
 
     // Ghost notes: drawn first, outline-only, never hit-tested.
-    if *show_ghost_notes {
-        let ghost_color = crate::theme::palette().ghost_note;
+    if ghost_notes.shown() {
+        let ghost_color = crate::theme::palette()
+            .ghost_note
+            .gamma_multiply(GHOST_OUTLINE_ALPHA);
         for ghost in ghost_clips {
             for gn in &ghost.notes {
                 let shifted_start = gn.start_beat + ghost.transpose_beats;
-                let r = egui::Rect::from_min_max(
-                    egui::pos2(view.beat_to_x(grid_rect, shifted_start), note_to_y(gn.note)),
-                    egui::pos2(
-                        view.beat_to_x(grid_rect, shifted_start + gn.length_beats),
-                        note_to_y(gn.note) + ROW_H,
-                    ),
-                );
-                if r.right() <= grid_rect.left() || r.left() >= grid_rect.right() {
-                    continue;
+                for (pitch, dim) in ghost_rows(gn.note, *ghost_notes) {
+                    let r = egui::Rect::from_min_max(
+                        egui::pos2(view.beat_to_x(grid_rect, shifted_start), note_to_y(pitch)),
+                        egui::pos2(
+                            view.beat_to_x(grid_rect, shifted_start + gn.length_beats),
+                            note_to_y(pitch) + ROW_H,
+                        ),
+                    );
+                    if r.right() <= grid_rect.left() || r.left() >= grid_rect.right() {
+                        continue;
+                    }
+                    let color = if dim {
+                        ghost_color.gamma_multiply(GHOST_OCTAVE_DIM)
+                    } else {
+                        ghost_color
+                    };
+                    grid_painter.rect_stroke(
+                        r,
+                        2.0,
+                        egui::Stroke::new(crate::theme::BORDER_WIDTH, color),
+                        egui::StrokeKind::Inside,
+                    );
                 }
-                grid_painter.rect_stroke(
-                    r,
-                    2.0,
-                    egui::Stroke::new(crate::theme::BORDER_WIDTH, ghost_color.gamma_multiply(0.35)),
-                    egui::StrokeKind::Inside,
-                );
             }
         }
     }
@@ -1577,7 +1619,11 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 egui::vec2(KEY_COL_WIDTH, ROW_H),
             ),
             0.0,
-            row_tint.pressed_key,
+            if crate::ui::is_black_key(note) {
+                row_tint.pressed_black_key
+            } else {
+                row_tint.pressed_white_key
+            },
         );
     }
 
@@ -3384,7 +3430,7 @@ pub fn draw_panel(
         history,
         next_note_id,
         selected_notes,
-        show_ghost_notes,
+        ghost_notes,
         loop_start,
         loop_end,
         automation_lanes,
@@ -3624,7 +3670,7 @@ pub fn draw_panel(
                             default_velocity: &mut *default_velocity,
                             grid_division: &mut *grid_division,
                             next_note_id: &mut *next_note_id,
-                            show_ghost_notes: &mut *show_ghost_notes,
+                            ghost_notes: &mut *ghost_notes,
                             played,
                             loop_start: *loop_start,
                             loop_end: *loop_end,

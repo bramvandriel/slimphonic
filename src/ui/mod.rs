@@ -85,7 +85,7 @@ pub(crate) use timeline::{
 pub(crate) use top_bar::FolderPicker;
 pub(crate) use web_tab::WebTabState;
 pub(crate) use widgets::{
-    apply_menu_style, pill_button, pill_button_enabled, pill_toggle, shortcuts_window,
+    apply_menu_style, pill_button, pill_button_enabled, pill_cycle, pill_toggle, shortcuts_window,
     ShortcutGroups,
 };
 pub(crate) use widgets::{

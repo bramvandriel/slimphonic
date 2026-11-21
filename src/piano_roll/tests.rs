@@ -461,8 +461,41 @@ fn the_row_tint_is_the_muted_note_colour_and_not_the_selection_stroke() {
     assert_ne!(tint.white_key, tint.row, "the keys stay apart");
     assert_ne!(tint.row, crate::theme::palette().selection_stroke);
     assert_eq!(
-        tint.pressed_key,
+        tint.pressed_black_key,
         crate::blend_color(tint.row, accent, 0.7),
         "a press is well above the sounding tint"
     );
+    assert_eq!(
+        tint.pressed_white_key,
+        crate::blend_color(tint.row, accent, 0.35),
+        "a white key's press is subtler"
+    );
+    assert_ne!(tint.pressed_white_key, tint.pressed_black_key);
+}
+
+#[test]
+fn ghost_notes_step_off_on_expand_and_a_clip_copy_keeps_the_state() {
+    assert_eq!(GhostNotes::default(), GhostNotes::On);
+    assert_eq!(GhostNotes::Off.next(), GhostNotes::On);
+    assert_eq!(GhostNotes::On.next(), GhostNotes::Expand);
+    assert_eq!(GhostNotes::Expand.next(), GhostNotes::Off);
+    let mut clip = MidiClip::new(1, "P".to_string());
+    clip.ghost_notes = GhostNotes::Expand;
+    assert_eq!(clip.snapshot_clone().ghost_notes, GhostNotes::Expand);
+}
+
+#[test]
+fn an_expanded_ghost_adds_a_dimmer_octave_above_and_below_inside_the_keyboard() {
+    let rows = |p, s| ghost_rows(p, s).collect::<Vec<_>>();
+    assert_eq!(rows(60, GhostNotes::On), vec![(60, false)]);
+    assert_eq!(rows(60, GhostNotes::Off), vec![]);
+    assert_eq!(
+        rows(60, GhostNotes::Expand),
+        vec![(60, false), (48, true), (72, true)]
+    );
+    assert_eq!(
+        rows(120, GhostNotes::Expand),
+        vec![(120, false), (108, true)]
+    );
+    assert_eq!(rows(5, GhostNotes::Expand), vec![(5, false), (17, true)]);
 }

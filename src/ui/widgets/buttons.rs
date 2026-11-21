@@ -259,6 +259,10 @@ pub(crate) enum PillLit {
 /// How far a `Bright` pill's fill is from the accent toward white.
 const BRIGHT_PILL_WHITENESS: f32 = 0.85;
 
+/// How far a `Bright` DAW pill's accent is toward white (a panel pill's is
+/// `BRIGHT_PILL_WHITENESS`).
+const DAW_BRIGHT_PILL_WHITENESS: f32 = 0.55;
+
 /// What a [`PillStyle`] decides a face from.
 #[derive(Clone, Copy)]
 pub(crate) struct PillFaceInput {
@@ -299,7 +303,15 @@ impl PillStyle {
 
 fn daw_face(visuals: &egui::Visuals, i: PillFaceInput) -> (egui::Color32, egui::Color32) {
     let base = visuals.widgets.inactive.bg_fill;
-    if i.lit != PillLit::Off {
+    if i.lit == PillLit::Bright {
+        let fill = super::look::lighten(i.accent, DAW_BRIGHT_PILL_WHITENESS);
+        let fill = if i.hovered {
+            super::look::lighten(fill, 0.08)
+        } else {
+            fill
+        };
+        (fill, egui::Color32::from_gray(24))
+    } else if i.lit != PillLit::Off {
         let fill = if i.hovered {
             super::look::lighten(i.accent, 0.08)
         } else {
@@ -364,6 +376,18 @@ pub(crate) fn pill_painted(
     paint: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
 ) -> egui::Response {
     let lit = if on { PillLit::Selected } else { PillLit::Off };
+    pill_painted_lit(ui, size, lit, accent, enabled, paint)
+}
+
+/// [`pill_painted`] with the whole [`PillLit`] range, for a pill cycling three states.
+pub(crate) fn pill_painted_lit(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    lit: PillLit,
+    accent: egui::Color32,
+    enabled: bool,
+    paint: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+) -> egui::Response {
     pill_core(ui, size, PillStyle::DAW, lit, accent, enabled, paint)
 }
 
@@ -491,8 +515,21 @@ pub(crate) fn pill_sized(
     accent: egui::Color32,
     enabled: bool,
 ) -> egui::Response {
+    let lit = if on { PillLit::Selected } else { PillLit::Off };
+    pill_sized_lit(ui, text, size, lit, accent, enabled)
+}
+
+/// [`pill_sized`] with the whole [`PillLit`] range.
+fn pill_sized_lit(
+    ui: &mut egui::Ui,
+    text: &str,
+    size: egui::Vec2,
+    lit: PillLit,
+    accent: egui::Color32,
+    enabled: bool,
+) -> egui::Response {
     let pad = ui.spacing().button_padding.x;
-    pill_painted(ui, size, on, accent, enabled, |painter, rect, color| {
+    pill_painted_lit(ui, size, lit, accent, enabled, |painter, rect, color| {
         let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
         job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * pad).max(0.0));
@@ -528,7 +565,22 @@ pub(crate) fn pill_button_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) 
 
 /// A text toggle in the DAW chrome (Snap, Show all): a [`pill`] lit with the DAW accent.
 pub(crate) fn pill_toggle(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
-    pill(ui, text, None, on, crate::theme::palette().daw_accent, true)
+    pill_cycle(ui, text, if on { PillLit::Selected } else { PillLit::Off })
+}
+
+/// A text toggle with a third state (Ghost notes: off, on, expanded): [`pill_toggle`] when
+/// `lit` is `Off` or `Selected`, and in `Bright` the DAW accent washed toward white with a
+/// dark label. The click is the caller's to turn into the next state.
+pub(crate) fn pill_cycle(ui: &mut egui::Ui, text: &str, lit: PillLit) -> egui::Response {
+    let size = egui::vec2(pill_width(ui, text), ui.spacing().interact_size.y);
+    pill_sized_lit(
+        ui,
+        text,
+        size,
+        lit,
+        crate::theme::palette().daw_accent,
+        true,
+    )
 }
 
 /// A small hand-painted round button (a `+`/`-` step) in `rect`, whose
@@ -723,6 +775,33 @@ mod tests {
         let (bright, label) = (panel.face)(&visuals, input(super::PillLit::Bright, false));
         assert_eq!(label, egui::Color32::from_gray(24));
         assert_ne!(bright, accent);
+    }
+
+    #[test]
+    fn a_bright_daw_pill_is_lighter_than_a_selected_one_and_the_toggle_is_unchanged() {
+        let ctx = crate::fonts::context();
+        let fills = std::cell::Cell::new([None; 3]);
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                let on = super::pill_toggle(ui, "A", true);
+                let bright = super::pill_cycle(ui, "B", super::PillLit::Bright);
+                let plain = super::pill(
+                    ui,
+                    "A",
+                    None,
+                    true,
+                    crate::theme::palette().daw_accent,
+                    true,
+                );
+                let get =
+                    |r: &egui::Response| ui.ctx().data(|d| d.get_temp(r.id.with("toggle_fill")));
+                fills.set([get(&on), get(&bright), get(&plain)]);
+            });
+        });
+        let [on, bright, plain] = fills.get().map(|f: Option<egui::Color32>| f.unwrap());
+        assert_eq!(on, plain, "the two-state toggle looks as before");
+        let sum = |c: egui::Color32| c.r() as u32 + c.g() as u32 + c.b() as u32;
+        assert!(sum(bright) > sum(on), "{bright:?} vs {on:?}");
     }
 
     #[test]

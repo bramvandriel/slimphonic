@@ -294,6 +294,31 @@ impl MidiNote {
     }
 }
 
+/// The piano roll's Ghost notes toggle: off, on, or on with each ghost also an octave up and
+/// down (view state, never saved).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GhostNotes {
+    Off,
+    #[default]
+    On,
+    Expand,
+}
+
+impl GhostNotes {
+    /// The state a click or the shortcut moves to: Off, On, Expand, Off.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::On,
+            Self::On => Self::Expand,
+            Self::Expand => Self::Off,
+        }
+    }
+
+    pub fn shown(self) -> bool {
+        self != Self::Off
+    }
+}
+
 /// A named, reusable region of MIDI notes in the project's library,
 /// independent of any track. Placing it creates a `MidiClipInstance`
 /// referencing it by id, so editing once updates every instance. Carries
@@ -329,8 +354,8 @@ pub struct MidiClip {
     pub next_note_id: u64,
     /// Selected note ids; transient, stale ids are harmless.
     pub selected_notes: HashSet<u64>,
-    /// Whether other tracks' parallel clips show as ghost outlines.
-    pub show_ghost_notes: bool,
+    /// How other tracks' parallel clips show as ghost outlines.
+    pub ghost_notes: GhostNotes,
     /// Whether the piano roll fills each note where and how it plays (the performance
     /// panel's "Played view"); view state, never saved or undone.
     pub show_played_view: bool,
@@ -551,7 +576,7 @@ impl MidiClip {
             history: crate::edit_history::EditHistory::new(),
             next_note_id: self.next_note_id,
             selected_notes: self.selected_notes.clone(),
-            show_ghost_notes: self.show_ghost_notes,
+            ghost_notes: self.ghost_notes,
             show_played_view: self.show_played_view,
             loop_end: self.loop_end,
             loop_start: self.loop_start,
@@ -592,7 +617,7 @@ impl MidiClip {
             history: crate::edit_history::EditHistory::new(),
             next_note_id: 1,
             selected_notes: HashSet::new(),
-            show_ghost_notes: true,
+            ghost_notes: GhostNotes::default(),
             show_played_view: true,
             loop_end: 0.0,
             loop_start: 0.0,

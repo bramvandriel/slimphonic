@@ -909,6 +909,19 @@ fn delete_and_backspace_each_remove_the_selection_in_one_undo_step() {
 }
 
 #[test]
+fn alt_v_steps_the_ghost_notes_the_way_a_click_does() {
+    let mut h = Harness::new();
+    let mut clip = MidiClip::new(1, "Ghost".to_string());
+    h.frame(&mut clip, Vec::new());
+    h.modifiers = egui::Modifiers::ALT;
+    for want in [GhostNotes::Expand, GhostNotes::Off, GhostNotes::On] {
+        h.frame(&mut clip, vec![key(egui::Key::V)]);
+        h.frame(&mut clip, Vec::new());
+        assert_eq!(clip.ghost_notes, want);
+    }
+}
+
+#[test]
 fn alt_s_toggles_snap_but_not_ctrl_shift_s_nor_while_typing() {
     let mut h = Harness::new();
     let mut clip = MidiClip::new(1, "Snap".to_string());
