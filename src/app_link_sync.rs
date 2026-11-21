@@ -25,10 +25,6 @@ const DROP_LOG_SECS: f64 = 1.0;
 impl SlimphonicApp {
     /// The one entry for switching Link: remembered across restarts. A session that cannot be
     /// made leaves Link off with a Status warning.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the sync menu's entry calls it (U12)")
-    )]
     pub(crate) fn set_link_enabled(&mut self, on: bool, ctx: &egui::Context) {
         if on == self.link.on {
             return;
@@ -43,7 +39,7 @@ impl SlimphonicApp {
         }
         if let Err(e) = crate::settings::save_link_enabled(on) {
             self.status
-                .error(format!("Could not save the Link setting: {e}"));
+                .error(format!("Could not save the Ableton Link setting: {e}"));
         }
     }
 
@@ -77,6 +73,7 @@ impl SlimphonicApp {
 
     fn disable_link(&mut self) {
         self.link.on = false;
+        self.link.alone_since = None;
         self.link.refs = None;
         self.link.launch = None;
         self.release_phase_lock();
@@ -92,7 +89,7 @@ impl SlimphonicApp {
             self.disable_link();
             if let Err(e) = crate::settings::save_link_enabled(false) {
                 self.status
-                    .error(format!("Could not save the Link setting: {e}"));
+                    .error(format!("Could not save the Ableton Link setting: {e}"));
             }
             self.status
                 .info("Ableton Link is off: Follow MIDI clock sets the tempo.");
@@ -128,6 +125,12 @@ impl SlimphonicApp {
         }
         link.set_quantum(self.time_sig().quarters_per_bar());
         let reading = link.reading();
+        let alone = reading.as_ref().is_none_or(|r| r.stamp.num_peers == 0);
+        match (alone, self.link.alone_since) {
+            (true, None) => self.link.alone_since = Some(self.ui_time),
+            (false, Some(_)) => self.link.alone_since = None,
+            _ => {}
+        }
         if let Some(reading) = &reading {
             let stamp = reading.stamp;
             self.tempo_row.external_bpm = (stamp.num_peers > 0).then_some(stamp.tempo_bpm as f32);
@@ -233,10 +236,26 @@ impl SlimphonicApp {
     }
 
     fn link_has_peers(&self) -> bool {
+        self.link_peers() > 0
+    }
+
+    /// The peers in the newest reading (0 without one).
+    fn link_peers(&self) -> usize {
         self.audio
             .as_ref()
             .and_then(|a| a.link().reading())
-            .is_some_and(|r| r.stamp.num_peers > 0)
+            .map_or(0, |r| r.stamp.num_peers as usize)
+    }
+
+    /// What the Top menu shows of Ableton Link this frame.
+    pub(crate) fn link_view(&self) -> crate::ui::link_ui::LinkView {
+        let alone = self.link.alone_since.map_or(0.0, |t| self.ui_time - t);
+        crate::ui::link_ui::link_view(self.link.on, self.link_peers(), alone)
+    }
+
+    /// How far the wait for a launch has come, for the Play button's fill.
+    pub(crate) fn link_launch_progress(&self) -> Option<f32> {
+        self.link.launch_progress(crate::live_events::now_ns())
     }
 
     /// Where a seek to `beat` lands: while the song plays beside peers, in the same place of

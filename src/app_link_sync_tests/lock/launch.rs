@@ -349,3 +349,20 @@ fn the_launch_is_over_when_the_engine_reports_the_start_not_when_the_clock_says_
         assert!(sim.r.app.link.launch.is_none());
     });
 }
+
+#[test]
+fn the_play_button_gets_a_progress_only_while_a_launch_waits() {
+    in_temp_settings(|| {
+        let mut sim = peer_sim(4, 4);
+        assert_eq!(sim.r.app.link_launch_progress(), None);
+        press_play_at(&mut sim, 0.0);
+        let waiting = sim.r.app.link_launch_progress();
+        assert!(
+            waiting.is_some_and(|p| (0.0..=1.0).contains(&p)),
+            "{waiting:?}"
+        );
+        wait_for_first_frame(&mut sim);
+        sim.step();
+        assert_eq!(sim.r.app.link_launch_progress(), None);
+    });
+}

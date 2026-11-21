@@ -375,3 +375,46 @@ fn a_session_that_cannot_be_made_leaves_link_off_with_one_warning() {
         assert!(!r.app.tempo_from_outside());
     });
 }
+
+#[test]
+fn the_menu_entry_and_the_bpm_marker_follow_link_and_its_peers() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        assert_eq!(r.app.link_view().menu_label, "Ableton Link: Disabled");
+        r.app.set_link_enabled(true, &r.ctx);
+        r.step();
+        assert_eq!(
+            r.app.link_view().menu_label,
+            "Ableton Link: Enabled (no peers)"
+        );
+        assert_eq!(r.app.link_view().marker.as_deref(), Some("0"));
+        r.fake.peer_joins(120.0);
+        r.step();
+        r.step();
+        assert_eq!(
+            r.app.link_view().menu_label,
+            "Ableton Link: Enabled (1 peer)"
+        );
+        assert_eq!(r.app.link_view().marker.as_deref(), Some("1"));
+        r.app.set_link_enabled(false, &r.ctx);
+        assert_eq!(r.app.link_view().menu_label, "Ableton Link: Disabled");
+    });
+}
+
+#[test]
+fn the_no_peers_hint_comes_after_ten_seconds_alone_and_goes_with_a_peer() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        r.app.set_link_enabled(true, &r.ctx);
+        r.step();
+        let tip = |r: &Rig| r.app.link_view().tooltip.unwrap();
+        assert!(!tip(&r).contains("firewall"));
+        r.app.ui_time += 10.5;
+        r.step();
+        assert!(tip(&r).contains("firewall"));
+        r.fake.peer_joins(120.0);
+        r.step();
+        r.step();
+        assert!(!tip(&r).contains("firewall"));
+    });
+}

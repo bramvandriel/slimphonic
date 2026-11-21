@@ -8,6 +8,8 @@ pub(crate) type SessionFactory = Box<dyn Fn(f64) -> Result<Box<dyn LinkSession>,
 
 pub(crate) struct LinkState {
     pub(crate) on: bool,
+    /// `ui_time` since when Link is on without a peer (the tooltip's hint after 10 s).
+    pub(crate) alone_since: Option<f64>,
     pub(crate) factory: SessionFactory,
     /// Link was switched off and the callback has not yet let go of the session: the poll keeps
     /// collecting until it has.
@@ -65,6 +67,7 @@ impl LinkState {
     pub(crate) fn new() -> Self {
         Self {
             on: false,
+            alone_since: None,
             factory: Box::new(|bpm| Link::new(bpm).map(|l| Box::new(l) as Box<dyn LinkSession>)),
             disabling: false,
             seen_serial: 0,
@@ -81,10 +84,6 @@ impl LinkState {
 
     /// How far the wait for a launch has come, 0 to 1 (0 until the instant is known); `None`
     /// when no launch waits. The Play button's face fills with it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Play button draws it (next unit)")
-    )]
     pub(crate) fn launch_progress(&self, now_ns: u64) -> Option<f32> {
         let launch = self.launch?;
         let Some(at_ns) = launch.at_ns else {

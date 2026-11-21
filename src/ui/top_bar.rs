@@ -313,8 +313,23 @@ impl SlimphonicApp {
                     let transport_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
                     // Never lit: the accent is only the faint hover tint.
                     let off_fill = theme::palette().daw_accent;
-                    let play = transport_button(ui, transport_button_size, false, icon, off_fill)
-                        .on_hover_text(hover);
+                    let waiting = self.link_launch_progress();
+                    let play = if let Some(progress) = waiting {
+                        ui.ctx().request_repaint();
+                        daw_toggle_button_painted(
+                            ui,
+                            transport_button_size,
+                            false,
+                            off_fill,
+                            |painter, rect, color| {
+                                paint_launch_fill(painter, rect, progress, off_fill);
+                                icons::paint_icon(painter, rect, icon, color);
+                            },
+                        )
+                    } else {
+                        transport_button(ui, transport_button_size, false, icon, off_fill)
+                    }
+                    .on_hover_text(hover);
                     play.context_menu_until_closed(|ui| self.draw_play_menu(ui));
                     if play.clicked() {
                         self.toggle_playback();
@@ -840,7 +855,19 @@ impl SlimphonicApp {
             )
         };
         let editable = view.editable;
-        if view.external {
+        let link = self.link_view();
+        if let Some(peers) = link.marker {
+            let marker = ui.add(
+                egui::Label::new(
+                    egui::RichText::new(peers)
+                        .small()
+                        .strong()
+                        .color(theme::palette().daw_accent),
+                )
+                .sense(egui::Sense::click()),
+            );
+            response = response.union(marker);
+        } else if view.external {
             let color = if view.clock_missing {
                 theme::palette().status_error
             } else {
@@ -853,7 +880,7 @@ impl SlimphonicApp {
             response = response.union(marker);
         }
         response
-            .on_hover_text(view.tooltip)
+            .on_hover_text(link.tooltip.unwrap_or(view.tooltip))
             .context_menu_until_closed(|ui| {
                 self.draw_tempo_menu(ui, editable);
                 ui.separator();
@@ -968,6 +995,16 @@ impl SlimphonicApp {
             self.choose_midi_sync(choice, &ui.ctx().clone());
         } else {
             self.draw_sync_offset_field(ui, &settings);
+        }
+        ui.separator();
+        let mut link_on = self.link.on;
+        // not a pill: Sync menu entry
+        if ui
+            .checkbox(&mut link_on, self.link_view().menu_label)
+            .changed()
+        {
+            self.set_link_enabled(link_on, &ui.ctx().clone());
+            ui.close();
         }
     }
 
@@ -1920,6 +1957,23 @@ fn play_button_face(playing: bool) -> (icons::PaintedIcon, &'static str) {
     } else {
         (icons::PaintedIcon::Play, "Play (Space)")
     }
+}
+
+/// The Play button's wait for an Ableton Link launch: the face fills from the left with the
+/// bar's progress, under the icon.
+fn paint_launch_fill(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    progress: f32,
+    accent: egui::Color32,
+) {
+    let mut filled = rect;
+    filled.set_width(rect.width() * progress.clamp(0.0, 1.0));
+    painter.rect_filled(
+        filled,
+        crate::ui::widgets::PILL_ROUNDING,
+        accent.gamma_multiply(0.55),
+    );
 }
 
 /// One transport toggle, its face painted by `icons::paint_icon`.

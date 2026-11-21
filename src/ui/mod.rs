@@ -31,6 +31,7 @@ pub(crate) mod input_source_ui;
 pub(crate) mod lfo_macher_ui;
 mod library_dialog;
 mod limiter_ui;
+pub(crate) mod link_ui;
 pub(crate) mod links_ui;
 pub(crate) mod list_click;
 mod luthier_ui;
