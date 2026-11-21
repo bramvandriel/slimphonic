@@ -935,8 +935,10 @@ fn key_events(rig: &mut FlagRig, first_block_start: i64, until: i64) -> Vec<(Tap
     all
 }
 
+/// The newest note owns the key: the key ends at its own end and the older note's later end is
+/// dropped (the published copy is cut, see `cut_same_key_overlaps`).
 #[test]
-fn a_short_note_inside_a_long_one_on_its_key_reattacks_once_and_ends_at_the_long_ones_end() {
+fn a_short_note_inside_a_long_one_on_its_key_reattacks_once_and_ends_at_the_short_ones_end() {
     let mut rig = FlagRig::new(vec![key_note(0.0, 1000.0), key_note(300.0, 200.0)]);
     assert_eq!(
         key_events(&mut rig, 0, 1500),
@@ -944,16 +946,30 @@ fn a_short_note_inside_a_long_one_on_its_key_reattacks_once_and_ends_at_the_long
             (TapKind::NoteOn, 60, 0),
             (TapKind::NoteOff, 60, 300),
             (TapKind::NoteOn, 60, 300),
-            (TapKind::NoteOff, 60, 1000),
+            (TapKind::NoteOff, 60, 500),
         ]
     );
 }
 
 #[test]
-fn a_note_chased_under_an_earlier_ending_note_on_its_key_extends_it_without_a_restart() {
+fn a_later_note_starting_inside_an_earlier_one_takes_the_key_and_ends_it_at_its_own_end() {
+    let mut rig = FlagRig::new(vec![key_note(0.0, 1000.0), key_note(600.0, 2400.0)]);
+    assert_eq!(
+        key_events(&mut rig, 0, 3300),
+        [
+            (TapKind::NoteOn, 60, 0),
+            (TapKind::NoteOff, 60, 600),
+            (TapKind::NoteOn, 60, 600),
+            (TapKind::NoteOff, 60, 3000),
+        ]
+    );
+}
+
+#[test]
+fn a_note_chased_after_a_seek_past_a_superseded_note_is_the_newer_one_alone() {
     let mut rig = FlagRig::new(vec![key_note(0.0, 1200.0), key_note(600.0, 2400.0)]);
-    // Playback starts at 1000: the first note is chased, the second (started at 600, ending at
-    // 3000) holds the key past it.
+    // Playback starts at 1000: the first note was cut at 600 and is not chased; the second
+    // (started at 600, ending at 3000) is.
     assert_eq!(
         key_events(&mut rig, 1000, 3300),
         [(TapKind::NoteOn, 60, 1000), (TapKind::NoteOff, 60, 3000)]
@@ -961,7 +977,46 @@ fn a_note_chased_under_an_earlier_ending_note_on_its_key_extends_it_without_a_re
 }
 
 #[test]
-fn a_third_note_inside_the_overlap_reattacks_and_the_key_still_ends_last() {
+fn a_seek_into_the_tail_of_a_superseded_note_sounds_nothing() {
+    let mut rig = FlagRig::new(vec![key_note(0.0, 2000.0), key_note(600.0, 200.0)]);
+    // 1000 is past the short note and inside the long one's stored length only.
+    assert_eq!(key_events(&mut rig, 1000, 3000), []);
+}
+
+#[test]
+fn a_loop_wrap_never_restarts_a_superseded_note_beyond_its_cut_end() {
+    let mut rig = FlagRig::new(vec![key_note(0.0, 4000.0), key_note(100.0, 100.0)]);
+    let played = key_events(&mut rig, 0, 512);
+    assert_eq!(
+        played,
+        [
+            (TapKind::NoteOn, 60, 0),
+            (TapKind::NoteOff, 60, 100),
+            (TapKind::NoteOn, 60, 100),
+            (TapKind::NoteOff, 60, 200),
+        ]
+    );
+    // The loop starts at sample 0 again (the wrap at frame 100 of this block): the first note
+    // is chased there and sounds up to its cut end only, then the second plays as ever.
+    let wrapped = rig.block(512, 256, Some(100), false, None);
+    let after = rig.block(156, 256, None, false, None);
+    assert_eq!(
+        wrapped
+            .iter()
+            .chain(&after)
+            .map(|&(kind, key, offset, _)| (kind, key, offset))
+            .collect::<Vec<_>>(),
+        [
+            (TapKind::NoteOn, 60, 100),
+            (TapKind::NoteOff, 60, 200),
+            (TapKind::NoteOn, 60, 200),
+            (TapKind::NoteOff, 60, 44),
+        ]
+    );
+}
+
+#[test]
+fn a_third_note_inside_the_overlap_reattacks_and_each_key_end_is_its_own() {
     let mut rig = FlagRig::new(vec![
         key_note(0.0, 1000.0),
         key_note(300.0, 200.0),
@@ -973,9 +1028,104 @@ fn a_third_note_inside_the_overlap_reattacks_and_the_key_still_ends_last() {
             (TapKind::NoteOn, 60, 0),
             (TapKind::NoteOff, 60, 300),
             (TapKind::NoteOn, 60, 300),
-            (TapKind::NoteOff, 60, 600),
+            (TapKind::NoteOff, 60, 500),
             (TapKind::NoteOn, 60, 600),
-            (TapKind::NoteOff, 60, 1000),
+            (TapKind::NoteOff, 60, 800),
         ]
     );
+}
+
+// ---- `cut_same_key_overlaps`: the published copy, per key ----
+
+/// `(key, start, length)` of every note in list order.
+fn spans(notes: &[CurvedNote]) -> Vec<(u8, f32, f32)> {
+    notes
+        .iter()
+        .map(|n| (n.note.note, n.note.start_beat, n.note.length_beats))
+        .collect()
+}
+
+fn on_key(key: u8, start: f32, length: f32, velocity: u8) -> CurvedNote {
+    let mut n = bypassing(key, start, length, false);
+    n.note.velocity = velocity;
+    n
+}
+
+#[test]
+fn a_note_is_cut_where_the_next_note_on_its_key_starts_whichever_ends_later() {
+    // Example 1: soft A [0,4), loud B [1,2).
+    let mut notes = vec![on_key(60, 0.0, 4.0, 40), on_key(60, 1.0, 1.0, 120)];
+    cut_same_key_overlaps(&mut notes);
+    assert_eq!(spans(&notes), [(60, 0.0, 1.0), (60, 1.0, 1.0)]);
+    // Example 2: loud A [0,4), soft B [2,6).
+    let mut notes = vec![on_key(60, 0.0, 4.0, 120), on_key(60, 2.0, 4.0, 40)];
+    cut_same_key_overlaps(&mut notes);
+    assert_eq!(spans(&notes), [(60, 0.0, 2.0), (60, 2.0, 4.0)]);
+}
+
+#[test]
+fn three_nested_notes_on_a_key_are_each_cut_at_the_next_start() {
+    let mut notes = vec![
+        on_key(60, 0.0, 8.0, 90),
+        on_key(60, 1.0, 6.0, 90),
+        on_key(60, 2.0, 1.0, 90),
+    ];
+    cut_same_key_overlaps(&mut notes);
+    assert_eq!(
+        spans(&notes),
+        [(60, 0.0, 1.0), (60, 1.0, 1.0), (60, 2.0, 1.0)]
+    );
+}
+
+#[test]
+fn of_notes_starting_together_on_a_key_the_longer_then_the_louder_is_kept() {
+    let mut notes = vec![on_key(60, 1.0, 1.0, 50), on_key(60, 1.0, 2.0, 40)];
+    cut_same_key_overlaps(&mut notes);
+    assert_eq!(spans(&notes), [(60, 1.0, 2.0)], "the longer");
+    let mut notes = vec![
+        on_key(60, 1.0, 2.0, 40),
+        on_key(60, 1.0, 2.0, 90),
+        on_key(60, 1.0, 1.0, 127),
+    ];
+    cut_same_key_overlaps(&mut notes);
+    assert_eq!(spans(&notes), [(60, 1.0, 2.0)]);
+    assert_eq!(notes[0].note.velocity, 90, "of equal length, the louder");
+}
+
+#[test]
+fn a_cut_note_loses_the_points_at_or_past_its_new_end_and_other_keys_are_untouched() {
+    let point = |offset_beats| ExpressionPoint {
+        offset_beats,
+        value: 1.0,
+    };
+    let mut long = on_key(60, 0.0, 4.0, 90);
+    long.curves[0] = vec![point(0.0), point(0.5), point(1.0), point(3.0)];
+    let mut notes = vec![long, on_key(62, 0.5, 4.0, 90), on_key(60, 1.0, 1.0, 90)];
+    cut_same_key_overlaps(&mut notes);
+    assert_eq!(
+        spans(&notes),
+        [(60, 0.0, 1.0), (62, 0.5, 4.0), (60, 1.0, 1.0)]
+    );
+    assert_eq!(notes[0].curves[0], [point(0.0), point(0.5)]);
+}
+
+#[test]
+fn unsorted_input_comes_out_sorted_and_cut() {
+    let mut notes = vec![on_key(60, 2.0, 1.0, 90), on_key(60, 0.0, 4.0, 90)];
+    cut_same_key_overlaps(&mut notes);
+    assert_eq!(spans(&notes), [(60, 0.0, 2.0), (60, 2.0, 1.0)]);
+}
+
+#[test]
+fn publishing_cuts_the_copy_the_engine_reads_and_keeps_the_uncut_list() {
+    let input = vec![key_note(0.0, 48_000.0), key_note(24_000.0, 24_000.0)];
+    let track = TrackHandle::new(1);
+    track.set_curved_notes(input.clone());
+    assert_eq!(track.published_curved_notes(), input, "the list is not cut");
+    let lengths: Vec<f32> = PlacedNotes::new(input)
+        .notes()
+        .iter()
+        .map(|n| n.length_beats)
+        .collect();
+    assert_eq!(lengths, [1.0, 1.0], "the engine's copy is");
 }

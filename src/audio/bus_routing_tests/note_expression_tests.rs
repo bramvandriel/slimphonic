@@ -540,7 +540,8 @@ fn an_unchanged_input_publishes_nothing_and_a_real_change_does() {
 }
 
 #[test]
-fn the_points_of_the_note_that_attacked_last_on_a_key_are_the_only_ones_sent_until_the_key_ends() {
+fn the_points_of_a_note_cut_by_a_newer_one_on_its_key_stop_at_the_cut_and_the_newer_notes_are_sent()
+{
     let mut player = Player::new(vec![
         sliding(
             60,

@@ -282,19 +282,22 @@ Group off keeps the key lit. A path-blind withhold would strand the other path's
 note. Known limit: the decision is made in feed order, so an overlap that starts and ends within
 one block can still cut once. A wrap, a stop and a rechase still end everything.
 
-**Two notes on one key of one track.** A key sounds until the latest end of the notes holding it;
-a new note re-attacks. `queue_onset` (`schedule.rs`) queues the earlier note's off and the new on
-as ever but books the later of the two deadlines (the longer note's beat and release velocity,
-the new onset's path), so a shorter note inside a longer one ends nothing. The catch-up chases
-only a dark key; a chased note whose lit key holds a booked deadline (sounding from an
-earlier-ending note) only extends that deadline (`scheduled_note_off_beat` keeps the beat),
-with no onset. A key a live off darkened while a clip deadline is booked is still restarted (the
-live-key case). Expression points belong to the note that attacked last on the key
-(`TrackHandle::voice_end_beat`, written in `queue_onset`): the earlier, longer note's later points
-are not sent, not even after the later note ends and while the key still sounds. The owner is read
-when a block's points go out, so two attacks inside one block hand the whole block's points to the
-later one. A clip played alone (audition, clip play) fires its notes through the live entry points,
-not this scheduler: its same-key overlaps are the live-key case, not covered.
+**Two notes on one key of one track.** The newest note owns the key. A new note on a sounding key
+re-attacks as ever (the older voice's off, then the new on, both at the new note's start) and
+the key ends at the new note's own end; the older note's later end sends nothing and is never
+restarted, not by the catch-up after a seek, a wrap or a tempo change. It is done where the list
+is built, not on the audio thread: `PlacedNotes::new` (`schedule/placed_notes.rs`) and
+`clip_alone_notes` (`app_clip_preview.rs`, the audition and clip play) call
+`cut_same_key_overlaps`, which sorts by start and cuts, per key, each note's length at the next
+same-key start (its curve points at or past the cut dropped); of notes starting together the
+longer, then the louder, is kept. One O(n) pass per publish, GUI side. The stored clips, the
+piano roll and `published_curved_notes` keep the uncut notes; generators, performed notes
+(Strum, Flam, Humanize, Arp) and swing pass through the same list and follow the rule. So
+`queue_onset` books each note's own end, the catch-up chases only a dark key, and a point is sent
+while a clip note holds its pitch (`own_note_holds`): a superseded note's cut end is at or before
+the newer start, so nothing of it is chased. A key a live off darkened while a clip deadline is
+booked is still restarted (the live-key case); a Group's note against a member's own is the case
+above.
 
 **The engine follows the stream.** A server may grant another rate than the one asked
 (JACK's is its graph's), so the engine does not own the rate: `rebuild_stream` compares the

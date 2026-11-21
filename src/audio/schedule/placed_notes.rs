@@ -46,6 +46,44 @@ impl CurvedNote {
     }
 }
 
+/// The newest note owns its key: per key, a note ends where the next note on that key starts,
+/// its curve points at or past the new end dropped; of notes starting together the longer, then
+/// the louder, is kept and the others removed. Done on the published copy, in beats, so the
+/// scheduler books each note's own end and a seek, wrap or tempo change never restarts an
+/// older note's tail. The stored clips keep their uncut notes. Leaves `notes` sorted by start with
+/// the same stable sort `SortedNotes::new` does, so indices agree.
+pub(crate) fn cut_same_key_overlaps(notes: &mut Vec<CurvedNote>) {
+    notes.sort_by(|a, b| a.note.start_beat.total_cmp(&b.note.start_beat));
+    let mut last: [Option<usize>; 128] = [None; 128];
+    let mut removed = vec![false; notes.len()];
+    for i in 0..notes.len() {
+        let Some(slot) = last.get_mut(usize::from(notes[i].note.note)) else {
+            continue;
+        };
+        let Some(p) = slot.replace(i) else {
+            continue;
+        };
+        let start = notes[i].note.start_beat;
+        let (prev, new) = (&notes[p].note, &notes[i].note);
+        if prev.start_beat == start {
+            let keeps_new = (new.length_beats, new.velocity) > (prev.length_beats, prev.velocity);
+            removed[if keeps_new { p } else { i }] = true;
+            if !keeps_new {
+                *slot = Some(p);
+            }
+        } else if start - prev.start_beat < prev.length_beats {
+            let length = start - prev.start_beat;
+            let prev = &mut notes[p];
+            prev.note.length_beats = length;
+            for curve in &mut prev.curves {
+                curve.retain(|pt| pt.offset_beats < length);
+            }
+        }
+    }
+    let mut flags = removed.into_iter();
+    notes.retain(|_| !flags.next().unwrap_or(false));
+}
+
 /// One mid-note expression value, at an absolute song beat.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedPoint {
@@ -71,8 +109,7 @@ pub struct PlacedNotes {
 
 impl PlacedNotes {
     pub fn new(mut notes: Vec<CurvedNote>) -> Self {
-        // The same stable sort `SortedNotes::new` does, so indices agree.
-        notes.sort_by(|a, b| a.note.start_beat.total_cmp(&b.note.start_beat));
+        cut_same_key_overlaps(&mut notes);
         let mut curves = Vec::with_capacity(notes.len());
         let mut points: Vec<PlacedPoint> = Vec::new();
         let mut order: Vec<u32> = Vec::new();

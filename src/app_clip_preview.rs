@@ -141,7 +141,7 @@ pub(crate) fn release_all(handles: &[Arc<TrackHandle>], sounding: &mut Vec<Sound
 
 impl SlimphonicApp {
     /// `clip`'s notes as it sounds played alone over `axis`: expanded, performed and swung
-    /// as the song plays a placement (`performed_curved_notes`, `Swing::apply`), with content
+    /// as the song plays a placement (`performed_curved_notes`, `Swing::apply`, `cut_same_key_overlaps`), with content
     /// beat 0 on a bar line at the song's start tempo.
     fn clip_alone_notes(&self, clip: &MidiClip, axis: AloneWindow) -> Vec<CurvedNote> {
         #[cfg(test)]
@@ -157,6 +157,7 @@ impl SlimphonicApp {
         );
         let map = crate::tempo_map::TempoMap::flat(f64::from(self.tempo_bpm));
         self.swing.apply(&mut notes, self.time_sig(), &map);
+        crate::audio::cut_same_key_overlaps(&mut notes);
         notes
     }
 
@@ -522,6 +523,66 @@ mod audition_expression_tests {
                     channel: 0
                 },
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod audition_overlap_tests {
+    use super::*;
+    use crate::live_events::LiveEvent;
+    use crate::midi_clip::MidiNote;
+
+    fn note(id: u64, velocity: u8, start_beat: f32, length_beats: f32) -> MidiNote {
+        MidiNote {
+            id,
+            note: 60,
+            start_beat,
+            length_beats,
+            velocity,
+            release_velocity: 64,
+            expressions: Vec::new(),
+        }
+    }
+
+    /// Soft A [0,4) under a loud B [1,2): the audition sends on A, off A, on B, off B at beat 2
+    /// and nothing at beat 4 (the newest note owns the key, as in the song).
+    #[test]
+    fn an_audition_of_overlapping_notes_on_a_key_follows_the_newest_note() {
+        let app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut clip = MidiClip::new(1, "overlap".into());
+        clip.notes.push(note(1, 40, 0.0, 4.0));
+        clip.notes.push(note(2, 120, 1.0, 1.0));
+        let axis = AloneWindow {
+            window: 8.0,
+            region: None,
+            first_pass: 0,
+        };
+        let notes = app.clip_alone_notes(&clip, axis);
+        let handle = TrackHandle::new(1);
+        let handles = vec![handle.clone()];
+        let mut sounding = Vec::new();
+        let mut heard = Vec::new();
+        for beat in [0.0, 1.0, 2.0, 4.0] {
+            release_ended(&handles, &mut sounding, beat);
+            start_notes(&handles, &mut sounding, &notes, |s| s == beat);
+            while let Some(e) = handle.pop_live_event() {
+                heard.push((beat, e));
+            }
+        }
+        let on = |velocity| LiveEvent::NoteOn {
+            note: 60,
+            velocity,
+            channel: 0,
+        };
+        let off = LiveEvent::NoteOffVelocity {
+            note: 60,
+            velocity: 64,
+            channel: 0,
+        };
+        assert_eq!(
+            heard,
+            [(0.0, on(40)), (1.0, off), (1.0, on(120)), (2.0, off),]
         );
     }
 }

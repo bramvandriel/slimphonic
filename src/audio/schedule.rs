@@ -191,9 +191,7 @@ pub(super) type QueuedOff = (u8, u8, u32, bool);
 /// still sounding, its own note-off is queued first, no later than this
 /// onset's offset, so the plugin sees off-then-on (a re-attack); it takes
 /// the earlier note's bypass bit, read before this onset books its own.
-/// The key's deadline is the later of the two ends, so a shorter note
-/// inside a longer one does not end the longer: the final off is the
-/// longer note's, with its beat and release velocity, on the new onset's path.
+/// The key's deadline is this note's own end: the newest note owns the key.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn queue_onset(
     track: &TrackHandle,
@@ -207,23 +205,16 @@ pub(super) fn queue_onset(
 ) {
     let pitch = onset.pitch;
     let prior_due = track.scheduled_note_off_sample(pitch);
-    let prior_release = track.scheduled_release_velocity(pitch);
-    let prior_beat = track.scheduled_note_off_beat(pitch);
     if prior_due < i64::MAX {
         note_offs.push((
             pitch,
-            prior_release,
+            track.scheduled_release_velocity(pitch),
             segment.offset_of(prior_due).min(onset.offset),
             track.scheduled_bypass(pitch),
         ));
     }
     track.mark_note_on(pitch);
-    track.set_voice_end_beat(pitch, end_beat);
-    if prior_due > end_sample && prior_due < i64::MAX {
-        track.schedule_note_off(pitch, prior_due, prior_beat, prior_release, onset.bypass);
-    } else {
-        track.schedule_note_off(pitch, end_sample, end_beat, release_velocity, onset.bypass);
-    }
+    track.schedule_note_off(pitch, end_sample, end_beat, release_velocity, onset.bypass);
     note_ons.push(onset);
 }
 
@@ -377,32 +368,14 @@ pub(super) fn schedule_segment(
             let start_sample = (!well_before).then(|| song.frame_at_beat(start_beat));
             let ordinary_onset = start_sample.is_some_and(|s| s >= seg_start && s < seg_end);
             // A chase needs a dark key (a live off may have darkened one a clip note still
-            // books: that restarts it). A lit key with a booked deadline is sounding and is
-            // extended below, never restarted.
-            // Two genuinely overlapping same-pitch notes both trigger via `ordinary_onset`.
+            // books: that restarts it).
             let before_segment = allow_catch_up && start_sample.is_none_or(|s| s < seg_start);
-            let booked = track.own_note_holds(note.note);
-            let dark = !track.is_note_active(note.note);
-            let chase = before_segment && dark;
-            if !ordinary_onset && !chase && !(before_segment && booked) {
+            let chase = before_segment && !track.is_note_active(note.note);
+            if !ordinary_onset && !chase {
                 continue;
             }
             let end_beat = start_beat + note.length_beats as f64;
             let end_sample = song.frame_at_secs(notes.end_secs_of(idx, end_beat, song));
-            if !ordinary_onset && !chase {
-                // The key already sounds from an earlier-ending note: this one only holds it
-                // longer.
-                if end_sample > track.scheduled_note_off_sample(note.note) {
-                    track.schedule_note_off(
-                        note.note,
-                        end_sample,
-                        end_beat,
-                        note.release_velocity,
-                        track.scheduled_bypass(note.note),
-                    );
-                }
-                continue;
-            }
             let catch_up_onset = chase && end_sample > seg_start;
             if ordinary_onset || catch_up_onset {
                 let mut expressions = note.expressions;
@@ -479,12 +452,10 @@ struct PointStream<'a> {
 }
 
 impl PointStream<'_> {
-    /// Sends the points before frame `before` (all left, for `None`). A point
-    /// is sent only while its note holds the voice: it attacked last on its pitch
-    /// (`voice_end_beat`) and the pitch still sounds. In an overlap of same-pitch
-    /// notes that is the latest attack, also after its own end while the longer
-    /// note keeps the key (a live key that suppressed a catch-up, a wrap or a
-    /// stop took it otherwise).
+    /// Sends the points before frame `before` (all left, for `None`). A point is sent only
+    /// while a clip note holds its pitch: published notes never overlap on a key
+    /// (`cut_same_key_overlaps`), so that note is the point's own (a live key that suppressed a
+    /// catch-up, a wrap or a stop took it otherwise).
     fn send_before(
         &mut self,
         track: &TrackHandle,
@@ -504,8 +475,7 @@ impl PointStream<'_> {
             let Some(note) = placed.notes.notes.get(point.note_idx as usize) else {
                 continue;
             };
-            let end_beat = note.start_beat as f64 + note.length_beats as f64;
-            if track.own_note_holds(note.note) && track.voice_ends_at_beat(note.note, end_beat) {
+            if track.own_note_holds(note.note) {
                 // The voice is this note's, so the pitch's bypass bit is too.
                 note_log::send_bypassing(instrument, track.scheduled_bypass(note.note), |i| {
                     i.note_expression_at(note.note, 0, -1, point.kind, point.value, offset, false)

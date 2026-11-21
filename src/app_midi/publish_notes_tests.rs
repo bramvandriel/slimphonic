@@ -393,11 +393,18 @@ fn the_same_clip_placed_twice_humanizes_alike_pass_for_pass() {
     });
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     assert_eq!(all.len(), 24, "four notes, three passes, two placements");
-    // Starts from each placement's own, to a ten-thousandth of a beat.
-    let from = |notes: &[(f32, u8, f32)], base: f32| -> Vec<(i32, u8, f32)> {
+    // Starts from each placement's own, and lengths (a note cut at the next same-key start is
+    // a difference of two absolute starts), to a ten-thousandth of a beat.
+    let from = |notes: &[(f32, u8, f32)], base: f32| -> Vec<(i32, u8, i32)> {
         notes
             .iter()
-            .map(|&(s, v, l)| (((s - base) * 1e4).round() as i32, v, l))
+            .map(|&(s, v, l)| {
+                (
+                    ((s - base) * 1e4).round() as i32,
+                    v,
+                    (l * 1e4).round() as i32,
+                )
+            })
             .collect()
     };
     let (first, second) = all.split_at(12);

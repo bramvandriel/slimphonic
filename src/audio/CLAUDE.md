@@ -235,9 +235,9 @@ graph" below):
   binary-searches the few it plays. The first point of a curve rides on the note-on as
   `ExpressionValues`. `PointStream` sends a segment's points in frame order after the
   note-ons (a point on a note-on's frame follows it) through `note_expression_at`, and
-  only while `scheduled_note_off_sample(pitch)` is within a sample of the point's note's
-  end: a later same-pitch note, a live key that suppressed the catch-up, a wrap or a stop
-  all end a note's points. A catch-up onset sends the curve's value at the segment start
+  only while a clip note holds the pitch (`own_note_holds`): the published notes never overlap
+  on a key (`cut_same_key_overlaps`), so that note is the point's own; a live key that
+  suppressed the catch-up, a wrap or a stop ends a note's points. A catch-up onset sends the curve's value at the segment start
   (`PlacedNotes::value_at_sample`), not its first point. No allocation, no lock; points
   are per track, so the parallel graph is unchanged.
 - **Accepted residual risk, by the user's decision (2026-09-25):**
