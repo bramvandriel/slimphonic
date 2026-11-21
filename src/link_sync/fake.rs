@@ -18,6 +18,7 @@ struct State {
     playing: bool,
     play_time_us: i64,
     ticks: usize,
+    app_ticks: usize,
     commits: usize,
 }
 
@@ -90,6 +91,7 @@ impl FakeLink {
             playing: false,
             play_time_us: 0,
             ticks: 0,
+            app_ticks: 0,
             commits: 0,
         })))
     }
@@ -99,6 +101,10 @@ impl FakeLink {
     /// Ticks made, and how many of them carried a request.
     pub fn ticks(&self) -> (usize, usize) {
         self.with(|s| (s.ticks, s.commits))
+    }
+    /// How many of the ticks came through `app_tick`: the GUI's, with no callback running.
+    pub fn app_ticks(&self) -> usize {
+        self.with(|s| s.app_ticks)
     }
     /// Our clock moves on by `us`; Link's moves by the same plus the drift.
     pub fn advance_us(&self, us: i64) {
@@ -151,6 +157,7 @@ impl LinkSession for FakeLink {
         Ok(self.with(|s| s.tick(request)))
     }
     fn app_tick(&mut self, request: &Request) -> Result<Stamp, LinkError> {
+        self.with(|s| s.app_ticks += 1);
         self.audio_tick(request)
     }
 }

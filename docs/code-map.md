@@ -42,6 +42,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove; the piano roll opener carries the instance the editor maps through. | `docs/session-model.md` |
 | `app_midi_links.rs` | Controller links on the session: a hardware CC bound to a parameter, drained per frame into knob moves, plus the Latch recorder. | `docs/session-model.md` |
 | `app_midi_record.rs` | MIDI recording, GUI side: captured live events become per-track takes that Stop turns into library clips in one undo step. | `docs/session-model.md` |
+| `app_link_sync.rs` | Ableton Link, session side: `set_link_enabled` (exclusive with Follow MIDI clock, remembered), `poll_link_sync` (the session's tempo into `external_bpm`, the GUI's own tick when no callback runs), `write_own_tempo` (the user's tempo to the session), quit teardown. | `docs/session-model.md` |
+| `app_link_sync_tests.rs` | Tests for it on the fake backend and `FakeLink`. | `docs/session-model.md` |
 | `app_midi_sync.rs` | Session side of external MIDI clock sync: switching modes and applying a followed clock through the transport paths. | `docs/session-model.md` |
 | `app_online_libraries.rs` | Online libraries, app side: the web child's process and pipes, the data folder's lock, the window's 15-minute clock, Status bar notices, unpacking downloaded packs. | `src/online_libraries/CLAUDE.md` |
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, ready run-loop fds, the `clap.log` drain, track naming. | `docs/session-model.md` |
@@ -97,7 +99,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `loop_range.rs` | The song's loop range: a content-free placed clip on the timeline, and where Play starts. | `docs/session-model.md` |
 | `main.rs` | Type definitions (`SlimphonicApp`, `Track`, `TrackKind`, ...) and the top-level `eframe::App::ui` glue. | `docs/session-model.md` |
 | `metering.rs` | Allocation-free level metering: peak/RMS dBFS, A-weighted RMS, momentary LUFS, VU ballistics. | `src/audio/CLAUDE.md` |
-| `link_sync.rs` | Ableton Link: `Link`, the safe owner of one `ableton::Link` session on Linux (create, then the `LinkSession` seam), and the off-Linux stub whose `new` fails. The callback calls `LinkAudio`; no session caller yet. | `docs/session-model.md` |
+| `link_sync.rs` | Ableton Link: `Link`, the safe owner of one `ableton::Link` session on Linux (create, then the `LinkSession` seam), and the off-Linux stub whose `new` fails. The callback calls `LinkAudio`; the app side is `app_link_sync.rs`. | `docs/session-model.md` |
 | `link_sync/ffi.rs` | Hand-written declarations of the shim's C API (Linux). |
 | `link_sync/seam.rs` | The `LinkSession` trait (enable, Start Stop Sync, peers, the audio and application ticks) and the plain `Request`, `Stamp`, `LinkError` that cross it, on every platform. | `docs/session-model.md` |
 | `link_sync/audio.rs` | The Link audio half: `LinkAudio` (one tick per callback behind the `Published` session handle, the owner claim, request atomics with an epoch echoed in the stamp on a `SeqCell`). | `docs/session-model.md` |

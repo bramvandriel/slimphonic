@@ -19,6 +19,9 @@ const IN_SYNC_SECS: f64 = 0.003;
 impl SlimphonicApp {
     /// The BPM field's sync menu picked `choice`.
     pub(crate) fn choose_midi_sync(&mut self, choice: SyncChoice, ctx: &egui::Context) {
+        if matches!(choice, SyncChoice::Follow(_)) {
+            self.link_yields_to_follow();
+        }
         if let Some(message) = self
             .midi_sync
             .choose(choice, self.ui_time, ctx, self.audio.as_ref())
@@ -38,7 +41,10 @@ impl SlimphonicApp {
         }
         if self.midi_sync.settings().mode != SyncMode::FollowClock {
             self.tempo_row.follow_trim = 0.0;
-            self.tempo_row.external_bpm = None;
+            // Link's tempo, while it is on, is not ours to clear.
+            if !self.link.on {
+                self.tempo_row.external_bpm = None;
+            }
             return;
         }
         // The "EXT" marker and the clock-lost note need a redraw even

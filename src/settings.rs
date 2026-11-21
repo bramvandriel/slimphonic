@@ -61,6 +61,9 @@ struct SettingsFile {
     midi_clock_send_offset_ms: Option<f32>,
     #[serde(default)]
     midi_clock_follow_offset_ms: Option<f32>,
+    /// Ableton Link is on (remembered across restarts, like the sync mode).
+    #[serde(default)]
+    link_enabled: Option<bool>,
     /// Project folders opened or saved, most recent first, capped at
     /// `RECENT_PROJECTS_MAX`; display order comes from each `project.json`'s
     /// mtime.
@@ -1357,6 +1360,16 @@ pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Resul
     })
 }
 
+/// Whether Ableton Link was left on; off if never saved.
+pub(crate) fn load_link_enabled() -> bool {
+    read_settings_or_default().link_enabled.unwrap_or(false)
+}
+
+/// Saves whether Ableton Link is on, leaving other settings untouched.
+pub(crate) fn save_link_enabled(on: bool) -> Result<(), String> {
+    save(WriteKind::User, |file| file.link_enabled = Some(on))
+}
+
 /// The remembered computer-keyboard octave and spelling, each defaulted on its own: a file
 /// without the octave loads 4, one without the spelling (or with one this version cannot
 /// read, reported) loads plain names.
@@ -1916,6 +1929,19 @@ mod tests {
                 load_keyboard_layout(),
                 (4, crate::computer_keyboard::NoteSpelling::ByKey)
             );
+        });
+    }
+
+    #[test]
+    fn link_enabled_round_trips_and_defaults_to_off() {
+        with_temp_config_home(|| {
+            assert!(!load_link_enabled());
+            save_link_enabled(true).unwrap();
+            assert!(load_link_enabled());
+            save_midi_sync(&crate::midi_sync::MidiSyncSettings::default()).unwrap();
+            assert!(load_link_enabled(), "other settings don't clobber it");
+            save_link_enabled(false).unwrap();
+            assert!(!load_link_enabled());
         });
     }
 

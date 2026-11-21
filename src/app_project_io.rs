@@ -818,6 +818,7 @@ impl SlimphonicApp {
         self.save.marker.takes.clear();
         self.sync_session_marker();
         self.tempo_bpm = 120.0;
+        self.offer_project_tempo_to_link();
         self.time_sig_num = 4;
         self.time_sig_den = 4;
         self.grid_division = crate::DEFAULT_GRID_DIVISION;
@@ -906,6 +907,7 @@ impl SlimphonicApp {
         self.project_name = project_file.project_name;
         self.save.autosave.revision = project_file.revision;
         self.tempo_bpm = song_tempo_from_data(project_file.tempo_bpm, &mut warnings);
+        self.offer_project_tempo_to_link();
         let meter = TimeSignature::new(project_file.time_sig_num, project_file.time_sig_den);
         let meter = if meter.is_supported() {
             meter

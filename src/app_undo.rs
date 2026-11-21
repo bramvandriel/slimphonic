@@ -1168,7 +1168,7 @@ impl SlimphonicApp {
         )
         .editable;
         if !follows_clock {
-            self.tempo_bpm = song.tempo_bpm;
+            self.write_own_tempo(song.tempo_bpm);
         }
         self.time_sig_num = song.time_sig_num;
         self.time_sig_den = song.time_sig_den;

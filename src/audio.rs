@@ -837,6 +837,17 @@ impl AudioEngine {
         self.stream.is_some()
     }
 
+    /// The Ableton Link audio half (`app_link_sync.rs` is its GUI side).
+    pub(crate) fn link(&self) -> &crate::link_sync::LinkAudio {
+        &self.shared.link
+    }
+
+    /// Stops the device stream (dropping it joins its callback thread): what a quit does before
+    /// anything the callback could still be reaching is torn down.
+    pub(crate) fn stop_stream(&mut self) {
+        self.stream = None;
+    }
+
     /// The newest block serial the callback has started (the GUI clock for heard values).
     pub fn block_serial(&self) -> u64 {
         self.shared.block_serial.load(Ordering::Relaxed)

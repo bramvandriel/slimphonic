@@ -165,15 +165,17 @@ impl SlimphonicApp {
         h.finish()
     }
 
-    /// Once a frame, before the map is published: whether a MIDI clock drives the tempo (the
-    /// row is then not played), and a Status line the first time the cut had to widen.
+    /// Once a frame, before the map is published: whether a MIDI clock or Ableton Link drives
+    /// the tempo (the row is then not played), and a Status line the first time the cut had to
+    /// widen. The BPM field's editability is its own question (`bpm_field_view`): Link keeps it.
     pub(crate) fn refresh_tempo_row(&mut self) {
-        self.tempo_row.clock_follow = !crate::midi_sync::bpm_field_view(
-            self.midi_sync.settings(),
-            self.midi_sync.is_connected(),
-            self.midi_clock_receiving(),
-        )
-        .editable;
+        self.tempo_row.clock_follow = self.link.on
+            || !crate::midi_sync::bpm_field_view(
+                self.midi_sync.settings(),
+                self.midi_sync.is_connected(),
+                self.midi_clock_receiving(),
+            )
+            .editable;
         let widened = self.compiled_project_map().1;
         if widened && !self.tempo_row.widening_reported {
             self.status.warn(
@@ -197,7 +199,7 @@ impl SlimphonicApp {
     }
 
     /// Whether the tempo comes from outside the project, so the tempo row is not played and
-    /// takes no edits: following a MIDI clock (Ableton Link will join). Refreshed once a frame
+    /// takes no edits: following a MIDI clock or Ableton Link on. Refreshed once a frame
     /// by `refresh_tempo_row`; Send keeps the row working.
     pub(crate) fn tempo_from_outside(&self) -> bool {
         self.tempo_row.clock_follow

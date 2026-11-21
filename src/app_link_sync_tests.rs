@@ -1,0 +1,354 @@
+//! Ableton Link in the session, on the fake backend and a `FakeLink` (no sockets, no network).
+
+use crate::audio_backend::fake::{FakeBackend, FakeDriver};
+use crate::link_sync::{FakeLink, LinkError, LinkSession, Request, Stamp};
+use crate::midi::DeviceId;
+use crate::midi_sync::{MidiSync, MidiSyncSettings, SyncChoice, SyncMode};
+use crate::{settings, SlimphonicApp};
+use eframe::egui;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
+
+const BLOCK: usize = 256;
+
+/// An app on the fake backend whose Link factory hands out clones of `fake`.
+struct Rig {
+    app: SlimphonicApp,
+    driver: FakeDriver,
+    fake: FakeLink,
+    ctx: egui::Context,
+}
+
+fn rig(session_bpm: f64) -> Rig {
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);
+    app.tempo_bpm = 120.0;
+    let fake = FakeLink::new(session_bpm);
+    let handed = fake.clone();
+    app.link.factory = Box::new(move |_| Ok(Box::new(handed.clone())));
+    Rig {
+        app,
+        driver,
+        fake,
+        ctx,
+    }
+}
+
+impl Rig {
+    /// One frame with a running callback: a block, then the frame's Link and tempo-row passes.
+    fn step(&mut self) {
+        assert!(self.driver.pump(BLOCK));
+        self.app.ui_time += BLOCK as f64 / 48_000.0;
+        self.frame();
+    }
+
+    fn frame(&mut self) {
+        self.app.poll_midi_sync(&self.ctx);
+        self.app.poll_link_sync(&self.ctx);
+        self.app.refresh_tempo_row();
+    }
+
+    fn session_tempo(&self) -> f64 {
+        self.app
+            .audio
+            .as_ref()
+            .unwrap()
+            .link()
+            .reading()
+            .expect("a stamp was published")
+            .stamp
+            .tempo_bpm
+    }
+
+    fn status(&self) -> String {
+        self.app.status.text().unwrap_or_default().to_string()
+    }
+}
+
+fn in_temp_settings(f: impl FnOnce()) {
+    settings::with_temp_config_home(f);
+}
+
+#[test]
+fn a_tempo_edit_with_link_on_reaches_the_session_as_one_undo_step() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        r.app.set_link_enabled(true, &r.ctx);
+        r.step();
+        r.app.set_start_tempo(97.0, false);
+        r.step();
+        assert_eq!(r.session_tempo(), 97.0);
+        assert_eq!(r.app.tempo_bpm, 97.0);
+        r.app.undo();
+        r.step();
+        assert_eq!(r.app.tempo_bpm, 120.0);
+        assert_eq!(r.session_tempo(), 120.0, "undo posts the old tempo again");
+        r.app.redo();
+        r.step();
+        assert_eq!(r.session_tempo(), 97.0);
+        assert_eq!(r.fake.app_ticks(), 0, "a running callback makes every tick");
+    });
+}
+
+#[test]
+fn a_peer_s_tempo_plays_and_shows_while_the_project_s_own_stays() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        r.app.set_link_enabled(true, &r.ctx);
+        r.fake.peer_joins(120.0);
+        r.step();
+        r.app.save.dirty = false;
+        r.fake.peer_sets_tempo(141.0);
+        r.step();
+        assert_eq!(r.app.tempo_row.external_bpm, Some(141.0));
+        assert_eq!(r.app.tempo_field_value(), 141.0);
+        assert_eq!(r.app.played_bpm(), 141.0);
+        assert_eq!(r.app.tempo_bpm, 120.0);
+        assert!(!r.app.save.dirty, "the project is not marked changed");
+    });
+}
+
+#[test]
+fn starting_up_with_link_saved_on_keeps_the_session_s_tempo() {
+    in_temp_settings(|| {
+        let mut r = rig(130.0);
+        r.fake.peer_joins(130.0);
+        settings::save_link_enabled(true).unwrap();
+        r.app.start_up_link(&r.ctx);
+        r.step();
+        assert!(r.app.link.on);
+        assert_eq!(r.app.tempo_row.external_bpm, Some(130.0));
+        assert_eq!(r.app.tempo_field_value(), 130.0);
+        assert_eq!(r.fake.ticks().1, 0, "nothing was posted to the session");
+    });
+}
+
+/// A folder removed when the test ends, however it ends.
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// A project saved at 100 BPM.
+fn project_at_100() -> Dir {
+    let dir = Dir(std::env::temp_dir().join(format!("slim_link_load_{}", std::process::id())));
+    std::fs::remove_dir_all(&dir.0).ok();
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    app.tempo_bpm = 100.0;
+    app.save_project_as(dir.0.clone()).expect("saves");
+    dir
+}
+
+#[test]
+fn loading_a_project_with_peers_keeps_the_session_s_tempo_and_alone_posts_its_own() {
+    in_temp_settings(|| {
+        let dir = project_at_100();
+        let mut r = rig(130.0);
+        r.app.set_link_enabled(true, &r.ctx);
+        r.fake.peer_joins(130.0);
+        r.step();
+        r.app.open_project(dir.0.clone()).expect("opens");
+        r.step();
+        assert_eq!(
+            r.app.tempo_bpm, 100.0,
+            "the project's tempo sits underneath"
+        );
+        assert_eq!(r.app.played_bpm(), 130.0);
+        assert_eq!(r.fake.ticks().1, 0, "nothing was posted");
+
+        let mut alone = rig(130.0);
+        alone.app.set_link_enabled(true, &alone.ctx);
+        alone.step();
+        alone.app.open_project(dir.0.clone()).expect("opens");
+        alone.step();
+        assert_eq!(alone.session_tempo(), 100.0);
+        assert_eq!(alone.app.tempo_row.external_bpm, None);
+    });
+}
+
+#[test]
+fn switching_link_on_and_off_alone_changes_nothing() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        let playhead = r.app.audio.as_ref().unwrap().playhead_beats();
+        r.app.set_link_enabled(true, &r.ctx);
+        r.step();
+        r.step();
+        assert_eq!(r.app.tempo_row.external_bpm, None);
+        r.app.set_link_enabled(false, &r.ctx);
+        r.step();
+        r.step();
+        assert!(!r.app.link.disabling, "the session was let go");
+        assert_eq!(r.app.tempo_row.external_bpm, None);
+        assert_eq!(r.app.tempo_bpm, 120.0);
+        assert_eq!(r.app.audio.as_ref().unwrap().playhead_beats(), playhead);
+        assert!(!settings::load_link_enabled());
+    });
+}
+
+#[test]
+fn link_and_follow_midi_clock_turn_each_other_off_with_a_status_line() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        r.app.midi_sync = MidiSync::new(MidiSyncSettings {
+            mode: SyncMode::FollowClock,
+            ..Default::default()
+        });
+        r.app.set_link_enabled(true, &r.ctx);
+        assert!(r.app.link.on);
+        assert_eq!(r.app.midi_sync.settings().mode, SyncMode::Internal);
+        assert_eq!(
+            r.status(),
+            "Follow MIDI clock is off: Ableton Link sets the tempo."
+        );
+
+        r.app.link_yields_to_follow();
+        assert!(!r.app.link.on);
+        assert_eq!(
+            r.status(),
+            "Ableton Link is off: Follow MIDI clock sets the tempo."
+        );
+        assert!(!settings::load_link_enabled());
+
+        r.app.set_link_enabled(true, &r.ctx);
+        r.app
+            .choose_midi_sync(SyncChoice::Follow(DeviceId::new("none:none 0")), &r.ctx);
+        assert!(!r.app.link.on, "choosing Follow turns Link off");
+    });
+}
+
+#[test]
+fn the_tempo_row_is_disabled_while_link_is_on_and_enabled_after() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        r.frame();
+        assert!(!r.app.tempo_from_outside());
+        r.app.set_link_enabled(true, &r.ctx);
+        r.step();
+        assert!(r.app.tempo_from_outside());
+        r.app.set_link_enabled(false, &r.ctx);
+        r.step();
+        assert!(!r.app.tempo_from_outside());
+    });
+}
+
+#[test]
+fn without_a_callback_the_gui_commits_the_tempo_itself() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        r.app.set_link_enabled(true, &r.ctx);
+        r.app.set_start_tempo(97.0, false);
+        r.frame();
+        assert_eq!(
+            r.fake.app_ticks(),
+            0,
+            "a quiet callback is not yet a stalled one"
+        );
+        r.app.ui_time += 0.3;
+        r.frame();
+        assert!(r.fake.app_ticks() > 0);
+        assert_eq!(r.session_tempo(), 97.0);
+    });
+}
+
+#[test]
+fn an_export_holds_back_the_peer_s_tempo_and_every_request() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        r.app.set_link_enabled(true, &r.ctx);
+        r.fake.peer_joins(120.0);
+        r.step();
+        let scratch =
+            Dir(std::env::temp_dir().join(format!("slim_link_export_{}", std::process::id())));
+        let progress = r
+            .app
+            .audio
+            .as_mut()
+            .unwrap()
+            .begin_render(crate::audio::RenderJob {
+                start_beats: 0.0,
+                end_beats: 100_000.0,
+                tail: crate::audio::TailMode::Cut,
+                temp_dir: crate::audio::render_temp_dir(&scratch.0),
+                master: true,
+                stems: Vec::new(),
+                stems_through_master: false,
+                paced_by: None,
+            })
+            .expect("the render starts");
+        let commits = r.fake.ticks().1;
+        r.fake.peer_sets_tempo(141.0);
+        r.app.set_start_tempo(97.0, false);
+        r.app.ui_time += 0.3;
+        r.frame();
+        assert_eq!(r.app.tempo_row.external_bpm, Some(120.0), "not written");
+        assert_eq!(r.fake.ticks().1, commits, "no request posted");
+        assert_eq!(r.fake.app_ticks(), 0);
+        progress.cancel();
+    });
+}
+
+/// A session that notes which thread dropped it.
+struct Probe(FakeLink, Arc<Mutex<Option<ThreadId>>>);
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        *self.1.lock().unwrap() = Some(std::thread::current().id());
+    }
+}
+
+impl LinkSession for Probe {
+    fn enable(&self, on: bool) -> Result<(), LinkError> {
+        self.0.enable(on)
+    }
+    fn set_start_stop_sync(&self, on: bool) -> Result<(), LinkError> {
+        self.0.set_start_stop_sync(on)
+    }
+    fn num_peers(&self) -> usize {
+        self.0.num_peers()
+    }
+    fn audio_tick(&mut self, request: &Request) -> Result<Stamp, LinkError> {
+        self.0.audio_tick(request)
+    }
+    fn app_tick(&mut self, request: &Request) -> Result<Stamp, LinkError> {
+        self.0.app_tick(request)
+    }
+}
+
+#[test]
+fn quitting_destroys_the_session_on_the_gui_thread_after_the_stream_stops() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        let dropped_on = Arc::new(Mutex::new(None));
+        let (fake, flag) = (r.fake.clone(), dropped_on.clone());
+        r.app.link.factory = Box::new(move |_| Ok(Box::new(Probe(fake.clone(), flag.clone()))));
+        r.app.set_link_enabled(true, &r.ctx);
+        r.step();
+        assert!(dropped_on.lock().unwrap().is_none());
+        r.app.shut_down_link();
+        assert!(!r.app.audio.as_ref().unwrap().has_stream());
+        assert_eq!(
+            *dropped_on.lock().unwrap(),
+            Some(std::thread::current().id())
+        );
+    });
+}
+
+#[test]
+fn a_session_that_cannot_be_made_leaves_link_off_with_one_warning() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        r.app.link.factory = Box::new(|_| Err(LinkError("no sockets")));
+        r.app.set_link_enabled(true, &r.ctx);
+        assert!(!r.app.link.on);
+        assert!(r.status().contains("no sockets"), "{}", r.status());
+        assert!(!settings::load_link_enabled());
+        assert!(!r.app.tempo_from_outside());
+    });
+}

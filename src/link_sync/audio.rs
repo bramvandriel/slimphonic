@@ -4,7 +4,7 @@
 //! callback through `Published` and is only ever dropped on the GUI thread (dropping a real
 //! session joins Link's threads).
 
-use super::{LinkSession, Request, Stamp, ALIGN_BEAT, SET_PLAYING, SET_TEMPO};
+use super::{LinkError, LinkSession, Request, Stamp, ALIGN_BEAT, SET_PLAYING, SET_TEMPO};
 use crate::lock::LockIgnorePoison;
 use crate::published::Published;
 use rt_handoff::SeqCell;
@@ -271,7 +271,7 @@ impl LinkAudio {
         // audio thread never holds the last reference and never drops a session.
         if let Some(guard) = self.slot.current() {
             if let Some(cell) = guard.as_ref() {
-                return self.tick_session(cell, heard_ns, now);
+                return self.tick_session(cell, heard_ns, now, |s, r| s.audio_tick(r));
             }
         } else {
             return false;
@@ -282,11 +282,24 @@ impl LinkAudio {
         false
     }
 
+    /// GUI, while no callback runs: the same tick through the application-thread call, heard
+    /// now. It takes the session through the owner claim only, never the callback's `Published`
+    /// reads, so a callback that wakes up beside it just skips its tick. Returns whether a
+    /// stamp was published.
+    pub fn app_tick(&self, mut now: impl FnMut() -> u64) -> bool {
+        let Some(cell) = self.slot.with_published(|cell| cell.clone()) else {
+            return false;
+        };
+        let heard_ns = now();
+        self.tick_session(&cell, heard_ns, now, |s, r| s.app_tick(r))
+    }
+
     fn tick_session(
         &self,
         cell: &SessionCell,
         heard_ns: u64,
         mut now: impl FnMut() -> u64,
+        call: impl FnOnce(&mut dyn LinkSession, &Request) -> Result<Stamp, LinkError>,
     ) -> bool {
         let published = cell.with(|session| {
             let session = session.as_mut()?;
@@ -310,7 +323,7 @@ impl LinkAudio {
                 beat: f64::from_bits(r.beat.load(Ordering::Relaxed)),
                 latency_us: (heard_ns as i64 - before as i64) / 1_000,
             };
-            let stamp = session.audio_tick(&request).ok()?;
+            let stamp = call(session.as_mut(), &request).ok()?;
             back.taken = 0;
             let after = now();
             if fresh {

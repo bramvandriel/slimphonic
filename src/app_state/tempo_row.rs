@@ -15,12 +15,12 @@ pub(crate) struct TempoRowState {
     /// "Show tempo row": the row is laid out, drawn and takes part in selection, paste and
     /// the eraser. Saved, but not an undo step. A hidden row's clips still play.
     pub(crate) shown: bool,
-    /// A MIDI clock drives the tempo: the row is an input the compile ignores.
+    /// A MIDI clock or Ableton Link drives the tempo: the row is an input the compile ignores.
     pub(crate) clock_follow: bool,
     /// The tempo measured from the followed clock: a live override that never touches the
     /// project's own tempo. `Some` from the first adopted measurement while following (kept
     /// through a lost clock and a stop, so the song plays on at it), `None` once following
-    /// ends. Written only by `poll_midi_sync`; read through `SlimphonicApp::played_bpm`.
+    /// ends. Written only by `poll_midi_sync` and `poll_link_sync` (Link: with peers); read through `SlimphonicApp::played_bpm`.
     pub(crate) external_bpm: Option<f32>,
     /// The phase lock's tempo trim as applied to the followed tempo (`1 + trim` times the
     /// measured BPM is what plays); 0 unless a clock is followed and playing.

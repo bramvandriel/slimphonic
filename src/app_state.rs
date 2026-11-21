@@ -13,6 +13,7 @@ mod frame_trace_tests;
 mod hardware_buses;
 mod id_counters;
 mod input_state;
+mod link_state;
 mod perf_readouts;
 mod performed_notes;
 mod piano_roll_windows;
@@ -43,6 +44,7 @@ pub(crate) use frame_trace::{
 pub(crate) use hardware_buses::{HardwareBuses, Listening, Measurement, MidiOutRun};
 pub(crate) use id_counters::IdCounters;
 pub(crate) use input_state::{InputState, LevelRow};
+pub(crate) use link_state::LinkState;
 pub(crate) use perf_readouts::PerfReadouts;
 pub(crate) use performed_notes::PerformedNotes;
 #[cfg(test)]

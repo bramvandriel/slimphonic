@@ -31,6 +31,9 @@ mod app_groovebox_song_tests;
 mod app_grouping;
 mod app_inputs;
 mod app_keys;
+mod app_link_sync;
+#[cfg(test)]
+mod app_link_sync_tests;
 mod app_log;
 mod app_midi;
 mod app_midi_links;
@@ -1629,6 +1632,8 @@ struct SlimphonicApp {
     /// External sync (MIDI clock in or out), from the BPM field's
     /// right-click menu; see `midi_sync.rs`/`app_midi_sync.rs`.
     midi_sync: midi_sync::MidiSync,
+    /// Ableton Link (`app_link_sync.rs`).
+    link: app_state::LinkState,
 }
 
 impl SlimphonicApp {
@@ -1816,6 +1821,7 @@ impl SlimphonicApp {
             } else {
                 settings::load_midi_sync()
             }),
+            link: app_state::LinkState::new(),
         };
         // Before the session's plugins load, so a plugin that crashed the last run comes back
         // with Crash protection (sandbox) on.
@@ -1834,6 +1840,10 @@ impl SlimphonicApp {
             } else {
                 app.status.warn(crashed);
             }
+        }
+        // After a recovered project's load, so a session that is already running keeps its tempo.
+        if !cfg!(test) {
+            app.start_up_link(&ctx);
         }
         app
     }
@@ -2146,6 +2156,7 @@ impl eframe::App for SlimphonicApp {
         );
         self.perf.frame_trace.mark("midi hotplug");
         self.poll_midi_sync(ctx);
+        self.poll_link_sync(ctx);
         self.perf.frame_trace.mark("midi sync");
         self.poll_input_sources();
         self.poll_pending_input_connects();
@@ -2490,6 +2501,7 @@ impl eframe::App for SlimphonicApp {
         self.purge_parked_samples();
         self.housekeep_data_dir_on_exit();
         self.graceful_shutdown_plugins();
+        self.shut_down_link();
         if let Some(run) = &self.smoke {
             run.report_shutdown();
         }

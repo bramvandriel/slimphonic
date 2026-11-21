@@ -12,7 +12,10 @@ impl SlimphonicApp {
     /// playing, the tempo heard with them. The start tempo while the row is empty or a MIDI
     /// clock drives the tempo.
     pub(crate) fn tempo_field_value(&self) -> f32 {
-        if self.tempo_row.clock_follow || self.tempo_row.instances.is_empty() {
+        if self.tempo_row.clock_follow {
+            return self.played_bpm();
+        }
+        if self.tempo_row.instances.is_empty() {
             return self.tempo_bpm;
         }
         let mut row = self.placed_tempo_row();
@@ -67,7 +70,7 @@ impl SlimphonicApp {
             self.tempo_edit_from.get_or_insert(before.tempo_bpm);
         }
         self.push_song_step(edge, before);
-        self.tempo_bpm = bpm;
+        self.write_own_tempo(bpm);
     }
 
     /// What dragging the start-tempo triangle did this frame: one undo step per drag, the
@@ -113,7 +116,7 @@ impl SlimphonicApp {
             GestureEdge::Begin
         };
         self.push_song_step(edge, before);
-        self.tempo_bpm = bpm;
+        self.write_own_tempo(bpm);
     }
 
     /// Once a frame: a Tap run quiet for over two seconds is over.
