@@ -345,7 +345,7 @@ fn a_preset_for_another_plugin_or_another_kind_of_file_is_not_offered() {
     let sfz = dir.file("Kit.sfz", b"<region>");
     assert_eq!(
         gui.load_file(&sfz),
-        FileLoad::NotOffered("it opens .vstpreset files".to_string())
+        FileLoad::NotOffered("it lists only .vstpreset files".to_string())
     );
     assert!(
         state.component_state.lock().unwrap().is_empty(),

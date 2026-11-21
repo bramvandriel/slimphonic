@@ -1280,5 +1280,5 @@ fn not_its_file(discovery: &PresetDiscovery, path: &std::path::Path) -> String {
     if extensions.len() > SHOWN {
         list.push(crate::ui::icons::ELLIPSIS.to_string());
     }
-    format!("it opens {} files", list.join(", "))
+    format!("it lists only {} files", list.join(", "))
 }

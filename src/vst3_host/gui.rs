@@ -681,7 +681,7 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
     fn load_file(&mut self, path: &std::path::Path) -> crate::plugin_gui::FileLoad {
         use crate::plugin_gui::FileLoad;
         if !crate::file_kind::has_extension(path, &["vstpreset"]) {
-            return FileLoad::NotOffered("it opens .vstpreset files".to_string());
+            return FileLoad::NotOffered("it lists only .vstpreset files".to_string());
         }
         let preset = match super::preset_file::read_preset_file(path) {
             Ok(preset) => preset,

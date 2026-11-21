@@ -96,7 +96,7 @@ pub(crate) fn offer_line(plugin: &str, path: &Path, load: &FileLoad) -> (Severit
         }
         FileLoad::NotOffered(reason) => (
             Severity::Warn,
-            format!("{plugin} did not take {file}: {reason}."),
+            format!("{file} was not offered to {plugin}: {reason}."),
         ),
     }
 }

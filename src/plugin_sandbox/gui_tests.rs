@@ -477,7 +477,7 @@ fn a_file_handed_to_a_sandboxed_plugin_is_gated_and_loaded_in_the_child_and_its_
     );
     assert_eq!(
         gui.load_file(&dir.file("Kit.sfz", FAKE_PRESET)),
-        FileLoad::NotOffered("it opens .fxp files".to_string())
+        FileLoad::NotOffered("it lists only .fxp files".to_string())
     );
     assert_eq!(
         gui.load_file(&dir.file("Theirs.fxp", OTHER_PRESET)),

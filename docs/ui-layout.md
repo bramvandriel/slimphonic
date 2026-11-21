@@ -486,7 +486,7 @@ conversation, not ad hoc descriptions like "the left panel":
   `presets::is_preset_file`, a `.triadic` on the Triadic Synth) is kept on the track and loaded by
   the window's next frame through the bar's own reader (`preset_ui::load_dropped_preset`), as
   picking it in the bar: the same undo step, the name the bar shows, the same Status lines (none
-  on success); a preset of another of our plugins is named ("P did not take X: it is a preset
+  on success); a preset of another of our plugins is named ("X was not offered to P: it is a preset
   for Drum Kit.", `presets::owner_of_preset_file`) and never tried on the plugin; anything else
   is handed to the plugin (`NativeGui::load_file`: CLAP `clap.preset-load`,
   location kind FILE, the absolute path, the load key the plugin's preset discovery gave, if
@@ -495,12 +495,12 @@ conversation, not ad hoc descriptions like "the left panel":
   reaches the audio decoder. An accepted load is one step of
   the window's undo holding the plugin's state from before it ("Loaded X into P.", Info); a
   refusal says so, in the plugin's words when it gave `on_error` any ("P did not load X: ...");
-  a file the plugin does not open is not offered, and gives "P did not take X: it opens .fxp,
+  a file the plugin does not open is not offered, and gives "X was not offered to P: it lists only .fxp,
   .h2p files." (its declared extensions, five at most then an ellipsis), "...: it holds no preset
   for this plugin." or, for a plugin with no preset-discovery factory, "...: it does not say
   which files it opens; use its own browser."; a VST3 plugin takes a `.vstpreset` made for its
   own class (a `.vstpreset` for another plugin gives "...: it is a preset for another plugin.",
-  any other file "...: it opens .vstpreset files."; an unreadable one is refused with the
+  any other file "...: it lists only .vstpreset files."; an unreadable one is refused with the
   reader's reason, `vst3_host/preset_file.rs`); a plugin without `clap.preset-load` gives "P did not take X, a kit file (.sfz, .idf): it has no way
   to load a dropped file; use its own open or import." (the kind and its extensions from
   `FileKind::described`).

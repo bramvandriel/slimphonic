@@ -182,3 +182,111 @@ fn a_plugin_without_a_factory_declares_nothing_and_opens_no_file() {
         );
     }
 }
+
+/// Measurement, not a gate: what the installed Sforzando does with a file handed to its
+/// `clap.preset-load` although no provider names it, headless (no editor, no display).
+/// Run: `cargo test --release sforzando_blind_offer -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "needs /usr/lib/clap/sforzando.clap; prints what the plugin does"]
+fn sforzando_blind_offer_of_sfz_sf2_and_wav() {
+    let path = Path::new("/usr/lib/clap/sforzando.clap");
+    if !path.exists() {
+        eprintln!("[sforzando] skipping: {} is absent", path.display());
+        return;
+    }
+    let info = plugins_in_file(path)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+        .expect("Sforzando lists a plugin");
+
+    let dir = TempDir::new("sforzando_probe");
+    let tone: Vec<f32> = (0..44_100)
+        .map(|i| 0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin())
+        .collect();
+    let wav = dir.0.join("x.wav");
+    wav_writer::write_wav_f32(&wav, 1, 44_100, &tone).unwrap();
+    let sfz = dir.file("probe.sfz", b"<region> sample=x.wav\n");
+    let sf2 = find_sf2();
+    if sf2.is_none() {
+        eprintln!("[sforzando] no .sf2 on disk: that case is skipped");
+    }
+    let mut files = vec![("sfz", sfz), ("wav", wav)];
+    files.extend(sf2.map(|p| ("sf2", p)));
+
+    for (kind, file) in files {
+        let (mut instrument, _) =
+            instantiate_instrument(&info, 48_000, 256).expect("Sforzando loads");
+        let before_peak = held_note_peak(instrument.as_mut());
+        let before_state = clap_main(instrument.as_mut()).save_state();
+        let accepted = clap_main(instrument.as_mut()).load_preset(file.to_str().unwrap(), None);
+        // Give a background sample load time to land.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let message = clap_main(instrument.as_mut()).take_preset_result();
+        let after_state = clap_main(instrument.as_mut()).save_state();
+        let after_peak = held_note_peak(instrument.as_mut());
+        eprintln!(
+            "[sforzando] {kind} ({}): returned {accepted}, on_error/result {message:?}, \
+             state changed {} ({:?} -> {:?} bytes), peak before {before_peak:.4}, after {after_peak:.4}",
+            file.display(),
+            before_state != after_state,
+            before_state.as_ref().map(Vec::len),
+            after_state.as_ref().map(Vec::len),
+        );
+    }
+}
+
+fn clap_main(instrument: &mut dyn crate::instrument::Instrument) -> &mut ClapMainThread {
+    instrument
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .and_then(|i| i.main_thread_mut())
+        .expect("CLAP main-thread half")
+}
+
+/// The peak of one note held for about half a second.
+fn held_note_peak(instrument: &mut dyn crate::instrument::Instrument) -> f32 {
+    let transport = crate::instrument::TransportInfo {
+        tempo_bpm: 120.0,
+        time_sig_num: 4,
+        time_sig_den: 4,
+        ..Default::default()
+    };
+    instrument.note_on(60, 100);
+    let mut peak = 0.0f32;
+    let mut block = vec![0.0f32; 512];
+    for _ in 0..94 {
+        block.fill(0.0);
+        instrument.render(&mut block, 2, 48_000, 1.0, 1.0, &transport);
+        peak = block.iter().fold(peak, |p, s| p.max(s.abs()));
+    }
+    instrument.note_off(60);
+    instrument.reset();
+    peak
+}
+
+/// A SoundFont on this machine, searched four folders deep.
+fn find_sf2() -> Option<PathBuf> {
+    fn walk(dir: &Path, depth: usize) -> Option<PathBuf> {
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            let path = entry.path();
+            if path.is_dir() && depth > 0 {
+                if let Some(found) = walk(&path, depth - 1) {
+                    return Some(found);
+                }
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("sf2"))
+            {
+                return Some(path);
+            }
+        }
+        None
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    ["/usr/share/sounds", "/usr/share/soundfonts"]
+        .iter()
+        .map(PathBuf::from)
+        .chain(home)
+        .find_map(|root| walk(&root, 4))
+}

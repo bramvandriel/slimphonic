@@ -78,7 +78,7 @@ fn a_vst3_plugin_takes_only_a_vstpreset() {
     assert!(gui.loads_files());
     assert_eq!(
         gui.load_file(std::path::Path::new("/presets/Warm.fxp")),
-        FileLoad::NotOffered("it opens .vstpreset files".to_string())
+        FileLoad::NotOffered("it lists only .vstpreset files".to_string())
     );
     let FileLoad::Refused(Some(reason)) =
         gui.load_file(std::path::Path::new("/nowhere/Warm.vstpreset"))

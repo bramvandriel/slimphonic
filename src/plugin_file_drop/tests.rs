@@ -83,11 +83,12 @@ fn each_answer_of_the_plugin_has_its_line() {
         offer_line(
             "Surge XT",
             path,
-            &FileLoad::NotOffered("it opens .fxp, .h2p files".to_string())
+            &FileLoad::NotOffered("it lists only .fxp, .h2p files".to_string())
         ),
         (
             Severity::Warn,
-            "Surge XT did not take Upright Piano.sfz: it opens .fxp, .h2p files.".to_string()
+            "Upright Piano.sfz was not offered to Surge XT: it lists only .fxp, .h2p files."
+                .to_string()
         )
     );
     assert_eq!(

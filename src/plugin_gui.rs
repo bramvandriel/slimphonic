@@ -337,7 +337,7 @@ pub(crate) enum FileLoad {
     /// It has no way to load a file.
     Unsupported,
     /// The file was not offered to it: it does not open files of this kind, or says nothing
-    /// about which it does. The reason is for the user, finishing "did not take <file>: ".
+    /// about which it does. The reason is for the user, finishing "<file> was not offered to <plugin>: ".
     NotOffered(String),
 }
 

@@ -203,7 +203,7 @@ fn a_file_the_plugin_does_not_open_is_not_offered_to_it() {
             notice(&app),
             (
                 Severity::Warn,
-                "Fake did not take Kit.sfz: it opens .fxp files.".to_string()
+                "Kit.sfz was not offered to Fake: it lists only .fxp files.".to_string()
             )
         );
         let theirs = dir.file("Theirs.fxp", OTHER_PRESET);
@@ -212,7 +212,8 @@ fn a_file_the_plugin_does_not_open_is_not_offered_to_it() {
             notice(&app),
             (
                 Severity::Warn,
-                "Fake did not take Theirs.fxp: it holds no preset for this plugin.".to_string()
+                "Theirs.fxp was not offered to Fake: it holds no preset for this plugin."
+                    .to_string()
             )
         );
         assert!(state.preset_calls.lock_ignore_poison().is_empty());
@@ -230,7 +231,7 @@ fn a_file_the_plugin_does_not_open_is_not_offered_to_it() {
             notice(&app),
             (
                 Severity::Warn,
-                "Fake did not take Mine.fxp: it does not say which files it opens; use its own \
+                "Mine.fxp was not offered to Fake: it does not say which files it opens; use its own \
                  browser."
                     .to_string()
             )
@@ -255,7 +256,10 @@ fn audio_dropped_on_a_third_party_instrument_loads_no_sampler() {
         );
         let (severity, text) = notice(&app);
         assert_eq!(severity, Severity::Warn);
-        assert_eq!(text, "Fake did not take tone.wav: it opens .fxp files.");
+        assert_eq!(
+            text,
+            "tone.wav was not offered to Fake: it lists only .fxp files."
+        );
         assert_eq!(instrument_name(&app), "Fake");
         assert_eq!(state.state_loads.load(Ordering::Relaxed), 0, "no PCM state");
         let state = fake(false);
@@ -360,8 +364,8 @@ fn several_files_dropped_at_once_are_each_handled_in_order() {
             notice(&app),
             (
                 Severity::Warn,
-                "Loaded A.fxp into Fake. Fake did not take B.sfz: it opens .fxp files. Loaded C.fxp \
-                 into Fake."
+                "Loaded A.fxp into Fake. B.sfz was not offered to Fake: it lists only .fxp files. \
+                 Loaded C.fxp into Fake."
                     .to_string()
             )
         );
@@ -428,7 +432,7 @@ fn a_vstpreset_dropped_on_a_vst3_effect_loads_with_one_undo_step() {
             notice(&app),
             (
                 Severity::Warn,
-                "Fake did not take Theirs.vstpreset: it is a preset for another plugin."
+                "Theirs.vstpreset was not offered to Fake: it is a preset for another plugin."
                     .to_string()
             )
         );
@@ -535,7 +539,7 @@ fn a_file_chosen_in_load_preset_file_loads_through_the_drop_path_with_one_undo_s
             notice(&app),
             (
                 Severity::Warn,
-                "Fake did not take Kit.sfz: it opens .fxp files.".to_string()
+                "Kit.sfz was not offered to Fake: it lists only .fxp files.".to_string()
             )
         );
         assert_eq!(state.preset.load(Ordering::Relaxed), 7, "not offered");
@@ -711,7 +715,7 @@ fn a_triadic_preset_dropped_on_the_triadic_synth_loads_through_the_preset_bar() 
         let (severity, text) = notice(&app);
         assert_eq!(severity, Severity::Warn);
         assert!(
-            text.ends_with("did not take Boom.drumkit: it is a preset for Drum Kit."),
+            text.ends_with("was not offered to Synth: it is a preset for Drum Kit."),
             "{text}"
         );
     });
@@ -733,7 +737,7 @@ fn a_triadic_preset_on_the_sampler_is_refused_and_audio_is_still_its_sample() {
         let (severity, text) = notice(&app);
         assert_eq!(severity, Severity::Warn);
         assert!(
-            text.ends_with("did not take Lead.triadic: it is a preset for Triadic Synth."),
+            text.ends_with("was not offered to Sampler: it is a preset for Triadic Synth."),
             "{text}"
         );
 
