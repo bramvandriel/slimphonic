@@ -5,10 +5,11 @@
 //! the same paths as the Top menu's own transport, never the MIDI thread
 //! (`SlimphonicApp::poll_midi_sync`).
 
-use std::sync::atomic::{fence, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
+use rt_handoff::SeqCell;
 
 use super::tempo::TempoEstimator;
 use crate::atomic_value::AtomicF32;
@@ -60,51 +61,35 @@ pub(crate) struct TickStamp {
     pub(crate) at_ns: u64,
 }
 
-/// A [`TickStamp`] behind a seqlock: the MIDI thread is the only writer, the GUI reads without
-/// a lock and retries (or gives up for this frame) while a write is in flight.
+/// A [`TickStamp`] in a [`SeqCell`]: the MIDI thread is the only writer, the GUI reads without
+/// a lock and gives up for this frame while a write is in flight.
 #[derive(Default)]
-struct TickCell {
-    seq: AtomicU64,
-    epoch: AtomicU64,
-    ticks: AtomicU64,
-    at_ns: AtomicU64,
-}
+struct TickCell(SeqCell<3>);
 
 impl TickCell {
     /// Writer only.
     fn write(&self, stamp: TickStamp) {
-        let seq = self.seq.load(Ordering::Relaxed);
-        self.seq.store(seq + 1, Ordering::Relaxed);
-        fence(Ordering::Release);
-        self.epoch.store(stamp.epoch, Ordering::Relaxed);
-        self.ticks.store(stamp.ticks, Ordering::Relaxed);
-        self.at_ns.store(stamp.at_ns, Ordering::Relaxed);
-        self.seq.store(seq + 2, Ordering::Release);
+        self.0.write([stamp.epoch, stamp.ticks, stamp.at_ns]);
     }
 
     /// What the writer wrote last; the writer's own read, never in flight.
     fn written(&self) -> TickStamp {
+        let [epoch, ticks, at_ns] = self.0.last_written();
         TickStamp {
-            epoch: self.epoch.load(Ordering::Relaxed),
-            ticks: self.ticks.load(Ordering::Relaxed),
-            at_ns: self.at_ns.load(Ordering::Relaxed),
+            epoch,
+            ticks,
+            at_ns,
         }
     }
 
     /// The latest stamp as it was written, `None` if a write kept it from settling.
     fn read(&self) -> Option<TickStamp> {
-        for _ in 0..8 {
-            let before = self.seq.load(Ordering::Acquire);
-            if before & 1 == 1 {
-                continue;
-            }
-            let stamp = self.written();
-            fence(Ordering::Acquire);
-            if self.seq.load(Ordering::Relaxed) == before {
-                return Some(stamp);
-            }
-        }
-        None
+        let [epoch, ticks, at_ns] = self.0.read()?;
+        Some(TickStamp {
+            epoch,
+            ticks,
+            at_ns,
+        })
     }
 }
 

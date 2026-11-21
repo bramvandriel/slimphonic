@@ -24,7 +24,7 @@
 //! clip is placed at exactly the song position of its first frame.
 
 use crate::tempo_map::TempoMap;
-use std::sync::atomic::{fence, AtomicU64, Ordering};
+use rt_handoff::SeqCell;
 
 /// One snapshot of the audio callback's transport stamps: the latest
 /// block, and the blocks where playback last started and stopped.
@@ -113,23 +113,11 @@ pub(crate) struct BlockStamp {
     pub beats_played: f64,
 }
 
-/// [`TransportStamps`] behind a seqlock: the audio callback writes one per
-/// block with plain atomic stores (no lock, no allocation, never waits),
-/// the GUI reads a consistent snapshot, retrying while a write is in
-/// progress.
-pub(crate) struct TransportStampCell {
-    seq: AtomicU64,
-    fields: [AtomicU64; FIELDS],
-}
-
-impl Default for TransportStampCell {
-    fn default() -> Self {
-        Self {
-            seq: AtomicU64::new(0),
-            fields: std::array::from_fn(|_| AtomicU64::new(0)),
-        }
-    }
-}
+/// [`TransportStamps`] in a [`SeqCell`]: the audio callback writes one per
+/// block (plain atomic stores, no lock, no allocation, never waits), the GUI
+/// reads a consistent snapshot, retrying while a write is in progress.
+#[derive(Default)]
+pub(crate) struct TransportStampCell(SeqCell<FIELDS>);
 
 impl TransportStampCell {
     /// Audio thread, once per rendered block: a block of `frames` output
@@ -149,7 +137,7 @@ impl TransportStampCell {
             block_start_ns,
             beats_played,
         } = block;
-        let mut s = self.load_fields();
+        let mut s = decode(self.0.last_written());
         let lateness = if playing { lateness } else { 0 };
         if playing && !s.latest_playing {
             s.play_starts += 1;
@@ -174,54 +162,36 @@ impl TransportStampCell {
         s.latest_block_start_ns = block_start_ns;
         s.latest_beats_played = beats_played;
 
-        let seq = self.seq.load(Ordering::Relaxed);
-        self.seq.store(seq + 1, Ordering::Relaxed);
-        fence(Ordering::Release);
-        for (field, value) in self.fields.iter().zip(to_array(&s)) {
-            field.store(value, Ordering::Relaxed);
-        }
-        self.seq.store(seq + 2, Ordering::Release);
+        self.0.write(to_array(&s));
     }
 
     /// Any thread: a consistent snapshot.
     pub(crate) fn read(&self) -> TransportStamps {
-        loop {
-            let before = self.seq.load(Ordering::Acquire);
-            if before % 2 == 1 {
-                std::hint::spin_loop();
-                continue;
-            }
-            let s = self.load_fields();
-            fence(Ordering::Acquire);
-            if self.seq.load(Ordering::Relaxed) == before {
-                return s;
-            }
-        }
+        decode(self.0.read_spin())
     }
+}
 
-    fn load_fields(&self) -> TransportStamps {
-        let v: [u64; FIELDS] = std::array::from_fn(|i| self.fields[i].load(Ordering::Relaxed));
-        TransportStamps {
-            latest_frame: v[0],
-            latest_frames: v[1],
-            latest_song_sample: v[2],
-            latest_playing: v[3] != 0,
-            play_starts: v[4],
-            play_start_frame: v[5],
-            play_start_song_sample: v[6],
-            play_stops: v[7],
-            play_stop_frame: v[8],
-            latest_lateness: v[9],
-            play_start_lateness: v[10],
-            play_stop_lateness: v[11],
-            latest_block_start_ns: v[12],
-            prev_block_start_ns: v[13],
-            prev_song_sample: v[14],
-            latest_song_beat: f64::from_bits(v[15]),
-            play_start_song_beat: f64::from_bits(v[16]),
-            prev_song_beat: f64::from_bits(v[17]),
-            latest_beats_played: f64::from_bits(v[18]),
-        }
+fn decode(v: [u64; FIELDS]) -> TransportStamps {
+    TransportStamps {
+        latest_frame: v[0],
+        latest_frames: v[1],
+        latest_song_sample: v[2],
+        latest_playing: v[3] != 0,
+        play_starts: v[4],
+        play_start_frame: v[5],
+        play_start_song_sample: v[6],
+        play_stops: v[7],
+        play_stop_frame: v[8],
+        latest_lateness: v[9],
+        play_start_lateness: v[10],
+        play_stop_lateness: v[11],
+        latest_block_start_ns: v[12],
+        prev_block_start_ns: v[13],
+        prev_song_sample: v[14],
+        latest_song_beat: f64::from_bits(v[15]),
+        play_start_song_beat: f64::from_bits(v[16]),
+        prev_song_beat: f64::from_bits(v[17]),
+        latest_beats_played: f64::from_bits(v[18]),
     }
 }
 

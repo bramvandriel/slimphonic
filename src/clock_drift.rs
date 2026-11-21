@@ -34,7 +34,7 @@
 //! where a take starts needs that constant too, which [`CaptureLatency`]
 //! averages out of the reported latencies over minutes.
 
-use std::sync::atomic::{fence, AtomicU64, Ordering};
+use rt_handoff::SeqCell;
 
 /// Observations are reduced to one point per this much audio.
 const BUCKET_SECONDS: f64 = 0.25;
@@ -618,22 +618,10 @@ fn median(values: &mut [f64]) -> f64 {
 
 const CELL_FIELDS: usize = 8;
 
-/// The latest [`DriftFit`] behind a seqlock: one writer (the stream's
-/// thread, plain atomic stores, never waits), any number of readers
-/// (retrying while a write is in progress).
-pub struct DriftCell {
-    seq: AtomicU64,
-    fields: [AtomicU64; CELL_FIELDS],
-}
-
-impl Default for DriftCell {
-    fn default() -> Self {
-        Self {
-            seq: AtomicU64::new(0),
-            fields: std::array::from_fn(|_| AtomicU64::new(0)),
-        }
-    }
-}
+/// The latest [`DriftFit`] in a [`SeqCell`]: one writer (the stream's thread, never waits), any
+/// number of readers (retrying while a write is in progress).
+#[derive(Default)]
+pub struct DriftCell(SeqCell<CELL_FIELDS>);
 
 impl std::fmt::Debug for DriftCell {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -653,39 +641,21 @@ impl DriftCell {
             fit.converged as u64,
             fit.epoch,
         ];
-        let seq = self.seq.load(Ordering::Relaxed);
-        self.seq.store(seq + 1, Ordering::Relaxed);
-        fence(Ordering::Release);
-        for (field, value) in self.fields.iter().zip(values) {
-            field.store(value, Ordering::Relaxed);
-        }
-        self.seq.store(seq + 2, Ordering::Release);
+        self.0.write(values);
     }
 
     /// The latest fit; `None` before the first.
     pub fn read(&self) -> Option<DriftFit> {
-        loop {
-            let before = self.seq.load(Ordering::Acquire);
-            if before % 2 == 1 {
-                std::hint::spin_loop();
-                continue;
-            }
-            let v: [u64; CELL_FIELDS] =
-                std::array::from_fn(|i| self.fields[i].load(Ordering::Relaxed));
-            fence(Ordering::Acquire);
-            if self.seq.load(Ordering::Relaxed) != before {
-                continue;
-            }
-            return (v[0] == 1).then(|| DriftFit {
-                sample_rate: v[1] as u32,
-                ref_frame: v[2],
-                ref_wall_ns: f64::from_bits(v[3]),
-                slope: f64::from_bits(v[4]),
-                slope_stderr: f64::from_bits(v[5]),
-                converged: v[6] != 0,
-                epoch: v[7],
-            });
-        }
+        let v = self.0.read_spin();
+        (v[0] == 1).then(|| DriftFit {
+            sample_rate: v[1] as u32,
+            ref_frame: v[2],
+            ref_wall_ns: f64::from_bits(v[3]),
+            slope: f64::from_bits(v[4]),
+            slope_stderr: f64::from_bits(v[5]),
+            converged: v[6] != 0,
+            epoch: v[7],
+        })
     }
 }
 
