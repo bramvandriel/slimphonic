@@ -24,8 +24,9 @@ pub(super) struct CallbackScratch {
     /// set per backend block, advanced per rendered block.
     pub(super) next_out_frame: u64,
     /// When this callback's first frame is heard, for the one Link tick the callback's first
-    /// block makes once its clock is known; `None` for a render and after the tick.
-    pub(super) link_heard_ns: Option<u64>,
+    /// block makes once its clock is known, and the callback's whole period; `None` for a render
+    /// and after the tick.
+    pub(super) link_heard_ns: Option<(u64, u64)>,
     /// Where `mix_callback` records its per-phase timings: set while the cause
     /// log is on (or a benchmark sets it), `None` otherwise, so nothing is timed.
     pub(super) phases: Option<PhaseTimes>,

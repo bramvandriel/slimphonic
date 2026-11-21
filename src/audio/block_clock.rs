@@ -103,9 +103,13 @@ fn anchor_lead_ns(
     Some(anchor_ns as i64 - heard)
 }
 
+fn anchor_pending(pending_anchor_ns: &AtomicU64) -> bool {
+    pending_anchor_ns.load(Ordering::Relaxed) != NO_ANCHOR
+}
+
 /// Whether a block of `frame_count` frames from `out_frame` ends before an anchored start's
 /// time is heard (no frame of it reaches the anchor), so the transport holds: an anchor more
-/// than `MAX_ANCHOR_AHEAD_NS` ahead is not waited for, as one that old is not caught up with.
+/// than the anchor's own limit ahead (`pending_anchor_ahead_ns`) is not waited for.
 fn anchor_holds(
     shared: &EngineShared,
     heard: Option<(u64, i64)>,
@@ -117,7 +121,8 @@ fn anchor_holds(
     let lead = |frame| anchor_lead_ns(shared, heard, frame, anchor_ns, sample_rate);
     anchor_ns != NO_ANCHOR
         && lead(out_frame + frame_count as u64 - 1).is_some_and(|last| last > 0)
-        && lead(out_frame).is_some_and(|first| first <= MAX_ANCHOR_AHEAD_NS)
+        && lead(out_frame)
+            .is_some_and(|first| first <= shared.pending_anchor_ahead_ns.load(Ordering::Relaxed))
 }
 
 /// The frame of a callback of `frames` frames from `first_frame` (see `RoutingScratch::heard`)
@@ -143,7 +148,7 @@ pub(super) fn anchor_split_frame(
         .unwrap_or(i64::MIN)
     };
     let ahead = lead(0);
-    if !(1..=MAX_ANCHOR_AHEAD_NS).contains(&ahead) {
+    if !(1..=shared.pending_anchor_ahead_ns.load(Ordering::Relaxed)).contains(&ahead) {
         return None;
     }
     let estimate = (ahead as i128 * sample_rate as i128 + 999_999_999) / 1_000_000_000;
@@ -216,16 +221,19 @@ pub(super) fn begin_block<'a>(
     // and the seek goes back for the next one unless the GUI posted a newer seek meanwhile
     // (then its own anchor, stored before its seek, is the one in place). The anchor is only
     // read, so it never overwrites a newer one.
+    // A transport that does not play yet holds an anchored seek too: the caller posts the seek
+    // first and plays after, and a block between them must not take the seek and lose its anchor.
     if seeked
-        && is_playing
-        && anchor_holds(
-            shared,
-            routing_scratch.heard,
-            pending_anchor_ns.load(Ordering::Relaxed),
-            out_frame,
-            frame_count,
-            sample_rate,
-        )
+        && (anchor_pending(pending_anchor_ns) && !is_playing
+            || is_playing
+                && anchor_holds(
+                    shared,
+                    routing_scratch.heard,
+                    pending_anchor_ns.load(Ordering::Relaxed),
+                    out_frame,
+                    frame_count,
+                    sample_rate,
+                ))
     {
         let _ =
             pending_seek.compare_exchange(NO_SEEK, target, Ordering::Relaxed, Ordering::Relaxed);

@@ -226,13 +226,20 @@ impl SlimphonicApp {
     /// this play raises the engine's recording flag first, so not even the
     /// first block wraps at the loop range (`schedule::wrap_plan`'s no-wrap).
     pub(crate) fn begin_playing(&mut self) {
+        // A start of another kind during a launch's wait takes its place: no hold remains.
+        if !self.link.own_start && self.link.launch.take().is_some() {
+            self.link.refs = None;
+            if let Some(audio) = &self.audio {
+                audio.cancel_anchor();
+            }
+        }
         self.raise_recording_if_takes_start(true);
         let Some(audio) = &self.audio else { return };
         audio.set_playing(true);
         self.playing = true;
         self.transport_start.play_or_pause();
         // A launch starts on the session's bar already; any other start is aligned to it.
-        if self.link.launch.is_none() {
+        if !std::mem::take(&mut self.link.own_start) {
             self.send_link_align();
         }
     }
@@ -341,6 +348,16 @@ impl SlimphonicApp {
     /// the song beginning that much later than the position by the time the block that
     /// applies it is heard (`AudioEngine::seek_anchored`).
     pub(crate) fn start_transport_now(&mut self, from_beat: Option<f32>, at_ns: u64) {
+        self.start_transport_now_within(from_beat, at_ns, audio::MAX_ANCHOR_AHEAD_NS);
+    }
+
+    /// `start_transport_now` for an anchor up to `max_ahead_ns` in the future (a Link launch).
+    pub(crate) fn start_transport_now_within(
+        &mut self,
+        from_beat: Option<f32>,
+        at_ns: u64,
+        max_ahead_ns: i64,
+    ) {
         self.stop_clip_preview();
         self.stop_clip_play();
         let Some(audio) = &self.audio else { return };
@@ -348,7 +365,7 @@ impl SlimphonicApp {
         if audio.is_counting_in() {
             audio.stop_at(at);
         } else {
-            audio.seek_anchored(at, at_ns);
+            audio.seek_anchored_within(at, at_ns, max_ahead_ns);
         }
         self.playhead_beats = at;
         self.begin_playing();
@@ -369,6 +386,10 @@ impl SlimphonicApp {
 
     /// Moves the playhead to `beat`, playing or not.
     pub(crate) fn seek_transport(&mut self, beat: f32) {
+        if self.link.launch.is_some() {
+            self.relaunch_link_at(beat);
+            return;
+        }
         let beat = self.link_seek_target(beat);
         let Some(audio) = &self.audio else { return };
         audio.seek(beat);

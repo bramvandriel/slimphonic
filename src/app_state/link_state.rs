@@ -28,6 +28,8 @@ pub(crate) struct LinkState {
     pub(crate) wide_next: bool,
     /// A quantized launch Play has asked for and the song has not yet started on.
     pub(crate) launch: Option<Launch>,
+    /// The launch's own start is under way: `begin_playing` aligns every other start.
+    pub(crate) own_start: bool,
 }
 
 /// Play with peers: the song waits for the session's bar (`SlimphonicApp::start_link_launch`).
@@ -39,6 +41,11 @@ pub(crate) struct Launch {
     pub(crate) beat: f32,
     /// `now_ns` when Play was pressed.
     pub(crate) posted_ns: u64,
+    /// The engine's count of starts then: a later one is this launch's start.
+    pub(crate) starts_base: u64,
+    /// Whole bars the song's start was moved later because its instant was already too close
+    /// (Link's beat at the start is the position plus that many quanta).
+    pub(crate) bars_late: u32,
     /// Our clock's instant of the first frame, once the reading arrived.
     pub(crate) at_ns: Option<u64>,
 }
@@ -68,6 +75,7 @@ impl LinkState {
             refs: None,
             wide_next: false,
             launch: None,
+            own_start: false,
         }
     }
 

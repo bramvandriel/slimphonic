@@ -14,6 +14,11 @@ use crate::SlimphonicApp;
 const REPAINT_SECS: f64 = 0.1;
 /// A block serial that stood still this long means no callback runs.
 const CALLBACK_STALL_SECS: f64 = 0.25;
+/// A launch instant closer than this to now cannot be heard in time (the next block is heard
+/// later than now by the output latency): it moves to the next bar.
+const LAUNCH_SAFE_LEAD_NS: u64 = 50_000_000;
+/// A launch instant that moved by more than a frame at 48 kHz is posted again.
+const LAUNCH_REPOST_NS: u64 = 21_000;
 /// Dropped stamps are logged at most this often.
 const DROP_LOG_SECS: f64 = 1.0;
 
@@ -137,6 +142,13 @@ impl SlimphonicApp {
         if let Some(reading) = &reading {
             self.poll_link_launch(reading);
         }
+        // The answer is waited for at frame speed (a late read costs a bar); then the instant
+        // is re-read about every frame.
+        match self.link.launch {
+            Some(l) if l.at_ns.is_none() => ctx.request_repaint(),
+            Some(_) => ctx.request_repaint_after(std::time::Duration::from_millis(16)),
+            None => {}
+        }
         if !self.playing {
             self.release_phase_lock();
         } else if let Some(reading) = reading {
@@ -242,21 +254,37 @@ impl SlimphonicApp {
     /// the reading with its answer arrives (`poll_link_launch`). False when the play is not one
     /// to launch (Link off, alone, an export running): the caller starts as usual.
     pub(crate) fn start_link_launch(&mut self) -> bool {
+        let beat = self.audio.as_ref().map(|a| a.playhead_beats());
+        match beat {
+            Some(beat) if self.link_has_peers() => self.post_link_launch(beat),
+            _ => false,
+        }
+    }
+
+    fn post_link_launch(&mut self, beat: f32) -> bool {
         let Some(audio) = self
             .audio
             .as_ref()
-            .filter(|a| self.link.on && !a.is_rendering() && self.link_has_peers())
+            .filter(|a| self.link.on && !a.is_rendering())
         else {
             return false;
         };
-        let beat = audio.playhead_beats();
         self.link.launch = Some(Launch {
             seq: audio.link().request_launch(f64::from(beat)),
             beat,
             posted_ns: crate::live_events::now_ns(),
+            starts_base: audio.transport_stamps().play_starts,
+            bars_late: 0,
             at_ns: None,
         });
         true
+    }
+
+    /// A seek while a launch waits: the launch starts over from the new position, the same way
+    /// Play makes one (a plain seek would drop the hold and start the song at once).
+    pub(crate) fn relaunch_link_at(&mut self, beat: f32) {
+        self.stop_transport_at(beat);
+        self.post_link_launch(beat);
     }
 
     /// Escape or a second Play while a launch waits: a plain Stop, nothing plays.
@@ -266,17 +294,26 @@ impl SlimphonicApp {
         }
     }
 
-    /// A launch's lifecycle, once a frame: the reading that answers it gives the instant Link's
-    /// beat is the start position, on our clock, and the song starts anchored there; the lock
-    /// then holds it from the first frame (the refs are the start's own pair, no re-anchor).
+    /// A launch's lifecycle, once a frame. The reading that answers it gives the instant Link's
+    /// beat is the start position, on our clock, and the song starts anchored there; every later
+    /// reading while it waits gives that instant again, so a tempo change moves the anchor with
+    /// it. The lock then holds the song from the first frame: the refs are the start's own pair.
     fn poll_link_launch(&mut self, reading: &LinkReading) {
         let Some(launch) = self.link.launch else {
             return;
         };
-        if let Some(at_ns) = launch.at_ns {
-            if crate::live_events::now_ns() >= at_ns {
-                self.link.launch = None;
-            }
+        let Some(audio) = &self.audio else { return };
+        let started = audio.transport_stamps().play_starts > launch.starts_base;
+        let now = crate::live_events::now_ns();
+        // Over once the engine plays it; an instant already this close is not moved any more.
+        if started {
+            self.link.launch = None;
+            return;
+        }
+        if launch
+            .at_ns
+            .is_some_and(|at| at < now + LAUNCH_SAFE_LEAD_NS)
+        {
             return;
         }
         let align = reading.align;
@@ -288,23 +325,59 @@ impl SlimphonicApp {
         if align.seq != launch.seq || align.link_beat != f64::from(launch.beat) {
             return;
         }
-        // Link's microseconds from the beat it reads at `at_us` to the start position, on its
-        // clock, then across to ours through the pair read together (`link_now_us`, `our_ns`).
         let s = reading.stamp;
-        // not song time: Link's beat clock, its tempo in beats per minute over microseconds
-        let wait_us = (f64::from(launch.beat) - s.beat) * 60e6 / s.tempo_bpm;
-        let launch_link_us = s.at_us as f64 + wait_us;
-        let at_ns = (reading.our_ns as f64 + (launch_link_us - s.link_now_us as f64) * 1e3) as u64;
+        let quantum = self.time_sig().quarters_per_bar();
+        // Link's microseconds to the beat `bars` quanta after the start position, from the beat
+        // it reads at `at_us`, on its clock, then across to ours through the pair read together
+        // (`link_now_us`, `our_ns`).
+        let instant_ns = |bars: u32| {
+            // not song time: Link's beat clock, its tempo in beats per minute over microseconds
+            let wait_us =
+                (f64::from(launch.beat) + f64::from(bars) * quantum - s.beat) * 60e6 / s.tempo_bpm;
+            reading.our_ns as f64 + (s.at_us as f64 + wait_us - s.link_now_us as f64) * 1e3
+        };
+        // not song time: a bar of Link's beats at its tempo, in nanoseconds
+        let bar_ns = quantum * 60e9 / s.tempo_bpm;
+        // An instant the engine could no longer hear in time would start the song late and
+        // off the bar: it waits for the same beat of the next bar instead.
+        let short = (now + LAUNCH_SAFE_LEAD_NS) as f64 - instant_ns(launch.bars_late);
+        let bars = launch.bars_late
+            + if short > 0.0 {
+                (short / bar_ns).ceil() as u32
+            } else {
+                0
+            };
+        let at_ns = instant_ns(bars) as u64;
+        let first = launch.at_ns.is_none();
+        if !first && at_ns.abs_diff(launch.at_ns.unwrap_or(0)) <= LAUNCH_REPOST_NS {
+            return;
+        }
         self.link.launch = Some(Launch {
             at_ns: Some(at_ns),
+            bars_late: bars,
             ..launch
         });
-        self.link.align_seq = launch.seq;
-        self.link.wide_next = false;
-        if let Some(audio) = &self.audio {
-            audio.set_playing(true);
+        let refs = AlignRefs {
+            applied: align,
+            link_beat: f64::from(launch.beat) + f64::from(bars) * quantum,
+            played_beats: 0.0,
+        };
+        // The hold is as long as a bar and a second beyond the one it waits for.
+        let max_ahead_ns = (2.0 * bar_ns) as i64 + 1_000_000_000;
+        if first {
+            self.link.align_seq = launch.seq;
+            self.link.wide_next = false;
+            self.release_phase_lock();
+            self.link.refs = Some(refs);
+            self.link.own_start = true;
+            self.start_transport_now_within(Some(launch.beat), at_ns, max_ahead_ns);
+            self.link.own_start = false;
+        } else {
+            self.link.refs = Some(refs);
+            if let Some(audio) = &self.audio {
+                audio.seek_anchored_within(launch.beat, at_ns, max_ahead_ns);
+            }
         }
-        self.start_transport_now(Some(launch.beat), at_ns);
     }
 
     /// The one write of the user's own tempo (field, Tap, undo and redo): the project's tempo,

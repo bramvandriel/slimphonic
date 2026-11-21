@@ -122,9 +122,9 @@ const NO_ANCHOR: u64 = u64::MAX;
 /// seek lands on its position as a plain one does.
 const MAX_ANCHOR_AGE_NS: i64 = 2_000_000_000;
 
-/// An anchored start further ahead than this is not waited for: a Link launch waits up to a bar
-/// of the session's quantum, which at a slow tempo is many seconds.
-const MAX_ANCHOR_AHEAD_NS: i64 = 120_000_000_000;
+/// How far ahead an anchored start may be and still be waited for, unless its caller says
+/// (`seek_anchored_within`): an anchor further off than this is applied at once.
+pub(crate) const MAX_ANCHOR_AHEAD_NS: i64 = 2_000_000_000;
 
 /// What `AudioEngine::reconnect_outputs` did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,6 +273,8 @@ pub(crate) struct EngineShared {
     /// heard, `NO_ANCHOR` for a plain seek. The callback advances the playhead by what is
     /// already late by the time its block is heard (`begin_block`).
     pending_anchor_ns: AtomicU64,
+    /// The pending anchor's own limit on how far ahead it is waited for.
+    pending_anchor_ahead_ns: AtomicI64,
     /// The engine's monotonic block/frame clock, advanced once per
     /// backend callback and kept across stream rebuilds. Its block count
     /// is the callback's heartbeat: the GUI watchdog rebuilds the stream
@@ -475,6 +477,7 @@ impl EngineShared {
             midi_automation: Published::new(Vec::new()),
             pending_seek: AtomicU64::new(NO_SEEK),
             pending_anchor_ns: AtomicU64::new(NO_ANCHOR),
+            pending_anchor_ahead_ns: AtomicI64::new(MAX_ANCHOR_AHEAD_NS),
             frame_clock: Arc::new(FrameClock::default()),
             output_timing: FrameTiming::default(),
             output_latency_ns: AtomicU64::new(0),
@@ -534,7 +537,9 @@ impl EngineShared {
 
     /// `post_seek` for a position that should be heard at `at_ns`: the anchor is stored first,
     /// so a callback that takes the seek finds it.
-    fn post_seek_anchored(&self, beats: f64, at_ns: u64) {
+    fn post_seek_anchored(&self, beats: f64, at_ns: u64, max_ahead_ns: i64) {
+        self.pending_anchor_ahead_ns
+            .store(max_ahead_ns, Ordering::Relaxed);
         self.pending_anchor_ns
             .store(at_ns.min(NO_ANCHOR - 1), Ordering::Relaxed);
         self.store_seek(beats);
@@ -1288,9 +1293,24 @@ impl AudioEngine {
     /// clock's Start): the block that applies it begins that much later in the song, by the
     /// time between `at_ns` and when the block is heard, so the song sounds on time.
     pub fn seek_anchored(&self, beats: f32, at_ns: u64) {
+        self.seek_anchored_within(beats, at_ns, MAX_ANCHOR_AHEAD_NS);
+    }
+
+    /// `seek_anchored` for a start that may be up to `max_ahead_ns` in the future (a Link
+    /// launch waits for the session's bar). The transport holds until the anchor is heard,
+    /// whether it plays yet or not.
+    pub fn seek_anchored_within(&self, beats: f32, at_ns: u64, max_ahead_ns: i64) {
         if !self.is_rendering() {
-            self.shared.post_seek_anchored(beats as f64, at_ns);
+            self.shared
+                .post_seek_anchored(beats as f64, at_ns, max_ahead_ns);
         }
+    }
+
+    /// Drops a pending anchor: its seek lands at the next block, the song starts there at once.
+    pub fn cancel_anchor(&self) {
+        self.shared
+            .pending_anchor_ns
+            .store(NO_ANCHOR, Ordering::Relaxed);
     }
 
     /// The ring the callback queues MIDI clock messages into, for the
@@ -1722,10 +1742,14 @@ impl Process for EngineProcess {
         // Link evaluates at the instant the block is heard; a render and freewheeling have no
         // heard time. The tick itself runs in `mix_callback`, once the block's clock is known.
         scratch.link_heard_ns = scratch.routing.heard.is_some().then(|| {
-            block
+            let heard_ns = block
                 .callback_ns
                 .saturating_add(block.output_latency_ns)
-                .saturating_add(lateness_ns)
+                .saturating_add(lateness_ns);
+            (
+                heard_ns,
+                block.frames as u64 * 1_000_000_000 / u64::from(sample_rate.max(1)),
+            )
         });
         // A backend can hand over more frames than any buffer is sized for
         // (cpal's ALSA backend: a long default period at a high rate, or
@@ -2048,7 +2072,7 @@ fn mix_callback(
             beats_played: clock.beats_played,
         });
     scratch.next_out_frame += frame_count as u64;
-    if let Some(heard_ns) = scratch.link_heard_ns.take() {
+    if let Some((heard_ns, period_ns)) = scratch.link_heard_ns.take() {
         // Asked only once an align is taken: a seek posted since this block began is not in
         // its beat, and an align made with that beat would leave Link at the old position.
         let play = || {
@@ -2059,7 +2083,6 @@ fn mix_callback(
                 },
             )
         };
-        let period_ns = frame_count as u64 * 1_000_000_000 / u64::from(sample_rate.max(1));
         shared
             .link
             .tick(heard_ns, period_ns, play, crate::live_events::now_ns);

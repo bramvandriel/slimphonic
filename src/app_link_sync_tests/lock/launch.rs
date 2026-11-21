@@ -241,3 +241,111 @@ fn an_export_running_posts_no_launch() {
         progress.cancel();
     });
 }
+
+/// One block of the simulated clocks with no GUI frame after it: the callback runs, the
+/// window's frame is late.
+fn step_without_frame(sim: &mut Sim) {
+    let t = sim.ns_at(sim.blocks);
+    crate::live_events::TEST_NOW_NS.set(Some(t));
+    let want = (t / 1_000) as i64;
+    sim.r.fake.advance_us(want - sim.link_us);
+    sim.link_us = want;
+    assert!(sim.r.driver.pump(sim.frames));
+    sim.blocks += 1;
+    crate::live_events::TEST_NOW_NS.set(Some(sim.ns_at(sim.blocks)));
+    sim.r.app.ui_time += sim.frames as f64 / RATE;
+    let map = sim.r.app.played_map();
+    sim.audio().publish_map(map);
+}
+
+fn settles_on_the_session_s_bar(sim: &mut Sim, start: f32) {
+    wait_for_first_frame(sim);
+    let error = first_frame_error_frames(sim, start);
+    assert!(error.abs() <= 2.0, "{error} frames");
+    let worst = sim.worst_bar_error_ms(5.0);
+    assert!(worst < 1.0, "{worst} ms");
+    assert_eq!(sim.reanchors(), 0);
+}
+
+#[test]
+fn a_launch_whose_answer_is_read_after_its_instant_waits_for_the_next_bar() {
+    in_temp_settings(|| {
+        let mut sim = peer_sim(4, 4);
+        // The session's phase is 1.47 beats: a start at 1.6 is 40 ms away, less than the GUI gap.
+        press_play_at(&mut sim, 1.6);
+        for _ in 0..20 {
+            step_without_frame(&mut sim);
+        }
+        settles_on_the_session_s_bar(&mut sim, 1.6);
+    });
+}
+
+#[test]
+fn a_seek_while_a_launch_waits_launches_again_from_the_new_position() {
+    in_temp_settings(|| {
+        // Before the answer came, and with the start already held in the engine.
+        for steps in [0, 3] {
+            let mut sim = peer_sim(4, 4);
+            press_play_at(&mut sim, 0.0);
+            for _ in 0..steps {
+                sim.step();
+            }
+            sim.r.app.seek_transport(9.5);
+            while sim.audio().transport_stamps().play_starts == 0 {
+                assert!(sim.blocks < 4_000, "never started");
+                sim.step();
+            }
+            assert_eq!(sim.audio().transport_stamps().play_start_song_beat, 9.5);
+            let error = first_frame_error_frames(&sim, 9.5);
+            assert!(error.abs() <= 2.0, "{steps} steps: {error} frames");
+            assert!(sim.worst_bar_error_ms(5.0) < 1.0);
+            assert_eq!(sim.reanchors(), 0);
+        }
+    });
+}
+
+#[test]
+fn another_start_during_the_wait_cancels_the_launch_and_aligns_as_a_plain_start() {
+    in_temp_settings(|| {
+        let mut sim = peer_sim(4, 4);
+        press_play_at(&mut sim, 0.0);
+        sim.step();
+        sim.step();
+        let seq = sim.r.app.link.align_seq;
+        sim.r.app.begin_playing();
+        assert!(sim.r.app.link.launch.is_none());
+        assert_eq!(sim.r.app.link.align_seq, seq + 1, "an align was posted");
+        sim.run_secs(0.2);
+        assert_eq!(
+            sim.audio().transport_stamps().play_starts,
+            1,
+            "no hold remains"
+        );
+    });
+}
+
+#[test]
+fn a_tempo_change_during_the_wait_still_lands_on_the_bar() {
+    in_temp_settings(|| {
+        let mut sim = peer_sim(4, 4);
+        press_play_at(&mut sim, 4.0);
+        for _ in 0..4 {
+            sim.step();
+        }
+        assert!(sim.r.app.link.launch.is_some());
+        sim.r.fake.peer_sets_tempo(140.0);
+        settles_on_the_session_s_bar(&mut sim, 4.0);
+    });
+}
+
+#[test]
+fn the_launch_is_over_when_the_engine_reports_the_start_not_when_the_clock_says_so() {
+    in_temp_settings(|| {
+        let mut sim = peer_sim(4, 4);
+        sim.set_output_latency_ns(50_000_000);
+        sim.run_secs(0.1);
+        press_play_at(&mut sim, 0.0);
+        wait_for_first_frame(&mut sim);
+        assert!(sim.r.app.link.launch.is_none());
+    });
+}
