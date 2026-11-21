@@ -96,6 +96,10 @@ mod key_set;
 mod keyboard_chord_tests;
 mod ladspa;
 mod lane_owner;
+// No caller until the seam lands (plan unit U7).
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+mod link_sync;
 mod live_events;
 mod load_safety;
 mod lock;
