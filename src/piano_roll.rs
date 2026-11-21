@@ -52,6 +52,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("1", "Edit: a drag on empty space box-selects"),
             ("2", "Paint: a drag on empty space lays notes back to back, each with the length and velocity of the last clicked or edited note, on the row the drag began on; a note of that pitch in the way is skipped, never removed"),
             ("{paint_follow}", "Paint each new note on the row under the pointer"),
+            ("{paint_long}", "In Paint: a drag draws one note whose length follows the pointer"),
             ("3", "Cut: a click on a note splits it at the pointer (every selected note there, when it is selected); a right-click also deletes the shorter part; a drag up or down draws a line that splits every note it crosses (the right button drops each shorter part)"),
             ("{cut_repeat}", "In Cut: split the note on every grid line from the click to its end"),
         ],
@@ -1825,24 +1826,62 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     // Placed exactly as a click places a note, so a click and a drag agree.
                     let first_start = snap_place(view.x_to_beat(grid_rect, pos.x), snap_grid);
                     let row = y_to_note(pos.y);
-                    let mut paint = PaintDrag {
-                        first_start,
-                        length: *default_length,
-                        velocity: *default_velocity,
-                        row,
-                        visited: Vec::new(),
-                    };
-                    if paint.paint_to(first_start, row, clip_range, notes, next_note_id) {
+                    // The paint-long modifier, read here only: one note at the smallest length,
+                    // whose right edge the drag then resizes like any note's.
+                    let (long, snaps) = ui.input(|i| {
+                        let scheme = crate::controls::current();
+                        (
+                            scheme.paint_longs(&i.modifiers),
+                            scheme.snap(*snap_enabled, &i.modifiers),
+                        )
+                    });
+                    if long {
+                        let length =
+                            crate::span_edit::min_length_from(first_start, snap_grid, snaps);
+                        let id = place_note(
+                            notes,
+                            next_note_id,
+                            row,
+                            first_start,
+                            length,
+                            *default_velocity,
+                        );
                         apply_preview(
                             &[row],
-                            paint.velocity,
+                            *default_velocity,
                             sounding,
                             &mut preview_note_on,
                             &mut preview_note_off,
                         );
                         *release_at = now + PREVIEW_HOLD_SECS;
+                        let state = DragState::Resize {
+                            notes: vec![(id, first_start, length)],
+                            anchor_id: id,
+                            edge: ResizeEdge::Right,
+                        };
+                        ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(state)));
+                    } else {
+                        let mut paint = PaintDrag {
+                            first_start,
+                            length: *default_length,
+                            velocity: *default_velocity,
+                            row,
+                            visited: Vec::new(),
+                        };
+                        if paint.paint_to(first_start, row, clip_range, notes, next_note_id) {
+                            apply_preview(
+                                &[row],
+                                paint.velocity,
+                                sounding,
+                                &mut preview_note_on,
+                                &mut preview_note_off,
+                            );
+                            *release_at = now + PREVIEW_HOLD_SECS;
+                        }
+                        ui.memory_mut(|m| {
+                            m.data.insert_temp(drag_id, Some(DragState::Paint(paint)))
+                        });
                     }
-                    ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(DragState::Paint(paint))));
                 } else {
                     // Empty space: start a box-select instead of
                     // moving/resizing anything.

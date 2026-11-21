@@ -332,7 +332,9 @@ conversation, not ad hoc descriptions like "the left panel":
   (`edit_ops::paint_slots`). A slot a note of that pitch overlaps at all is skipped, never shortened
   or removed, and stays visited; dragging back removes nothing; no slot starts before beat 0 or past
   the grid's end. While the control scheme's paint-follow modifier is held (Shift by default), each
-  new slot lands on the row under the pointer and rings. The whole drag is one undo step and drops
+  new slot lands on the row under the pointer and rings. With the paint-long modifier held at the press
+  (Ctrl by default), the drag instead places one note, one grid step long, and resizes its right edge
+  like any note's (snapped, never shorter than one step). The whole drag is one undo step and drops
   the selection, even when there is one. A click on empty space (or a drag too short to be a box)
   in either mode only clears the selection when there is one, with no undo step, so the note
   takes a second click; with nothing selected, or with the selection modifier held, it places one

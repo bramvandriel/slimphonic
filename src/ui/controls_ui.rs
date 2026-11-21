@@ -221,6 +221,16 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
             modifier_row(
                 ui,
                 scheme,
+                PAINT_LONG_LABEL,
+                "Held at the press in Paint mode: the drag sets one note's length instead of \
+                 painting a row of notes",
+                option_width,
+                |s| s.paint_long(),
+                |s, m| s.set_paint_long(m),
+            );
+            modifier_row(
+                ui,
+                scheme,
                 CUT_REPEAT_LABEL,
                 "In the piano roll's Cut mode: hold it on a click and the note is cut on every \
                  grid line from the click to its end. Never the precision modifier: picking \
@@ -265,6 +275,9 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
 
 /// The paint-follow row's label.
 const PAINT_FOLLOW_LABEL: &str = "Paint follow modifier (piano roll)";
+
+/// The paint-long row's label.
+const PAINT_LONG_LABEL: &str = "Paint one long note (piano roll)";
 
 /// The cut-repeat row's label.
 const CUT_REPEAT_LABEL: &str = "Cut repeat modifier (piano roll)";
@@ -420,6 +433,8 @@ mod tests {
             "Selection modifier (add or remove one item)",
             "Precision modifier (bypass snap, fine knobs)",
             PAINT_FOLLOW_LABEL,
+            PAINT_LONG_LABEL,
+            CUT_REPEAT_LABEL,
         ];
         let ys: Vec<f32> = labels
             .iter()
@@ -512,14 +527,14 @@ mod tests {
     fn shift_click_rename_is_inactive_while_shift_selects() {
         let ctx = crate::fonts::context();
         let mut scheme = Controls::default();
-        // The five Shift pills: copy, select, precision, paint follow, cut repeat; the select
+        // The six Shift pills: copy, select, precision, paint follow, paint long, cut repeat; the select
         // row is the second modifier row.
         let shifts: Vec<egui::Pos2> = frame(&ctx, &mut scheme, Vec::new())
             .into_iter()
             .filter(|(t, _)| t == "Shift")
             .map(|(_, p)| p)
             .collect();
-        assert_eq!(shifts.len(), 5, "one Shift pill per modifier row");
+        assert_eq!(shifts.len(), 6, "one Shift pill per modifier row");
         let pos = shifts[1] + egui::vec2(4.0, 4.0);
         let button = |pressed| egui::Event::PointerButton {
             pos,
@@ -651,7 +666,7 @@ mod tests {
         });
     }
 
-    /// Where the desktop reserves Alt all five Alt pills are inert and say
+    /// Where the desktop reserves Alt all six Alt pills are inert and say
     /// why; ticking the checkbox makes them active.
     #[test]
     fn every_alt_pill_is_inactive_while_alt_is_reserved() {
@@ -668,7 +683,7 @@ mod tests {
                 .collect()
         };
         let positions = alts(&ctx, &mut scheme);
-        assert_eq!(positions.len(), 5);
+        assert_eq!(positions.len(), 6);
         for alt in positions.iter() {
             let pos = *alt + egui::vec2(4.0, 4.0);
             // One move, then rest: a move every frame never lets the hover delay pass, and the
@@ -714,6 +729,7 @@ mod tests {
                 scheme.select(),
                 scheme.precision(),
                 scheme.paint_follow(),
+                scheme.paint_long(),
                 scheme.cut_repeat(),
             ][row];
             assert_eq!(got, Modifier::Alt, "row {row} active once ticked");

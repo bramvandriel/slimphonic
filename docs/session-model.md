@@ -1483,7 +1483,7 @@ Ctrl+R rename in every scheme, as does an item's menu) and *double-click a note*
 `list_click` so both clicks hit the same note, and only a note that existed before
 the first press) and the *paint follow* modifier (Shift in every preset; held during a piano
 roll Paint drag, each new note lands on the pointer's row instead of the row the drag began
-on, `paint_follows`, read every frame) and the *cut repeat* modifier (Alt in every preset, held on a
+on, `paint_follows`, read every frame), the *paint long* modifier (Ctrl in every preset but Cubase, where it is the first free key; read at a Paint press only, the drag then resizes one new note, `paint_longs`; never the precision modifier, picking its key swaps, and it avoids the paint-follow key while a third key is free) and the *cut repeat* modifier (Alt in every preset, held on a
 piano roll Cut click to cut on every grid line to the note's end, `cut_repeats`; never the
 precision modifier: picking its key swaps the two, and where Alt is reserved or precision is Alt it
 falls to the first of Ctrl, Shift precision leaves free, Ctrl in the default scheme on Linux; a cut's
@@ -1492,8 +1492,8 @@ habits of Slimphonic (the default: Shift, Ctrl, Ctrl, delete, Shift+click),
 Ableton, FL Studio, Bitwig and Cubase; any edited row is Custom. The setters
 keep the rules: precision and copy differ (picking a taken key swaps), Shift
 never both renames and toggles (Shift+click rename gives way to double-click
-while Shift selects), and on Linux Alt stays off all five
-modifier rows (precision, copy, select, paint follow, cut repeat; a preset's Alt precision gets the
+while Shift selects), and on Linux Alt stays off all six
+modifier rows (precision, copy, select, paint follow, paint long, cut repeat; a preset's Alt precision gets the
 permutation substitute) until the user ticks "Alt with the mouse works on this
 desktop", because the desktop's window-move grab eats Alt+press. The
 precision modifier also picks the fine nudge: Left/Right move selected

@@ -2,8 +2,8 @@
 //! bypasses snap, which one copies on a drag, which one adds to the
 //! selection, what a right-click on a placed item does, and how a name is
 //! renamed with the mouse, whether a double-click deletes a note, which modifier lets a
-//! piano roll paint drag follow the pointer's row and which one repeats a piano roll cut on
-//! the grid. Eight choices; everything else a pane needs is a
+//! piano roll paint drag follow the pointer's row, which one makes a paint drag one long note
+//! and which one repeats a piano roll cut on the grid. Nine choices; everything else a pane needs is a
 //! query on them (`snap`, `copy_drag`, `click_mods`, `rmb_on_item`, ...), so
 //! no call site reads `modifiers.alt` itself and a preset changes every
 //! gesture at once. Read everywhere through [`current`], the way the theme's
@@ -12,7 +12,7 @@
 //! The model keeps itself valid: the precision and copy modifiers both act
 //! during a drag, so they differ; Shift+click can rename or toggle a
 //! selection, never both; the cut-repeat modifier is never the precision one, which unsnaps
-//! the same cut; on Linux the desktop reserves Alt with the mouse,
+//! the same cut, nor is the paint-long one, which acts in the same drag; on Linux the desktop reserves Alt with the mouse,
 //! so Alt is not offered for any role (precision, copy, select) until the
 //! user says it works here. A setter that would break a rule repairs the
 //! other side instead of refusing, so a dialog never shows an invalid state.
@@ -196,10 +196,11 @@ pub(crate) enum Intention {
     ValueDrag,
     NoteDoubleClick,
     PaintFollow,
+    PaintLong,
     CutRepeat,
 }
 
-/// The eight choices. Always valid: see the module doc for the rules the
+/// The nine choices. Always valid: see the module doc for the rules the
 /// setters keep.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Controls {
@@ -215,6 +216,9 @@ pub(crate) struct Controls {
     /// Held on a piano roll Cut click, the note is cut on every grid line from the click to its
     /// end. Never the precision modifier.
     cut_repeat: Modifier,
+    /// Held at a piano roll Paint press, the drag sets one note's length instead of painting a
+    /// row of notes. Never the precision modifier, which acts during that drag.
+    paint_long: Modifier,
     /// The user confirmed Alt+mouse reaches the app (the desktop's
     /// window-move binding was changed); only read on Linux.
     alt_mouse_ok: bool,
@@ -311,6 +315,8 @@ impl Controls {
             paint_follow: Modifier::Shift,
             // Alt in every column, where the desktop lets Alt through (`repair`).
             cut_repeat: Modifier::Alt,
+            // Ctrl in every column; `repair` moves it off the precision key (Cubase).
+            paint_long: Modifier::Ctrl,
             alt_mouse_ok: false,
             picked: preset,
         }
@@ -376,6 +382,9 @@ impl Controls {
     }
     pub(crate) fn cut_repeat(&self) -> Modifier {
         self.cut_repeat
+    }
+    pub(crate) fn paint_long(&self) -> Modifier {
+        self.paint_long
     }
     pub(crate) fn alt_mouse_ok(&self) -> bool {
         self.alt_mouse_ok
@@ -459,7 +468,30 @@ impl Controls {
         if !self.press_modifier_available(m) {
             return;
         }
-        self.edited(|c| c.paint_follow = m);
+        self.edited(|c| {
+            if c.paint_long == m {
+                c.paint_long = c.paint_follow;
+            }
+            c.paint_follow = m;
+            c.repair();
+        });
+    }
+
+    /// The Paint-one-long-note modifier. Picking the precision or paint-follow key swaps.
+    pub(crate) fn set_paint_long(&mut self, m: Modifier) {
+        if !self.press_modifier_available(m) {
+            return;
+        }
+        self.edited(|c| {
+            if c.precision == m {
+                c.precision = c.paint_long;
+            }
+            if c.paint_follow == m {
+                c.paint_follow = c.paint_long;
+            }
+            c.paint_long = m;
+            c.repair();
+        });
     }
 
     /// The cut-repeat modifier. Picking the precision modifier's key swaps the two.
@@ -510,6 +542,7 @@ impl Controls {
         NoteDoubleClick,
         Modifier,
         Modifier,
+        Modifier,
     ) {
         (
             self.precision,
@@ -520,6 +553,7 @@ impl Controls {
             self.note_double_click,
             self.paint_follow,
             self.cut_repeat,
+            self.paint_long,
         )
     }
 
@@ -550,9 +584,21 @@ impl Controls {
         }
         // After the Alt rule, so a reserved Alt lands on the first key precision leaves free.
         if self.cut_repeat == self.precision || !self.press_modifier_available(self.cut_repeat) {
-            self.cut_repeat = [Modifier::Alt, Modifier::Ctrl, Modifier::Shift]
-                .into_iter()
-                .find(|m| *m != self.precision && self.press_modifier_available(*m))
+            self.cut_repeat = self
+                .spare_key(
+                    [Modifier::Alt, Modifier::Ctrl, Modifier::Shift],
+                    &[self.precision],
+                )
+                .unwrap_or(Modifier::Ctrl);
+        }
+        // Not paint follow's key either while one is free; a scheme with no third key (Cubase
+        // without Alt) shares it, which costs nothing: paint follow only acts in a plain paint.
+        let taken = [self.precision, self.paint_follow];
+        if taken.contains(&self.paint_long) || !self.press_modifier_available(self.paint_long) {
+            let order = [Modifier::Ctrl, Modifier::Alt, Modifier::Shift];
+            self.paint_long = self
+                .spare_key(order, &taken)
+                .or_else(|| self.spare_key(order, &[self.precision]))
                 .unwrap_or(Modifier::Ctrl);
         }
         if self.copy == self.precision {
@@ -566,6 +612,13 @@ impl Controls {
         if self.rename == RenameGesture::ShiftClick && !self.rename_shift_click_available() {
             self.rename = RenameGesture::DoubleClick;
         }
+    }
+
+    /// The first of `order` that is available and not in `taken`.
+    fn spare_key(&self, order: [Modifier; 3], taken: &[Modifier]) -> Option<Modifier> {
+        order
+            .into_iter()
+            .find(|m| !taken.contains(m) && self.press_modifier_available(*m))
     }
 
     // ---- queries: the only thing a pane or widget asks ----
@@ -705,6 +758,11 @@ impl Controls {
         self.paint_follow.held(mods)
     }
 
+    /// A piano roll Paint press draws one note whose length the drag sets.
+    pub(crate) fn paint_longs(&self, mods: &egui::Modifiers) -> bool {
+        self.paint_long.held(mods)
+    }
+
     /// A piano roll Cut click cuts on every grid line to the note's end.
     pub(crate) fn cut_repeats(&self, mods: &egui::Modifiers) -> bool {
         self.cut_repeat.held(mods)
@@ -772,6 +830,7 @@ impl Controls {
             Intention::PaintFollow => {
                 format!("hold {} while painting", self.paint_follow.label())
             }
+            Intention::PaintLong => format!("hold {} at the press", self.paint_long.label()),
             Intention::CutRepeat => format!("{}+click", self.cut_repeat.label()),
             Intention::Eraser => match self.rmb {
                 RmbAction::Delete => "right-drag".to_string(),
@@ -801,6 +860,7 @@ pub(crate) fn shortcut_keys(keys: &str) -> String {
         ),
         "{menu}" => capitalized(&scheme.describe(Intention::ItemMenu)),
         "{paint_follow}" => capitalized(&scheme.describe(Intention::PaintFollow)),
+        "{paint_long}" => capitalized(&scheme.describe(Intention::PaintLong)),
         "{cut_repeat}" => capitalized(&scheme.describe(Intention::CutRepeat)),
         "{fine_nudge}" => format!("{} + Left / Right", scheme.precision().label()),
         other => other.to_string(),
@@ -830,6 +890,7 @@ static CURRENT: RwLock<Controls> = RwLock::new(Controls {
     } else {
         Modifier::Alt
     },
+    paint_long: Modifier::Ctrl,
     alt_mouse_ok: false,
     picked: Preset::Slimphonic,
 });
@@ -912,6 +973,9 @@ pub(crate) struct ControlsSetting {
     /// Absent in a file from before the row existed: the saved preset's own value then.
     #[serde(default)]
     pub cut_repeat: Option<String>,
+    /// Absent in a file from before the row existed: the saved preset's own value then.
+    #[serde(default)]
+    pub paint_long: Option<String>,
     #[serde(default)]
     pub alt_mouse_ok: bool,
 }
@@ -928,6 +992,7 @@ impl Controls {
             note_double_click: Some(self.note_double_click.id().to_string()),
             paint_follow: Some(self.paint_follow.id().to_string()),
             cut_repeat: Some(self.cut_repeat.id().to_string()),
+            paint_long: Some(self.paint_long.id().to_string()),
             alt_mouse_ok: self.alt_mouse_ok,
         }
     }
@@ -958,6 +1023,11 @@ impl Controls {
                 "controls.cut_repeat",
                 s.cut_repeat.as_deref(),
                 Controls::preset_unrepaired(picked).cut_repeat,
+            ),
+            paint_long: stored_choice(
+                "controls.paint_long",
+                s.paint_long.as_deref(),
+                Controls::preset_unrepaired(picked).paint_long,
             ),
             alt_mouse_ok: s.alt_mouse_ok,
             picked,
@@ -1001,12 +1071,16 @@ mod tests {
                 || c.copy == Modifier::Alt
                 || c.select == Modifier::Alt
                 || c.paint_follow == Modifier::Alt
-                || c.cut_repeat == Modifier::Alt)
+                || c.cut_repeat == Modifier::Alt
+                || c.paint_long == Modifier::Alt)
         {
             return Err("Alt offered for a role on a reserving desktop".to_string());
         }
         if c.cut_repeat == c.precision {
             return Err(format!("precision and cut repeat share {:?}", c.precision));
+        }
+        if c.paint_long == c.precision {
+            return Err(format!("precision and paint long share {:?}", c.precision));
         }
         Ok(())
     }
@@ -1398,6 +1472,7 @@ mod tests {
             note_double_click: None,
             paint_follow: Some("nope".into()),
             cut_repeat: Some("ctrl".into()),
+            paint_long: None,
             alt_mouse_ok: false,
         };
         let c = Controls::from_setting(&bad);
@@ -1498,6 +1573,69 @@ mod tests {
             "rmb":"delete","rename":"shift-click"}"#;
         let parsed: ControlsSetting = serde_json::from_str(json).unwrap();
         assert_eq!(Controls::from_setting(&parsed), Controls::default());
+    }
+
+    #[test]
+    fn paint_long_is_ctrl_except_where_ctrl_is_precision_and_never_the_precision_key() {
+        for alt_ok in [false, true] {
+            for p in Preset::NAMED {
+                let c = Controls::preset_with(p, alt_ok);
+                valid(&c).unwrap();
+                if c.precision() == Modifier::Ctrl {
+                    assert_ne!(c.paint_long(), Modifier::Ctrl, "{p:?}");
+                    assert_eq!(c.paint_long() == Modifier::Alt, alt_ok, "{p:?} {alt_ok}");
+                } else {
+                    assert_eq!(c.paint_long(), Modifier::Ctrl, "{p:?}");
+                    assert_ne!(c.paint_long(), c.paint_follow(), "{p:?}");
+                }
+            }
+        }
+        let c = Controls::preset_with(Preset::Cubase, true);
+        assert_eq!(
+            (c.precision(), c.paint_follow(), c.paint_long()),
+            (Modifier::Ctrl, Modifier::Shift, Modifier::Alt)
+        );
+    }
+
+    #[test]
+    fn picking_the_precision_or_paint_follow_key_for_paint_long_swaps() {
+        let mut c = Controls::default();
+        assert!(c.paint_longs(&holding(Modifier::Ctrl)));
+        assert_eq!(c.describe(Intention::PaintLong), "hold Ctrl at the press");
+        c.set_paint_long(Modifier::Shift);
+        assert_eq!(
+            (c.paint_long(), c.precision(), c.paint_follow()),
+            (Modifier::Shift, Modifier::Ctrl, Modifier::Ctrl)
+        );
+        valid(&c).unwrap();
+        assert_eq!(c.preset_of(), Preset::Custom, "a hand edit");
+        // The paint-follow row gives it the same swap.
+        let mut c = Controls::preset_with(Preset::Slimphonic, true);
+        c.set_paint_follow(Modifier::Ctrl);
+        assert_eq!(
+            (c.paint_follow(), c.paint_long()),
+            (Modifier::Ctrl, Modifier::Alt),
+            "the old paint-follow key is precision's, so it moves on to a free one"
+        );
+        valid(&c).unwrap();
+    }
+
+    #[test]
+    fn paint_long_round_trips_and_a_bad_stored_value_repairs_to_the_default() {
+        let mut c = Controls::preset_with(Preset::Slimphonic, true);
+        c.set_paint_long(Modifier::Alt);
+        assert_eq!(Controls::from_setting(&c.to_setting()), c);
+        let mut stored = Controls::default().to_setting();
+        stored.paint_long = Some("nope".into());
+        assert_eq!(Controls::from_setting(&stored), Controls::default());
+        stored.paint_long = Some("shift".into());
+        let repaired = Controls::from_setting(&stored);
+        assert_ne!(
+            repaired.paint_long(),
+            repaired.precision(),
+            "the precision key"
+        );
+        valid(&repaired).unwrap();
     }
 
     #[test]

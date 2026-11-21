@@ -691,3 +691,105 @@ fn a_paint_drag_held_still_writes_nothing_after_the_first_note() {
     }
     assert_eq!(clip.notes.generation(), generation);
 }
+
+/// Modifiers holding the paint-long key of the scheme in force.
+fn holding_paint_long() -> egui::Modifiers {
+    let m = crate::controls::current().paint_long();
+    egui::Modifiers {
+        shift: m == crate::controls::Modifier::Shift,
+        ctrl: m == crate::controls::Modifier::Ctrl,
+        command: m == crate::controls::Modifier::Ctrl,
+        alt: m == crate::controls::Modifier::Alt,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn with_the_paint_long_modifier_a_paint_drag_draws_one_note_that_follows_the_pointer() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let step = 1.0 / clip.grid_division as f32;
+    h.modifiers = holding_paint_long();
+    let path = [
+        at(&h, &clip, 2.05, 66),
+        at(&h, &clip, 2.6, 67),
+        at(&h, &clip, 3.6, 69),
+    ];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(clip.notes.len(), 2, "the old note and one new one");
+    let long = row(&clip, 66);
+    assert_eq!(long.len(), 1, "on the pressed row");
+    let (start, length, velocity) = long[0];
+    assert_eq!((start, velocity), (2.0, 70));
+    let end = start + length;
+    assert!(
+        (end - 3.6).abs() <= step && ((end / step).round() * step - end).abs() < 1e-4,
+        "the end follows the pointer, snapped: {end}"
+    );
+}
+
+#[test]
+fn a_paint_long_drag_pulled_back_left_keeps_the_smallest_length() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let step = 1.0 / clip.grid_division as f32;
+    h.modifiers = holding_paint_long();
+    let path = [at(&h, &clip, 2.05, 66), at(&h, &clip, 1.0, 66)];
+    drag_through(&mut h, &mut clip, &path);
+    assert_eq!(row(&clip, 66), vec![(2.0, step, 70)]);
+}
+
+#[test]
+fn a_paint_long_drag_is_one_undo_step_and_the_length_becomes_the_default() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let before = Vec::clone(&clip.notes);
+    h.modifiers = holding_paint_long();
+    let path = [at(&h, &clip, 2.05, 66), at(&h, &clip, 3.0, 66)];
+    drag_through(&mut h, &mut clip, &path);
+    let length = row(&clip, 66)[0].1;
+    h.modifiers = egui::Modifiers::NONE;
+    let p = at(&h, &clip, 5.05, 60);
+    click(&mut h, &mut clip, p);
+    assert_eq!(
+        row(&clip, 60)[0].1,
+        length,
+        "the next placed note copies it"
+    );
+    clip.step_history(UndoStep::Undo);
+    clip.step_history(UndoStep::Undo);
+    assert_eq!(*clip.notes, before);
+    assert!(!clip.history.can_undo(), "one step for the long note");
+}
+
+#[test]
+fn releasing_the_paint_long_modifier_mid_drag_still_gives_one_note() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    h.modifiers = holding_paint_long();
+    let (first, mid, last) = (
+        at(&h, &clip, 2.05, 66),
+        at(&h, &clip, 2.6, 66),
+        at(&h, &clip, 3.6, 66),
+    );
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(first), button(true, first)],
+    );
+    h.frame(&mut clip, vec![egui::Event::PointerMoved(mid)]);
+    h.modifiers = egui::Modifiers::NONE;
+    h.frame(&mut clip, vec![egui::Event::PointerMoved(last)]);
+    h.frame(&mut clip, vec![button(false, last)]);
+    assert_eq!(row(&clip, 66).len(), 1);
+}
+
+#[test]
+fn a_paint_long_drag_that_barely_moves_leaves_one_note_of_one_grid_step() {
+    let mut h = Harness::new();
+    let mut clip = painting(&mut h);
+    let step = 1.0 / clip.grid_division as f32;
+    h.modifiers = holding_paint_long();
+    let first = at(&h, &clip, 2.05, 66);
+    press_move_release(&mut h, &mut clip, first, first + egui::vec2(0.0, 40.0));
+    assert_eq!(row(&clip, 66), vec![(2.0, step, 70)]);
+}
