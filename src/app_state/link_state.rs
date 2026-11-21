@@ -26,6 +26,21 @@ pub(crate) struct LinkState {
     /// An align was just sent: the first comparison with peers wraps to half a quantum, so our
     /// bars land on the session's with one re-anchor.
     pub(crate) wide_next: bool,
+    /// A quantized launch Play has asked for and the song has not yet started on.
+    pub(crate) launch: Option<Launch>,
+}
+
+/// Play with peers: the song waits for the session's bar (`SlimphonicApp::start_link_launch`).
+#[derive(Clone, Copy)]
+pub(crate) struct Launch {
+    /// The `request_launch` number the answering reading carries.
+    pub(crate) seq: u64,
+    /// The start position, the beat Link is asked to put on its timeline.
+    pub(crate) beat: f32,
+    /// `now_ns` when Play was pressed.
+    pub(crate) posted_ns: u64,
+    /// Our clock's instant of the first frame, once the reading arrived.
+    pub(crate) at_ns: Option<u64>,
 }
 
 /// A Link beat and the beats we had played at the same heard instant: their differences from
@@ -52,6 +67,23 @@ impl LinkState {
             align_seq: 0,
             refs: None,
             wide_next: false,
+            launch: None,
         }
+    }
+
+    /// How far the wait for a launch has come, 0 to 1 (0 until the instant is known); `None`
+    /// when no launch waits. The Play button's face fills with it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the Play button draws it (next unit)")
+    )]
+    pub(crate) fn launch_progress(&self, now_ns: u64) -> Option<f32> {
+        let launch = self.launch?;
+        let Some(at_ns) = launch.at_ns else {
+            return Some(0.0);
+        };
+        let span = at_ns.saturating_sub(launch.posted_ns).max(1) as f64;
+        let done = now_ns.saturating_sub(launch.posted_ns) as f64;
+        Some((done / span).clamp(0.0, 1.0) as f32)
     }
 }

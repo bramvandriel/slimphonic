@@ -167,6 +167,9 @@ impl SlimphonicApp {
                 self.select_all_clips();
             }
         }
+        if plain && pressed(egui::Key::Escape) && self.link.launch.is_some() {
+            self.cancel_link_launch();
+        }
         if plain && pressed(egui::Key::Escape) && self.dragging.is_none() {
             self.clip_selection.clear();
         }

@@ -5,6 +5,8 @@
 use super::{in_temp_settings, rig, Rig};
 use crate::midi_sync::phase_lock::wrap_phase;
 
+mod launch;
+
 const RATE: f64 = 48_000.0;
 
 /// A rig whose callback, session and GUI share one simulated clock.

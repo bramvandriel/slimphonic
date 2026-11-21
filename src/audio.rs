@@ -122,6 +122,10 @@ const NO_ANCHOR: u64 = u64::MAX;
 /// seek lands on its position as a plain one does.
 const MAX_ANCHOR_AGE_NS: i64 = 2_000_000_000;
 
+/// An anchored start further ahead than this is not waited for: a Link launch waits up to a bar
+/// of the session's quantum, which at a slow tempo is many seconds.
+const MAX_ANCHOR_AHEAD_NS: i64 = 120_000_000_000;
+
 /// What `AudioEngine::reconnect_outputs` did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reconnected {
@@ -2055,7 +2059,10 @@ fn mix_callback(
                 },
             )
         };
-        shared.link.tick(heard_ns, play, crate::live_events::now_ns);
+        let period_ns = frame_count as u64 * 1_000_000_000 / u64::from(sample_rate.max(1));
+        shared
+            .link
+            .tick(heard_ns, period_ns, play, crate::live_events::now_ns);
     }
     scratch.clock_out.process_block(
         shared.midi_clock_out_enabled.load(Ordering::Relaxed) && !rendering,

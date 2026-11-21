@@ -24,6 +24,7 @@ fn go(audio: &LinkAudio, latency_us: i64, step: u64) -> bool {
 fn go_playing(audio: &LinkAudio, latency_us: i64, step: u64, play: Option<BlockPlay>) -> bool {
     audio.tick(
         (1_000_000 + step) + (latency_us * 1_000) as u64,
+        0,
         || play,
         clock(step),
     )
@@ -251,7 +252,7 @@ fn a_tick_allocates_nothing() {
         if i % 100 == 0 {
             audio.request_tempo(100.0 + f64::from(i));
         }
-        assert!(audio.tick(10_000_000_000, || None, &mut now));
+        assert!(audio.tick(10_000_000_000, 0, || None, &mut now));
     }
     let after = (
         alloc_counter::thread_alloc_count(),
@@ -337,6 +338,7 @@ fn the_whole_tick_runs_inside_the_owner_claim() {
     let free_reads = std::cell::RefCell::new(Vec::new());
     let mut t = 5_000_000;
     let reads = audio.tick(
+        0,
         0,
         || None,
         || {
@@ -456,11 +458,11 @@ fn the_request_latency_is_what_is_left_of_the_heard_time_after_the_time_spent() 
     let fake = FakeLink::new(120.0);
     let audio = installed(&fake);
     // Heard 10 ms after the first clock read (1_001_000 ns): at_us - link_now_us is 10 ms.
-    assert!(audio.tick(1_001_000 + 10_000_000, || None, clock(1_000)));
+    assert!(audio.tick(1_001_000 + 10_000_000, 0, || None, clock(1_000)));
     let stamp = audio.reading().unwrap().stamp;
     assert_eq!(stamp.at_us - stamp.link_now_us, 10_000);
     // The same heard instant read 4 ms later leaves 6 ms.
-    assert!(audio.tick(1_001_000 + 10_000_000, || None, {
+    assert!(audio.tick(1_001_000 + 10_000_000, 0, || None, {
         let mut t = 1_001_000 + 4_000_000 - 1_000;
         move || {
             t += 1_000;
@@ -572,6 +574,7 @@ fn the_block_is_asked_only_when_an_align_is_taken_and_after_the_flag() {
     let tick = |audio: &LinkAudio| {
         audio.tick(
             1_001_000,
+            0,
             || {
                 asked.set(asked.get() + 1);
                 Some(BlockPlay {
@@ -645,5 +648,68 @@ fn an_align_posted_mid_tick_is_published_under_the_newer_number_and_applied_agai
     assert_ne!(
         a, b,
         "one number, two pairs: the reader must compare the pair"
+    );
+}
+
+/// One tick of a block that does not play, with a callback period of 5 ms.
+fn go_stopped_with_period(audio: &LinkAudio) -> bool {
+    audio.tick(1_001_000, 5_000_000, || None, clock(1_000))
+}
+
+#[test]
+fn a_launch_is_applied_once_by_a_block_that_does_not_play_under_its_number_and_margin() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    let seq = audio.request_launch(7.5);
+    assert!(go_stopped_with_period(&audio));
+    let reading = audio.reading().unwrap();
+    assert_eq!(reading.align.seq, seq);
+    assert_eq!(reading.align.link_beat, 7.5);
+    assert_eq!(reading.align.beats_played, 0.0);
+    // Evaluated two periods and 20 ms after the block is heard.
+    assert_eq!(reading.stamp.at_us - reading.stamp.link_now_us, 30_000);
+    go_stopped_with_period(&audio);
+    assert_eq!(fake.ticks().1, 1, "one tick carried the launch");
+    assert_eq!(audio.reading().unwrap().align, reading.align);
+}
+
+#[test]
+fn a_launch_and_a_tempo_request_in_one_tick_both_go_out() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    audio.request_tempo(90.0);
+    let seq = audio.request_launch(3.0);
+    go_stopped_with_period(&audio);
+    let reading = audio.reading().unwrap();
+    assert_eq!(reading.stamp.tempo_bpm, 90.0);
+    assert_eq!(reading.align.seq, seq);
+    assert_eq!(fake.ticks().1, 1);
+}
+
+#[test]
+fn a_launch_overtaken_by_a_plain_align_leaves_the_newer_one_in_force() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    audio.request_launch(7.5);
+    let seq = audio.request_align();
+    go_stopped_with_period(&audio);
+    assert_eq!(
+        audio.reading().unwrap().align.seq,
+        0,
+        "the align waits for a playing block"
+    );
+    go_playing(
+        &audio,
+        0,
+        1_000,
+        Some(BlockPlay {
+            song_beat: 2.0,
+            beats_played: 0.5,
+        }),
+    );
+    let align = audio.reading().unwrap().align;
+    assert_eq!(
+        (align.seq, align.link_beat, align.beats_played),
+        (seq, 2.0, 0.5)
     );
 }

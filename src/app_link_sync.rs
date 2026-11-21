@@ -4,7 +4,7 @@
 
 use eframe::egui;
 
-use crate::app_state::AlignRefs;
+use crate::app_state::{AlignRefs, Launch};
 use crate::link_sync::LinkReading;
 use crate::midi_sync::{phase_lock, SyncChoice, SyncMode};
 use crate::SlimphonicApp;
@@ -73,6 +73,7 @@ impl SlimphonicApp {
     fn disable_link(&mut self) {
         self.link.on = false;
         self.link.refs = None;
+        self.link.launch = None;
         self.release_phase_lock();
         self.tempo_row.external_bpm = None;
         if let Some(audio) = &self.audio {
@@ -108,6 +109,7 @@ impl SlimphonicApp {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(REPAINT_SECS));
         // An export holds the app: its pass is not announced to peers and the tempo stays put.
         if audio.is_rendering() {
+            self.link.launch = None;
             self.release_phase_lock();
             return;
         }
@@ -131,6 +133,9 @@ impl SlimphonicApp {
             eprintln!("[link] {dropped} stamps dropped (clock reads too far apart)");
             self.link.logged_dropped = dropped;
             self.link.logged_at = self.ui_time;
+        }
+        if let Some(reading) = &reading {
+            self.poll_link_launch(reading);
         }
         if !self.playing {
             self.release_phase_lock();
@@ -207,17 +212,99 @@ impl SlimphonicApp {
         self.link.wide_next = true;
     }
 
-    /// The playhead was moved: alone Link follows it; with peers the session's bars stay and
-    /// the lock compares phase within a beat, so a whole-beat move is no error.
+    /// The playhead was moved: alone Link follows it (an align); with peers the session's bars
+    /// stay (`link_seek_target` kept the phase).
     pub(crate) fn link_align_after_seek(&mut self) {
-        let alone = !self
-            .audio
-            .as_ref()
-            .and_then(|a| a.link().reading())
-            .is_some_and(|r| r.stamp.num_peers > 0);
-        if self.playing && alone {
+        if self.playing && !self.link_has_peers() {
             self.send_link_align();
         }
+    }
+
+    fn link_has_peers(&self) -> bool {
+        self.audio
+            .as_ref()
+            .and_then(|a| a.link().reading())
+            .is_some_and(|r| r.stamp.num_peers > 0)
+    }
+
+    /// Where a seek to `beat` lands: while the song plays beside peers, in the same place of
+    /// the bar the playhead is in now (fractions kept), so the session's bars stay ours.
+    pub(crate) fn link_seek_target(&self, beat: f32) -> f32 {
+        let (Some(audio), true) = (&self.audio, self.playing && self.link_has_peers()) else {
+            return beat;
+        };
+        let quantum = self.time_sig().quarters_per_bar();
+        let bar_start = (f64::from(beat) / quantum).floor() * quantum;
+        (bar_start + f64::from(audio.playhead_beats()).rem_euclid(quantum)) as f32
+    }
+
+    /// Play with peers: asks Link for a launch of the song at the playhead; the song starts when
+    /// the reading with its answer arrives (`poll_link_launch`). False when the play is not one
+    /// to launch (Link off, alone, an export running): the caller starts as usual.
+    pub(crate) fn start_link_launch(&mut self) -> bool {
+        let Some(audio) = self
+            .audio
+            .as_ref()
+            .filter(|a| self.link.on && !a.is_rendering() && self.link_has_peers())
+        else {
+            return false;
+        };
+        let beat = audio.playhead_beats();
+        self.link.launch = Some(Launch {
+            seq: audio.link().request_launch(f64::from(beat)),
+            beat,
+            posted_ns: crate::live_events::now_ns(),
+            at_ns: None,
+        });
+        true
+    }
+
+    /// Escape or a second Play while a launch waits: a plain Stop, nothing plays.
+    pub(crate) fn cancel_link_launch(&mut self) {
+        if let Some(launch) = self.link.launch {
+            self.stop_transport_at(launch.beat);
+        }
+    }
+
+    /// A launch's lifecycle, once a frame: the reading that answers it gives the instant Link's
+    /// beat is the start position, on our clock, and the song starts anchored there; the lock
+    /// then holds it from the first frame (the refs are the start's own pair, no re-anchor).
+    fn poll_link_launch(&mut self, reading: &LinkReading) {
+        let Some(launch) = self.link.launch else {
+            return;
+        };
+        if let Some(at_ns) = launch.at_ns {
+            if crate::live_events::now_ns() >= at_ns {
+                self.link.launch = None;
+            }
+            return;
+        }
+        let align = reading.align;
+        if align.seq > launch.seq {
+            // A newer align replaced it: it never reaches Link.
+            self.link.launch = None;
+            return;
+        }
+        if align.seq != launch.seq || align.link_beat != f64::from(launch.beat) {
+            return;
+        }
+        // Link's microseconds from the beat it reads at `at_us` to the start position, on its
+        // clock, then across to ours through the pair read together (`link_now_us`, `our_ns`).
+        let s = reading.stamp;
+        // not song time: Link's beat clock, its tempo in beats per minute over microseconds
+        let wait_us = (f64::from(launch.beat) - s.beat) * 60e6 / s.tempo_bpm;
+        let launch_link_us = s.at_us as f64 + wait_us;
+        let at_ns = (reading.our_ns as f64 + (launch_link_us - s.link_now_us as f64) * 1e3) as u64;
+        self.link.launch = Some(Launch {
+            at_ns: Some(at_ns),
+            ..launch
+        });
+        self.link.align_seq = launch.seq;
+        self.link.wide_next = false;
+        if let Some(audio) = &self.audio {
+            audio.set_playing(true);
+        }
+        self.start_transport_now(Some(launch.beat), at_ns);
     }
 
     /// The one write of the user's own tempo (field, Tap, undo and redo): the project's tempo,
@@ -230,12 +317,7 @@ impl SlimphonicApp {
     /// A loaded or blank project's tempo: with peers the session's stays and the project's sits
     /// underneath; alone the session takes it.
     pub(crate) fn offer_project_tempo_to_link(&mut self) {
-        let peers = self
-            .audio
-            .as_ref()
-            .and_then(|a| a.link().reading())
-            .is_some_and(|r| r.stamp.num_peers > 0);
-        if !peers {
+        if !self.link_has_peers() {
             self.post_link_tempo();
         }
     }

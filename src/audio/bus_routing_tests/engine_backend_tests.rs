@@ -601,8 +601,8 @@ fn an_anchored_seek_starts_the_song_where_it_should_be_by_the_time_it_is_heard()
 }
 
 #[test]
-fn an_anchor_more_than_two_seconds_away_starts_at_the_position() {
-    for anchor in [3_000_000_000u64, 0] {
+fn an_anchor_more_than_two_minutes_ahead_or_two_seconds_old_starts_at_the_position() {
+    for anchor in [130_000_000_000u64, 0] {
         let (engine, driver) = anchored_start_rig();
         // The second case: the block is heard 234 ms after 0, so age the clock past the cap.
         if anchor == 0 {
@@ -828,8 +828,8 @@ fn an_anchored_seek_posted_during_the_hold_holds_for_its_own_anchor() {
 }
 
 #[test]
-fn an_anchor_more_than_two_seconds_ahead_is_applied_at_once_and_one_under_it_is_held() {
-    for (ahead_ns, played) in [(2_500_000_000i64, 256), (1_900_000_000, 0)] {
+fn an_anchor_more_than_two_minutes_ahead_is_applied_at_once_and_one_under_it_is_held() {
+    for (ahead_ns, played) in [(130_000_000_000i64, 256), (100_000_000_000, 0)] {
         let mut rig = HeldStart::new(256, 0);
         let anchor = rig.heard_ns(rig.clock) + ahead_ns;
         rig.engine.seek_anchored(0.0, anchor as u64);

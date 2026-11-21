@@ -44,7 +44,7 @@ pub(crate) use frame_trace::{
 pub(crate) use hardware_buses::{HardwareBuses, Listening, Measurement, MidiOutRun};
 pub(crate) use id_counters::IdCounters;
 pub(crate) use input_state::{InputState, LevelRow};
-pub(crate) use link_state::{AlignRefs, LinkState};
+pub(crate) use link_state::{AlignRefs, Launch, LinkState};
 pub(crate) use perf_readouts::PerfReadouts;
 pub(crate) use performed_notes::PerformedNotes;
 #[cfg(test)]

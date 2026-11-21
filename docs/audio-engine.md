@@ -68,7 +68,7 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   before the anchor is heard, `begin_block` renders it as stopped (silence from the tracks, no
   notes, playhead unmoved) and puts the seek back with `compare_exchange` on `pending_seek`, so
   a newer GUI post wins; the anchor is only read, never taken, while held. An anchor more than
-  `MAX_ANCHOR_AGE_NS` ahead is not waited for (applied at once, as one that old is). An anchor
+  `MAX_ANCHOR_AHEAD_NS` ahead is not waited for (applied at once, as one that old is). An anchor
   inside a callback cuts it: `process` finds the first frame heard at or after the anchor
   (`anchor_split_frame`) and `render_in_blocks` ends a chunk there, so the chunk before holds and
   the chunk from it starts the song on its exact frame (the callback's extra hardware outputs,

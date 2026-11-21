@@ -16,6 +16,10 @@ use std::sync::{Arc, Mutex};
 /// would skew the pairing of our clock with Link's.
 const MAX_CLOCK_GAP_NS: u64 = 50_000;
 
+/// A launch is evaluated this long after the block is heard, plus two callback periods, so the
+/// start it makes is never already late when the GUI hears of it.
+const LAUNCH_MARGIN_NS: u64 = 20_000_000;
+
 /// What the callback published: Link's reading, our own clock paired with it, the newest
 /// request epoch applied and the newest align applied.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -99,6 +103,10 @@ struct RequestCell {
     /// Counts `request_align` calls; bumped before the flag, so a tick that took the flag reads
     /// a count at least that call's.
     align_seq: AtomicU64,
+    /// The song beat a launch asked for, valid while `launching` (a plain align clears it, so
+    /// the newest request is the one in force).
+    launch_beat: AtomicU64,
+    launching: AtomicBool,
 }
 
 impl RequestCell {
@@ -244,8 +252,26 @@ impl LinkAudio {
     /// for the next). Alone the beat lands there; with peers it lands at the next time with the
     /// same phase. Returns the request's number, which `AppliedAlign::seq` reaches once applied.
     pub fn request_align(&self) -> u64 {
+        self.post_align(None)
+    }
+
+    /// Asks Link to put `beat` on its timeline for the song to start on: the next block, playing
+    /// or not, sends it evaluated `LAUNCH_MARGIN_NS` plus two callback periods after the block is
+    /// heard. The reading that carries this number (`AppliedAlign::link_beat == beat`) says
+    /// where Link's beat was at its `at_us`, from which the GUI finds the instant the beat is
+    /// `beat`. A newer align or launch replaces this one.
+    pub fn request_launch(&self, beat: f64) -> u64 {
+        self.post_align(Some(beat))
+    }
+
+    /// The one align request path: the beat comes from the playing block (`launch` None) or
+    /// from the GUI.
+    fn post_align(&self, launch: Option<f64>) -> u64 {
         let mut seq = 0;
         self.request.post(ALIGN_BEAT, |r| {
+            r.launch_beat
+                .store(launch.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
+            r.launching.store(launch.is_some(), Ordering::Relaxed);
             seq = r.align_seq.fetch_add(1, Ordering::Release) + 1;
         });
         seq
@@ -296,11 +322,14 @@ impl LinkAudio {
     /// clock (callback time, output latency, heard lateness); Link evaluates there, so the
     /// request carries what is left of it after the time already spent. `play` is asked only when
     /// an align is taken: the block's first beat while the transport plays it (an align needs
-    /// one), read after the flag so a seek posted before the align is seen. `now` reads our monotonic
-    /// clock. Returns whether a stamp was published.
+    /// one), read after the flag so a seek posted before the align is seen; a launch brings its
+    /// own beat and is applied by any block. `period_ns` is the callback's period, which the
+    /// launch's margin counts. `now` reads our monotonic clock. Returns whether a stamp was
+    /// published.
     pub fn tick(
         &self,
         heard_ns: u64,
+        period_ns: u64,
         play: impl FnOnce() -> Option<BlockPlay>,
         now: impl FnMut() -> u64,
     ) -> bool {
@@ -312,7 +341,8 @@ impl LinkAudio {
         // audio thread never holds the last reference and never drops a session.
         if let Some(guard) = self.slot.current() {
             if let Some(cell) = guard.as_ref() {
-                return self.tick_session(cell, heard_ns, play, now, |s, r| s.audio_tick(r));
+                return self
+                    .tick_session(cell, heard_ns, period_ns, play, now, |s, r| s.audio_tick(r));
             }
         } else {
             return false;
@@ -332,13 +362,14 @@ impl LinkAudio {
             return false;
         };
         let heard_ns = now();
-        self.tick_session(&cell, heard_ns, || None, now, |s, r| s.app_tick(r))
+        self.tick_session(&cell, heard_ns, 0, || None, now, |s, r| s.app_tick(r))
     }
 
     fn tick_session(
         &self,
         cell: &SessionCell,
         heard_ns: u64,
+        period_ns: u64,
         play: impl FnOnce() -> Option<BlockPlay>,
         mut now: impl FnMut() -> u64,
         call: impl FnOnce(&mut dyn LinkSession, &Request) -> Result<Stamp, LinkError>,
@@ -357,11 +388,23 @@ impl LinkAudio {
                 },
             };
             // An align needs a block that plays: without one it goes back and the epoch stays
-            // unapplied, so the next tick takes the flags again.
-            let align = if back.taken & ALIGN_BEAT != 0 {
+            // unapplied, so the next tick takes the flags again. A launch is the one align whose
+            // beat the GUI gave, so any block applies it, and Link evaluates it later by the margin.
+            let launch = back.taken & ALIGN_BEAT != 0 && r.launching.load(Ordering::Relaxed);
+            let align = if launch {
+                Some(BlockPlay {
+                    song_beat: f64::from_bits(r.launch_beat.load(Ordering::Relaxed)),
+                    beats_played: 0.0,
+                })
+            } else if back.taken & ALIGN_BEAT != 0 {
                 play()
             } else {
                 None
+            };
+            let margin_ns = if launch {
+                LAUNCH_MARGIN_NS + 2 * period_ns
+            } else {
+                0
             };
             let deferred = if back.taken & ALIGN_BEAT != 0 && align.is_none() {
                 ALIGN_BEAT
@@ -375,7 +418,7 @@ impl LinkAudio {
                 quantum: f64::from_bits(r.quantum.load(Ordering::Relaxed)),
                 tempo_bpm: f64::from_bits(r.tempo_bpm.load(Ordering::Relaxed)),
                 beat: align.map_or(0.0, |p| p.song_beat),
-                latency_us: (heard_ns as i64 - before as i64) / 1_000,
+                latency_us: ((heard_ns + margin_ns) as i64 - before as i64) / 1_000,
             };
             let stamp = call(session.as_mut(), &request).ok()?;
             back.taken = deferred;

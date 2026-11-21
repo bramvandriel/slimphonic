@@ -185,8 +185,13 @@ impl SlimphonicApp {
         self.stop_clip_preview();
         self.stop_clip_play();
         let Some(audio) = &self.audio else { return };
-        if self.playing || audio.is_counting_in() {
+        let counting_in = audio.is_counting_in();
+        if self.link.launch.is_some() {
+            self.cancel_link_launch();
+        } else if self.playing || counting_in {
             self.pause_transport();
+        } else if self.start_link_launch() {
+            // Beside peers the song waits for the session's bar: no count-in.
         } else if self
             .count_in
             .on_play_press(self.metronome_enabled, self.recording)
@@ -195,7 +200,9 @@ impl SlimphonicApp {
             // armed Recording track) actually start -- see `AudioEngine::
             // start_count_in`; `update()`'s own `take_count_in_finished`
             // poll calls `begin_playing` once it's done.
-            audio.start_count_in(self.count_in.bars);
+            if let Some(audio) = &self.audio {
+                audio.start_count_in(self.count_in.bars);
+            }
             self.transport_start.play_or_pause();
         } else {
             self.begin_playing();
@@ -224,9 +231,10 @@ impl SlimphonicApp {
         audio.set_playing(true);
         self.playing = true;
         self.transport_start.play_or_pause();
-        // With peers the next unit makes a start a quantized launch; until then it plays at
-        // once and the align re-anchors us to the session's bar phase once.
-        self.send_link_align();
+        // A launch starts on the session's bar already; any other start is aligned to it.
+        if self.link.launch.is_none() {
+            self.send_link_align();
+        }
     }
 
     /// Pushes the song end and the loop range to the engine; once a frame.
@@ -289,6 +297,9 @@ impl SlimphonicApp {
     /// its own: `stop_all` decides where.
     pub(crate) fn stop_transport_at(&mut self, beat: f32) {
         let was_playing = self.playing;
+        if self.link.launch.take().is_some() {
+            self.link.refs = None;
+        }
         if let Some(audio) = &self.audio {
             audio.stop_at(beat);
         }
@@ -358,6 +369,7 @@ impl SlimphonicApp {
 
     /// Moves the playhead to `beat`, playing or not.
     pub(crate) fn seek_transport(&mut self, beat: f32) {
+        let beat = self.link_seek_target(beat);
         let Some(audio) = &self.audio else { return };
         audio.seek(beat);
         self.playhead_beats = beat;
