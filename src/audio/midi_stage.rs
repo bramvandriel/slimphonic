@@ -769,13 +769,6 @@ impl StageKeys {
         }
     }
 
-    /// Whether the Group's output holds `key` here (channel 0, where scheduled notes sit) on
-    /// `around` this member's chain (`None`: the path does not matter, the chain not running).
-    pub(super) fn group_holds_on_path(&self, key: u8, around: Option<bool>) -> bool {
-        self.group.contains(0, key)
-            && around.is_none_or(|a| self.group_around.contains(0, key) == a)
-    }
-
     /// In a block that feeds the instrument: `link` is the Group whose output it plays now (its
     /// id; 0: none). `true` when that is another than last block's: the caller then ends each
     /// key held from the old one (`TrackHandle::end_group_keys`), since the old Group's offs no

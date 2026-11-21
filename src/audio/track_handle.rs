@@ -912,12 +912,6 @@ impl TrackHandle {
         self.scheduled_note_off_sample(note) < i64::MAX
     }
 
-    /// Whether the note this track's clips hold on `note` took the same path as one `around`
-    /// the member's chain (`chain_runs`: else every note shares the one path).
-    pub(super) fn own_note_on_path(&self, note: u8, around: bool, chain_runs: bool) -> bool {
-        !chain_runs || self.scheduled_bypass(note) == around
-    }
-
     pub(super) fn scheduled_note_off_sample(&self, note: u8) -> i64 {
         self.scheduled_off_sample
             .get(note as usize)

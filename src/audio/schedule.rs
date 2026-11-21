@@ -503,22 +503,13 @@ pub(super) fn sweep_note_offs(
         offset_base,
     };
     let seg_end = seg_start + seg_len as i64;
-    let chain_runs = midi_stage::runs(&track.midi_effects);
     for pitch in 0u8..128 {
         let due_at = track.scheduled_note_off_sample(pitch);
         if due_at < i64::MAX && due_at < seg_end {
             let release = track.scheduled_release_velocity(pitch);
             let bypass = track.scheduled_bypass(pitch);
-            track.clear_scheduled_note_off(pitch);
-            // The Group's longer note on this key, on the same path, keeps it sounding: its own
-            // off ends the key.
-            if track
-                .midi_held
-                .group_holds_on_path(pitch, chain_runs.then_some(bypass))
-            {
-                continue;
-            }
             track.mark_note_off(pitch);
+            track.clear_scheduled_note_off(pitch);
             note_log::send_bypassing(instrument, bypass, |i| {
                 i.note_off_at(pitch, release, 0, segment.offset_of(due_at), false)
             });
