@@ -1698,10 +1698,11 @@ impl Process for EngineProcess {
         // Link evaluates at the instant the block is heard; a render and freewheeling have no
         // heard time.
         if scratch.routing.heard.is_some() {
-            let latency_us = block.output_latency_ns.saturating_add(lateness_ns) / 1_000;
-            shared
-                .link
-                .tick(latency_us as i64, crate::live_events::now_ns);
+            let heard_ns = block
+                .callback_ns
+                .saturating_add(block.output_latency_ns)
+                .saturating_add(lateness_ns);
+            shared.link.tick(heard_ns, crate::live_events::now_ns);
         }
         // A backend can hand over more frames than any buffer is sized for
         // (cpal's ALSA backend: a long default period at a high rate, or

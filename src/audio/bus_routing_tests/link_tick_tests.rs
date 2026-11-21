@@ -19,7 +19,7 @@ fn callbacks(shared: &Arc<EngineShared>, n: usize) {
             frames: 256,
             sample_rate: 48_000,
             first_frame: i as u64 * 256,
-            callback_ns: 1_000_000 + i as u64 * 5_333_333,
+            callback_ns: crate::live_events::now_ns(),
             output_latency_ns: 10_000_000,
             device_buffer_frames: 256,
             deadline_ns: None,
@@ -43,9 +43,10 @@ fn each_callback_makes_one_link_tick_at_the_heard_time() {
     let shared = shared_with_link(&fake);
     callbacks(&shared, 5);
     assert_eq!(fake.ticks().0, 5);
-    // 10 ms of output latency: the reading is evaluated 10 ms ahead of Link's clock.
+    // 10 ms of output latency, less the little time the callback spent before the tick.
     let stamp = shared.link.reading().unwrap().stamp;
-    assert_eq!(stamp.at_us - stamp.link_now_us, 10_000);
+    let ahead = stamp.at_us - stamp.link_now_us;
+    assert!((9_000..=10_000).contains(&ahead), "{ahead}");
 }
 
 #[test]
@@ -64,7 +65,10 @@ fn a_render_and_a_freewheeling_callback_make_no_link_tick() {
 
 #[test]
 fn with_link_off_a_callback_makes_no_link_tick() {
-    let shared = Arc::new(EngineShared::new(1));
+    let fake = FakeLink::new(120.0);
+    let shared = shared_with_link(&fake);
+    shared.link.disable(false);
     callbacks(&shared, 3);
-    assert!(shared.link.reading().is_some_and(|r| r.epoch == 0));
+    assert_eq!(fake.ticks().0, 0);
+    assert!(shared.link.reading().is_none());
 }

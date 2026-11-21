@@ -5,11 +5,12 @@
 //! session joins Link's threads).
 
 use super::{LinkSession, Request, Stamp, ALIGN_BEAT, SET_PLAYING, SET_TEMPO};
+use crate::lock::LockIgnorePoison;
 use crate::published::Published;
 use rt_handoff::SeqCell;
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// A tick whose two clock readings differ by more than this is not published: a preempted read
 /// would skew the pairing of our clock with Link's.
@@ -26,9 +27,12 @@ pub struct LinkReading {
 }
 
 /// The session behind an owner claim: `captureAudioSessionState` is not thread-safe, and a
-/// stalled callback of a replaced stream may wake beside the new one.
+/// stalled callback of a replaced stream may wake beside the new one. Everything the tick does
+/// (the request, the Link call, the stamp write) happens inside the claim.
 pub struct SessionCell {
     claimed: AtomicBool,
+    /// Which `enable` made this cell; stamps carry it so a reading is never a past session's.
+    generation: u64,
     session: UnsafeCell<Option<Box<dyn LinkSession>>>,
 }
 
@@ -36,9 +40,10 @@ pub struct SessionCell {
 unsafe impl Sync for SessionCell {}
 
 impl SessionCell {
-    pub(super) fn new(session: Box<dyn LinkSession>) -> Self {
+    pub(super) fn new(session: Box<dyn LinkSession>, generation: u64) -> Self {
         Self {
             claimed: AtomicBool::new(false),
+            generation,
             session: UnsafeCell::new(Some(session)),
         }
     }
@@ -83,16 +88,40 @@ impl RequestCell {
     }
 }
 
+/// Puts the flags a tick took back unless the tick got them to Link (an error or a panic
+/// inside the session would otherwise lose the request while the epoch says it was applied).
+struct FlagsBack<'a> {
+    flags: &'a AtomicU32,
+    taken: u32,
+}
+
+impl Drop for FlagsBack<'_> {
+    fn drop(&mut self) {
+        if self.taken != 0 {
+            self.flags.fetch_or(self.taken, Ordering::Release);
+        }
+    }
+}
+
 /// Shared by the GUI (enable, disable, requests, reading the stamp) and the callback (`tick`).
 pub struct LinkAudio {
-    /// Whether the callback has anything to do: set by `enable`, cleared by the callback once it
-    /// installed `None`. With Link off the callback pays this one load.
+    /// Whether the callback has anything to do: raised by `enable` and `collect`, cleared by the
+    /// callback once it installed `None`. With Link off the callback pays this one load.
     active: AtomicBool,
     slot: Published<Option<Arc<SessionCell>>>,
+    /// GUI only: a session a stalled callback kept `disable(false)` from destroying.
+    stalled: Mutex<Option<Arc<SessionCell>>>,
     request: RequestCell,
-    /// Callback only: the newest request epoch applied.
+    /// Under the session claim: the newest request epoch applied.
     applied_epoch: AtomicU64,
-    stamp: SeqCell<10>,
+    /// Under the session claim: the one writer.
+    stamp: SeqCell<11>,
+    /// GUI: `enable` counts up, so every session has its own number.
+    generations: AtomicU64,
+    /// The session whose stamps `reading` accepts; 0 while none.
+    live: AtomicU64,
+    /// Ticks whose clock readings were too far apart to pair, for U10's log.
+    dropped_stamps: AtomicU64,
 }
 
 impl Default for LinkAudio {
@@ -100,44 +129,78 @@ impl Default for LinkAudio {
         Self {
             active: AtomicBool::new(false),
             slot: Published::new(None),
+            stalled: Mutex::new(None),
             request: RequestCell::default(),
             applied_epoch: AtomicU64::new(0),
             stamp: SeqCell::default(),
+            generations: AtomicU64::new(0),
+            live: AtomicU64::new(0),
+            dropped_stamps: AtomicU64::new(0),
         }
     }
 }
 
 impl LinkAudio {
-    /// GUI: hands a session to the callback. The value goes out before `active` is raised, so
-    /// the callback clearing `active` after an old `None` re-checks and cannot lose it.
+    /// GUI: hands a session to the callback. Readings of an earlier session stop at once.
     pub fn enable(&self, session: Box<dyn LinkSession>) {
-        self.slot.publish(Some(Arc::new(SessionCell::new(session))));
+        let generation = self.generations.fetch_add(1, Ordering::Relaxed) + 1;
+        self.live.store(generation, Ordering::Release);
+        self.slot
+            .publish(Some(Arc::new(SessionCell::new(session, generation))));
         self.active.store(true, Ordering::Release);
     }
 
     /// GUI: withdraws the session. With no callback running it is destroyed here at once;
     /// otherwise `collect` destroys it once the callback has installed the change. Returns
-    /// whether it is gone.
+    /// whether it is gone; when not, keep calling `collect` every frame until it returns true.
     pub fn disable(&self, callback_runs: bool) -> bool {
+        self.live.store(0, Ordering::Release);
         let old = self.slot.with_published(|cell| cell.clone());
         self.slot.publish(None);
-        if !callback_runs {
-            // A claim held by a stalled callback leaves the session to `collect`.
-            let gone = old.is_none_or(|cell| cell.with(|s| drop(s.take())).is_some());
-            if gone {
+        if callback_runs {
+            return false;
+        }
+        match old {
+            Some(cell) if Self::destroy(&cell).is_none() => {
+                *self.stalled.lock_ignore_poison() = Some(cell);
+                false
+            }
+            _ => {
                 self.active.store(false, Ordering::Release);
                 self.slot.collect_retired();
-                return true;
+                true
             }
         }
-        false
     }
 
-    /// GUI, once per frame: frees what the callback replaced (the session, after a disable).
-    /// True once the callback has installed `None` and nothing is left to wait for.
+    /// Takes the session out of the cell and drops it, here: `None` while a callback holds it.
+    fn destroy(cell: &SessionCell) -> Option<()> {
+        cell.with(|s| drop(s.take()))
+    }
+
+    /// GUI, once per frame (keep calling it until a disable returns true): frees what the
+    /// callback replaced, retries a destroy a stalled callback prevented, and raises `active`
+    /// again while a session is published (a callback clearing it can race an `enable`). True
+    /// once the session is gone and the callback has installed `None`.
     pub fn collect(&self) -> bool {
         self.slot.collect_retired();
-        !self.active.load(Ordering::Acquire)
+        let mut stalled = self.stalled.lock_ignore_poison();
+        let published = self.slot.with_published(|cell| cell.is_some());
+        if stalled
+            .as_deref()
+            .is_some_and(|c| Self::destroy(c).is_some())
+        {
+            *stalled = None;
+            if !published {
+                // No callback is going to clear it: none runs, or it would not have stalled.
+                self.active.store(false, Ordering::Release);
+            }
+        }
+        if published {
+            self.active.store(true, Ordering::Release);
+            return false;
+        }
+        stalled.is_none() && !self.active.load(Ordering::Acquire)
     }
 
     pub fn set_quantum(&self, quantum: f64) {
@@ -165,9 +228,19 @@ impl LinkAudio {
         });
     }
 
-    /// GUI: the newest settled reading, `None` before the first or while a write is in flight.
+    /// How many ticks were not published for a clock-read gap over 50 µs.
+    pub fn dropped_stamps(&self) -> u64 {
+        self.dropped_stamps.load(Ordering::Relaxed)
+    }
+
+    /// GUI: the newest settled reading of the current session; `None` until its first tick
+    /// published, or while a write is in flight.
     pub fn reading(&self) -> Option<LinkReading> {
         let w = self.stamp.read()?;
+        let live = self.live.load(Ordering::Acquire);
+        if live == 0 || w[10] != live {
+            return None;
+        }
         Some(LinkReading {
             stamp: Stamp {
                 link_now_us: w[0] as i64,
@@ -185,10 +258,11 @@ impl LinkAudio {
         })
     }
 
-    /// Callback: the one Link entry per callback. `latency_us` is the output latency plus the
-    /// heard lateness, so Link evaluates at the instant the block is heard; `now` reads our
+    /// Callback: the one Link entry per callback. `heard_ns` is when the block is heard on our
+    /// clock (callback time, output latency, heard lateness); Link evaluates there, so the
+    /// request carries what is left of it after the time already spent. `now` reads our
     /// monotonic clock. Returns whether a stamp was published.
-    pub fn tick(&self, latency_us: i64, now: impl FnMut() -> u64) -> bool {
+    pub fn tick(&self, heard_ns: u64, now: impl FnMut() -> u64) -> bool {
         if !self.active.load(Ordering::Relaxed) {
             return false;
         }
@@ -197,65 +271,82 @@ impl LinkAudio {
         // audio thread never holds the last reference and never drops a session.
         if let Some(guard) = self.slot.current() {
             if let Some(cell) = guard.as_ref() {
-                return self.tick_session(cell, latency_us, now);
+                return self.tick_session(cell, heard_ns, now);
             }
         } else {
             return false;
         }
-        // Installed `None`: done, unless an enable raced in behind it.
+        // Installed `None`: done. An `enable` that raced in behind it is re-raised by `collect`.
         self.active.store(false, Ordering::Release);
-        if self.slot.refresh() {
-            self.active.store(true, Ordering::Release);
-        }
+        self.slot.refresh();
         false
     }
 
     fn tick_session(
         &self,
         cell: &SessionCell,
-        latency_us: i64,
+        heard_ns: u64,
         mut now: impl FnMut() -> u64,
     ) -> bool {
-        let epoch = self.request.epoch.load(Ordering::Acquire);
-        let fresh = epoch != self.applied_epoch.load(Ordering::Relaxed);
-        let r = &self.request;
-        let request = Request {
-            flags: if fresh {
-                r.flags.swap(0, Ordering::Acquire)
-            } else {
-                0
-            },
-            playing: r.playing.load(Ordering::Relaxed),
-            quantum: f64::from_bits(r.quantum.load(Ordering::Relaxed)),
-            tempo_bpm: f64::from_bits(r.tempo_bpm.load(Ordering::Relaxed)),
-            beat: f64::from_bits(r.beat.load(Ordering::Relaxed)),
-            latency_us,
-        };
-        let before = now();
-        let result = cell.with(|s| s.as_mut().map(|s| s.audio_tick(&request)));
-        let after = now();
-        let Some(Some(Ok(stamp))) = result else {
-            return false;
-        };
-        if fresh {
-            self.applied_epoch.store(epoch, Ordering::Relaxed);
-        }
-        let gap = after.saturating_sub(before);
-        if gap > MAX_CLOCK_GAP_NS {
-            return false;
-        }
-        self.stamp.write([
-            stamp.link_now_us as u64,
-            stamp.at_us as u64,
-            stamp.tempo_bpm.to_bits(),
-            stamp.beat.to_bits(),
-            stamp.phase.to_bits(),
-            stamp.play_time_us as u64,
-            u64::from(stamp.playing),
-            stamp.num_peers,
-            before + gap / 2,
-            self.applied_epoch.load(Ordering::Relaxed),
-        ]);
-        true
+        let published = cell.with(|session| {
+            let session = session.as_mut()?;
+            let r = &self.request;
+            let epoch = r.epoch.load(Ordering::Acquire);
+            let fresh = epoch != self.applied_epoch.load(Ordering::Relaxed);
+            let mut back = FlagsBack {
+                flags: &r.flags,
+                taken: if fresh {
+                    r.flags.swap(0, Ordering::Acquire)
+                } else {
+                    0
+                },
+            };
+            let before = now();
+            let request = Request {
+                flags: back.taken,
+                playing: r.playing.load(Ordering::Relaxed),
+                quantum: f64::from_bits(r.quantum.load(Ordering::Relaxed)),
+                tempo_bpm: f64::from_bits(r.tempo_bpm.load(Ordering::Relaxed)),
+                beat: f64::from_bits(r.beat.load(Ordering::Relaxed)),
+                latency_us: (heard_ns as i64 - before as i64) / 1_000,
+            };
+            let stamp = session.audio_tick(&request).ok()?;
+            back.taken = 0;
+            let after = now();
+            if fresh {
+                self.applied_epoch.store(epoch, Ordering::Relaxed);
+            }
+            let gap = after.saturating_sub(before);
+            if gap > MAX_CLOCK_GAP_NS {
+                self.dropped_stamps.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            self.stamp.write([
+                stamp.link_now_us as u64,
+                stamp.at_us as u64,
+                stamp.tempo_bpm.to_bits(),
+                stamp.beat.to_bits(),
+                stamp.phase.to_bits(),
+                stamp.play_time_us as u64,
+                u64::from(stamp.playing),
+                stamp.num_peers,
+                before + gap / 2,
+                self.applied_epoch.load(Ordering::Relaxed),
+                cell.generation,
+            ]);
+            Some(())
+        });
+        published.flatten().is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn cell(&self) -> Option<Arc<SessionCell>> {
+        self.slot.with_published(|cell| cell.clone())
+    }
+
+    /// A stalled callback that read `None` clears `active` after a later `enable`.
+    #[cfg(test)]
+    pub(super) fn clear_active(&self) {
+        self.active.store(false, Ordering::Release);
     }
 }
