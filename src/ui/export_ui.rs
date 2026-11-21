@@ -2434,7 +2434,7 @@ mod tests {
         crate::settings::with_temp_config_home(|| {
             let ctx = crate::fonts::context();
             let mut app = short_song_app();
-            app.tempo_row.clock_follow = true;
+            app.tempo_row.from_outside = true;
             app.tempo_row.external_bpm = Some(100.0);
             let beats = app.song_length_beats();
             assert_eq!(app.export_context().song_beats, beats);

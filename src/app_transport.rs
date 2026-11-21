@@ -1267,7 +1267,7 @@ mod song_end_tests {
         );
         app.tempo_bpm = 120.0;
         let internal = app.song_length_beats();
-        app.tempo_row.clock_follow = true;
+        app.tempo_row.from_outside = true;
         app.tempo_row.external_bpm = Some(100.0);
         assert_eq!(app.song_length_beats(), internal);
         let played = app.song_length_beats_on(&app.played_map());

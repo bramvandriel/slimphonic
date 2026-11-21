@@ -54,7 +54,7 @@ fn a_save_while_following_writes_the_midi_files_of_an_internal_save() {
         app.save_project_as(internal.0.clone())
             .expect("internal save");
 
-        app.tempo_row.clock_follow = true;
+        app.tempo_row.from_outside = true;
         app.tempo_row.external_bpm = Some(100.0);
         app.tempo_row.follow_trim = 0.003;
         let following = Rig::new("following");

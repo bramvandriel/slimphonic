@@ -3035,7 +3035,7 @@ mod tests {
 
     /// The app follows a 100 BPM clock: the tempo played is the clock's, the project's stays.
     fn follow_a_100_bpm_clock(app: &mut SlimphonicApp) {
-        app.tempo_row.clock_follow = true;
+        app.tempo_row.from_outside = true;
         app.tempo_row.external_bpm = Some(100.0);
     }
 
@@ -3049,7 +3049,7 @@ mod tests {
             assert_eq!(r.app.freeze_digest(r.id, TapPoint::Dry), before, "{trim}");
             assert!(!goes_stale(&mut r.app, r.id), "stale at trim {trim}");
         }
-        r.app.tempo_row.clock_follow = false;
+        r.app.tempo_row.from_outside = false;
         r.app.tempo_row.external_bpm = None;
         assert_eq!(r.app.freeze_digest(r.id, TapPoint::Dry), before);
     }

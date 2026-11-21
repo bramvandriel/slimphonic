@@ -294,6 +294,27 @@ fn an_export_holds_back_the_peer_s_tempo_and_every_request() {
     });
 }
 
+#[test]
+fn undoing_another_song_step_with_peers_does_not_post_the_project_s_tempo() {
+    in_temp_settings(|| {
+        let mut r = rig(130.0);
+        r.app.tempo_bpm = 100.0;
+        r.app.set_link_enabled(true, &r.ctx);
+        r.fake.peer_joins(130.0);
+        r.step();
+        let before = r.app.song_settings();
+        r.app.time_sig_num = 3;
+        r.app
+            .push_song_step(crate::edit_history::GestureEdge::Instant, before);
+        r.step();
+        r.app.undo();
+        r.step();
+        assert_eq!(r.app.time_sig_num, 4);
+        assert_eq!(r.fake.ticks().1, 0, "no tempo was posted");
+        assert_eq!(r.session_tempo(), 130.0);
+    });
+}
+
 /// A session that notes which thread dropped it.
 struct Probe(FakeLink, Arc<Mutex<Option<ThreadId>>>);
 

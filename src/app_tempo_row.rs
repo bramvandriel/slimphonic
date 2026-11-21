@@ -46,7 +46,7 @@ impl SlimphonicApp {
     /// or a Freeze render holds the engine, so it reads the project map for its length.
     pub(crate) fn played_map(&self) -> TempoMap {
         let rendering = self.audio.as_ref().is_some_and(|a| a.is_rendering());
-        if !self.tempo_row.clock_follow || rendering {
+        if !self.tempo_row.from_outside || rendering {
             return self.project_map();
         }
         // The phase lock's trim steers the played tempo, never the BPM the field shows.
@@ -169,7 +169,7 @@ impl SlimphonicApp {
     /// the tempo (the row is then not played), and a Status line the first time the cut had to
     /// widen. The BPM field's editability is its own question (`bpm_field_view`): Link keeps it.
     pub(crate) fn refresh_tempo_row(&mut self) {
-        self.tempo_row.clock_follow = self.link.on
+        self.tempo_row.from_outside = self.link.on
             || !crate::midi_sync::bpm_field_view(
                 self.midi_sync.settings(),
                 self.midi_sync.is_connected(),
@@ -193,7 +193,7 @@ impl SlimphonicApp {
     /// `tempo_bpm`, which is the project's and a sync never writes.
     pub(crate) fn played_bpm(&self) -> f32 {
         match self.tempo_row.external_bpm {
-            Some(external) if self.tempo_row.clock_follow => external,
+            Some(external) if self.tempo_row.from_outside => external,
             _ => self.tempo_bpm,
         }
     }
@@ -202,7 +202,7 @@ impl SlimphonicApp {
     /// takes no edits: following a MIDI clock or Ableton Link on. Refreshed once a frame
     /// by `refresh_tempo_row`; Send keeps the row working.
     pub(crate) fn tempo_from_outside(&self) -> bool {
-        self.tempo_row.clock_follow
+        self.tempo_row.from_outside
     }
 
     /// Whether the Tracks pane and the Mixer make room for the tempo row this frame: only

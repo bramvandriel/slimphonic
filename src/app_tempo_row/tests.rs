@@ -100,7 +100,7 @@ fn a_clock_drives_the_tempo_and_the_row_is_not_played() {
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     on_row(&mut app, ramp, 0.0);
     assert!(!app.played_map().is_flat());
-    app.tempo_row.clock_follow = true;
+    app.tempo_row.from_outside = true;
     app.tempo_bpm = 133.0;
     assert_eq!(app.played_map(), crate::tempo_map::TempoMap::flat(133.0));
 }
@@ -732,7 +732,7 @@ fn the_keys_leave_a_selected_tempo_clip_alone_while_the_tempo_comes_from_outside
     let mut app = new_app();
     selected_tempo_clip(&mut app);
     assert_eq!(app.copy_selected_clips(), 1);
-    app.tempo_row.clock_follow = true;
+    app.tempo_row.from_outside = true;
     let mark = app.undo_mark();
     assert_eq!(app.paste_clips_at_playhead(), (0, 1));
     assert!(!app.delete_selected_clips());

@@ -1167,7 +1167,8 @@ impl SlimphonicApp {
             self.midi_clock_receiving(),
         )
         .editable;
-        if !follows_clock {
+        // Only a changed tempo goes to Link: undoing another song step must not move the session.
+        if !follows_clock && song.tempo_bpm != self.tempo_bpm {
             self.write_own_tempo(song.tempo_bpm);
         }
         self.time_sig_num = song.time_sig_num;

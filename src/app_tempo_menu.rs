@@ -12,7 +12,7 @@ impl SlimphonicApp {
     /// playing, the tempo heard with them. The start tempo while the row is empty or a MIDI
     /// clock drives the tempo.
     pub(crate) fn tempo_field_value(&self) -> f32 {
-        if self.tempo_row.clock_follow {
+        if self.tempo_row.from_outside {
             return self.played_bpm();
         }
         if self.tempo_row.instances.is_empty() {
@@ -29,7 +29,7 @@ impl SlimphonicApp {
     /// The bar a tempo clip takes over from at the playhead, when one sets the tempo there:
     /// editing the field then changes only the start tempo.
     pub(crate) fn tempo_clip_bar_at_playhead(&self) -> Option<u32> {
-        if self.tempo_row.clock_follow {
+        if self.tempo_row.from_outside {
             return None;
         }
         let row = self.placed_tempo_row();

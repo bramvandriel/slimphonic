@@ -429,7 +429,7 @@ mod tests {
             ..Default::default()
         });
         app.tempo_bpm = 120.0;
-        app.tempo_row.clock_follow = true;
+        app.tempo_row.from_outside = true;
         assert!(driver.pump(BLOCK));
         (app, driver)
     }

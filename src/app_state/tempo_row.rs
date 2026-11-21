@@ -16,7 +16,7 @@ pub(crate) struct TempoRowState {
     /// the eraser. Saved, but not an undo step. A hidden row's clips still play.
     pub(crate) shown: bool,
     /// A MIDI clock or Ableton Link drives the tempo: the row is an input the compile ignores.
-    pub(crate) clock_follow: bool,
+    pub(crate) from_outside: bool,
     /// The tempo measured from the followed clock: a live override that never touches the
     /// project's own tempo. `Some` from the first adopted measurement while following (kept
     /// through a lost clock and a stop, so the song plays on at it), `None` once following
@@ -55,7 +55,7 @@ impl TempoRowState {
             instances: Vec::new(),
             height: TrackHeight::STANDARD,
             shown: false,
-            clock_follow: false,
+            from_outside: false,
             external_bpm: None,
             follow_trim: 0.0,
             compiled: RefCell::new(None),
