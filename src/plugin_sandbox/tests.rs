@@ -33,6 +33,7 @@ fn ramp(frames: usize, from: f32) -> Vec<f32> {
     (0..frames * CHANNELS).map(|i| from + i as f32).collect()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_same_memory_mapped_twice_shows_each_sides_writes_to_the_other() {
     let first = SharedMemory::create(3 * 4096).unwrap();
@@ -204,6 +205,7 @@ fn a_job_takes_at_least_its_spin() {
     assert!(started.elapsed() >= Duration::from_millis(20));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_child_dies_when_the_thread_that_started_it_ends() {
     let mut host = std::thread::spawn(|| Host::start().unwrap())
@@ -223,6 +225,7 @@ fn a_child_dies_when_the_thread_that_started_it_ends() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn kill_ends_a_child_with_sigkill() {
     let mut host = Host::start().unwrap();

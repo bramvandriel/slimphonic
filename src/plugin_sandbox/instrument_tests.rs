@@ -5,7 +5,9 @@
 //! child is this test binary re-run (`tests::host_child_entry`).
 
 use super::proxy::{Pipeline, SandboxedInstrument};
-use super::proxy_tests::{bundled, transport_at, StoppedChild, RAGGED, RATE};
+#[cfg(target_os = "linux")]
+use super::proxy_tests::StoppedChild;
+use super::proxy_tests::{bundled, transport_at, RAGGED, RATE};
 use super::tests::prefs_with_sandbox_on;
 use super::wire::CHANNELS;
 use super::{hosting_for, instantiate_instrument, Hosting, Policy};

@@ -190,6 +190,7 @@ fn the_first_search_shows_indexing_and_then_the_results() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlink_back_up_the_tree_is_indexed_once_and_the_walk_ends() {
     let rig = Rig::new("loop");
