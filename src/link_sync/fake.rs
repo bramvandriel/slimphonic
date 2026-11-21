@@ -110,6 +110,10 @@ impl FakeLink {
     pub fn advance_us(&self, us: i64) {
         self.with(|s| s.our_us += us);
     }
+    /// The session's beat at `us` on our clock, whatever the callback last read.
+    pub fn beat_at_our_us(&self, us: i64) -> f64 {
+        self.with(|s| s.beat_at(us + (us as f64 * s.ppm * 1e-6).round() as i64))
+    }
     /// Link's clock runs this many parts per million fast against ours, from now on.
     pub fn set_drift_ppm(&self, ppm: f64) {
         self.with(|s| s.ppm = ppm);

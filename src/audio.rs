@@ -151,6 +151,13 @@ impl WorkerPriority {
     }
 }
 
+/// What `AudioEngine::heard_beats_at` reads: where the song is and how far it has played.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HeardBeats {
+    pub(crate) song: f64,
+    pub(crate) played: f64,
+}
+
 pub struct AudioEngine {
     /// The platform audio API (`audio_backend`) every stream opens on.
     backend: Box<dyn AudioBackend>,
@@ -734,13 +741,15 @@ impl AudioEngine {
         self.heard_at(ns, map).map(|(_, beat)| beat)
     }
 
-    /// The beats played since the latest start at wall-clock time `ns`: `song_beat_heard_at`'s
-    /// extrapolation, added to the beats the latest block had played (`beats_played`, which a
-    /// loop wrap or a seek does not move).
-    #[cfg_attr(not(test), allow(dead_code))] // the Link lock reads it (unit U11)
-    pub(crate) fn beats_played_heard_at(&self, ns: i64, map: &TempoMap) -> Option<f64> {
-        self.heard_at(ns, map)
-            .map(|(stamps, beat)| stamps.latest_beats_played + beat - stamps.latest_song_beat)
+    /// The song beat and the beats played since the latest start at wall-clock time `ns`:
+    /// `song_beat_heard_at`'s extrapolation, and that added to the beats the latest block had
+    /// played (`beats_played`, which a loop wrap or a seek does not move). One read of the
+    /// stamps, so both come from the same block.
+    pub(crate) fn heard_beats_at(&self, ns: i64, map: &TempoMap) -> Option<HeardBeats> {
+        self.heard_at(ns, map).map(|(stamps, song)| HeardBeats {
+            song,
+            played: stamps.latest_beats_played + song - stamps.latest_song_beat,
+        })
     }
 
     /// The latest stamps and the song beat heard at `ns` (see `song_beat_heard_at`).
@@ -1752,6 +1761,8 @@ impl Process for EngineProcess {
                     mix_callback(b, out_channels, sample_rate, shared, scratch, &mut hardware)
                 });
             });
+        // Only the first chunk may tick: its beat is the one the heard time is for.
+        scratch.link_heard_ns = None;
         // Counted, not printed: this is the audio thread (the GUI reports
         // `DropoutCounters`).
         DropoutCounters::add(&shared.dropouts.panicked_blocks, panicked);
@@ -2034,10 +2045,16 @@ fn mix_callback(
         });
     scratch.next_out_frame += frame_count as u64;
     if let Some(heard_ns) = scratch.link_heard_ns.take() {
-        let play = clock.is_playing.then_some(crate::link_sync::BlockPlay {
-            song_beat: clock.song_pos_beats,
-            beats_played: clock.beats_played,
-        });
+        // Asked only once an align is taken: a seek posted since this block began is not in
+        // its beat, and an align made with that beat would leave Link at the old position.
+        let play = || {
+            (clock.is_playing && shared.pending_seek.load(Ordering::Acquire) == NO_SEEK).then_some(
+                crate::link_sync::BlockPlay {
+                    song_beat: clock.song_pos_beats,
+                    beats_played: clock.beats_played,
+                },
+            )
+        };
         shared.link.tick(heard_ns, play, crate::live_events::now_ns);
     }
     scratch.clock_out.process_block(

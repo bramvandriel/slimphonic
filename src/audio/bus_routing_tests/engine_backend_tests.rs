@@ -958,7 +958,7 @@ fn beats_played_grows_by_tempo_times_time_ignores_a_wrap_and_a_seek_and_resets_a
 }
 
 #[test]
-fn beats_played_heard_at_carries_on_from_the_latest_block_as_song_beat_heard_at_does() {
+fn heard_beats_at_carries_the_beats_played_on_from_the_latest_block_as_song_beat_heard_at_does() {
     let (engine, driver) = fake_engine((48_000, 48_000));
     engine.set_song_end_beats(100.0);
     engine.seek(1.0);
@@ -970,8 +970,9 @@ fn beats_played_heard_at_carries_on_from_the_latest_block_as_song_beat_heard_at_
         .song_beat_heard_at(ns, &map)
         .expect("the fit is there");
     let played = engine
-        .beats_played_heard_at(ns, &map)
-        .expect("the fit is there");
+        .heard_beats_at(ns, &map)
+        .expect("the fit is there")
+        .played;
     // The song began at beat 1, so what it played is its beat less that.
     assert!((song - 1.0 - played).abs() < 1e-9, "{song} {played}");
     assert!(played > beats_played(&engine), "{played}");

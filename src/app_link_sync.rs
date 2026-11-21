@@ -143,15 +143,15 @@ impl SlimphonicApp {
     /// song is, at the stamp's instant, compared with where we play it, as the shared lock
     /// (`steer_to`) holds it. Link's beat is measured from the applied align's reference pair
     /// against the beats played, so a loop wrap or a local seek is no error.
-    fn steer_link(&mut self, reading: &LinkReading) {
+    pub(crate) fn steer_link(&mut self, reading: &LinkReading) {
         let align = reading.align;
         // Only a stamp that carries the latest align says anything about it.
         if align.seq == 0 || align.seq != self.link.align_seq {
             return;
         }
-        if self.link.refs.is_none_or(|r| r.seq != align.seq) {
+        if self.link.refs.is_none_or(|r| r.applied != align) {
             self.link.refs = Some(AlignRefs {
-                seq: align.seq,
+                applied: align,
                 link_beat: align.link_beat,
                 played_beats: align.beats_played,
             });
@@ -166,10 +166,11 @@ impl SlimphonicApp {
         }
         let at_ns = reading.our_ns;
         let map = self.played_map();
-        let (Some(played), Some(heard)) = (
-            audio.beats_played_heard_at(at_ns as i64, &map),
-            audio.song_beat_heard_at(at_ns as i64, &map),
-        ) else {
+        let Some(crate::audio::HeardBeats {
+            song: heard,
+            played,
+        }) = audio.heard_beats_at(at_ns as i64, &map)
+        else {
             return;
         };
         let s = reading.stamp;
@@ -184,9 +185,10 @@ impl SlimphonicApp {
             phase_lock::wrap_beat_phase(raw)
         };
         if let Some(moved) = self.steer_to(error, heard, at_ns, at_ns, &map) {
-            // Our song moved by `moved`: the same distance of Link's beat is now ours.
+            // Our song moved by `moved`, and the whole quantum the first comparison wrapped
+            // away is not an error either: the raw difference is about 0 again.
             if let Some(refs) = &mut self.link.refs {
-                refs.link_beat += moved;
+                refs.link_beat += raw - error + moved;
             }
         }
     }
@@ -203,12 +205,6 @@ impl SlimphonicApp {
         };
         self.link.align_seq = audio.link().request_align();
         self.link.wide_next = true;
-    }
-
-    /// The transport started. With peers the next unit makes this a quantized launch; until then
-    /// a start plays at once and the align re-anchors us to the session's bar phase once.
-    pub(crate) fn link_align_after_start(&mut self) {
-        self.send_link_align();
     }
 
     /// The playhead was moved: alone Link follows it; with peers the session's bars stay and

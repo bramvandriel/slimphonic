@@ -224,7 +224,9 @@ impl SlimphonicApp {
         audio.set_playing(true);
         self.playing = true;
         self.transport_start.play_or_pause();
-        self.link_align_after_start();
+        // With peers the next unit makes a start a quantized launch; until then it plays at
+        // once and the align re-anchors us to the session's bar phase once.
+        self.send_link_align();
     }
 
     /// Pushes the song end and the loop range to the engine; once a frame.

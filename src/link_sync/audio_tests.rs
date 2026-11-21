@@ -24,7 +24,7 @@ fn go(audio: &LinkAudio, latency_us: i64, step: u64) -> bool {
 fn go_playing(audio: &LinkAudio, latency_us: i64, step: u64, play: Option<BlockPlay>) -> bool {
     audio.tick(
         (1_000_000 + step) + (latency_us * 1_000) as u64,
-        play,
+        || play,
         clock(step),
     )
 }
@@ -251,7 +251,7 @@ fn a_tick_allocates_nothing() {
         if i % 100 == 0 {
             audio.request_tempo(100.0 + f64::from(i));
         }
-        assert!(audio.tick(10_000_000_000, None, &mut now));
+        assert!(audio.tick(10_000_000_000, || None, &mut now));
     }
     let after = (
         alloc_counter::thread_alloc_count(),
@@ -336,11 +336,15 @@ fn the_whole_tick_runs_inside_the_owner_claim() {
     let cell = audio.cell().unwrap();
     let free_reads = std::cell::RefCell::new(Vec::new());
     let mut t = 5_000_000;
-    let reads = audio.tick(0, None, || {
-        t += 1_000;
-        free_reads.borrow_mut().push(cell.with(|_| ()).is_some());
-        t
-    });
+    let reads = audio.tick(
+        0,
+        || None,
+        || {
+            t += 1_000;
+            free_reads.borrow_mut().push(cell.with(|_| ()).is_some());
+            t
+        },
+    );
     assert!(reads);
     assert_eq!(
         *free_reads.borrow(),
@@ -452,11 +456,11 @@ fn the_request_latency_is_what_is_left_of_the_heard_time_after_the_time_spent() 
     let fake = FakeLink::new(120.0);
     let audio = installed(&fake);
     // Heard 10 ms after the first clock read (1_001_000 ns): at_us - link_now_us is 10 ms.
-    assert!(audio.tick(1_001_000 + 10_000_000, None, clock(1_000)));
+    assert!(audio.tick(1_001_000 + 10_000_000, || None, clock(1_000)));
     let stamp = audio.reading().unwrap().stamp;
     assert_eq!(stamp.at_us - stamp.link_now_us, 10_000);
     // The same heard instant read 4 ms later leaves 6 ms.
-    assert!(audio.tick(1_001_000 + 10_000_000, None, {
+    assert!(audio.tick(1_001_000 + 10_000_000, || None, {
         let mut t = 1_001_000 + 4_000_000 - 1_000;
         move || {
             t += 1_000;
@@ -558,4 +562,88 @@ fn an_align_met_by_a_block_that_does_not_play_is_put_back_and_taken_by_the_next_
     let reading = audio.reading().unwrap();
     assert_eq!(reading.align.seq, seq);
     assert!((reading.stamp.beat - 3.0).abs() < 1e-9);
+}
+
+#[test]
+fn the_block_is_asked_only_when_an_align_is_taken_and_after_the_flag() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    let asked = std::cell::Cell::new(0);
+    let tick = |audio: &LinkAudio| {
+        audio.tick(
+            1_001_000,
+            || {
+                asked.set(asked.get() + 1);
+                Some(BlockPlay {
+                    song_beat: 1.0,
+                    beats_played: 0.0,
+                })
+            },
+            clock(1_000),
+        )
+    };
+    tick(&audio);
+    assert_eq!(asked.get(), 0, "no align, no question");
+    audio.request_tempo(100.0);
+    tick(&audio);
+    assert_eq!(asked.get(), 0);
+    audio.request_align();
+    tick(&audio);
+    assert_eq!(asked.get(), 1);
+}
+
+/// A session that posts one more align in the middle of the tick, as the GUI does when it
+/// seeks between the callback's flag swap and its read of the align number.
+struct PostsMidTick(FakeLink, Arc<LinkAudio>, bool);
+
+impl LinkSession for PostsMidTick {
+    fn enable(&self, on: bool) -> Result<(), LinkError> {
+        self.0.enable(on)
+    }
+    fn set_start_stop_sync(&self, on: bool) -> Result<(), LinkError> {
+        self.0.set_start_stop_sync(on)
+    }
+    fn num_peers(&self) -> usize {
+        self.0.num_peers()
+    }
+    fn audio_tick(&mut self, request: &Request) -> Result<Stamp, LinkError> {
+        if !std::mem::replace(&mut self.2, true) {
+            self.1.request_align();
+        }
+        self.0.audio_tick(request)
+    }
+    fn app_tick(&mut self, request: &Request) -> Result<Stamp, LinkError> {
+        self.0.app_tick(request)
+    }
+}
+
+#[test]
+fn an_align_posted_mid_tick_is_published_under_the_newer_number_and_applied_again_next_tick() {
+    let fake = FakeLink::new(120.0);
+    let audio = Arc::new(LinkAudio::default());
+    audio.set_quantum(4.0);
+    audio.enable(Box::new(PostsMidTick(fake.clone(), audio.clone(), false)));
+    audio.request_align();
+    let first = BlockPlay {
+        song_beat: 1.0,
+        beats_played: 0.5,
+    };
+    let second = BlockPlay {
+        song_beat: 9.0,
+        beats_played: 1.0,
+    };
+    go_playing(&audio, 0, 1_000, Some(first));
+    let a = audio.reading().unwrap().align;
+    assert_eq!(
+        (a.seq, a.link_beat),
+        (2, 1.0),
+        "the first pair under the second number"
+    );
+    go_playing(&audio, 0, 1_000, Some(second));
+    let b = audio.reading().unwrap().align;
+    assert_eq!((b.seq, b.link_beat, b.beats_played), (2, 9.0, 1.0));
+    assert_ne!(
+        a, b,
+        "one number, two pairs: the reader must compare the pair"
+    );
 }

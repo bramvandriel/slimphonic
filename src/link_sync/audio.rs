@@ -294,10 +294,16 @@ impl LinkAudio {
 
     /// Callback: the one Link entry per callback. `heard_ns` is when the block is heard on our
     /// clock (callback time, output latency, heard lateness); Link evaluates there, so the
-    /// request carries what is left of it after the time already spent. `play` is the block's
-    /// first beat while the transport plays it (an align needs one). `now` reads our monotonic
+    /// request carries what is left of it after the time already spent. `play` is asked only when
+    /// an align is taken: the block's first beat while the transport plays it (an align needs
+    /// one), read after the flag so a seek posted before the align is seen. `now` reads our monotonic
     /// clock. Returns whether a stamp was published.
-    pub fn tick(&self, heard_ns: u64, play: Option<BlockPlay>, now: impl FnMut() -> u64) -> bool {
+    pub fn tick(
+        &self,
+        heard_ns: u64,
+        play: impl FnOnce() -> Option<BlockPlay>,
+        now: impl FnMut() -> u64,
+    ) -> bool {
         if !self.active.load(Ordering::Relaxed) {
             return false;
         }
@@ -326,14 +332,14 @@ impl LinkAudio {
             return false;
         };
         let heard_ns = now();
-        self.tick_session(&cell, heard_ns, None, now, |s, r| s.app_tick(r))
+        self.tick_session(&cell, heard_ns, || None, now, |s, r| s.app_tick(r))
     }
 
     fn tick_session(
         &self,
         cell: &SessionCell,
         heard_ns: u64,
-        play: Option<BlockPlay>,
+        play: impl FnOnce() -> Option<BlockPlay>,
         mut now: impl FnMut() -> u64,
         call: impl FnOnce(&mut dyn LinkSession, &Request) -> Result<Stamp, LinkError>,
     ) -> bool {
@@ -352,7 +358,11 @@ impl LinkAudio {
             };
             // An align needs a block that plays: without one it goes back and the epoch stays
             // unapplied, so the next tick takes the flags again.
-            let align = play.filter(|_| back.taken & ALIGN_BEAT != 0);
+            let align = if back.taken & ALIGN_BEAT != 0 {
+                play()
+            } else {
+                None
+            };
             let deferred = if back.taken & ALIGN_BEAT != 0 && align.is_none() {
                 ALIGN_BEAT
             } else {

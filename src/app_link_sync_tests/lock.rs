@@ -13,6 +13,7 @@ struct Sim {
     frames: usize,
     blocks: u64,
     link_us: i64,
+    latency_ns: u64,
 }
 
 impl Sim {
@@ -24,6 +25,7 @@ impl Sim {
             frames,
             blocks: 0,
             link_us: 0,
+            latency_ns: 0,
         }
     }
 
@@ -62,17 +64,32 @@ impl Sim {
         self.r.app.midi_sync.phase.reanchors
     }
 
-    /// Link's bar phase minus ours at the latest stamp, in milliseconds of played time.
+    fn set_output_latency_ns(&mut self, ns: u64) {
+        self.latency_ns = ns;
+        self.r.driver.set_output_latency_ns(ns);
+    }
+
+    /// The session's beat minus the song beat of the latest block the engine rendered, both at
+    /// the instant that block's first frame is heard: the fake session's own clock and the
+    /// transport stamp, not the controller's error signal.
+    fn link_minus_song_beats(&self) -> Option<f64> {
+        let stamps = self.audio().transport_stamps();
+        if !stamps.latest_playing {
+            return None;
+        }
+        let heard_frames = stamps.latest_frame + self.audio().heard_lateness_frames();
+        let heard_us = (heard_frames as f64 / RATE * 1e6) as i64 + (self.latency_ns / 1_000) as i64;
+        Some(self.r.fake.beat_at_our_us(heard_us) - stamps.latest_song_beat)
+    }
+
+    /// Link's bar phase minus ours at the latest rendered block, in milliseconds of played time.
     fn bar_error_ms(&self) -> Option<f64> {
-        let reading = self.audio().link().reading()?;
-        let map = self.r.app.played_map();
-        let at = reading.our_ns as i64;
-        let heard = self.audio().song_beat_heard_at(at, &map)?;
-        let s = reading.stamp;
-        let link = s.beat - (s.at_us - s.link_now_us) as f64 * s.tempo_bpm / 60e6;
+        let stamps = self.audio().transport_stamps();
         let quantum = self.r.app.time_sig().quarters_per_bar();
-        let beats = wrap_phase(link - heard, quantum);
-        Some((map.seconds_at(heard + beats) - map.seconds_at(heard)) * 1e3)
+        let beats = wrap_phase(self.link_minus_song_beats()?, quantum);
+        let map = self.r.app.played_map();
+        let song = stamps.latest_song_beat;
+        Some((map.seconds_at(song + beats) - map.seconds_at(song)) * 1e3)
     }
 
     /// Worst `bar_error_ms` (absolute) over `secs` more seconds.
@@ -186,7 +203,7 @@ fn a_changed_output_latency_is_back_under_a_millisecond_within_five_seconds() {
         sim.run_secs(10.0);
         // The shared law's trim moves at most 5 ms per second and settles slowly: 1.5 ms are
         // left after 3 s, under 1 ms after 5.
-        sim.r.driver.set_output_latency_ns(6_000_000);
+        sim.set_output_latency_ns(6_000_000);
         sim.run_secs(5.0);
         let error = sim.bar_error_ms().expect("a reading");
         assert!(error.abs() < 1.0, "{error} ms");
@@ -248,15 +265,8 @@ fn alone_a_start_and_a_seek_while_playing_each_post_one_align_and_link_follows_t
         assert_eq!(sim.r.app.link.align_seq, 2);
         assert_eq!(sim.audio().link().reading().unwrap().align.seq, 2);
         // Link's beat at a heard instant is our song beat there, to the wire's rounding.
-        let reading = sim.audio().link().reading().unwrap();
-        let map = sim.r.app.played_map();
-        let heard = sim
-            .audio()
-            .song_beat_heard_at(reading.our_ns as i64, &map)
-            .unwrap();
-        let s = reading.stamp;
-        let link = s.beat - (s.at_us - s.link_now_us) as f64 * s.tempo_bpm / 60e6;
-        assert!((link - heard).abs() < 1e-3, "link {link} song {heard}");
+        let apart = sim.link_minus_song_beats().expect("playing");
+        assert!(apart.abs() < 1e-3, "link is {apart} beats from the song");
         assert_eq!(sim.reanchors(), 0);
         // A seek with a peer keeps the session's bars: no align.
         sim.r.fake.peer_joins(120.0);
@@ -317,9 +327,46 @@ fn an_export_releases_the_lock_and_posts_no_align() {
             .expect("the render starts");
         sim.r.frame();
         assert_eq!(sim.r.app.tempo_row.follow_trim, 0.0);
-        sim.r.app.link_align_after_start();
+        sim.r.app.send_link_align();
         sim.r.app.link_align_after_seek();
         assert_eq!(sim.r.app.link.align_seq, seq, "no align during an export");
         progress.cancel();
+    });
+}
+
+#[test]
+fn an_align_number_that_comes_with_a_newer_pair_replaces_the_refs() {
+    in_temp_settings(|| {
+        let mut sim = playing_in_session(120.0, false, 256);
+        sim.run_secs(1.0);
+        let mut reading = sim.audio().link().reading().expect("a stamp");
+        reading.align.seq = sim.r.app.link.align_seq;
+        reading.align.link_beat = 3.0;
+        reading.align.beats_played = 1.0;
+        sim.r.app.steer_link(&reading);
+        reading.align.link_beat = 11.0;
+        reading.align.beats_played = 2.0;
+        sim.r.app.steer_link(&reading);
+        let refs = sim.r.app.link.refs.expect("refs");
+        assert_eq!((refs.link_beat, refs.played_beats), (11.0, 2.0));
+    });
+}
+
+#[test]
+fn joining_in_seven_eight_with_a_peer_two_beats_away_re_anchors_once_on_the_session_s_bars() {
+    in_temp_settings(|| {
+        let mut sim = Sim::new(120.0, 256);
+        sim.r.app.time_sig_num = 7;
+        sim.r.app.time_sig_den = 8;
+        assert_eq!(sim.r.app.time_sig().quarters_per_bar(), 3.5);
+        sim.r.fake.peer_joins(120.0);
+        sim.r.app.set_link_enabled(true, &sim.r.ctx);
+        // Link's beat is 1.5 when the song starts: its bars are two beats from ours.
+        sim.run_secs(0.75);
+        sim.r.app.begin_playing();
+        sim.run_secs(6.0);
+        assert_eq!(sim.reanchors(), 1);
+        let error = sim.bar_error_ms().expect("playing");
+        assert!(error.abs() < 1.0, "{error} ms");
     });
 }

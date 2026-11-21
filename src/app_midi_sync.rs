@@ -148,7 +148,7 @@ impl SlimphonicApp {
     /// The lock both Follow MIDI clock and Ableton Link hold (they are exclusive, so one state,
     /// `midi_sync.phase`, serves both): `error_beats` is how far the source is ahead of what
     /// we hear at `heard` (a song beat, already wrapped), measured at `tick_ns`; a jump
-    /// re-anchors the transport at `anchor_ns` and returns the beats it moved by, otherwise
+    /// re-anchors the transport at `anchor_ns` and returns the beats it actually moved by, otherwise
     /// the lock's trim reaches the tempo row.
     pub(crate) fn steer_to(
         &mut self,
@@ -180,14 +180,15 @@ impl SlimphonicApp {
             .update(error_secs, dt, phase_lock::reanchor_limit_secs(beat_secs))
         {
             // Our own position moves by the error: the nearest beat-phase match.
-            audio.seek_anchored((heard + beats_error).max(0.0) as f32, anchor_ns);
+            let target = (heard + beats_error).max(0.0);
+            audio.seek_anchored(target as f32, anchor_ns);
             phase.last_error_beats = None;
             #[cfg(test)]
             {
                 phase.reanchors += 1;
             }
             self.tempo_row.follow_trim = 0.0;
-            return Some(beats_error);
+            return Some(target - heard);
         }
         let wanted = phase.lock.trim();
         let due = self.ui_time - phase.trim_applied_at >= TRIM_APPLY_INTERVAL_SECS;

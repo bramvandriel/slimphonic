@@ -1,7 +1,7 @@
 //! `LinkState`: Ableton Link in the session: whether it is on, how a session is made (a test
 //! hands in a fake), and what the per-frame poll remembers between frames.
 
-use crate::link_sync::{Link, LinkError, LinkSession};
+use crate::link_sync::{AppliedAlign, Link, LinkError, LinkSession};
 
 /// Makes a session at a tempo; production creates the real `Link`.
 pub(crate) type SessionFactory = Box<dyn Fn(f64) -> Result<Box<dyn LinkSession>, LinkError>>;
@@ -32,7 +32,9 @@ pub(crate) struct LinkState {
 /// later readings are the phase error (`SlimphonicApp::steer_link`).
 #[derive(Clone, Copy)]
 pub(crate) struct AlignRefs {
-    pub(crate) seq: u64,
+    /// The align as published: a number can come with a newer pair (a request posted while a
+    /// tick ran), so the whole value says whether these refs are still the latest.
+    pub(crate) applied: AppliedAlign,
     pub(crate) link_beat: f64,
     pub(crate) played_beats: f64,
 }
