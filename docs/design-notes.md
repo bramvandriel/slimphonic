@@ -2744,3 +2744,11 @@ Added the same evening: a `manual-link` entry
   variant of the relay, and any change of the drag cursor on windows that take no files (winit
   marks every X11 window as accepting). Windows and macOS: the plugin's own child window takes
   the drop with no host work, the relay seam is a no-op there (`docs/windows-port.md`).
+
+**Sampler Stretch pane: Length and the file's tempo (2026-11-21, `plans/20261121.SamplerStretchPane.md`).**
+Shipped as proposed. The Tempo field and the halve/double pills are gone; one Length row (bars,
+a knob flush right) edits the Sample Tempo through the bars it implies, snapping to a ladder of
+bars (to whole beats with the precision key) and resetting to the automatic length on a
+double-click. The Slicer's Beats method uses the same row. A WAV with its own (ACID) tempo gets
+a small line "Was 90, now 65 BPM" under Keep onsets, from a per-sample cache. No param or
+project-file change; the panel is 20 px lower than before and as wide.

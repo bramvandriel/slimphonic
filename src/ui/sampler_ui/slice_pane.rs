@@ -814,7 +814,7 @@ fn method_controls(
         SliceMethod::Beats => {
             grid_dropdown(ui, salt, view, out);
             if let Some(tempo) = p.control("Sample Tempo") {
-                sample_tempo_rows(ui, p, tempo);
+                length_row(ui, p, tempo, "slice_length", length_row_width(ui));
             }
         }
         SliceMethod::Onsets => on_floor(ui, p, |ui, floor_salt, _| {

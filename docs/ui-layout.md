@@ -814,9 +814,13 @@ are measured (`RowSizes`), so the window never jumps, whatever the mode.
 - **Browse for Sample**, a pill above the panes.
 - **The top row, the sample's own panes:** Sample (Normalize, Swap L/R, Remove DC) | Tune
   (Step, the Coarse Tune, over Fine, label-left rows of the small knob) | Stretch (its
-  switch, the Sample Tempo with halve and double under it, Bars as a drag field: a drag steps
-  whole bars, typing takes any length, a tempo out of range is refused, a right-click puts
-  back the tempo a fresh load gives the file; Keep onsets) | Envelope (its switch in the heading, the AHDSR knobs) | Output (Delay, the voice's
+  switch; Length, the bars the play region fills at the Sample Tempo: text and a knob flush
+  right (`ValueKnob` over `LogRaw`; a drag or wheel snaps to the ladder 1/4 .. 32 bars, those
+  within the tempo range, and with the precision key to whole beats; a double-click puts back
+  the automatic length, `app_samples::automatic_tempo`; typing takes any length); Keep onsets;
+  and, for a WAV that states its own tempo (ACID chunk, read once per sample into
+  `WaveformCache::file_tempo`), a small read-only line "Was 90, now 65 BPM", "Was 90 BPM" with
+  Stretch off) | Envelope (its switch in the heading, the AHDSR knobs) | Output (Delay, the voice's
   start delay, sound and envelope together, then Gain). The Envelope Curve,
   Lin by default, is on the Generic tab only.
 - **The info strip:** the file name; in Slicer mode, while a slice point is hovered or
@@ -839,7 +843,7 @@ are measured (`RowSizes`), so the window never jumps, whatever the mode.
   Stretch, and on again it plays the mode last used, Forward at first
   (`WaveformCache::last_loop_mode`); the modes Forward, Fwd + release and Ping-Pong stacked;
   Grid, Start→0 and End→0; Xfade on the floor), which takes the rest of the width.
-- **The lower row in Slicer mode:** Slicing | Slice | Play.
+- **The lower row in Slicer mode:** Slicing | Slice | Play. Under the Beats method the Slicing pane has the same Length row.
   - Slicing: the method pills Divisions, Beats, Onsets, Manual, and only the chosen method's
     controls: Count; the grid dropdown (entries that would give more than 64 slices
     inactive) with the Sample Tempo and its halve and double, since Beats and the MIDI clip

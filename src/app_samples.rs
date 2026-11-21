@@ -1068,16 +1068,43 @@ fn load_tempo(
         })
 }
 
-/// `load_tempo` for the sample file at `path` (none: the song's tempo), which the Sampler's
-/// Bars field puts back on a right-click.
-pub(crate) fn load_tempo_of(
-    path: Option<&Path>,
+/// The tempo the WAV file at `path` states itself (its ACID chunk, not for a one-shot), which
+/// the Sampler's Stretch pane reports; read once per sample, by the panel's cache.
+pub(crate) fn file_tempo_of(path: &Path) -> Option<f32> {
+    acid_tempo(read_wav_meta(path).ok().flatten().as_ref())
+}
+
+/// The Sample Tempo a fresh load gives a sample whose own tempo is `file_tempo` (`None`: it
+/// states none) and whose play region lasts `region_secs`: the Length knob's automatic length.
+pub(crate) fn automatic_tempo(
+    file_tempo: Option<f32>,
     region_secs: f64,
     song_bpm: f64,
     beats_per_bar: f64,
 ) -> f64 {
-    let meta = path.and_then(|path| read_wav_meta(path).ok().flatten());
-    load_tempo(meta.as_ref(), region_secs, song_bpm, beats_per_bar).0
+    file_tempo
+        .or_else(|| estimated_tempo(region_secs, song_bpm, beats_per_bar))
+        .map_or(song_bpm, f64::from)
+}
+
+/// The ACID chunk's tempo when the file is not a one-shot.
+fn acid_tempo(meta: Option<&wav_meta::WavMeta>) -> Option<f32> {
+    meta.and_then(|m| m.acid)
+        .filter(|acid| !acid.one_shot)
+        .and_then(|acid| acid.tempo_bpm)
+}
+
+/// What `tempo_estimate` makes of a loop of `region_secs` (`None` for a long recording).
+fn estimated_tempo(region_secs: f64, song_bpm: f64, beats_per_bar: f64) -> Option<f32> {
+    use crate::tempo_estimate::{estimate, Estimate, TempoInput};
+    match estimate(TempoInput {
+        region_secs,
+        beats_per_bar,
+        song_bpm,
+    }) {
+        Some(Estimate::Loop { bpm, .. }) => Some(bpm as f32),
+        Some(Estimate::LongRecording) | None => None,
+    }
 }
 
 /// A sample's tempo: the ACID chunk's when it has one and the file is not a one-shot,
@@ -1089,22 +1116,10 @@ fn sample_tempo_from_meta(
     song_bpm: f64,
     beats_per_bar: f64,
 ) -> Option<(f32, bool)> {
-    use crate::tempo_estimate::{estimate, Estimate, TempoInput};
-    let acid_bpm = meta
-        .and_then(|m| m.acid)
-        .filter(|acid| !acid.one_shot)
-        .and_then(|acid| acid.tempo_bpm);
-    if let Some(bpm) = acid_bpm {
+    if let Some(bpm) = acid_tempo(meta) {
         return Some((bpm, true));
     }
-    match estimate(TempoInput {
-        region_secs,
-        beats_per_bar,
-        song_bpm,
-    }) {
-        Some(Estimate::Loop { bpm, .. }) => Some((bpm as f32, false)),
-        Some(Estimate::LongRecording) | None => None,
-    }
+    estimated_tempo(region_secs, song_bpm, beats_per_bar).map(|bpm| (bpm, false))
 }
 
 /// The tempo of the sample file at `path` over a region of `region_secs`, as
@@ -2040,13 +2055,15 @@ pub(crate) mod wav_meta_tests {
         assert_eq!(tempo, Some(100.0));
     }
 
-    /// The tempo a fresh load gives a file, which the Sampler's Bars field puts back: the
+    /// The tempo a fresh load gives a file, which the Sampler's Length knob puts back: the
     /// ACID tempo first, else the estimate over the region, else the song's tempo.
     #[test]
     fn the_load_tempo_is_the_acid_tempo_then_the_estimate_then_the_songs() {
         let acid = wav_with_acid("load_tempo_acid", 2.4, Some(90.0));
         let plain = wav_with_acid("load_tempo_plain", 2.4, None);
-        let of = |path: Option<&Path>, secs| load_tempo_of(path, secs, 120.0, 4.0);
+        let of = |path: Option<&Path>, secs| {
+            automatic_tempo(path.and_then(file_tempo_of), secs, 120.0, 4.0)
+        };
         let found = [
             of(Some(&acid), 2.4),
             of(Some(&plain), 2.4),

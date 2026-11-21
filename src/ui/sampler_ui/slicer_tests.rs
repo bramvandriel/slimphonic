@@ -78,48 +78,15 @@ fn the_lower_rows_share_one_height_and_the_panel_one_size_in_both_modes() {
         "{measured:?} vs {:?}",
         seen[0].3
     );
-    // Keys keep tempo moved from Stretch (the top row's tallest pane) to Keys (now the lower
-    // row's tallest): the panel is 2 px lower and 4 px narrower than with it in Stretch.
+    // The Stretch pane (the top row's tallest) is Length, Keep onsets and the file-tempo line:
+    // 20 px lower than with the Tempo field, ÷2/×2 and the Bars row, and as wide.
     assert!(
-        (seen[0].3 - egui::vec2(782.0, 500.1)).length() < 0.5,
+        (seen[0].3 - egui::vec2(782.0, 480.1)).length() < 0.5,
         "the panel is {:?}",
         seen[0].3
     );
     let width = seen[0].3.x;
     assert!(width <= 792.0, "the panel grew to {width}");
-}
-
-/// A readout at the Stretch limit does not widen the panel.
-#[test]
-fn the_stretch_limit_mark_leaves_the_panel_its_size() {
-    let h = Harness::new();
-    h.set("Stretch", 1.0);
-    h.set("Sample Tempo", 300.0);
-    let ctx = crate::fonts::context();
-    let mut cache = WaveformCache::default();
-    let mut size = egui::Vec2::ZERO;
-    let (handle, track) = (&h.handle, &h.track);
-    let mut shapes = Vec::new();
-    let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            size = draw_panel(
-                ui,
-                handle,
-                track,
-                &mut cache,
-                60.0,
-                Default::default(),
-                |_, _| None,
-            )
-            .0;
-        });
-    });
-    shapes.extend(out.shapes);
-    text(&shapes, "x4.00");
-    assert!(
-        (size - egui::vec2(782.0, 500.1)).length() < 0.5,
-        "the panel is {size:?}"
-    );
 }
 
 /// Without a sample the Slicer pill does nothing; with one it switches the Mode.
@@ -436,7 +403,9 @@ fn each_method_shows_only_its_controls() {
         let tempos = |rig: &Rig| {
             rig.shapes
                 .iter()
-                .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Tempo"))
+                .filter(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == LENGTH_LABEL),
+                )
                 .count()
         };
         let stretch_tempos = tempos(&rig);
@@ -456,7 +425,7 @@ fn each_method_shows_only_its_controls() {
             assert_eq!(
                 tempos(&rig),
                 stretch_tempos + usize::from(beats),
-                "the Sample Tempo beside the grid only under Beats"
+                "the Length beside the grid only under Beats"
             );
         }
     });

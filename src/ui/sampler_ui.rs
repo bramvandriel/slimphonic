@@ -29,16 +29,15 @@ pub(crate) use slice_pane::{SliceAction, SliceEdit};
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
     adsr_indices, button_pill, compute_waveform_peaks_rms_with, compute_waveform_peaks_with,
-    control_choice_pill, control_drag_value, control_pills, db_format, drag_gesture_edge,
-    draw_adsr_knob_cluster, dropdown, envelope_curve_overlay_ui, envelope_curve_points,
-    inactive_look, knob_column, label_knob_row_width, label_knob_row_with,
-    labeled_knob_control_sized, percent_of_control, piano_strip, pill_width_for, pill_width_tight,
-    push_to_floor, stretch_last, text_width, titled_pane, titled_pane_with_switch, toggle_pill,
-    waveform_peaks_ui, waveform_playhead_ui, waveform_region_ui, waveform_rms_ui,
-    waveform_scrollbar, widget_state_scope, widget_state_scope_why, AdsrLabels, BrowseDialog,
-    DragField, DropdownOpts, IntKnob, KnobFormat, KnobSize, MarkerBand, PillSpec, ValueKnob,
-    WaveView, WidgetState, ADSR_KNOB_SPACING, FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
-    STEP_FORMAT,
+    control_choice_pill, control_pills, db_format, drag_gesture_edge, draw_adsr_knob_cluster,
+    dropdown, envelope_curve_overlay_ui, envelope_curve_points, fine_scale, inactive_look,
+    knob_column, label_knob_row_width, label_knob_row_with, labeled_knob_control_sized,
+    percent_of_control, piano_strip, pill_width_for, push_to_floor, stretch_last, text_width,
+    titled_pane, titled_pane_with_switch, toggle_pill, waveform_peaks_ui, waveform_playhead_ui,
+    waveform_region_ui, waveform_rms_ui, waveform_scrollbar, widget_state_scope,
+    widget_state_scope_why, AdsrLabels, BrowseDialog, DragField, DropdownOpts, IntKnob, KnobFormat,
+    KnobSize, MarkerBand, PillSpec, ValueKnob, WaveView, WidgetState, ADSR_KNOB_SPACING,
+    FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 
@@ -49,6 +48,8 @@ use crate::{effects, name_color, theme, InstrumentHandle};
 pub(crate) struct WaveformCache {
     path: Option<PathBuf>,
     asset: Option<sample_asset::SampleAsset>,
+    /// The tempo the file states itself, read with the asset whenever the path changes.
+    file_tempo: Option<f32>,
     /// The untouched file's peaks, drawn as a dim background trace.
     /// Bucketed over the visible window only, so zooming reveals detail.
     raw_peaks: Vec<(f32, f32)>,
@@ -174,8 +175,12 @@ const GRID_LABEL: &str = "Grid";
 const START_ZERO_LABEL: &str = "Start\u{2192}0";
 const END_ZERO_LABEL: &str = "End\u{2192}0";
 const DETECT_LABEL: &str = "Detect";
-const HALVE_LABEL: &str = "\u{f7}2";
-const DOUBLE_LABEL: &str = "\u{d7}2";
+/// The lengths the Length knob stops at, in bars (those within the tempo range).
+const LENGTH_LADDER: [f64; 14] = [
+    0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0,
+];
+const LENGTH_KNOB: KnobSize = KnobSize::M;
+const LENGTH_LABEL: &str = "Length";
 /// Said beside the tempo while Stretch and Key track are both on.
 const REPITCH_NOTE: &str = " \u{b7} other keys repitch";
 /// The latency is Keys keep tempo's whole cost: 3072 frames, 64 ms at 48 kHz; the cap is
@@ -260,6 +265,9 @@ fn ensure_waveform_cache(
         cache.path = sample_path.clone();
         cache.detect = None;
         cache.onsets = None;
+        cache.file_tempo = sample_path
+            .as_deref()
+            .and_then(crate::app_samples::file_tempo_of);
         cache.asset = sample_path.as_ref().and_then(|path| {
             match crate::audio::load_audio_file_resampled(path, WAVEFORM_DECODE_SAMPLE_RATE) {
                 Ok(buffer) => Some(sample_asset::SampleAsset::new(
@@ -399,6 +407,8 @@ struct Panes<'a> {
     quarters_per_bar: f64,
     /// The song's tempo, which Stretch fits the sample to.
     song_bpm: f32,
+    /// The tempo the sample file states (`WaveformCache::file_tempo`).
+    file_tempo: Option<f32>,
     /// A pitch detection is running (the Detect pill reads lit).
     detecting: bool,
     /// Send to Drum Kit is writing the slice files (its pill reads lit).
@@ -449,6 +459,27 @@ impl Panes<'_> {
         }
     }
 
+    /// The Stretch pane's last line, for a file that states its tempo: what Stretch makes of it
+    /// at the song's tempo ("Was 90, now 65 BPM"), or just the file's own with Stretch off.
+    fn file_tempo_line(&self) -> Option<String> {
+        let was = self.file_tempo?;
+        let tempo = self.control("Sample Tempo")?.value.get();
+        let bpm = |v: f32| {
+            if (v - v.round()).abs() < 0.05 {
+                format!("{v:.0}")
+            } else {
+                format!("{v:.1}")
+            }
+        };
+        // not song time: the file's tempo scaled by the ratio of two tempos
+        let now = was * self.song_bpm / tempo;
+        Some(if self.stretching() {
+            format!("Was {}, now {} BPM", bpm(was), bpm(now))
+        } else {
+            format!("Was {} BPM", bpm(was))
+        })
+    }
+
     fn loop_on(&self) -> bool {
         self.control("Loop Mode")
             .is_some_and(|c| c.value.get().round() as i32 != 0)
@@ -479,6 +510,7 @@ impl RowSizes {
             total_secs: 0.0,
             quarters_per_bar: 4.0,
             song_bpm: 120.0,
+            file_tempo: None,
             detecting: false,
             sending_to_kit: false,
             detect_clicked: Default::default(),
@@ -558,6 +590,7 @@ fn draw_panel(
             total_secs: cache_total_secs(cache),
             quarters_per_bar: meter.quarters_per_bar(),
             song_bpm: tempo_bpm,
+            file_tempo: cache.file_tempo,
             detecting: cache.detect.is_some(),
             sending_to_kit: cache.sending_to_kit,
             detect_clicked: Default::default(),
@@ -869,6 +902,7 @@ fn on_floor(ui: &mut egui::Ui, p: &Panes, add: impl Fn(&mut egui::Ui, usize, &Pa
             total_secs: p.total_secs,
             quarters_per_bar: p.quarters_per_bar,
             song_bpm: p.song_bpm,
+            file_tempo: p.file_tempo,
             detecting: p.detecting,
             sending_to_kit: p.sending_to_kit,
             detect_clicked: Default::default(),
@@ -1230,24 +1264,23 @@ fn column(ui: &mut egui::Ui, width: f32, height: f32, add: impl FnOnce(&mut egui
     );
 }
 
-/// The Stretch pane: the switch in the heading, the sample's own tempo
-/// (halve and double for a tempo found an octave off), the bars that makes
-/// of the play region, and whether drum hits keep their attack.
+/// The Stretch pane: the switch in the heading, the Length the play region fills, whether
+/// drum hits keep their attack, and, for a file that states its tempo, what Stretch makes of
+/// it.
 fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     let on = p.stretching();
     let content = |ui: &mut egui::Ui| {
+        // Room for "Was 000, now 000 BPM"; a longer line is cut short, its hover whole.
+        let row_w = length_row_width(ui).max(
+            crate::ui::widgets::text_width_in_font(
+                ui,
+                "Was 000, now 000 BPM",
+                &crate::fonts::small_font(),
+            )
+            .ceil(),
+        );
         if let Some(tempo) = p.control("Sample Tempo") {
-            sample_tempo_rows(ui, p, tempo);
-            ui.horizontal(|ui| {
-                ui.label("Bars");
-                bars_field(ui, p, tempo);
-                // What Stretch does now: the sample's length times this. The
-                // render starts on its own when Stretch or a tempo changes.
-                if on {
-                    let (text, hover) = stretch_note(tempo.value.get(), p.song_bpm);
-                    ui.weak(text).on_hover_text(hover);
-                }
-            });
+            length_row(ui, p, tempo, "stretch_length", row_w);
         }
         if let Some(keep) = p.control("Keep Onsets") {
             toggle_pill(
@@ -1257,6 +1290,20 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
                 pill_width_for(ui, &["Keep onsets"]),
             )
             .on_hover_text("Keep drum hits sharp: each hit plays unstretched");
+        }
+        if let Some(line) = p.file_tempo_line() {
+            ui.scope(|ui| {
+                ui.set_max_width(row_w);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&line)
+                            .weak()
+                            .font(crate::fonts::small_font()),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(line);
+            });
         }
     };
     let Some(ctrl) = p.control("Stretch") else {
@@ -1273,41 +1320,122 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
     rect
 }
 
-/// The Sample Tempo field with halve and double under it (for a tempo found an octave off):
-/// the Stretch pane's and the Slicer's Beats, which counts its grid in this tempo.
-fn sample_tempo_rows(ui: &mut egui::Ui, p: &Panes, tempo: &effects::EffectControl) {
-    let (min, max) = (tempo.min(), tempo.max());
-    let pill_w = pill_width_tight(ui, &[HALVE_LABEL, DOUBLE_LABEL]);
-    ui.horizontal(|ui| {
-        ui.label("Tempo");
-        control_drag_value(ui, tempo, true, |drag| {
-            drag.speed(0.1)
-                .range(min..=max)
-                .fixed_decimals(1)
-                .suffix(" BPM")
-        })
-        .on_hover_text(
-            p.slicer_lag("Sample Tempo: the tempo the sample was made at (drag to change)"),
+/// The row's width: the label, the longest length text and the knob.
+fn length_row_width(ui: &egui::Ui) -> f32 {
+    let text = |t: &str| text_width(ui, t, egui::TextStyle::Body);
+    (text(LENGTH_LABEL) + text("0.00 bars") + LENGTH_KNOB.px() + 2.0 * ui.spacing().item_spacing.x)
+        .ceil()
+}
+
+/// The Length row, the Stretch pane's and the Slicer's Beats: how many bars of the song the play
+/// region fills at the Sample Tempo, as text with a knob flush right. The knob edits the bars and
+/// writes the tempo that makes the region that long; it snaps to `LENGTH_LADDER` (to whole beats
+/// with the precision key held), stops at the tempo range's ends and, double-clicked, goes to the
+/// automatic length. Inactive while the region is empty.
+fn length_row(
+    ui: &mut egui::Ui,
+    p: &Panes,
+    tempo: &effects::EffectControl,
+    salt: &str,
+    width: f32,
+) {
+    let (region_secs, qpb) = (p.region_secs(), p.quarters_per_bar);
+    let bars_at = |bpm: f32| sample_bars(region_secs, bpm, qpb);
+    let bars = bars_at(tempo.value.get());
+    let range = bars_at(tempo.min()).zip(bars_at(tempo.max()));
+    let live = bars.zip(range);
+    let automatic = bars_at(
+        (crate::app_samples::automatic_tempo(
+            p.file_tempo,
+            f64::from(region_secs),
+            f64::from(p.song_bpm),
+            qpb,
+        ) as f32)
+            .clamp(tempo.min(), tempo.max()),
+    );
+    let id = egui::Id::new((p.salt, salt));
+    let state = WidgetState::active_if(live.is_some());
+    widget_state_scope_why(ui, state, "The play region is empty", |ui| {
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, LENGTH_KNOB.px()), egui::Sense::hover());
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-    });
-    // Halve and double under the field they act on, so the pane stays narrow enough for five
-    // panes in the row.
-    ui.horizontal(|ui| {
-        ui.add_space(text_width(ui, "Tempo", egui::TextStyle::Body) + ui.spacing().item_spacing.x);
-        let current = tempo.value.get();
-        if button_pill(ui, HALVE_LABEL, false, pill_w)
-            .on_hover_text("Halve the tempo")
-            .clicked()
-        {
-            crate::parameters::apply_user_edit(tempo, (current / 2.0).clamp(min, max));
+        row.label(LENGTH_LABEL);
+        row.weak(bars.map_or("\u{2013}".to_string(), bars_text));
+        let (bars, (lo, hi)) = live.unwrap_or((1.0, (0.25, 32.0)));
+        let whole_beats = fine_scale(&row) < 1.0;
+        // The unsnapped position of a drag, or a step finer than the ladder could never be
+        // crossed: kept while it still snaps to the shown length.
+        let raw_id = id.with("raw");
+        let raw = row
+            .memory(|m| m.data.get_temp::<f64>(raw_id))
+            .filter(|raw| same_bars(snap_length(*raw, (lo, hi), qpb, whole_beats), bars))
+            .unwrap_or(bars);
+        let knob = ValueKnob {
+            id,
+            range: (lo as f32, hi as f32),
+            default: automatic.map_or(bars as f32, |a| a as f32),
+            format: KnobFormat::LogRaw {
+                decimals: 2,
+                suffix: " bars",
+            },
+            hover: "How many bars of the song the sample fills. Double-click for the automatic \
+                    length.",
+            accent: row.visuals().selection.bg_fill,
+            size: LENGTH_KNOB,
+            value_in_centre: false,
+            label: None,
+        };
+        let (edit, _) = row
+            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                knob.show(ui, raw as f32)
+            })
+            .inner;
+        let Some((edited, edge)) = edit else { return };
+        // A drag or a wheel notch snaps; a double-click or a typed value is taken as it is.
+        let exact = matches!(edge, crate::edit_history::GestureEdge::Instant);
+        let edited = f64::from(edited).clamp(lo, hi);
+        row.memory_mut(|m| m.data.insert_temp(raw_id, edited));
+        let target = if exact {
+            edited
+        } else {
+            snap_length(edited, (lo, hi), qpb, whole_beats)
+        };
+        if !same_bars(target, bars) {
+            let bpm = crate::time::bpm_spanning(target * qpb, f64::from(region_secs)) as f32;
+            crate::parameters::apply_user_edit(tempo, bpm.clamp(tempo.min(), tempo.max()));
         }
-        if button_pill(ui, DOUBLE_LABEL, false, pill_w)
-            .on_hover_text("Double the tempo")
-            .clicked()
-        {
-            crate::parameters::apply_user_edit(tempo, (current * 2.0).clamp(min, max));
-        }
     });
+}
+
+fn same_bars(a: f64, b: f64) -> bool {
+    (a / b - 1.0).abs() < 1e-4
+}
+
+/// `bars` as the nearest length the Length knob stops at inside `(lo, hi)`: a step of the ladder,
+/// or with `whole_beats` a whole number of beats (`quarters_per_bar` to a bar). Where none fits
+/// the range, `bars` held to it.
+fn snap_length(bars: f64, (lo, hi): (f64, f64), quarters_per_bar: f64, whole_beats: bool) -> f64 {
+    let held = bars.clamp(lo, hi);
+    if whole_beats {
+        let (first, last) = (
+            (lo * quarters_per_bar - 1e-6).ceil().max(1.0),
+            (hi * quarters_per_bar + 1e-6).floor(),
+        );
+        return if first <= last {
+            (held * quarters_per_bar).round().clamp(first, last) / quarters_per_bar
+        } else {
+            held
+        };
+    }
+    LENGTH_LADDER
+        .into_iter()
+        .filter(|step| (lo * (1.0 - 1e-6)..=hi * (1.0 + 1e-6)).contains(step))
+        .min_by(|a, b| (a / held).ln().abs().total_cmp(&(b / held).ln().abs()))
+        .unwrap_or(held)
 }
 
 /// Switching a loop on while it still spans the whole sample and the play
@@ -1789,91 +1917,6 @@ fn draw_display(
     edits
 }
 
-/// The Stretch pane's note on what Stretch does at these tempos, and its
-/// hover: the factor the sample's length is multiplied by (held to the bounds the plugin
-/// holds it to, `clip_mix::STRETCH_RATIO_RANGE`, the hover says "Limit" when it sits on one), or that the two
-/// tempos match (nothing to stretch: set the sample's own tempo).
-fn stretch_note(sample_bpm: f32, song_bpm: f32) -> (String, String) {
-    // not song time: a ratio of two tempos
-    let wanted = f64::from(sample_bpm / song_bpm.max(1.0));
-    if (wanted - 1.0).abs() < 0.0005 {
-        return (
-            "= song".to_string(),
-            format!(
-                "The sample's tempo is the song's ({song_bpm:.1} BPM): nothing to stretch. \
-                 Set the sample's own tempo to fit it to the song"
-            ),
-        );
-    }
-    let (low, high) = (
-        *crate::clip_mix::STRETCH_RATIO_RANGE.start(),
-        *crate::clip_mix::STRETCH_RATIO_RANGE.end(),
-    );
-    let ratio = wanted.clamp(low, high);
-    let mut hover = format!(
-        "Plays {ratio:.2} times as long, at the song's {song_bpm:.1} BPM. The render \
-         starts by itself and plays from the next note"
-    );
-    if ratio <= low || ratio >= high {
-        // The pane has no room for the word beside the factor.
-        hover.push_str(&format!(
-            ". Limit: the tempos ask for {wanted:.2}, Stretch goes no further than {low} to \
-             {high} times"
-        ));
-    }
-    (format!("x{ratio:.2}"), hover)
-}
-
-/// The Bars field: the play region's length in bars at the Sample Tempo (B27). A value
-/// sets the tempo that makes the region that many bars, refused when that tempo is out of the
-/// param's range; a right-click puts back the tempo a fresh load gives the file. Inactive
-/// while the region is empty (and, as the whole pane, while Stretch is off).
-fn bars_field(ui: &mut egui::Ui, p: &Panes, tempo: &effects::EffectControl) {
-    let region_secs = p.region_secs();
-    let bars = sample_bars(region_secs, tempo.value.get(), p.quarters_per_bar);
-    let set_tempo = |bpm: f64| {
-        let bpm = bpm as f32;
-        if (tempo.min()..=tempo.max()).contains(&bpm) {
-            crate::parameters::apply_user_edit(tempo, bpm);
-        }
-    };
-    // Fixed width, so a longer count never resizes the pane.
-    let width = text_width(ui, "000.00", egui::TextStyle::Body);
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().interact_size.x = width;
-            super::widgets::derived_drag_value(
-                ui,
-                bars.unwrap_or(0.0),
-                bars.is_some(),
-                1.0,
-                |drag| {
-                    drag.speed(0.05)
-                        .custom_formatter(|bars, _| format_bars(bars))
-                },
-                |bars| {
-                    let quarters = bars * p.quarters_per_bar;
-                    set_tempo(crate::time::bpm_spanning(quarters, f64::from(region_secs)));
-                },
-            )
-        })
-        .inner;
-    if bars.is_some() && response.secondary_clicked() {
-        let path = p.handle.sample_path.lock_ignore_poison().clone();
-        let bpm = crate::app_samples::load_tempo_of(
-            path.as_deref(),
-            f64::from(region_secs),
-            f64::from(p.song_bpm),
-            p.quarters_per_bar,
-        );
-        crate::parameters::apply_user_edit(tempo, (bpm as f32).clamp(tempo.min(), tempo.max()));
-    }
-    response.on_hover_text(
-        "Bars: the play region's length at the Sample Tempo (drag for whole bars, type any \
-         length; right-click: the tempo the file loaded with)",
-    );
-}
-
 /// The tempo the waveform's grid lines and the Grid snap use, one value for both.
 fn grid_tempo(follows_sample: bool, sample_bpm: f32, song_bpm: f32) -> f32 {
     if follows_sample {
@@ -1896,17 +1939,20 @@ fn format_bars(bars: f64) -> String {
     ((bars * 100.0).round() / 100.0).to_string()
 }
 
+/// "2 bars", "1 bar".
+fn bars_text(bars: f64) -> String {
+    let unit = if (bars - 1.0).abs() < 0.005 {
+        "bar"
+    } else {
+        "bars"
+    };
+    format!("{} {unit}", format_bars(bars))
+}
+
 /// "2 bars · 100.0 BPM" (the bars when the region has any).
 fn tempo_label(bpm: f32, bars: Option<f64>) -> String {
     match bars {
-        Some(bars) => {
-            let unit = if (bars - 1.0).abs() < 0.005 {
-                "bar"
-            } else {
-                "bars"
-            };
-            format!("{} {unit} \u{b7} {bpm:.1} BPM", format_bars(bars))
-        }
+        Some(bars) => format!("{} \u{b7} {bpm:.1} BPM", bars_text(bars)),
         None => format!("{bpm:.1} BPM"),
     }
 }
@@ -2116,28 +2162,6 @@ mod panel_tests {
     use crate::ui::panel_probe::{find_text, knob_beside, walk};
     use crate::ui::widgets::{PANE_MARGIN, PANE_RIGHT_MARGIN, PILL_HEIGHT, WAVEFORM_EDITOR_HEIGHT};
 
-    /// The Stretch pane says what Stretch does: the length factor, or that a
-    /// sample at the song's tempo has nothing to stretch.
-    #[test]
-    fn the_stretch_note_names_the_factor_or_says_nothing_changes() {
-        assert_eq!(stretch_note(144.0, 120.0).0, "x1.20");
-        assert_eq!(stretch_note(100.0, 125.0).0, "x0.80");
-        assert_eq!(stretch_note(120.0, 120.0).0, "= song");
-    }
-
-    /// The readout shows the factor the plugin plays: held to its bounds, the hover marks one.
-    #[test]
-    fn the_stretch_note_shows_the_clamped_factor_and_says_limit_on_hover() {
-        assert_eq!(stretch_note(300.0, 60.0).0, "x4.00");
-        assert_eq!(stretch_note(30.0, 240.0).0, "x0.25");
-        assert_eq!(stretch_note(240.0, 60.0).0, "x4.00");
-        assert_eq!(stretch_note(150.0, 120.0).0, "x1.25");
-        for (sample, song) in [(300.0, 60.0), (30.0, 240.0), (240.0, 60.0)] {
-            assert!(stretch_note(sample, song).1.contains("Limit"));
-        }
-        assert!(!stretch_note(150.0, 120.0).1.contains("Limit"));
-    }
-
     #[test]
     fn the_sampler_probe_gets_fixture_controls() {
         let live = probe_handle();
@@ -2148,6 +2172,7 @@ mod panel_tests {
             total_secs: 0.0,
             quarters_per_bar: 4.0,
             song_bpm: 120.0,
+            file_tempo: None,
             detecting: false,
             sending_to_kit: false,
             detect_clicked: Default::default(),
@@ -2505,10 +2530,7 @@ mod panel_tests {
         let panes: [(usize, &[&str]); 7] = [
             (SAMPLE, &["Normalize", "Swap L/R", "Remove DC"]),
             (TUNE, &["Step", "Fine"]),
-            (
-                STRETCH,
-                &["Tempo", HALVE_LABEL, DOUBLE_LABEL, "Bars", "Keep onsets"],
-            ),
+            (STRETCH, &[LENGTH_LABEL, "Keep onsets"]),
             (ENVELOPE, &["Attack", "Hold", "Decay", "Sustain", "Release"]),
             (OUTPUT, &["Delay", "Gain"]),
             (
@@ -3352,62 +3374,34 @@ mod panel_tests {
         h
     }
 
-    /// The Bars field: just right of its label.
-    fn bars_pos(h: &mut Harness) -> egui::Pos2 {
-        text(&h.shapes(), "Bars").right_center() + egui::vec2(10.0, 0.0)
+    /// The Length knob's face.
+    fn length_knob_pos(h: &mut Harness) -> egui::Pos2 {
+        let shapes = h.shapes();
+        knob_beside(&shapes, text(&shapes, LENGTH_LABEL))
+            .expect("the Length knob")
+            .center()
     }
 
     fn bars_now(h: &Harness, secs: f32) -> f64 {
         sample_bars(secs, h.get("Sample Tempo"), 4.0).unwrap()
     }
 
-    fn key(key: egui::Key) -> Vec<egui::Event> {
-        [true, false]
-            .map(|pressed| egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            })
-            .to_vec()
-    }
-
-    /// Clicks the Bars field, clears it and types `typed`, then Enter.
-    fn type_bars(h: &mut Harness, typed: &str) {
-        let at = bars_pos(h);
-        h.click(at);
-        for _ in 0..8 {
-            h.run(key(egui::Key::Backspace));
-        }
-        h.run(vec![egui::Event::Text(typed.to_string())]);
-        h.run(key(egui::Key::Enter));
-        h.run(Vec::new());
-    }
-
-    #[test]
-    fn a_drag_on_bars_from_1_97_lands_on_2_bars_as_one_undo_step() {
+    /// A knob drag by `dy` pixels (up is positive), one frame per step, through the undo scope.
+    fn drag_length(h: &mut Harness, dy: f32) -> crate::param_undo::ParamUndo {
         use crate::param_undo::{GestureInput, ParamUndo};
-        // Four seconds of 4/4 at 118.2 BPM is 1.97 bars.
-        let mut h = bars_rig(4.0, 118.2);
-        assert!((bars_now(&h, 4.0) - 1.97).abs() < 1e-4);
-        assert!(
-            find_text(&h.shapes(), "1.97").is_some(),
-            "the true value shows"
-        );
         let controls = h.handle.controls.clone();
         let mut undo = ParamUndo::default();
         undo.bind(&controls);
-        let from = bars_pos(&mut h);
+        let from = length_knob_pos(h);
         let mut frames = vec![
             (vec![egui::Event::PointerMoved(from)], false),
             (vec![button(from, true)], true),
         ];
         for step in 1..=4 {
-            let at = from + egui::vec2(2.5 * step as f32, 0.0);
+            let at = from - egui::vec2(0.0, dy * step as f32 / 4.0);
             frames.push((vec![egui::Event::PointerMoved(at)], true));
         }
-        frames.push((vec![button(from + egui::vec2(10.0, 0.0), false)], false));
+        frames.push((vec![button(from - egui::vec2(0.0, dy), false)], false));
         frames.push((Vec::new(), false));
         for (events, pointer_down) in frames {
             let now = h.time;
@@ -3423,64 +3417,109 @@ mod panel_tests {
                 },
             );
         }
-        assert!((h.get("Sample Tempo") - 120.0).abs() < 1e-3);
+        undo
+    }
+
+    #[test]
+    fn a_drag_on_length_lands_on_a_ladder_value_as_one_undo_step() {
+        // Four seconds of 4/4 at 118.2 BPM is 1.97 bars.
+        let mut h = bars_rig(4.0, 118.2);
+        assert!((bars_now(&h, 4.0) - 1.97).abs() < 1e-4);
+        let mut undo = drag_length(&mut h, 30.0);
+        let bars = bars_now(&h, 4.0);
         assert!(
-            (bars_now(&h, 4.0) - 2.0).abs() < 1e-6,
-            "the region is two bars"
+            LENGTH_LADDER.iter().any(|step| (step - bars).abs() < 1e-4),
+            "{bars} is a ladder step"
         );
+        assert!((bars - 1.97).abs() > 0.01, "the knob moved it");
         assert_eq!(undo.pushed(), 1);
+        let controls = h.handle.controls.clone();
         assert!(undo.undo(&controls, None));
         assert!((h.get("Sample Tempo") - 118.2).abs() < 1e-3);
     }
 
     #[test]
-    fn typing_half_a_bar_sets_the_tempo_that_makes_the_region_two_beats() {
-        // One second at 240 BPM is one bar; half a bar is 120 BPM.
-        let mut h = bars_rig(1.0, 240.0);
-        type_bars(&mut h, "0.5");
-        assert!((h.get("Sample Tempo") - 120.0).abs() < 1e-3);
-        assert!((bars_now(&h, 1.0) - 0.5).abs() < 1e-6);
+    fn with_the_precision_key_held_a_drag_on_length_lands_on_a_whole_beat() {
+        let mut h = bars_rig(4.0, 118.2);
+        h.modifiers = egui::Modifiers::SHIFT;
+        drag_length(&mut h, 60.0);
+        let beats = bars_now(&h, 4.0) * 4.0;
+        assert!((beats - beats.round()).abs() < 1e-4, "{beats} beats");
+        assert!((bars_now(&h, 4.0) - 1.97).abs() > 0.01, "the knob moved it");
     }
 
     #[test]
-    fn a_bars_value_whose_tempo_is_out_of_range_is_refused() {
-        // One second at 120 BPM is half a bar: ten bars would need 2400 BPM, a tenth 24.
-        for typed in ["10", "0.1", "0", "-1"] {
-            let mut h = bars_rig(1.0, 120.0);
-            type_bars(&mut h, typed);
-            assert_eq!(h.get("Sample Tempo"), 120.0, "{typed}");
-            assert!(
-                find_text(&h.shapes(), "0.5").is_some(),
-                "{typed}: the old value shows"
-            );
-        }
+    fn snapping_keeps_to_the_tempo_range() {
+        // One second: 40 BPM is 0.17 bars, 300 BPM 1.25 bars.
+        let range = (40.0 / 240.0, 300.0 / 240.0);
+        assert_eq!(
+            snap_length(2.0, range, 4.0, false),
+            1.0,
+            "the longest step that fits"
+        );
+        assert_eq!(snap_length(0.01, range, 4.0, false), 0.25, "the shortest");
+        assert_eq!(snap_length(0.8, range, 4.0, false), 0.75);
+        assert_eq!(snap_length(0.9, range, 4.0, false), 1.0);
+        assert_eq!(
+            snap_length(0.9, range, 4.0, true),
+            1.0,
+            "whole beats: 3.6 of 4 beats"
+        );
+        assert_eq!(
+            snap_length(9.0, range, 4.0, true),
+            1.25,
+            "five beats is the last"
+        );
+        assert!(
+            (snap_length(0.01, range, 4.0, true) - 0.25).abs() < 1e-9,
+            "one beat"
+        );
     }
 
     #[test]
-    fn right_clicking_bars_puts_back_the_load_tempo_acid_first() {
+    fn a_drag_on_length_stops_at_the_last_step_the_tempo_range_allows() {
+        // One second at 280 BPM is 1.17 bars; 300 BPM (1.25 bars) is the range's end, and the
+        // ladder's last step under it is one bar: 240 BPM.
+        let mut h = bars_rig(1.0, 280.0);
+        drag_length(&mut h, 60.0);
+        assert!(
+            (h.get("Sample Tempo") - 240.0).abs() < 1e-3,
+            "{}",
+            h.get("Sample Tempo")
+        );
+        // And down: 40 BPM is 0.17 bars, the ladder's first step above it is a quarter.
+        let mut h = bars_rig(1.0, 60.0);
+        drag_length(&mut h, -120.0);
+        assert!(
+            (h.get("Sample Tempo") - 60.0).abs() < 1e-3,
+            "{}",
+            h.get("Sample Tempo")
+        );
+    }
+
+    #[test]
+    fn double_clicking_length_puts_back_the_load_tempo_acid_first() {
         use crate::app_samples::wav_meta_tests::wav_with_acid;
-        let acid = wav_with_acid("bars_acid", 2.4, Some(90.0));
-        let plain = wav_with_acid("bars_plain", 2.4, None);
+        let acid = wav_with_acid("length_acid", 2.4, Some(90.0));
+        let plain = wav_with_acid("length_plain", 2.4, None);
         let mut found = Vec::new();
         for path in [&acid, &plain] {
             // 2.4 s estimates 100 BPM at the song's 120 (one bar); the ACID file says 90.
             let mut h = bars_rig(2.4, 150.0);
             *h.handle.sample_path.lock_ignore_poison() = Some(path.clone());
-            let at = bars_pos(&mut h);
-            h.run(vec![egui::Event::PointerMoved(at)]);
-            for pressed in [true, false] {
-                h.run(vec![egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Secondary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                }]);
-            }
+            h.run(Vec::new());
+            let at = length_knob_pos(&mut h);
+            h.click(at);
+            h.click(at);
             found.push(h.get("Sample Tempo"));
         }
         std::fs::remove_file(&acid).ok();
         std::fs::remove_file(&plain).ok();
-        assert_eq!(found[0], 90.0, "the ACID tempo first");
+        assert!(
+            (found[0] - 90.0).abs() < 0.01,
+            "the ACID tempo first: {}",
+            found[0]
+        );
         assert!(
             (found[1] - 100.0).abs() < 0.01,
             "else the estimate: {}",
@@ -3489,20 +3528,58 @@ mod panel_tests {
     }
 
     #[test]
-    fn bars_is_inactive_with_stretch_off_or_without_a_play_region() {
+    fn length_is_inactive_with_stretch_off_or_without_a_play_region() {
         let mut off = bars_rig(1.0, 120.0);
         off.set("Stretch", 0.0);
-        type_bars(&mut off, "1");
+        drag_length(&mut off, 30.0);
         assert_eq!(off.get("Sample Tempo"), 120.0, "Stretch off: inert");
         let mut empty = bars_rig(1.0, 120.0);
         empty.set("Play End", empty.get("Play Start"));
-        type_bars(&mut empty, "1");
+        drag_length(&mut empty, 30.0);
         assert_eq!(empty.get("Sample Tempo"), 120.0, "no play region: inert");
         let mut none = Harness::new();
         none.set("Stretch", 1.0);
-        let at = bars_pos(&mut none);
-        none.drag(at, egui::vec2(40.0, 0.0));
+        drag_length(&mut none, 30.0);
         assert_eq!(none.get("Sample Tempo"), 120.0, "no sample: inert");
+    }
+
+    /// The Stretch pane's last line, for a file that states its tempo.
+    #[test]
+    fn the_stretch_pane_says_what_stretch_makes_of_the_files_tempo() {
+        let mut h = bars_rig(2.0, 180.0);
+        h.cache.file_tempo = Some(90.0);
+        // A song at 120 here (the rig's): 90 at 180 plays at 60.
+        assert!(find_text(&h.shapes(), "Was 90, now 60 BPM").is_some());
+        h.set("Sample Tempo", 90.0);
+        assert!(find_text(&h.shapes(), "Was 90, now 120 BPM").is_some());
+        h.set("Sample Tempo", 100.0);
+        assert!(find_text(&h.shapes(), "Was 90, now 108 BPM").is_some());
+        h.set("Stretch", 0.0);
+        assert!(find_text(&h.shapes(), "Was 90 BPM").is_some());
+        h.cache.file_tempo = None;
+        assert!(
+            find_text(&h.shapes(), "Was 90 BPM").is_none(),
+            "no line without a file tempo"
+        );
+    }
+
+    #[test]
+    fn a_files_tempo_is_read_once_per_sample_not_per_frame() {
+        use crate::app_samples::wav_meta_tests::wav_with_acid;
+        let acid = wav_with_acid("length_once", 2.4, Some(90.0));
+        let mut h = Harness::new();
+        *h.handle.sample_path.lock_ignore_poison() = Some(acid.clone());
+        h.run(Vec::new());
+        assert_eq!(h.cache.file_tempo, Some(90.0));
+        // Gone from disk: every later frame answers from the cache.
+        std::fs::remove_file(&acid).ok();
+        for _ in 0..5 {
+            h.run(Vec::new());
+        }
+        assert_eq!(h.cache.file_tempo, Some(90.0));
+        *h.handle.sample_path.lock_ignore_poison() = None;
+        h.run(Vec::new());
+        assert_eq!(h.cache.file_tempo, None, "a new path forgets it");
     }
 
     #[test]
@@ -3662,29 +3739,15 @@ mod panel_tests {
     }
 
     #[test]
-    fn halve_and_double_change_the_sample_tempo_within_range() {
-        let mut h = Harness::loaded();
-        h.set("Stretch", 1.0);
-        h.set("Sample Tempo", 100.0);
-        click_text(&mut h, HALVE_LABEL);
-        assert_eq!(h.get("Sample Tempo"), 50.0);
-        click_text(&mut h, HALVE_LABEL);
-        assert_eq!(h.get("Sample Tempo"), 40.0, "clamped to the minimum");
-        h.set("Sample Tempo", 200.0);
-        click_text(&mut h, DOUBLE_LABEL);
-        assert_eq!(h.get("Sample Tempo"), 300.0, "clamped to the maximum");
-    }
-
-    #[test]
     fn the_bars_readout_follows_the_tempo_and_the_play_region() {
         // One second at 120 BPM in 4/4 is half a bar.
         let mut h = Harness::loaded();
         h.set("Stretch", 1.0);
-        assert!(find_text(&h.shapes(), "0.5").is_some());
+        assert!(find_text(&h.shapes(), "0.5 bars").is_some());
         h.set("Sample Tempo", 180.0);
-        assert!(find_text(&h.shapes(), "0.75").is_some());
+        assert!(find_text(&h.shapes(), "0.75 bars").is_some());
         h.set("Play End", 0.5);
-        assert!(find_text(&h.shapes(), "0.38").is_some());
+        assert!(find_text(&h.shapes(), "0.38 bars").is_some());
         assert_eq!(sample_bars(1.0, 120.0, 4.0), Some(0.5));
         assert_eq!(sample_bars(0.0, 120.0, 4.0), None);
         assert_eq!(
@@ -3758,6 +3821,7 @@ mod panel_tests {
                 total_secs: 2.0,
                 quarters_per_bar: 4.0,
                 song_bpm: 120.0,
+                file_tempo: None,
                 detecting: false,
                 sending_to_kit: false,
                 detect_clicked: Default::default(),
