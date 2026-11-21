@@ -1,7 +1,10 @@
 //! Ableton Link: the `LinkSession` seam (`seam.rs`), its real implementation over
-//! `link_sync/shim.cpp` (Linux), the test fake and the off-Linux stub. Nothing calls it yet; the
-//! audio half and the session follow in later units.
+//! `link_sync/shim.cpp` (Linux), the test fake and the off-Linux stub. The
+//! audio half (`audio.rs`) is called by the callback; the session follows in a later unit.
 
+mod audio;
+#[cfg(test)]
+mod audio_tests;
 #[cfg(test)]
 mod fake;
 #[cfg(test)]
@@ -12,12 +15,12 @@ mod seam;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
+pub use audio::LinkAudio;
 #[cfg(test)]
 pub use fake::FakeLink;
 #[cfg(any(test, not(target_os = "linux")))]
 use seam::UNAVAILABLE;
 pub use seam::{LinkError, LinkSession, Request, Stamp};
-#[cfg(test)]
 pub use seam::{ALIGN_BEAT, SET_PLAYING, SET_TEMPO};
 
 #[cfg(target_os = "linux")]

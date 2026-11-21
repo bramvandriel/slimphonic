@@ -32,6 +32,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/bench_tests.rs` | Test-only: the mixer benchmarks run by hand (`bench_mix_callback*`, `bench_realistic_song`, `bench_heavy_synths`, `bench_note_scan`, `bench_graph_overhead`, `bench_expression_block`). |
 | `audio/bus_routing_tests/input_stage_tests.rs` | Test-only: the live input path: a bound track's monitor and the Input gain and pan stage. |
 | `audio/bus_routing_tests/latency_tests.rs` | Test-only: plugin latency compensation and the sidechain taps behind it. |
+| `audio/bus_routing_tests/link_tick_tests.rs` | Test-only: the Link tick in `EngineProcess::process` (one per callback at the heard time; none for a render or freewheeling). |
 | `audio/bus_routing_tests/metering_tests.rs` | Test-only: level meters and the metronome: per-channel readings, clicks, count-in, the master chain. |
 | `audio/bus_routing_tests/note_timing_tests.rs` | Test-only: when notes reach an instrument: sample offsets, retriggers, catch-up onsets, live events, the segment scan. |
 | `audio/bus_routing_tests/realtime_safety_tests.rs` | Test-only: caught panics, dropout counters and no allocation on the audio thread. |

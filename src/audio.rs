@@ -336,6 +336,8 @@ pub(crate) struct EngineShared {
     /// fit restarts when it ends. The output latency stays the port's reported range; nothing
     /// is added for it (J0 finding 13).
     freewheeling: AtomicBool,
+    /// Ableton Link's audio half: one tick per callback while a session is installed.
+    pub(crate) link: crate::link_sync::LinkAudio,
     /// "Send MIDI clock": when set, the callback queues each block's
     /// clock messages here for `midi_sync`'s sender thread.
     midi_clock_out: Arc<crate::midi_sync::clock_out::ClockOutQueue>,
@@ -484,6 +486,7 @@ impl EngineShared {
             last_stream_error: Default::default(),
             timing_restart: AtomicBool::new(false),
             freewheeling: AtomicBool::new(false),
+            link: Default::default(),
             midi_clock_out: Arc::new(crate::midi_sync::clock_out::ClockOutQueue::new()),
             midi_clock_out_enabled: AtomicBool::new(false),
             midi_clock_out_offset_ns: AtomicI64::new(0),
@@ -1683,14 +1686,23 @@ impl Process for EngineProcess {
         scratch.next_out_frame = block.first_frame;
         // When this callback's first frame is heard (output latency and master lateness), for
         // MIDI clock out.
+        let lateness_ns = heard_lateness_ns(shared, sample_rate);
         scratch.clock_out.begin_callback(
             crate::live_events::now_ns(),
             block.output_latency_ns,
             shared.midi_clock_out_offset_ns.load(Ordering::Relaxed),
-            heard_lateness_ns(shared, sample_rate),
+            lateness_ns,
             block.frames,
             sample_rate,
         );
+        // Link evaluates at the instant the block is heard; a render and freewheeling have no
+        // heard time.
+        if scratch.routing.heard.is_some() {
+            let latency_us = block.output_latency_ns.saturating_add(lateness_ns) / 1_000;
+            shared
+                .link
+                .tick(latency_us as i64, crate::live_events::now_ns);
+        }
         // A backend can hand over more frames than any buffer is sized for
         // (cpal's ALSA backend: a long default period at a high rate, or
         // the catch-up after an xrun), so render in blocks of at most

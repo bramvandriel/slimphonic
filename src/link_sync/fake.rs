@@ -17,6 +17,8 @@ struct State {
     sync: bool,
     playing: bool,
     play_time_us: i64,
+    ticks: usize,
+    commits: usize,
 }
 
 impl State {
@@ -43,6 +45,8 @@ impl State {
         self.origin_beat = beat;
     }
     fn tick(&mut self, req: &Request) -> Stamp {
+        self.ticks += 1;
+        self.commits += usize::from(req.flags != 0);
         let now = self.link_now();
         let at = now + req.latency_us;
         if req.flags & SET_TEMPO != 0 {
@@ -85,10 +89,16 @@ impl FakeLink {
             sync: false,
             playing: false,
             play_time_us: 0,
+            ticks: 0,
+            commits: 0,
         })))
     }
     fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut self.0.lock().unwrap())
+    }
+    /// Ticks made, and how many of them carried a request.
+    pub fn ticks(&self) -> (usize, usize) {
+        self.with(|s| (s.ticks, s.commits))
     }
     /// Our clock moves on by `us`; Link's moves by the same plus the drift.
     pub fn advance_us(&self, us: i64) {

@@ -51,4 +51,31 @@ and redo the audit below.
 
 ## Audio-thread call audit
 
-To be filled by U9.
+What `slim_link_audio_tick` makes the audio thread call (plan 4.7), checked at the vendored tag
+(paths under `include/ableton/`). Redo this at every update.
+
+1. `link.clock().micros()`: `clock_gettime(CLOCK_MONOTONIC_RAW)` (`platforms/linux/Clock.hpp:42-47`).
+   Verified: a vDSO read, no lock.
+2. `captureAudioSessionState()` (`Link.ipp:143-146`) -> `Controller::clientStateRtSafe`
+   (`link/Controller.hpp:231-264`): reads our cached `mRtClientState` and, after the grace
+   period, `mClientState.getRt()` (`link/SessionState.hpp:85`), which is `util::TripleBuffer::read`
+   (`util/TripleBuffer.hpp:53`, a `noexcept` atomic exchange on `mState`, `:109`). Verified: no
+   mutex on this path (`SessionState.hpp`'s `std::mutex` guards only `get()`, `:79-83`, the
+   application thread's read). Link's header marks it "Thread-safe: no, Realtime-safe: yes"
+   (`Link.hpp:172-174`), hence our owner claim. `TripleBuffer::read`'s internals beyond the
+   atomic exchange: trusted from Link's documentation.
+3. `numPeers()` (`link/Controller.hpp:199`): one `std::atomic` load. Verified.
+4. `SessionState` arithmetic (`tempo`, `beatAtTime`, `phaseAtTime`, `timeAtBeat`, `isPlaying`,
+   `timeForIsPlaying`, `setTempo`, `requestBeatAtTime`, `setIsPlaying`; `Link.ipp:200-280`):
+   value operations on a stack copy of the timeline. Verified by reading: no allocation, no lock.
+5. `commitAudioSessionState()`, only when the request carried a change (`Link.ipp:148-154`) ->
+   `Controller::setClientStateRtSafe` (`link/Controller.hpp:268-303`): plain member writes, one
+   `mClock.micros()`, then `RtClientStateSetter::push` (`:575-590`): `TripleBuffer::write` for
+   the timeline and the start/stop state (`util/TripleBuffer.hpp:69`, atomics), then
+   `mCallbackDispatcher.invoke()` = `std::condition_variable::notify_one()` without taking the
+   mutex (`platforms/asio/LockFreeCallbackDispatcher.hpp:74`). Verified: no lock and no
+   allocation; on Linux the notify is a futex wake system call when Link's thread waits. Accepted
+   (rare: a tempo edit, a start, a stop). `TripleBuffer::write` internals: trusted from Link's
+   documentation ("Realtime-safe: yes").
+
+`alloc_counter` sees only Rust's allocator; the C++ side's "no allocation" rests on this reading.

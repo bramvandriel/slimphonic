@@ -1,0 +1,287 @@
+//! Test-only: the Link audio half against the fake session.
+
+use super::audio::{LinkAudio, SessionCell};
+use super::*;
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::ThreadId;
+
+/// A clock that moves `step` ns per reading.
+fn clock(step: u64) -> impl FnMut() -> u64 {
+    let mut t = 1_000_000;
+    move || {
+        t += step;
+        t
+    }
+}
+
+fn installed(fake: &FakeLink) -> LinkAudio {
+    let audio = LinkAudio::default();
+    audio.set_quantum(4.0);
+    audio.enable(Box::new(fake.clone()));
+    audio
+}
+
+/// A session that notes which thread destroyed it.
+struct DropWatch(FakeLink, Arc<Mutex<Option<ThreadId>>>);
+
+impl LinkSession for DropWatch {
+    fn enable(&self, on: bool) -> Result<(), LinkError> {
+        self.0.enable(on)
+    }
+    fn set_start_stop_sync(&self, on: bool) -> Result<(), LinkError> {
+        self.0.set_start_stop_sync(on)
+    }
+    fn num_peers(&self) -> usize {
+        self.0.num_peers()
+    }
+    fn audio_tick(&mut self, request: &Request) -> Result<Stamp, LinkError> {
+        self.0.audio_tick(request)
+    }
+    fn app_tick(&mut self, request: &Request) -> Result<Stamp, LinkError> {
+        self.0.app_tick(request)
+    }
+}
+
+impl Drop for DropWatch {
+    fn drop(&mut self) {
+        *self.1.lock().unwrap() = Some(std::thread::current().id());
+    }
+}
+
+/// A session whose tick says it is inside and waits to be let out.
+struct Gate(FakeLink, mpsc::Sender<()>, mpsc::Receiver<()>);
+
+impl LinkSession for Gate {
+    fn enable(&self, on: bool) -> Result<(), LinkError> {
+        self.0.enable(on)
+    }
+    fn set_start_stop_sync(&self, on: bool) -> Result<(), LinkError> {
+        self.0.set_start_stop_sync(on)
+    }
+    fn num_peers(&self) -> usize {
+        self.0.num_peers()
+    }
+    fn audio_tick(&mut self, request: &Request) -> Result<Stamp, LinkError> {
+        self.1.send(()).unwrap();
+        self.2.recv().unwrap();
+        self.0.audio_tick(request)
+    }
+    fn app_tick(&mut self, request: &Request) -> Result<Stamp, LinkError> {
+        self.0.app_tick(request)
+    }
+}
+
+#[test]
+fn the_published_beat_at_a_time_matches_the_session() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    fake.advance_us(1_000_000);
+    assert!(audio.tick(0, clock(1_000)));
+    let reading = audio.reading().unwrap();
+    assert_eq!(reading.stamp.link_now_us, 1_000_000);
+    assert!((reading.stamp.beat - 2.0).abs() < 1e-9);
+    assert_eq!(reading.stamp.tempo_bpm, 120.0);
+    assert!(reading.our_ns > 0);
+
+    audio.tick(250_000, clock(1_000));
+    let latent = audio.reading().unwrap();
+    assert!(
+        (latent.stamp.beat - 2.5).abs() < 1e-9,
+        "evaluated at the heard time"
+    );
+}
+
+#[test]
+fn a_request_is_committed_once_and_its_epoch_echoed() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    audio.tick(0, clock(1_000));
+    assert_eq!(audio.reading().unwrap().epoch, 0);
+    audio.request_tempo(90.0);
+    audio.tick(0, clock(1_000));
+    let reading = audio.reading().unwrap();
+    assert_eq!((reading.epoch, reading.stamp.tempo_bpm), (1, 90.0));
+    audio.tick(0, clock(1_000));
+    audio.tick(0, clock(1_000));
+    assert_eq!(fake.ticks(), (4, 1), "one tick carried the request");
+    assert_eq!(audio.reading().unwrap().epoch, 1);
+
+    audio.request_tempo(100.0);
+    audio.request_playing(true);
+    audio.tick(0, clock(1_000));
+    let reading = audio.reading().unwrap();
+    assert_eq!((reading.epoch, reading.stamp.playing), (3, 1));
+    assert_eq!(reading.stamp.tempo_bpm, 100.0);
+    assert_eq!(
+        fake.ticks().1,
+        2,
+        "two posts before a callback make one commit"
+    );
+}
+
+#[test]
+fn a_callback_that_finds_the_session_busy_skips_link() {
+    let fake = FakeLink::new(120.0);
+    let audio = Arc::new(installed(&fake));
+    // (the session is replaced by a gated one before any tick)
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    audio.enable(Box::new(Gate(fake.clone(), entered_tx, release_rx)));
+    let first = {
+        let audio = audio.clone();
+        std::thread::spawn(move || audio.tick(0, clock(1_000)))
+    };
+    entered_rx.recv().unwrap();
+    assert!(!audio.tick(0, clock(1_000)), "the second caller skips");
+    release_tx.send(()).unwrap();
+    assert!(first.join().unwrap());
+    assert_eq!(fake.ticks().0, 1, "exactly one tick ran");
+}
+
+#[test]
+fn the_owner_claim_refuses_a_second_holder() {
+    let cell = SessionCell::new(Box::new(FakeLink::new(120.0)));
+    let nested = cell.with(|_| cell.with(|_| ()));
+    assert_eq!(nested, Some(None), "inside the claim, a second claim fails");
+    assert!(
+        cell.with(|_| ()).is_some(),
+        "and the claim is released after"
+    );
+}
+
+#[test]
+fn disabling_destroys_the_session_only_after_the_callback_installed_none() {
+    let fake = FakeLink::new(120.0);
+    let audio = LinkAudio::default();
+    let dropped = Arc::new(Mutex::new(None));
+    audio.enable(Box::new(DropWatch(fake.clone(), dropped.clone())));
+    audio.tick(0, clock(1_000));
+
+    assert!(!audio.disable(true), "a callback runs: wait for it");
+    assert!(!audio.collect());
+    assert!(dropped.lock().unwrap().is_none());
+    let before = fake.ticks().0;
+    assert!(!audio.tick(0, clock(1_000)), "this callback installs None");
+    assert_eq!(fake.ticks().0, before, "and makes no tick");
+    assert!(dropped.lock().unwrap().is_none(), "not on the audio thread");
+    assert!(audio.collect());
+    assert_eq!(*dropped.lock().unwrap(), Some(std::thread::current().id()));
+}
+
+#[test]
+fn a_running_callback_thread_never_drops_the_session() {
+    let audio = Arc::new(LinkAudio::default());
+    let dropped = Arc::new(Mutex::new(None));
+    audio.enable(Box::new(DropWatch(FakeLink::new(120.0), dropped.clone())));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let callback = {
+        let (audio, stop) = (audio.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                audio.tick(0, clock(1_000));
+            }
+            std::thread::current().id()
+        })
+    };
+    audio.disable(true);
+    let start = std::time::Instant::now();
+    while !audio.collect() {
+        assert!(start.elapsed().as_secs() < 5, "the callback installs None");
+        std::thread::yield_now();
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let callback_id = callback.join().unwrap();
+    let dropped_on = dropped.lock().unwrap().unwrap();
+    assert_eq!(dropped_on, std::thread::current().id());
+    assert_ne!(dropped_on, callback_id);
+}
+
+#[test]
+fn disabling_with_no_callback_destroys_the_session_at_once() {
+    let fake = FakeLink::new(120.0);
+    let audio = LinkAudio::default();
+    let dropped = Arc::new(Mutex::new(None));
+    audio.enable(Box::new(DropWatch(fake.clone(), dropped.clone())));
+    assert!(audio.disable(false));
+    assert_eq!(*dropped.lock().unwrap(), Some(std::thread::current().id()));
+    assert!(!audio.tick(0, clock(1_000)));
+    assert_eq!(fake.ticks().0, 0);
+}
+
+#[test]
+fn a_second_enable_after_a_disable_is_installed() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    audio.tick(0, clock(1_000));
+    audio.disable(true);
+    audio.enable(Box::new(fake.clone()));
+    for _ in 0..3 {
+        audio.tick(0, clock(1_000));
+        audio.collect();
+    }
+    assert!(audio.tick(0, clock(1_000)), "the new session ticks");
+}
+
+#[test]
+fn a_tick_allocates_nothing() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    audio.tick(0, clock(1_000));
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+        alloc_counter::thread_realloc_count(),
+    );
+    let mut now = clock(1_000);
+    for i in 0..1000 {
+        if i % 100 == 0 {
+            audio.request_tempo(100.0 + f64::from(i));
+        }
+        assert!(audio.tick(500, &mut now));
+    }
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+        alloc_counter::thread_realloc_count(),
+    );
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_clock_gap_over_fifty_microseconds_drops_the_stamp() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    assert!(audio.tick(0, clock(10_000)), "a 10 us gap is kept");
+    let kept = audio.reading().unwrap();
+    fake.advance_us(1_000);
+    assert!(!audio.tick(0, clock(60_000)), "a 60 us gap is dropped");
+    assert_eq!(audio.reading().unwrap(), kept, "the old stamp stands");
+    assert_eq!(fake.ticks().0, 2, "the tick itself ran");
+}
+
+#[test]
+fn a_request_applied_in_a_dropped_tick_is_echoed_by_the_next_stamp() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    audio.request_tempo(80.0);
+    assert!(!audio.tick(0, clock(60_000)));
+    assert!(audio.tick(0, clock(1_000)));
+    assert_eq!(audio.reading().unwrap().epoch, 1);
+    assert_eq!(fake.ticks().1, 1, "applied once");
+}
+
+#[test]
+fn with_link_off_the_callback_makes_no_tick() {
+    let fake = FakeLink::new(120.0);
+    let audio = LinkAudio::default();
+    for _ in 0..10 {
+        assert!(!audio.tick(0, clock(1_000)));
+    }
+    audio.enable(Box::new(fake.clone()));
+    audio.disable(false);
+    for _ in 0..10 {
+        assert!(!audio.tick(0, clock(1_000)));
+    }
+    assert_eq!(fake.ticks(), (0, 0));
+    assert!(audio.reading().unwrap().epoch == 0);
+}
