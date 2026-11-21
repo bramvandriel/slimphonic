@@ -17,8 +17,14 @@ fn clock(step: u64) -> impl FnMut() -> u64 {
 /// One tick on a clock that moves `step` ns per reading; Link evaluates `latency_us` after the
 /// tick's first clock reading.
 fn go(audio: &LinkAudio, latency_us: i64, step: u64) -> bool {
+    go_playing(audio, latency_us, step, None)
+}
+
+/// `go` for a block that plays `play` (its first beats), or not.
+fn go_playing(audio: &LinkAudio, latency_us: i64, step: u64, play: Option<BlockPlay>) -> bool {
     audio.tick(
         (1_000_000 + step) + (latency_us * 1_000) as u64,
+        play,
         clock(step),
     )
 }
@@ -245,7 +251,7 @@ fn a_tick_allocates_nothing() {
         if i % 100 == 0 {
             audio.request_tempo(100.0 + f64::from(i));
         }
-        assert!(audio.tick(10_000_000_000, &mut now));
+        assert!(audio.tick(10_000_000_000, None, &mut now));
     }
     let after = (
         alloc_counter::thread_alloc_count(),
@@ -330,7 +336,7 @@ fn the_whole_tick_runs_inside_the_owner_claim() {
     let cell = audio.cell().unwrap();
     let free_reads = std::cell::RefCell::new(Vec::new());
     let mut t = 5_000_000;
-    let reads = audio.tick(0, || {
+    let reads = audio.tick(0, None, || {
         t += 1_000;
         free_reads.borrow_mut().push(cell.with(|_| ()).is_some());
         t
@@ -446,11 +452,11 @@ fn the_request_latency_is_what_is_left_of_the_heard_time_after_the_time_spent() 
     let fake = FakeLink::new(120.0);
     let audio = installed(&fake);
     // Heard 10 ms after the first clock read (1_001_000 ns): at_us - link_now_us is 10 ms.
-    assert!(audio.tick(1_001_000 + 10_000_000, clock(1_000)));
+    assert!(audio.tick(1_001_000 + 10_000_000, None, clock(1_000)));
     let stamp = audio.reading().unwrap().stamp;
     assert_eq!(stamp.at_us - stamp.link_now_us, 10_000);
     // The same heard instant read 4 ms later leaves 6 ms.
-    assert!(audio.tick(1_001_000 + 10_000_000, {
+    assert!(audio.tick(1_001_000 + 10_000_000, None, {
         let mut t = 1_001_000 + 4_000_000 - 1_000;
         move || {
             t += 1_000;
@@ -488,4 +494,68 @@ fn a_disable_a_stalled_callback_prevented_is_finished_by_collect() {
     drop(cell);
     assert!(audio.collect(), "the claim is free: destroyed now");
     assert_eq!(*dropped.lock().unwrap(), Some(std::thread::current().id()));
+}
+
+#[test]
+fn an_align_is_filled_from_the_block_applied_once_and_its_pair_arrives_with_its_number() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    fake.advance_us(3_000_000);
+    let seq = audio.request_align();
+    let block = BlockPlay {
+        song_beat: 6.25,
+        beats_played: 1.5,
+    };
+    assert!(go_playing(&audio, 0, 1_000, Some(block)));
+    let reading = audio.reading().unwrap();
+    assert_eq!(reading.align.seq, seq);
+    assert_eq!(reading.align.link_beat, 6.25);
+    assert_eq!(reading.align.beats_played, 1.5);
+    assert!(
+        (reading.stamp.beat - 6.25).abs() < 1e-9,
+        "alone, Link's beat at the heard instant is the song's"
+    );
+    // Not taken again, and the pair stays until the next align.
+    go_playing(
+        &audio,
+        0,
+        1_000,
+        Some(BlockPlay {
+            song_beat: 9.0,
+            beats_played: 4.0,
+        }),
+    );
+    assert_eq!(fake.ticks().1, 1, "one tick carried the align");
+    assert_eq!(audio.reading().unwrap().align, reading.align);
+}
+
+#[test]
+fn an_align_met_by_a_block_that_does_not_play_is_put_back_and_taken_by_the_next_that_does() {
+    let fake = FakeLink::new(120.0);
+    let audio = installed(&fake);
+    let seq = audio.request_align();
+    audio.request_tempo(90.0);
+    go(&audio, 0, 1_000);
+    assert_eq!(audio.reading().unwrap().align.seq, 0, "nothing was aligned");
+    assert_eq!(audio.reading().unwrap().stamp.tempo_bpm, 90.0);
+    audio.request_tempo(80.0);
+    go(&audio, 0, 1_000);
+    assert!(
+        audio.app_tick(clock(1_000)),
+        "the GUI's tick has no block either"
+    );
+    assert_eq!(audio.reading().unwrap().align.seq, 0);
+    assert_eq!(audio.reading().unwrap().stamp.tempo_bpm, 80.0);
+    go_playing(
+        &audio,
+        0,
+        1_000,
+        Some(BlockPlay {
+            song_beat: 3.0,
+            beats_played: 0.0,
+        }),
+    );
+    let reading = audio.reading().unwrap();
+    assert_eq!(reading.align.seq, seq);
+    assert!((reading.stamp.beat - 3.0).abs() < 1e-9);
 }

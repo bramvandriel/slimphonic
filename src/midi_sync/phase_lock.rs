@@ -38,9 +38,15 @@ pub(crate) fn reanchor_limit_secs(beat_secs: f64) -> f64 {
 
 /// `error_beats` brought into (-0.5, +0.5]: the phase difference within one quarter note.
 pub(crate) fn wrap_beat_phase(error_beats: f64) -> f64 {
-    let wrapped = error_beats - error_beats.round();
-    if wrapped <= -0.5 {
-        wrapped + 1.0
+    wrap_phase(error_beats, 1.0)
+}
+
+/// `error_beats` brought into (-period / 2, +period / 2]: the phase difference within `period`
+/// beats (a quantum, for Link's first comparison with peers).
+pub(crate) fn wrap_phase(error_beats: f64, period: f64) -> f64 {
+    let wrapped = error_beats - period * (error_beats / period).round();
+    if wrapped <= -period / 2.0 {
+        wrapped + period
     } else {
         wrapped
     }

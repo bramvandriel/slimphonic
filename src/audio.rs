@@ -1707,14 +1707,13 @@ impl Process for EngineProcess {
             sample_rate,
         );
         // Link evaluates at the instant the block is heard; a render and freewheeling have no
-        // heard time.
-        if scratch.routing.heard.is_some() {
-            let heard_ns = block
+        // heard time. The tick itself runs in `mix_callback`, once the block's clock is known.
+        scratch.link_heard_ns = scratch.routing.heard.is_some().then(|| {
+            block
                 .callback_ns
                 .saturating_add(block.output_latency_ns)
-                .saturating_add(lateness_ns);
-            shared.link.tick(heard_ns, crate::live_events::now_ns);
-        }
+                .saturating_add(lateness_ns)
+        });
         // A backend can hand over more frames than any buffer is sized for
         // (cpal's ALSA backend: a long default period at a high rate, or
         // the catch-up after an xrun), so render in blocks of at most
@@ -2034,6 +2033,13 @@ fn mix_callback(
             beats_played: clock.beats_played,
         });
     scratch.next_out_frame += frame_count as u64;
+    if let Some(heard_ns) = scratch.link_heard_ns.take() {
+        let play = clock.is_playing.then_some(crate::link_sync::BlockPlay {
+            song_beat: clock.song_pos_beats,
+            beats_played: clock.beats_played,
+        });
+        shared.link.tick(heard_ns, play, crate::live_events::now_ns);
+    }
     scratch.clock_out.process_block(
         shared.midi_clock_out_enabled.load(Ordering::Relaxed) && !rendering,
         &crate::midi_sync::clock_out::ClockBlock {

@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
+mod lock;
+
 const BLOCK: usize = 256;
 
 /// An app on the fake backend whose Link factory hands out clones of `fake`.

@@ -15,7 +15,7 @@ mod seam;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-pub use audio::LinkAudio;
+pub use audio::{BlockPlay, LinkAudio, LinkReading};
 #[cfg(test)]
 pub use fake::FakeLink;
 #[cfg(any(test, not(target_os = "linux")))]

@@ -4,7 +4,9 @@
 
 use eframe::egui;
 
-use crate::midi_sync::{SyncChoice, SyncMode};
+use crate::app_state::AlignRefs;
+use crate::link_sync::LinkReading;
+use crate::midi_sync::{phase_lock, SyncChoice, SyncMode};
 use crate::SlimphonicApp;
 
 /// While Link is on the GUI draws at least this often, so a peer's tempo shows with the window
@@ -57,6 +59,9 @@ impl SlimphonicApp {
         audio.link().set_quantum(self.time_sig().quarters_per_bar());
         self.link.on = true;
         self.link.disabling = false;
+        if self.playing {
+            self.send_link_align();
+        }
         if self.midi_sync.settings().mode == SyncMode::FollowClock {
             self.choose_midi_sync(SyncChoice::Internal, ctx);
             self.status
@@ -67,6 +72,8 @@ impl SlimphonicApp {
 
     fn disable_link(&mut self) {
         self.link.on = false;
+        self.link.refs = None;
+        self.release_phase_lock();
         self.tempo_row.external_bpm = None;
         if let Some(audio) = &self.audio {
             self.link.disabling = !audio.link().disable(audio.has_stream());
@@ -101,6 +108,7 @@ impl SlimphonicApp {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(REPAINT_SECS));
         // An export holds the app: its pass is not announced to peers and the tempo stays put.
         if audio.is_rendering() {
+            self.release_phase_lock();
             return;
         }
         let serial = audio.block_serial();
@@ -112,7 +120,8 @@ impl SlimphonicApp {
             link.app_tick(crate::live_events::now_ns);
         }
         link.set_quantum(self.time_sig().quarters_per_bar());
-        if let Some(reading) = link.reading() {
+        let reading = link.reading();
+        if let Some(reading) = &reading {
             let stamp = reading.stamp;
             self.tempo_row.external_bpm = (stamp.num_peers > 0).then_some(stamp.tempo_bpm as f32);
         }
@@ -122,6 +131,96 @@ impl SlimphonicApp {
             eprintln!("[link] {dropped} stamps dropped (clock reads too far apart)");
             self.link.logged_dropped = dropped;
             self.link.logged_at = self.ui_time;
+        }
+        if !self.playing {
+            self.release_phase_lock();
+        } else if let Some(reading) = reading {
+            self.steer_link(&reading);
+        }
+    }
+
+    /// Once a frame while Link is on and the transport plays: where Link's timeline says the
+    /// song is, at the stamp's instant, compared with where we play it, as the shared lock
+    /// (`steer_to`) holds it. Link's beat is measured from the applied align's reference pair
+    /// against the beats played, so a loop wrap or a local seek is no error.
+    fn steer_link(&mut self, reading: &LinkReading) {
+        let align = reading.align;
+        // Only a stamp that carries the latest align says anything about it.
+        if align.seq == 0 || align.seq != self.link.align_seq {
+            return;
+        }
+        if self.link.refs.is_none_or(|r| r.seq != align.seq) {
+            self.link.refs = Some(AlignRefs {
+                seq: align.seq,
+                link_beat: align.link_beat,
+                played_beats: align.beats_played,
+            });
+            self.release_phase_lock();
+        }
+        let (Some(refs), Some(audio)) = (self.link.refs, self.audio.as_ref()) else {
+            return;
+        };
+        // Each stamp steers once.
+        if reading.our_ns == self.midi_sync.phase.last_tick_ns {
+            return;
+        }
+        let at_ns = reading.our_ns;
+        let map = self.played_map();
+        let (Some(played), Some(heard)) = (
+            audio.beats_played_heard_at(at_ns as i64, &map),
+            audio.song_beat_heard_at(at_ns as i64, &map),
+        ) else {
+            return;
+        };
+        let s = reading.stamp;
+        // Link's beat at the clock reading's own instant (the stamp's is the heard one).
+        // not song time: Link's beat clock, its tempo in beats per minute over microseconds
+        let link_beat = s.beat - (s.at_us - s.link_now_us) as f64 * s.tempo_bpm / 60e6;
+        let raw = (link_beat - refs.link_beat) - (played - refs.played_beats);
+        let wide = std::mem::take(&mut self.link.wide_next) && s.num_peers > 0;
+        let error = if wide {
+            phase_lock::wrap_phase(raw, self.time_sig().quarters_per_bar())
+        } else {
+            phase_lock::wrap_beat_phase(raw)
+        };
+        if let Some(moved) = self.steer_to(error, heard, at_ns, at_ns, &map) {
+            // Our song moved by `moved`: the same distance of Link's beat is now ours.
+            if let Some(refs) = &mut self.link.refs {
+                refs.link_beat += moved;
+            }
+        }
+    }
+
+    /// Asks Link to put our song beat on its timeline at the next playing block. Not during an
+    /// export: its pass is not announced to peers.
+    pub(crate) fn send_link_align(&mut self) {
+        let Some(audio) = self
+            .audio
+            .as_ref()
+            .filter(|a| self.link.on && !a.is_rendering())
+        else {
+            return;
+        };
+        self.link.align_seq = audio.link().request_align();
+        self.link.wide_next = true;
+    }
+
+    /// The transport started. With peers the next unit makes this a quantized launch; until then
+    /// a start plays at once and the align re-anchors us to the session's bar phase once.
+    pub(crate) fn link_align_after_start(&mut self) {
+        self.send_link_align();
+    }
+
+    /// The playhead was moved: alone Link follows it; with peers the session's bars stay and
+    /// the lock compares phase within a beat, so a whole-beat move is no error.
+    pub(crate) fn link_align_after_seek(&mut self) {
+        let alone = !self
+            .audio
+            .as_ref()
+            .and_then(|a| a.link().reading())
+            .is_some_and(|r| r.stamp.num_peers > 0);
+        if self.playing && alone {
+            self.send_link_align();
         }
     }
 

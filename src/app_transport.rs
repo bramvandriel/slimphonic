@@ -224,6 +224,7 @@ impl SlimphonicApp {
         audio.set_playing(true);
         self.playing = true;
         self.transport_start.play_or_pause();
+        self.link_align_after_start();
     }
 
     /// Pushes the song end and the loop range to the engine; once a frame.
@@ -358,6 +359,7 @@ impl SlimphonicApp {
         let Some(audio) = &self.audio else { return };
         audio.seek(beat);
         self.playhead_beats = beat;
+        self.link_align_after_seek();
     }
 
     /// A click on the Tracks pane's ruler at `beat` (already snapped by the caller): the start

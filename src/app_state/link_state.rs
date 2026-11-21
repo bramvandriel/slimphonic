@@ -19,6 +19,22 @@ pub(crate) struct LinkState {
     /// The dropped-stamp count last logged, and when.
     pub(crate) logged_dropped: u64,
     pub(crate) logged_at: f64,
+    /// The newest `request_align` made; the lock compares only once a stamp carries it.
+    pub(crate) align_seq: u64,
+    /// The reference pair of the applied align the lock measures against.
+    pub(crate) refs: Option<AlignRefs>,
+    /// An align was just sent: the first comparison with peers wraps to half a quantum, so our
+    /// bars land on the session's with one re-anchor.
+    pub(crate) wide_next: bool,
+}
+
+/// A Link beat and the beats we had played at the same heard instant: their differences from
+/// later readings are the phase error (`SlimphonicApp::steer_link`).
+#[derive(Clone, Copy)]
+pub(crate) struct AlignRefs {
+    pub(crate) seq: u64,
+    pub(crate) link_beat: f64,
+    pub(crate) played_beats: f64,
 }
 
 impl LinkState {
@@ -31,6 +47,9 @@ impl LinkState {
             seen_at: 0.0,
             logged_dropped: 0,
             logged_at: f64::NEG_INFINITY,
+            align_seq: 0,
+            refs: None,
+            wide_next: false,
         }
     }
 }

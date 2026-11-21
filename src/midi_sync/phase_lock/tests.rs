@@ -178,3 +178,14 @@ fn the_reanchor_limit_stays_within_a_quarter_of_a_beat() {
     assert_eq!(reanchor_limit_secs(0.5), REANCHOR_SECS);
     assert!((reanchor_limit_secs(0.1) - 0.025).abs() < 1e-12);
 }
+
+#[test]
+fn a_phase_wraps_to_half_its_period_either_way() {
+    for (beats, wrapped) in [(0.0, 0.0), (3.0, -1.0), (-3.0, 1.0), (2.0, 2.0), (9.5, 1.5)] {
+        let got = wrap_phase(beats, 4.0);
+        assert!(
+            (got - wrapped).abs() < 1e-9,
+            "{beats} -> {got}, wanted {wrapped}"
+        );
+    }
+}

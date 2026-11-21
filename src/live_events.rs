@@ -416,7 +416,18 @@ pub struct CapturedEvent {
 /// start, so an event lands at the same point inside the next block (see
 /// `LiveTiming`).
 pub fn now_ns() -> u64 {
+    #[cfg(test)]
+    if let Some(ns) = TEST_NOW_NS.get() {
+        return ns;
+    }
     crate::platform::clock::now_ns()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test that pumps the fake backend on its own thread sets the clock the fake's blocks
+    /// run on, so everything that reads `now_ns` there agrees with the simulated time.
+    pub(crate) static TEST_NOW_NS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// Where a live event lands in the block that delivers it: one block

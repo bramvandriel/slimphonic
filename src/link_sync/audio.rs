@@ -16,14 +16,33 @@ use std::sync::{Arc, Mutex};
 /// would skew the pairing of our clock with Link's.
 const MAX_CLOCK_GAP_NS: u64 = 50_000;
 
-/// What the callback published: Link's reading, our own clock paired with it, and the newest
-/// request epoch applied.
+/// What the callback published: Link's reading, our own clock paired with it, the newest
+/// request epoch applied and the newest align applied.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct LinkReading {
     pub stamp: Stamp,
     /// `now_ns()` at the middle of the tick, paired with `stamp.link_now_us`.
     pub our_ns: u64,
     pub epoch: u64,
+    pub align: AppliedAlign,
+}
+
+/// The block an align was applied for, as the callback saw it: the song beat of its first
+/// frame (what Link was asked to put on its timeline there) and the beats played since the
+/// latest start at the same instant. `seq` is the `request_align` that asked, 0 for none.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct AppliedAlign {
+    pub seq: u64,
+    pub link_beat: f64,
+    pub beats_played: f64,
+}
+
+/// What the callback knows of the block it is about to render, when the transport plays it:
+/// the song beat of its first frame and the beats played at that frame.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockPlay {
+    pub song_beat: f64,
+    pub beats_played: f64,
 }
 
 /// The session behind an owner claim: `captureAudioSessionState` is not thread-safe, and a
@@ -77,7 +96,9 @@ struct RequestCell {
     playing: AtomicU32,
     quantum: AtomicU64,
     tempo_bpm: AtomicU64,
-    beat: AtomicU64,
+    /// Counts `request_align` calls; bumped before the flag, so a tick that took the flag reads
+    /// a count at least that call's.
+    align_seq: AtomicU64,
 }
 
 impl RequestCell {
@@ -114,8 +135,10 @@ pub struct LinkAudio {
     request: RequestCell,
     /// Under the session claim: the newest request epoch applied.
     applied_epoch: AtomicU64,
+    /// Under the session claim: the newest align applied (`AppliedAlign`, as bits).
+    applied_align: [AtomicU64; 3],
     /// Under the session claim: the one writer.
-    stamp: SeqCell<11>,
+    stamp: SeqCell<14>,
     /// GUI: `enable` counts up, so every session has its own number.
     generations: AtomicU64,
     /// The session whose stamps `reading` accepts; 0 while none.
@@ -132,6 +155,7 @@ impl Default for LinkAudio {
             stalled: Mutex::new(None),
             request: RequestCell::default(),
             applied_epoch: AtomicU64::new(0),
+            applied_align: Default::default(),
             stamp: SeqCell::default(),
             generations: AtomicU64::new(0),
             live: AtomicU64::new(0),
@@ -215,11 +239,16 @@ impl LinkAudio {
         });
     }
 
-    /// Asks for `beat` to land on the next time with the same phase.
-    pub fn request_align(&self, beat: f64) {
+    /// Asks Link to put our song beat on its timeline: the callback fills in the beat of the
+    /// first block that plays after this call (a block that does not play leaves the request
+    /// for the next). Alone the beat lands there; with peers it lands at the next time with the
+    /// same phase. Returns the request's number, which `AppliedAlign::seq` reaches once applied.
+    pub fn request_align(&self) -> u64 {
+        let mut seq = 0;
         self.request.post(ALIGN_BEAT, |r| {
-            r.beat.store(beat.to_bits(), Ordering::Relaxed)
+            seq = r.align_seq.fetch_add(1, Ordering::Release) + 1;
         });
+        seq
     }
 
     pub fn request_playing(&self, playing: bool) {
@@ -238,7 +267,7 @@ impl LinkAudio {
     pub fn reading(&self) -> Option<LinkReading> {
         let w = self.stamp.read()?;
         let live = self.live.load(Ordering::Acquire);
-        if live == 0 || w[10] != live {
+        if live == 0 || w[13] != live {
             return None;
         }
         Some(LinkReading {
@@ -255,14 +284,20 @@ impl LinkAudio {
             },
             our_ns: w[8],
             epoch: w[9],
+            align: AppliedAlign {
+                seq: w[10],
+                link_beat: f64::from_bits(w[11]),
+                beats_played: f64::from_bits(w[12]),
+            },
         })
     }
 
     /// Callback: the one Link entry per callback. `heard_ns` is when the block is heard on our
     /// clock (callback time, output latency, heard lateness); Link evaluates there, so the
-    /// request carries what is left of it after the time already spent. `now` reads our
-    /// monotonic clock. Returns whether a stamp was published.
-    pub fn tick(&self, heard_ns: u64, now: impl FnMut() -> u64) -> bool {
+    /// request carries what is left of it after the time already spent. `play` is the block's
+    /// first beat while the transport plays it (an align needs one). `now` reads our monotonic
+    /// clock. Returns whether a stamp was published.
+    pub fn tick(&self, heard_ns: u64, play: Option<BlockPlay>, now: impl FnMut() -> u64) -> bool {
         if !self.active.load(Ordering::Relaxed) {
             return false;
         }
@@ -271,7 +306,7 @@ impl LinkAudio {
         // audio thread never holds the last reference and never drops a session.
         if let Some(guard) = self.slot.current() {
             if let Some(cell) = guard.as_ref() {
-                return self.tick_session(cell, heard_ns, now, |s, r| s.audio_tick(r));
+                return self.tick_session(cell, heard_ns, play, now, |s, r| s.audio_tick(r));
             }
         } else {
             return false;
@@ -291,13 +326,14 @@ impl LinkAudio {
             return false;
         };
         let heard_ns = now();
-        self.tick_session(&cell, heard_ns, now, |s, r| s.app_tick(r))
+        self.tick_session(&cell, heard_ns, None, now, |s, r| s.app_tick(r))
     }
 
     fn tick_session(
         &self,
         cell: &SessionCell,
         heard_ns: u64,
+        play: Option<BlockPlay>,
         mut now: impl FnMut() -> u64,
         call: impl FnOnce(&mut dyn LinkSession, &Request) -> Result<Stamp, LinkError>,
     ) -> bool {
@@ -314,19 +350,34 @@ impl LinkAudio {
                     0
                 },
             };
+            // An align needs a block that plays: without one it goes back and the epoch stays
+            // unapplied, so the next tick takes the flags again.
+            let align = play.filter(|_| back.taken & ALIGN_BEAT != 0);
+            let deferred = if back.taken & ALIGN_BEAT != 0 && align.is_none() {
+                ALIGN_BEAT
+            } else {
+                0
+            };
             let before = now();
             let request = Request {
-                flags: back.taken,
+                flags: back.taken & !deferred,
                 playing: r.playing.load(Ordering::Relaxed),
                 quantum: f64::from_bits(r.quantum.load(Ordering::Relaxed)),
                 tempo_bpm: f64::from_bits(r.tempo_bpm.load(Ordering::Relaxed)),
-                beat: f64::from_bits(r.beat.load(Ordering::Relaxed)),
+                beat: align.map_or(0.0, |p| p.song_beat),
                 latency_us: (heard_ns as i64 - before as i64) / 1_000,
             };
             let stamp = call(session.as_mut(), &request).ok()?;
-            back.taken = 0;
+            back.taken = deferred;
+            if let Some(p) = align {
+                let seq = r.align_seq.load(Ordering::Acquire);
+                let words = [seq, p.song_beat.to_bits(), p.beats_played.to_bits()];
+                for (cell, word) in self.applied_align.iter().zip(words) {
+                    cell.store(word, Ordering::Relaxed);
+                }
+            }
             let after = now();
-            if fresh {
+            if fresh && deferred == 0 {
                 self.applied_epoch.store(epoch, Ordering::Relaxed);
             }
             let gap = after.saturating_sub(before);
@@ -345,6 +396,9 @@ impl LinkAudio {
                 stamp.num_peers,
                 before + gap / 2,
                 self.applied_epoch.load(Ordering::Relaxed),
+                self.applied_align[0].load(Ordering::Relaxed),
+                self.applied_align[1].load(Ordering::Relaxed),
+                self.applied_align[2].load(Ordering::Relaxed),
                 cell.generation,
             ]);
             Some(())

@@ -95,7 +95,8 @@ Paths are relative to `src/`.
 | `app_midi/print.rs` | Print (the performance pane's Print entries): `print_midi_clip` writes what the editor's placement plays (flat, every pass, no loop, trim 0) or the notes Chance keeps (Print without Arp: loop, trim and the later sections kept, Velocity's centre stored) into a new library clip "<name> printed", switches only that placement to it and moves the editor, one undo step; refuses past `PRINT_NOTE_LIMIT` notes with a Status bar line. |
 | `app_midi/print_tests.rs` | Test-only: Print through the session model: the same published notes before and after, the printed clip and placement, the undo step, the note cap, an unplaced clip, save and reopen. |
 | `app_midi/generator_tests.rs` | Test-only: a generator clip through the session model (create, edit, undo, play, save/load). |
-| `app_link_sync.rs` | Ableton Link, session side: switching it (exclusive with Follow MIDI clock, saved), the per-frame poll into `external_bpm`, the user's tempo going to the session, quit teardown. |
+| `app_link_sync.rs` | Ableton Link, session side: switching it (exclusive with Follow MIDI clock, saved), the per-frame poll into `external_bpm`, the user's tempo going to the session, the align requests and the feed of Follow's phase lock (`steer_to`), quit teardown. |
+| `app_link_sync_tests/lock.rs` | Test-only: the phase lock Link shares with Follow, on simulated clocks (`live_events::TEST_NOW_NS`) and a `FakeLink`: extreme tempos, drift, latency change, joining, loops, aligns, export. |
 | `app_midi_sync.rs` | External MIDI clock sync, session side: mode switching from the BPM menu and applying a followed clock. |
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, run-loop fds, the `clap.log` drain, track hints. |
 | `app_project_io.rs` | Project new/open/save and the sample-folder housekeeping that runs while saving. |

@@ -5,6 +5,7 @@
 use eframe::egui;
 
 use crate::midi_sync::{self, phase_lock, FollowCommand, SyncChoice, SyncMode};
+use crate::tempo_map::TempoMap;
 use crate::SlimphonicApp;
 
 /// The trim reaches the tempo map at most this often (every change of the map is published to
@@ -40,9 +41,9 @@ impl SlimphonicApp {
             self.status.warn(message);
         }
         if self.midi_sync.settings().mode != SyncMode::FollowClock {
-            self.tempo_row.follow_trim = 0.0;
-            // Link's tempo, while it is on, is not ours to clear.
+            // Link's tempo and its lock's trim, while it is on, are not ours to clear.
             if !self.link.on {
+                self.tempo_row.follow_trim = 0.0;
                 self.tempo_row.external_bpm = None;
             }
             return;
@@ -102,7 +103,7 @@ impl SlimphonicApp {
     }
 
     /// The lock lets go: no trim on the followed tempo, nothing remembered of the error.
-    fn release_phase_lock(&mut self) {
+    pub(crate) fn release_phase_lock(&mut self) {
         self.midi_sync.phase.lock.reset();
         self.midi_sync.phase.last_tick_ns = 0;
         self.midi_sync.phase.last_error_beats = None;
@@ -141,12 +142,29 @@ impl SlimphonicApp {
         let clock = phase.reference_beats + (stamp.ticks - 1) as f64 / midi_sync::PPQN as f64;
         // Phase within a beat: a loop wrap or a local seek by whole beats is no error.
         let beats_error = phase_lock::wrap_beat_phase(clock - heard);
+        self.steer_to(beats_error, heard, stamp.at_ns, at_ns, &map);
+    }
+
+    /// The lock both Follow MIDI clock and Ableton Link hold (they are exclusive, so one state,
+    /// `midi_sync.phase`, serves both): `error_beats` is how far the source is ahead of what
+    /// we hear at `heard` (a song beat, already wrapped), measured at `tick_ns`; a jump
+    /// re-anchors the transport at `anchor_ns` and returns the beats it moved by, otherwise
+    /// the lock's trim reaches the tempo row.
+    pub(crate) fn steer_to(
+        &mut self,
+        beats_error: f64,
+        heard: f64,
+        tick_ns: u64,
+        anchor_ns: u64,
+        map: &TempoMap,
+    ) -> Option<f64> {
+        let audio = self.audio.as_ref()?;
+        let phase = &mut self.midi_sync.phase;
         let dt = match phase.last_tick_ns {
             0 => 0.0,
-            last => stamp.at_ns.saturating_sub(last) as f64 / 1e9,
+            last => tick_ns.saturating_sub(last) as f64 / 1e9,
         };
-        let phase = &mut self.midi_sync.phase;
-        phase.last_tick_ns = stamp.at_ns;
+        phase.last_tick_ns = tick_ns;
         // The raw error flipping across the wrap would be averaged into nonsense.
         if phase
             .last_error_beats
@@ -162,14 +180,14 @@ impl SlimphonicApp {
             .update(error_secs, dt, phase_lock::reanchor_limit_secs(beat_secs))
         {
             // Our own position moves by the error: the nearest beat-phase match.
-            audio.seek_anchored((heard + beats_error).max(0.0) as f32, at_ns);
+            audio.seek_anchored((heard + beats_error).max(0.0) as f32, anchor_ns);
             phase.last_error_beats = None;
             #[cfg(test)]
             {
                 phase.reanchors += 1;
             }
             self.tempo_row.follow_trim = 0.0;
-            return;
+            return Some(beats_error);
         }
         let wanted = phase.lock.trim();
         let due = self.ui_time - phase.trim_applied_at >= TRIM_APPLY_INTERVAL_SECS;
@@ -177,6 +195,7 @@ impl SlimphonicApp {
             self.tempo_row.follow_trim = wanted;
             phase.trim_applied_at = self.ui_time;
         }
+        None
     }
 
     fn apply_follow_command(&mut self, command: FollowCommand) {
