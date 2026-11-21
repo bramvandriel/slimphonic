@@ -96,8 +96,7 @@ mod key_set;
 mod keyboard_chord_tests;
 mod ladspa;
 mod lane_owner;
-// No caller until the seam lands (plan unit U7).
-#[cfg(target_os = "linux")]
+// No caller until the engine half (U8/U9) and the session (U10) use the seam.
 #[allow(dead_code)]
 mod link_sync;
 mod live_events;
