@@ -2195,7 +2195,7 @@ impl SlimphonicApp {
     /// Manual copies referenced samples into `samples/` first, moves frozen files and notes
     /// the recent entry, and needs a project folder the user chose; Full and Model write into
     /// whatever folder the project lives in. Every tier regenerates the `.mid` files, and a
-    /// plugin's state files are copied in too (`plugin_files`) except by Model. `Ok(Some)`:
+    /// plugin's state files are fetched by Manual and Full (Model asks no plugin), and only Manual copies the files they name in (`plugin_files`). `Ok(Some)`:
     /// saved, with what could not be copied (a missing file keeps its path).
     pub(crate) fn save_project(&mut self, tier: SaveTier) -> Result<Option<String>, String> {
         let dir = match (tier, self.save.home.saved()) {
@@ -2208,7 +2208,8 @@ impl SlimphonicApp {
         let files = ProjectFiles::saving(
             &dir,
             std::mem::take(&mut self.plugin_file_copies),
-            durability,
+            // The same rule as `write_project_with`'s `copies_media`.
+            tier == SaveTier::Manual,
         );
         let written = files.run(|| self.write_project(&dir, durability, tier));
         self.plugin_file_copies = files.copies();

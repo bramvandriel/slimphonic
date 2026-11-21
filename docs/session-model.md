@@ -1855,13 +1855,15 @@ Manual write does not hold the current state.
 `SaveTier` (`app_state/autosave.rs`):
 
 - **Manual** (Ctrl+S, Save As, the questions): `project.json`, the `.mid` files and every
-  plugin's state; referenced media is copied into `samples/`, frozen files are moved, the
-  recent entry is noted. Needs a folder the user chose. The only tier that fsyncs.
+  plugin's state; referenced media, plugin state files included, is copied into `samples/`, frozen files are
+  moved, the recent entry is noted. Needs a folder the user chose. The only tier that fsyncs.
 - **Full** (autosave, transport stopped): the model, the `.mid` files and every plugin's state,
   into whatever folder the project lives in, the hidden one included. No media copy, no recent.
   No fsync either (`durability_of`): it runs on the GUI thread, where one fsync on a busy disk
   froze a frame for seconds; the writes are still atomic renames, so an app crash loses nothing.
-  A plugin's sample files copied in by a state go through the tier's durability too.
+  One rule for all media: only the user's own Save gathers it. A plugin state's sample file
+  (a Drum Kit pad) outside the project keeps its own absolute path in a Full write (an earlier
+  Manual copy of it is still named), and the next Manual save copies it in.
 - **Model** (autosave, transport playing): the model and the `.mid` files only. No plugin is
   asked for its state (the last Full write's state files stay), no fsync.
 
