@@ -547,17 +547,30 @@ impl Stretcher {
     }
 }
 
+/// The one bound of a stretch ratio (output length over input length): the same for
+/// every entry point, the Sampler and the app's clip stretch.
+pub const RATIO_RANGE: std::ops::RangeInclusive<f64> = (1.0 / 8.0)..=8.0;
+
+/// `ratio` held to `RATIO_RANGE`; a non-finite or non-positive one is 1.0 (no stretch).
+pub fn bounded_ratio(ratio: f64) -> f64 {
+    if ratio.is_finite() && ratio > 0.0 {
+        ratio.clamp(*RATIO_RANGE.start(), *RATIO_RANGE.end())
+    } else {
+        1.0
+    }
+}
+
 /// Stretches a whole interleaved buffer to exactly `round(frames * ratio)`
 /// frames, aligned to the input (the latencies are compensated by
 /// discarding the first output samples and feeding silence at the end).
-/// `ratio` is clamped to 0.25..=4; 1.0 returns the input unchanged.
+/// `ratio` goes through `bounded_ratio`; 1.0 returns the input unchanged.
 pub fn stretch_buffer(
     interleaved: &[f32],
     channels: usize,
     sample_rate: u32,
     ratio: f64,
 ) -> Vec<f32> {
-    let ratio = ratio.clamp(0.25, 4.0);
+    let ratio = bounded_ratio(ratio);
     if ratio == 1.0 || channels == 0 {
         return interleaved.to_vec();
     }
@@ -726,7 +739,7 @@ fn guarded_map(
         return Err("too many onsets: stretched plainly");
     }
     let gap_ratio = (n_out - total) as f64 / (n_in - total) as f64;
-    if !(0.25..=4.0).contains(&gap_ratio) {
+    if !RATIO_RANGE.contains(&gap_ratio) {
         return Err("onset guards leave the gaps too extreme a ratio: stretched plainly");
     }
     let mut knots = vec![(0.0, 0.0)];
@@ -751,7 +764,7 @@ fn guarded_map(
 }
 
 /// A quick, rough stretch to the same length `stretch_offline` gives (`round(frames *
-/// ratio)`, ratio clamped to 0.25..=4): WSOLA, 20 ms grains at 50 % overlap, each placed
+/// ratio)`, ratio through `bounded_ratio`): WSOLA, 20 ms grains at 50 % overlap, each placed
 /// within ±5 ms of its nominal spot where it best continues the previous one (a dot
 /// product on a decimated mono mix). Tens of times faster than the phase vocoder, clean on
 /// drums and speech, it can warble on held chords: a stand-in until the full render lands.
@@ -762,7 +775,7 @@ pub fn stretch_quick(
     abort: &dyn Fn() -> bool,
 ) -> Option<Stretched> {
     let ch = input.channels;
-    let ratio = ratio.clamp(0.25, 4.0);
+    let ratio = bounded_ratio(ratio);
     let frames = input.interleaved.len().checked_div(ch).unwrap_or(0);
     let n_out = (frames as f64 * ratio).round() as usize;
     if ratio == 1.0 || ch == 0 || frames == 0 || n_out == 0 {
@@ -865,7 +878,7 @@ pub fn stretch_quick(
     })
 }
 
-/// Stretches a whole buffer by `ratio` (clamped to 0.25..=4) to exactly
+/// Stretches a whole buffer by `ratio` (through `bounded_ratio`) to exactly
 /// `round(frames * ratio)` frames, keeping each onset's attack unstretched:
 /// every onset owns a guard from 10 ms before to 50 ms after, played at ratio
 /// 1 from the original samples, and the stretch is spent between the guards.
@@ -878,7 +891,7 @@ pub fn stretch_offline(
     abort: &dyn Fn() -> bool,
 ) -> Option<Stretched> {
     let ch = input.channels;
-    let ratio = ratio.clamp(0.25, 4.0);
+    let ratio = bounded_ratio(ratio);
     let frames = input.interleaved.len().checked_div(ch).unwrap_or(0);
     let n_out = (frames as f64 * ratio).round() as usize;
     if ratio == 1.0 || ch == 0 || frames == 0 || n_out == 0 {

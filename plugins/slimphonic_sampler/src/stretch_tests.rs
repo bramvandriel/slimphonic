@@ -427,3 +427,13 @@ fn a_stale_build_is_aborted() {
     assert!(run_until(&plugin, |a| installed_ratio(a) == 683));
     assert!(audio(&plugin).installed_builds <= 2);
 }
+
+#[test]
+fn a_ratio_past_four_is_kept_and_a_zero_tempo_never_asks_for_a_zero_ratio() {
+    let plugin = sampler(&sine_pcm(4_800, 440.0), &STRETCH_100, Some(40.0));
+    let params = &shared(&plugin).params;
+    params.sample_tempo.set(300.0);
+    assert_eq!(audio(&plugin).wanted_ratio_q(params), 7680);
+    params.sample_tempo.set(0.0);
+    assert_eq!(audio(&plugin).wanted_ratio_q(params), RATIO_ONE);
+}

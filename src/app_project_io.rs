@@ -1540,8 +1540,10 @@ impl SlimphonicApp {
             if invalid_stretches > 0 {
                 warnings.push(format!(
                     "track {}: {invalid_stretches} sample clip(s) had a stretch ratio outside \
-                     0.25..=4, which was clamped or reset",
-                    idx + 1
+                     {}..={}, which was clamped or reset",
+                    idx + 1,
+                    crate::clip_mix::STRETCH_RATIO_RANGE.start(),
+                    crate::clip_mix::STRETCH_RATIO_RANGE.end(),
                 ));
             }
             if invalid_clip_fields > 0 {

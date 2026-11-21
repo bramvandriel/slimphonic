@@ -606,3 +606,57 @@ fn with_block_secs_sizes_the_block_and_the_latency() {
     s.process(&[&input], &mut [&mut out]);
     assert!(out.iter().all(|v| v.is_finite()));
 }
+
+#[test]
+fn bounded_ratio_holds_the_range_and_replaces_nonsense_by_one() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -2.0] {
+        assert_eq!(bounded_ratio(bad), 1.0, "{bad}");
+    }
+    assert_eq!(bounded_ratio(100.0), 8.0);
+    assert_eq!(bounded_ratio(0.001), 1.0 / 8.0);
+    assert_eq!(bounded_ratio(0.5), 0.5);
+}
+
+fn sine_second() -> Vec<f32> {
+    sine(440.0, 1.0, 0.0)
+}
+
+fn click_second() -> Vec<f32> {
+    let mut x = vec![0.0f32; SR as usize];
+    for k in 0..4 {
+        for i in 0..32 {
+            x[k * 12_000 + 500 + i] = 0.8 * (1.0 - i as f32 / 32.0);
+        }
+    }
+    x
+}
+
+#[test]
+fn extreme_ratios_keep_length_and_level_in_offline_and_quick() {
+    let never_abort = || false;
+    for (name, x) in [("sine", sine_second()), ("clicks", click_second())] {
+        let input = StretchInput {
+            interleaved: &x,
+            channels: 1,
+            sample_rate: SR,
+        };
+        let onsets: Vec<usize> = if name == "clicks" {
+            (0..4).map(|k| k * 12_000 + 500).collect()
+        } else {
+            Vec::new()
+        };
+        for ratio in [0.125, 0.25, 4.0, 8.0] {
+            let want = (x.len() as f64 * ratio).round() as usize;
+            let off = stretch_offline(&input, ratio, &onsets, &never_abort).unwrap();
+            let quick = stretch_quick(&input, ratio, &never_abort).unwrap();
+            for (which, out) in [("offline", off.samples), ("quick", quick.samples)] {
+                let tag = format!("{which} {name} x{ratio}");
+                assert_eq!(out.len(), want, "{tag}: length");
+                assert!(out.iter().all(|v| v.is_finite()), "{tag}: finite");
+                let diff = 20.0 * (rms(&out) / rms(&x)).max(1e-30).log10();
+                println!("{tag}: len {} rms diff {diff:.2} dB", out.len());
+                assert!(diff.abs() < 12.0, "{tag}: rms {diff} dB");
+            }
+        }
+    }
+}

@@ -81,11 +81,12 @@ pub(crate) enum ClipStretch {
     Ratio(f32),
 }
 
-/// The bounds of any stretch ratio.
-pub(crate) const STRETCH_RATIO_RANGE: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+/// The bounds of any stretch ratio: the stretch crate's, the one place they are written.
+pub(crate) use stretch::RATIO_RANGE as STRETCH_RATIO_RANGE;
 /// A ratio is quantised to this many steps per unit, once, where it is made
 /// (`ClipStretch::ratio`): the cache key, the drawn end and the played end all use the
-/// same value, and a grid-snapped end stays within a frame of its line. 4 x this fits `u32`.
+/// same value, and a grid-snapped end stays within a frame of its line. The widest ratio times
+/// this fits `u32` with room to spare.
 pub(crate) const RATIO_Q_ONE: u32 = 65_536;
 
 impl ClipStretch {
@@ -1169,8 +1170,8 @@ mod tests {
             "no tempo, no stretch"
         );
         assert_eq!(ClipStretch::Ratio(1.25).ratio(None, 120.0), 1.25);
-        assert_eq!(ClipStretch::Ratio(10.0).ratio(None, 120.0), 4.0);
-        assert_eq!(ClipStretch::Ratio(0.01).ratio(None, 120.0), 0.25);
+        assert_eq!(ClipStretch::Ratio(100.0).ratio(None, 120.0), 8.0);
+        assert_eq!(ClipStretch::Ratio(0.01).ratio(None, 120.0), 0.125);
         assert_eq!(ClipStretch::Ratio(f32::NAN).ratio(None, 120.0), 1.0);
         assert_eq!(ClipStretch::Ratio(f32::INFINITY).ratio(None, 120.0), 1.0);
         assert_eq!(ClipStretch::ToTempo.ratio(Some(100.0), 0.0), 1.0);

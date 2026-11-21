@@ -334,13 +334,13 @@ mod tests {
     #[test]
     fn the_ratio_is_clamped_and_the_end_stops_there() {
         let s = stretched(&drag(GripSide::Right), 100.0, grid(), true);
-        assert_eq!(s.ratio, 4.0);
-        assert!((s.length - 32.0).abs() < 1e-4, "the end stops at the clamp");
+        assert_eq!(s.ratio, 8.0);
+        assert!((s.length - 64.0).abs() < 1e-4, "the end stops at the clamp");
         let s = stretched(&drag(GripSide::Left), 100.0, grid(), true);
-        assert!(s.ratio >= 0.25);
+        assert!(s.ratio >= 0.125);
         let s = stretched(&drag(GripSide::Right), -7.5, grid(), false);
-        assert_eq!(s.ratio, 0.25);
-        assert!((s.length - 2.0).abs() < 1e-5);
+        assert_eq!(s.ratio, 0.125);
+        assert!((s.length - 1.0).abs() < 1e-5);
     }
 
     #[test]

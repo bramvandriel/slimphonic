@@ -327,7 +327,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   clip's first, rougher version from decimated mono slices. Time only: no pitch
   shift. `Stretcher::new` allocates; `process` and `flush` allocate nothing, so a
   `Stretcher` built off the audio thread may stream on it. `stretch_buffer`,
-  `stretch_offline` and `stretch_quick` allocate: never on the audio thread.
+  `stretch_offline` and `stretch_quick` allocate: never on the audio thread. The ratio is
+  bounded in one place, `RATIO_RANGE` (1/8..8) through `bounded_ratio`; the Sampler and the
+  app's clip stretch read it. At 1/16 a click train through the plain fallback came out silent.
 - `swing` — `Swing::warp(beat, quarters_per_bar, bpm_at)` moves every second sixteenth of
   a pair (paired from each bar line) to `amount` of the pair, plus Feel's milliseconds at the
   tempo where the pair starts; `unwarp` is its exact inverse; beats before 0 and a bar's odd

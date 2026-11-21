@@ -121,7 +121,7 @@ fn a_bad_ratio_or_tempo_loads_with_a_line() {
             .iter_mut()
             .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
             .unwrap();
-        track["sample_instances"][0]["stretch"] = serde_json::json!({"ratio": 9.0});
+        track["sample_instances"][0]["stretch"] = serde_json::json!({"ratio": 99.0});
         std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
 
         let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -133,7 +133,7 @@ fn a_bad_ratio_or_tempo_loads_with_a_line() {
             .find(|t| !t.sample_instances.is_empty())
             .unwrap()
             .sample_instances[0];
-        assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Ratio(4.0));
+        assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Ratio(8.0));
         let msg = opened.status.text().unwrap_or_default().to_string();
         assert_eq!(msg.matches("invalid tempo").count(), 1, "got: {msg:?}");
         assert_eq!(msg.matches("stretch ratio").count(), 1, "got: {msg:?}");

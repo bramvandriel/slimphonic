@@ -2,9 +2,7 @@
 //! the worker for the next one at block end, and installing a finished one at block start
 //! (voices keep their musical place). Owns no build work (`derive`).
 
-use crate::derive::{
-    quantize_cutoff_down, DeriveRequest, EditToggles, RATIO_MAX, RATIO_MIN, RATIO_ONE,
-};
+use crate::derive::{quantize_cutoff_down, DeriveRequest, EditToggles, RATIO_ONE};
 use crate::params::Params;
 use crate::{AudioState, Shared};
 use resampling::{anti_alias_cutoff_hz, InterpolationQuality};
@@ -63,7 +61,7 @@ impl AudioState {
         match self.song_tempo {
             Some(song) if params.stretch.get() >= 0.5 => {
                 let ratio = params.sample_tempo.get() as f64 / song;
-                ((ratio * RATIO_ONE as f64).round() as u32).clamp(RATIO_MIN, RATIO_MAX)
+                (stretch::bounded_ratio(ratio) * RATIO_ONE as f64).round() as u32
             }
             _ => RATIO_ONE,
         }

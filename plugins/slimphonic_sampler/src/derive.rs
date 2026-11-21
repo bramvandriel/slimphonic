@@ -85,11 +85,8 @@ pub(crate) struct DeriveRequest {
     pub(crate) slicer_mode: bool,
 }
 
-/// `DeriveRequest::ratio_q` for a ratio of 1, and the range a stretch
-/// ratio is held to (0.25..=4, what `stretch_offline` accepts).
+/// `DeriveRequest::ratio_q` for a ratio of 1.
 pub(crate) const RATIO_ONE: u32 = 1024;
-pub(crate) const RATIO_MIN: u32 = 256;
-pub(crate) const RATIO_MAX: u32 = 4096;
 
 /// Filtered finite copies of each channel of the edit-applied signal,
 /// each wrapped in an edit-free mono `SampleAsset` so `LoopedSampleSource`

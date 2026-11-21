@@ -1331,9 +1331,6 @@ mod latency_refresh_tests {
 #[cfg(test)]
 mod bench;
 
-#[cfg(test)]
-mod sampler_stretch_limit_tests;
-
 /// Step 4.2 for the CLAP host: an instrument's event lists are sized at
 /// instantiation, so its first block (every param moved plus a chord and
 /// the transport) doesn't grow them on the audio thread.
