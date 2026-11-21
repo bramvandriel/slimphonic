@@ -37,7 +37,7 @@ use super::widgets::{
     waveform_region_ui, waveform_rms_ui, waveform_scrollbar, widget_state_scope,
     widget_state_scope_why, AdsrLabels, BrowseDialog, DragField, DropdownOpts, IntKnob, KnobFormat,
     KnobSize, MarkerBand, PillSpec, ValueKnob, WaveView, WidgetState, ADSR_KNOB_SPACING,
-    FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
+    FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT, WAVEFORM_EDITOR_HEIGHT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 
@@ -61,9 +61,17 @@ pub(crate) struct WaveformCache {
     /// shouldn't jump when the tempo changes.
     visible_secs: f32,
     scroll_secs: f32,
-    /// `(applied_edits, (scroll_secs, visible_secs))` the peaks were last
-    /// computed for.
-    applied_view: Option<(f32, f32)>,
+    /// `(scroll_secs, visible_secs, buckets)` the peaks were last computed for.
+    applied_view: Option<(f32, f32, usize)>,
+    /// The waveform's drawn width last frame (`None` on a sample's first), so a resize can
+    /// reveal or hide sample at the same seconds per point.
+    drawn_width: Option<f32>,
+    /// What the window gives the waveform beyond the measured panel size (`set_extra_room`;
+    /// zero in a measuring pass).
+    extra: egui::Vec2,
+    /// How many times the peaks were recomputed, for the tests.
+    #[cfg(test)]
+    peak_passes: u32,
     /// Whether a dragged loop marker snaps to the tempo grid; independent
     /// of the transport's `snap_enabled`. Off by default, since most
     /// samples aren't tempo-locked.
@@ -96,10 +104,39 @@ impl WaveformCache {
     pub(crate) fn set_sending_to_kit(&mut self, sending: bool) {
         self.sending_to_kit = sending;
     }
+
+    /// The window's size beyond the panel's own measured window size (zero below it), which
+    /// the waveform takes; set each frame by the window.
+    pub(crate) fn set_extra_room(&mut self, window: Option<egui::Vec2>, measured: [f32; 2]) {
+        self.extra = window.map_or(egui::Vec2::ZERO, |w| {
+            (w - egui::Vec2::from(measured))
+                .max(egui::Vec2::ZERO)
+                .floor()
+        });
+    }
 }
 
-/// Peak buckets per view; enough for a full-width panel.
-const WAVEFORM_BUCKET_COUNT: usize = 512;
+/// The fewest and most peak buckets a view takes; one per point of drawn width between.
+const WAVEFORM_BUCKETS: std::ops::RangeInclusive<usize> = 256..=4096;
+
+/// The peak buckets for a waveform `width` points wide.
+fn bucket_count(width: f32) -> usize {
+    (width.round() as usize).clamp(*WAVEFORM_BUCKETS.start(), *WAVEFORM_BUCKETS.end())
+}
+
+/// Keeps the seconds per point when the waveform's width changes, so a wider plot reveals more
+/// of the sample and a narrower one hides some; the view stays inside the sample. The one
+/// place a resize touches the view.
+fn follow_width(cache: &mut WaveformCache, width: f32) {
+    let total = cache_total_secs(cache);
+    if let Some(before) = cache.drawn_width.filter(|&w| w > 0.0 && w != width) {
+        if total > 0.0 {
+            cache.visible_secs = (cache.visible_secs * width / before).clamp(0.0, total);
+            cache.scroll_secs = cache.scroll_secs.clamp(0.0, total - cache.visible_secs);
+        }
+    }
+    cache.drawn_width = Some(width);
+}
 /// How far (in frames, both directions) zero-crossing snap searches;
 /// about 40ms at typical rates.
 const ZERO_CROSSING_SEARCH_RADIUS: usize = 2000;
@@ -256,11 +293,7 @@ fn cache_total_secs(cache: &WaveformCache) -> f32 {
         .unwrap_or(0.0)
 }
 
-fn ensure_waveform_cache(
-    cache: &mut WaveformCache,
-    handle: &InstrumentHandle,
-    sample_path: &Option<PathBuf>,
-) {
+fn ensure_waveform_cache(cache: &mut WaveformCache, sample_path: &Option<PathBuf>) {
     if &cache.path != sample_path {
         cache.path = sample_path.clone();
         cache.detect = None;
@@ -286,13 +319,18 @@ fn ensure_waveform_cache(
         cache.edited_rms.clear();
         cache.applied_edits = None;
         cache.applied_view = None;
+        cache.drawn_width = None;
     }
+}
 
+/// Recomputes the peaks over the visible range, `buckets` of them, when the edits, the view or
+/// the bucket count changed. Costs one scan of the visible frames per trace, as before.
+fn refresh_peaks(cache: &mut WaveformCache, handle: &InstrumentHandle, buckets: usize) {
     let Some(asset) = cache.asset.as_mut() else {
         return;
     };
     let snapshot = current_edits_snapshot(handle);
-    let view = (cache.scroll_secs, cache.visible_secs);
+    let view = (cache.scroll_secs, cache.visible_secs, buckets);
     if cache.applied_edits == Some(snapshot) && cache.applied_view == Some(view) {
         return;
     }
@@ -313,23 +351,23 @@ fn ensure_waveform_cache(
 
     let raw_channels = asset.channels.max(1) as usize;
     let raw_data = asset.raw_data();
-    cache.raw_peaks = compute_waveform_peaks_with(
-        visible_frame_count,
-        asset.channels,
-        WAVEFORM_BUCKET_COUNT,
-        |ch, frame| {
+    cache.raw_peaks =
+        compute_waveform_peaks_with(visible_frame_count, asset.channels, buckets, |ch, frame| {
             let idx = (frame + start_frame) as usize * raw_channels + ch;
             raw_data.get(idx).copied().unwrap_or(0.0)
-        },
-    );
+        });
     (cache.edited_peaks, cache.edited_rms) = compute_waveform_peaks_rms_with(
         visible_frame_count,
         asset.channels,
-        WAVEFORM_BUCKET_COUNT,
+        buckets,
         |ch, frame| asset.read_edited(ch, frame + start_frame),
     );
     cache.applied_edits = Some(snapshot);
     cache.applied_view = Some(view);
+    #[cfg(test)]
+    {
+        cache.peak_passes += 1;
+    }
 }
 
 /// The plugin's onsets as the markers snap to them: fractions of the sample as drawn, mirrored
@@ -566,7 +604,7 @@ fn draw_panel(
     picker: SamplePicker,
 ) -> (egui::Vec2, SamplerPanelOutput) {
     let sample_path = handle.sample_path.lock_ignore_poison().clone();
-    ensure_waveform_cache(cache, handle, &sample_path);
+    ensure_waveform_cache(cache, &sample_path);
     let status = poll_detect(cache, handle);
     if cache.detect.is_some() {
         ui.ctx().request_repaint();
@@ -582,6 +620,9 @@ fn draw_panel(
     let scope = ui.scope(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
         let sizes = RowSizes::measure(ui, salt);
+        let wave_width = sizes.width + cache.extra.x;
+        follow_width(cache, wave_width);
+        refresh_peaks(cache, handle, bucket_count(wave_width));
         let picked = browse_for_sample(ui, handle, picker);
         let p = Panes {
             handle,
@@ -619,7 +660,7 @@ fn draw_panel(
             view.as_ref().map(|v| (v, sounding)),
             cache,
             sample_path.as_deref(),
-            sizes.width,
+            wave_width,
             tempo_bpm,
             meter,
         );
@@ -1615,6 +1656,7 @@ fn draw_display(
     let view = WaveView::begin(
         ui,
         width,
+        WAVEFORM_EDITOR_HEIGHT + cache.extra.y,
         total_secs,
         &mut cache.scroll_secs,
         &mut cache.visible_secs,
@@ -1736,7 +1778,7 @@ fn draw_display(
                 params,
                 view.scroll_secs,
                 view.visible_secs,
-                WAVEFORM_BUCKET_COUNT,
+                bucket_count(width),
             );
             envelope_curve_overlay_ui(
                 ui,
@@ -2162,6 +2204,8 @@ mod panel_tests {
     use super::*;
     use crate::ui::panel_probe::{find_text, knob_beside, walk};
     use crate::ui::widgets::{PANE_MARGIN, PANE_RIGHT_MARGIN, PILL_HEIGHT, WAVEFORM_EDITOR_HEIGHT};
+
+    mod resize_tests;
 
     #[test]
     fn the_sampler_probe_gets_fixture_controls() {

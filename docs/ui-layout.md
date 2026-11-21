@@ -820,9 +820,18 @@ the written notes.
 ## The Sampler's panel
 
 The Sampler's editor window (`ui/sampler_ui.rs`, the Slicer's lower row and its waveform
-gestures in `ui/sampler_ui/slice_pane.rs`), top to bottom. Every pane of a row has one
+gestures in `ui/sampler_ui/slice_pane.rs`), top to bottom.
+
+Every pane of a row has one
 height and the last pane of each row stretches to the panel's width; each row's pane widths
 are measured (`RowSizes`), so the window never jumps, whatever the mode.
+
+The window is resizable and never smaller than its measured size. Room beyond it goes to the
+waveform alone: the plot, its info strip and scrollbar take the extra width, the plot the extra
+height (the panes keep their measured sizes, left-aligned; the lower rows and the piano strip
+move down with the plot). A wider plot reveals more of the sample at the same seconds per point
+(`follow_width`, the one place a resize touches the view, clamped to the sample), it does not
+stretch the picture; peaks are bucketed one per drawn point (256..=4096).
 
 - **Browse for Sample**, a pill above the panes.
 - **The top row, the sample's own panes:** Sample (Normalize, Swap L/R, Remove DC) | Tune

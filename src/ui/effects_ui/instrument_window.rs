@@ -268,6 +268,12 @@ fn draw_instrument_window(
             .with_drag_and_drop(true),
         default_size,
     );
+    // The Sampler never shrinks below its measured size: the waveform takes any room above it.
+    if bundled_kind == Some(BundledInstrumentKind::Sampler) {
+        if let Some(d) = dedicated {
+            builder = builder.with_min_inner_size(d.size);
+        }
+    }
     if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
     {
         builder = builder.with_inner_size(default_size);
@@ -585,6 +591,11 @@ fn draw_instrument_window(
                             viewport_id,
                             &slot_label,
                             |ui| {
+                                if let Some(d) = dedicated {
+                                    let inner = ctx.input(|i| i.viewport().inner_rect);
+                                    sampler_waveform_cache
+                                        .set_extra_room(inner.map(|r| r.size()), d.size);
+                                }
                                 bar.head_actions = draw_instrument_panel(
                                     ui,
                                     handle,

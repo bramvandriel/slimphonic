@@ -980,11 +980,12 @@ impl WaveView {
     pub(crate) fn begin(
         ui: &mut egui::Ui,
         width: f32,
+        height: f32,
         total_secs: f32,
         scroll_secs: &mut f32,
         visible_secs: &mut f32,
     ) -> Self {
-        let rect = waveform_frame_ui(ui, width, WAVEFORM_EDITOR_HEIGHT).rect;
+        let rect = waveform_frame_ui(ui, width, height).rect;
         if total_secs > 0.0 {
             let ctx = ui.ctx();
             crate::ui::timeline::apply_span_zoom_gesture(
