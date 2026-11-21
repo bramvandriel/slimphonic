@@ -234,24 +234,7 @@ impl SlimphonicApp {
             let midi_id = clip.id;
             drawn_ids.push(midi_id);
             let viewport_id = piano_roll_viewport_id(clip.id);
-            // `with_active(true)`: without it a fresh piano roll window
-            // didn't reliably get keyboard focus on Linux, so a Ctrl+scroll
-            // right after opening read as a plain scroll.
-            // A generator clip gets its generator's editor, never the piano roll.
-            let (title, size) = match &clip.generator {
-                Some(g) => (
-                    format!("{} — {}", g.kind().label(), clip.name),
-                    generator_ui::measured_window_size(g.kind()),
-                ),
-                None => (
-                    format!("MIDI — {}", clip.name),
-                    crate::piano_roll::WINDOW_SIZE,
-                ),
-            };
-            let builder = egui::ViewportBuilder::default()
-                .with_title(title)
-                .with_inner_size(size)
-                .with_active(true);
+            let (builder, size) = clip_editor_builder(clip);
             let placement_key = EditorWindow::PianoRoll(midi_id);
             let builder = window_placements.place(builder, placement_key, viewport_id, size);
 
@@ -448,4 +431,29 @@ impl SlimphonicApp {
             self.toggle_clip_play(id);
         }
     }
+}
+
+/// The viewport builder and size of a MIDI clip's editor window. A generator clip gets its
+/// generator's editor, whose panel is a fixed size; the piano roll resizes freely.
+/// `with_active(true)`: without it a fresh piano roll window didn't reliably get keyboard
+/// focus on Linux, so a Ctrl+scroll right after opening read as a plain scroll.
+pub(in crate::ui) fn clip_editor_builder(
+    clip: &crate::midi_clip::MidiClip,
+) -> (egui::ViewportBuilder, egui::Vec2) {
+    let (title, size) = match &clip.generator {
+        Some(g) => (
+            format!("{} — {}", g.kind().label(), clip.name),
+            generator_ui::measured_window_size(g.kind()),
+        ),
+        None => (
+            format!("MIDI — {}", clip.name),
+            crate::piano_roll::WINDOW_SIZE,
+        ),
+    };
+    let builder = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(size)
+        .with_resizable(clip.generator.is_none())
+        .with_active(true);
+    (builder, size)
 }

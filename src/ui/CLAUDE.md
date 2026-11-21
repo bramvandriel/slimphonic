@@ -157,6 +157,7 @@ Paths are relative to `src/`.
 | `ui/luthier_ui/ruler.rs` | The Luthier string ruler under the canvas: the selected string as a strip with centimetre ticks. |
 | `ui/luthier_ui/top_view.rs` | The Luthier top view's gestures: palette row, canvas clicks, drags, scrolls, context menu, info line. |
 | `ui/native_gui_live_tests.rs` | Test-only, live (ignored; needs a display and the real Vital): a native plugin GUI docks and stays mapped in its wrapper. |
+| `ui/effects_ui/panel_resize_tests.rs` | Test-only: `PanelResize`, what each bundled panel lets the user resize, the builder it makes, a third-party plugin's tabs, a generator editor vs the piano roll. |
 | `ui/effects_ui/wrapper_bar_tests.rs` | Test-only: the plugin wrapper bar: tab strip, GUI scale and keyboard pills, retry pill, external window button. |
 | `ui/effects_ui/arpeggiatore_window_tests.rs` | Test-only: the Arpeggiatore panel in its wrapper window on a MIDI effects chain, the real `.clap`: its panel not the generic one, the dropdowns' entries, one undo step per pick or turn, one line, the fit, automation read back, no audio tap. |
 | `ui/effects_ui/file_drop_tests.rs` | Test-only: files dropped from the file manager on instrument, audio-effect and MIDI-effect windows through real frames: handed to the fake plugin's `clap.preset-load` (one window-undo step, undone), refused with its words, the "did not take" line, never decoded as audio on a third-party instrument, several at once; a kit file on the Drum Kit's panel imports the kit. |

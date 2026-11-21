@@ -44,7 +44,7 @@ impl Rig {
         );
         let slot = handle.midi_effects.snapshot()[0].clone();
         slot.show_editor.store(true, Ordering::Relaxed);
-        let size = dedicated_effect_window_size(effects::BundledEffectKind::Arpeggiatore);
+        let size = dedicated_effect_window_size(effects::BundledEffectKind::Arpeggiatore).size;
         let mut rig = Self {
             ctx,
             _app: app,

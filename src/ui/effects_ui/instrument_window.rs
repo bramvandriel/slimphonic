@@ -190,6 +190,52 @@ fn draw_instrument_window(
     } else {
         None
     };
+    // The bundled panel's own size and fact, when the instrument has one.
+    let dedicated: Option<PanelWindow> = match (&track.slot, bundled_kind) {
+        (InstrumentSlot::Plugin(handle), Some(kind)) => {
+            use PanelResize::{Both, Fixed};
+            let (content, resize) = match kind {
+                // Sized from `measure_panel_size`'s real layout pass.
+                BundledInstrumentKind::TriadicSynth => (
+                    Some(super::super::triadic_synth_ui::measure_panel_size(
+                        handle,
+                        &track.track,
+                    )),
+                    Fixed,
+                ),
+                BundledInstrumentKind::Sampler => {
+                    (Some(super::super::sampler_ui::measure_panel_size()), Both)
+                }
+                // The Drum Kit's panel, from its layout constants.
+                BundledInstrumentKind::DrumKit => {
+                    (Some(super::super::drumkit_ui::measure_panel_size()), Fixed)
+                }
+                BundledInstrumentKind::Groovebox => (
+                    track.groovebox.as_ref().map(|pattern| {
+                        super::super::groovebox_ui::window_content_size(pattern, meter)
+                    }),
+                    Fixed,
+                ),
+                // Measured like TriadicSynth's.
+                BundledInstrumentKind::Luthier => {
+                    let workshop =
+                        super::super::luthier_ui::workshop_on(ctx, Arc::as_ptr(handle) as usize);
+                    (
+                        Some(super::super::luthier_ui::measure_panel_size(
+                            &handle.controls,
+                            workshop,
+                        )),
+                        Both,
+                    )
+                }
+            };
+            Some(PanelWindow {
+                size: content.map_or(generic_default, |c| wrapper_window_size(c).into()),
+                resize,
+            })
+        }
+        _ => None,
+    };
     let default_size = if let Some(native_size) = native_size_hint {
         let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
         [v.x, v.y]
@@ -197,52 +243,31 @@ fn draw_instrument_window(
         // No size reported: a reasonable guess, corrected by
         // the per-frame sync later.
         [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
-    } else if let InstrumentSlot::Plugin(handle) = &track.slot {
-        match bundled_kind {
-            Some(BundledInstrumentKind::TriadicSynth) => {
-                // Sized from `measure_panel_size`'s real layout pass.
-                let content =
-                    super::super::triadic_synth_ui::measure_panel_size(handle, &track.track);
-                wrapper_window_size(content).into()
-            }
-            Some(BundledInstrumentKind::Sampler) => {
-                let content = super::super::sampler_ui::measure_panel_size();
-                wrapper_window_size(content).into()
-            }
-            Some(BundledInstrumentKind::DrumKit) => {
-                // The Drum Kit's panel, from its layout constants.
-                let content = super::super::drumkit_ui::measure_panel_size();
-                wrapper_window_size(content).into()
-            }
-            Some(BundledInstrumentKind::Groovebox) => match &track.groovebox {
-                Some(pattern) => wrapper_window_size(
-                    super::super::groovebox_ui::window_content_size(pattern, meter),
-                )
-                .into(),
-                None => generic_default,
-            },
-            Some(BundledInstrumentKind::Luthier) => {
-                // Measured like TriadicSynth's.
-                let workshop =
-                    super::super::luthier_ui::workshop_on(ctx, Arc::as_ptr(handle) as usize);
-                let content =
-                    super::super::luthier_ui::measure_panel_size(&handle.controls, workshop);
-                wrapper_window_size(content).into()
-            }
-            None => generic_default,
-        }
     } else {
-        generic_default
+        dedicated.map_or(generic_default, |d| d.size)
+    };
+    // A bundled panel's fact holds on every tab; the others follow their GUI.
+    let resize = match dedicated {
+        Some(dedicated) => dedicated.resize,
+        None => {
+            let access = NativeGuiAccess(&*track.track, None);
+            PanelResize::third_party(
+                effective_tab == crate::WrapperTab::Native && gui_supported,
+                &access,
+            )
+        }
     };
     // `with_drag_and_drop(true)`: off by default per viewport, needed
     // for the Drum Kit's pad drag-and-drop.
-    let mut builder =
+    let mut builder = resize.apply(
         plugin_wrapper_builder(viewport_id, format!("{} — {}", track.name, slot_label))
             .with_visible(super::super::window_placement::wrapper_wanted_visible(
                 ctx,
                 editor_visible_now,
             ))
-            .with_drag_and_drop(true);
+            .with_drag_and_drop(true),
+        default_size,
+    );
     if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
     {
         builder = builder.with_inner_size(default_size);

@@ -610,6 +610,8 @@ extract, don't reimplement":
 8. Before calling it done: `cargo build --quiet`, `cargo test --quiet`,
    `cargo clippy --quiet --all-targets`, and a redirected `SLIMPHONIC_SMOKE=1 timeout 30
    cargo run --release --quiet` smoke test, all clean.
+9. State the window's resize fact (`PanelResize`: Fixed, Width or Both) next to the panel's
+   size, in `dedicated_effect_window_size` or the instrument size match.
 
 ## 14. When a fix is "still broken" — the next report is new evidence, not a restatement
 

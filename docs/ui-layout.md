@@ -476,6 +476,17 @@ conversation, not ad hoc descriptions like "the left panel":
   edge (`wrapper_tab_strip` on `tab_strip_styled`); the tabs are filled
   with the window's background (the open one's label in the accent), bar
   labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel.
+  What the user may resize is one fact per bundled panel, `PanelResize` (`native_gui_service.rs`),
+  stated beside the panel's size in `dedicated_effect_window_size` (effects) or the size match in
+  `instrument_window.rs` (instruments), so a new kind cannot compile without it, and applied by
+  `PanelResize::apply` on the per-frame builder: `Fixed` (not resizable), `Width` (height pinned),
+  `Both`. Delay, Reverb, Gate, Compressor, Limiter, Saturation, Wummsgeber, Drum Kit, Triadic
+  Synth, Groovebox are Fixed; Parametric EQ, Transient Shaper, Arpeggiatore Width; Sampler and
+  Luthier Both. It holds on every tab, the Generic one included. A plugin with no bundled panel is
+  Both on Generic and, on Native, Fixed once its created GUI refuses `can_resize`
+  (`PluginGuiAccess::gui_fixed_size`), else Both. A generator clip's editor is not resizable, the
+  piano roll is. A programmatic `InnerSize` still resizes a non-resizable window on X11 (winit
+  rewrites the min/max hints to the new size), so Groovebox's refit and a native GUI's own resize work.
   A file dropped on the window (from the file manager on any wrapper; a Browser sample on an
   instrument's) goes by one rule, `plugin_file_drop::drop_use` (a drop over a docked native GUI
   first meets the XDND relay of `docs/plugin-hosting.md`, which hands the plugin's own window the

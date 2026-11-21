@@ -24,6 +24,11 @@ pub(in crate::ui) trait PluginGuiAccess {
     fn gui_external_window(&self) -> bool;
     fn gui_set_external_window_visible(&self, visible: bool, title: &str, ppp: f32) -> bool;
     fn gui_external_window_visible(&self) -> bool;
+    /// Whether the created GUI reports a fixed size (the plugin refuses `can_resize`);
+    /// false before it exists, so its window stays resizable until the size is known.
+    fn gui_fixed_size(&self) -> bool {
+        false
+    }
 }
 
 /// What owns a plugin's main-thread half (`plugin_gui::NativeGui`): a
@@ -130,6 +135,11 @@ impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {
             .with_native_gui(|gui| gui.set_size(width, height))
             .flatten()
     }
+    fn gui_fixed_size(&self) -> bool {
+        self.0
+            .with_native_gui(|gui| gui.gui_created() && !gui.can_resize())
+            .unwrap_or(false)
+    }
     fn gui_set_focus(&self, focused: bool) {
         let _ = self.0.with_native_gui(|gui| gui.set_focus(focused));
     }
@@ -226,6 +236,53 @@ pub(in crate::ui) fn plugin_wrapper_builder(
         .with_title(title)
         .with_app_id(crate::embedded_gui::wrapper_app_id(viewport_id))
         .with_min_inner_size([MIN_WRAPPER_WIDTH, WRAPPER_BAR_HEIGHT])
+}
+
+/// What a plugin window lets the user resize: a panel that gains nothing from more room
+/// states `Fixed` or `Width`, one that does (a plugin's own GUI that can resize, the
+/// generic list, the Sampler) `Both`. Every bundled panel states it beside its size
+/// (`dedicated_effect_window_size`, the instrument size match).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum PanelResize {
+    Fixed,
+    Width,
+    Both,
+}
+
+impl PanelResize {
+    /// The fact for a plugin with no bundled panel: its own GUI is as resizable as the
+    /// plugin says, anything else (the generic list, no GUI yet) is free.
+    pub(in crate::ui) fn third_party(native_shown: bool, access: &impl PluginGuiAccess) -> Self {
+        if native_shown && access.gui_fixed_size() {
+            Self::Fixed
+        } else {
+            Self::Both
+        }
+    }
+
+    /// Applies the fact to a wrapper's builder, `size` being the window's inner size
+    /// (a width-only window keeps its height).
+    pub(in crate::ui) fn apply(
+        self,
+        builder: egui::ViewportBuilder,
+        size: [f32; 2],
+    ) -> egui::ViewportBuilder {
+        match self {
+            Self::Fixed => builder.with_resizable(false),
+            Self::Width => builder
+                .with_resizable(true)
+                .with_min_inner_size([MIN_WRAPPER_WIDTH, size[1]])
+                .with_max_inner_size([f32::INFINITY, size[1]]),
+            Self::Both => builder.with_resizable(true),
+        }
+    }
+}
+
+/// A bundled panel's window: its inner size and what the user may resize.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::ui) struct PanelWindow {
+    pub size: [f32; 2],
+    pub resize: PanelResize,
 }
 
 /// Draws a plugin's embedded native GUI (Native tab) or falls back to

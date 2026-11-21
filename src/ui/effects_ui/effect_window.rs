@@ -6,25 +6,35 @@ use super::*;
 /// Measured panels lay out inside a probe `CentralPanel`, so its margin
 /// is added back once here; otherwise the real window insets the content
 /// a second time (~12px too small, `StyleGuideAndTips.md` section 5, step 5).
-pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
+pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> PanelWindow {
     use effects::BundledEffectKind as K;
-    let content = match kind {
+    use PanelResize::{Fixed, Width};
+    let (content, resize) = match kind {
         // The EQ graph stretches to a fixed width; only height is measured.
-        K::ParametricEq => egui::vec2(
-            super::super::parametric_eq_ui::PANEL_WIDTH,
-            super::super::parametric_eq_ui::measure_panel_height(),
+        K::ParametricEq => (
+            egui::vec2(
+                super::super::parametric_eq_ui::PANEL_WIDTH,
+                super::super::parametric_eq_ui::measure_panel_height(),
+            ),
+            Width,
         ),
-        K::Delay => super::super::delay_ui::measure_panel_size(),
-        K::Reverb => super::super::reverb_ui::measure_panel_size(),
-        K::Gate => super::super::gate_ui::measure_panel_size(),
-        K::Compressor => super::super::compressor_ui::measure_panel_size(),
-        K::Limiter => super::super::limiter_ui::measure_panel_size(),
-        K::Wummsgeber => super::super::wummsgeber_ui::measure_panel_size(),
-        K::Saturation => super::super::saturation_ui::measure_panel_size(),
-        K::TransientShaper => super::super::transient_shaper_ui::measure_panel_size(),
-        K::Arpeggiatore => super::super::arpeggiatore_ui::measure_panel_size(),
+        K::Delay => (super::super::delay_ui::measure_panel_size(), Fixed),
+        K::Reverb => (super::super::reverb_ui::measure_panel_size(), Fixed),
+        K::Gate => (super::super::gate_ui::measure_panel_size(), Fixed),
+        K::Compressor => (super::super::compressor_ui::measure_panel_size(), Fixed),
+        K::Limiter => (super::super::limiter_ui::measure_panel_size(), Fixed),
+        K::Wummsgeber => (super::super::wummsgeber_ui::measure_panel_size(), Fixed),
+        K::Saturation => (super::super::saturation_ui::measure_panel_size(), Fixed),
+        K::TransientShaper => (
+            super::super::transient_shaper_ui::measure_panel_size(),
+            Width,
+        ),
+        K::Arpeggiatore => (super::super::arpeggiatore_ui::measure_panel_size(), Width),
     };
-    wrapper_window_size(content).into()
+    PanelWindow {
+        size: wrapper_window_size(content).into(),
+        resize,
+    }
 }
 
 /// One effect slot's editor window: a control per parameter, writing the
@@ -84,21 +94,32 @@ pub(super) fn draw_effect_editor_window(
     } else {
         None
     };
+    let dedicated = bundled.map(dedicated_effect_window_size);
     let size = if let Some(native_size) = native_size_hint {
         let v = wrapper_size_for_native(native_size, ctx.pixels_per_point());
         [v.x, v.y]
     } else if gui_supported {
         [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
-    } else if let Some(kind) = bundled {
-        dedicated_effect_window_size(kind)
+    } else if let Some(dedicated) = dedicated {
+        dedicated.size
     } else {
         // Room for a name column beside the generic list's slider column.
         [420.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
+    // A bundled panel's fact holds on every tab; the others follow their GUI.
+    let resize = match dedicated {
+        Some(dedicated) => dedicated.resize,
+        None => PanelResize::third_party(
+            effective_tab == crate::WrapperTab::Native && gui_supported,
+            &access,
+        ),
+    };
     // `with_drag_and_drop(true)`: off by default per viewport; a file dropped from the file
     // manager is handed to the plugin (`plugin_file_drop`).
-    let mut builder =
-        plugin_wrapper_builder(viewport_id, slot.display_name.clone()).with_drag_and_drop(true);
+    let mut builder = resize.apply(
+        plugin_wrapper_builder(viewport_id, slot.display_name.clone()).with_drag_and_drop(true),
+        size,
+    );
     if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
     {
         builder = builder.with_inner_size(size);

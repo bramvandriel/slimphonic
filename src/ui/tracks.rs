@@ -17,7 +17,7 @@ mod lane_draw;
 mod lane_gestures;
 mod lane_selection;
 mod os_drop;
-mod piano_roll_windows;
+pub(in crate::ui) mod piano_roll_windows;
 mod reorder;
 mod row;
 #[cfg(test)]
