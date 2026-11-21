@@ -20,6 +20,8 @@ struct Window {
     /// Every straight line the last frame painted, with its stroke width and colour.
     segments: Vec<(egui::Pos2, egui::Pos2, f32, egui::Color32)>,
     panel: PanelCtx,
+    /// Held during every frame, for the precision key.
+    modifiers: egui::Modifiers,
 }
 
 impl Window {
@@ -35,6 +37,7 @@ impl Window {
             text_at: Vec::new(),
             segments: Vec::new(),
             panel: PanelCtx::default(),
+            modifiers: egui::Modifiers::NONE,
         };
         window.frame(Vec::new());
         window
@@ -48,6 +51,7 @@ impl Window {
                 egui::vec2(1400.0, 900.0),
             )),
             time: Some(self.time),
+            modifiers: self.modifiers,
             events,
             ..Default::default()
         };
@@ -999,6 +1003,33 @@ fn dragging_the_fade_in_curve_bends_its_tension_in_one_undo_step() {
     assert!(tension > 0.1, "dragging the curve up raises it: {tension}");
     assert_eq!(w.lfo().fade_out_tension, 0.0);
     assert_eq!(w.history_depth(), depth_before + 1, "one gesture, one step");
+}
+
+#[test]
+fn the_precision_key_bends_the_fade_in_curve_a_tenth_as_far() {
+    let tension_after = |held: egui::Modifiers| {
+        let mut w = Window::new();
+        w.app.apply_lfo_edits(vec![LfoEdit {
+            clip_id: w.clip_id,
+            lfo: lfo_with(|l| l.fade_in_beats = 8.0),
+            gesture: GestureEdge::Instant,
+        }]);
+        w.frame(Vec::new());
+        w.modifiers = held;
+        let view = super::GEOMETRY.try_get(&w.ctx, "view").expect("the view");
+        let x = view.left() + 4.0 / 16.0 * view.width();
+        let y = view.bottom() - 62.5 / 100.0 * view.height();
+        let from = egui::pos2(x, y);
+        w.drag(from, from - egui::vec2(0.0, 30.0), 6);
+        w.lfo().fade_in_tension
+    };
+    let plain = tension_after(egui::Modifiers::NONE);
+    let fine = tension_after(egui::Modifiers::SHIFT);
+    assert!(plain > 0.1, "{plain}");
+    assert!(
+        fine > 0.0 && (fine * 10.0 - plain).abs() < plain * 0.3,
+        "{fine} vs {plain}"
+    );
 }
 
 #[test]

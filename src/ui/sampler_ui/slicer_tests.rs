@@ -2409,6 +2409,28 @@ fn the_envelope_picture_follows_the_heard_attack_and_returns_to_the_set_one() {
 }
 
 #[test]
+fn the_precision_key_drags_a_play_marker_a_tenth_as_far() {
+    let moved = |held: egui::Modifiers| {
+        let mut rig = Rig::plain("fine_marker");
+        let end = rig.control("Play End").clone();
+        end.value.set(0.5);
+        rig.idle();
+        let grab =
+            super::panel_tests::marker_at_height(&rig.shapes, 0.5, 0.25) - egui::vec2(6.0, 0.0);
+        rig.modifiers = held;
+        rig.drag(grab, egui::vec2(-100.0, 0.0));
+        0.5 - end.value.get()
+    };
+    let plain = moved(egui::Modifiers::NONE);
+    let fine = moved(egui::Modifiers::SHIFT);
+    assert!(plain > 0.01, "{plain}");
+    assert!(
+        fine > 0.0 && (fine * 10.0 - plain).abs() < plain * 0.3,
+        "{fine} vs {plain}"
+    );
+}
+
+#[test]
 fn a_play_marker_drawn_at_the_heard_position_drags_the_set_one() {
     use crate::atomic_value::{with_shown_block, LANE_ADJUST};
     let mut rig = Rig::plain("heard_marker");

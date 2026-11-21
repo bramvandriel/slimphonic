@@ -228,7 +228,8 @@ pub(crate) fn waveform_marker_in_band(
 
     let mut changed = false;
     if response.dragged() {
-        let new_x = (x + response.drag_delta().x).clamp(plot_rect.left(), plot_rect.right());
+        let step = response.drag_delta().x * super::fine_scale(ui);
+        let new_x = (x + step).clamp(plot_rect.left(), plot_rect.right());
         let new_pos = ((new_x - plot_rect.left()) / plot_rect.width().max(1.0)).clamp(0.0, 1.0);
         if (new_pos - *pos).abs() > f32::EPSILON {
             *pos = new_pos;

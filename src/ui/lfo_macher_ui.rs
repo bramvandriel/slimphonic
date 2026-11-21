@@ -885,7 +885,10 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
             Fade::In => ed.working.fade_in_tension,
             Fade::Out => ed.working.fade_out_tension,
         };
-        let new = tension_after_drag(current, response.drag_delta().y);
+        let new = tension_after_drag(
+            current,
+            response.drag_delta().y * super::widgets::fine_scale(ui),
+        );
         let changed = new != current;
         if let Some(edge) = drag_gesture_edge(ui, tension_id.with("open"), true, changed) {
             ed.change(edge, |l| match fade {

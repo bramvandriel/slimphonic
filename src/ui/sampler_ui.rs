@@ -1848,7 +1848,8 @@ fn draw_display(
                         .interact(body, body_id, egui::Sense::drag())
                         .on_hover_cursor(egui::CursorIcon::Grab);
                     if response.dragged_by(egui::PointerButton::Primary) {
-                        let moved = start + response.drag_delta().x * secs_per_px_frac;
+                        let moved =
+                            start + response.drag_delta().x * fine_scale(ui) * secs_per_px_frac;
                         let new_start = drag(body_id, start, moved)
                             .min(set.play_end - loop_len)
                             .max(set.play_start);

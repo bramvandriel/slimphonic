@@ -1321,7 +1321,8 @@ fn draw_graph(
             }
         }
         if response.hovered() {
-            let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+            let scroll =
+                ui.ctx().input(super::widgets::wheel_delta) * super::widgets::fine_scale(ui);
             if scroll.abs() > 0.0 {
                 let (q_min, q_max) = b.kind.q_range();
                 let base_q = band_control(controls, band, SLOT_Q).value.get();
@@ -1917,6 +1918,67 @@ mod polish_tests {
                 _ => None,
             })
             .expect("the token circle")
+    }
+
+    /// Band 0's Q after the wheel turns `points` over its token with `held` down.
+    fn q_after_wheel(held: egui::Modifiers, points: f32) -> f32 {
+        let ctx = crate::fonts::context();
+        let controls = probe_controls();
+        band_control(&controls, 0, SLOT_Q).value.set(1.0);
+        let mut bands = [BandValues {
+            kind: BandType::Filter(FilterKind::Peaking),
+            freq_hz: 1000.0,
+            gain_db: 3.0,
+            q: 1.0,
+            slope_stages: 1,
+        }; BAND_COUNT];
+        bands[0].freq_hz = 300.0;
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 30.0), egui::vec2(700.0, 300.0));
+        let token = egui::pos2(freq_to_x(300.0, rect), db_to_y(3.0, rect));
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                modifiers: held,
+                events,
+                ..Default::default()
+            };
+            crate::headless_frame::run_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    let mut selected = 0;
+                    draw_graph(
+                        ui,
+                        rect,
+                        &bands,
+                        48_000.0,
+                        &mut selected,
+                        &controls,
+                        None,
+                        None,
+                        DisplayMode::Curve,
+                        None,
+                        1.0,
+                    );
+                });
+            });
+        };
+        frame(vec![egui::Event::PointerMoved(token)]);
+        frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, points),
+            modifiers: held,
+            phase: egui::TouchPhase::Move,
+        }]);
+        band_control(&controls, 0, SLOT_Q).value.get()
+    }
+
+    #[test]
+    fn the_precision_key_makes_the_wheel_over_a_band_change_its_q_a_tenth_as_far() {
+        let plain = (q_after_wheel(egui::Modifiers::NONE, 20.0) - 1.0).abs();
+        let fine = (q_after_wheel(egui::Modifiers::SHIFT, 20.0) - 1.0).abs();
+        assert!(plain > 0.01, "the wheel moves Q: {plain}");
+        assert!(
+            (fine * 10.0 - plain).abs() < plain * 0.15,
+            "{fine} vs {plain}"
+        );
     }
 
     #[test]
