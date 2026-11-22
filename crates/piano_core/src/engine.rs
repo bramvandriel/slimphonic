@@ -96,6 +96,9 @@ pub struct Engine {
     /// The whole instrument's pitch offset in cents and as a ratio, for notes that start now.
     tune_cents: f64,
     tune_ratio: f64,
+    /// Whether a unison voice is held to its note's decay (`ageing::Cap`); a test turns it off
+    /// to render the unison as it sounded before.
+    pub(crate) unison_cap: bool,
     pub(crate) resonance: Resonance,
     /// Per key, the unison voice's root and ratio; none for a mono set.
     unisons: [Option<KeyPlan>; 128],
@@ -192,7 +195,13 @@ impl Engine {
             rates: std::array::from_fn(|k| ageing::rate(k as u8)),
             tune_cents: 0.0,
             tune_ratio: 1.0,
+            unison_cap: true,
         }
+    }
+
+    /// Frames of the file a note of `plan` advances per output frame.
+    fn step(&self, plan: &KeyPlan) -> f64 {
+        plan.ratio * self.tune_ratio
     }
 
     /// Touch (0..1) for the notes that start from now on.
@@ -464,7 +473,7 @@ impl Engine {
             key,
             age,
             decay,
-            step: plan.ratio * self.tune_ratio,
+            step: self.step(&plan),
             velocity,
             soft_gain,
             frame,
@@ -574,6 +583,7 @@ impl Engine {
     ) {
         let key = note.key;
         let unison = role == Role::Unison;
+        let (step, capped) = (self.step(&plan), unison && self.unison_cap);
         let sample = &self.set.roots[plan.root].samples[part.layer];
         // The slot may hold a stolen voice cut short: it is not counted, a live one would be.
         self.tally.remove(&self.voices[slot]);
@@ -590,20 +600,20 @@ impl Engine {
         voice.age = note.age;
         voice.start(Start {
             pos: f64::from(self.set.pre_roll_frames) - note.strike.back,
-            step: plan.ratio * self.tune_ratio * note.strike.ratio,
+            step: step * note.strike.ratio,
             start_in: note.frame,
             ageing: (sample.loop_points.is_some() || note.decay.is_some()).then_some(
                 ageing::Plan {
                     decay: note.decay,
                     loop_start: sample.loop_points.map(|l| l.start as f64),
                     rate: self.rates[usize::from(key)],
-                    step: plan.ratio * self.tune_ratio,
+                    step,
                     file_rate: f64::from(self.set.sample_rate),
                     host_rate: self.sample_rate,
                     cap: note
                         .decay
                         .zip(sample.decay)
-                        .filter(|_| unison && !crate::set::fix_off(1))
+                        .filter(|(main, own)| capped && !main.from_strike && !own.from_strike)
                         .map(|(main, own)| ageing::Cap {
                             main,
                             main_step: note.step,

@@ -30,8 +30,11 @@
 //! 0.6) each change the bits. The chorus pin did not move.
 
 //! The wobble fixes re-pinned the six scenario renders: every loop is levelled at load (its own
-//! smoothed level divided out, `set::level_loop`), which moves the bits of each looped file.
-//! The chorus pin did not move.
+//! smoothed level divided out, `set::level_loop`), which moves the bits of each looped file;
+//! the follow-up levels the loop after its cross-fade, not before, and limits the turn-up to
+//! 10 dB, which moves them again. With both fixes off (no levelling, no unison cap) the six
+//! and the damper pins reproduce the values they had before the first fix, bit for bit. The
+//! chorus pin did not move.
 
 use crate::manifest::SetKind;
 use crate::test_support::{NoiseSpec, ToneSet};
@@ -182,29 +185,29 @@ fn render_kind(file_rate: u32, channels: u16, host_rate: u32, kind: SetKind) -> 
 
 #[test]
 fn the_stereo_48_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 44_100), 0x7ada5b8af2b860bb);
+    assert_eq!(render_scenario(48_000, 2, 44_100), 0x10de2cf91f70c106);
 }
 
 #[test]
 fn the_stereo_48_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 48_000), 0xe3ec41c67cdf00b4);
+    assert_eq!(render_scenario(48_000, 2, 48_000), 0x1c33334688232059);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 44_100), 0x3ab8badbb15089ac);
+    assert_eq!(render_scenario(32_000, 1, 44_100), 0x3286b45da389b3dd);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 48_000), 0x5ffc1cbaa8f9d584);
+    assert_eq!(render_scenario(32_000, 1, 48_000), 0xbfff427d37571e18);
 }
 
 #[test]
 fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 44_100, SetKind::Electric),
-        0xfcab7077749ed31d
+        0x303b69f9680ed9ba
     );
 }
 
@@ -212,7 +215,7 @@ fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits
 fn the_mono_32_khz_set_as_an_electric_one_at_48_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 48_000, SetKind::Electric),
-        0x7636ef80d14ad55e
+        0x9d08cd960c1f9a19
     );
 }
 

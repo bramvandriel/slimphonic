@@ -2923,9 +2923,14 @@ release tag whose source includes the vendored Link, asio and the shim.
   unison's loop start, where it follows the note's decay); (2) each lap of a loop replayed a slice
   of the note's own beat plus the fit's error, a tremolo at 1/loop length (1.2-2 Hz): `set::level_loop`
   divides the span by its own 50 ms level (both channels in power, so the image stays; the
-  window wraps round the loop; floored at 10 % of the loudest level), normalised to the level at
-  the loop start, before the cross-fade, for every looped file. The electric is untouched within
-  0.4 dB. What is left is the unison's own beating (a unison at -10 dB swings a partial by 5.7 dB by
+  window wraps round the loop), normalised to the level at the loop start, for every looped file.
+  Follow-up (review): the levelling runs AFTER the cross-fade (before it, the fade slid the loop's
+  last ~30 % back to the unlevelled envelope before the loop), the turn-up is limited to 10 dB
+  (`LEVEL_MAX_GAIN_DB`; measured largest turn-ups 12.4 dB at most, the soft layers 10.9), the
+  unison's cap is not built for a decay that is `from_strike`, and each ear levelled alone is a
+  one-constant choice (`LEVEL_PER_CHANNEL`, joint until Bram chooses; per channel cuts the worse
+  ear's and the balance ripple by half on the grand but turns up more). The electric is untouched
+  within 0.4 dB. What is left is the unison's own beating (a unison at -10 dB swings a partial by 5.7 dB by
   design) and fast stochastic beating in the soft layers. Numbers: the decisions log.
   **The Upright (2026-11-22):** a third sound, Grand | Upright | Electric (Sound 0, 1, 2; three
   engines; the manifest says `kind: grand`, the engine tells only the electric apart). Notes from the

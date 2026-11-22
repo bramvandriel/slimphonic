@@ -306,19 +306,21 @@ fn unison_width_variation_and_the_bank_allocate_nothing() {
 
 /// The grand's shape with the unison's source holding more of its strike than the note: two
 /// stereo roots (36 and 39) whose files carry their own natural decay up to a loop at 3 s, the
-/// note's (root 39) of 4 s, its unison's (root 36) of 12 s.
-fn slow_unison_source() -> Arc<SoundSet> {
+/// note's (root 39) of 4 s, its unison's (root 36) of 12 s. With `from_strike` the decays say
+/// the file does not hold them: the files are flat and the engine's model alone is the decay.
+fn slow_unison_source(from_strike: bool) -> Arc<SoundSet> {
     use crate::manifest::{Decay, LoopPoints};
     use crate::test_support::{flattened_tone, write_set, SampleSpec};
     let decay = |tau: f32| Decay {
         a: 1.0,
         tau1_secs: tau,
         tau2_secs: tau,
-        from_strike: false,
+        from_strike,
     };
     let loop_start = 3 * u64::from(RATE);
     let spec = |file: &'static str, tau: f32| {
-        let tone = flattened_tone(RATE, 4.0, 220.0, loop_start, &decay(tau));
+        let held_from = if from_strike { 0 } else { loop_start };
+        let tone = flattened_tone(RATE, 4.0, 220.0, held_from, &decay(tau));
         let audio = tone.iter().flat_map(|&s| [s, s]).collect::<Vec<f32>>();
         SampleSpec {
             file,
@@ -352,11 +354,12 @@ fn slow_unison_source() -> Arc<SoundSet> {
     Arc::new(SoundSet::load(dir.path()).expect("the set loads"))
 }
 
-#[test]
-fn the_unison_holds_its_designed_level_against_its_note_over_a_20_s_tail() {
-    let set = slow_unison_source();
+/// The unison's rms over its note's, at the strike and at each of `times` seconds, for a note of
+/// the slow-unison set (note 39).
+fn unison_shares(set: &Arc<SoundSet>, times: &[f64], capped: bool) -> (f64, Vec<f64>) {
     let render_all = |unison: bool| {
-        let mut e = engine_with(&set, 8, unison);
+        let mut e = engine_with(set, 8, unison);
+        e.unison_cap = capped;
         e.note_on(39, 90.0, 0);
         render(&mut e, 20 * RATE as usize)
     };
@@ -375,15 +378,43 @@ fn the_unison_holds_its_designed_level_against_its_note_over_a_20_s_tail() {
         }
         sum / 2.0
     };
-    let early = share_at(0.2);
+    (share_at(0.2), times.iter().map(|&t| share_at(t)).collect())
+}
+
+#[test]
+fn the_unison_holds_its_designed_level_against_its_note_over_a_20_s_tail() {
+    let times = [2.0, 6.0, 12.0, 19.0];
+    let (early, shares) = unison_shares(&slow_unison_source(false), &times, true);
     assert!(early > 0.0);
-    for t in [2.0, 6.0, 12.0, 19.0] {
-        let share = share_at(t);
+    for (t, share) in times.iter().zip(shares) {
         // Never above its designed level, and not cut far below it either (the unison's re-pitch
         // makes its own model age 19 % faster, which is why it sinks over the tail).
         assert!(
             (0.35 * early..=1.02 * early).contains(&share),
             "at {t} s the unison is {share} of its note, {early} at the strike"
         );
+    }
+}
+
+#[test]
+fn a_unison_whose_files_do_not_hold_their_decay_is_not_capped_by_it() {
+    // The cap divides two envelopes the files do not hold: built, it would turn the unison down
+    // by their ratio. Not built, the render is the one with the cap switched off, bit for bit.
+    let set = slow_unison_source(true);
+    let times = [6.0, 12.0];
+    assert_eq!(
+        unison_shares(&set, &times, true),
+        unison_shares(&set, &times, false)
+    );
+}
+
+#[test]
+fn a_unison_with_the_cap_switched_off_is_not_held_to_its_note() {
+    let set = slow_unison_source(false);
+    let times = [6.0, 12.0];
+    let (_, held) = unison_shares(&set, &times, true);
+    let (_, free) = unison_shares(&set, &times, false);
+    for ((t, held), free) in times.iter().zip(held).zip(free) {
+        assert!(free > 1.3 * held, "at {t} s: {free} free, {held} held");
     }
 }

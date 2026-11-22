@@ -256,7 +256,8 @@ fn bits_hash(x: &[f32]) -> u64 {
 /// Pinned before the half damper was built: F#6 (no damper) sounds as it did. E6 was re-pinned
 /// when the damper T60 range became 0.9 s to 0.22 s (2026-11-22); its damper is the only change.
 /// Both were re-pinned when every loop became levelled at load (`set::level_loop`: the tones'
-/// loops move by float rounding); neither's damper changed.
+/// loops move by float rounding, and again when the levelling moved after the cross-fade);
+/// neither's damper changed.
 #[test]
 fn e6_and_f_sharp_6_render_as_they_did_before_the_half_damper() {
     let play = |key: u8| {
@@ -268,8 +269,8 @@ fn e6_and_f_sharp_6_render_as_they_did_before_the_half_damper() {
         e.set_pedal(0.7, 1_000);
         bits_hash(&render(&mut e, 24_000).0)
     };
-    assert_eq!(play(88), 0xfdae1a9be32e5fab);
-    assert_eq!(play(90), 0xa0141ade8b8ff3a9);
+    assert_eq!(play(88), 0x9c1c91ad5e21bcd7);
+    assert_eq!(play(90), 0x58e39ef79787558c);
 }
 
 #[test]

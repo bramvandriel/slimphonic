@@ -301,9 +301,10 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   validated on read, the error names field and file; the set's `kind` is
   `grand` or `electric`), `set` (`SoundSet::load` decodes each distinct file once
   on up to 4 threads, dithered to 16-bit with a file-name seed so a load is
-  bit-identical, each loop levelled (`level_loop`: divided by its own 50 ms level, wrapping,
-  so a lap holds no beat or slope of the note and the engine's decay carries the level) and
-  cross-faded by its `seam_mismatch`), `source` (the
+  bit-identical, each loop cross-faded by its `seam_mismatch` and then levelled (`level_loop`: divided by
+  its own 50 ms level, wrapping, turned up by at most `LEVEL_MAX_GAIN_DB`, so a lap holds no beat or
+  slope of the note and the engine's decay carries the level; `LEVEL_PER_CHANNEL` picks each ear
+  alone or both together; a `LoopTreatment` carries the choices, tests load others), `source` (the
   looped 16-bit `PlaybackSource`), `balance` (the layer measurements the builder
   writes into the manifest: tilt, coherence and shelf power per root and gap, so
   `Engine::new` measures nothing), `keymap` (nearest root, re-pitched, the
