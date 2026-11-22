@@ -1,6 +1,6 @@
 use crate::encode::Codec;
 use crate::noises::{borrow, build, cut_noise, read_regions, Region};
-use piano_core::manifest::{Manifest, NoiseSample, Noises, ReleaseNoise, VERSION};
+use piano_core::manifest::{Manifest, NoiseSample, Noises, ReleaseNoise, SetKind, VERSION};
 use test_tmp::TestDir;
 
 const RATE: u32 = 48_000;
@@ -226,6 +226,7 @@ pub(crate) fn grand_with_noises(dir: &TestDir) -> std::path::PathBuf {
     let manifest = Manifest {
         version: VERSION,
         name: "grand".into(),
+        kind: SetKind::Grand,
         sample_rate: RATE,
         channels: 2,
         codec: "vorbis".into(),

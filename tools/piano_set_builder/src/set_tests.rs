@@ -108,6 +108,7 @@ fn a_built_set_has_the_chosen_layers_and_files_its_manifest_names() {
         manifest,
         Manifest::read(&out.join("manifest.json")).unwrap()
     );
+    assert_eq!(manifest.kind, piano_core::manifest::SetKind::Grand);
     assert_eq!(manifest.layers.len(), 3);
     assert_eq!(
         manifest.roots.iter().map(|r| r.midi).collect::<Vec<_>>(),

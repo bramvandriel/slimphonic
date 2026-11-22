@@ -11,7 +11,7 @@ use crate::noises;
 use crate::select::{choose_layers, layer_ranges, read_level_factors, scan_source, SourceNote};
 use crate::tail::{splice_tail, tail_db, TAIL_EXCESS_DB};
 use piano_core::balance::write_balanced;
-use piano_core::manifest::{Layer, Manifest, Root, Sample, VERSION};
+use piano_core::manifest::{Layer, Manifest, Root, Sample, SetKind, VERSION};
 use serde::Deserialize;
 
 /// The identity of each source the tool knows; a source folder is matched by its name.
@@ -335,6 +335,7 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
     let mut manifest = Manifest {
         version: VERSION,
         name: id.name,
+        kind: SetKind::Grand,
         sample_rate,
         channels,
         codec: args.codec.name().to_string(),

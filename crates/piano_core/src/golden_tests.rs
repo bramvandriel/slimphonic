@@ -15,7 +15,13 @@
 //! K3's half damper on F6 re-pinned them again: no scenario plays F6, but the resonance bank
 //! has a string there, which is now half free, so the bank's output changed (E6 and F#6 render
 //! as before: `damper_tests`).
+//!
+//! P3 added two renders of the mono set as an electric one with Drive, Chorus and Tremolo up,
+//! and a pin on the piano's chorus voicing (`ChorusSettings::electric_piano` through the
+//! engine's mapping of the Chorus knob), so a change in the `chorus` crate that alters the
+//! piano's sound fails here. The four grand hashes did not move.
 
+use crate::manifest::SetKind;
 use crate::test_support::{NoiseSpec, ToneSet};
 use crate::{Caps, Engine, SoundSet};
 use std::sync::Arc;
@@ -38,13 +44,14 @@ enum Ev {
 
 /// A synthetic set with noises: four roots a minor third apart (36 39 42 45, so the stereo set's
 /// keys get unison voices), two layers centred at 30 and 60 (a velocity between them blends).
-fn set(rate: u32, channels: u16) -> Arc<SoundSet> {
+fn set(rate: u32, channels: u16, kind: SetKind) -> Arc<SoundSet> {
     let mut tones = ToneSet::new(rate, channels, 4, 2);
     tones.layer_amps = vec![1.0, 0.8];
     let mut noises = NoiseSpec::new(rate, &[36, 39, 42, 45]);
     noises.takes = 2;
     tones.noises = Some(noises);
     tones.load(|m| {
+        m.kind = kind;
         for (r, root) in m.roots.iter_mut().enumerate() {
             root.midi = 36 + 3 * r as u8;
             root.cents = 4.0 * r as f32;
@@ -96,15 +103,25 @@ fn hash(left: &[f32], right: &[f32]) -> u64 {
 
 /// Plays the script on an engine with every feature on, in blocks cut at the script's events.
 fn render_scenario(file_rate: u32, channels: u16, host_rate: u32) -> u64 {
+    render_kind(file_rate, channels, host_rate, SetKind::Grand)
+}
+
+/// [`render_scenario`] for a set of `kind`; an electric one plays with its three effects up and
+/// the tremolo's rate changed mid-script.
+fn render_kind(file_rate: u32, channels: u16, host_rate: u32, kind: SetKind) -> u64 {
     let caps = Caps {
         polyphony: 6,
         ..Caps::default()
     };
-    let mut engine = Engine::new(set(file_rate, channels), caps, f64::from(host_rate));
+    let mut engine = Engine::new(set(file_rate, channels, kind), caps, f64::from(host_rate));
     engine.set_tune_cents(30.0);
     engine.set_resonance(0.8);
     engine.set_mechanics(0.6);
     engine.set_width(1.3);
+    engine.set_drive(0.6);
+    engine.set_chorus(0.7);
+    engine.set_tremolo(0.5);
+    engine.set_tremolo_rate(5.5);
     let (mut left, mut right) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     let events = script();
     let mut next = 0;
@@ -129,7 +146,10 @@ fn render_scenario(file_rate: u32, channels: u16, host_rate: u32) -> u64 {
                 Ev::Sostenuto(v) => engine.set_sostenuto(v, 0),
                 Ev::Soft(v) => engine.set_soft(v),
                 Ev::Hold(key) => engine.hold_silently(key, 0),
-                Ev::Width(w) => engine.set_width(w),
+                Ev::Width(w) => {
+                    engine.set_width(w);
+                    engine.set_tremolo_rate(3.0 + 2.0 * w);
+                }
             }
             next += 1;
         }
@@ -166,4 +186,41 @@ fn the_mono_32_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
 #[test]
 fn the_mono_32_khz_set_at_48_khz_renders_to_its_pinned_bits() {
     assert_eq!(render_scenario(32_000, 1, 48_000), 0x2e67dd456515b79f);
+}
+
+#[test]
+fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits() {
+    assert_eq!(
+        render_kind(32_000, 1, 44_100, SetKind::Electric),
+        0x2bb6671fda5de738
+    );
+}
+
+#[test]
+fn the_mono_32_khz_set_as_an_electric_one_at_48_khz_renders_to_its_pinned_bits() {
+    assert_eq!(
+        render_kind(32_000, 1, 48_000, SetKind::Electric),
+        0xb188df88467e9911
+    );
+}
+
+/// The chorus alone, as the piano uses it: the Chorus knob at its top (the crate's mix 0.5) on
+/// a fixed stereo signal, in blocks of 256. A change to `ChorusSettings::electric_piano`, the
+/// knob's mapping or the chorus crate's sound shows here, in the piano's own test.
+#[test]
+fn the_pianos_chorus_voicing_renders_to_its_pinned_bits() {
+    let frames = 48_000;
+    let tones = crate::test_support::partials(
+        frames,
+        48_000,
+        &[(196.0, 0.3, 0.0), (523.0, 0.2, 1.0), (1900.0, 0.1, 2.0)],
+    );
+    let mut left = tones.clone();
+    let mut right: Vec<f32> = tones.iter().map(|t| 0.6 * t).collect();
+    let mut fx = crate::ep_fx::EpFx::new(48_000.0);
+    fx.set_chorus(1.0);
+    for (l, r) in left.chunks_mut(256).zip(right.chunks_mut(256)) {
+        fx.process(l, r);
+    }
+    assert_eq!(hash(&left, &right), 0xa55a6284892a2e95);
 }

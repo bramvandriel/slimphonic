@@ -331,6 +331,11 @@ fn every_parameter_exists_with_its_range_default_and_name_and_round_trips_throug
         ("Tune", -50.0, 50.0, 0.0),
         ("Polyphony", 16.0, 128.0, 64.0),
         ("Pedal", 0.0, 1.0, 0.0),
+        ("Sound", 0.0, 1.0, 0.0),
+        ("Tremolo", 0.0, 1.0, 0.0),
+        ("Chorus", 0.0, 1.0, 0.0),
+        ("Drive", 0.0, 1.0, 0.0),
+        ("Tremolo rate", 1.0, 10.0, 4.5),
     ];
     let piano = new_piano();
     let params = piano.params();
@@ -385,4 +390,220 @@ fn tone_touch_width_and_tune_reach_the_engine() {
             PARAM_SPECS[id].name
         );
     }
+}
+
+const SOUND_ELECTRIC_ON: f64 = 1.0;
+
+fn electric(extra: &[TimedEvent]) -> Vec<TimedEvent> {
+    let mut v = vec![param(PARAM_SOUND, SOUND_ELECTRIC_ON)];
+    v.extend_from_slice(extra);
+    v
+}
+
+fn differs(a: &(Vec<f32>, Vec<f32>), b: &(Vec<f32>, Vec<f32>)) -> bool {
+    a != b
+}
+
+/// A note struck on the grand keeps playing on the grand after Sound moves to Electric: the
+/// render is the one of a plugin that never switched, bit for bit.
+#[test]
+fn switching_sound_mid_note_lets_the_old_note_finish_on_its_set() {
+    let held = [TimedEvent::On(0, 52, 0.8), TimedEvent::Off(3000, 52)];
+    let never_switched = play(&[], &held, 6000);
+    let mut switched = held.to_vec();
+    switched.push(param(PARAM_SOUND, SOUND_ELECTRIC_ON).at(500));
+    let switched = play(&[], &switched, 6000);
+    assert!(never_switched.0.iter().any(|s| s.abs() > 0.001));
+    assert_eq!(never_switched, switched);
+    // And the other way round: a note on the electric survives the switch back.
+    let held = [TimedEvent::On(0, 52, 0.8), TimedEvent::Off(3000, 52)];
+    let never = play(&electric(&[]), &held, 6000);
+    let mut back = held.to_vec();
+    back.push(param(PARAM_SOUND, 0.0).at(500));
+    assert_eq!(never, play(&electric(&[]), &back, 6000));
+}
+
+/// A new note after the switch plays on the electric set while the old one rings on the grand:
+/// the output is the sum of the two renders each alone.
+#[test]
+fn a_note_after_the_switch_plays_on_the_electric_set_beside_the_old_note() {
+    let old = [TimedEvent::On(0, 52, 0.8), TimedEvent::Off(4000, 52)];
+    let new = [TimedEvent::On(700, 64, 0.8)];
+    let grand_alone = play(&[], &old, 6000);
+    let electric_alone = play(&electric(&[]), &new, 6000);
+    assert!(
+        differs(&play(&[], &new, 6000), &electric_alone),
+        "the electric is another sound"
+    );
+    let mut both = old.to_vec();
+    both.push(param(PARAM_SOUND, SOUND_ELECTRIC_ON).at(300));
+    both.extend_from_slice(&new);
+    let both = play(&[], &both, 6000);
+    let sum = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a + b).collect::<Vec<f32>>();
+    assert_eq!(both.0, sum(&grand_alone.0, &electric_alone.0));
+    assert_eq!(both.1, sum(&grand_alone.1, &electric_alone.1));
+}
+
+/// Tremolo, Chorus, Drive and the tremolo's rate change the electric sound and never the grand.
+#[test]
+fn the_electric_knobs_shape_the_electric_sound_and_leave_the_grand_alone() {
+    let strike = [TimedEvent::On(0, 60, 0.8)];
+    let on_grand = |knobs: &[TimedEvent]| play(&[], &[knobs, &strike].concat(), 6000);
+    let on_electric = |knobs: &[TimedEvent]| play(&electric(knobs), &strike, 6000);
+    let (grand, plain) = (on_grand(&[]), on_electric(&[]));
+    for (id, value) in [
+        (PARAM_TREMOLO, 0.8),
+        (PARAM_CHORUS, 0.8),
+        (PARAM_DRIVE, 0.8),
+    ] {
+        let name = &PARAM_SPECS[id].name;
+        assert_eq!(on_grand(&[param(id, value)]), grand, "{name} on the grand");
+        assert!(
+            differs(&on_electric(&[param(id, value)]), &plain),
+            "{name} on the electric"
+        );
+    }
+    let slow = on_electric(&[param(PARAM_TREMOLO, 0.8), param(PARAM_TREMOLO_RATE, 2.0)]);
+    let fast = on_electric(&[param(PARAM_TREMOLO, 0.8), param(PARAM_TREMOLO_RATE, 8.0)]);
+    assert!(differs(&slow, &fast), "Tremolo rate");
+    // Every effect at 0 is the plain electric, bit for bit, whatever was set before.
+    let back = on_electric(&[param(PARAM_TREMOLO, 0.0), param(PARAM_CHORUS, 0.0)]);
+    assert_eq!(back, plain);
+}
+
+/// A block with the electric chain on, Sound switched and the knobs moved mid-block renders as
+/// the same block cut at those frames.
+#[test]
+fn mid_block_events_match_a_block_split_with_the_electric_chain_on() {
+    let setup = electric(&[
+        param(PARAM_TREMOLO, 0.8),
+        param(PARAM_CHORUS, 0.9),
+        param(PARAM_DRIVE, 0.6),
+        TimedEvent::On(0, 52, 0.8),
+    ]);
+    let events = [
+        TimedEvent::On(20, 64, 0.5),
+        param(PARAM_CHORUS, 0.2).at(40),
+        param(PARAM_TREMOLO_RATE, 7.0).at(60),
+        param(PARAM_SOUND, 0.0).at(80),
+        TimedEvent::On(100, 76, 0.9),
+        param(PARAM_SOUND, SOUND_ELECTRIC_ON).at(120),
+        param(PARAM_DRIVE, 0.1).at(140),
+        TimedEvent::Off(160, 52),
+        param(PARAM_TREMOLO, 0.3).at(190),
+    ];
+    let (whole, split) = whole_and_split(new_piano, &setup, &events);
+    assert!(whole.0.iter().any(|s| s.abs() > 0.001));
+    assert_eq!(whole, split);
+}
+
+/// Sound is a parameter like the others: it is saved, and a plugin that loads the state plays
+/// the electric set, both sets being present.
+#[test]
+fn a_project_saved_on_electric_reopens_on_electric() {
+    let piano = new_piano();
+    piano.flush_values(&[
+        (PARAM_SOUND as u32, SOUND_ELECTRIC_ON),
+        (PARAM_CHORUS as u32, 0.4),
+    ]);
+    let bytes = piano.save().expect("save");
+    let reopened = new_piano();
+    assert!(reopened.load(&bytes));
+    assert_eq!(
+        reopened.get_value(PARAM_SOUND as u32),
+        Some(SOUND_ELECTRIC_ON)
+    );
+    let strike = |plugin: &TestPlugin| {
+        let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+        plugin.process_events(
+            None,
+            &mut l,
+            &mut r,
+            &EventList::new(&[TimedEvent::On(0, 60, 0.8)]),
+        );
+        (l, r)
+    };
+    let direct = new_piano();
+    direct.flush_values(&[
+        (PARAM_SOUND as u32, SOUND_ELECTRIC_ON),
+        (PARAM_CHORUS as u32, 0.4),
+    ]);
+    assert_eq!(strike(&reopened), strike(&direct));
+    assert!(differs(
+        &strike(&reopened),
+        &play(&[], &[TimedEvent::On(0, 60, 0.8)], 4800)
+    ));
+    // A state of the old layout (fewer parameters) is refused, not misread.
+    assert!(!new_piano().load(&bytes[..bytes.len() - 8]));
+}
+
+/// A project saved on Electric opened where only the grand is present plays silence for it (the
+/// loader's report names the missing folder), and the grand still plays.
+#[test]
+fn electric_without_its_set_plays_silence_and_the_grand_still_plays() {
+    test_set::NO_ELECTRIC.with(|n| n.set(true));
+    let piano = new_piano();
+    test_set::NO_ELECTRIC.with(|n| n.set(false));
+    let strike = |piano: &TestPlugin, sound: f64| {
+        piano.flush_values(&[(PARAM_SOUND as u32, sound)]);
+        let (mut l, mut r) = (vec![0.0f32; 2400], vec![0.0f32; 2400]);
+        piano.process_events(
+            None,
+            &mut l,
+            &mut r,
+            &EventList::new(&[TimedEvent::On(0, 60, 0.8)]),
+        );
+        l.iter().chain(&r).any(|&s| s != 0.0)
+    };
+    assert!(!strike(&piano, SOUND_ELECTRIC_ON));
+    assert!(strike(&piano, 0.0));
+    let sets = test_set::shared_sets();
+    assert!(sets.electric.is_ok(), "the other tests still get both sets");
+}
+
+/// The host let the plugin sleep: the chain's LFOs catch up on the time, so the sound after the
+/// sleep is the sound after that much silence (to the LFOs' rounding).
+#[test]
+fn the_electric_chain_catches_up_after_the_host_let_the_plugin_sleep() {
+    const BLOCK: usize = 512;
+    let setup = electric(&[
+        param(PARAM_TREMOLO, 1.0),
+        param(PARAM_CHORUS, 1.0),
+        TimedEvent::On(0, 60, 0.8),
+        TimedEvent::Off(100, 60),
+    ]);
+    let after_gap = |sleep: bool| {
+        let piano = new_piano();
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        let block = std::cell::Cell::new(0i64);
+        let run = |events: &[TimedEvent], l: &mut Vec<f32>, r: &mut Vec<f32>| {
+            piano.set_steady_time(block.get() * BLOCK as i64);
+            piano.process_events(None, l, r, &EventList::new(events));
+            block.set(block.get() + 1);
+        };
+        run(&setup, &mut l, &mut r);
+        // Until everything has rung out.
+        for _ in 0..200 {
+            run(&[], &mut l, &mut r);
+        }
+        if sleep {
+            block.set(block.get() + 30);
+        } else {
+            for _ in 0..30 {
+                run(&[], &mut l, &mut r);
+            }
+        }
+        run(&[TimedEvent::On(0, 64, 0.8)], &mut l, &mut r);
+        (l, r)
+    };
+    let (ticked, slept) = (after_gap(false), after_gap(true));
+    assert!(ticked.0.iter().any(|s| s.abs() > 0.001));
+    let worst = ticked
+        .0
+        .iter()
+        .zip(&slept.0)
+        .chain(ticked.1.iter().zip(&slept.1))
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 0.01, "worst difference {worst}");
 }

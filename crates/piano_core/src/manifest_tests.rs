@@ -20,6 +20,7 @@ fn manifest() -> Manifest {
     Manifest {
         version: VERSION,
         name: "grand".to_string(),
+        kind: SetKind::Grand,
         sample_rate: 48_000,
         channels: 2,
         codec: "vorbis".to_string(),
@@ -385,4 +386,25 @@ fn a_non_finite_balance_number_is_refused_on_write() {
     let mut m = manifest();
     m.roots[0].samples[0].shelf_power = [f32::INFINITY, 0.0];
     assert!(m.write(&dir.join("manifest.json")).is_err());
+}
+
+#[test]
+fn the_kind_of_a_set_is_written_and_read_back_in_words() {
+    let mut electric = manifest();
+    electric.kind = SetKind::Electric;
+    let json = serde_json::to_value(&electric).unwrap();
+    assert_eq!(json["kind"], "electric");
+    let back = Manifest::parse(&json.to_string(), "test/manifest.json").unwrap();
+    assert_eq!(back.kind, SetKind::Electric);
+}
+
+#[test]
+fn a_missing_or_unknown_kind_fails_naming_the_field() {
+    fails_naming(
+        |v| {
+            v.as_object_mut().unwrap().remove("kind");
+        },
+        "kind",
+    );
+    fails_naming(|v| v["kind"] = "harpsichord".into(), "kind");
 }

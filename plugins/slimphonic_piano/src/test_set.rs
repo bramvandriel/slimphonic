@@ -4,7 +4,7 @@
 
 use crate::loader::{LoadFailure, Sets};
 use piano_core::balance::write_balanced;
-use piano_core::manifest::{Decay, Layer, LoopPoints, Manifest, Root, Sample, VERSION};
+use piano_core::manifest::{Decay, Layer, LoopPoints, Manifest, Root, Sample, SetKind, VERSION};
 use piano_core::SoundSet;
 use std::cell::Cell;
 use std::path::Path;
@@ -23,12 +23,16 @@ thread_local! {
 
     /// Makes `loader::load_sets` find nothing, for instances made on this thread.
     pub(crate) static NO_SET: Cell<bool> = const { Cell::new(false) };
+
+    /// Makes only the electric set missing, for instances made on this thread.
+    pub(crate) static NO_ELECTRIC: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The test set as both sets (one shared decode per process), or failures while this thread
-/// asked for no set.
+/// The test sets (one shared decode per process): a stereo grand and a mono electric piano,
+/// or failures while this thread asked for none.
 pub(crate) fn shared_sets() -> Sets {
-    static SET: OnceLock<Arc<SoundSet>> = OnceLock::new();
+    static GRAND: OnceLock<Arc<SoundSet>> = OnceLock::new();
+    static ELECTRIC: OnceLock<Arc<SoundSet>> = OnceLock::new();
     let failure = || LoadFailure {
         path: "no-sounds".into(),
         reason: "the test asked for no set".into(),
@@ -43,24 +47,35 @@ pub(crate) fn shared_sets() -> Sets {
     if let Some(sounds) = REAL_SOUNDS.with_borrow(Clone::clone) {
         return crate::loader::load_sets_in(&sounds);
     }
-    let set = SET.get_or_init(build);
+    let grand = GRAND.get_or_init(|| build(SetKind::Grand)).clone();
+    let electric = if NO_ELECTRIC.with(Cell::get) {
+        Err(failure())
+    } else {
+        Ok(ELECTRIC.get_or_init(|| build(SetKind::Electric)).clone())
+    };
     Sets {
-        grand: Ok(set.clone()),
-        electric: Ok(set.clone()),
+        grand: Ok(grand),
+        electric,
         timing: None,
     }
 }
 
-/// The test set through the loader, from a folder that is removed at once.
-fn build() -> Arc<SoundSet> {
+/// A test set through the loader, from a folder that is removed at once.
+fn build(kind: SetKind) -> Arc<SoundSet> {
     let dir = test_tmp::TestDir::new("piano-plugin-set");
-    write_set(dir.path());
+    write(dir.path(), kind);
     crate::loader::load(dir.path()).expect("the test set loads")
 }
 
 /// Four roots (MIDI 40, 52, 64, 76), two layers, stereo sines with a loop and no decay,
 /// written into the existing folder `dir`.
 pub(crate) fn write_set(dir: &Path) {
+    write(dir, SetKind::Grand);
+}
+
+/// The same for an electric piano: mono, so the engine pans it by key and runs the chain.
+fn write(dir: &Path, kind: SetKind) {
+    let channels = if kind == SetKind::Electric { 1 } else { 2 };
     let mut roots = Vec::new();
     for r in 0..ROOTS {
         let midi = 40 + 12 * r as u8;
@@ -68,13 +83,14 @@ pub(crate) fn write_set(dir: &Path) {
         let mut samples = Vec::new();
         for l in 0..LAYERS {
             let file = format!("r{r}l{l}.wav");
-            let audio: Vec<f32> = (0..FRAMES * 2)
+            let audio: Vec<f32> = (0..FRAMES * channels)
                 .map(|i| {
-                    let t = (i / 2) as f32 / RATE as f32;
-                    0.25 * (std::f32::consts::TAU * hz * t + (i % 2) as f32).sin()
+                    let t = (i / channels) as f32 / RATE as f32;
+                    0.25 * (std::f32::consts::TAU * hz * t + (i % channels) as f32).sin()
                 })
                 .collect();
-            wav_writer::write_wav_f32(&dir.join(&file), 2, RATE, &audio).expect("write a file");
+            wav_writer::write_wav_f32(&dir.join(&file), channels as u16, RATE, &audio)
+                .expect("write a file");
             samples.push(Sample::new(
                 file,
                 FRAMES as u64,
@@ -101,8 +117,9 @@ pub(crate) fn write_set(dir: &Path) {
     let mut manifest = Manifest {
         version: VERSION,
         name: "synthetic".into(),
+        kind,
         sample_rate: RATE,
-        channels: 2,
+        channels: channels as u16,
         codec: "wav".into(),
         pre_roll_frames: 0,
         layers: (0..LAYERS)

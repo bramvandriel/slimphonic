@@ -152,11 +152,21 @@ pub struct Noises {
     pub pedal_up: Vec<NoiseSample>,
 }
 
+/// What the set is, stated by the set itself: the engine never guesses it from a name. The
+/// electric piano's engine runs its effects chain (`ep_fx.rs`); a grand never does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SetKind {
+    Grand,
+    Electric,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub version: u32,
     pub name: String,
+    pub kind: SetKind,
     pub sample_rate: u32,
     pub channels: u16,
     /// `vorbis`, `flac` or `wav`.

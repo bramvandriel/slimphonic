@@ -12,9 +12,10 @@
 
 use crate::ageing::{self, Rate};
 use crate::damper::{self, PedalLane};
+use crate::ep_fx::EpFx;
 use crate::grid;
 use crate::keymap::{self, KeyPlan};
-use crate::manifest::Decay;
+use crate::manifest::{Decay, SetKind};
 use crate::morph::{self, Part, MAX_BLEND_PAIRS};
 use crate::noise::NoiseBank;
 use crate::resonance::{self, Resonance};
@@ -108,6 +109,9 @@ pub struct Engine {
     stereo: bool,
     /// The mechanical noises' pool; `None` for a set without noises.
     noise: Option<NoiseBank>,
+    /// The electric piano's Drive, Chorus and Tremolo, run on the output; `None` unless the set
+    /// says it is an electric one.
+    fx: Option<EpFx>,
 }
 
 /// What the voices of one struck note share.
@@ -164,6 +168,7 @@ impl Engine {
             centres: set.layers.iter().map(|l| l.velocity_centre).collect(),
             resonance: Resonance::new(&set, sample_rate),
             noise: NoiseBank::new(&set, sample_rate),
+            fx: (set.kind == SetKind::Electric).then(|| EpFx::new(sample_rate)),
             set,
             voices: vec![Voice::idle(); polyphony * 2 + pairs + unison_slots].into_boxed_slice(),
             tally: Tally::default(),
@@ -242,6 +247,46 @@ impl Engine {
     /// default) leaves the bank out, the output bit for bit as without it.
     pub fn set_resonance(&mut self, resonance: f64) {
         self.resonance.set_level(resonance as f32);
+    }
+
+    /// Drive (0..1), the electric piano's saturation (`warmth`, level-matched); 0 is a bit-exact
+    /// bypass. A grand has none: this does nothing.
+    pub fn set_drive(&mut self, drive: f64) {
+        if let Some(fx) = &mut self.fx {
+            fx.set_drive(drive);
+        }
+    }
+
+    /// Chorus (0..1), the electric piano's chorus: the knob's top is the classic chorus (dry
+    /// and wet in equal parts), never the vibrato; 0 is a bit-exact bypass. Does nothing on a
+    /// grand.
+    pub fn set_chorus(&mut self, chorus: f64) {
+        if let Some(fx) = &mut self.fx {
+            fx.set_chorus(chorus);
+        }
+    }
+
+    /// Tremolo (0..1), the electric piano's autopan depth; 0 is a bit-exact bypass. Does
+    /// nothing on a grand.
+    pub fn set_tremolo(&mut self, depth: f64) {
+        if let Some(fx) = &mut self.fx {
+            fx.set_tremolo(depth);
+        }
+    }
+
+    /// The tremolo's rate in Hz (0.1..=20); its phase carries on, so a change never clicks.
+    pub fn set_tremolo_rate(&mut self, hz: f64) {
+        if let Some(fx) = &mut self.fx {
+            fx.set_tremolo_rate(hz);
+        }
+    }
+
+    /// Catches the effects' LFOs up on `frames` the host let the plugin sleep, as if it had
+    /// rendered that much silence. The voices and the bank have nothing to catch up.
+    pub fn advance(&mut self, frames: u64) {
+        if let Some(fx) = &mut self.fx {
+            fx.advance(frames);
+        }
     }
 
     /// The sostenuto pedal (CC66, 0..1) at `frame` of the next block: from 0.5 up it catches the
@@ -684,6 +729,10 @@ impl Engine {
             }
             at = cut;
         }
+        // After every cut: the chain keeps per-sample state, so the cuts do not show.
+        if let Some(fx) = &mut self.fx {
+            fx.process(left, right);
+        }
         self.clock = end;
     }
 
@@ -732,6 +781,9 @@ impl Engine {
             noise.reset();
         }
         self.resonance.reset();
+        if let Some(fx) = &mut self.fx {
+            fx.reset();
+        }
         self.variation.reset();
         self.width.snap();
         self.resonance.set_width(self.width.current().min(1.0));

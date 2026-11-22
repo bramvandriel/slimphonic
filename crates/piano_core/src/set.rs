@@ -2,7 +2,7 @@
 //! threads, held as 16-bit (dithered from the decoder's float) with each loop cross-faded.
 
 use crate::equal_power::correlated_gains;
-use crate::manifest::{Decay, Layer, LoopPoints, Manifest, NoiseSample};
+use crate::manifest::{Decay, Layer, LoopPoints, Manifest, NoiseSample, SetKind};
 use crate::source::LoopedI16;
 use decibel::db_to_gain_f64;
 use dither::TpdfDither;
@@ -119,6 +119,7 @@ pub struct SetRoot {
 #[derive(Debug)]
 pub struct SoundSet {
     pub name: String,
+    pub kind: SetKind,
     pub sample_rate: u32,
     pub channels: usize,
     pub pre_roll_frames: u32,
@@ -240,6 +241,7 @@ impl SoundSet {
         });
         Ok(SoundSet {
             name: manifest.name,
+            kind: manifest.kind,
             sample_rate: manifest.sample_rate,
             channels,
             pre_roll_frames: manifest.pre_roll_frames,

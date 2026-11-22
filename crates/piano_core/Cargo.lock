@@ -45,13 +45,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "chorus"
+version = "0.1.0"
+dependencies = [
+ "delay_line",
+ "mix_law",
+]
+
+[[package]]
 name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
+name = "curve"
+version = "0.1.0"
+
+[[package]]
 name = "decibel"
+version = "0.1.0"
+
+[[package]]
+name = "delay_line"
 version = "0.1.0"
 
 [[package]]
@@ -111,6 +127,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "mix_law"
+version = "0.1.0"
+
+[[package]]
 name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -123,7 +143,9 @@ dependencies = [
  "alloc_counter",
  "audio_decode",
  "biquad",
+ "chorus",
  "decibel",
+ "delay_line",
  "dither",
  "fft",
  "pitch_detect",
@@ -133,6 +155,7 @@ dependencies = [
  "serde_path_to_error",
  "string_resonance",
  "test_tmp",
+ "warmth",
  "wav_writer",
  "xorshift",
 ]
@@ -450,6 +473,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "warmth"
+version = "0.1.0"
+dependencies = [
+ "waveshaping",
+]
+
+[[package]]
 name = "wav_meta"
 version = "0.1.0"
 
@@ -458,6 +488,14 @@ name = "wav_writer"
 version = "0.1.0"
 dependencies = [
  "wav_meta",
+]
+
+[[package]]
+name = "waveshaping"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "curve",
 ]
 
 [[package]]

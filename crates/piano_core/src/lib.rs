@@ -8,6 +8,7 @@ mod ageing;
 pub mod balance;
 mod damper;
 mod engine;
+mod ep_fx;
 mod equal_power;
 mod frame_queue;
 mod grid;
@@ -26,6 +27,7 @@ mod voice;
 mod width;
 
 pub use engine::{Caps, Engine};
+pub use manifest::SetKind;
 pub use set::{LoadError, SoundSet};
 
 #[cfg(test)]
@@ -46,6 +48,10 @@ mod e6_listen_tests;
 mod e7_listen_tests;
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod ep_fx_tests;
+#[cfg(test)]
+mod ep_listen_tests;
 #[cfg(test)]
 mod equal_power_tests;
 #[cfg(test)]

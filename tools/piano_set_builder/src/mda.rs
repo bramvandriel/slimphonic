@@ -21,7 +21,7 @@ use crate::loops::{decorrelation, mismatch};
 use crate::measure::{normalise_peak, root_cents, Cents};
 use crate::noises;
 use piano_core::balance::write_balanced;
-use piano_core::manifest::{Decay, Layer, LoopPoints, Manifest, Root, Sample, VERSION};
+use piano_core::manifest::{Decay, Layer, LoopPoints, Manifest, Root, Sample, SetKind, VERSION};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -273,6 +273,7 @@ pub fn build(args: &Args, name: String, table: &Table) -> Result<(Manifest, Vec<
     let mut manifest = Manifest {
         version: VERSION,
         name,
+        kind: SetKind::Electric,
         sample_rate: SOURCE_RATE,
         channels: 1,
         codec: args.codec.name().to_string(),

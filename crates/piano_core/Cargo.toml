@@ -11,10 +11,13 @@ serde_json = "1.0.154"
 serde_path_to_error = "0.1.20"
 audio_decode = { path = "../audio_decode" }
 biquad = { path = "../biquad" }
+chorus = { path = "../chorus" }
 decibel = { path = "../decibel" }
+delay_line = { path = "../delay_line" }
 dither = { path = "../dither" }
 resampling = { path = "../resampling" }
 string_resonance = { path = "../string_resonance" }
+warmth = { path = "../warmth" }
 xorshift = { path = "../xorshift" }
 
 [dev-dependencies]

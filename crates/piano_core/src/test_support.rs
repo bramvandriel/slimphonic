@@ -2,7 +2,7 @@
 //! written into a `TestDir`, plus the wrap-level measurement the real-set run shares.
 
 use crate::manifest::{
-    Decay, Layer, LoopPoints, Manifest, NoiseSample, Noises, ReleaseNoise, Root, Sample,
+    Decay, Layer, LoopPoints, Manifest, NoiseSample, Noises, ReleaseNoise, Root, Sample, SetKind,
 };
 use crate::set::SetSample;
 use crate::voice::Role;
@@ -77,6 +77,7 @@ pub fn write_set(dir: &Path, rate: u32, channels: u16, roots: Vec<Vec<SampleSpec
     let mut manifest = Manifest {
         version: crate::manifest::VERSION,
         name: "synthetic".into(),
+        kind: SetKind::Grand,
         sample_rate: rate,
         channels,
         codec: "wav".into(),

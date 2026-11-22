@@ -77,6 +77,7 @@ fn a_header_parses_to_its_samples_and_a_table_to_roots_layers_and_loops() {
     assert_eq!(parse_header(&header(&values)).unwrap(), values);
     let dir = TestDir::new("mda_build");
     let m = built(&dir);
+    assert_eq!(m.kind, piano_core::manifest::SetKind::Electric);
     assert_eq!(m.roots.iter().map(|r| r.midi).collect::<Vec<_>>(), [60, 67]);
     assert!(m.roots.iter().all(|r| r.samples.len() == 3));
     let pre = u64::from(m.pre_roll_frames);
