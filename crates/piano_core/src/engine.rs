@@ -12,6 +12,7 @@
 use crate::ageing::{self, Rate};
 use crate::brightness;
 use crate::damper::{self, PedalLane};
+use crate::grid;
 use crate::keymap::{self, KeyPlan};
 use crate::levels;
 use crate::manifest::Decay;
@@ -19,10 +20,11 @@ use crate::morph::{self, Part, MAX_BLEND_PAIRS};
 use crate::noise::NoiseBank;
 use crate::resonance::{self, Resonance};
 use crate::set::SoundSet;
+use crate::tally::Tally;
 use crate::touch;
 use crate::unison;
 use crate::variation::{Strike, Variation};
-use crate::voice::{Pair, Start, Voice};
+use crate::voice::{Pair, Role, Start, Voice};
 use crate::width::{self, Smoother};
 use biquad::BiquadCoeffs;
 use decibel::db_to_gain_f64;
@@ -63,6 +65,8 @@ pub struct Engine {
     /// Twice the polyphony and room for every blend pair's second voice: a stolen voice keeps
     /// its slot for its fade while the new note takes another.
     voices: Box<[Voice]>,
+    /// The voices that count against the polyphony, the pair cap and the unison cap.
+    tally: Tally,
     polyphony: usize,
     fade_frames: usize,
     /// The fade of an older note a re-strike of its key takes over.
@@ -71,6 +75,11 @@ pub struct Engine {
     dampers: [f64; 128],
     /// The pedal as applied (0..1), the events not yet reached, and the frames rendered.
     pedal: f32,
+    /// The pedal as the last `set_pedal` left it, which is where it stands at any note event
+    /// that follows (events come in frame order).
+    pedal_ahead: f32,
+    /// The soft pedal as the last `set_soft` left it: it is read only when a note starts.
+    soft: f32,
     lane: PedalLane,
     clock: u64,
     touch: f64,
@@ -162,11 +171,14 @@ impl Engine {
             noise: NoiseBank::new(&set, sample_rate),
             set,
             voices: vec![Voice::idle(); polyphony * 2 + pairs + unison_slots].into_boxed_slice(),
+            tally: Tally::default(),
             polyphony,
             fade_frames: (resampling::STEAL_FADE_SECS as f64 * sample_rate).round() as usize,
             restrike_fade_frames: (RESTRIKE_FADE_SECS * sample_rate).round() as usize,
             dampers: std::array::from_fn(|k| damper::damper_rate(k as u8, sample_rate)),
             pedal: 0.0,
+            pedal_ahead: 0.0,
+            soft: 0.0,
             lane: PedalLane::new(),
             clock: 0,
             touch: touch::TOUCH_DEFAULT,
@@ -244,11 +256,11 @@ impl Engine {
             .push_sostenuto(self.clock + frame as u64, value.clamp(0.0, 1.0) as f32);
     }
 
-    /// The soft pedal (CC67, 0..1) at `frame` of the next block: notes that start after it are
-    /// softer (-3 dB), darker (-3 dB tilt) and play a velocity 0.1 lower, all times the value.
-    pub fn set_soft(&mut self, value: f64, frame: usize) {
-        self.resonance
-            .push_soft(self.clock + frame as u64, value.clamp(0.0, 1.0) as f32);
+    /// The soft pedal (CC67, 0..1): notes that start after it are softer (-3 dB), darker
+    /// (-3 dB tilt) and play a velocity 0.1 lower, all times the value. Only a note-on reads it,
+    /// and events come in frame order, so the frame does not matter and is not kept.
+    pub fn set_soft(&mut self, value: f64, _frame: usize) {
+        self.soft = value.clamp(0.0, 1.0) as f32;
     }
 
     /// Presses `key` at `frame` without a sound (it frees its string for the resonance until
@@ -281,28 +293,28 @@ impl Engine {
             && self.resonance.is_asleep()
     }
 
-    /// Notes that count against the polyphony (a blend's second voice is part of its note).
+    /// The running counts, for the tests: notes against the polyphony (a blend's second voice
+    /// is part of its note), blend pairs with both voices sounding, unison voices against the
+    /// cap of 16.
+    #[cfg(test)]
     pub(crate) fn active_voices(&self) -> usize {
-        self.voices
-            .iter()
-            .filter(|v| v.active && !v.stolen && !v.far && !v.unison)
-            .count()
+        self.tally.notes
     }
 
-    /// The unison voices that count against the cap of 16.
-    pub(crate) fn unison_voices(&self) -> usize {
-        self.voices
-            .iter()
-            .filter(|v| v.active && !v.stolen && v.unison)
-            .count()
-    }
-
-    /// Blend pairs with both voices still sounding.
+    #[cfg(test)]
     pub(crate) fn blend_pairs(&self) -> usize {
-        self.voices
-            .iter()
-            .filter(|v| v.active && !v.stolen && v.far)
-            .count()
+        self.tally.pairs
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unison_voices(&self) -> usize {
+        self.tally.unisons
+    }
+
+    /// Whether the running counts agree with the voices.
+    #[cfg(test)]
+    pub(crate) fn tally_is_right(&self) -> bool {
+        self.tally == Tally::recount(&self.voices)
     }
 
     /// Whether `key` has a note that has not been stolen (a released one still fading counts).
@@ -340,9 +352,10 @@ impl Engine {
         if let Some(noise) = &mut self.noise {
             noise.key_down(key);
         }
-        let soft = f64::from(self.resonance.soft_at(self.clock + frame as u64));
+        debug_assert_eq!(self.tally, Tally::recount(&self.voices));
+        let soft = f64::from(self.soft);
         self.make_room_on_key(key, frame);
-        if self.active_voices() >= self.polyphony {
+        if self.tally.notes >= self.polyphony {
             self.steal(frame);
         }
         let plan = self.keys[usize::from(key)];
@@ -365,7 +378,7 @@ impl Engine {
         });
         let far = morph
             .far
-            .filter(|_| !shared && self.blend_secs > 0.0 && self.blend_pairs() < MAX_BLEND_PAIRS);
+            .filter(|_| !shared && self.blend_secs > 0.0 && self.tally.pairs < MAX_BLEND_PAIRS);
         let near = match far {
             Some(_) => morph.near,
             None if shared => Part {
@@ -384,9 +397,8 @@ impl Engine {
             self.tilts
                 .coherence(plan.root, f.layer.min(morph.near.layer))
         });
-        let pair = |is_far: bool| {
+        let pair = || {
             far.map(|f| Pair {
-                far: is_far,
                 angle: f.weight.asin() as f32,
                 coherence,
                 wait,
@@ -418,10 +430,10 @@ impl Engine {
             );
             return;
         };
-        self.start_voice(slot, &note, plan, near, pair(false), false);
+        self.start_voice(slot, &note, plan, near, pair(), Role::Main);
         if let Some(far) = far {
             if let Some(slot) = self.free_slot() {
-                self.start_voice(slot, &note, plan, far, pair(true), false);
+                self.start_voice(slot, &note, plan, far, pair(), Role::Far);
             }
         }
         if let Some(own) = self.unisons[usize::from(key)].filter(|_| self.wants_unison()) {
@@ -438,25 +450,18 @@ impl Engine {
     /// The note's unison voice, its nearest layer alone, after fading the oldest unison voice
     /// when 16 already sound.
     fn start_unison(&mut self, note: &Note, plan: KeyPlan, part: Part, shared: bool) {
-        let oldest = (self.unison_voices() >= unison::MAX_VOICES)
+        let oldest = (self.tally.unisons >= unison::MAX_VOICES)
             .then(|| {
                 self.voices
                     .iter()
-                    .filter(|v| v.active && !v.stolen && v.unison)
+                    .filter(|v| v.counted_role() == Some(Role::Unison))
                     .map(|v| v.age)
                     .min()
             })
             .flatten();
         if let Some(age) = oldest {
             let fade = self.unison_fade_frames;
-            for v in self
-                .voices
-                .iter_mut()
-                .filter(|v| v.active && v.unison && v.age == age)
-            {
-                v.stolen = true;
-                v.fade_out(note.frame, fade);
-            }
+            self.fade_voices(note.frame, fade, |v| v.role == Role::Unison && v.age == age);
         }
         let part = if shared {
             Part {
@@ -467,14 +472,14 @@ impl Engine {
             part
         };
         if let Some(slot) = self.free_slot() {
-            self.start_voice(slot, note, plan, part, None, true);
+            self.start_voice(slot, note, plan, part, None, Role::Unison);
         }
     }
 
     /// At most two notes per key: with the pedal up a re-strike fades every older note of the
     /// key, with it down both ring and a third fades the oldest.
     fn make_room_on_key(&mut self, key: u8, frame: usize) {
-        let down = self.lane.value_at(self.clock + frame as u64, self.pedal) >= PEDAL_DOWN;
+        let down = self.pedal_ahead >= PEDAL_DOWN;
         let mut ages = [0u64; 2 * NOTES_PER_KEY];
         let mut count = 0;
         for v in self
@@ -493,19 +498,22 @@ impl Engine {
         let keep = if down { NOTES_PER_KEY - 1 } else { 0 };
         let fade = self.restrike_fade_frames;
         for &age in &ages[..count.saturating_sub(keep)] {
-            for v in self
-                .voices
-                .iter_mut()
-                .filter(|v| v.active && v.key == key && v.age == age)
-            {
-                v.stolen = true;
-                v.fade_out(frame, fade);
-            }
+            self.fade_voices(frame, fade, |v| v.age == age);
         }
     }
 
-    /// Starts one voice of `note` reading `plan`'s root at `part`'s layer: its main voice, a
-    /// blend pair's far one or (`unison`) the second voice of its unison.
+    /// Marks the active voices `pick` chooses stolen (they stop counting) and fades them out
+    /// over `frames` from `frame`. A note's voices share its age, so `|v| v.age == age` takes the
+    /// whole note, a blend pair together.
+    fn fade_voices(&mut self, frame: usize, frames: usize, pick: impl Fn(&Voice) -> bool) {
+        for v in self.voices.iter_mut().filter(|v| v.active && pick(v)) {
+            self.tally.remove(v);
+            v.stolen = true;
+            v.fade_out(frame, frames);
+        }
+    }
+
+    /// Starts one voice of `note` reading `plan`'s root at `part`'s layer, in `role`.
     fn start_voice(
         &mut self,
         slot: usize,
@@ -513,10 +521,13 @@ impl Engine {
         plan: KeyPlan,
         part: Part,
         pair: Option<Pair>,
-        unison: bool,
+        role: Role,
     ) {
         let key = note.key;
+        let unison = role == Role::Unison;
         let sample = &self.set.roots[plan.root].samples[part.layer];
+        // The slot may hold a stolen voice cut short: it is not counted, a live one would be.
+        self.tally.remove(&self.voices[slot]);
         let voice = &mut self.voices[slot];
         voice.key = key;
         voice.root = plan.root;
@@ -543,7 +554,7 @@ impl Engine {
                     host_rate: self.sample_rate,
                 },
             ),
-            unison,
+            role,
             pan_x: if self.stereo || unison {
                 0.0
             } else {
@@ -551,11 +562,11 @@ impl Engine {
             },
             damper: self.dampers[usize::from(key)],
             pedal: self.pedal,
-            host_rate: self.sample_rate,
             tilt: (db_to_gain_f64(part.tilt_db) - 1.0) as f32,
             high_pass: self.high_pass,
             pair,
         });
+        self.tally.add(&self.voices[slot]);
     }
 
     /// Releases the notes of `key` at `frame` of the next block: the damper falls on them (at
@@ -567,13 +578,12 @@ impl Engine {
         }
         self.resonance
             .push_key(self.clock + frame as u64, key, false);
-        let pedal = self.lane.value_at(self.clock + frame as u64, self.pedal);
         if let Some(noise) = &mut self.noise {
             noise.key_up(
                 key,
                 release_velocity,
                 self.clock + frame as u64,
-                pedal,
+                self.pedal_ahead,
                 self.width.target(),
             );
         }
@@ -585,11 +595,13 @@ impl Engine {
     }
 
     /// The sustain pedal (CC64, 0..1) at `frame` of the next block. A dense lane is coalesced
-    /// (`damper::WINDOW_FRAMES`): the first change of a window lands on its own frame, the later
-    /// ones fold into its last value. Events come in order of frame.
+    /// (`grid::GRID`): the first change of a window lands on its own frame, the later ones fold
+    /// into its last value, applied at the window's end. Events come in order of frame. A note
+    /// event after this call sees the value given here, even inside such a window.
     pub fn set_pedal(&mut self, value: f64, frame: usize) {
-        self.lane
-            .push(self.clock + frame as u64, value.clamp(0.0, 1.0) as f32);
+        let value = value.clamp(0.0, 1.0) as f32;
+        self.pedal_ahead = value;
+        self.lane.push(self.clock + frame as u64, value);
     }
 
     /// Fades the quietest note out at `frame` (the oldest of equally quiet ones) and stops
@@ -598,16 +610,11 @@ impl Engine {
         let victim = self
             .voices
             .iter()
-            .enumerate()
-            .filter(|(_, v)| v.active && !v.stolen && !v.far && !v.unison)
-            .min_by(|(_, a), (_, b)| a.level().total_cmp(&b.level()).then(a.age.cmp(&b.age)))
-            .map(|(_, v)| v.age);
-        // A note's voices share its age: a blend pair goes together.
+            .filter(|v| v.counted_role() == Some(Role::Main))
+            .min_by(|a, b| a.level().total_cmp(&b.level()).then(a.age.cmp(&b.age)))
+            .map(|v| v.age);
         if let Some(age) = victim {
-            for v in self.voices.iter_mut().filter(|v| v.active && v.age == age) {
-                v.stolen = true;
-                v.fade_out(frame, self.fade_frames);
-            }
+            self.fade_voices(frame, self.fade_frames, |v| v.age == age);
         }
     }
 
@@ -625,9 +632,9 @@ impl Engine {
     }
 
     /// Writes the next frames, replacing what the buffers held; they should be one length, and
-    /// the shorter sets how many frames are rendered. The block is cut where a pedal or key event lands and, while the resonance is
-    /// on and something sounds, on every `resonance::GRID` frames, so a block cut anywhere
-    /// renders the same samples.
+    /// the shorter sets how many frames are rendered. The block is cut where a pedal or key
+    /// event lands and, while the resonance is on and something sounds or Width glides, on every
+    /// grid line (`grid::GRID`), so a block cut anywhere renders the same samples.
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         left.fill(0.0);
         right.fill(0.0);
@@ -663,11 +670,9 @@ impl Engine {
             if let Some(next) = self.noise.as_ref().and_then(NoiseBank::next_event) {
                 stop = stop.min(next.max(now + 1));
             }
-            if grid {
-                stop = stop.min((now / resonance::GRID + 1) * resonance::GRID);
-            }
-            if self.width.moving() {
-                stop = stop.min((now / width::CELL + 1) * width::CELL);
+            // The grid's lines cut a block while the bank runs or Width glides.
+            if grid || self.width.moving() {
+                stop = stop.min(grid::next_line(now));
             }
             let cut = (stop - self.clock) as usize;
             let widths = self.width.ramp(now);
@@ -693,13 +698,17 @@ impl Engine {
             return;
         }
         for v in self.voices.iter_mut().filter(|v| v.active) {
+            self.tally.remove(v);
             v.render(
                 &self.set.roots[v.root].samples[v.layer],
                 left,
                 right,
                 widths,
+                self.sample_rate,
             );
+            self.tally.add(v);
         }
+        debug_assert_eq!(self.tally, Tally::recount(&self.voices));
     }
 
     /// Moves the pedal for every voice: the released ones re-derive their fall.
@@ -712,15 +721,18 @@ impl Engine {
             noise.pedal(value);
         }
         for v in self.voices.iter_mut().filter(|v| v.active) {
-            v.set_pedal(value);
+            v.set_pedal(value, self.sample_rate);
         }
     }
 
     /// Silences every note and restores the start-up state (Touch is a parameter and stays).
     pub fn reset(&mut self) {
         self.voices.fill(Voice::idle());
+        self.tally = Tally::default();
         self.next_age = 0;
         self.pedal = 0.0;
+        self.pedal_ahead = 0.0;
+        self.soft = 0.0;
         self.lane.clear();
         if let Some(noise) = &mut self.noise {
             noise.reset();

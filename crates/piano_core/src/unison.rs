@@ -18,7 +18,7 @@ const MAX_REPITCH: i32 = 3;
 pub const LOWEST_KEY: u8 = 33;
 
 /// The unison's detune in cents by register: 0.5 from A1, 1 from G2, 1.5 from G4, 2 from G6.
-pub fn detune_cents(key: u8) -> f64 {
+pub(crate) fn detune_cents(key: u8) -> f64 {
     match key {
         ..=32 => 0.0,
         33..=42 => 0.5,
@@ -45,20 +45,16 @@ fn other_root(set: &SoundSet, plan_root: usize, key: u8) -> Option<usize> {
 
 /// The unison's plan of every key for a host at `host_rate`, `None` where there is none: a mono
 /// set, a key below `LOWEST_KEY`, or no root within reach.
-pub fn plan(set: &SoundSet, own: &[KeyPlan; 128], host_rate: f64) -> [Option<KeyPlan>; 128] {
-    let rate = f64::from(set.sample_rate) / host_rate;
+pub(crate) fn plan(set: &SoundSet, own: &[KeyPlan; 128], host_rate: f64) -> [Option<KeyPlan>; 128] {
     std::array::from_fn(|k| {
         let key = k as u8;
         if set.channels != 2 || key < LOWEST_KEY {
             return None;
         }
         let root = other_root(set, own[k].root, key)?;
-        let semitones = k as f64 - f64::from(set.roots[root].midi)
-            + (keymap::stretch_cents(set, k as f64) - f64::from(set.roots[root].cents)) / 100.0
-            + detune_cents(key) / 100.0;
         Some(KeyPlan {
             root,
-            ratio: 2f64.powf(semitones / 12.0) * rate,
+            ratio: keymap::ratio(set, key, root, detune_cents(key), host_rate),
         })
     })
 }

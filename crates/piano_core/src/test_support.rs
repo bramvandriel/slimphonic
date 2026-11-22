@@ -5,6 +5,7 @@ use crate::manifest::{
     Decay, Layer, LoopPoints, Manifest, NoiseSample, Noises, ReleaseNoise, Root, Sample,
 };
 use crate::set::SetSample;
+use crate::voice::Role;
 use resampling::PlaybackSource;
 use std::path::Path;
 
@@ -492,39 +493,41 @@ pub fn flattened_tone(rate: u32, secs: f64, hz: f64, loop_start: u64, d: &Decay)
 /// How the tests look at the engine's voices: counting, through the one test-only view
 /// (`Engine::voices`, `Engine::noise_bank`).
 impl crate::Engine {
+    /// The voices of `key` that still count, in `role`.
+    fn counted(&self, key: u8, role: Role) -> impl Iterator<Item = &crate::voice::Voice> {
+        self.voices()
+            .iter()
+            .filter(move |v| v.key == key && v.counted_role() == Some(role))
+    }
+
     /// The voices sounding for `key` (two for a blend pair), unison voices apart.
     pub fn voices_of(&self, key: u8) -> usize {
-        let live = |v: &&crate::voice::Voice| v.active && !v.stolen && !v.unison && v.key == key;
-        self.voices().iter().filter(live).count()
+        self.counted(key, Role::Main).count() + self.counted(key, Role::Far).count()
     }
 
     /// The unison voices sounding for `key`.
     pub fn unisons_of(&self, key: u8) -> usize {
-        let live = |v: &&crate::voice::Voice| v.active && !v.stolen && v.unison && v.key == key;
-        self.voices().iter().filter(live).count()
+        self.counted(key, Role::Unison).count()
     }
 
     /// Unison voices still in a slot, a fading one included.
     pub fn unison_active_slots(&self) -> usize {
         self.voices()
             .iter()
-            .filter(|v| v.active && v.unison)
+            .filter(|v| v.active && v.role == Role::Unison)
             .count()
     }
 
     /// The root and layer `key`'s unison voice reads, `None` without one.
     pub fn unison_source(&self, key: u8) -> Option<(usize, usize)> {
-        self.voices()
-            .iter()
-            .find(|v| v.active && !v.stolen && v.unison && v.key == key)
+        self.counted(key, Role::Unison)
+            .next()
             .map(|v| (v.root, v.layer))
     }
 
     /// The notes of `key` still counted (a blend pair is one).
     pub fn notes_of(&self, key: u8) -> usize {
-        let live =
-            |v: &&crate::voice::Voice| v.active && !v.stolen && !v.far && !v.unison && v.key == key;
-        self.voices().iter().filter(live).count()
+        self.counted(key, Role::Main).count()
     }
 
     /// Mechanical noises sounding (a fading one not counted).

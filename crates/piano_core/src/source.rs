@@ -22,7 +22,7 @@ pub struct LoopedI16<'a> {
 impl<'a> LoopedI16<'a> {
     /// `samples` is interleaved at `channels`; `channel` picks the one this source reads.
     /// A loop must lie inside the data (the manifest's validation guarantees it).
-    pub fn new(
+    pub(crate) fn new(
         samples: &'a [i16],
         channels: usize,
         channel: usize,

@@ -6,6 +6,7 @@
 //! note ages as fast as its recording would at that pitch. It is kept as two running
 //! exponentials in `f64`, one multiply each per frame, no `exp` in the render loop.
 
+use crate::grid::GRID;
 use crate::manifest::Decay;
 use biquad::{Biquad, BiquadCoeffs};
 
@@ -13,8 +14,6 @@ use biquad::{Biquad, BiquadCoeffs};
 pub const END_GAIN: f64 = 3.162_277_660_168_379_5e-5;
 /// The time constant of the decay a looped sample without a fitted one gets (-60 dB in 27 s).
 pub const DEFAULT_TAU_SECS: f32 = 4.0;
-/// The low-pass cutoff is recomputed every this many frames since the loop began.
-pub const UPDATE_FRAMES: u64 = 32;
 /// The cutoff before the loop begins and at its start: the top of the band, where a
 /// first-order low-pass is transparent to within a hundredth of a dB at 10 kHz.
 const OPEN_CUTOFF_RATIO: f32 = 0.499;
@@ -40,7 +39,7 @@ const ANCHORS: [(f32, f32); 5] = [
 const FLOOR_PARTIALS: f32 = 3.0;
 
 /// The ageing of the key `key`.
-pub fn rate(key: u8) -> Rate {
+pub(crate) fn rate(key: u8) -> Rate {
     let k = f32::from(key);
     let f0 = 440.0 * 2f32.powf((k - 69.0) / 12.0);
     let i = ANCHORS
@@ -96,7 +95,7 @@ pub struct Ageing {
 }
 
 impl Ageing {
-    pub fn new(p: Plan) -> Self {
+    pub(crate) fn new(p: Plan) -> Self {
         let d = p.decay.unwrap_or(Decay {
             a: 1.0,
             tau1_secs: DEFAULT_TAU_SECS,
@@ -130,7 +129,7 @@ impl Ageing {
     }
 
     /// Whether this voice has a low-pass to run (a loop to age).
-    pub fn has_loop(&self) -> bool {
+    pub(crate) fn has_loop(&self) -> bool {
         self.loop_start.is_some()
     }
 
@@ -139,7 +138,7 @@ impl Ageing {
     }
 
     /// The decay's own fall in nepers per output frame right now (0: none known).
-    pub fn natural_rate(&self) -> f64 {
+    pub(crate) fn natural_rate(&self) -> f64 {
         let level = self.level();
         if level > 0.0 {
             (self.a * self.e1 * self.s1 + (1.0 - self.a) * self.e2 * self.s2) / level
@@ -151,7 +150,7 @@ impl Ageing {
     /// The gain this frame (the decay's, applied from the strike or from the loop start) and
     /// the decay's level re the strike, for the voice's end; then one frame on. `pos` is the
     /// frame of the file about to be read.
-    pub fn next(&mut self, pos: f64) -> (f64, f64) {
+    pub(crate) fn next(&mut self, pos: f64) -> (f64, f64) {
         if self.since.is_none() && self.loop_start.is_some_and(|ls| pos >= ls) {
             self.since = Some(0);
             self.norm = 1.0 / self.level().max(1e-300);
@@ -168,7 +167,7 @@ impl Ageing {
         self.e2 *= self.d2;
         if let Some(since) = &mut self.since {
             *since += 1;
-            if *since % UPDATE_FRAMES == 0 {
+            if *since % GRID == 0 {
                 let secs = *since as f32 / self.host_rate;
                 let hz = (self.open_hz * (-secs / self.rate.half_life_secs).exp2())
                     .max(self.rate.floor_hz)
@@ -181,7 +180,7 @@ impl Ageing {
     }
 
     /// The two channels through the low-pass.
-    pub fn filter(&mut self, l: f32, r: f32) -> (f32, f32) {
+    pub(crate) fn filter(&mut self, l: f32, r: f32) -> (f32, f32) {
         (self.lp[0].process(l), self.lp[1].process(r))
     }
 }

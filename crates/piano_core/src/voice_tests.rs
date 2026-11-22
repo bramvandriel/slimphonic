@@ -1,10 +1,17 @@
-use crate::voice::{Blend, Pair};
+use crate::voice::{Blend, Pair, Role};
 
 const RATES: [f64; 2] = [44_100.0, 48_000.0];
 
-fn pair(far: bool, angle: f32, coherence: f32, rate: f64) -> Pair {
+fn role(far: bool) -> Role {
+    if far {
+        Role::Far
+    } else {
+        Role::Main
+    }
+}
+
+fn pair(angle: f32, coherence: f32, rate: f64) -> Pair {
     Pair {
-        far,
         angle,
         coherence,
         wait: 0,
@@ -20,7 +27,7 @@ fn worst_deviation_db() -> f64 {
         for angle in [0.05f32, 0.3, 0.6, std::f32::consts::FRAC_PI_4] {
             for coherence in [0.0f32, 0.3, 0.5, 0.9, 1.0] {
                 for far in [false, true] {
-                    let mut blend = Blend::new(pair(far, angle, coherence, rate));
+                    let mut blend = Blend::new(pair(angle, coherence, rate), role(far));
                     let fade = (0.15 * rate).round() as usize;
                     for done in 1..fade {
                         let got = blend.next().expect("the fade runs");
@@ -50,7 +57,7 @@ fn the_fades_weights_follow_the_exact_curve_to_a_thousandth_of_a_db() {
 #[test]
 fn the_fade_starts_on_the_waiting_weight_and_ends_with_the_near_voice_alone() {
     for far in [false, true] {
-        let mut blend = Blend::new(pair(far, 0.5, 0.5, 48_000.0));
+        let mut blend = Blend::new(pair(0.5, 0.5, 48_000.0), role(far));
         let steady = blend.exact(0);
         let first = blend.next().expect("a weight");
         assert!(

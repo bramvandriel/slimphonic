@@ -112,7 +112,7 @@ pub struct Tilts {
 }
 
 impl Tilts {
-    pub fn measure(set: &SoundSet) -> Self {
+    pub(crate) fn measure(set: &SoundSet) -> Self {
         let pre_roll = set.pre_roll_frames as usize;
         let sums: Vec<Vec<Sums>> = set
             .roots
@@ -156,18 +156,18 @@ impl Tilts {
     }
 
     /// The tilts of `root`'s gaps between layers.
-    pub fn gaps(&self, root: usize) -> &[f32] {
+    pub(crate) fn gaps(&self, root: usize) -> &[f32] {
         let n = self.layers - 1;
         &self.gaps[root * n..(root + 1) * n]
     }
 
     /// The correlation between `root`'s layer `gap` and the next.
-    pub fn coherence(&self, root: usize, gap: usize) -> f32 {
+    pub(crate) fn coherence(&self, root: usize, gap: usize) -> f32 {
         self.coherence[root * (self.layers - 1) + gap]
     }
 
     /// The gain that keeps a layer's level under a shelf of `tilt_db` (over the first 200 ms).
-    pub fn level_keep(&self, root: usize, layer: usize, tilt_db: f64) -> f32 {
+    pub(crate) fn level_keep(&self, root: usize, layer: usize, tilt_db: f64) -> f32 {
         let e = (db_to_gain_f64(tilt_db) - 1.0) as f32;
         let [r1, r2] = self.power[root * self.layers + layer];
         1.0 / (1.0 + 2.0 * e * r1 + e * e * r2).max(1e-6).sqrt()

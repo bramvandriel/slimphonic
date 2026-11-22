@@ -1,32 +1,33 @@
 //! The piano ringing with itself: the `string_resonance` bank fed by the sounding voices, its
-//! strings freed by the sustain pedal, by held keys and by the sostenuto pedal. Also the two
-//! pedals the voices do not own, sostenuto (CC66) and soft (CC67), and the key-held table.
+//! strings freed by the sustain pedal, by held keys and by the sostenuto pedal. Also the
+//! sostenuto pedal (CC66), which the voices do not own, and the key-held table.
 //!
-//! Everything that changes a string's state is an event on an absolute frame (pedal lanes, key
-//! presses) or lands on a fixed 32-frame grid (a voice beginning or ending), so a block cut
+//! Everything that changes a string's state is an event on an absolute frame (the sostenuto
+//! lane, key presses) or lands on the grid (a voice beginning or ending), so a block cut
 //! anywhere renders the same samples. No allocation, lock or system call after `new`.
 
 use crate::damper::{PedalLane, HIGHEST_DAMPED_KEY, LOWEST_KEY};
+use crate::frame_queue::{FrameQueue, Overflow};
+use crate::grid::GRID_LEN;
 use crate::keymap;
 use crate::set::SoundSet;
 use crate::voice::Voice;
 use string_resonance::{Bank, KEYS};
 
-/// Frames between looks at which voices sound, the same as the bank's own housekeeping grid.
-pub const GRID: u64 = 32;
 /// The mid sum of the voices is fed at this gain at Resonance 1 (Resonance scales it
 /// linearly). Set so the worst case, a pedalled chord of partials sitting exactly on the
 /// strings, rings at -14 dB re the dry sum at Resonance 1, inside the -12 band (`resonance_tests`); real
 /// fortissimo chords measure about 5 dB lower.
 pub const FEED_GAIN: f32 = 0.8;
-/// Sostenuto and soft count as down from here.
+/// Sostenuto counts as down from here.
 const DOWN: f32 = 0.5;
 /// How far a fully pressed soft pedal lowers a note: level and tilt in dB, velocity in MIDI
 /// units (0.1 of the 127).
 pub const SOFT_LEVEL_DB: f64 = -3.0;
 pub const SOFT_TILT_DB: f64 = -3.0;
 pub const SOFT_VELOCITY: f64 = 12.7;
-/// Key presses and releases waiting for their frame; a full queue applies the newest at once.
+/// Key presses and releases waiting for their frame; a full queue applies the newest at once
+/// (out of order, but a dropped release would leave a key held for good).
 const KEY_EVENTS: usize = 1024;
 
 /// The pitch each string rings at: equal temperament times the set's stretch, plus Tune.
@@ -39,9 +40,8 @@ fn tuning(set: &SoundSet, tune_cents: f64) -> [f32; KEYS] {
     tuning
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct KeyEvent {
-    frame: u64,
     key: u8,
     down: bool,
 }
@@ -55,17 +55,13 @@ pub struct Resonance {
     sounding: [bool; 128],
     sostenuto: f32,
     sost_lane: PedalLane,
-    soft: f32,
-    soft_lane: PedalLane,
-    keys: Box<[KeyEvent]>,
-    key_head: usize,
-    key_len: usize,
+    keys: FrameQueue<KeyEvent, KEY_EVENTS>,
     key_last: u64,
-    input: [f32; GRID as usize],
+    input: [f32; GRID_LEN],
 }
 
 impl Resonance {
-    pub fn new(set: &SoundSet, sample_rate: f64) -> Self {
+    pub(crate) fn new(set: &SoundSet, sample_rate: f64) -> Self {
         Self {
             bank: Bank::new(sample_rate as f32, &tuning(set, 0.0)),
             level: 0.0,
@@ -74,32 +70,20 @@ impl Resonance {
             sounding: [false; 128],
             sostenuto: 0.0,
             sost_lane: PedalLane::new(),
-            soft: 0.0,
-            soft_lane: PedalLane::new(),
-            keys: vec![
-                KeyEvent {
-                    frame: 0,
-                    key: 0,
-                    down: false
-                };
-                KEY_EVENTS
-            ]
-            .into_boxed_slice(),
-            key_head: 0,
-            key_len: 0,
+            keys: FrameQueue::new(Overflow::Reject),
             key_last: 0,
-            input: [0.0; GRID as usize],
+            input: [0.0; GRID_LEN],
         }
     }
 
     /// Retunes the strings for Tune at `cents` (see `Bank::set_tuning`).
-    pub fn set_tune_cents(&mut self, set: &SoundSet, cents: f64) {
+    pub(crate) fn set_tune_cents(&mut self, set: &SoundSet, cents: f64) {
         self.bank.set_tuning(&tuning(set, cents));
     }
 
     /// Resonance (0..1): the feed level, and the T60 scale 0.5..1.5 (1.0 at the default 0.5).
     /// 0 stops feeding and silences the bank.
-    pub fn set_level(&mut self, level: f32) {
+    pub(crate) fn set_level(&mut self, level: f32) {
         self.level = level.clamp(0.0, 1.0);
         self.bank.set_t60_scale(0.5 + self.level);
         if self.level == 0.0 {
@@ -108,93 +92,72 @@ impl Resonance {
     }
 
     /// The bank's own spread by key position, 0 (mono) to 1.
-    pub fn set_width(&mut self, width: f32) {
+    pub(crate) fn set_width(&mut self, width: f32) {
         self.bank.set_width(width);
     }
 
     /// Whether the bank takes part at all.
-    pub fn enabled(&self) -> bool {
+    pub(crate) fn enabled(&self) -> bool {
         self.level > 0.0
     }
 
-    pub fn is_asleep(&self) -> bool {
+    pub(crate) fn is_asleep(&self) -> bool {
         self.bank.is_asleep()
     }
 
     /// Back to the start-up state; Resonance stays.
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.bank.reset();
         self.held = [false; 128];
         self.caught = [false; 128];
         self.sounding = [false; 128];
         self.sostenuto = 0.0;
         self.sost_lane.clear();
-        self.soft = 0.0;
-        self.soft_lane.clear();
-        self.key_head = 0;
-        self.key_len = 0;
+        self.keys.clear();
         self.key_last = 0;
     }
 
     /// A key goes down or up at absolute `frame`.
-    pub fn push_key(&mut self, frame: u64, key: u8, down: bool) {
+    pub(crate) fn push_key(&mut self, frame: u64, key: u8, down: bool) {
         let frame = frame.max(self.key_last);
         self.key_last = frame;
-        if self.key_len == self.keys.len() {
-            self.apply_key(key, down);
-            return;
+        if let Some(e) = self.keys.push(frame, KeyEvent { key, down }) {
+            self.apply_key(e.key, e.down);
         }
-        let at = (self.key_head + self.key_len) % self.keys.len();
-        self.keys[at] = KeyEvent { frame, key, down };
-        self.key_len += 1;
     }
 
-    pub fn push_sostenuto(&mut self, frame: u64, value: f32) {
+    pub(crate) fn push_sostenuto(&mut self, frame: u64, value: f32) {
         self.sost_lane.push(frame, value);
     }
 
-    pub fn push_soft(&mut self, frame: u64, value: f32) {
-        self.soft_lane.push(frame, value);
-    }
-
     /// Makes the pedal events due before `end` visible.
-    pub fn close_until(&mut self, end: u64) {
+    pub(crate) fn close_until(&mut self, end: u64) {
         self.sost_lane.close_until(end);
-        self.soft_lane.close_until(end);
     }
 
     /// The frame of the next waiting event of this module's lanes.
-    pub fn next_event(&self) -> Option<u64> {
-        let key = (self.key_len > 0).then(|| self.keys[self.key_head].frame);
-        [
-            self.sost_lane.next_frame(),
-            self.soft_lane.next_frame(),
-            key,
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+    pub(crate) fn next_event(&self) -> Option<u64> {
+        [self.sost_lane.next_frame(), self.keys.next_frame()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Applies every event at or before `now`, key events before the sostenuto that shares a
     /// frame with them (a key struck as the pedal goes down is caught).
-    pub fn apply_due(&mut self, now: u64) {
+    pub(crate) fn apply_due(&mut self, now: u64) {
         loop {
-            let key = (self.key_len > 0).then(|| self.keys[self.key_head].frame);
+            let key = self.keys.next_frame();
             let sost = self.sost_lane.next_frame();
             if key.is_some_and(|k| k <= now && sost.is_none_or(|s| k <= s)) {
-                let e = self.keys[self.key_head];
-                self.key_head = (self.key_head + 1) % self.keys.len();
-                self.key_len -= 1;
-                self.apply_key(e.key, e.down);
+                if let Some((_, e)) = self.keys.pop() {
+                    self.apply_key(e.key, e.down);
+                }
             } else if let Some((_, v)) = self.sost_lane.pop_before(now + 1) {
                 self.apply_sostenuto(v);
             } else {
                 break;
             }
-        }
-        while let Some((_, v)) = self.soft_lane.pop_before(now + 1) {
-            self.soft = v;
         }
     }
 
@@ -215,22 +178,16 @@ impl Resonance {
         }
     }
 
-    /// The sostenuto and soft events a block up to `end` leaves after coalescing (drained).
+    /// The sostenuto events a block up to `end` leaves after coalescing (drained).
     #[cfg(test)]
-    pub(crate) fn coalesced_events(&mut self, end: u64) -> (usize, usize) {
+    pub(crate) fn coalesced_events(&mut self, end: u64) -> usize {
         self.close_until(end);
-        let drain = |lane: &mut PedalLane| std::iter::from_fn(|| lane.pop_before(u64::MAX)).count();
-        (drain(&mut self.sost_lane), drain(&mut self.soft_lane))
-    }
-
-    /// The soft pedal (0..1) as it stands at absolute `frame`, events not yet applied included.
-    pub fn soft_at(&self, frame: u64) -> f32 {
-        self.soft_lane.value_at(frame, self.soft)
+        std::iter::from_fn(|| self.sost_lane.pop_before(u64::MAX)).count()
     }
 
     /// Sets every string's damper and skip from the pedal (as applied), the held and caught
     /// keys and the voices that have begun.
-    pub fn refresh(&mut self, voices: &[Voice], pedal: f32) {
+    pub(crate) fn refresh(&mut self, voices: &[Voice], pedal: f32) {
         self.sounding = [false; 128];
         for v in voices.iter().filter(|v| v.active && v.has_begun()) {
             self.sounding[usize::from(v.key)] = true;
@@ -251,13 +208,13 @@ impl Resonance {
     }
 
     /// Whether a segment needs the bank: something sounds or the bank still rings.
-    pub fn wants_grid(&self, voices: &[Voice]) -> bool {
+    pub(crate) fn wants_grid(&self, voices: &[Voice]) -> bool {
         self.enabled() && (!self.bank.is_asleep() || voices.iter().any(|v| v.active))
     }
 
-    /// Feeds the voices' mid sum in `left`/`right` (at most `GRID` frames, voices only so far)
+    /// Feeds the voices' mid sum in `left`/`right` (at most one grid cell, voices only so far)
     /// to the bank and adds its output to them.
-    pub fn feed(&mut self, left: &mut [f32], right: &mut [f32]) {
+    pub(crate) fn feed(&mut self, left: &mut [f32], right: &mut [f32]) {
         let gain = 0.5 * FEED_GAIN * self.level;
         let n = left.len();
         for ((u, &l), &r) in self.input[..n].iter_mut().zip(&*left).zip(&*right) {

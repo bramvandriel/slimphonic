@@ -4,19 +4,31 @@
 
 use crate::ageing::{self, Ageing};
 use crate::damper::Damping;
+use crate::equal_power::correlated_gains;
+use crate::grid::GRID_LEN;
 use crate::set::SetSample;
 use crate::width::{self, Ramp};
 use biquad::{Biquad, BiquadCoeffs};
 use resampling::{cubic_interpolate, PlaybackSource};
 
-/// What makes a voice one of a blend pair: its weight against the other voice follows an
-/// equal-power law (`near` the cosine of `angle`, the far voice its sine) divided by the
-/// square root of the power the two add to when their waveforms correlate by `coherence`,
-/// held for `wait` sounding frames and then moved over `fade_frames` until the far voice has
-/// faded out and the near one stands alone.
+/// What a voice is to its note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The note's own voice (the nearer layer of a blend pair).
+    Main,
+    /// The second voice of a blend pair: it never counts as a note of its own.
+    Far,
+    /// A grand note's second voice: it belongs to its note (same key and age) but never counts
+    /// as one.
+    Unison,
+}
+
+/// What makes a voice one of a blend pair: its weight against the other voice follows the
+/// correlated equal-power law (`equal_power`; the near voice the cosine of `angle`, the far
+/// voice its sine, `coherence` the correlation), held for `wait` sounding frames and then
+/// moved over `fade_frames` until the far voice has faded out and the near one stands alone.
 #[derive(Clone, Copy, Debug)]
 pub struct Pair {
-    pub far: bool,
     /// The far voice's share, as an angle in 0..=pi/4.
     pub angle: f32,
     /// The correlation of the two voices' waveforms (0: unrelated, their powers add).
@@ -29,25 +41,29 @@ pub struct Pair {
 impl Pair {
     /// This voice's weight with the far voice's share at `angle`: the two weights sum to a
     /// power of 1 over the correlation, so the note's level does not swell where the takes agree.
-    fn weight(&self, angle: f32) -> f32 {
-        let (sin, cos) = angle.sin_cos();
-        let own = if self.far { sin } else { cos };
-        own / (1.0 + 2.0 * sin * cos * self.coherence).max(0.05).sqrt()
+    fn weight(&self, angle: f32, far: bool) -> f32 {
+        let (near_weight, far_weight) = correlated_gains(angle, self.coherence);
+        if far {
+            far_weight
+        } else {
+            near_weight
+        }
     }
 }
 
-/// Frames between the fade's exact weights; between them the weight moves in a straight line
-/// (at most 3e-5 dB off the exact curve, `voice_tests`), so no `sin` or `cos` runs per sample.
-const FADE_GRID: usize = 32;
-
+/// The weights of a fade are exact on the grid's lines; between them the weight moves in a
+/// straight line (at most 3e-5 dB off the exact curve, `voice_tests`), so no `sin` or `cos`
+/// runs per sample.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Blend {
     pair: Pair,
+    /// This voice is the pair's far one.
+    far: bool,
     /// Frames of the fade rendered so far.
     done: usize,
     steady: f32,
     /// The segment of the fade the weight is moving along: from the weight at `start` to the
-    /// weight at `end` (frames of the fade, `end - start` at most `FADE_GRID`).
+    /// weight at `end` (frames of the fade, `end - start` at most one grid cell).
     from: f32,
     to: f32,
     start: usize,
@@ -55,10 +71,12 @@ pub(crate) struct Blend {
 }
 
 impl Blend {
-    pub(crate) fn new(pair: Pair) -> Self {
-        let steady = pair.weight(pair.angle);
+    pub(crate) fn new(pair: Pair, role: Role) -> Self {
+        let far = role == Role::Far;
+        let steady = pair.weight(pair.angle, far);
         Self {
             pair,
+            far,
             done: 0,
             steady,
             from: steady,
@@ -70,8 +88,10 @@ impl Blend {
 
     /// The exact weight `done` frames into the fade, with the angle moving linearly to 0.
     pub(crate) fn exact(&self, done: usize) -> f32 {
-        self.pair
-            .weight(self.pair.angle * (1.0 - done as f32 / self.pair.fade_frames as f32))
+        self.pair.weight(
+            self.pair.angle * (1.0 - done as f32 / self.pair.fade_frames as f32),
+            self.far,
+        )
     }
 
     /// The weight for the next frame; `None` once the far voice has faded out.
@@ -84,7 +104,7 @@ impl Blend {
         }
         self.done += 1;
         if self.done >= self.pair.fade_frames {
-            if self.pair.far {
+            if self.far {
                 return None;
             }
             self.steady = 1.0;
@@ -94,7 +114,7 @@ impl Blend {
         if self.done > self.end {
             self.from = self.to;
             self.start = self.end;
-            self.end = (self.end + FADE_GRID).min(self.pair.fade_frames);
+            self.end = (self.end + GRID_LEN).min(self.pair.fade_frames);
             self.to = self.exact(self.end);
         }
         let t = (self.done - self.start) as f32 / (self.end - self.start) as f32;
@@ -117,14 +137,13 @@ pub struct Start {
     /// The key's damper fall in nepers per frame (0: none) and the pedal as it stands.
     pub damper: f64,
     pub pedal: f32,
-    pub host_rate: f64,
     /// The tilt's high-frequency gain minus 1 (0: none); `high_pass` is its corner filter.
     pub tilt: f32,
     pub high_pass: BiquadCoeffs,
     pub pair: Option<Pair>,
-    /// The second voice of a grand note's unison: it reads the file's channels swapped and
-    /// follows Width's unison amount.
-    pub unison: bool,
+    /// A unison voice reads the file's channels swapped and follows Width's unison amount; a
+    /// far one carries a `pair`.
+    pub role: Role,
     /// Where a mono set's voice sits across the stereo field, -0.5..=0.5 (0: centred, no pan).
     pub pan_x: f32,
 }
@@ -144,10 +163,7 @@ pub struct Voice {
     pub active: bool,
     /// Faded out to make room for a newer note: no longer counts against the polyphony.
     pub stolen: bool,
-    /// The second voice of a blend pair: it never counts as a note of its own.
-    pub far: bool,
-    /// A unison voice belongs to its note (same key and age) but never counts as one.
-    pub unison: bool,
+    pub role: Role,
     pan_x: f32,
     pos: f64,
     step: f64,
@@ -163,13 +179,12 @@ pub struct Voice {
     fade_step: f32,
     ageing: Option<Ageing>,
     damping: Damping,
-    host_rate: f64,
     /// The decay times the damper factor of the last frame, for choosing what to steal.
     env: f32,
 }
 
 impl Voice {
-    pub fn idle() -> Self {
+    pub(crate) fn idle() -> Self {
         Self {
             key: 0,
             root: 0,
@@ -178,8 +193,7 @@ impl Voice {
             age: 0,
             active: false,
             stolen: false,
-            far: false,
-            unison: false,
+            role: Role::Main,
             pan_x: 0.0,
             pos: 0.0,
             step: 0.0,
@@ -194,21 +208,19 @@ impl Voice {
             fade_step: 0.0,
             ageing: None,
             damping: Damping::new(0.0, 0.0),
-            host_rate: 48_000.0,
             env: 1.0,
         }
     }
 
     /// Starts the voice (see `Start`).
-    pub fn start(&mut self, s: Start) {
+    pub(crate) fn start(&mut self, s: Start) {
         self.pos = s.pos;
         self.step = s.step;
         self.start_in = s.start_in;
         self.tilt = s.tilt;
         self.high_pass = [Biquad::new(s.high_pass); 2];
-        self.blend = s.pair.map(Blend::new);
-        self.far = s.pair.is_some_and(|p| p.far);
-        self.unison = s.unison;
+        self.blend = s.pair.map(|p| Blend::new(p, s.role));
+        self.role = s.role;
         self.pan_x = s.pan_x;
         self.release_in = None;
         self.releasing = false;
@@ -217,20 +229,24 @@ impl Voice {
         self.fade_step = 0.0;
         self.ageing = s.ageing.map(Ageing::new);
         self.damping = Damping::new(s.damper, s.pedal);
-        self.host_rate = s.host_rate;
         self.env = 1.0;
         self.active = true;
         self.stolen = false;
     }
 
+    /// The role of a voice that counts against a limit: active and not stolen.
+    pub(crate) fn counted_role(&self) -> Option<Role> {
+        (self.active && !self.stolen).then_some(self.role)
+    }
+
     /// Whether the note's first frame has been rendered (a note given a later frame has not).
-    pub fn has_begun(&self) -> bool {
+    pub(crate) fn has_begun(&self) -> bool {
         self.start_in == 0
     }
 
     /// Fades the voice out over `frames` from `frame` of the next block (an earlier fade
     /// already pending wins).
-    pub fn fade_out(&mut self, frame: usize, frames: usize) {
+    pub(crate) fn fade_out(&mut self, frame: usize, frames: usize) {
         if !self.releasing {
             if self.release_in.is_none() {
                 self.fade_step = 1.0 / frames.max(1) as f32;
@@ -240,25 +256,25 @@ impl Voice {
     }
 
     /// The key comes up at `frame` of the next block: the damper takes over.
-    pub fn note_off(&mut self, frame: usize) {
+    pub(crate) fn note_off(&mut self, frame: usize) {
         self.off_in = Some(self.off_in.map_or(frame, |r| r.min(frame)));
     }
 
     /// The pedal now stands at `pedal`; a released voice re-derives its fall.
-    pub fn set_pedal(&mut self, pedal: f32) {
+    pub(crate) fn set_pedal(&mut self, pedal: f32, host_rate: f64) {
         let natural = self.ageing.as_ref().map_or(0.0, Ageing::natural_rate);
-        self.damping.set_pedal(pedal, natural, self.host_rate);
+        self.damping.set_pedal(pedal, natural, host_rate);
     }
 
     /// How loud it sounds now, for choosing what to steal.
-    pub fn level(&self) -> f32 {
+    pub(crate) fn level(&self) -> f32 {
         self.gain * self.fade * self.env
     }
 
     /// The per-channel factor Width puts on this voice: the unison's amount, a mono set's pan
     /// by key position, or none (1) for a main voice of a stereo set.
     fn width_gains(&self, w: f32) -> (f32, f32) {
-        if self.unison {
+        if self.role == Role::Unison {
             let a = width::unison_amount(w);
             (a, a)
         } else {
@@ -268,19 +284,21 @@ impl Voice {
 
     /// Adds the voice's next `left.len()` frames to the two buffers; `widths` is Width across
     /// the smoothing cell they fall in, which the voice's gains follow linearly.
-    pub fn render(
+    pub(crate) fn render(
         &mut self,
         sample: &SetSample,
         left: &mut [f32],
         right: &mut [f32],
         widths: Ramp,
+        host_rate: f64,
     ) {
         let n = left.len();
         let mono = sample.audio.channels == 1;
-        let swap = usize::from(self.unison && !mono);
+        let unison = self.role == Role::Unison;
+        let swap = usize::from(unison && !mono);
         let source_left = sample.source(swap);
         let source_right = sample.source(if mono { 0 } else { 1 - swap });
-        let shaped = self.unison || self.pan_x != 0.0;
+        let shaped = unison || self.pan_x != 0.0;
         let (from, to) = (self.width_gains(widths.from), self.width_gains(widths.to));
         let len = source_left.len() as i64;
         let first = self.start_in.min(n);
@@ -290,7 +308,7 @@ impl Voice {
         for i in first..n {
             if !self.damping.is_released() && i >= off_at {
                 let natural = self.ageing.as_ref().map_or(0.0, Ageing::natural_rate);
-                self.damping.release(natural, self.host_rate);
+                self.damping.release(natural, host_rate);
             }
             if !self.releasing && i >= release_at {
                 self.releasing = true;

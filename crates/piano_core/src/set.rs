@@ -1,6 +1,7 @@
 //! A sound set loaded from its folder: the manifest, every distinct file decoded once on a few
 //! threads, held as 16-bit (dithered from the decoder's float) with each loop cross-faded.
 
+use crate::equal_power::correlated_gains;
 use crate::manifest::{Decay, Layer, LoopPoints, Manifest, NoiseSample};
 use crate::source::LoopedI16;
 use dither::TpdfDither;
@@ -360,8 +361,7 @@ pub(crate) fn cross_fade_loop(samples: &mut [f32], channels: usize, l: &LoopPoin
     let rho = (1.0 - l.seam_mismatch * l.seam_mismatch / 2.0).clamp(0.0, 1.0);
     for k in 0..fade {
         let angle = (k + 1) as f32 / fade as f32 * std::f32::consts::FRAC_PI_2;
-        let norm = 1.0 / (1.0 + rho * (2.0 * angle).sin()).sqrt();
-        let (out_gain, in_gain) = (angle.cos() * norm, angle.sin() * norm);
+        let (out_gain, in_gain) = correlated_gains(angle, rho);
         for c in 0..channels {
             let faded = (end - fade + k) * channels + c;
             let before = (start - fade + k) * channels + c;

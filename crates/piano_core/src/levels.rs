@@ -25,7 +25,7 @@ fn level(sample: &SetSample, pre_roll: usize, rate: u32) -> f64 {
 }
 
 /// The linear trim of every sample, root-major, one per layer.
-pub fn layer_trims(set: &SoundSet) -> Box<[f32]> {
+pub(crate) fn layer_trims(set: &SoundSet) -> Box<[f32]> {
     let top = set.layers.len() - 1;
     let pre_roll = set.pre_roll_frames as usize;
     set.roots

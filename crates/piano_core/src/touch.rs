@@ -39,7 +39,7 @@ fn anchored(anchors: &[f64; 3], touch: f64) -> f64 {
 
 /// The linear gain of a note struck at `velocity` (MIDI scale, 1..=127, fractions allowed;
 /// outside it is clamped) at `touch` (0..1): 1 at 127.
-pub fn level(velocity: f64, touch: f64) -> f32 {
+pub(crate) fn level(velocity: f64, touch: f64) -> f32 {
     let v = velocity.clamp(1.0, 127.0) / 127.0;
     let floor = db_to_gain_f64(anchored(&FLOOR_DB, touch));
     (floor + (1.0 - floor) * v.powf(anchored(&EXPONENT, touch))) as f32

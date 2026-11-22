@@ -8,6 +8,9 @@ mod ageing;
 mod brightness;
 mod damper;
 mod engine;
+mod equal_power;
+mod frame_queue;
+mod grid;
 mod keymap;
 mod levels;
 pub mod manifest;
@@ -16,6 +19,7 @@ mod noise;
 mod resonance;
 mod set;
 mod source;
+mod tally;
 mod touch;
 mod unison;
 mod variation;
@@ -44,7 +48,13 @@ mod e7_listen_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
+mod equal_power_tests;
+#[cfg(test)]
+mod frame_queue_tests;
+#[cfg(test)]
 mod golden_tests;
+#[cfg(test)]
+mod keymap_tests;
 #[cfg(test)]
 mod listen_tests;
 #[cfg(test)]

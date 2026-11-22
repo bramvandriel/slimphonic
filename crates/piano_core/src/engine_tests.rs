@@ -269,3 +269,86 @@ fn the_engine_is_silent_only_when_no_voice_noise_or_ring_remains() {
     render(&mut engine, 2 * RATE as usize);
     assert!(engine.is_silent());
 }
+
+/// Nanoseconds per `note_on` with 64 notes sounding (the polyphony: each new note also
+/// steals). Run it twice, old build and new, in a quiet moment:
+/// `cargo test --release note_on_cost -- --ignored --nocapture` and note `powerprofilesctl get`.
+#[test]
+#[ignore]
+fn bench_note_on_cost_at_64_sounding_notes() {
+    let tones = ToneSet::new(RATE, 2, 4, 2);
+    let mut engine = engine_of(&tones, 64);
+    for key in 30..94u8 {
+        engine.note_on(key, 90.0, 0);
+    }
+    render(&mut engine, 256);
+    let mut runs = Vec::new();
+    for _ in 0..5 {
+        let mut total = std::time::Duration::ZERO;
+        let rounds = 2_000;
+        for i in 0..rounds {
+            let key = 30 + (i % 64) as u8;
+            let start = std::time::Instant::now();
+            engine.note_on(key, 40.0 + (i % 80) as f64, 0);
+            total += start.elapsed();
+            render(&mut engine, 64);
+        }
+        runs.push(total.as_nanos() as f64 / f64::from(rounds));
+    }
+    println!("note_on at 64 sounding notes, ns per call over 5 runs: {runs:.0?}");
+}
+
+#[test]
+fn the_running_counts_agree_with_the_voices_through_steals_pairs_unisons_and_ends() {
+    let mut tones = ToneSet::new(RATE, 2, 4, 2);
+    tones.layer_amps = vec![1.0, 0.8];
+    let set = tones.load(|m| {
+        for (r, root) in m.roots.iter_mut().enumerate() {
+            root.midi = 36 + 3 * r as u8;
+        }
+    });
+    let mut engine = Engine::new(
+        set,
+        Caps {
+            polyphony: 6,
+            ..Caps::default()
+        },
+        f64::from(RATE),
+    );
+    engine.set_width(1.3);
+    for step in 0..60u64 {
+        let key = 34 + (step * 7 % 14) as u8;
+        // Velocities between the layers' centres make pairs; a re-struck key fades its older note.
+        engine.note_on(key, 20.0 + (step * 13 % 100) as f64, (step % 5) as usize);
+        if step % 4 == 0 {
+            engine.note_off(key, 64.0, 10);
+        }
+        assert!(engine.tally_is_right(), "after note_on {step}");
+        render(&mut engine, 700);
+        assert!(engine.tally_is_right(), "after render {step}");
+    }
+    assert!(engine.active_voices() <= 6);
+    assert!(engine.blend_pairs() > 0 || engine.unison_voices() > 0);
+    engine.reset();
+    assert!(engine.tally_is_right() && engine.active_voices() == 0);
+}
+
+#[test]
+fn a_note_event_sees_the_newest_pedal_value_even_inside_one_coalescing_window() {
+    let mut engine = engine_of(&ToneSet::new(RATE, 2, 1, 2), 8);
+    engine.note_on(40, 100.0, 0);
+    render(&mut engine, 100);
+    // Down at frame 0, up again 3 frames later: the lane folds the second into the first's
+    // window, but a strike at frame 5 meets the pedal up, so it fades the older note.
+    engine.set_pedal(1.0, 0);
+    engine.set_pedal(0.0, 3);
+    engine.note_on(40, 100.0, 5);
+    assert_eq!(engine.notes_of(40), 1);
+    // With the pedal left down both notes ring.
+    let mut down = engine_of(&ToneSet::new(RATE, 2, 1, 2), 8);
+    down.note_on(40, 100.0, 0);
+    render(&mut down, 100);
+    down.set_pedal(1.0, 0);
+    down.note_on(40, 100.0, 5);
+    assert_eq!(down.notes_of(40), 2);
+}

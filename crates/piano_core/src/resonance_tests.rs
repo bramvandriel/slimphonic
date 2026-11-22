@@ -308,18 +308,15 @@ fn a_soft_pedal_released_before_a_note_leaves_it_bit_exact() {
 }
 
 #[test]
-fn two_hundred_fifty_six_sostenuto_and_soft_events_in_one_block_are_coalesced_like_the_pedal() {
+fn two_hundred_fifty_six_sostenuto_events_in_one_block_are_coalesced_like_the_pedal() {
     let set = harmonic(true, 1.0);
     let mut e = engine(&set, 0.5);
     for i in 0..256usize {
         e.set_sostenuto(i as f64 / 255.0, i);
         e.set_soft(i as f64 / 255.0, i);
     }
-    let (sost, soft) = e.resonance.coalesced_events(256);
-    assert!(
-        (7..=8).contains(&sost) && (7..=8).contains(&soft),
-        "{sost} {soft}"
-    );
+    let sost = e.resonance.coalesced_events(256);
+    assert!((7..=8).contains(&sost), "{sost}");
 }
 
 #[test]

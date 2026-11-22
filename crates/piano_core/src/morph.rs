@@ -55,7 +55,7 @@ pub struct Plan {
 
 impl Plan {
     /// The nearer voice alone, as it plays when no pair does.
-    pub fn alone(self) -> Part {
+    pub(crate) fn alone(self) -> Part {
         Part {
             weight: 1.0,
             ..self.near
@@ -65,7 +65,7 @@ impl Plan {
 
 /// The layer coordinate of `velocity` (MIDI scale, clamped to 1..=127) among `centres`
 /// (ascending), shifted by `tone` (-1..=1) by `TONE_SHIFT` of the layer range.
-pub fn position(centres: &[u8], velocity: f64, tone: f64) -> f64 {
+pub(crate) fn position(centres: &[u8], velocity: f64, tone: f64) -> f64 {
     let n = centres.len();
     if n < 2 {
         return 0.0;
@@ -80,7 +80,7 @@ pub fn position(centres: &[u8], velocity: f64, tone: f64) -> f64 {
 
 /// The note's voices for layer coordinate `x`; `gaps` is the root's tilt in dB that takes each
 /// layer to the next (`layers - 1` of them).
-pub fn plan(x: f64, gaps: &[f32]) -> Plan {
+pub(crate) fn plan(x: f64, gaps: &[f32]) -> Plan {
     let layers = gaps.len() + 1;
     let top = gaps.len() as f64;
     // The gap the note sits in (the outermost one beyond the centres) sets the tilt's slope.
