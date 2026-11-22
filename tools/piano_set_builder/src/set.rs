@@ -8,7 +8,10 @@ use crate::loops::{find_loop, flatten};
 use crate::mda;
 use crate::measure::{fit_decay, normalise_peak, root_cents, Cents};
 use crate::noises;
-use crate::select::{choose_layers, layer_ranges, read_level_factors, scan_source, SourceNote};
+use crate::select::{
+    choose_layers, layer_ranges, read_level_factors, scan_named, scan_source, SourceNote,
+    VelocityRange,
+};
 use crate::tail::{splice_tail, tail_db, TAIL_EXCESS_DB};
 use piano_core::balance::write_balanced;
 use piano_core::manifest::{Layer, Manifest, Root, Sample, SetKind, VERSION};
@@ -26,6 +29,30 @@ pub(crate) enum Kind {
     Sfz,
     /// The mda ePiano header: one sample array and a keygroup table.
     Mda,
+    /// Note files named by a pattern, the velocity ranges and the noise files given as data
+    /// (no SFZ): the upright sources.
+    Named,
+}
+
+/// A `Kind::Named` source's naming and layers.
+#[derive(Deserialize)]
+pub(crate) struct Named {
+    /// The note files' names, with `{layer}` and `{note}` (see `select::parse_named_file`).
+    pattern: String,
+    /// Octaves the source's note numbering runs above the standard one (C4 = MIDI 60).
+    #[serde(default)]
+    octave_offset: i32,
+    /// The velocity range of each source layer, softest first.
+    velocity_ranges: Vec<(u8, u8)>,
+    noises: Option<NamedNoises>,
+}
+
+/// Where a `Kind::Named` source keeps its noise files, relative to the source folder.
+#[derive(Deserialize)]
+struct NamedNoises {
+    release: String,
+    pedal_down_dir: String,
+    pedal_up_dir: String,
 }
 
 #[derive(Deserialize)]
@@ -35,6 +62,8 @@ pub(crate) struct SourceEntry {
     pub(crate) kind: Kind,
     /// The keygroup table of a `Kind::Mda` source.
     pub(crate) mda: Option<mda::Table>,
+    /// The naming of a `Kind::Named` source.
+    named: Option<Named>,
     dir: String,
     /// Where the note files sit inside the source folder, when not in the folder itself.
     notes_dir: Option<String>,
@@ -53,6 +82,8 @@ struct Identity {
     name: String,
     kind: Kind,
     mda: Option<mda::Table>,
+    named: Option<Named>,
+    source: std::path::PathBuf,
     notes_dir: std::path::PathBuf,
     sample_rate: Option<u32>,
     sfz: Option<std::path::PathBuf>,
@@ -77,6 +108,8 @@ fn identify(source: &std::path::Path) -> Result<Identity, String> {
             name: e.id,
             kind: e.kind,
             mda: e.mda,
+            named: e.named,
+            source: source.to_path_buf(),
             notes_dir: e.notes_dir.map_or(source.to_path_buf(), |d| source.join(d)),
             sample_rate: e.sample_rate,
             sfz: e.sfz.map(|f| source.join(f)),
@@ -132,7 +165,47 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
             if args.borrow_noises.is_some() {
                 return Err("--borrow-noises: a sampled source brings its own noises".into());
             }
-            build_sfz(args, id)
+            let notes = scan_source(&id.notes_dir)?;
+            let sfz = id
+                .sfz
+                .as_deref()
+                .ok_or("sources.json: a sampled source needs `sfz`")?;
+            let ranges = layer_ranges(sfz, &notes)?;
+            let regions = noises::read_regions(sfz)?;
+            let from = sfz.display().to_string();
+            build_notes(args, &id, notes, ranges, &id.notes_dir, &regions, &from)
+        }
+        Kind::Named => {
+            if args.borrow_noises.is_some() {
+                return Err("--borrow-noises: a sampled source brings its own noises".into());
+            }
+            let named = id
+                .named
+                .as_ref()
+                .ok_or("sources.json: a named source needs `named`")?;
+            let notes = scan_named(&id.notes_dir, &named.pattern, named.octave_offset)?;
+            let ranges = named
+                .velocity_ranges
+                .iter()
+                .enumerate()
+                .map(|(i, &(lo, hi))| VelocityRange {
+                    layer: i as u32,
+                    lo,
+                    hi,
+                })
+                .collect();
+            let regions = match &named.noises {
+                Some(n) => noises::regions_from_files(
+                    &id.source,
+                    &n.release,
+                    named.octave_offset,
+                    &n.pedal_down_dir,
+                    &n.pedal_up_dir,
+                )?,
+                None => Default::default(),
+            };
+            let from = "the source's noise files";
+            build_notes(args, &id, notes, ranges, &id.source, &regions, from)
         }
         Kind::Mda => {
             let table = id
@@ -185,14 +258,18 @@ fn splice_noisy_tail(
     Ok(())
 }
 
-fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), String> {
+/// Builds a sampled set from its note files, the velocity range of each source layer and the
+/// noise regions (their files lie under `noise_base`; `noise_from` names them for an error).
+fn build_notes(
+    args: &Args,
+    id: &Identity,
+    notes: Vec<SourceNote>,
+    ranges: Vec<VelocityRange>,
+    noise_base: &std::path::Path,
+    regions: &noises::Regions,
+    noise_from: &str,
+) -> Result<(Manifest, Vec<String>), String> {
     let target_rate = id.sample_rate;
-    let notes = scan_source(&id.notes_dir)?;
-    let sfz = id
-        .sfz
-        .as_deref()
-        .ok_or("sources.json: a sampled source needs `sfz`")?;
-    let ranges = layer_ranges(sfz, &notes)?;
     let factors = id
         .level_factors
         .as_deref()
@@ -200,14 +277,18 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
         .transpose()?;
     let mut log: Vec<String> = Vec::new();
 
-    let mut layers: Vec<Layer> = choose_layers(&ranges, args.layers())?
-        .into_iter()
-        .map(|c| Layer {
-            source_layer: ranges[c].layer,
-            level_db: 0.0,
-            velocity_centre: ranges[c].centre(),
-        })
-        .collect();
+    let mut layers: Vec<Layer> = choose_layers(
+        &ranges,
+        args.layers
+            .unwrap_or_else(|| args.layers().min(ranges.len())),
+    )?
+    .into_iter()
+    .map(|c| Layer {
+        source_layer: ranges[c].layer,
+        level_db: 0.0,
+        velocity_centre: ranges[c].centre(),
+    })
+    .collect();
     // Each kept layer's true level: the mean over its roots of the 0-200 ms level, less the
     // author's equalising gain where the source has one.
     let mut level_sums = vec![(0.0f32, 0u32); layers.len()];
@@ -215,10 +296,13 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
     std::fs::create_dir_all(&args.out).map_err(|e| format!("{}: {e}", args.out.display()))?;
     let mut format: Option<(u32, u16)> = None;
     let mut roots: Vec<Root> = Vec::new();
-    for midi in notes
+    let all_keys: std::collections::BTreeSet<u8> = notes.iter().map(|n| n.midi).collect();
+    let lowest = all_keys.first().copied().unwrap_or(0);
+    let step = args.root_step.map_or(1, usize::from);
+    for midi in all_keys
         .iter()
-        .map(|n| n.midi)
-        .collect::<std::collections::BTreeSet<_>>()
+        .copied()
+        .filter(|m| usize::from(m - lowest) % step == 0)
     {
         let mut samples = Vec::new();
         let (mut readings, mut stored) = (Vec::new(), Vec::new());
@@ -316,8 +400,9 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
     let (sample_rate, channels) = format.ok_or("the source holds no notes")?;
     let keys: Vec<u8> = roots.iter().map(|r| r.midi).collect();
     let noises = match noises::build(
-        sfz,
-        &id.notes_dir,
+        regions,
+        noise_from,
+        noise_base,
         &keys,
         &args.out,
         args.codec,
@@ -334,7 +419,7 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
     };
     let mut manifest = Manifest {
         version: VERSION,
-        name: id.name,
+        name: id.name.clone(),
         kind: SetKind::Grand,
         sample_rate,
         channels,

@@ -129,6 +129,49 @@ pub fn cut_noise(mono: &[f32], rate: u32) -> Result<Vec<f32>, String> {
     Ok(out)
 }
 
+/// The noise files of a source with no SFZ, found by name: `release` is a path pattern relative
+/// to `base` (`Releases/rel_{note}.wav`, as `select::parse_named_file` reads it), the pedal
+/// takes every audio file of a folder. Each plays at the level it was recorded at.
+pub fn regions_from_files(
+    base: &Path,
+    release: &str,
+    octave_offset: i32,
+    pedal_down_dir: &str,
+    pedal_up_dir: &str,
+) -> Result<Regions, String> {
+    let (dir, pattern) = release.rsplit_once('/').unwrap_or((".", release));
+    let listing = |dir: &str| -> Result<Vec<String>, String> {
+        let at = base.join(dir);
+        let mut names: Vec<String> = std::fs::read_dir(&at)
+            .map_err(|e| format!("noise folder {}: {e}", at.display()))?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| audio_decode::has_audio_extension(Path::new(n)))
+            .collect();
+        names.sort();
+        Ok(names)
+    };
+    let region = |dir: &str, name: String| Region {
+        file: format!("{dir}/{name}"),
+        db: 0.0,
+    };
+    let mut out = Regions::default();
+    for name in listing(dir)? {
+        if let Some((key, None)) = crate::select::parse_named_file(pattern, octave_offset, &name) {
+            out.release.push((key, region(dir, name)));
+        }
+    }
+    out.release.sort_by_key(|(key, _)| *key);
+    out.pedal_down = listing(pedal_down_dir)?
+        .into_iter()
+        .map(|n| region(pedal_down_dir, n))
+        .collect();
+    out.pedal_up = listing(pedal_up_dir)?
+        .into_iter()
+        .map(|n| region(pedal_up_dir, n))
+        .collect();
+    Ok(out)
+}
+
 /// What building the noises from a source gave.
 pub struct Built {
     pub noises: Noises,
@@ -167,18 +210,19 @@ fn write_one(
     })
 }
 
-/// Builds the set's noises into `out` from the SFZ's noise regions: a release noise for each of
+/// Builds the set's noises into `out` from the source's noise regions (`from` names where they
+/// were read, for an error): a release noise for each of
 /// `keys` (an error naming the key where the SFZ has none) and the pedal takes as they are.
 /// `None` where the SFZ has no noise region at all.
 pub fn build(
-    sfz_path: &Path,
+    regions: &Regions,
+    from: &str,
     notes_dir: &Path,
     keys: &[u8],
     out: &Path,
     codec: Codec,
     rate: u32,
 ) -> Result<Option<Built>, String> {
-    let regions = read_regions(sfz_path)?;
     if regions.release.is_empty() && regions.pedal_down.is_empty() && regions.pedal_up.is_empty() {
         return Ok(None);
     }
@@ -189,10 +233,7 @@ pub fn build(
             .release
             .iter()
             .find(|(k, _)| *k == key)
-            .ok_or(format!(
-                "SFZ {}: no release noise for key {key}",
-                sfz_path.display()
-            ))?;
+            .ok_or(format!("{from}: no release noise for key {key}"))?;
         let sample = write_one(
             region,
             notes_dir,

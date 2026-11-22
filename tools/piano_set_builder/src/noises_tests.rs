@@ -1,5 +1,5 @@
 use crate::encode::Codec;
-use crate::noises::{borrow, build, cut_noise, read_regions, Region};
+use crate::noises::{borrow, build, cut_noise, read_regions, regions_from_files, Region};
 use piano_core::manifest::{Manifest, NoiseSample, Noises, ReleaseNoise, SetKind, VERSION};
 use test_tmp::TestDir;
 
@@ -148,9 +148,17 @@ fn built_noises_are_mono_files_with_the_sfz_level_in_the_gain() {
     let (notes, sfz) = source(&dir);
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
-    let built = build(&sfz, &notes, &[21, 24], &out, Codec::Wav, RATE)
-        .unwrap()
-        .unwrap();
+    let built = build(
+        &read_regions(&sfz).unwrap(),
+        "sfz",
+        &notes,
+        &[21, 24],
+        &out,
+        Codec::Wav,
+        RATE,
+    )
+    .unwrap()
+    .unwrap();
     let n = &built.noises;
     assert_eq!(n.sample_rate, RATE);
     assert_eq!(
@@ -193,9 +201,17 @@ fn a_key_with_no_release_region_fails_naming_the_key() {
     let (notes, sfz) = source(&dir);
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
-    let err = build(&sfz, &notes, &[21, 27], &out, Codec::Wav, RATE)
-        .err()
-        .unwrap();
+    let err = build(
+        &read_regions(&sfz).unwrap(),
+        "sfz",
+        &notes,
+        &[21, 27],
+        &out,
+        Codec::Wav,
+        RATE,
+    )
+    .err()
+    .unwrap();
     assert!(err.contains("key 27"), "{err}");
 }
 
@@ -206,9 +222,17 @@ fn an_sfz_without_noise_regions_builds_none() {
     let plain = sfz(&dir, "<region> sample=021_A0v01.wav lokey=21 hikey=21\n");
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
-    assert!(build(&plain, &notes, &[21], &out, Codec::Wav, RATE)
-        .unwrap()
-        .is_none());
+    assert!(build(
+        &read_regions(&plain).unwrap(),
+        "sfz",
+        &notes,
+        &[21],
+        &out,
+        Codec::Wav,
+        RATE
+    )
+    .unwrap()
+    .is_none());
 }
 
 pub(crate) fn grand_with_noises(dir: &TestDir) -> std::path::PathBuf {
@@ -290,4 +314,43 @@ fn borrowing_from_a_set_without_noises_fails_naming_the_folder() {
     m.write(&from.join("manifest.json")).unwrap();
     let err = borrow(&from, &dir.join("out"), -6.0).unwrap_err();
     assert!(err.contains("grand") && err.contains("no noises"), "{err}");
+}
+
+#[test]
+fn noise_files_found_by_name_give_a_release_per_key_and_the_pedal_takes() {
+    let dir = TestDir::new("piano_noises_named");
+    for (folder, name) in [
+        ("Rel", "r_A-1.wav"),
+        ("Rel", "r_C#0.wav"),
+        ("Rel", "readme.txt"),
+        ("On", "d1.wav"),
+        ("On", "d0.wav"),
+        ("Off", "u0.wav"),
+    ] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        std::fs::write(dir.join(folder).join(name), b"x").unwrap();
+    }
+    let found = regions_from_files(&dir.join("."), "Rel/r_{note}.wav", 1, "On", "Off").unwrap();
+    assert_eq!(
+        found.release,
+        vec![
+            (
+                21,
+                Region {
+                    file: "Rel/r_A-1.wav".into(),
+                    db: 0.0
+                }
+            ),
+            (
+                25,
+                Region {
+                    file: "Rel/r_C#0.wav".into(),
+                    db: 0.0
+                }
+            ),
+        ]
+    );
+    let files = |v: &[Region]| v.iter().map(|r| r.file.clone()).collect::<Vec<_>>();
+    assert_eq!(files(&found.pedal_down), vec!["On/d0.wav", "On/d1.wav"]);
+    assert_eq!(files(&found.pedal_up), vec!["Off/u0.wav"]);
 }

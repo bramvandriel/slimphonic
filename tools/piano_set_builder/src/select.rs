@@ -31,14 +31,87 @@ pub fn parse_note_file(file_name: &str) -> Option<(u8, u32)> {
         .zip(layer.checked_sub(1))
 }
 
+/// How a note file's name is read: a pattern of literal text with `{layer}` (1-based digits)
+/// and `{note}` (`A0`, `C#3`, `As0`, `A-1`: letter, `#` or `s` for a sharp, octave) placeholders.
+/// `octave_offset` is how many octaves the source's numbering runs above the standard one
+/// where C4 is MIDI 60. Returns the key, and the 0-based layer when the pattern has `{layer}`.
+pub fn parse_named_file(
+    pattern: &str,
+    octave_offset: i32,
+    file_name: &str,
+) -> Option<(u8, Option<u32>)> {
+    let (mut rest, mut pat, mut midi, mut layer) = (file_name, pattern, None, None);
+    while !pat.is_empty() {
+        if let Some(after) = pat.strip_prefix("{layer}") {
+            let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+            layer = Some(rest[..n].parse::<u32>().ok()?.checked_sub(1)?);
+            (rest, pat) = (&rest[n..], after);
+        } else if let Some(after) = pat.strip_prefix("{note}") {
+            let (key, n) = parse_note_name(rest, octave_offset)?;
+            midi = Some(key);
+            (rest, pat) = (&rest[n..], after);
+        } else {
+            let end = pat.find('{').unwrap_or(pat.len());
+            rest = rest.strip_prefix(&pat[..end])?;
+            pat = &pat[end..];
+        }
+    }
+    rest.is_empty().then_some(())?;
+    Some((midi?, layer))
+}
+
+/// The key a leading note name stands for and the bytes it took.
+fn parse_note_name(text: &str, octave_offset: i32) -> Option<(u8, usize)> {
+    let bytes = text.as_bytes();
+    let pitch_class = match *bytes.first()? {
+        b'C' => 0,
+        b'D' => 2,
+        b'E' => 4,
+        b'F' => 5,
+        b'G' => 7,
+        b'A' => 9,
+        b'B' => 11,
+        _ => return None,
+    };
+    let sharp = usize::from(matches!(bytes.get(1), Some(b'#' | b's')));
+    let start = 1 + sharp;
+    let negative = usize::from(bytes.get(start) == Some(&b'-'));
+    let digits = bytes[start + negative..]
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    let end = start + negative + digits;
+    let octave: i32 = text[start..end].parse().ok()?;
+    let key = 12 * (octave + 1 + octave_offset) + pitch_class + sharp as i32;
+    u8::try_from(key).ok().filter(|k| *k < 128).zip(Some(end))
+}
+
 /// Every note file in `dir`, by root then layer. The folder is only read.
 pub fn scan_source(dir: &Path) -> Result<Vec<SourceNote>, String> {
+    scan_with(dir, parse_note_file)
+}
+
+/// Every file in `dir` the pattern reads as a note, by root then layer.
+pub fn scan_named(
+    dir: &Path,
+    pattern: &str,
+    octave_offset: i32,
+) -> Result<Vec<SourceNote>, String> {
+    scan_with(dir, |name| {
+        parse_named_file(pattern, octave_offset, name).and_then(|(m, l)| Some((m, l?)))
+    })
+}
+
+fn scan_with(
+    dir: &Path,
+    parse: impl Fn(&str) -> Option<(u8, u32)>,
+) -> Result<Vec<SourceNote>, String> {
     let entries =
         std::fs::read_dir(dir).map_err(|e| format!("source folder {}: {e}", dir.display()))?;
     let mut notes: Vec<SourceNote> = entries
         .filter_map(Result::ok)
         .filter_map(|e| {
-            let (midi, layer) = parse_note_file(e.file_name().to_str()?)?;
+            let (midi, layer) = parse(e.file_name().to_str()?)?;
             Some(SourceNote {
                 midi,
                 layer,

@@ -194,3 +194,53 @@ fn scanning_lists_the_notes_and_skips_the_other_files() {
     let keys: Vec<(u8, u32)> = notes.iter().map(|n| (n.midi, n.layer)).collect();
     assert_eq!(keys, vec![(21, 0), (21, 1), (24, 0)]);
 }
+
+#[test]
+fn a_name_pattern_reads_the_key_and_layer_of_the_meta_piano_files() {
+    let p = "INSPiano_Vel{layer}_{note}_01.wav";
+    assert_eq!(
+        parse_named_file(p, 0, "INSPiano_Vel01_A0_01.wav"),
+        Some((21, Some(0)))
+    );
+    assert_eq!(
+        parse_named_file(p, 0, "INSPiano_Vel04_As0_01.wav"),
+        Some((22, Some(3)))
+    );
+    assert_eq!(
+        parse_named_file(p, 0, "INSPiano_Vel02_C4_01.wav"),
+        Some((60, Some(1)))
+    );
+    assert_eq!(
+        parse_named_file(p, 0, "INSPiano_Vel01_C8_01.wav"),
+        Some((108, Some(0)))
+    );
+    assert_eq!(
+        parse_named_file(p, 0, "INSPiano_Vel00_C4_01.wav"),
+        None,
+        "layers count from 1"
+    );
+    assert_eq!(parse_named_file(p, 0, "INSPiano_Vel01_C4_02.wav"), None);
+    assert_eq!(parse_named_file(p, 0, "SHA256SUMS"), None);
+}
+
+#[test]
+fn a_name_pattern_with_an_octave_offset_reads_the_knight_files() {
+    let p = "Player_vl{layer}_rr1_{note}.wav";
+    assert_eq!(
+        parse_named_file(p, 1, "Player_vl1_rr1_A-1.wav"),
+        Some((21, Some(0)))
+    );
+    assert_eq!(
+        parse_named_file(p, 1, "Player_vl2_rr1_C#0.wav"),
+        Some((25, Some(1)))
+    );
+    assert_eq!(
+        parse_named_file(p, 1, "Player_vl1_rr1_C7.wav"),
+        Some((108, Some(0)))
+    );
+    assert_eq!(
+        parse_named_file("Player_rel_rr1_{note}.wav", 1, "Player_rel_rr1_B6.wav"),
+        Some((107, None))
+    );
+    assert_eq!(parse_named_file(p, 1, "Player_vl1_rr1_H2.wav"), None);
+}

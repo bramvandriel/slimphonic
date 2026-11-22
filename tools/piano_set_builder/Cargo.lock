@@ -258,7 +258,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "string_resonance",
- "warmth",
+ "waveshaping",
  "xorshift",
 ]
 
@@ -670,13 +670,6 @@ dependencies = [
  "ogg_next_sys",
  "thiserror",
  "tinyvec",
-]
-
-[[package]]
-name = "warmth"
-version = "0.1.0"
-dependencies = [
- "waveshaping",
 ]
 
 [[package]]

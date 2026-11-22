@@ -83,5 +83,46 @@
         {"pos": 414487, "end": 422408, "loop_len": 2169}
       ]
     }
+  },
+  {
+    "id": "upright-meta",
+    "kind": "named",
+    "dir": "MetaPiano",
+    "notes_dir": "wav",
+    "sample_rate": 48000,
+    "named": {
+      "pattern": "INSPiano_Vel{layer}_{note}_01.wav",
+      "velocity_ranges": [[1, 31], [32, 63], [64, 95], [96, 127]]
+    },
+    "name": "Meta Piano",
+    "version": "1.0",
+    "author": "Meta Piano (INSPiano), CC0",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "not recorded",
+    "original_url": "unknown: the download page was not recorded"
+  },
+  {
+    "id": "upright-knight",
+    "kind": "named",
+    "dir": "Upright Piano, Knight",
+    "notes_dir": "Sustains",
+    "named": {
+      "pattern": "Player_vl{layer}_rr1_{note}.wav",
+      "octave_offset": 1,
+      "velocity_ranges": [[1, 63], [64, 127]],
+      "noises": {
+        "release": "Releases/Player_rel_rr1_{note}.wav",
+        "pedal_down_dir": "Pedal/On",
+        "pedal_up_dir": "Pedal/Off"
+      }
+    },
+    "name": "Upright Piano, Knight",
+    "version": "VCSL",
+    "author": "Simon Dalzell (Ivy Audio), for VSCO 2 Pro; Versilian Community Sample Library",
+    "licence": "CC0-1.0",
+    "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    "url": "https://github.com/sgossner/VCSL",
+    "original_url": "https://vis.versilstudios.com/vcsl.html"
   }
 ]

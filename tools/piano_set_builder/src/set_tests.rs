@@ -92,6 +92,7 @@ fn args(source: std::path::PathBuf, out: std::path::PathBuf, layers: usize) -> A
         layers: Some(layers),
         length: Some(Length::Short),
         codec: Codec::Wav,
+        root_step: None,
         borrow_noises: None,
         allow_in_repo: false,
     }
@@ -400,4 +401,74 @@ fn a_sampled_source_refuses_borrowed_noises() {
     a.borrow_noises = Some(dir.join("elsewhere"));
     let err = build(&a).unwrap_err();
     assert!(err.contains("--borrow-noises"), "{err}");
+}
+
+/// A synthetic Knight-style source: three whole-tone keys (A-1, B-1, C#0 in its numbering), two
+/// layers, a release file per key and two pedal files, none of it with an SFZ.
+fn knight(dir: &TestDir) -> std::path::PathBuf {
+    let src = dir.join("Upright Piano, Knight");
+    let tone = |amp: f32, freq: f32, secs: f32| -> Vec<f32> {
+        (0..(RATE as f32 * secs) as usize)
+            .flat_map(|i| {
+                let t = i as f32 / RATE as f32;
+                let v = if i < 800 {
+                    0.0
+                } else {
+                    amp * (-(t - 0.05) * 2.0).exp() * (2.0 * std::f32::consts::PI * freq * t).cos()
+                };
+                [v, v]
+            })
+            .collect()
+    };
+    for folder in ["Sustains", "Releases", "Pedal/On", "Pedal/Off"] {
+        std::fs::create_dir_all(src.join(folder)).unwrap();
+    }
+    let write = |path: String, amp: f32, freq: f32| {
+        wav_writer::write_wav_f32(&src.join(path), 2, RATE, &tone(amp, freq, 2.0)).unwrap();
+    };
+    for (i, name) in ["A-1", "B-1", "C#0"].into_iter().enumerate() {
+        let freq = 440.0 + 40.0 * i as f32;
+        write(format!("Sustains/Player_vl1_rr1_{name}.wav"), 0.1, freq);
+        write(format!("Sustains/Player_vl2_rr1_{name}.wav"), 0.5, freq);
+        write(format!("Releases/Player_rel_rr1_{name}.wav"), 0.2, 900.0);
+    }
+    write("Pedal/On/Player_PedOn_000.wav".into(), 0.3, 700.0);
+    write("Pedal/Off/Player_PedOff_000.wav".into(), 0.3, 600.0);
+    src
+}
+
+#[test]
+fn a_named_source_builds_with_its_layers_every_second_root_and_its_own_noises() {
+    let dir = TestDir::new("piano_set_named");
+    let out = dir.join("out");
+    let mut a = args(knight(&dir), out.clone(), 2);
+    a.layers = None;
+    a.root_step = Some(4);
+    let (manifest, _) = build(&a).unwrap();
+    assert_eq!(manifest.name, "upright-knight");
+    assert_eq!(
+        manifest.roots.iter().map(|r| r.midi).collect::<Vec<_>>(),
+        vec![21, 25],
+        "A-1 is MIDI 21 and C#0 MIDI 25; every fourth key counted from the lowest"
+    );
+    assert_eq!(manifest.layers.len(), 2);
+    assert_eq!(
+        manifest
+            .layers
+            .iter()
+            .map(|l| l.velocity_centre)
+            .collect::<Vec<_>>(),
+        vec![32, 96]
+    );
+    let (soft, hard) = (manifest.layers[0].level_db, manifest.layers[1].level_db);
+    assert!(
+        (hard - soft - 14.0).abs() < 1.0,
+        "the files' levels are kept as recorded, not equalised: {soft} {hard}"
+    );
+    let noises = manifest.noises.expect("the source's own noises");
+    assert_eq!(
+        noises.release.iter().map(|r| r.midi).collect::<Vec<_>>(),
+        vec![21, 25]
+    );
+    assert_eq!((noises.pedal_down.len(), noises.pedal_up.len()), (1, 1));
 }
