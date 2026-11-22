@@ -92,13 +92,10 @@ impl Resonance {
     }
 
     /// Resonance (0..1): the feed level, and the T60 scale 0.5..1.5 (1.0 at the default 0.5).
-    /// 0 stops feeding and silences the bank.
+    /// 0 stops feeding; strings already ringing die out at the shortest T60, not in one frame.
     pub(crate) fn set_level(&mut self, level: f32) {
         self.level = level.clamp(0.0, 1.0);
         self.bank.set_t60_scale(0.5 + self.level);
-        if self.level == 0.0 {
-            self.bank.reset();
-        }
     }
 
     /// The bank's own spread by key position, 0 (mono) to 1.
@@ -211,9 +208,10 @@ impl Resonance {
         }
     }
 
-    /// Whether a segment needs the bank: something sounds or the bank still rings.
+    /// Whether a segment needs the bank: the bank still rings (even at level 0, where it is
+    /// fed nothing), or Resonance is on and something sounds.
     pub(crate) fn wants_grid(&self, voices: &[Voice]) -> bool {
-        self.enabled() && (!self.bank.is_asleep() || voices.iter().any(|v| v.active))
+        !self.bank.is_asleep() || (self.enabled() && voices.iter().any(|v| v.active))
     }
 
     /// Feeds the voices' mid sum in `left`/`right` (at most one grid cell, voices only so far)

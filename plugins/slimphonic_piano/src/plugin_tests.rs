@@ -607,3 +607,58 @@ fn the_electric_chain_catches_up_after_the_host_let_the_plugin_sleep() {
         .fold(0.0f32, f32::max);
     assert!(worst < 0.01, "worst difference {worst}");
 }
+
+/// A piano on the noisy test sets, with the grand or the electric set removed when asked
+/// (`only`: the one that stays).
+fn noisy_play(
+    only: Option<f64>,
+    setup: &[TimedEvent],
+    events: &[TimedEvent],
+) -> (Vec<f32>, Vec<f32>) {
+    test_set::NOISES.with(|n| n.set(true));
+    test_set::NO_GRAND.with(|n| n.set(only == Some(SOUND_ELECTRIC_ON)));
+    test_set::NO_ELECTRIC.with(|n| n.set(only == Some(0.0)));
+    let out = play(setup, events, 4800);
+    test_set::NOISES.with(|n| n.set(false));
+    test_set::NO_GRAND.with(|n| n.set(false));
+    test_set::NO_ELECTRIC.with(|n| n.set(false));
+    out
+}
+
+fn db_between(a: &[f32], b: &[f32]) -> f64 {
+    20.0 * (rms(a) / rms(b)).log10()
+}
+
+/// The two sets carry the same pedal recording: with both engines alive, a pedal press makes
+/// one noise (the current sound's), not two that add up to +6 dB.
+#[test]
+fn a_pedal_press_makes_one_noise_on_either_sound() {
+    for sound in [0.0, SOUND_ELECTRIC_ON] {
+        let events = [
+            param(PARAM_MECHANICS, 1.0),
+            param(PARAM_SOUND, sound),
+            pedal(0, 127),
+        ];
+        let alone = noisy_play(Some(sound), &[], &events).0;
+        let both = noisy_play(None, &[], &events).0;
+        assert!(rms(&alone) > 0.01, "the noise must sound");
+        let diff = db_between(&both, &alone);
+        assert!(
+            diff.abs() < 0.5,
+            "sound {sound}: {diff} dB against one engine"
+        );
+    }
+}
+
+/// With the pedal down on the grand and the Sound switched to the electric, the release makes
+/// one noise.
+#[test]
+fn a_sound_switch_with_the_pedal_down_releases_it_with_one_noise() {
+    let setup = [param(PARAM_MECHANICS, 1.0), pedal(0, 127)];
+    let events = [param(PARAM_SOUND, SOUND_ELECTRIC_ON), pedal(0, 0)];
+    let alone = noisy_play(Some(SOUND_ELECTRIC_ON), &setup, &events).0;
+    let both = noisy_play(None, &setup, &events).0;
+    assert!(rms(&alone) > 0.01, "the noise must sound");
+    let diff = db_between(&both, &alone);
+    assert!(diff.abs() < 0.5, "{diff} dB against one engine");
+}

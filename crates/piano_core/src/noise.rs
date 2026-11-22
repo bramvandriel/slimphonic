@@ -89,6 +89,8 @@ pub struct NoiseBank {
     /// Which keys the player holds, so a note-off with no note-on starts nothing.
     held: [bool; 128],
     mechanics: f32,
+    /// Whether a pedal move starts a noise; the key-release noises are not affected.
+    pedal_noises: bool,
     /// The pedal's hysteresis state: down since it rose past `PEDAL_DOWN_AT`.
     pedal_is_down: bool,
     /// Pedal takes started so far, to alternate them.
@@ -119,6 +121,7 @@ impl NoiseBank {
             queue: FrameQueue::new(Overflow::Drop),
             held: [false; 128],
             mechanics: 0.0,
+            pedal_noises: true,
             pedal_is_down: false,
             downs: 0,
             ups: 0,
@@ -186,6 +189,10 @@ impl NoiseBank {
         }
     }
 
+    pub(crate) fn set_pedal_noises(&mut self, on: bool) {
+        self.pedal_noises = on;
+    }
+
     /// The pedal now stands at `value`, at the frame the next render stretch begins.
     pub(crate) fn pedal(&mut self, value: f32) {
         let crossed_down = !self.pedal_is_down && value > PEDAL_DOWN_AT;
@@ -194,7 +201,7 @@ impl NoiseBank {
             return;
         }
         self.pedal_is_down = crossed_down;
-        if self.mechanics == 0.0 {
+        if self.mechanics == 0.0 || !self.pedal_noises {
             return;
         }
         let noises = self

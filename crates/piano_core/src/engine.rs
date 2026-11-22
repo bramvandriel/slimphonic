@@ -323,6 +323,14 @@ impl Engine {
         }
     }
 
+    /// Whether a pedal move starts a pedal noise (on by default). The pedal itself works either
+    /// way; two engines fed one pedal switch it on for one only, or the noise sounds twice.
+    pub fn set_pedal_noises(&mut self, on: bool) {
+        if let Some(noise) = &mut self.noise {
+            noise.set_pedal_noises(on);
+        }
+    }
+
     /// Whether nothing sounds and nothing will without a new event: no voice of any kind
     /// (a fading one included), no noise (a waiting one included) and the resonance bank
     /// asleep. The plugin's sleep decision.

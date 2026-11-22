@@ -200,7 +200,6 @@ fn a_struck_keys_own_string_is_skipped() {
     let part = bank_part(&set, 4.0, &down);
     let own = tone_db(&part, KEY_HZ[0], 3.0, 4.0);
     let sample = tone_db(&play(&set, 0.0, 4.0, &[], &down), KEY_HZ[0], 3.0, 4.0);
-    eprintln!("own string {:.1} dB re the sample's partial", own - sample);
     assert!(own - sample < -13.0);
 }
 
@@ -453,4 +452,51 @@ fn the_string_of_f6_is_half_free_and_those_below_it_damped_and_above_it_free() {
     assert_eq!(string_damping(89, false, 1.0), 0.0);
     assert_eq!(string_damping(40, false, 0.5), 0.5);
     assert_eq!(string_damping(89, true, 0.0), 0.0);
+}
+
+/// The largest jump between neighbouring frames of the left channel.
+fn largest_jump(x: &[f32]) -> f32 {
+    x.windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+/// A ringing bank (note over, pedal down) with Resonance at `after` from 1.0 s on: the output
+/// from then.
+fn ring_then_set(after: f64, secs: f64) -> (Engine, Vec<f32>) {
+    let set = harmonic(false, 0.3);
+    let mut e = engine(&set, 0.5);
+    e.set_pedal(1.0, 0);
+    strike(&mut e);
+    render(&mut e, fr(1.0));
+    let (mut l, _) = render(&mut e, 1);
+    e.set_resonance(after);
+    l.extend(render(&mut e, fr(secs)).0);
+    (e, l)
+}
+
+#[test]
+fn resonance_to_zero_lets_the_ringing_strings_die_out_without_a_click() {
+    let (_, kept) = ring_then_set(0.5, 0.1);
+    let (mut e, zeroed) = ring_then_set(0.0, 0.1);
+    assert!(
+        kept.iter().any(|s| s.abs() > 1e-5),
+        "the bank must still ring"
+    );
+    // The ringing's own slope bounds the step; vanishing in one frame would be the whole level.
+    let (own, step) = (largest_jump(&kept), largest_jump(&zeroed));
+    assert!(
+        step <= own * 1.1,
+        "step {step} against the ringing's own {own}"
+    );
+    assert!(
+        zeroed.iter().any(|s| s.abs() > 1e-5),
+        "it rings on at level 0"
+    );
+    render(&mut e, fr(60.0));
+    assert!(e.resonance_asleep() && e.is_silent());
+    // A new note at level 0 feeds the sleeping bank nothing.
+    strike(&mut e);
+    render(&mut e, fr(0.5));
+    assert!(e.resonance_asleep());
 }

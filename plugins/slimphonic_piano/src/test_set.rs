@@ -4,7 +4,10 @@
 
 use crate::loader::{LoadFailure, Sets};
 use piano_core::balance::write_balanced;
-use piano_core::manifest::{Decay, Layer, LoopPoints, Manifest, Root, Sample, SetKind, VERSION};
+use piano_core::manifest::{
+    Decay, Layer, LoopPoints, Manifest, NoiseSample, Noises, ReleaseNoise, Root, Sample, SetKind,
+    VERSION,
+};
 use piano_core::SoundSet;
 use std::cell::Cell;
 use std::path::Path;
@@ -24,6 +27,12 @@ thread_local! {
     /// Makes `loader::load_sets` find nothing, for instances made on this thread.
     pub(crate) static NO_SET: Cell<bool> = const { Cell::new(false) };
 
+    /// Gives both sets the same mechanical noises, for instances made on this thread.
+    pub(crate) static NOISES: Cell<bool> = const { Cell::new(false) };
+
+    /// Makes only the grand set missing, for instances made on this thread.
+    pub(crate) static NO_GRAND: Cell<bool> = const { Cell::new(false) };
+
     /// Makes only the electric set missing, for instances made on this thread.
     pub(crate) static NO_ELECTRIC: Cell<bool> = const { Cell::new(false) };
 }
@@ -31,8 +40,7 @@ thread_local! {
 /// The test sets (one shared decode per process): a stereo grand and a mono electric piano,
 /// or failures while this thread asked for none.
 pub(crate) fn shared_sets() -> Sets {
-    static GRAND: OnceLock<Arc<SoundSet>> = OnceLock::new();
-    static ELECTRIC: OnceLock<Arc<SoundSet>> = OnceLock::new();
+    static SETS: [OnceLock<Arc<SoundSet>>; 4] = [const { OnceLock::new() }; 4];
     let failure = || LoadFailure {
         path: "no-sounds".into(),
         reason: "the test asked for no set".into(),
@@ -47,34 +55,60 @@ pub(crate) fn shared_sets() -> Sets {
     if let Some(sounds) = REAL_SOUNDS.with_borrow(Clone::clone) {
         return crate::loader::load_sets_in(&sounds);
     }
-    let grand = GRAND.get_or_init(|| build(SetKind::Grand)).clone();
+    let noisy = NOISES.with(Cell::get);
+    let slot = |kind: SetKind| {
+        let i = 2 * usize::from(noisy) + usize::from(kind == SetKind::Electric);
+        Ok(SETS[i].get_or_init(|| build(kind, noisy)).clone())
+    };
+    let grand = if NO_GRAND.with(Cell::get) {
+        Err(failure())
+    } else {
+        slot(SetKind::Grand)
+    };
     let electric = if NO_ELECTRIC.with(Cell::get) {
         Err(failure())
     } else {
-        Ok(ELECTRIC.get_or_init(|| build(SetKind::Electric)).clone())
+        slot(SetKind::Electric)
     };
     Sets {
-        grand: Ok(grand),
+        grand,
         electric,
         timing: None,
     }
 }
 
 /// A test set through the loader, from a folder that is removed at once.
-fn build(kind: SetKind) -> Arc<SoundSet> {
+fn build(kind: SetKind, noisy: bool) -> Arc<SoundSet> {
     let dir = test_tmp::TestDir::new("piano-plugin-set");
-    write(dir.path(), kind);
+    write(dir.path(), kind, noisy);
     crate::loader::load(dir.path()).expect("the test set loads")
 }
 
 /// Four roots (MIDI 40, 52, 64, 76), two layers, stereo sines with a loop and no decay,
 /// written into the existing folder `dir`.
 pub(crate) fn write_set(dir: &Path) {
-    write(dir, SetKind::Grand);
+    write(dir, SetKind::Grand, false);
+}
+
+/// One noise file: a fading 700 Hz tone, 0.1 s.
+fn noise_sample(dir: &Path, file: &str) -> NoiseSample {
+    let frames = RATE as usize / 10;
+    let audio: Vec<f32> = (0..frames)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            0.5 * (1.0 - i as f32 / frames as f32) * (std::f32::consts::TAU * 700.0 * t).sin()
+        })
+        .collect();
+    wav_writer::write_wav_f32(&dir.join(file), 1, RATE, &audio).expect("write a noise file");
+    NoiseSample {
+        file: file.into(),
+        frames: frames as u64,
+        gain: 1.0,
+    }
 }
 
 /// The same for an electric piano: mono, so the engine pans it by key and runs the chain.
-fn write(dir: &Path, kind: SetKind) {
+fn write(dir: &Path, kind: SetKind, noisy: bool) {
     let channels = if kind == SetKind::Electric { 1 } else { 2 };
     let mut roots = Vec::new();
     for r in 0..ROOTS {
@@ -130,7 +164,15 @@ fn write(dir: &Path, kind: SetKind) {
             })
             .collect(),
         roots,
-        noises: None,
+        noises: noisy.then(|| Noises {
+            sample_rate: RATE,
+            release: vec![ReleaseNoise {
+                midi: 52,
+                sample: noise_sample(dir, "release.wav"),
+            }],
+            pedal_down: vec![noise_sample(dir, "down.wav")],
+            pedal_up: vec![noise_sample(dir, "up.wav")],
+        }),
     };
     write_balanced(dir, &mut manifest).expect("write the balanced manifest");
 }

@@ -164,6 +164,7 @@ impl AudioState {
         self.gain_coeff = 1.0 - (-1.0 / (LEVEL_GLIDE_SECS * sample_rate)).exp();
         self.applied = [f64::NAN; PARAM_COUNT];
         self.sleep_gap.forget();
+        self.route_pedal_noises();
         self.load_params(shared);
         self.settle();
     }
@@ -187,6 +188,16 @@ impl AudioState {
         }
     }
 
+    /// Both engines follow the pedal, but only the current sound's makes its noise (the two
+    /// sets' pedal recordings are the same, so two would add up).
+    fn route_pedal_noises(&mut self) {
+        for (i, engine) in self.engines.iter_mut().enumerate() {
+            if let Some(engine) = engine {
+                engine.set_pedal_noises(i == self.sound);
+            }
+        }
+    }
+
     /// Copies the shared values into this block's and tells the engine what changed.
     fn load_params(&mut self, shared: &Shared) {
         for id in 0..PARAM_COUNT {
@@ -207,6 +218,7 @@ impl AudioState {
             } else {
                 GRAND
             };
+            self.route_pedal_noises();
         }
         for engine in self.engines.iter_mut().flatten() {
             match id {
