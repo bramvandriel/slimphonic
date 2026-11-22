@@ -1,0 +1,144 @@
+//! The loader: the cache's sharing, freeing and retry rules, the failure report, the folder
+//! rule. Every set here is a small synthetic one in a `TestDir`.
+
+use crate::loader::{decode_count, load, load_counted, load_sets_in, sounds_dir};
+use crate::test_set::write_set;
+use std::sync::Arc;
+use test_tmp::TestDir;
+
+fn set_dir(name: &str) -> TestDir {
+    let dir = TestDir::new(name);
+    write_set(dir.path());
+    dir
+}
+
+#[test]
+fn a_second_instance_takes_the_first_ones_set() {
+    let dir = set_dir("piano-loader-share");
+    let (first, decoded) = load_counted(dir.path()).expect("loads");
+    let (second, decoded_again) = load_counted(dir.path()).expect("loads");
+    assert!(decoded && !decoded_again);
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(decode_count(dir.path()), 1);
+}
+
+#[test]
+fn the_set_is_freed_with_its_last_holder_and_the_next_load_decodes_again() {
+    let dir = set_dir("piano-loader-free");
+    let first = load(dir.path()).expect("loads");
+    let weak = Arc::downgrade(&first);
+    let other = first.clone();
+    drop(first);
+    assert!(weak.upgrade().is_some(), "one holder is left");
+    drop(other);
+    assert!(weak.upgrade().is_none(), "the cache keeps nothing alive");
+    let again = load(dir.path()).expect("loads");
+    assert_eq!(decode_count(dir.path()), 2);
+    drop(again);
+}
+
+#[test]
+fn two_threads_asking_for_one_folder_decode_it_once() {
+    let dir = set_dir("piano-loader-race");
+    let barrier = std::sync::Barrier::new(2);
+    let sets: Vec<_> = std::thread::scope(|s| {
+        let asks: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    barrier.wait();
+                    load(dir.path()).expect("loads")
+                })
+            })
+            .collect();
+        asks.into_iter().map(|a| a.join().expect("joins")).collect()
+    });
+    assert!(Arc::ptr_eq(&sets[0], &sets[1]));
+    assert_eq!(decode_count(dir.path()), 1);
+}
+
+#[test]
+fn a_missing_folder_reports_its_path_and_a_later_load_finds_the_files() {
+    let parent = TestDir::new("piano-loader-missing");
+    let dir = parent.join("grand");
+    let failure = load(&dir).expect_err("nothing is there");
+    assert_eq!(failure.path, dir);
+    assert_eq!(
+        failure.status(),
+        format!("Sound files missing: {}", dir.display())
+    );
+    std::fs::create_dir(&dir).expect("folder");
+    write_set(&dir);
+    load(&dir).expect("the files are back");
+}
+
+#[test]
+fn a_corrupt_set_fails_with_its_path_is_not_cached_and_the_next_load_retries() {
+    let dir = set_dir("piano-loader-corrupt");
+    let file = dir.join("r0l0.wav");
+    let good = std::fs::read(&file).expect("read");
+    std::fs::write(&file, &good[..good.len() / 3]).expect("truncate");
+    let failure = load(dir.path()).expect_err("a cut file fails");
+    assert_eq!(failure.path, dir.path());
+    assert!(failure.reason.contains("r0l0.wav"), "{}", failure.reason);
+    std::fs::write(&file, good).expect("repair");
+    load(dir.path()).expect("loads once repaired");
+    assert_eq!(decode_count(dir.path()), 2);
+}
+
+#[test]
+fn both_sets_load_and_the_time_to_playable_is_logged_once_per_decode() {
+    let sounds = TestDir::new("piano-loader-both");
+    for name in ["grand", "electric"] {
+        std::fs::create_dir(sounds.join(name)).expect("folder");
+        write_set(&sounds.join(name));
+    }
+    let first = load_sets_in(sounds.path());
+    let (grand, electric) = (
+        first.grand.as_ref().unwrap(),
+        first.electric.as_ref().unwrap(),
+    );
+    assert!(!Arc::ptr_eq(grand, electric));
+    let line = first.timing.as_deref().expect("a decode is logged");
+    assert!(
+        line.starts_with("Slim Piano: grand+electric playable in ") && line.ends_with(" MB"),
+        "{line}"
+    );
+    let second = load_sets_in(sounds.path());
+    assert!(second.timing.is_none(), "a cache hit decodes nothing");
+    assert!(Arc::ptr_eq(grand, second.grand.as_ref().unwrap()));
+}
+
+#[test]
+fn a_missing_electric_set_is_reported_apart_and_the_grand_still_loads() {
+    let sounds = TestDir::new("piano-loader-grand-only");
+    std::fs::create_dir(sounds.join("grand")).expect("folder");
+    write_set(&sounds.join("grand"));
+    let sets = load_sets_in(sounds.path());
+    assert!(sets.grand.is_ok());
+    assert_eq!(
+        sets.electric.expect_err("no electric").path,
+        sounds.join("electric")
+    );
+}
+
+#[test]
+fn a_symlinked_clap_finds_the_sounds_beside_the_real_file() {
+    let real = TestDir::new("piano-loader-real");
+    std::fs::create_dir(real.join("x86_64")).expect("folder");
+    std::fs::write(real.join("x86_64/piano.clap"), b"").expect("file");
+    let links = TestDir::new("piano-loader-links");
+    std::os::unix::fs::symlink(real.join("x86_64/piano.clap"), links.join("piano.clap"))
+        .expect("link");
+    let expected = std::fs::canonicalize(real.path())
+        .expect("real")
+        .join("sounds");
+    assert_eq!(sounds_dir(&links.join("piano.clap")), Some(expected));
+}
+
+#[test]
+fn in_the_repository_layout_the_sounds_sit_beside_the_clap_folder() {
+    let plugin = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).expect("plugin folder");
+    let clap = plugin.join("x86_64-unknown-linux-gnu/piano.clap");
+    assert_eq!(sounds_dir(&clap), Some(plugin.join("sounds")));
+    assert_eq!(sounds_dir(&plugin.join("no/such.clap")), None);
+}

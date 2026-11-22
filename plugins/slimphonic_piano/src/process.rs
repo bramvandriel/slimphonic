@@ -18,6 +18,7 @@
 //!   (`Engine::set_tune_cents`): a sounding note keeps its pitch.
 //! - Pedal only decides how CC64 reads.
 
+use crate::loader::Sets;
 use crate::params::*;
 use crate::Shared;
 use clap_abi::{ClapProcess, CLAP_PROCESS_CONTINUE, CLAP_PROCESS_CONTINUE_IF_NOT_QUIET};
@@ -81,6 +82,10 @@ fn sort_by_frame(events: &mut [(u32, Event)]) {
 pub(crate) struct AudioState {
     /// `None`: no sound set was found, the plugin plays silence.
     engine: Option<Engine>,
+    /// The sets `init` loaded, kept until `destroy` so they are freed on the main thread; the
+    /// engine plays the grand, the electric waits for the Sound switch.
+    grand: Option<Arc<SoundSet>>,
+    electric: Option<Arc<SoundSet>>,
     /// This block's parameter values, updated by its own events in order.
     p: [f64; PARAM_COUNT],
     /// What the engine was last given per parameter (NaN: nothing yet).
@@ -98,6 +103,8 @@ impl AudioState {
     pub(crate) fn new() -> Self {
         Self {
             engine: None,
+            grand: None,
+            electric: None,
             p: std::array::from_fn(|i| PARAM_SPECS[i].default),
             applied: [f64::NAN; PARAM_COUNT],
             events: Vec::with_capacity(PARAM_EVENT_CAPACITY + NOTE_EVENT_CAPACITY),
@@ -109,16 +116,17 @@ impl AudioState {
         }
     }
 
-    /// Builds the engine for `sample_rate` from `set` (main thread: it allocates) and starts it
-    /// on the current parameter values.
-    pub(crate) fn activate(
-        &mut self,
-        shared: &Shared,
-        sample_rate: f64,
-        set: Option<Arc<SoundSet>>,
-    ) {
+    /// Main thread, from `init`: takes the loaded sets (a failed one stays `None`: silence).
+    pub(crate) fn keep_sets(&mut self, sets: Sets) {
+        self.grand = sets.grand.ok();
+        self.electric = sets.electric.ok();
+    }
+
+    /// Builds the engine for `sample_rate` from the grand (main thread: it allocates) and
+    /// starts it on the current parameter values.
+    pub(crate) fn activate(&mut self, shared: &Shared, sample_rate: f64) {
         let polyphony = polyphony_of(shared.value(PARAM_POLYPHONY as u32).unwrap_or(f64::NAN));
-        self.engine = set.map(|set| {
+        self.engine = self.grand.clone().map(|set| {
             Engine::new(
                 set,
                 Caps {

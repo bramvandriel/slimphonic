@@ -2,7 +2,8 @@
 //! grand's engine (voices, velocity-layer morph, dampers, pedals, the string-resonance bank,
 //! Width, mechanical noises). The wrapper owns the parameters (`params.rs`), `clap.state`
 //! (parameters only), the event walk and the sleep rule (`process.rs`) and finds the sound set
-//! (`loader.rs`; until the real loader no set is found and the plugin plays silence).
+//! (`loader.rs`: the process-wide cache of the sets beside the `.clap`; without them the plugin
+//! plays silence and tells the host).
 //!
 //! Rebuild after editing:
 //!   scripts/ritual.sh rebuild-clap slimphonic_piano
@@ -100,7 +101,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
     ClapPlugin {
         desc,
         plugin_data: Instance::new(host, shared, AudioState::new()).into_plugin_data(),
-        init: returns_true,
+        init: plugin_init,
         destroy: Plugin::destroy,
         activate: plugin_activate,
         deactivate: does_nothing,
@@ -111,6 +112,17 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         get_extension: plugin_get_extension,
         on_main_thread: does_nothing,
     }
+}
+
+/// Loads the sound sets (the first instance in the process decodes them: B2 "Loading the
+/// set") and tells the host about a failure; the plugin plays silence without them.
+unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let sets = loader::load_sets();
+        loader::report(&sets, Plugin::host_of(plugin));
+        Plugin::audio_of(plugin).keep_sets(sets);
+        true
+    })
 }
 
 unsafe extern "C" fn plugin_activate(
@@ -128,7 +140,7 @@ unsafe extern "C" fn plugin_activate(
             Ordering::Relaxed,
         );
         shared.restart_asked.store(false, Ordering::Relaxed);
-        Plugin::audio_of(plugin).activate(shared, sample_rate, loader::load_set());
+        Plugin::audio_of(plugin).activate(shared, sample_rate);
         true
     })
 }
@@ -255,3 +267,9 @@ mod alloc_tests;
 
 #[cfg(test)]
 mod plugin_tests;
+
+#[cfg(test)]
+mod loader_tests;
+
+#[cfg(test)]
+mod real_set_tests;
