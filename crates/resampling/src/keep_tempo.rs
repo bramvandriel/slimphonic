@@ -394,6 +394,12 @@ impl Voice {
         let Some(mut kt) = self.kt.take() else {
             return;
         };
+        // Expressions only change between blocks: what is neutral now stays so for this call.
+        let (gains_on, tilt_on) = (
+            !self.expressions.gains_are_unity(),
+            !self.expressions.brightness_is_neutral(),
+        );
+        self.expressions.begin_playing();
         let mut done = 0;
         while done < n {
             if self.envelope.is_finished() || kt.drain == Some(0) {
@@ -470,8 +476,19 @@ impl Voice {
                     break;
                 }
                 let env = self.envelope.advance() * self.fade_gain();
-                out_l[done + i] += dry_l[i] * env * self.gain * self.pan_gains.0;
-                out_r[done + i] += dry_r[i] * env * self.gain * self.pan_gains.1;
+                let (mut l, mut r) = (dry_l[i], dry_r[i]);
+                if tilt_on {
+                    self.expressions.next_brightness();
+                    (l, r) = self.tilt.process(l, r, self.expressions.tilt_gain());
+                }
+                if gains_on {
+                    let (gain_l, gain_r) = self.expressions.next_gains();
+                    out_l[done + i] += l * env * self.gain * gain_l;
+                    out_r[done + i] += r * env * self.gain * gain_r;
+                } else {
+                    out_l[done + i] += l * env * self.gain;
+                    out_r[done + i] += r * env * self.gain;
+                }
             }
             kt.lag += b as f64 * kt.speed as f64;
             if let Some(left_to_drain) = kt.drain.as_mut() {

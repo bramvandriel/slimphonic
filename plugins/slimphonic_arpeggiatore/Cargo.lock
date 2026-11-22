@@ -11,6 +11,13 @@ name = "arp_patterns"
 version = "0.1.0"
 
 [[package]]
+name = "biquad"
+version = "0.1.0"
+dependencies = [
+ "decibel",
+]
+
+[[package]]
 name = "clap_abi"
 version = "0.1.0"
 
@@ -20,6 +27,7 @@ version = "0.1.0"
 dependencies = [
  "clap_abi",
  "decibel",
+ "note_expression",
 ]
 
 [[package]]
@@ -33,6 +41,13 @@ dependencies = [
 [[package]]
 name = "decibel"
 version = "0.1.0"
+
+[[package]]
+name = "note_expression"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+]
 
 [[package]]
 name = "slimphonic_arpeggiatore"

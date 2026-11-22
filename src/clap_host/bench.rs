@@ -499,7 +499,9 @@ fn sampler_keys_subject(path: &Path) -> Subject<'static> {
 /// The Drum Kit playing a sixteenth-note pattern over three pads (a
 /// 70 Hz kick, a noise snare, a short hat), its bus stages set by
 /// `preset` (Glue, Transients, Warmth), so the bus cost shows against the voices'.
-fn drumkit_subject(path: &Path, preset: &[(&str, f32)]) -> Subject<'static> {
+/// `expressive`: every hat hit carries all four note expressions (pan, tuning, pressure,
+/// brightness), so each sounding hit pays for the ramps, the swell and the tilt.
+fn drumkit_subject(path: &Path, preset: &[(&str, f32)], expressive: bool) -> Subject<'static> {
     let info = plugin_info(path);
     let (mut kit, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("kit loads");
     for &(name, value) in preset {
@@ -549,6 +551,15 @@ fn drumkit_subject(path: &Path, preset: &[(&str, f32)]) -> Subject<'static> {
         if block % 23 == 0 {
             let step = block / 23;
             kit.note_on_at(38, 100, 0, 0, false);
+            if expressive {
+                use crate::midi_clip::NoteExpressionKind as K;
+                for (kind, value) in [(K::Pan, -0.4), (K::Tuning, 0.5), (K::Pressure, 0.6)]
+                    .into_iter()
+                    .chain([(K::Brightness, 0.8)])
+                {
+                    kit.note_expression_at(38, 0, -1, kind, value, 0, false);
+                }
+            }
             if step % 8 == 0 {
                 kit.note_on_at(36, 110, 0, 0, false);
             } else if step % 8 == 4 {
@@ -774,14 +785,21 @@ fn bench_clap_host() {
     report("sampler", "keys16", &m);
     for (label, warmth) in [("dry", 0.0), ("warmth", 70.0)] {
         let m = pair("slimphonic_drumkit", "drumkit.clap", &|p| {
-            drumkit_subject(p, &[("Warmth", warmth)])
+            drumkit_subject(p, &[("Warmth", warmth)], false)
         });
         report("drumkit", label, &m);
     }
     // Transients away from neutral; no baseline, an older kit has no such knob.
     let kit = plugin_path("slimphonic_drumkit", "drumkit.clap", None).expect("the current .clap");
-    let m = measure(drumkit_subject(&kit, &[("Transients", 80.0)]), None, false);
+    let m = measure(
+        drumkit_subject(&kit, &[("Transients", 80.0)], false),
+        None,
+        false,
+    );
     report("drumkit", "transients", &m);
+    // Every hat hit expressed; no baseline (an older kit has no pressure or brightness).
+    let m = measure(drumkit_subject(&kit, &[], true), None, false);
+    report("drumkit", "expressed", &m);
 
     // Vital, if installed: no baseline (not ours), one line per block size,
     // voice count and automation, with its share of the block's budget.

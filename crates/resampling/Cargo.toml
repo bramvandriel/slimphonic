@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 biquad = { path = "../biquad" }
 envelope = { path = "../envelope" }
+note_expression = { path = "../note_expression" }
 stretch = { path = "../stretch" }
 
 [dev-dependencies]

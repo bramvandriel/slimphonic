@@ -11,6 +11,8 @@
 pub mod batch;
 #[cfg(test)]
 mod bench;
+#[cfg(test)]
+mod expression_tests;
 mod keep_tempo;
 #[cfg(test)]
 mod keep_tempo_tests;
@@ -28,6 +30,8 @@ pub use sinc_kernel::SincKernel;
 use std::sync::Arc;
 
 use biquad::{Biquad, BiquadCascade, BiquadCoeffs, FilterKind, FilterParams};
+pub use note_expression::Kind as ExpressionKind;
+use note_expression::{NoteExpressions, Tilt};
 
 /// What a [`Voice`] reads samples from: just two methods, so a plain
 /// `&[f32]` and a loop/edit-aware `SampleAsset` wrapper are both
@@ -605,12 +609,14 @@ pub struct Voice {
     /// velocity, `0.0..=1.0`); `1.0` is unattenuated. Neither bundled
     /// instrument read velocity at all before this existed.
     gain: f32,
-    /// Left and right gains of the note's own pan (a note expression), `(1.0, 1.0)` until
-    /// one arrives; only `render_stereo` reads it.
-    pan_gains: (f32, f32),
-    /// The note's own tuning (a note expression) as a ratio on top of `playback_ratio`,
-    /// 1.0 until one arrives; a later expression replaces it.
-    tune_factor: f32,
+    /// A slice's own pitch as a ratio on top of `playback_ratio` ([`VoiceSpan::tune`]).
+    slice_tune: f32,
+    /// The note's own pan, tuning, pressure and brightness (note expressions), neutral until
+    /// one arrives. Pan, pressure and brightness are read by the stereo render paths only;
+    /// the tuning multiplies the ratio everywhere.
+    expressions: NoteExpressions,
+    /// Brightness as a tilt shelf; works only while `expressions` has a brightness set.
+    tilt: Tilt,
     /// A linear gain ramp from 0 to 1 over `fade_len` frames, `fade_pos`
     /// of them done; `fade_pos >= fade_len` is no ramp.
     fade_len: u32,
@@ -666,6 +672,7 @@ impl Voice {
         age: u64,
         start_frame: f64,
         gain: f32,
+        expressions: (NoteExpressions, Tilt),
     ) -> Self {
         Self {
             note,
@@ -677,8 +684,9 @@ impl Voice {
             release_ahead: None,
             age,
             gain,
-            pan_gains: (1.0, 1.0),
-            tune_factor: 1.0,
+            slice_tune: 1.0,
+            expressions: expressions.0,
+            tilt: expressions.1,
             fade_len: 0,
             fade_pos: 0,
             fade_out_len: 0,
@@ -773,9 +781,10 @@ impl Voice {
         self.fade_out_len > 0 && self.fade_out_pos >= self.fade_out_len
     }
 
-    /// The ratio the playhead advances by: the trigger's times the note's own tuning.
+    /// The ratio the playhead advances by: the trigger's times a slice's pitch and the note's
+    /// own tuning.
     fn ratio(&self) -> f32 {
-        self.playback_ratio * self.tune_factor
+        self.playback_ratio * self.slice_tune * self.expressions.tune_ratio()
     }
 
     pub fn is_finished(&self, source_len: usize) -> bool {
@@ -900,18 +909,39 @@ impl Voice {
         let table = bank.map(|b| b.pick(cutoff_scale));
         let n = out_l.len().min(out_r.len());
         let wait = self.take_wait(n);
+        // Expressions only change between blocks (a host cuts its block at an event), so what
+        // is neutral now stays so for this call: a plain voice skips all of it.
+        let (gains_on, tilt_on) = (
+            !self.expressions.gains_are_unity(),
+            !self.expressions.brightness_is_neutral(),
+        );
+        if wait < n {
+            self.expressions.begin_playing();
+        }
         for i in wait..n {
             if self.is_finished(left.len()) {
                 break;
             }
-            let (raw_l, raw_r) = self.read_pair(left, right, quality, table, cutoff_scale);
-            let (raw_l, raw_r) = match &mut self.filter {
+            let (mut raw_l, mut raw_r) = self.read_pair(left, right, quality, table, cutoff_scale);
+            (raw_l, raw_r) = match &mut self.filter {
                 Some(filter) => filter.process(raw_l, raw_r),
                 None => (raw_l, raw_r),
             };
+            if tilt_on {
+                self.expressions.next_brightness();
+                (raw_l, raw_r) = self
+                    .tilt
+                    .process(raw_l, raw_r, self.expressions.tilt_gain());
+            }
             let env = self.envelope.advance() * self.frame_gain();
-            out_l[i] += raw_l * env * self.gain * self.pan_gains.0;
-            out_r[i] += raw_r * env * self.gain * self.pan_gains.1;
+            if gains_on {
+                let (gain_l, gain_r) = self.expressions.next_gains();
+                out_l[i] += raw_l * env * self.gain * gain_l;
+                out_r[i] += raw_r * env * self.gain * gain_r;
+            } else {
+                out_l[i] += raw_l * env * self.gain;
+                out_r[i] += raw_r * env * self.gain;
+            }
             self.playhead += self.ratio() as f64;
         }
     }
@@ -1057,6 +1087,9 @@ pub struct VoicePool {
     /// The highest `capacity` may go: the polyphony the pool was built for.
     limit_max: usize,
     sample_rate: f32,
+    /// What a new voice starts with: neutral expressions and the tilt's filter at the pool's
+    /// rate (their coefficients are made here once, not at every note-on).
+    neutral_expressions: (NoteExpressions, Tilt),
     next_age: u64,
     sinc_bank: Option<Arc<SincBank>>,
     /// Stretchers and scratch for keys-keep-tempo voices, once enabled.
@@ -1071,6 +1104,7 @@ impl VoicePool {
             capacity,
             limit_max: capacity,
             sample_rate,
+            neutral_expressions: (NoteExpressions::new(sample_rate), Tilt::new(sample_rate)),
             next_age: 0,
             sinc_bank: None,
             kt: None,
@@ -1098,6 +1132,7 @@ impl VoicePool {
     /// The rate new voices' envelopes run at. A field write, no allocation.
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         self.sample_rate = sample_rate;
+        self.neutral_expressions = (NoteExpressions::new(sample_rate), Tilt::new(sample_rate));
     }
 
     /// Caps how many voices may sound at once, up to the capacity the pool
@@ -1290,7 +1325,7 @@ impl VoicePool {
         if span.fade_in_frames > 0 {
             voice.fade_in(span.fade_in_frames);
         }
-        voice.tune_factor = span.tune.max(0.0);
+        voice.slice_tune = span.tune.max(0.0);
     }
 
     /// Makes room, then starts a voice; returns it.
@@ -1316,24 +1351,41 @@ impl VoicePool {
             age,
             start_frame,
             gain,
+            self.neutral_expressions,
         ));
         &mut self.voices[at]
     }
 
-    /// The newest voice of `note` plays at `factor` times its trigger's ratio, replacing any
-    /// earlier factor: a note's tuning expression, which arrives right after its note-on,
+    /// The newest voice of `note` takes one note expression at the host's value (pan 0..1,
+    /// tuning in semitones, pressure and brightness 0..1; see
+    /// [`note_expression::NoteExpressions::set`]): the expression a note-on is followed by
     /// retunes that hit and no older one still ringing. A field write, real-time safe.
-    pub fn tune_newest(&mut self, note: u8, factor: f32) {
+    pub fn express_newest(&mut self, note: u8, kind: ExpressionKind, value: f64) {
         if let Some(voice) = self.newest_mut(note) {
-            voice.tune_factor = factor.max(0.0);
+            voice.expressions.set(kind, value);
         }
     }
 
-    /// The newest voice of `note` takes `gains` as its own left and right pan (a note's
-    /// pan expression; see [`Self::retune_newest`]). Read by `render_stereo` only.
-    pub fn pan_newest(&mut self, note: u8, gains: (f32, f32)) {
+    /// The newest voice of `note` takes `pan` (-1 left to 1 right) as its own pan, as an SFZ
+    /// region's, right after its note-on; a later pan expression replaces it.
+    pub fn pan_newest(&mut self, note: u8, pan: f32) {
         if let Some(voice) = self.newest_mut(note) {
-            voice.pan_gains = gains;
+            voice.expressions.set_pan(pan);
+        }
+    }
+
+    /// Every voice whose `(note, note_id)` `pick` accepts takes one note expression (a host's
+    /// wildcard-addressed expression), as [`Self::express_newest`]. No allocation.
+    pub fn express_where(
+        &mut self,
+        pick: impl Fn(u8, i64) -> bool,
+        kind: ExpressionKind,
+        value: f64,
+    ) {
+        for voice in &mut self.voices {
+            if pick(voice.note, voice.note_id) {
+                voice.expressions.set(kind, value);
+            }
         }
     }
 
@@ -1696,21 +1748,37 @@ mod tests {
         pool.note_on(0, 0, 1.0, AdsrParams::default(), 1.0);
         pool.note_on(0, 1, 1.0, AdsrParams::default(), 1.0);
         pool.note_on(5, 2, 1.0, AdsrParams::default(), 1.0);
-        pool.tune_newest(0, 4.0);
-        pool.tune_newest(0, 2.0);
-        pool.pan_newest(0, (0.25, 1.0));
+        pool.express_newest(0, ExpressionKind::Tuning, 24.0);
+        pool.express_newest(0, ExpressionKind::Tuning, 12.0);
+        pool.pan_newest(0, 0.75);
         let ratios: Vec<f32> = pool.voices.iter().map(|v| v.ratio()).collect();
         assert_eq!(ratios, [1.0, 2.0, 1.0], "a later tuning replaces the first");
-        assert_eq!(pool.voices[1].pan_gains, (0.25, 1.0));
+        let pans: Vec<(f32, f32)> = pool
+            .voices
+            .iter_mut()
+            .map(|v| v.expressions.next_gains())
+            .collect();
         assert_eq!(
-            pool.voices[0].pan_gains,
-            (1.0, 1.0),
-            "the older hit keeps its own"
+            pans,
+            [(1.0, 1.0), (0.25, 1.0), (1.0, 1.0)],
+            "the older hit and another note keep their own"
         );
+    }
+
+    #[test]
+    fn express_where_reaches_every_voice_its_pick_accepts() {
+        let mut pool = VoicePool::new(4, 48_000.0);
+        pool.note_on(0, 0, 1.0, AdsrParams::default(), 1.0);
+        pool.note_on(0, 1, 1.0, AdsrParams::default(), 1.0);
+        pool.note_on(5, 2, 1.0, AdsrParams::default(), 1.0);
+        pool.express_where(|n, _| n == 0, ExpressionKind::Tuning, 12.0);
+        pool.express_where(|_, id| id == 2, ExpressionKind::Tuning, -12.0);
+        let ratios: Vec<f32> = pool.voices.iter().map(|v| v.ratio()).collect();
+        assert_eq!(ratios, [2.0, 2.0, 0.5]);
         assert_eq!(
-            pool.voices[2].pan_gains,
-            (1.0, 1.0),
-            "another note is untouched"
+            pool.max_active_playback_ratio(),
+            Some(2.0),
+            "the cutoff counts tuning"
         );
     }
 
@@ -2579,6 +2647,7 @@ mod tests {
             0,
             0.0,
             1.0,
+            (NoteExpressions::new(48_000.0), Tilt::new(48_000.0)),
         );
         let mut expected = vec![0.0f32; 256];
         for slot in expected.iter_mut() {

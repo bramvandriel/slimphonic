@@ -5,7 +5,8 @@
 use clap_abi::{
     ClapEventMidi, ClapEventNote, ClapEventNoteExpression, ClapInputEvents,
     CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_CHOKE, CLAP_EVENT_NOTE_EXPRESSION,
-    CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON,
+    CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_NOTE_EXPRESSION_BRIGHTNESS,
+    CLAP_NOTE_EXPRESSION_PAN, CLAP_NOTE_EXPRESSION_PRESSURE, CLAP_NOTE_EXPRESSION_TUNING,
 };
 
 /// Which sounding notes a note-off, choke or expression addresses. In CLAP
@@ -33,6 +34,51 @@ impl NoteMatch {
     }
 }
 
+/// Which per-note expression an event carries: the four the bundled instruments answer
+/// (value ranges as CLAP sends them: pan 0..1 with 0.5 centre, tuning in semitones, pressure
+/// and brightness 0..1) and any other id as it came, so a note effect can pass it on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpressionKind {
+    Pan,
+    Tuning,
+    Pressure,
+    Brightness,
+    Other(i32),
+}
+
+impl ExpressionKind {
+    pub fn from_clap_id(id: i32) -> Self {
+        match id {
+            CLAP_NOTE_EXPRESSION_PAN => Self::Pan,
+            CLAP_NOTE_EXPRESSION_TUNING => Self::Tuning,
+            CLAP_NOTE_EXPRESSION_PRESSURE => Self::Pressure,
+            CLAP_NOTE_EXPRESSION_BRIGHTNESS => Self::Brightness,
+            other => Self::Other(other),
+        }
+    }
+
+    pub fn clap_id(self) -> i32 {
+        match self {
+            Self::Pan => CLAP_NOTE_EXPRESSION_PAN,
+            Self::Tuning => CLAP_NOTE_EXPRESSION_TUNING,
+            Self::Pressure => CLAP_NOTE_EXPRESSION_PRESSURE,
+            Self::Brightness => CLAP_NOTE_EXPRESSION_BRIGHTNESS,
+            Self::Other(id) => id,
+        }
+    }
+
+    /// The kind a voice's [`note_expression::NoteExpressions`] answers; `None` for any other.
+    pub fn known(self) -> Option<note_expression::Kind> {
+        match self {
+            Self::Pan => Some(note_expression::Kind::Pan),
+            Self::Tuning => Some(note_expression::Kind::Tuning),
+            Self::Pressure => Some(note_expression::Kind::Pressure),
+            Self::Brightness => Some(note_expression::Kind::Brightness),
+            Self::Other(_) => None,
+        }
+    }
+}
+
 /// One decoded note event.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NoteEvent {
@@ -45,18 +91,29 @@ pub enum NoteEvent {
         velocity: f64,
     },
     /// A key release; a MIDI note-off (or note-on with velocity 0) arrives here.
-    Off(NoteMatch),
+    /// `release_velocity` is the key's release speed, 0..=1 (a CLAP note-off's `velocity`, a
+    /// MIDI note-off's byte / 127); `None` when not sensed, which is how a velocity of 0
+    /// arrives (a note-on with velocity 0 included).
+    Off {
+        note: NoteMatch,
+        release_velocity: Option<f64>,
+    },
     /// The notes end now, with no release tail.
     Choke(NoteMatch),
-    /// A per-note expression (`CLAP_NOTE_EXPRESSION_*` id) with a finite value.
+    /// A per-note expression with a finite value.
     Expression {
         note: NoteMatch,
-        expression_id: i32,
+        kind: ExpressionKind,
         value: f64,
     },
     /// Any other raw MIDI message (controller, bend, ...), for an instrument
     /// that listens to some.
     Midi([u8; 3]),
+}
+
+/// A note-off's velocity as a release velocity: `None` for 0 or a value that is not finite.
+fn release_velocity(velocity: f64) -> Option<f64> {
+    (velocity.is_finite() && velocity > 0.0).then(|| velocity.min(1.0))
 }
 
 /// `(frame offset, event)` of one decoded event.
@@ -106,7 +163,10 @@ pub unsafe fn note_events(
                 let ev = &*(header as *const ClapEventNote);
                 let note = NoteMatch::of(ev.key, ev.channel, ev.note_id)?;
                 if (*header).event_type == CLAP_EVENT_NOTE_OFF {
-                    NoteEvent::Off(note)
+                    NoteEvent::Off {
+                        note,
+                        release_velocity: release_velocity(ev.velocity),
+                    }
                 } else {
                     NoteEvent::Choke(note)
                 }
@@ -118,7 +178,7 @@ pub unsafe fn note_events(
                 }
                 NoteEvent::Expression {
                     note: NoteMatch::of(ev.key, ev.channel, ev.note_id)?,
-                    expression_id: ev.expression_id,
+                    kind: ExpressionKind::from_clap_id(ev.expression_id),
                     value: ev.value,
                 }
             }
@@ -134,11 +194,14 @@ pub unsafe fn note_events(
                         note_id: None,
                         velocity: f64::from(velocity.min(127)) / 127.0,
                     },
-                    0x80 | 0x90 => NoteEvent::Off(NoteMatch {
-                        key: Some(key),
-                        channel: Some(channel),
-                        note_id: None,
-                    }),
+                    0x80 | 0x90 => NoteEvent::Off {
+                        note: NoteMatch {
+                            key: Some(key),
+                            channel: Some(channel),
+                            note_id: None,
+                        },
+                        release_velocity: release_velocity(f64::from(velocity.min(127)) / 127.0),
+                    },
                     _ => NoteEvent::Midi(data),
                 }
             }
@@ -267,7 +330,16 @@ mod tests {
         };
         assert_eq!(
             got,
-            vec![(0, NoteEvent::Off(all)), (1, NoteEvent::Choke(key_and_id))]
+            vec![
+                (
+                    0,
+                    NoteEvent::Off {
+                        note: all,
+                        release_velocity: None
+                    }
+                ),
+                (1, NoteEvent::Choke(key_and_id))
+            ]
         );
     }
 
@@ -295,7 +367,7 @@ mod tests {
                         channel: None,
                         note_id: None
                     },
-                    expression_id: 2,
+                    kind: ExpressionKind::Tuning,
                     value: 0.5
                 }
             )]
@@ -310,11 +382,14 @@ mod tests {
             midi(2, [0x83, 64, 40]),
             midi(3, [0xB0, 1, 90]),
         ]);
-        let off = NoteEvent::Off(NoteMatch {
-            key: Some(64),
-            channel: Some(3),
-            note_id: None,
-        });
+        let off = |release_velocity| NoteEvent::Off {
+            note: NoteMatch {
+                key: Some(64),
+                channel: Some(3),
+                note_id: None,
+            },
+            release_velocity,
+        };
         assert_eq!(
             got,
             vec![
@@ -327,10 +402,71 @@ mod tests {
                         velocity: 1.0
                     }
                 ),
-                (1, off),
-                (2, off),
+                (1, off(None)),
+                (2, off(Some(40.0 / 127.0))),
                 (3, NoteEvent::Midi([0xB0, 1, 90])),
             ]
+        );
+    }
+
+    #[test]
+    fn a_release_velocity_comes_from_a_clap_off_a_midi_off_and_is_none_when_zero() {
+        let got = decode(&vec![
+            note(OFF, 0, 60, 0, -1, 0.25),
+            note(OFF, 1, 60, 0, -1, 0.0),
+            note(OFF, 2, 60, 0, -1, 7.0),
+            note(OFF, 3, 60, 0, -1, f64::NAN),
+            midi(4, [0x80, 60, 127]),
+            midi(5, [0x90, 60, 0]),
+        ]);
+        let velocities: Vec<_> = got
+            .iter()
+            .map(|(_, e)| match e {
+                NoteEvent::Off {
+                    release_velocity, ..
+                } => *release_velocity,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            velocities,
+            vec![Some(0.25), None, Some(1.0), None, Some(1.0), None]
+        );
+    }
+
+    #[test]
+    fn expression_ids_decode_to_typed_kinds_and_other_ids_round_trip() {
+        let kind_of = |id| {
+            let raw = Raw::Expression(ClapEventNoteExpression {
+                header: header::<ClapEventNoteExpression>(CLAP_EVENT_NOTE_EXPRESSION, 0),
+                expression_id: id,
+                note_id: -1,
+                port_index: 0,
+                channel: -1,
+                key: 60,
+                value: 0.5,
+            });
+            match decode(&vec![raw])[0].1 {
+                NoteEvent::Expression { kind, .. } => kind,
+                other => panic!("{other:?}"),
+            }
+        };
+        use clap_abi::{
+            CLAP_NOTE_EXPRESSION_BRIGHTNESS as BRIGHTNESS, CLAP_NOTE_EXPRESSION_PAN as PAN,
+            CLAP_NOTE_EXPRESSION_PRESSURE as PRESSURE, CLAP_NOTE_EXPRESSION_TUNING as TUNING,
+        };
+        assert_eq!(kind_of(PAN), ExpressionKind::Pan);
+        assert_eq!(kind_of(TUNING), ExpressionKind::Tuning);
+        assert_eq!(kind_of(PRESSURE), ExpressionKind::Pressure);
+        assert_eq!(kind_of(BRIGHTNESS), ExpressionKind::Brightness);
+        assert_eq!(kind_of(0), ExpressionKind::Other(0));
+        for id in [PAN, TUNING, PRESSURE, BRIGHTNESS, 0, 3, 4] {
+            assert_eq!(kind_of(id).clap_id(), id);
+        }
+        assert!(kind_of(3).known().is_none());
+        assert_eq!(
+            kind_of(PRESSURE).known(),
+            Some(note_expression::Kind::Pressure)
         );
     }
 

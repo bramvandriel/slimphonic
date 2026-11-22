@@ -44,8 +44,8 @@ const NOTE_EVENT_CAPACITY: usize = 1024;
 const GRID: u64 = 64;
 const LEVEL_GLIDE_SECS: f64 = 0.010;
 const RESONANCE_GLIDE_SECS: f64 = 0.020;
-/// A release velocity of 0 is "not sensed", which the engine plays as 64. CLAP's note-off
-/// velocity does not reach the plugin through `note_events` (its `NoteEvent::Off` carries none).
+/// A release velocity of 0 is "not sensed", which the engine plays as 64. The piano does not
+/// read the release velocity `NoteEvent::Off` carries yet.
 pub(crate) const RELEASE_VELOCITY_NOT_SENSED: f64 = 0.0;
 
 const CC_SUSTAIN: u8 = 64;
@@ -371,7 +371,9 @@ impl AudioState {
                 }
             }
             // The engine has no hard stop for one key: a choke is a release.
-            Event::Note(NoteEvent::Off(note) | NoteEvent::Choke(note)) => self.release(note.key),
+            Event::Note(NoteEvent::Off { note, .. } | NoteEvent::Choke(note)) => {
+                self.release(note.key)
+            }
             Event::Note(NoteEvent::Midi(data)) => self.midi(data),
             Event::Note(NoteEvent::Expression { .. }) => {}
         }

@@ -33,9 +33,11 @@ use clap_abi::*;
 use clap_plugin_support::{
     absolute_state_path, abstract_state_path, apply_f64_values, does_nothing, ext, ext_lookup,
     note_events, param_values, parse_leading_number, returns_true, stream_read_exact,
-    stream_write_all, write_c_string, Instance, LatencyCell, NoteEvent, NoteMatch, NoteNameHost,
-    ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode, SleepGap,
+    stream_write_all, write_c_string, ExpressionKind, Instance, LatencyCell, NoteEvent, NoteMatch,
+    NoteNameHost, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode,
+    SleepGap,
 };
+use note_expression::balance_gains;
 use pad::{LayerRules, LayerSpec, PadVoice};
 use resampling::AdsrParams;
 use rt_handoff::Mailbox;
@@ -52,6 +54,8 @@ use xorshift::XorShift64Star;
 mod pad;
 mod state;
 
+#[cfg(test)]
+mod expression_tests;
 #[cfg(test)]
 mod layer_tests;
 use std::sync::Mutex;
@@ -216,13 +220,6 @@ const GLUE_SILENT: f32 = 1e-4;
 /// around its neutral, so 50 is 0.5 exactly.
 fn punch_amount(stored: f32) -> f32 {
     0.5 + (stored / 100.0 - 0.5) * TRANSIENTS_SPAN
-}
-
-/// A plain linear pan split (not equal-power): a per-pad placement knob,
-/// not a mix-bus panner.
-fn pan_gains(pan: f32) -> (f32, f32) {
-    let pan = pan.clamp(-1.0, 1.0);
-    ((1.0 - pan.max(0.0)).min(1.0), (1.0 + pan.min(0.0)).min(1.0))
 }
 
 /// Loads any supported file, keeping mono mono (3+ channels keep the
@@ -496,11 +493,11 @@ enum PadEvent {
         cc: u8,
         value: u8,
     },
-    /// A note expression on a pad's key: CLAP's tuning (semitones) or pan (0..1, 0.5
-    /// centre), applied to that pad's newest hit, the one its note-on just started.
+    /// A note expression on a pad's key (pan, tuning, pressure or brightness, in CLAP's
+    /// ranges), applied to that pad's newest hit, the one its note-on just started.
     Expression {
         pad: Option<usize>,
-        expression_id: i32,
+        kind: ExpressionKind,
         value: f64,
     },
     /// The pad's voices end now; `None` addresses every pad.
@@ -1136,7 +1133,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         velocity: velocity as f32,
                     }
                 }
-                NoteEvent::Off(note) => match shared.addressed_pad(note) {
+                NoteEvent::Off { note, .. } => match shared.addressed_pad(note) {
                     Some(pad) => PadEvent::NoteOff { pad },
                     None => continue,
                 },
@@ -1144,16 +1141,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     Some(pad) => PadEvent::Choke { pad },
                     None => continue,
                 },
-                NoteEvent::Expression {
-                    note,
-                    expression_id,
-                    value,
-                } => match shared.addressed_pad(note) {
-                    Some(pad) => PadEvent::Expression {
-                        pad,
-                        expression_id,
-                        value,
-                    },
+                NoteEvent::Expression { note, kind, value } => match shared.addressed_pad(note) {
+                    Some(pad) => PadEvent::Expression { pad, kind, value },
                     None => continue,
                 },
                 NoteEvent::Midi([status, cc, value]) if status & 0xF0 == 0xB0 => {
@@ -1250,13 +1239,12 @@ fn apply_event(inst: &mut AudioState, shared: &Shared, time: u32, event: PadEven
             }
         }
         PadEvent::Controller { cc, value } => inst.cc[cc as usize] = value,
-        PadEvent::Expression {
-            pad,
-            expression_id,
-            value,
-        } => {
+        PadEvent::Expression { pad, kind, value } => {
+            let Some(kind) = kind.known() else {
+                return;
+            };
             for pad_index in addressed_pads(pad) {
-                express(&mut inst.pads[pad_index], expression_id, value);
+                inst.pads[pad_index].express(kind, value);
             }
         }
         PadEvent::Param { id, value } => {
@@ -1332,23 +1320,6 @@ fn hit(inst: &mut AudioState, shared: &Shared, pad_index: usize, velocity: f32, 
     }
     let params = shared.params_of(pad_index);
     inst.pads[pad_index].start_picked(params, sample_rate, &mut inst.rng, release);
-}
-
-/// A note's own tuning or pan, on the pad's newest hit: tuning on top of
-/// the pad's Tune (clamped to ±48 semitones), pan through the pad's pan
-/// law on top of its Pan knob. Volume, pressure and the rest are ignored.
-fn express(pad: &mut PadVoice, expression_id: i32, value: f64) {
-    match expression_id {
-        CLAP_NOTE_EXPRESSION_TUNING if value.is_finite() => {
-            let semitones = value.clamp(-48.0, 48.0) as f32;
-            pad.express(Some(2f32.powf(semitones / 12.0)), None);
-        }
-        CLAP_NOTE_EXPRESSION_PAN if value.is_finite() => {
-            let pan = (value.clamp(0.0, 1.0) * 2.0 - 1.0) as f32;
-            pad.express(None, Some(pan_gains(pan)));
-        }
-        _ => {}
-    }
 }
 
 /// The output bus over the whole block: Glue, then Transients (each
@@ -1442,7 +1413,7 @@ fn render_pads_segment(
             &mut inst.width_r[..len],
         );
 
-        let (gain_l, gain_r) = pan_gains(params.pan.get());
+        let (gain_l, gain_r) = balance_gains(params.pan.get());
         let vol = decibel::db_to_gain(params.volume_db.get());
         for i in 0..len {
             out_l[start + i] += scratch_l[i] * vol * gain_l;

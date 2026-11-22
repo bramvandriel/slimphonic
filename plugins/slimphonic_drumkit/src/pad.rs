@@ -4,7 +4,7 @@
 //! `PadVoice::build` decodes on the main thread; everything else runs on
 //! the audio thread and neither allocates nor frees.
 
-use crate::{pan_gains, PadMode, PadParams, PAD_VOICE_CAPACITY, PAD_VOICE_NOTE};
+use crate::{PadMode, PadParams, PAD_VOICE_CAPACITY, PAD_VOICE_NOTE};
 use biquad::{FilterKind, FilterParams};
 use clap_abi::*;
 use resampling::{
@@ -786,7 +786,7 @@ impl PadVoice {
                 gain,
             );
             if rules.pan != 0.0 {
-                pool.pan_newest(PAD_VOICE_NOTE, pan_gains(rules.pan));
+                pool.pan_newest(PAD_VOICE_NOTE, rules.pan);
             }
             if layer.filtered {
                 let filter = layer.rules.voice_filter(velocity, sample_rate);
@@ -814,17 +814,12 @@ impl PadVoice {
         self.sounding = false;
     }
 
-    /// A note's own tuning factor or pan gains, on the hits its note-on
-    /// just started.
-    pub(crate) fn express(&mut self, tune: Option<f32>, pan: Option<(f32, f32)>) {
+    /// A note's own pan, tuning, pressure or brightness, on the hits its note-on just
+    /// started. They come on top of the pad's own Tune and Pan (applied per pad, outside the
+    /// voices), and replace an SFZ region's pan, as the note's own.
+    pub(crate) fn express(&mut self, kind: resampling::ExpressionKind, value: f64) {
         for &sample in &self.last_hit {
-            let pool = &mut self.pools[sample];
-            if let Some(factor) = tune {
-                pool.tune_newest(PAD_VOICE_NOTE, factor);
-            }
-            if let Some(gains) = pan {
-                pool.pan_newest(PAD_VOICE_NOTE, gains);
-            }
+            self.pools[sample].express_newest(PAD_VOICE_NOTE, kind, value);
         }
     }
 

@@ -24,7 +24,7 @@ look, not one large file.
 | `crates/chords/` | Chord identification: `identify` names the chord sounding notes form (a jazz table of kinds, alterations on top, a scored reading, key-aware ties, `fallback`), and the inverse (`Chord::pitch_classes`, `role_of`, `notes_in`, `canonical`, `all_chords`); chord names (`Chord::name`, `parse`) and the one letter spelling of notes (`SpellingKey`, `Spelling`, `note_name`) the app's note names use. |
 | `crates/chorus/` | A stereo chorus in the shape of `warmth::Warmth` (`new`, `set`, `process_stereo(l, r, mix)`, `reset`, `advance`): two modulated `delay_line` taps, the right LFO a stereo phase ahead, mixed by the house `mix_law` under a 10 ms mix ramp; `ChorusSettings` is `#[non_exhaustive]` (`Default` or `electric_piano()`, the Slim Piano's voicing). Detail below. |
 | `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |
-| `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread, and `SegmentWalker`, which cuts a block at those events so each value lands on its own frame; `note_events.rs`, a block's note events decoded once (`NoteEvent`: on, off, choke, expression, MIDI notes folded in, `-1` wildcards as `NoteMatch` `None`s); `note_out.rs`, a note effect's `clap.note-ports` table (`PluginNotePorts`, `Instance::note_ports_ext`) and its outgoing notes at a frame (`push_note_on`, `push_note_off`); `swing_ext`/`host_swing`, the song's swing from the app's `com.slimphonic.swing`. |
+| `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread, and `SegmentWalker`, which cuts a block at those events so each value lands on its own frame; `note_events.rs`, a block's note events decoded once (`NoteEvent`: on, off with its release velocity (`None` when not sensed), choke, expression with a typed `ExpressionKind` (pan, tuning, pressure, brightness, `Other(id)`), MIDI notes folded in, `-1` wildcards as `NoteMatch` `None`s); `note_out.rs`, a note effect's `clap.note-ports` table (`PluginNotePorts`, `Instance::note_ports_ext`) and its outgoing notes at a frame (`push_note_on`, `push_note_off`); `swing_ext`/`host_swing`, the song's swing from the app's `com.slimphonic.swing`. |
 | `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
 | `crates/compressor/` | A small stereo-linked VCA-style bus compressor with a mix knob; the Drum Kit's "glue". |
 | `crates/crossover/` | Linkwitz-Riley 4th-order crossover splitting into in-phase low and high bands (`Lr4Crossover`, `StereoLr4`). |
@@ -39,6 +39,7 @@ look, not one large file.
 | `crates/idf/` | A minimal reader for MusE Instrument Definition Files: note number to drum name. |
 | `crates/mix_law/` | One shared dry/wet mixing law (`dry_wet_gains`) so every effect's Mix knob uses the same curve. |
 | `crates/physmod_core/` | Physical-modelling DSP core for Slim Luthier: FDTD and waveguide strings, exciters, bridge, body. |
+| `crates/note_expression/` | A voice's per-note expressions: `NoteExpressions` (pan, tuning, pressure, brightness in CLAP's ranges; neutral is bit-identical and skippable, ramps of about 5 ms that count frames), `balance_gains` (the one pan law) and `Tilt` (brightness as a 2 kHz first-order shelf); no CLAP dependency, no allocation. |
 | `crates/onsets/` | Onset detection of a mono buffer (`detect`: spectral flux, adaptive threshold, attack search; `mono_of`); the Sampler's marker snap. `detect_ranked`, its sibling (not its base): every candidate onset ascending with a strength `(flux - median) / max_flux` in 0..1, for the Slicer to filter by its own Sensitivity and Min length; about 0.5 s per minute of audio in release on power-saver (the FFT; `time_per_minute_of_audio`, ignored). |
 | `crates/pitch_detect/` | Offline YIN pitch estimate of a mono buffer (`detect_root` gives a note, cents and confidence); the Sampler's Detect pill. |
 | `crates/piano_core/` | The Slim Piano's engine and sound-set format: the one definition of `manifest.json` (`manifest`; `tools/piano_set_builder` writes it, the plugin reads it), `SoundSet::load` (every file decoded once, held as 16-bit, loops cross-faded) and the `Engine` (velocity-layer voices with a morph between layers, the Touch level law, damper and pedals, a sympathetic-resonance bank, the grand's unison and Width, seeded strike variation, mechanical noises, the electric's Drive, Chorus and Tremolo). Public: `Engine`, `Caps`, `SoundSet`, `LoadError`, `SetKind`, `manifest`, `balance`. Detail below; `golden_tests.rs` pins six renders and the chorus voicing to their output bits (Linux x86-64). |
@@ -254,11 +255,19 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   main row, phantom partials and the tension-modulation glide (the
   string engine); the residual FIR is a partitioned FFT convolution
   (`residual.rs`, on `crates/fft`).
+- `note_expression` — one voice's note expressions, written once for every bundled
+  instrument: `NoteExpressions` (`set(kind, value)` in the ranges a CLAP host sends,
+  `tune_ratio`, `next_gains` = the balance law times a 0..+6 dB pressure swell, `next_brightness` and
+  `tilt_gain`), `balance_gains` and `Tilt`. A value set before the voice's first frame is its
+  starting value; one set later ramps over 5 ms counted in frames, so block cuts change
+  nothing. `powf` runs on an event only (the tilt's gain follows the linear offset as a
+  geometric ramp). The tilt copies the Slim Piano's form (`x + (g - 1) * highpass(x)`, 2 kHz).
 - `resampling` — pitch-ratio/playback-rate core behind the Sampler's
-  own voice architecture. A voice carries a note's own tuning factor and stereo pan
-  gains (both neutral, so bit for bit as before, until set): `VoicePool::tune_newest`
-  and `pan_newest` set them on the newest voice of a note, which is how the Drum Kit
-  applies a note expression to the hit its note-on just started. A voice may also carry its own
+  own voice architecture. A voice carries a `note_expression::NoteExpressions` (a note's
+  pan, tuning, pressure and brightness, all neutral, so bit for bit as before and no work,
+  until set): `VoicePool::express_newest` and `pan_newest` set them on the newest voice of a
+  note (how the Drum Kit applies a note expression to the hit its note-on just started),
+  `express_where(pick, kind, value)` on every voice a host's address picks. A voice may also carry its own
   filters (`VoiceFilter`, up to nine `biquad` sections, `filter_newest`; without one no
   filter code runs). `delay_newest` holds
   a voice back a number of frames before it starts at all (SFZ's `delay`: playhead

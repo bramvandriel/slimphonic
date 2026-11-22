@@ -55,8 +55,8 @@ fn feature_render(quality: InterpolationQuality, bank: bool, stereo: bool, steal
             0 => {
                 pool.note_on_at(60, 1, 0.7, short, 100.0, 0.8);
                 pool.note_on_at(64, 2, 1.0, AdsrParams::default(), 0.0, 1.0);
-                pool.tune_newest(64, 1.01);
-                pool.pan_newest(64, (0.9, 0.4));
+                pool.express_newest(64, ExpressionKind::Tuning, 12.0);
+                pool.pan_newest(64, 0.6);
             }
             3 => {
                 pool.note_on_at(67, 3, 1.5, short, 2_000.0, 0.5);
@@ -127,6 +127,10 @@ fn feature_render(quality: InterpolationQuality, bank: bool, stereo: bool, steal
     hash
 }
 
+/// The render's one tuned voice is a note expression of +12 semitones (ratio exactly 2) and
+/// its pan 0.6: the hashes below were taken on the code before note expressions moved into
+/// `note_expression` (the voice's own `tune_factor` 2.0 and pan gains `(1 - 0.6, 1)`).
+///
 /// [`feature_render`]'s hashes without steals, pinned on master `82d3243e`, before steals
 /// faded in every pool (its plain pool rendered bit for bit as `9b0e25ae`, before voice ends).
 const NO_STEAL_RENDERS: [(InterpolationQuality, bool, bool, u64); 5] = [
@@ -134,31 +138,31 @@ const NO_STEAL_RENDERS: [(InterpolationQuality, bool, bool, u64); 5] = [
         InterpolationQuality::Cubic,
         false,
         false,
-        0x6098_13fa_067a_1687,
+        0x1661_3f30_9b0c_13db,
     ),
     (
         InterpolationQuality::Cubic,
         false,
         true,
-        0xead3_ea15_35d8_98bd,
+        0x59b1_c0fc_872b_a0d9,
     ),
     (
         InterpolationQuality::Sinc,
         true,
         false,
-        0x52c1_0fbb_3484_7aab,
+        0x9068_ac17_063c_d600,
     ),
     (
         InterpolationQuality::Sinc,
         true,
         true,
-        0x0baa_754f_b3ee_f46e,
+        0x6fe4_58c7_0675_4b8e,
     ),
     (
         InterpolationQuality::Sinc,
         false,
         true,
-        0xac2b_95f1_234c_713f,
+        0x9db5_4b2b_4e8a_fe39,
     ),
 ];
 
@@ -170,31 +174,31 @@ const STEAL_RENDERS: [(InterpolationQuality, bool, bool, u64); 5] = [
         InterpolationQuality::Cubic,
         false,
         false,
-        0x855c_d1ff_62c4_6bd1,
+        0x66d0_87cb_c6ab_c2a6,
     ),
     (
         InterpolationQuality::Cubic,
         false,
         true,
-        0x2c27_cacd_6140_6d37,
+        0xc611_930e_02d9_3796,
     ),
     (
         InterpolationQuality::Sinc,
         true,
         false,
-        0x2353_0920_ed70_ae42,
+        0xa5af_1417_2141_5973,
     ),
     (
         InterpolationQuality::Sinc,
         true,
         true,
-        0xca31_8407_9117_7b71,
+        0x047b_f2bd_e296_5151,
     ),
     (
         InterpolationQuality::Sinc,
         false,
         true,
-        0x9263_7adb_b04d_3608,
+        0x75d1_b503_f2da_2ce8,
     ),
 ];
 

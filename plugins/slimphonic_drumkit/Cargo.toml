@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 decibel = { path = "../../crates/decibel" }
 resampling = { path = "../../crates/resampling" }
+note_expression = { path = "../../crates/note_expression" }
 sample_asset = { path = "../../crates/sample_asset" }
 compressor = { path = "../../crates/compressor" }
 warmth = { path = "../../crates/warmth" }

@@ -80,7 +80,7 @@ pub use latency::{LatencyCell, PluginLatency};
 pub use main_thread::MainThreadCell;
 pub use main_thread_report::{MainThreadReport, NoteNameHost, VoiceInfoHost};
 pub use mini_curve::{curve_value, mini_curve_ext, MiniCurve, MiniCurveHost};
-pub use note_events::{note_events, NoteEvent, NoteMatch, TimedNoteEvent};
+pub use note_events::{note_events, ExpressionKind, NoteEvent, NoteMatch, TimedNoteEvent};
 pub use note_out::{push_note_off, push_note_on, NotePort, OutNote, PluginNotePorts};
 pub use param_events::{
     param_values, ParamEvent, ParamEvents, Segment, SegmentWalker, PARAM_EVENT_CAPACITY,

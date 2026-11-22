@@ -54,6 +54,7 @@ version = "0.1.0"
 dependencies = [
  "clap_abi",
  "decibel",
+ "note_expression",
 ]
 
 [[package]]
@@ -121,6 +122,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "note_expression"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+]
+
+[[package]]
 name = "onsets"
 version = "0.1.0"
 dependencies = [
@@ -133,6 +141,7 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "envelope",
+ "note_expression",
  "stretch",
 ]
 

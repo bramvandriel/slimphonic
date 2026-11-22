@@ -26,6 +26,13 @@ name = "fft"
 version = "0.1.0"
 
 [[package]]
+name = "note_expression"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+]
+
+[[package]]
 name = "resampling"
 version = "0.1.0"
 dependencies = [
@@ -33,6 +40,7 @@ dependencies = [
  "biquad",
  "envelope",
  "fft",
+ "note_expression",
  "stretch",
 ]
 

@@ -498,7 +498,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     note_id,
                     velocity,
                 } => inst.note_on_with(key, channel, note_id, velocity, time),
-                NoteEvent::Off(note) => inst.note_off_matching(physmod_match(note), time),
+                NoteEvent::Off { note, .. } => inst.note_off_matching(physmod_match(note), time),
                 NoteEvent::Choke(note) => inst.choke(physmod_match(note), time),
                 NoteEvent::Expression { .. } => {}
                 // Raw MIDI that is not a note: all-notes-off, pitch bend, the

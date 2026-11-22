@@ -434,7 +434,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     note_id: note_id.map_or(-1, i64::from),
                     velocity: velocity as f32,
                 },
-                NoteEvent::Off(note) => Pending::NoteOff(note),
+                NoteEvent::Off { note, .. } => Pending::NoteOff(note),
                 NoteEvent::Choke(note) => Pending::Choke(note),
                 NoteEvent::Expression { .. } | NoteEvent::Midi(_) => continue,
             };

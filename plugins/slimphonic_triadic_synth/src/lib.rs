@@ -563,7 +563,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             } else if let Some((_, event)) = notes.next() {
                 match event {
                     NoteEvent::On { key, velocity, .. } => inst.note_on(key, velocity),
-                    NoteEvent::Off(note) => inst.note_off(note.key),
+                    NoteEvent::Off { note, .. } => inst.note_off(note.key),
                     NoteEvent::Choke(note) => inst.choke(note.key),
                     NoteEvent::Midi(data) => inst.midi(data),
                     NoteEvent::Expression { .. } => {}

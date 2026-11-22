@@ -13,7 +13,11 @@ fn dc_wav(dir: &std::path::Path, level: f32) -> String {
 }
 
 /// A second of mono 16-bit PCM at 48 kHz, `value_at(frame)` each frame.
-fn shaped_wav(dir: &std::path::Path, name: &str, value_at: impl Fn(u32) -> f32) -> String {
+pub(super) fn shaped_wav(
+    dir: &std::path::Path,
+    name: &str,
+    value_at: impl Fn(u32) -> f32,
+) -> String {
     let path = dir.join(name);
     let frames = 48_000u32;
     let mut bytes = Vec::new();
@@ -37,12 +41,12 @@ fn shaped_wav(dir: &std::path::Path, name: &str, value_at: impl Fn(u32) -> f32) 
     path.to_str().unwrap().to_string()
 }
 
-fn temp_dir(tag: &str) -> test_tmp::TestDir {
+pub(super) fn temp_dir(tag: &str) -> test_tmp::TestDir {
     test_tmp::TestDir::new(&format!("slim_drumkit_layers_{tag}"))
 }
 
 /// A layer at full gain whatever the velocity, so levels compare exactly.
-fn layer(path: &str) -> ClapDrumkitLayer {
+pub(super) fn layer(path: &str) -> ClapDrumkitLayer {
     ClapDrumkitLayer {
         path: path.as_ptr(),
         path_len: path.len() as u32,
@@ -52,14 +56,14 @@ fn layer(path: &str) -> ClapDrumkitLayer {
 }
 
 /// A kit without its bus, so a pad's output is its layers' sum.
-fn kit() -> TestPlugin {
+pub(super) fn kit() -> TestPlugin {
     let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
     // SAFETY: nothing processes this instance while it's set.
     unsafe { super::Plugin::audio_of(plugin.ptr()) }.voices_only = true;
     plugin
 }
 
-fn load(plugin: &TestPlugin, pad: u32, layers: &[ClapDrumkitLayer]) {
+pub(super) fn load(plugin: &TestPlugin, pad: u32, layers: &[ClapDrumkitLayer]) {
     assert!(unsafe {
         drumkit_pad_load_layers(plugin.ptr(), pad, layers.as_ptr(), layers.len() as u32)
     });

@@ -40,6 +40,7 @@ version = "0.1.0"
 dependencies = [
  "clap_abi",
  "decibel",
+ "note_expression",
 ]
 
 [[package]]
@@ -61,6 +62,13 @@ version = "0.1.0"
 [[package]]
 name = "fft"
 version = "0.1.0"
+
+[[package]]
+name = "note_expression"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+]
 
 [[package]]
 name = "slimphonic_triadic_synth"

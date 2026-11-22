@@ -23,6 +23,7 @@ version = "0.1.0"
 dependencies = [
  "clap_abi",
  "decibel",
+ "note_expression",
 ]
 
 [[package]]
@@ -36,6 +37,13 @@ dependencies = [
 [[package]]
 name = "decibel"
 version = "0.1.0"
+
+[[package]]
+name = "note_expression"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+]
 
 [[package]]
 name = "slimphonic_parametric_eq"

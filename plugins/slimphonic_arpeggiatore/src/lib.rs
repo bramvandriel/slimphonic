@@ -360,12 +360,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         note_id,
                         velocity,
                     } => inst.arp.press(key, channel, note_id, velocity),
-                    NoteEvent::Off(m) | NoteEvent::Choke(m) => inst.arp.release(&m, at, &mut out),
-                    NoteEvent::Expression {
-                        note,
-                        expression_id,
-                        value,
-                    } => out.expression(at, note, expression_id, value),
+                    NoteEvent::Off { note: m, .. } | NoteEvent::Choke(m) => {
+                        inst.arp.release(&m, at, &mut out)
+                    }
+                    NoteEvent::Expression { note, kind, value } => {
+                        out.expression(at, note, kind.clap_id(), value)
+                    }
                     NoteEvent::Midi(data) => out.midi(at, data),
                 }
             }
