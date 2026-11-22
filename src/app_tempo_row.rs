@@ -45,13 +45,22 @@ impl SlimphonicApp {
     /// tempo comes from outside the flat outside tempo with the phase lock's trim. An export
     /// or a Freeze render holds the engine, so it reads the project map for its length.
     pub(crate) fn played_map(&self) -> TempoMap {
+        self.played_map_at_trim(self.tempo_row.follow_trim)
+    }
+
+    /// [`Self::played_map`] without the phase lock's trim: the tempo project time runs at,
+    /// which a take recorded under the trim is stretched to (`take_drift::TrimTrack`).
+    pub(crate) fn untrimmed_played_map(&self) -> TempoMap {
+        self.played_map_at_trim(0.0)
+    }
+
+    fn played_map_at_trim(&self, trim: f64) -> TempoMap {
         let rendering = self.audio.as_ref().is_some_and(|a| a.is_rendering());
         if !self.tempo_row.from_outside || rendering {
             return self.project_map();
         }
         // The phase lock's trim steers the played tempo, never the BPM the field shows.
-        let trimmed =
-            (f64::from(self.played_bpm().max(1.0)) * (1.0 + self.tempo_row.follow_trim)) as f32;
+        let trimmed = (f64::from(self.played_bpm().max(1.0)) * (1.0 + trim)) as f32;
         tempo::compile(
             &PlacedTempoRow::default(),
             self.tempo_bpm.max(1.0),

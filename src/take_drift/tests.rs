@@ -48,6 +48,7 @@ fn linear(out_start: u64, in_start: u64, out_frames: u64, ppm: f64) -> DriftCorr
             (out_start, delta),
             (end, delta + out_frames as f64 * ppm * 1e-6),
         ],
+        trim: Vec::new(),
         out_start,
         in_start,
         out_frames,
@@ -252,4 +253,133 @@ fn a_drifting_take_resamples_to_the_same_bits_as_ever() {
     });
     assert_eq!(out.len(), 18_000);
     assert_eq!(hash, 13394459186229571326, "the output moved");
+}
+
+/// Trim steps as the app notes them: `(output frame, trim)`, from the take's start.
+fn track(steps: &[(u64, f64)]) -> TrimTrack {
+    let mut track = TrimTrack::default();
+    for &(frame, trim) in steps {
+        track.note(frame, trim);
+    }
+    track
+}
+
+/// The project time the take gained over the output's by output frame `w`, worked out
+/// from the steps directly (the code under test integrates them as knots).
+fn gained(steps: &[(u64, f64)], w: f64) -> f64 {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, &(at, trim))| {
+            let end = steps.get(i + 1).map_or(f64::MAX, |next| next.0 as f64);
+            trim * (w.min(end) - at as f64).max(0.0)
+        })
+        .sum()
+}
+
+const CLICK_PERIOD: u64 = 8_000;
+
+/// A click train on the project grid (one click every `CLICK_PERIOD` project frames) as a
+/// device 'r' fast (input frame = output frame * (1 + r)) records it under the trim
+/// `steps`: project time at output frame `w` is `w + gained(w)`.
+fn recorded_clicks(steps: &[(u64, f64)], span: u64, r: f64) -> Vec<f32> {
+    let project_at = |input: f64| {
+        let w = input / (1.0 + r);
+        w + gained(steps, w)
+    };
+    let frames = (span as f64 * (1.0 + r)) as u64 + 200;
+    let mut out = vec![0.0f32; frames as usize];
+    let line = |input: f64| (project_at(input) / CLICK_PERIOD as f64).floor();
+    let mut before = line(-0.5);
+    for (i, sample) in out.iter_mut().enumerate() {
+        let after = line(i as f64 + 0.5);
+        if after > before {
+            *sample = 1.0;
+        }
+        before = after;
+    }
+    out
+}
+
+/// Where the click nearest `at` sits in `x`, to a fraction of a frame.
+fn click_near(x: &[f32], at: usize) -> f64 {
+    let (lo, hi) = (at.saturating_sub(3).max(1), (at + 3).min(x.len() - 2));
+    let peak = (lo..=hi)
+        .max_by(|&a, &b| x[a].abs().total_cmp(&x[b].abs()))
+        .unwrap();
+    let (a, b, c) = (x[peak - 1] as f64, x[peak] as f64, x[peak + 1] as f64);
+    peak as f64 + 0.5 * (a - c) / (a - 2.0 * b + c)
+}
+
+/// Records `span` output frames of clicks under `steps` on a device `r` fast, corrects them
+/// as the Stop path does, and returns the file with the clicks' distances from the project
+/// grid at the first click, each third of the take and its end.
+fn grid_errors(steps: &[(u64, f64)], span: u64, r: f64) -> (Vec<f32>, Vec<f64>) {
+    let input = recorded_clicks(steps, span, r);
+    let correction = linear(0, 0, span, r * 1e6).with_trim(&track(steps));
+    let out = run(&input, 1, &correction);
+    assert_eq!(out.len() as u64, correction.out_frames);
+    let clicks = out.len() as u64 / CLICK_PERIOD;
+    let errors = [1, clicks / 3, clicks * 2 / 3, clicks - 1]
+        .into_iter()
+        .map(|k| click_near(&out, (k * CLICK_PERIOD) as usize) - (k * CLICK_PERIOD) as f64)
+        .collect();
+    (out, errors)
+}
+
+const FIVE_MINUTES: u64 = 300 * 16_000;
+
+/// A positive trim means the song ran faster than the output clock: the take holds more
+/// project time than output frames, so the file gets longer, by the trim times its length.
+#[test]
+fn a_constant_trim_stretches_a_take_to_its_project_time_and_onto_the_grid() {
+    for (trim, gain) in [(100e-6, 480), (-80e-6, -384)] {
+        let (out, errors) = grid_errors(&[(0, trim)], FIVE_MINUTES, 0.0);
+        assert_eq!(out.len() as i64, FIVE_MINUTES as i64 + gain, "{trim}");
+        assert!(errors.iter().all(|e| e.abs() <= 1.0), "{trim}: {errors:?}");
+    }
+}
+
+#[test]
+fn a_trim_that_changes_during_the_take_keeps_every_third_on_the_grid() {
+    let third = FIVE_MINUTES / 3;
+    let steps = [(0, 0.0), (third, 200e-6), (2 * third, -100e-6)];
+    let (out, errors) = grid_errors(&steps, FIVE_MINUTES, 0.0);
+    let gain = (200e-6 - 100e-6) * third as f64;
+    assert_eq!(out.len() as i64, FIVE_MINUTES as i64 + gain.round() as i64);
+    assert!(errors.iter().all(|e| e.abs() <= 1.0), "{errors:?}");
+}
+
+/// The trim's displacement and the device's drift add in one resampling pass: a device
+/// 60 ppm fast under a +150 ppm trim, against the clicks worked out for both.
+#[test]
+fn a_trim_and_a_device_drift_correct_in_one_pass() {
+    let span = 120 * 16_000;
+    let (_, errors) = grid_errors(&[(0, 150e-6)], span, 60e-6);
+    assert!(errors.iter().all(|e| e.abs() <= 1.0), "{errors:?}");
+}
+
+#[test]
+fn a_take_with_no_trim_is_left_alone() {
+    // Never noted, or noted as zero all along: no gain, no correction made.
+    for steps in [vec![], vec![(0, 0.0), (5_000, 0.0)]] {
+        let track = track(&steps);
+        assert_eq!(track.gain(0, 100_000), None);
+        let plain = linear(0, 0, 100_000, 0.0);
+        assert_eq!(plain.clone().with_trim(&track), plain);
+    }
+    // A few frames of gain are below what is worth a resample.
+    assert_eq!(track(&[(0, 1e-5)]).gain(0, 100_000), None);
+}
+
+/// The trim is not folded into the drift the Audio popup reports.
+#[test]
+fn the_trim_leaves_the_device_drift_reading_alone() {
+    let correction = linear(0, 0, 100_000, 50.0).with_trim(&track(&[(0, 300e-6)]));
+    assert!(correction.corrects_trim());
+    assert!(
+        (correction.ppm() - 50.0).abs() < 1e-3,
+        "{}",
+        correction.ppm()
+    );
 }

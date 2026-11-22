@@ -58,6 +58,40 @@ struct Device {
     output_clock: Option<u32>,
     /// Records silence with a single 1.0 at this input frame instead of the ramp.
     impulse: Option<u64>,
+    /// Records a click train on the project grid, as the phase lock's trim leaves it.
+    clicks: Option<ClickTrain>,
+}
+
+/// Clicks every `period` project frames, which the song reaches `trim` faster than the
+/// output clock runs, in force from each step's output frame on; project frame 0 is the
+/// first step's.
+#[derive(Clone)]
+struct ClickTrain {
+    period: u64,
+    steps: Vec<(u64, f64)>,
+}
+
+impl ClickTrain {
+    /// The song frame at output frame `w`, worked out from the steps directly.
+    fn project_at(&self, w: f64) -> f64 {
+        let start = self.steps[0].0 as f64;
+        let gained: f64 = self
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, &(at, trim))| {
+                let end = self.steps.get(i + 1).map_or(f64::MAX, |next| next.0 as f64);
+                trim * (w.min(end) - at as f64).max(0.0)
+            })
+            .sum();
+        w - start + gained
+    }
+
+    /// Whether a grid line falls in the output frame `w`.
+    fn click_at(&self, w: i64) -> bool {
+        let line = |at: f64| (self.project_at(at) / self.period as f64).floor();
+        line(w as f64 + 0.5) > line(w as f64 - 0.5)
+    }
 }
 
 /// Reads as measured live (`clock_drift::CaptureLatency`'s doc): late
@@ -101,6 +135,10 @@ impl Device {
 
     /// What it records at frame `frame`.
     fn sample(&self, frame: u64, rate: u32) -> f32 {
+        if let Some(train) = &self.clicks {
+            let delta = (OUT_LATENCY_NS - self.frame0_ns) * rate as i64 / 1_000_000_000;
+            return f32::from(train.click_at(frame as i64 - delta));
+        }
         if let Some(at) = self.impulse {
             return if frame == at { 1.0 } else { 0.0 };
         }
@@ -343,6 +381,7 @@ fn m4() -> Device {
         reads: None,
         output_clock: None,
         impulse: None,
+        clicks: None,
     }
 }
 
@@ -358,6 +397,7 @@ fn mic() -> Device {
         reads: None,
         output_clock: None,
         impulse: None,
+        clicks: None,
     }
 }
 
@@ -539,6 +579,7 @@ fn takes_on_drifting_devices_stay_aligned_over_four_minutes() {
         reads: None,
         output_clock: None,
         impulse: None,
+        clicks: None,
     };
     let devices = vec![
         device("fast", 2_000_000, 4_000_000, 100.0),
@@ -1175,6 +1216,7 @@ fn on_output_clock(id: &'static str, in_latency: u32) -> Device {
         reads: None,
         output_clock: Some(in_latency),
         impulse: None,
+        clicks: None,
     }
 }
 
@@ -2378,4 +2420,193 @@ fn a_track_with_a_pending_connect_is_not_revived_twice() {
         "the connect in flight is the revival"
     );
     assert!(wait_for_capture(&mut rig, idx));
+}
+
+const TRIM_RATE: u32 = 16_000;
+const TRIM_BLOCK: usize = 1024;
+const CLICK_PERIOD: u64 = 8_000;
+
+/// A take recorded at `TRIM_RATE` while the phase lock's trim follows `schedule` (`(seconds
+/// into the take, trim)`, the first at 0), the way `advance_take_timing` and the Stop path
+/// see it: the app's `follow_trim` set, the device recording the clicks as that trim leaves
+/// them. With `follow`, the session is in Follow MIDI clock (the trim's other source).
+struct TrimmedTake {
+    samples: Vec<f32>,
+    /// The take's first and last output frame, and its click train.
+    start: u64,
+    stop: u64,
+    train: ClickTrain,
+    /// The clip's pinned length in beats and the tempo it was made at.
+    length_beats: f32,
+    bpm: f32,
+    drift_ppm: Option<f64>,
+}
+
+fn trimmed_take(tag: &str, schedule: &[(f64, f64)], seconds: u64, follow: bool) -> TrimmedTake {
+    let mut device = m4();
+    device.channels = 1;
+    let mut rig = Rig::with_rate(tag, vec![device], TRIM_RATE, TRIM_BLOCK);
+    let track = rig.add_track("m4", 0);
+    if follow {
+        rig.app.midi_sync = crate::midi_sync::MidiSync::new(crate::midi_sync::MidiSyncSettings {
+            mode: crate::midi_sync::SyncMode::FollowClock,
+            ..Default::default()
+        });
+        rig.app.tempo_row.from_outside = true;
+    }
+    rig.app.tempo_bpm = 120.0;
+    rig.advance(TRIM_RATE as usize * 3 / TRIM_BLOCK);
+    let w0 = rig.out_frames;
+    rig.app.tempo_row.follow_trim = schedule[0].1;
+    let mut train = ClickTrain {
+        period: CLICK_PERIOD,
+        steps: vec![(w0, schedule[0].1)],
+    };
+    rig.devices[0].clicks = Some(train.clone());
+    rig.record_from_stopped();
+    let blocks = seconds as usize * TRIM_RATE as usize / TRIM_BLOCK;
+    let mut ahead = schedule[1..].iter().peekable();
+    for block in 0..blocks {
+        let second = (block * TRIM_BLOCK) as f64 / TRIM_RATE as f64;
+        if let Some(&(_, trim)) = ahead.next_if(|s| s.0 <= second) {
+            rig.app.tempo_row.follow_trim = trim;
+            // The app notes it at the end of the block it sees next.
+            train.steps.push((rig.out_frames + TRIM_BLOCK as u64, trim));
+            rig.devices[0].clicks = Some(train.clone());
+        }
+        rig.advance(1);
+        // The test runs far faster than real time: let the writer keep up.
+        if block % 64 == 0 {
+            let played = rig.out_frames - rig.stamps().play_start_frame;
+            while rig
+                .app
+                .takes
+                .active_takes
+                .values()
+                .any(|t| t.writer.frames_written() + 5 * (TRIM_RATE as u64) < played)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+    let drift = rig.stop_and_wait(std::time::Duration::from_secs(600))[&track];
+    let stamps = rig.stamps();
+    let (start, stop) = (heard_start(&stamps), heard_stop(&stamps));
+    let instance = rig
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .unwrap()
+        .sample_instances[0]
+        .placement
+        .length;
+    let crate::clip_placement::PlacementLength::Pinned(length_beats) = instance else {
+        panic!("a take is pinned");
+    };
+    let bpm = rig.app.played_bpm();
+    let (_, samples) = rig.take(track);
+    TrimmedTake {
+        samples,
+        start,
+        stop,
+        train,
+        length_beats,
+        bpm,
+        drift_ppm: drift,
+    }
+}
+
+impl TrimmedTake {
+    /// The take's length in the project, in frames, worked out from the steps.
+    fn project_frames(&self) -> f64 {
+        self.train.project_at(self.stop as f64) - self.train.project_at(self.start as f64)
+    }
+
+    /// How far the clicks nearest the first one, each third and the end sit from their
+    /// project-grid frames in the file, in frames.
+    fn grid_errors(&self) -> Vec<f64> {
+        let first_line = self.train.project_at(self.start as f64) / CLICK_PERIOD as f64;
+        let lines = self.project_frames() / CLICK_PERIOD as f64;
+        let k = |f: f64| {
+            (first_line + lines * f)
+                .floor()
+                .max(first_line.ceil() + 1.0)
+        };
+        let x = &self.samples;
+        [0.0, 1.0 / 3.0, 2.0 / 3.0, 0.999]
+            .into_iter()
+            .map(|f| {
+                let line = k(f);
+                let at = line * CLICK_PERIOD as f64 - self.train.project_at(self.start as f64);
+                let (lo, hi) = ((at as usize).saturating_sub(3).max(1), at as usize + 3);
+                let peak = (lo..=hi.min(x.len() - 2))
+                    .max_by(|&a, &b| x[a].abs().total_cmp(&x[b].abs()))
+                    .unwrap();
+                let (a, b, c) = (x[peak - 1] as f64, x[peak] as f64, x[peak + 1] as f64);
+                peak as f64 + 0.5 * (a - c) / (a - 2.0 * b + c) - at
+            })
+            .collect()
+    }
+
+    fn assert_on_the_project_grid(&self) {
+        let expected = self.project_frames();
+        assert!(
+            (self.samples.len() as f64 - expected).abs() <= 1.0,
+            "{} frames for {expected} frames of project time",
+            self.samples.len()
+        );
+        let errors = self.grid_errors();
+        assert!(errors.iter().all(|e| e.abs() <= 1.0), "{errors:?}");
+        assert_eq!(self.drift_ppm, None, "the trim is not the device's drift");
+    }
+}
+
+/// 5 minutes under a constant +100 ppm trim (Ableton Link's lock or Follow MIDI clock's:
+/// the same field): the song ran faster than the output, so the take holds 480 more frames
+/// of project time than the device recorded, and its clicks sit on the grid start to end.
+#[test]
+fn a_take_under_a_constant_positive_trim_is_stretched_onto_the_project_grid() {
+    let take = trimmed_take("trim plus", &[(0.0, 100e-6)], 300, false);
+    assert!(take.project_frames() > (take.stop - take.start) as f64 + 400.0);
+    take.assert_on_the_project_grid();
+}
+
+#[test]
+fn a_take_under_a_constant_negative_trim_is_shrunk_onto_the_project_grid() {
+    let take = trimmed_take("trim minus", &[(0.0, -80e-6)], 300, false);
+    assert!(take.project_frames() < (take.stop - take.start) as f64 - 300.0);
+    take.assert_on_the_project_grid();
+}
+
+#[test]
+fn a_take_under_a_trim_that_changes_stays_on_the_grid_at_every_third() {
+    let schedule = [(0.0, 0.0), (100.0, 200e-6), (200.0, -100e-6)];
+    trimmed_take("trim steps", &schedule, 300, false).assert_on_the_project_grid();
+}
+
+/// N1a: Follow MIDI clock's lock corrects its takes too, and the clip's pinned length is the
+/// corrected file's at the tempo project time runs at, not the trimmed one.
+#[test]
+fn a_take_under_follow_midi_clock_is_corrected_and_its_clip_follows_the_file() {
+    let take = trimmed_take("trim follow", &[(0.0, 150e-6)], 120, true);
+    take.assert_on_the_project_grid();
+    let expected = take.samples.len() as f32 / TRIM_RATE as f32 * take.bpm / 60.0;
+    assert!(
+        (take.length_beats - expected).abs() < 1e-4,
+        "{} beats for a file of {expected}",
+        take.length_beats
+    );
+}
+
+/// No trim: the take is the plain cut, sample for sample, and nothing was resampled.
+#[test]
+fn a_take_recorded_with_no_trim_is_the_plain_cut_untouched() {
+    let take = trimmed_take("trim none", &[(0.0, 0.0)], 60, false);
+    assert_eq!(take.samples.len() as u64, take.stop - take.start);
+    let plain: Vec<f32> = (0..take.samples.len() as u64)
+        .map(|k| f32::from(take.train.click_at((take.start + k) as i64)))
+        .collect();
+    assert!(take.samples == plain, "a sample moved");
+    assert_eq!(take.drift_ppm, None);
 }

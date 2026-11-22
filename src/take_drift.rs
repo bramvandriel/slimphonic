@@ -151,7 +151,7 @@ impl DeviceTakeMap {
     /// one knot) past them.
     fn d_at(&self, out: u64) -> f64 {
         let knots: Vec<(u64, f64)> = self.knots.iter().map(|k| (k.out, k.d)).collect();
-        d_at(&knots, out)
+        d_at(&knots, out as f64)
     }
 
     /// The input frame a further take on this device, starting at output
@@ -216,6 +216,7 @@ impl DeviceTakeMap {
     ) -> DriftCorrection {
         DriftCorrection {
             knots: self.knots.iter().map(|k| (k.out, k.d)).collect(),
+            trim: Vec::new(),
             out_start,
             in_start,
             out_frames: out_stop.saturating_sub(out_start),
@@ -225,19 +226,24 @@ impl DeviceTakeMap {
 
 /// `d` at `out` through `knots` (in output order), extending the first
 /// and last segments past them.
-fn d_at(knots: &[(u64, f64)], out: u64) -> f64 {
-    let at = |k: usize| knots[k];
-    match knots.len() {
+fn d_at(knots: &[(u64, f64)], out: f64) -> f64 {
+    interpolate(knots.len(), |k| (knots[k].0 as f64, knots[k].1), out)
+}
+
+/// The piecewise-linear value at `x` through `n` knots `at(k)`, in order
+/// of `x`, extending the first and last segments past them.
+fn interpolate(n: usize, at: impl Fn(usize) -> (f64, f64), x: f64) -> f64 {
+    match n {
         0 => 0.0,
         1 => at(0).1,
         n => {
-            // The segment holding `out`, or the first/last one beyond.
-            let seg = (1..n).find(|&k| out <= at(k).0).unwrap_or(n - 1);
-            let ((o0, d0), (o1, d1)) = (at(seg - 1), at(seg));
-            if o1 == o0 {
-                return d1;
+            // The segment holding `x`, or the first/last one beyond.
+            let seg = (1..n).find(|&k| x <= at(k).0).unwrap_or(n - 1);
+            let ((x0, y0), (x1, y1)) = (at(seg - 1), at(seg));
+            if x1 == x0 {
+                return y1;
             }
-            d0 + (d1 - d0) * ((out as f64 - o0 as f64) / (o1 as f64 - o0 as f64))
+            y0 + (y1 - y0) * ((x - x0) / (x1 - x0))
         }
     }
 }
@@ -252,34 +258,135 @@ impl DeviceTakeMap {
 /// How one finished take is resampled onto the output's clock: output
 /// frame `n` of the take (`out_start + k`) reads input position `n +
 /// d(n)`, `d` through `knots`, relative to the take's first input frame
-/// `in_start`.
+/// `in_start`. Under a phase lock's trim the take is also stretched to
+/// the project time it covers (`with_trim`): file frame `k` is project
+/// frame `k` of the take, read where the device clock had it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DriftCorrection {
     knots: Vec<(u64, f64)>,
+    /// Knots `(project frames, trim gain)` from the take's start: the
+    /// project time the take gained over the output's, by its length in
+    /// project frames. Empty without a trim.
+    trim: Vec<(f64, f64)>,
     out_start: u64,
     in_start: u64,
+    /// The corrected file's frames: the take's output frames plus the
+    /// trim's gain.
     pub(crate) out_frames: u64,
 }
 
 impl DriftCorrection {
-    /// The input position output frame `n` reads, split into a whole
-    /// frame relative to the take's first input frame and a fraction.
-    /// Computed from the absolute position, so two takes on one map read
-    /// a shared output frame at bit-identical positions.
-    fn position(&self, n: u64) -> (i64, f64) {
-        let absolute = n as f64 + d_at(&self.knots, n);
+    /// The take's trim folded in (`TrimTrack::gain`): the one resampling
+    /// pass then also lands it on the project's grid. Unchanged when the
+    /// trim gained less than `MIN_CORRECTED_FRAMES`.
+    pub(crate) fn with_trim(mut self, track: &TrimTrack) -> Self {
+        let out_stop = self.out_start + self.out_frames;
+        if let Some(trim) = track.gain(self.out_start, out_stop) {
+            let gain = trim.last().map_or(0.0, |k| k.1);
+            self.out_frames = (self.out_frames as f64 + gain).round().max(0.0) as u64;
+            self.trim = trim;
+        }
+        self
+    }
+
+    /// Whether a trim's gain is folded in.
+    pub(crate) fn corrects_trim(&self) -> bool {
+        !self.trim.is_empty()
+    }
+
+    /// Whether the device's own drift is corrected too, not only the trim.
+    pub(crate) fn corrects_device_drift(&self) -> bool {
+        self.knots.len() > 1
+    }
+
+    /// The take's length in the output's frames, before the trim's gain.
+    fn span(&self) -> u64 {
+        let gain = self.trim.last().map_or(0.0, |k| k.1);
+        (self.out_frames as f64 - gain).round().max(0.0) as u64
+    }
+
+    /// The trim's gain at project frame `k` of the take.
+    fn gain_at(&self, k: f64) -> f64 {
+        if self.trim.is_empty() {
+            return 0.0;
+        }
+        interpolate(self.trim.len(), |i| self.trim[i], k)
+    }
+
+    /// The input position file frame `frame - out_start` reads, split into a whole frame
+    /// relative to the take's first input frame and a fraction. Computed
+    /// from the absolute position, so two takes on one map read a shared
+    /// output frame at bit-identical positions.
+    fn position(&self, frame: u64) -> (i64, f64) {
+        // The file frame at project frame `k` of the take is output frame `k - gain`: the
+        // trim's displacement and the device's add on that one axis.
+        let k = frame - self.out_start;
+        let n = frame as f64 - self.gain_at(k as f64);
+        let absolute = n + d_at(&self.knots, n);
         let whole = absolute.floor();
         (whole as i64 - self.in_start as i64, absolute - whole)
     }
 
-    /// The take's drift, input frames per output frame minus 1, in ppm.
+    /// The take's device drift, input frames per output frame minus 1, in
+    /// ppm (the trim is not in it).
     pub(crate) fn ppm(&self) -> f64 {
-        if self.out_frames == 0 {
+        let span = self.span();
+        if span == 0 {
             return 0.0;
         }
-        let end = self.out_start + self.out_frames;
-        let (d0, d1) = (d_at(&self.knots, self.out_start), d_at(&self.knots, end));
-        (d1 - d0) / self.out_frames as f64 * 1e6
+        let end = (self.out_start + span) as f64;
+        let (d0, d1) = (
+            d_at(&self.knots, self.out_start as f64),
+            d_at(&self.knots, end),
+        );
+        (d1 - d0) / span as f64 * 1e6
+    }
+}
+
+/// The trim the phase lock applied during one take (Ableton Link or
+/// Follow MIDI clock): under a trim `e` the song advances `1 + e` times as
+/// fast as the output clock, so a take of `N` output frames covers
+/// `N * (1 + e)` project frames and is stretched to that after Stop.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct TrimTrack {
+    /// `(output frame, trim)`: the trim in force from that frame on.
+    steps: Vec<(u64, f64)>,
+}
+
+impl TrimTrack {
+    /// The trim in force from output frame `out_frame`; a repeat of the
+    /// last one is nothing new.
+    pub(crate) fn note(&mut self, out_frame: u64, trim: f64) {
+        match self.steps.last() {
+            Some(&(at, last)) if last == trim || out_frame < at => {}
+            _ => self.steps.push((out_frame, trim)),
+        }
+    }
+
+    /// The knots `(project frames, gain)` of the take from output frame
+    /// `out_start` to `out_stop`, from its start: the gain is the trim
+    /// integrated over the output frames so far, and a project frame is
+    /// an output frame plus the gain. `None` when it never reaches
+    /// `MIN_CORRECTED_FRAMES`, so a take recorded with no trim is left
+    /// alone bit for bit.
+    fn gain(&self, out_start: u64, out_stop: u64) -> Option<Vec<(f64, f64)>> {
+        let mut trim = self.steps.first()?.1;
+        let (mut at, mut gain) = (out_start, 0.0f64);
+        let project = |at: u64, gain: f64| ((at - out_start) as f64 + gain, gain);
+        let mut knots = vec![project(at, gain)];
+        for &(step, next) in &self.steps {
+            let step = step.clamp(out_start, out_stop);
+            if step > at {
+                gain += trim * (step - at) as f64;
+                at = step;
+                knots.push(project(at, gain));
+            }
+            trim = next;
+        }
+        gain += trim * (out_stop - at) as f64;
+        knots.push(project(out_stop, gain));
+        let reached = knots.iter().any(|k| k.1.abs() >= MIN_CORRECTED_FRAMES);
+        reached.then_some(knots)
     }
 }
 

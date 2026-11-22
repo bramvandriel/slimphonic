@@ -103,6 +103,9 @@ pub(crate) struct ActiveTake {
     /// The clock drift its writer corrects once stopped, in ppm
     /// (`take_drift`); `None` when there is none to correct.
     pub(crate) drift_ppm: Option<f64>,
+    /// The phase lock's trim over the take (`take_drift::TrimTrack`), for the project-time
+    /// correction at Stop.
+    pub(crate) trim: take_drift::TrimTrack,
     /// Frames at the head of a take from a track's rope that belong before the take's start:
     /// the routed audio arrives that late against the song, so the clip skips them.
     pub(crate) trim_frames: u64,
@@ -1327,6 +1330,7 @@ impl SlimphonicApp {
                         lost_frames_at_start,
                         lost_frames_reported: 0,
                         drift_ppm: None,
+                        trim: Default::default(),
                         trim_frames: 0,
                         latency_noted: false,
                     },
@@ -1426,6 +1430,7 @@ impl SlimphonicApp {
             )
         });
         let playhead = self.playhead_beats;
+        let trim = self.tempo_row.follow_trim;
         let out_latency_frames = self
             .audio
             .as_ref()
@@ -1513,10 +1518,18 @@ impl SlimphonicApp {
                 delta: Some(delta),
                 out_frame,
             };
+            take.trim.note(out_frame, trim);
             take.start_beat = song_beat as f32;
         }
 
+        // A trim set now reaches the engine's next block at the earliest.
+        let trim_from = engine.map(|(stamps, ..)| stamps.latest_frame + stamps.latest_frames);
         for take in self.takes.active_takes.values_mut() {
+            if let (TakeStart::Begun { delta: Some(_), .. }, None, Some(from)) =
+                (take.start, &take.stop, trim_from)
+            {
+                take.trim.note(from, trim);
+            }
             match take.stop {
                 Some(TakeStop::Pending { anchor, since }) => {
                     let stop_frame = match take.start {
@@ -1553,7 +1566,9 @@ impl SlimphonicApp {
                                 take.writer.set_frame_limit(length);
                             }
                             if let Some(correction) = correction {
-                                take.drift_ppm = Some(correction.ppm());
+                                if correction.corrects_device_drift() {
+                                    take.drift_ppm = Some(correction.ppm());
+                                }
                                 take.writer.set_correction(correction);
                             }
                             take.stop = Some(TakeStop::Sent);
@@ -1707,7 +1722,8 @@ impl SlimphonicApp {
         frames: u64,
     ) {
         let trim = trim_frames.min(frames);
-        let map = self.played_map();
+        // Project time: a take recorded under the phase lock's trim is stretched to it.
+        let map = self.untrimmed_played_map();
         let to_beats = |frames| {
             take_writer::frames_to_local_beats(frames, sample_rate, f64::from(start_beat), &map)
         };
@@ -1866,11 +1882,22 @@ fn stop_frame_for(
                 return Some(resolved(plain, None));
             };
             let reading = take_drift::reading(out_fit, take.capture.drift_fit(), out_frame);
-            match map.stop(out_frame, reading) {
-                TakeStopFrame::Corrected(end) if end <= limit && out_frame > out_start => Some(
-                    resolved(end, Some(map.correction(out_start, in_start, out_frame))),
-                ),
-                _ => Some(resolved(plain, None)),
+            let drifted = match map.stop(out_frame, reading) {
+                TakeStopFrame::Corrected(end) if end <= limit && out_frame > out_start => Some(end),
+                _ => None,
+            };
+            // The trim and the device's drift are one resampling pass; the trim alone needs only
+            // the kernel's margin past where the take stops.
+            let end = drifted.unwrap_or(plain + take_drift::KERNEL_MARGIN);
+            let correction = (end <= limit && out_frame > out_start)
+                .then(|| {
+                    map.correction(out_start, in_start, out_frame)
+                        .with_trim(&take.trim)
+                })
+                .filter(|c| drifted.is_some() || c.corrects_trim());
+            match correction {
+                Some(correction) => Some(resolved(end, Some(correction))),
+                None => Some(resolved(plain, None)),
             }
         }
         None if since.elapsed() >= STOP_ANCHOR_TIMEOUT => Some(now()),
@@ -2505,6 +2532,7 @@ pub(crate) mod take_tests {
                 lost_frames_at_start: 0,
                 lost_frames_reported: 0,
                 drift_ppm: None,
+                trim: Default::default(),
                 trim_frames: 0,
                 latency_noted: false,
             },
@@ -2762,6 +2790,7 @@ pub(crate) mod take_tests {
                 lost_frames_at_start: 0,
                 lost_frames_reported: 0,
                 drift_ppm: None,
+                trim: Default::default(),
                 trim_frames: 0,
                 latency_noted: false,
             },
