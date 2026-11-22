@@ -1,0 +1,295 @@
+//! A sound set loaded from its folder: the manifest, every distinct file decoded once on a few
+//! threads, held as 16-bit (dithered from the decoder's float) with each loop cross-faded.
+
+use crate::manifest::{Decay, Layer, LoopPoints, Manifest};
+use crate::source::LoopedI16;
+use dither::TpdfDither;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Decode threads: the machine's parallelism, never more than this (B2's load-time budget).
+const MAX_DECODE_THREADS: usize = 4;
+/// The shortest cross-fade, for a seam that is nearly perfect: enough to round off a step.
+const MIN_FADE_SECS: f32 = 0.005;
+/// The `seam_mismatch` of two unrelated signals; at this the fade is half the loop.
+const UNCORRELATED_MISMATCH: f32 = std::f32::consts::SQRT_2;
+
+#[derive(Debug)]
+pub enum LoadError {
+    /// The manifest is missing, unreadable or invalid (the text names its path and field).
+    Manifest(String),
+    /// One file of the set failed, or disagrees with the manifest.
+    File { file: String, reason: String },
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoadError::Manifest(text) => f.write_str(text),
+            LoadError::File { file, reason } => write!(f, "{file}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// One file's audio: 16-bit, interleaved at `channels`, loop already cross-faded.
+#[derive(Debug)]
+pub struct Audio {
+    pub channels: usize,
+    pub frames: usize,
+    pub samples: Box<[i16]>,
+}
+
+/// One sample of a root: the shared audio and what the manifest says about it.
+#[derive(Debug, Clone)]
+pub struct SetSample {
+    /// Two samples that name the same file hold the same `Arc`.
+    pub audio: Arc<Audio>,
+    /// Linear make-up gain applied on top of the file; the 16-bit data is the file as is.
+    pub gain: f32,
+    pub loop_points: Option<LoopPoints>,
+    pub decay: Option<Decay>,
+}
+
+impl SetSample {
+    /// A voice's source for one channel of this sample.
+    pub fn source(&self, channel: usize) -> LoopedI16<'_> {
+        LoopedI16::new(
+            &self.audio.samples,
+            self.audio.channels,
+            channel,
+            self.loop_points,
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SetRoot {
+    pub midi: u8,
+    pub cents: f32,
+    /// One per layer, in layer order.
+    pub samples: Vec<SetSample>,
+}
+
+#[derive(Debug)]
+pub struct SoundSet {
+    pub name: String,
+    pub sample_rate: u32,
+    pub channels: usize,
+    pub pre_roll_frames: u32,
+    pub layers: Vec<Layer>,
+    pub roots: Vec<SetRoot>,
+    /// Distinct files decoded (a file two layers share counts once).
+    pub files_decoded: usize,
+    /// Bytes of 16-bit audio held.
+    pub bytes: usize,
+}
+
+impl SoundSet {
+    /// Loads the set in `dir`: reads `manifest.json`, decodes every distinct file once and
+    /// fails on the first (in manifest order) that cannot be read or disagrees with the
+    /// manifest; never a partial set. Two loads of one folder are bit-identical.
+    pub fn load(dir: &Path) -> Result<SoundSet, LoadError> {
+        let manifest = Manifest::read(&dir.join("manifest.json")).map_err(LoadError::Manifest)?;
+        let channels = manifest.channels as usize;
+
+        // One entry per distinct file, in first-use order, with the loop its users agree on.
+        let mut index: HashMap<&str, usize> = HashMap::new();
+        let mut files: Vec<(&str, &crate::manifest::Sample)> = Vec::new();
+        for sample in manifest.roots.iter().flat_map(|r| &r.samples) {
+            match index.get(sample.file.as_str()) {
+                Some(&i) => {
+                    let first = files[i].1;
+                    if first.loop_points != sample.loop_points || first.frames != sample.frames {
+                        return Err(LoadError::File {
+                            file: sample.file.clone(),
+                            reason: "shared by samples with different frames or loops".into(),
+                        });
+                    }
+                }
+                None => {
+                    index.insert(&sample.file, files.len());
+                    files.push((&sample.file, sample));
+                }
+            }
+        }
+
+        let decoded = decode_all(dir, &manifest, &files);
+        let mut audio: Vec<Arc<Audio>> = Vec::with_capacity(files.len());
+        for (result, (name, _)) in decoded.into_iter().zip(&files) {
+            match result {
+                Ok(a) => audio.push(Arc::new(a)),
+                Err(reason) => {
+                    return Err(LoadError::File {
+                        file: dir.join(name).display().to_string(),
+                        reason,
+                    })
+                }
+            }
+        }
+
+        let roots = manifest
+            .roots
+            .iter()
+            .map(|root| SetRoot {
+                midi: root.midi,
+                cents: root.cents,
+                samples: root
+                    .samples
+                    .iter()
+                    .map(|s| SetSample {
+                        audio: audio[index[s.file.as_str()]].clone(),
+                        gain: s.gain,
+                        loop_points: s.loop_points,
+                        decay: s.decay,
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok(SoundSet {
+            name: manifest.name,
+            sample_rate: manifest.sample_rate,
+            channels,
+            pre_roll_frames: manifest.pre_roll_frames,
+            layers: manifest.layers,
+            roots,
+            files_decoded: audio.len(),
+            bytes: audio.iter().map(|a| a.samples.len() * 2).sum(),
+        })
+    }
+}
+
+/// Decodes every file on up to `MAX_DECODE_THREADS` scoped threads; the results keep the
+/// order of `files`, whatever order the threads finish in.
+fn decode_all(
+    dir: &Path,
+    manifest: &Manifest,
+    files: &[(&str, &crate::manifest::Sample)],
+) -> Vec<Result<Audio, String>> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, MAX_DECODE_THREADS)
+        .min(files.len());
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<Option<Result<Audio, String>>>> =
+        Mutex::new((0..files.len()).map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&(name, sample)) = files.get(i) else {
+                    break;
+                };
+                let one = decode_one(&dir.join(name), name, manifest, sample);
+                results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(one);
+            });
+        }
+    });
+    results
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|| Err("not decoded".into())))
+        .collect()
+}
+
+fn decode_one(
+    path: &Path,
+    name: &str,
+    manifest: &Manifest,
+    sample: &crate::manifest::Sample,
+) -> Result<Audio, String> {
+    let channels = manifest.channels as usize;
+    let mut decoded = audio_decode::decode_mono_or_stereo(path)?;
+    if decoded.channels as usize != channels {
+        return Err(format!(
+            "has {} channels, the manifest says {channels}",
+            decoded.channels
+        ));
+    }
+    if decoded.sample_rate != manifest.sample_rate {
+        return Err(format!(
+            "is {} Hz, the manifest says {}",
+            decoded.sample_rate, manifest.sample_rate
+        ));
+    }
+    if decoded.non_finite_samples > 0 {
+        return Err(format!(
+            "holds {} non-finite samples",
+            decoded.non_finite_samples
+        ));
+    }
+    let frames = decoded.samples.len() / channels;
+    if frames as u64 != sample.frames {
+        return Err(format!(
+            "has {frames} frames, the manifest says {}",
+            sample.frames
+        ));
+    }
+    if let Some(l) = sample.loop_points {
+        let fade = fade_frames(&l, manifest.sample_rate);
+        cross_fade_loop(&mut decoded.samples, channels, &l, fade);
+    }
+    Ok(Audio {
+        channels,
+        frames,
+        samples: to_i16(&decoded.samples, channels, file_seed(name)),
+    })
+}
+
+/// Length of the loop's cross-fade in frames: half the loop for an unrelated seam, growing
+/// with `seam_mismatch`, never below `MIN_FADE_SECS`, never more than half the loop (the
+/// faded span must not meet the audio it fades from) nor than the audio before the loop's
+/// start (that is what the end fades into).
+pub(crate) fn fade_frames(l: &LoopPoints, sample_rate: u32) -> usize {
+    let len = (l.end - l.start) as usize;
+    let wanted = (len as f32 * 0.5 * (l.seam_mismatch / UNCORRELATED_MISMATCH).min(1.0)) as usize;
+    let floor = (MIN_FADE_SECS * sample_rate as f32) as usize;
+    wanted.max(floor).min(len / 2).min(l.start as usize)
+}
+
+/// Cross-fade of the loop's last `fade` frames into the `fade` frames before its start, so the
+/// last frame equals the one before the start and the wrap to the start is as continuous as
+/// the recording itself. Equal-power for the correlation the seam measured: the weights are
+/// cos and sin, divided by `sqrt(1 + rho sin 2t)`, the power of that blend of two signals
+/// correlated by `rho` (the manifest's `seam_mismatch` m gives `rho = 1 - m^2 / 2`), so a
+/// loose seam neither dips nor swells where the two overlap.
+pub(crate) fn cross_fade_loop(samples: &mut [f32], channels: usize, l: &LoopPoints, fade: usize) {
+    let (start, end) = (l.start as usize, l.end as usize);
+    let rho = (1.0 - l.seam_mismatch * l.seam_mismatch / 2.0).clamp(0.0, 1.0);
+    for k in 0..fade {
+        let angle = (k + 1) as f32 / fade as f32 * std::f32::consts::FRAC_PI_2;
+        let norm = 1.0 / (1.0 + rho * (2.0 * angle).sin()).sqrt();
+        let (out_gain, in_gain) = (angle.cos() * norm, angle.sin() * norm);
+        for c in 0..channels {
+            let faded = (end - fade + k) * channels + c;
+            let before = (start - fade + k) * channels + c;
+            samples[faded] = samples[faded] * out_gain + samples[before] * in_gain;
+        }
+    }
+}
+
+/// A fixed seed from the file's name, so two loads dither identically.
+fn file_seed(name: &str) -> u32 {
+    name.bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// Float to 16-bit through TPDF dither, one generator per channel.
+fn to_i16(samples: &[f32], channels: usize, seed: u32) -> Box<[i16]> {
+    let mut dithers: Vec<TpdfDither> = (0..channels as u32)
+        .map(|c| TpdfDither::new(seed.wrapping_add(c.wrapping_mul(0x9e37_79b9))))
+        .collect();
+    samples
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let d = dithers[i % channels].sample(16);
+            ((x + d) * 32768.0).round().clamp(-32768.0, 32767.0) as i16
+        })
+        .collect()
+}
