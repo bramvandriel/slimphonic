@@ -323,7 +323,7 @@ fn with_no_sound_set_the_plugin_plays_silence_and_still_reports_its_parameters()
 fn every_parameter_exists_with_its_range_default_and_name_and_round_trips_through_state() {
     let table: [(&str, f64, f64, f64); PARAM_COUNT] = [
         ("Tone", 0.0, 1.0, 0.5),
-        ("Touch", 0.0, 1.0, 0.5),
+        ("Dynamics", 0.0, 1.0, 0.5),
         ("Resonance", 0.0, 1.0, 0.5),
         ("Mechanics", 0.0, 1.0, 0.3),
         ("Width", 0.0, 1.3, 1.0),
@@ -356,6 +356,13 @@ fn every_parameter_exists_with_its_range_default_and_name_and_round_trips_throug
     for (id, value) in values {
         assert_eq!(other.get_value(id), Some(value), "param {id}");
     }
+}
+
+/// The velocity law's knob is called Dynamics, at its old id.
+#[test]
+fn parameter_one_is_named_dynamics_and_nothing_is_named_touch() {
+    assert_eq!(PARAM_SPECS[1].name, "Dynamics");
+    assert!(PARAM_SPECS.iter().all(|p| p.name != "Touch"));
 }
 
 /// Polyphony sizes the engine, so a change asks the host to restart, once.

@@ -156,13 +156,26 @@ fn the_release_noise_level_follows_the_release_velocity_and_zero_plays_as_64() {
 }
 
 #[test]
-fn mechanics_scales_the_noise_level_linearly() {
+fn mechanics_scales_the_noise_level_by_four_times_its_square() {
     let set = set();
-    let p = |m: f64| {
-        let (l, r) = noise_of(&set, m, 4_000, |e| silent_release(e, 52, 100.0, 0));
-        power(&l, &r)
+    let release = |m: f64| noise_of(&set, m, 4_000, |e| silent_release(e, 52, 100.0, 0));
+    let peak =
+        |(l, r): &(Vec<f32>, Vec<f32>)| l.iter().chain(r).fold(0.0f32, |p, s| p.max(s.abs()));
+    let (low, full, half) = (release(0.3), release(1.0), release(0.5));
+    let (p_low, p_full, p_half) = (peak(&low), peak(&full), peak(&half));
+    // Amplitude 4 m^2: 0.36 at the default 0.3, 1.0 at 0.5, 4 at 1 (12 dB over the source).
+    assert!((p_full / p_half - 4.0).abs() < 0.04, "{}", p_full / p_half);
+    assert!((p_low / p_half - 0.36).abs() < 0.01, "{}", p_low / p_half);
+    eprintln!(
+        "synthetic release noise peak: 0.3 {p_low:.5}, 0.5 {p_half:.5}, 1.0 {p_full:.5} (4 m^2 over the source's gain)"
+    );
+    // The pedal noise follows the same law.
+    let pedal = |m: f64| {
+        let (l, r) = noise_of(&set, m, 4_000, |e| e.set_pedal(1.0, 0));
+        peak(&(l, r))
     };
-    assert!((p(1.0) / p(0.5) - 4.0).abs() < 0.04);
+    assert!((pedal(1.0) / pedal(0.3) - 4.0 / 0.36).abs() < 0.2);
+    assert_eq!(pedal(0.0), 0.0, "Mechanics 0 is silent");
 }
 
 #[test]

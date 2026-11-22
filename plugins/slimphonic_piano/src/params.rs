@@ -35,7 +35,7 @@ pub(crate) const PEDAL_SWITCH: f64 = 1.0;
 
 pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Tone", 0.0, 1.0, 0.5),
-    ParamSpec::new("Touch", 0.0, 1.0, 0.5),
+    ParamSpec::new("Dynamics", 0.0, 1.0, 0.5),
     ParamSpec::new("Resonance", 0.0, 1.0, 0.5),
     ParamSpec::new("Mechanics", 0.0, 1.0, 0.3),
     ParamSpec::new("Width", 0.0, 1.3, 1.0),

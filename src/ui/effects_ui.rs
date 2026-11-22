@@ -53,8 +53,6 @@ pub(crate) use control_layout::{control_layout, effect_knob_formats};
 pub(crate) use effect_window::feed_effect_wrapper_keys;
 #[cfg(test)]
 pub(crate) use instrument_panels::assert_drawn_tapers_match_panel_formats;
-#[cfg(test)]
-pub(crate) use instrument_panels::fit_window_on_change;
 pub(crate) use instrument_panels::{
     panel_knob_formats, seed_control_tapers, BundledInstrumentKind,
 };

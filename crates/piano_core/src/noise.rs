@@ -88,6 +88,7 @@ pub struct NoiseBank {
     queue: FrameQueue<Pending, QUEUE_CAPACITY>,
     /// Which keys the player holds, so a note-off with no note-on starts nothing.
     held: [bool; 128],
+    /// The noise gain Mechanics sets (`set_mechanics`); 0 starts no noise at all.
     mechanics: f32,
     /// Whether a pedal move starts a noise; the key-release noises are not affected.
     pedal_noises: bool,
@@ -139,7 +140,9 @@ impl NoiseBank {
     }
 
     pub(crate) fn set_mechanics(&mut self, mechanics: f64) {
-        self.mechanics = mechanics.clamp(0.0, 1.0) as f32;
+        // 4 * m^2: Mechanics 1 is 12 dB over the source's level, the default 0.3 about as before.
+        let m = mechanics.clamp(0.0, 1.0) as f32;
+        self.mechanics = 4.0 * m * m;
     }
 
     /// Noises sounding, a fading one not counted.

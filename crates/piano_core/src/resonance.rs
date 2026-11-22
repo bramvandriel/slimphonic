@@ -14,11 +14,15 @@ use crate::set::SoundSet;
 use crate::voice::Voice;
 use string_resonance::{Bank, KEYS};
 
-/// The mid sum of the voices is fed at this gain at Resonance 1 (Resonance scales it
-/// linearly). Set so the worst case, a pedalled chord of partials sitting exactly on the
-/// strings, rings at -14 dB re the dry sum at Resonance 1, inside the -12 band (`resonance_tests`); real
-/// fortissimo chords measure about 5 dB lower.
+/// The mid sum of the voices is fed at this gain, times `TOP_BOOST` at Resonance 1 (the gain
+/// follows the square of the level, so the knob's lower half stays gentle). Set so the worst
+/// case, a pedalled chord of partials sitting exactly on the strings, rings at -4 dB re the
+/// dry sum at Resonance 1, inside the -3 band (`resonance_tests`); real fortissimo chords measure about 5 dB lower.
+/// Nothing feeds back: the bank only reads the voices and adds to the output, so the gain
+/// cannot run away.
 pub const FEED_GAIN: f32 = 0.8;
+/// Resonance 1 feeds 10 dB more than the first law's top did.
+const TOP_BOOST: f32 = 3.16;
 /// Sostenuto counts as down from here.
 const DOWN: f32 = 0.5;
 /// How far a fully pressed soft pedal lowers a note: level and tilt in dB, velocity in MIDI
@@ -91,7 +95,7 @@ impl Resonance {
         self.bank.set_tuning(&tuning(set, cents));
     }
 
-    /// Resonance (0..1): the feed level, and the T60 scale 0.5..1.5 (1.0 at the default 0.5).
+    /// Resonance (0..1): the feed level (its gain goes with the square), and the T60 scale 0.5..1.5 (1.0 at the default 0.5).
     /// 0 stops feeding; strings already ringing die out at the shortest T60, not in one frame.
     pub(crate) fn set_level(&mut self, level: f32) {
         self.level = level.clamp(0.0, 1.0);
@@ -217,7 +221,7 @@ impl Resonance {
     /// Feeds the voices' mid sum in `left`/`right` (at most one grid cell, voices only so far)
     /// to the bank and adds its output to them.
     pub(crate) fn feed(&mut self, left: &mut [f32], right: &mut [f32]) {
-        let gain = 0.5 * FEED_GAIN * self.level;
+        let gain = 0.5 * FEED_GAIN * TOP_BOOST * self.level * self.level;
         let n = left.len();
         for ((u, &l), &r) in self.input[..n].iter_mut().zip(&*left).zip(&*right) {
             *u = (l + r) * gain;

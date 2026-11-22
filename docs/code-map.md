@@ -224,7 +224,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `midi_generator/` | The Schrittmacher step-sequencer generator. | `src/midi_generator/CLAUDE.md` |
 | `midi_sync/` | MIDI clock tempo measurement, follow, send and clock-out (`midi_sync.rs`). | `docs/session-model.md` |
 | `piano_roll/` | Piano-roll note edit operations, the performance panel's pane and the played view (`piano_roll.rs`). | `src/ui/CLAUDE.md` |
-| `presets/` | The factory presets of the Triadic Synth and the Slim Piano (`presets.rs`; the Piano's are the `.piano` files under `assets/presets/piano/`, written from `piano_factory.rs`). | `docs/plugin-hosting.md` |
+| `presets/` | The factory presets of the Triadic Synth (`presets.rs`). | `docs/plugin-hosting.md` |
 | `take_drift/` | Tests for take drift correction (`take_drift.rs`). | `src/audio_input/CLAUDE.md` |
 | `take_writer/` | Take comparison helpers (`take_writer.rs`). | `src/audio_input/CLAUDE.md` |
 | `track_hierarchy/` | Hierarchy edit operations (`track_hierarchy.rs`). | `docs/session-model.md` |

@@ -12,7 +12,7 @@ params 14
   #0 id=0 name="Tone" module="" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
      text min/default/max: "0.00" / "0.50" / "1.00"
      text_to_value(text(default)) = 0.5
-  #1 id=1 name="Touch" module="" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
+  #1 id=1 name="Dynamics" module="" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
      text min/default/max: "0.00" / "0.50" / "1.00"
      text_to_value(text(default)) = 0.5
   #2 id=2 name="Resonance" module="" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5

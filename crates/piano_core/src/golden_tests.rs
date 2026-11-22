@@ -25,6 +25,10 @@
 //! D2 re-pinned the two electric renders: their Drive (0.6) is now the soft clip in `ep_fx.rs`,
 //! not `warmth` (Bram, 2026-11-22). The four grand hashes and the chorus pin did not move.
 
+//! 2026-11-22 re-pinned all six: the damper T60 range (0.9 s to 0.22 s), Resonance's squared
+//! feed gain (the scenarios run it at 0.8) and Mechanics' 4 m^2 noise gain (they run it at
+//! 0.6) each change the bits. The chorus pin did not move.
+
 use crate::manifest::SetKind;
 use crate::test_support::{NoiseSpec, ToneSet};
 use crate::{Caps, Engine, SoundSet};
@@ -174,29 +178,29 @@ fn render_kind(file_rate: u32, channels: u16, host_rate: u32, kind: SetKind) -> 
 
 #[test]
 fn the_stereo_48_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 44_100), 0xc80bc3fb43649424);
+    assert_eq!(render_scenario(48_000, 2, 44_100), 0x7b313018caa0a97);
 }
 
 #[test]
 fn the_stereo_48_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 48_000), 0xfd262543477b0883);
+    assert_eq!(render_scenario(48_000, 2, 48_000), 0x42a90cebd2ecd75c);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 44_100), 0x5fa7ec34dbb005bb);
+    assert_eq!(render_scenario(32_000, 1, 44_100), 0x181874aa1520d7a);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 48_000), 0x2e67dd456515b79f);
+    assert_eq!(render_scenario(32_000, 1, 48_000), 0xa9295aca7b8d847);
 }
 
 #[test]
 fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 44_100, SetKind::Electric),
-        0xb429f5dc03edaa4f
+        0x8d085b0ecca06c34
     );
 }
 
@@ -204,7 +208,7 @@ fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits
 fn the_mono_32_khz_set_as_an_electric_one_at_48_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 48_000, SetKind::Electric),
-        0x23423b8fd605dabb
+        0xac1c22d23287673a
     );
 }
 

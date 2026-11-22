@@ -6,7 +6,7 @@
 //! their_frames`). The engine takes every event at frame 0 of the render that follows it.
 //!
 //! What a parameter does to the engine, and whether it needs a glide:
-//! - Tone, Touch and Mechanics only shape notes and noises that start afterwards: applied at
+//! - Tone, Dynamics and Mechanics only shape notes and noises that start afterwards: applied at
 //!   once, nothing sounding can step.
 //! - Width glides inside the engine (`Engine::set_width`).
 //! - Resonance scales the bank's feed, which sounds on: a 20 ms one-pole glide here, stepped on

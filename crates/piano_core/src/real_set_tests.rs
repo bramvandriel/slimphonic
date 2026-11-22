@@ -170,3 +170,82 @@ fn engine_new_on_real_set() {
         1e3 * times[0]
     );
 }
+
+/// Noise peaks and the chord's ring level on the real set, for the numbers a Mechanics or
+/// Resonance law change is judged by:
+/// `SLIMPHONIC_PIANO_SET=<set folder> cargo test --release real_set_mechanics_and_resonance_levels -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_set_mechanics_and_resonance_levels() {
+    use crate::test_support::render;
+    let Some(dir) = std::env::var_os("SLIMPHONIC_PIANO_SET") else {
+        println!("SLIMPHONIC_PIANO_SET is not set: nothing to measure");
+        return;
+    };
+    let set = std::sync::Arc::new(SoundSet::load(dir.as_ref()).expect("the real set loads"));
+    let engine = || {
+        let caps = crate::Caps {
+            polyphony: 64,
+            variation: false,
+            ..crate::Caps::default()
+        };
+        crate::Engine::new(set.clone(), caps, 48_000.0)
+    };
+    let peak = |e: &mut crate::Engine, secs: f64| {
+        let (l, r) = render(e, (secs * 48_000.0) as usize);
+        l.iter().chain(&r).fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    let db = |x: f32| 20.0 * f64::from(x).max(1e-9).log10();
+    let mut e = engine();
+    e.note_on(60, 100.0, 0);
+    let reference = peak(&mut e, 0.5);
+    println!("v100 middle C peak {:.1} dBFS", db(reference));
+    for mechanics in [0.3, 1.0] {
+        let mut e = engine();
+        e.set_mechanics(mechanics);
+        e.hold_silently(60, 0);
+        e.note_off(60, 100.0, 0);
+        let release = peak(&mut e, 0.5);
+        let mut e = engine();
+        e.set_mechanics(mechanics);
+        e.set_pedal(1.0, 0);
+        let pedal = peak(&mut e, 0.5);
+        println!(
+            "Mechanics {mechanics}: release noise {:.1} dBFS ({:.1} dB re the v100 C4), pedal noise {:.1} dBFS ({:.1} dB re)",
+            db(release),
+            db(release) - db(reference),
+            db(pedal),
+            db(pedal) - db(reference)
+        );
+    }
+    let chord = |e: &mut crate::Engine| {
+        e.set_pedal(1.0, 0);
+        for key in [48, 52, 55] {
+            e.note_on(key, 100.0, 0);
+        }
+    };
+    let rms_db = |x: &[f32]| {
+        10.0 * (x.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / x.len() as f64).log10()
+    };
+    let mut dry = engine();
+    chord(&mut dry);
+    let (dl, dr) = render(&mut dry, 3 * 48_000);
+    let dry_mono: Vec<f32> = dl.iter().zip(&dr).map(|(l, r)| l + r).collect();
+    for level in [0.5, 1.0] {
+        let mut e = engine();
+        e.set_resonance(level);
+        chord(&mut e);
+        let (l, r) = render(&mut e, 3 * 48_000);
+        let ring: Vec<f32> = l
+            .iter()
+            .zip(&r)
+            .zip(&dry_mono)
+            .map(|((l, r), d)| l + r - d)
+            .collect();
+        let window = 48_000..2 * 48_000 + 24_000;
+        println!(
+            "Resonance {level}: ring {:.1} dB re dry (C3-E3-G3, v100, pedal down)",
+            rms_db(&ring[window.clone()]) - rms_db(&dry_mono[window])
+        );
+    }
+}

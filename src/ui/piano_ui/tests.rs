@@ -1,9 +1,9 @@
 //! Test-only: the Slim Piano's panel headless: the view from parameter values, which knobs
-//! each sound draws, the selector's one action, the failure line, both sizes and the window
-//! size sent once per Sound switch.
+//! each sound draws and where, the selector's one action, the failure line, and the one window
+//! size for both sounds.
 
 use super::*;
-use crate::ui::effects_ui::{fit_window_on_change, panel_knob_formats};
+use crate::ui::effects_ui::panel_knob_formats;
 use crate::ui::BundledInstrumentKind;
 
 fn handle(sound: Sound) -> Arc<InstrumentHandle> {
@@ -14,14 +14,6 @@ fn set(controls: &[effects::EffectControl], name: &str, value: f32) {
     find(controls, name).unwrap().value.set(value);
 }
 
-fn target(controls: &[effects::EffectControl]) -> PresetTarget<'_> {
-    PresetTarget {
-        plugin_id: crate::BUNDLED_PIANO_ID,
-        controls,
-        host: None,
-    }
-}
-
 /// One frame of the panel over `handle` with `events`; returns the actions and every text drawn
 /// with its position.
 fn frame(
@@ -29,7 +21,7 @@ fn frame(
     handle: &InstrumentHandle,
     failure: Option<String>,
     events: Vec<egui::Event>,
-) -> (Vec<PianoAction>, Vec<(String, egui::Pos2)>) {
+) -> (Vec<PianoAction>, Vec<(String, egui::Rect)>) {
     let mut actions = Vec::new();
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -42,13 +34,16 @@ fn frame(
     let out = crate::headless_frame::run_frame(ctx, input, |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             let view = piano_view(&handle.controls, failure.clone());
-            actions = draw_view(ui, &view, &handle.controls, 1, &target(&handle.controls));
+            actions = draw_view(ui, &view, &handle.controls, 1);
         });
     });
     let mut texts = Vec::new();
-    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match shape {
-            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos)),
+            egui::Shape::Text(t) => out.push((
+                t.galley.text().to_string(),
+                egui::Rect::from_min_size(t.pos, t.galley.size()),
+            )),
             egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
             _ => {}
         }
@@ -59,7 +54,7 @@ fn frame(
     (actions, texts)
 }
 
-fn has(texts: &[(String, egui::Pos2)], text: &str) -> bool {
+fn has(texts: &[(String, egui::Rect)], text: &str) -> bool {
     texts.iter().any(|(t, _)| t == text)
 }
 
@@ -70,6 +65,7 @@ fn the_view_is_built_from_parameter_values_alone() {
     set(&controls, "Width", 1.3);
     set(&controls, "Tone", 0.7);
     let view = piano_view(&controls, None);
+    assert!(view.second_row.is_empty());
     let shown: Vec<(&str, &str)> = view
         .knobs
         .iter()
@@ -79,7 +75,7 @@ fn the_view_is_built_from_parameter_values_alone() {
         shown,
         [
             ("Tone", "70%"),
-            ("Touch", "50%"),
+            ("Dynamics", "50%"),
             ("Resonance", "50%"),
             ("Mechanics", "30%"),
             ("Width", "130%"),
@@ -91,17 +87,17 @@ fn the_view_is_built_from_parameter_values_alone() {
 }
 
 #[test]
-fn the_electric_sound_adds_tremolo_chorus_and_drive() {
+fn the_electric_sound_has_tremolo_chorus_and_drive_in_a_second_row() {
     let grand = piano_view(&probe_controls(Sound::Grand), None);
     let electric = piano_view(&probe_controls(Sound::Electric), None);
-    let labels = |v: &PianoView| v.knobs.iter().map(|k| k.label).collect::<Vec<_>>();
-    assert_eq!(labels(&grand).len(), 6);
-    assert_eq!(
-        labels(&electric)[6..],
-        ["Tremolo", "Chorus", "Drive"],
-        "{:?}",
-        labels(&electric)
+    let labels = |k: &[KnobView]| k.iter().map(|k| k.label).collect::<Vec<_>>();
+    assert_eq!(grand.knobs.len(), 6);
+    assert!(
+        grand.second_row.is_empty(),
+        "the Grand's second row is empty"
     );
+    assert_eq!(labels(&electric.knobs), labels(&grand.knobs));
+    assert_eq!(labels(&electric.second_row), ["Tremolo", "Chorus", "Drive"]);
 }
 
 #[test]
@@ -109,7 +105,14 @@ fn the_electric_knobs_are_drawn_only_for_the_electric_sound() {
     let ctx = crate::fonts::context();
     let (_, grand) = frame(&ctx, &handle(Sound::Grand), None, vec![]);
     let (_, electric) = frame(&ctx, &handle(Sound::Electric), None, vec![]);
-    for label in ["Tone", "Touch", "Resonance", "Mechanics", "Width", "Level"] {
+    for label in [
+        "Tone",
+        "Dynamics",
+        "Resonance",
+        "Mechanics",
+        "Width",
+        "Level",
+    ] {
         assert!(has(&grand, label) && has(&electric, label), "{label}");
     }
     for label in ["Tremolo", "Chorus", "Drive"] {
@@ -125,7 +128,7 @@ fn clicking_the_other_sound_yields_one_set_sound_action_and_no_knob_changes() {
     let before: Vec<f32> = h.controls.iter().map(|c| c.value.get()).collect();
     let (_, texts) = frame(&ctx, &h, None, vec![]);
     let (_, at) = texts.iter().find(|(t, _)| t == "Electric").unwrap();
-    let click = *at + egui::vec2(8.0, 6.0);
+    let click = at.min + egui::vec2(8.0, 6.0);
     let button = |pressed| egui::Event::PointerButton {
         pos: click,
         button: egui::PointerButton::Primary,
@@ -190,39 +193,90 @@ fn the_credit_line_and_both_tooltips_read_verbatim() {
     assert!(has(&texts, Sound::Grand.credit_line()));
 }
 
+/// The rect of the label `text` drawn.
+fn label_rect(texts: &[(String, egui::Rect)], text: &str) -> egui::Rect {
+    texts
+        .iter()
+        .find(|(t, _)| t == text)
+        .unwrap_or_else(|| panic!("{text} not drawn"))
+        .1
+}
+
+/// Labels sit at the left of their column, so two knobs share a column (and so a centre, the
+/// knob being centred in it) exactly when their labels start at the same x.
 #[test]
-fn the_panel_is_laid_out_wider_for_the_electric_sound_at_one_height() {
-    let grand = measure_panel_size(Sound::Grand);
-    let electric = measure_panel_size(Sound::Electric);
-    eprintln!("piano panel sizes: grand {grand:?} electric {electric:?}");
-    assert!(electric.x > grand.x + 100.0, "{grand:?} {electric:?}");
-    assert_eq!(grand.y, electric.y);
-    assert!((80.0..=200.0).contains(&grand.y), "{grand:?}");
-    assert!((400.0..=700.0).contains(&grand.x), "{grand:?}");
-    assert!((600.0..=800.0).contains(&electric.x), "{electric:?}");
+fn the_electric_knobs_sit_in_a_second_row_under_the_first_rows_leftmost_columns() {
+    let ctx = crate::fonts::context();
+    let (_, texts) = frame(&ctx, &handle(Sound::Electric), None, vec![]);
+    for (under, electric) in [
+        ("Tone", "Tremolo"),
+        ("Dynamics", "Chorus"),
+        ("Resonance", "Drive"),
+    ] {
+        let (first, second) = (label_rect(&texts, under), label_rect(&texts, electric));
+        assert!(
+            (first.min.x - second.min.x).abs() < 0.5,
+            "{electric} at {} under {under} at {}",
+            second.min.x,
+            first.min.x
+        );
+        assert!(
+            second.min.y > first.min.y + KNOB.px(),
+            "{electric} is not a row below"
+        );
+    }
 }
 
 #[test]
-fn the_window_size_is_sent_once_per_sound_switch_not_every_frame() {
+fn the_second_row_is_empty_on_the_grand_and_the_selector_stays() {
     let ctx = crate::fonts::context();
-    let h = handle(Sound::Grand);
-    let mut sent = Vec::new();
-    let mut run = |h: &Arc<InstrumentHandle>| {
+    let (_, texts) = frame(&ctx, &handle(Sound::Grand), None, vec![]);
+    for label in ["Tremolo", "Chorus", "Drive"] {
+        assert!(!has(&texts, label), "{label}");
+    }
+    assert!(has(&texts, "Grand") && has(&texts, "Electric"));
+}
+
+#[test]
+fn the_window_size_is_one_for_both_sounds_and_holds_two_rows_of_large_knobs() {
+    let size = measure_panel_size();
+    eprintln!("piano panel size: {size:?}");
+    // The probe is the Electric sound; the Grand draws inside the same window.
+    let ctx = crate::fonts::context();
+    let drawn = |sound| {
+        let h = handle(sound);
+        let view = piano_view(&h.controls, None);
+        let mut height = 0.0;
         crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                let wanted = draw_panel(ui, h, None);
-                sent.push(fit_window_on_change(ui, "piano_window_size", h, wanted));
+                height = ui
+                    .scope(|ui| draw_view(ui, &view, &h.controls, 0))
+                    .response
+                    .rect
+                    .height();
             });
         });
+        height
     };
-    for _ in 0..3 {
-        run(&h);
-    }
-    set(&h.controls, "Sound", 1.0);
-    for _ in 0..3 {
-        run(&h);
-    }
-    assert_eq!(sent, [true, false, false, true, false, false]);
+    let (grand, electric) = (drawn(Sound::Grand), drawn(Sound::Electric));
+    assert!(grand < electric, "the Grand's second row is empty");
+    assert!(electric + super::super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN <= size.y + 0.5);
+    assert!(
+        size.y >= grand + KNOB.px(),
+        "two rows of knobs fit: {size:?}"
+    );
+    assert!((400.0..=700.0).contains(&size.x), "{size:?}");
+}
+
+#[test]
+fn the_piano_panel_has_no_preset_bar() {
+    assert!(!BundledInstrumentKind::Piano.has_preset_bar());
+    let ctx = crate::fonts::context();
+    let (_, texts) = frame(&ctx, &handle(Sound::Grand), None, vec![]);
+    assert!(
+        !has(&texts, "Init") && !has(&texts, "Save"),
+        "a preset bar is drawn"
+    );
 }
 
 #[test]
@@ -231,7 +285,6 @@ fn the_piano_id_gets_the_panel_however_the_plugin_was_loaded() {
         BundledInstrumentKind::from_plugin_id("com.slimphonic.piano"),
         Some(BundledInstrumentKind::Piano)
     );
-    assert!(BundledInstrumentKind::Piano.has_preset_bar());
 }
 
 #[test]

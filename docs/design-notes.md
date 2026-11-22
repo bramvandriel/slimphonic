@@ -2821,9 +2821,9 @@ release tag whose source includes the vendored Link, asio and the shim.
   low-pass, damper and sustain, sostenuto and soft pedals, a resonance bank, the grand's unison
   and Width, release and pedal noises (Mechanics), and for the electric Drive, Chorus and Tremolo.
   The plugin has 14 parameters (ids and state version 2: `plugins/CLAUDE.md`), two engines so a
-  Sound switch cuts no note, four factory presets (`.piano`: Init, Pop, Soft, Electric) and a
-  panel with the selector, six knobs, three electric-only knobs, a credit line and a failure
-  line. **The measured set** (`S1`, scored against the full 16-layer patch, release,
+  Sound switch cuts no note, a panel with the selector, six knobs, a second row of
+  three electric-only knobs, a credit line and a failure line (factory presets were built and
+  removed 2026-11-22 on Bram's call; Touch renamed Dynamics). **The measured set** (`S1`, scored against the full 16-layer patch, release,
   power-saver): **4 layers, long notes, Vorbis q6, `blend_secs` 0.3 s**, 13.5 MB on disk (plus
   1.3 MB electric), 141 MB in RAM, loaded in 0.33 s on 4 threads and 1.12 s on one. The runner-up,
   the plan's 4 x medium, is 8.8 MB and 92 MB but its held-note level is 2.33 dB RMS off the
@@ -2855,17 +2855,17 @@ release tag whose source includes the vendored Link, asio and the shim.
   (the level is continuous at the loop start; held 10 s at v100, the largest 250 ms window differs
   from the source's own note by 1.4 dB on A0, 3.5 on C2, 7.3 on C4 and 20 on C6); the ageing low-pass half-lives (A0 8 s, C2 1 s,
   C4 0.35 s, C6 8 s) were fitted to the source's centroid. The source instrument (a Yamaha C5) has
-  full dampers to E6, a half damper on F6 and none from F#6: the damper T60 runs 0.4 s at A0 to
-  0.1 s at F6 and F6 acts as a half pedal (damper, bank and release-noise rule). The resonance bank
-  is fed 0.8 of the voices' mid sum at Resonance 1 (default 0.5, -6 dB; the plan's band was 0 to
-  -12 dB), its strings freed by the pedal, held keys and sostenuto, strings above F6 always free.
+  full dampers to E6, a half damper on F6 and none from F#6: the damper T60 runs 0.9 s at A0 to
+  0.22 s at F6 (0.4 and 0.1 until 2026-11-22: Bram found the release too short) and F6 acts as a half pedal (damper, bank and release-noise rule). The resonance bank
+  is fed 0.8 * 3.16 * level^2 of the voices' mid sum (default 0.5 is 2 dB under the first law's top; Resonance 1 is
+  10 dB over it, from 2026-11-22; it was linear, 0.8 at 1), its strings freed by the pedal, held keys and sostenuto, strings above F6 always free.
   The unison is the plan's -6 dB at 0.5-2 cents; its mono check **fails on the real grand** (C6: a
   50 ms window 9.7 dB lower, at 150-250 ms where the note is 32-40 dB down; C4: one third-octave
   band 3.17 dB lower against a 3 dB limit) and -8 or -10 dB does not cure it, so the numbers stay
   and the check is the `#[ignore]`d `mono_check_real_grand`; if a thin moment in the mono sum of
   high notes is heard, a 300 ms unison fade-in is the next thing to try. The noises play at the
   source's own, quiet level (release -37 dB, pedal down -39, up -45 re the files, notes at their
-  equalised level; Mechanics 1 is that level, the plugin's default 0.3), from a pool of their own
+  equalised level; Mechanics 1 was that level, the default 0.3; since 2026-11-22 the gain is 4 * m^2, so 1 is 12 dB over it and 0.3 about as before), from a pool of their own
   that never takes a note's voice and never feeds the bank. The electric reads mda's data as it is:
   mda's 50-frame loop cross-fade is not baked in (the engine's fade does it), three real layers
   with ghost layers at the top two roots, one exponential per sample from mda's own formula, and no

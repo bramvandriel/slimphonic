@@ -14,8 +14,8 @@ use crate::grid::GRID;
 /// The T60 of the lowest damped key (A0) and of the highest (F6), in seconds; between them it
 /// moves geometrically with the key, above F6 there is no damper (F6's acts at half strength,
 /// `damper_strength`).
-pub const T60_LOWEST_S: f64 = 0.4;
-pub const T60_HIGHEST_S: f64 = 0.1;
+pub const T60_LOWEST_S: f64 = 0.9;
+pub const T60_HIGHEST_S: f64 = 0.22;
 pub const LOWEST_KEY: u8 = 21;
 /// The highest key with any damper (F6): the one above E6's full dampers, a half damper.
 pub const HIGHEST_DAMPED_KEY: u8 = 89;

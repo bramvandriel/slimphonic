@@ -200,7 +200,6 @@ Paths are relative to `src/`.
 | `plugin_prefs.rs` | Per-plugin preferences keyed by `PluginKey`: hidden-by sources and category overrides, with format aliasing; and the Sampler's remembered Slicer method and knobs (`remembered_slicing`, `remember_slicing` on a Method or Knobs edit, written to `settings.json`'s `sampler_slicing` once it has rested 0.5 s, `write_rested_slicing` every frame; a test without `with_temp_config_home` reads none). |
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, categories, `PresetFile`. |
 | `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
-| `presets/piano_factory.rs` | The Slim Piano's factory presets (Init, Pop, Soft, Electric), written as `.piano` files by an ignored generator that never overwrites, plus the checks that each file sets exactly its table's values in range. |
 | `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; the hand-written schema types (`ProjectFile`, `TrackData`), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
 | `routing_graph.rs` | The routing graph's one cycle check (`would_create_cycle`) and `reroute_around`. |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview (`PreviewDecoder`, prefetch window). |

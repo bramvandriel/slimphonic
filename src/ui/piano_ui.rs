@@ -1,7 +1,8 @@
-//! The Slim Piano's editor panel: a Grand | Electric selector left of the shared preset bar,
-//! one weak credit line, six knobs and, only while the sound is Electric, three more. A failed
-//! set load replaces the knobs with one line. Its params
-//! (`plugins/slimphonic_piano/src/params.rs`'s `PARAM_SPECS`) are looked up by name.
+//! The Slim Piano's editor panel: a Grand | Electric selector, one weak credit line, a row of
+//! six knobs and, only while the sound is Electric, a second row of three, each under a column of
+//! the first. The window is one size for both sounds. A failed set load replaces the knobs with
+//! one line. Its params (`plugins/slimphonic_piano/src/params.rs`'s `PARAM_SPECS`) are looked
+//! up by name.
 //!
 //! A read-only view in, actions out (`ui/links_ui.rs`' shape): `piano_view` reads the controls,
 //! `draw_view` paints it and returns the selector's `PianoAction`s, `apply_piano_action` writes
@@ -13,7 +14,6 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_instrument_handle, PerScale};
-use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
     button_pill, db_format, labeled_knob_control_sized, pill_width_for, KnobFormat, KnobSize,
     PANEL_ROW_GAP,
@@ -110,7 +110,7 @@ const fn knob(param: &'static str, format: KnobFormat) -> KnobSpec {
 /// The six knobs both sounds show. Width's 0..1.3 reads as 0..130%.
 const MAIN_KNOBS: [KnobSpec; 6] = [
     knob("Tone", PERCENT),
-    knob("Touch", PERCENT),
+    knob("Dynamics", PERCENT),
     knob("Resonance", PERCENT),
     knob("Mechanics", PERCENT),
     knob("Width", PERCENT),
@@ -145,8 +145,11 @@ pub(crate) struct KnobView {
 #[derive(Debug, PartialEq)]
 pub(crate) struct PianoView {
     pub(crate) sound: Sound,
-    /// The knobs to draw, in order; the electric ones only while the sound is Electric.
+    /// The first row of knobs.
     pub(crate) knobs: Vec<KnobView>,
+    /// The second row, under the first row's leftmost columns: the electric knobs, none on the
+    /// Grand.
+    pub(crate) second_row: Vec<KnobView>,
     /// The plugin's error when it could not load its sets: shown in place of the knobs.
     pub(crate) failure: Option<String>,
 }
@@ -162,26 +165,28 @@ pub(crate) fn piano_view(
     failure: Option<String>,
 ) -> PianoView {
     let sound = Sound::of_controls(controls);
+    let row = |specs: &[KnobSpec]| -> Vec<KnobView> {
+        specs
+            .iter()
+            .filter_map(|spec| {
+                let control = find(controls, spec.param)?;
+                Some(KnobView {
+                    param: spec.param,
+                    label: spec.label,
+                    text: spec.format.display(control.shown_value()),
+                })
+            })
+            .collect()
+    };
     let electric: &[KnobSpec] = if sound == Sound::Electric {
         &ELECTRIC_KNOBS
     } else {
         &[]
     };
-    let knobs = MAIN_KNOBS
-        .iter()
-        .chain(electric)
-        .filter_map(|spec| {
-            let control = find(controls, spec.param)?;
-            Some(KnobView {
-                param: spec.param,
-                label: spec.label,
-                text: spec.format.display(control.shown_value()),
-            })
-        })
-        .collect();
     PianoView {
         sound,
-        knobs,
+        knobs: row(&MAIN_KNOBS),
+        second_row: row(electric),
         failure,
     }
 }
@@ -199,7 +204,6 @@ pub(crate) fn draw_view(
     view: &PianoView,
     controls: &[effects::EffectControl],
     salt: usize,
-    preset_target: &PresetTarget<'_>,
 ) -> Vec<PianoAction> {
     let mut actions = Vec::new();
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
@@ -212,8 +216,6 @@ pub(crate) fn draw_view(
                 actions.push(PianoAction::SetSound(sound));
             }
         }
-        ui.add_space(ui.spacing().item_spacing.x * 3.0);
-        preset_bar(ui, preset_target, salt, None);
     });
     ui.weak(view.sound.credit_line());
     ui.add_space(4.0);
@@ -221,9 +223,25 @@ pub(crate) fn draw_view(
         ui.label(failure);
         return actions;
     }
+    for row in [&view.knobs, &view.second_row] {
+        if !row.is_empty() {
+            draw_knob_row(ui, row, controls, salt);
+        }
+    }
+    actions
+}
+
+/// One row of knobs, every column `COLUMN_WIDTH` wide so a second row's knobs sit under the
+/// first row's.
+fn draw_knob_row(
+    ui: &mut egui::Ui,
+    knobs: &[KnobView],
+    controls: &[effects::EffectControl],
+    salt: usize,
+) {
     let factor = COLUMN_WIDTH / KNOB.px();
     ui.horizontal(|ui| {
-        for shown in &view.knobs {
+        for shown in knobs {
             // A knob only exists in the view when its control does.
             let Some(spec) = MAIN_KNOBS
                 .iter()
@@ -235,9 +253,6 @@ pub(crate) fn draw_view(
             let Some(control) = find(controls, shown.param) else {
                 continue;
             };
-            if shown.param == ELECTRIC_KNOBS[0].param {
-                ui.separator();
-            }
             labeled_knob_control_sized(
                 ui,
                 shown.label,
@@ -249,35 +264,24 @@ pub(crate) fn draw_view(
             );
         }
     });
-    actions
 }
 
-/// Draws the panel for `handle`, applies the selector's actions and returns the content size
-/// for the current sound, which the wrapper window follows (`fit_window_on_change`).
-pub(crate) fn draw_panel(
-    ui: &mut egui::Ui,
-    handle: &Arc<InstrumentHandle>,
-    preset_host: Option<&dyn PresetHost>,
-) -> egui::Vec2 {
+/// Draws the panel for `handle` and applies the selector's actions. The window is
+/// `measure_panel_size`, the same for both sounds.
+pub(crate) fn draw_panel(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>) {
     let failure = plugin_log::last_error_of(&handle.display_name);
     let view = piano_view(&handle.controls, failure);
-    let target = PresetTarget {
-        plugin_id: crate::BUNDLED_PIANO_ID,
-        controls: &handle.controls,
-        host: preset_host,
-    };
     let salt = Arc::as_ptr(handle) as usize;
-    for action in draw_view(ui, &view, &handle.controls, salt, &target) {
+    for action in draw_view(ui, &view, &handle.controls, salt) {
         apply_piano_action(&handle.controls, action);
     }
-    measure_panel_size(view.sound)
 }
 
 /// The controls the panel is measured on: the plugin's own names, ranges and defaults.
 fn probe_controls(sound: Sound) -> Vec<effects::EffectControl> {
     let mut specs: Vec<(&str, f32, f32, f32)> = [
         ("Tone", 0.0, 1.0, 0.5),
-        ("Touch", 0.0, 1.0, 0.5),
+        ("Dynamics", 0.0, 1.0, 0.5),
         ("Resonance", 0.0, 1.0, 0.5),
         ("Mechanics", 0.0, 1.0, 0.3),
         ("Width", 0.0, 1.3, 1.0),
@@ -293,26 +297,23 @@ fn probe_controls(sound: Sound) -> Vec<effects::EffectControl> {
     probe_controls_from(specs)
 }
 
-/// The panel's size for `sound`, laid out once per display scale on probe controls, plus the
-/// safety margin (`StyleGuideAndTips.md` section 5).
-pub(crate) fn measure_panel_size(sound: Sound) -> egui::Vec2 {
-    static MEASURED: PerScale<egui::Vec2, bool> = PerScale::new();
-    let electric = sound == Sound::Electric;
-    MEASURED.get_or_measure(crate::fonts::probe_pixels_per_point(), electric, || {
-        let handle =
-            probe_instrument_handle(crate::BUNDLED_PIANO_ID, "Slim Piano", probe_controls(sound));
+/// The panel's size with both knob rows, laid out once per display scale on probe controls,
+/// plus the safety margin (`StyleGuideAndTips.md` section 5). One window size serves both sounds.
+pub(crate) fn measure_panel_size() -> egui::Vec2 {
+    static MEASURED: PerScale<egui::Vec2> = PerScale::new();
+    MEASURED.get_or_make(|| {
+        let handle = probe_instrument_handle(
+            crate::BUNDLED_PIANO_ID,
+            "Slim Piano",
+            probe_controls(Sound::Electric),
+        );
         let mut size = egui::Vec2::ZERO;
         let view = piano_view(&handle.controls, None);
-        let target = PresetTarget {
-            plugin_id: crate::BUNDLED_PIANO_ID,
-            controls: &handle.controls,
-            host: None,
-        };
         let _ =
             crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     size = ui
-                        .scope(|ui| draw_view(ui, &view, &handle.controls, 0, &target))
+                        .scope(|ui| draw_view(ui, &view, &handle.controls, 0))
                         .response
                         .rect
                         .size();

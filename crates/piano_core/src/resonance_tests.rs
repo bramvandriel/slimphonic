@@ -121,7 +121,7 @@ fn nothing_rings_with_the_pedal_up_and_no_key_held() {
     let ring = rms_db(&part, 1.0, 1.5) - struck_db(&set);
     eprintln!("pedal up, nothing held: {ring:.1} dB re the struck note");
     // Only the strings above the top damper are free: they answer far off their pitch.
-    assert!(ring < -60.0);
+    assert!(ring < -55.0);
 }
 
 #[test]
@@ -195,12 +195,13 @@ fn a_struck_keys_own_string_is_skipped() {
     let up_total = play(&set, 0.5, 0.5, &[], &strike);
     let down_total = play(&set, 0.5, 0.5, &[], &down);
     let diff = rms_db(&down_total, 0.1, 0.2) - rms_db(&up_total, 0.1, 0.2);
-    assert!(diff.abs() < 0.5, "{diff} dB");
+    assert!(diff.abs() < 1.0, "{diff} dB");
     // Later, the bank at the struck note's own pitch is only what the other strings answer.
     let part = bank_part(&set, 4.0, &down);
     let own = tone_db(&part, KEY_HZ[0], 3.0, 4.0);
     let sample = tone_db(&play(&set, 0.0, 4.0, &[], &down), KEY_HZ[0], 3.0, 4.0);
-    assert!(own - sample < -13.0);
+    // -12 dB measured; a string that was not skipped would sit near 0.
+    assert!(own - sample < -9.0);
 }
 
 #[test]
@@ -439,7 +440,31 @@ fn a_fortissimo_chord_repeated_with_the_pedal_down_keeps_the_bank_in_its_level_b
     let part: Vec<f32> = full.iter().zip(&dry).map(|(f, d)| f - d).collect();
     let (b, d) = (rms_db(&part, 1.0, 3.5), rms_db(&dry, 1.0, 3.5));
     eprintln!("bank {:.1} dB re dry rms at Resonance 1", b - d);
-    assert!(b - d <= -11.5, "{} dB", b - d);
+    assert!(b - d <= -3.0, "{} dB", b - d);
+}
+
+/// The bank's ring re the dry sum, in dB, for a pedalled v100 C3-E3-G3 chord at `level`.
+fn chord_ring_db(set: &Arc<SoundSet>, level: f64) -> f64 {
+    let script = |e: &mut Engine| {
+        e.set_pedal(1.0, 0);
+        for key in [48u8, 52, 55] {
+            e.note_on(key, 100.0, fr(0.05));
+        }
+    };
+    let dry = play(set, 0.0, 2.5, &[], &script);
+    let with = play(set, level, 2.5, &[], &script);
+    let part: Vec<f32> = with.iter().zip(&dry).map(|(f, d)| f - d).collect();
+    rms_db(&part, 1.0, 2.0) - rms_db(&dry, 1.0, 2.0)
+}
+
+#[test]
+fn the_feed_follows_the_square_of_the_level_so_the_top_is_ten_db_over_the_old_top() {
+    let set = harmonic(true, 2.5);
+    let (half, full) = (chord_ring_db(&set, 0.5), chord_ring_db(&set, 1.0));
+    eprintln!("chord ring re dry: {half:.1} dB at 0.5, {full:.1} dB at 1.0");
+    // The feed is 12 dB higher at 1 than at 0.5; the longer T60 at 1 is not heard in the window.
+    assert!((9.0..=13.0).contains(&(full - half)), "{} dB", full - half);
+    assert!(chord_ring_db(&set, 0.1) < half - 10.0);
 }
 
 #[test]

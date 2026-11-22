@@ -66,7 +66,7 @@ its own `CLAUDE.md`, the Luthier's in `crates/physmod_core/CLAUDE.md`.
   note-on goes to the current Sound's engine, every other event (note-off, choke, pedals,
   every parameter) to both, and the second renders into a scratch and is summed in. Polyphony
   sizes both at `activate`; a change asks the host for one restart. Tune reaches both.
-- **Parameter ids are dense and stored by id**: 0 Tone, 1 Touch, 2 Resonance, 3 Mechanics,
+- **Parameter ids are dense and stored by id**: 0 Tone, 1 Dynamics, 2 Resonance, 3 Mechanics,
   4 Width, 5 Level, 6 Tune, 7 Polyphony, 8 Pedal, 9 Sound, 10 Tremolo, 11 Chorus, 12 Drive,
   13 Tremolo rate. New ones append. `STATE_VERSION` is 2; a blob of the older layout is
   refused. `testdata/clap_contract/piano.txt` pins the table.

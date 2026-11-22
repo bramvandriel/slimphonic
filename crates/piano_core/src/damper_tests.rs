@@ -50,8 +50,8 @@ fn level(x: &[f32], at: usize, frames: usize) -> f64 {
 
 #[test]
 fn the_damper_t60_runs_from_a0_to_f6_and_stops_there() {
-    assert!((damper_t60(21).unwrap() - 0.4).abs() < 1e-9);
-    assert!((damper_t60(89).unwrap() - 0.1).abs() < 1e-9);
+    assert!((damper_t60(21).unwrap() - 0.9).abs() < 1e-9);
+    assert!((damper_t60(89).unwrap() - 0.22).abs() < 1e-9);
     assert!(damper_t60(55).unwrap() < damper_t60(40).unwrap());
     assert_eq!(damper_t60(90), None);
 }
@@ -96,8 +96,8 @@ fn the_pedal_holds_a_released_note_and_lifting_it_damps() {
     // A second of ringing with a steady decay: no level lost.
     assert!(level(&rung, 0, 480) - level(&rung, 47_000, 480) < 1.0);
     e.set_pedal(0.0, 0);
-    let (fell, _) = render(&mut e, 24_000);
-    assert!(level(&fell, 0, 480) - level(&fell, 12_000, 480) > 40.0);
+    let (fell, _) = render(&mut e, 36_000);
+    assert!(level(&fell, 0, 480) - level(&fell, 24_000, 480) > 40.0);
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn re_pedalling_within_the_dampers_fall_catches_the_note() {
         let (x, _) = render(&mut e, 24_000);
         level(&x, 0, 480) - level(&x, 23_000, 480)
     };
-    assert!(run(false) > 60.0);
+    assert!(run(false) > 40.0);
     assert!(run(true) < 1.5);
 }
 
@@ -212,11 +212,25 @@ fn f6_released_with_the_pedal_up_rings_for_the_geometric_mean_of_its_damped_and_
     );
     let e6 = released_t60(88, 0.0, 0.05);
     let f_sharp_6 = released_t60(90, 0.0, 0.5);
-    assert!(e6 < 0.2 && f6 > 5.0 * e6, "E6 {e6} s, F6 {f6} s");
+    assert!(e6 < 0.3 && f6 > 5.0 * e6, "E6 {e6} s, F6 {f6} s");
     assert!(
         f_sharp_6 > 2.0 * f6,
         "F#6 {f_sharp_6} s must ring free, F6 {f6} s"
     );
+}
+
+#[test]
+fn a_released_key_falls_sixty_db_in_the_damper_t60_a0_slow_and_middle_c_quicker() {
+    let (a0, c4) = (released_t60(21, 0.0, 0.4), released_t60(60, 0.0, 0.2));
+    eprintln!("release T60: A0 {a0:.3} s, C4 {c4:.3} s");
+    // Read over 0.4 s from 50 ms after the note-off, the fall measures a little quick.
+    assert!((a0 / 0.9 - 1.0).abs() < 0.15, "A0 {a0} s");
+    let expected_c4 = damper_t60(60).unwrap();
+    assert!(
+        (c4 / expected_c4 - 1.0).abs() < 0.1,
+        "C4 {c4} s, expected {expected_c4}"
+    );
+    assert!(c4 > 0.3 && c4 < 0.5, "C4 {c4} s");
 }
 
 #[test]
@@ -239,7 +253,8 @@ fn bits_hash(x: &[f32]) -> u64 {
     })
 }
 
-/// Pinned before the half damper was built: the keys either side of F6 sound as they did.
+/// Pinned before the half damper was built: F#6 (no damper) sounds as it did. E6 was re-pinned
+/// when the damper T60 range became 0.9 s to 0.22 s (2026-11-22); its damper is the only change.
 #[test]
 fn e6_and_f_sharp_6_render_as_they_did_before_the_half_damper() {
     let play = |key: u8| {
@@ -251,7 +266,7 @@ fn e6_and_f_sharp_6_render_as_they_did_before_the_half_damper() {
         e.set_pedal(0.7, 1_000);
         bits_hash(&render(&mut e, 24_000).0)
     };
-    assert_eq!(play(88), 0x008032cf5bbf2dd5);
+    assert_eq!(play(88), 0x641de26bbbf83f82);
     assert_eq!(play(90), 0x4d38f98b2c08f700);
 }
 

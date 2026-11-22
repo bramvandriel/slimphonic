@@ -28,14 +28,14 @@ pub(crate) enum BundledInstrumentKind {
     /// The Drum Kit's engine with a host-side pattern (`groovebox_ui`).
     Groovebox,
     Luthier,
-    /// The Slim Piano: a Grand | Electric selector, six knobs and three for the electric sound.
+    /// The Slim Piano: a Grand | Electric selector, six knobs and a second row of three for the electric sound.
     Piano,
 }
 
 impl BundledInstrumentKind {
     /// Whether its panel draws the preset bar, which a dropped preset file loads through.
     pub(crate) fn has_preset_bar(self) -> bool {
-        self != Self::Sampler
+        !matches!(self, Self::Sampler | Self::Piano)
     }
 
     pub(crate) fn from_plugin_id(plugin_id: &str) -> Option<Self> {
@@ -171,7 +171,7 @@ pub(crate) struct GrooveboxPanelIo<'a> {
 /// Fits the wrapper window to `content` (the panel's size) the first time it is asked and
 /// whenever it changes, never every frame: each viewport command asks for a repaint. The last
 /// size sent is kept per window (`key`, `handle`) in `ui.memory`. `true` when it sent.
-pub(crate) fn fit_window_on_change(
+fn fit_window_on_change(
     ui: &egui::Ui,
     key: &'static str,
     handle: &Arc<InstrumentHandle>,
@@ -272,8 +272,7 @@ pub(super) fn draw_instrument_panel(
             *groovebox.out = Some(out);
         }
         Some(BundledInstrumentKind::Piano) => {
-            let wanted = super::super::piano_ui::draw_panel(ui, handle, Some(preset_host));
-            fit_window_on_change(ui, "piano_window_size", handle, wanted);
+            super::super::piano_ui::draw_panel(ui, handle);
         }
         Some(BundledInstrumentKind::Luthier) => {
             let salt = Arc::as_ptr(handle) as usize;
