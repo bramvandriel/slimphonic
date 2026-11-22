@@ -26,6 +26,7 @@ fn bundled_plugin_dirs() -> Vec<PathBuf> {
         "slimphonic_saturation",
         "slimphonic_transient_shaper",
         "slimphonic_arpeggiatore",
+        "slimphonic_piano",
     ]
     .iter()
     .map(|name| crate::plugin_library::bundled_plugin_dir(name))

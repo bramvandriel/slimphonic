@@ -1786,3 +1786,63 @@ mod arpeggiatore_hosting_tests {
         assert_eq!(names.iter().map(|n| &**n).collect::<Vec<_>>(), expected);
     }
 }
+
+/// Hosts the bundled Slim Piano through the real path: its three sound sets are the committed
+/// `sounds/` folders beside its plugin folder, found from the committed binary.
+#[cfg(test)]
+mod piano_hosting_tests {
+    use super::*;
+    use crate::instrument::TransportInfo;
+
+    fn peak_of_a_note(sound: f32) -> f32 {
+        let info = super::bundled("slimphonic_piano", "piano.clap");
+        assert_eq!(info.kind(), crate::HostedKind::Instrument);
+        let (mut piano, controls) = instantiate_instrument(&info, 48_000, 256)
+            .expect("hosting our own plugin through our own host must succeed");
+        controls
+            .iter()
+            .find(|c| c.has_name("Sound"))
+            .expect("a Sound parameter")
+            .value
+            .set(sound);
+        let transport = TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            ..Default::default()
+        };
+        let mut out = vec![0.0f32; 256 * 2];
+        let mut peak = 0.0f32;
+        crate::audio_role::run_as_audio_role(|| {
+            piano.note_on_at(60, 100, 0, 0, false);
+            for _ in 0..40 {
+                out.fill(0.0);
+                piano.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
+                peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+            }
+        });
+        peak
+    }
+
+    #[test]
+    fn the_bundled_piano_plays_each_of_its_three_committed_sounds() {
+        for (sound, name) in [(0.0, "Grand"), (1.0, "Upright"), (2.0, "Electric")] {
+            let peak = peak_of_a_note(sound);
+            assert!(
+                peak > 0.01,
+                "{name} is silent: sounds/ not found? peak {peak}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_committed_sets_are_the_three_the_loader_reads() {
+        let sounds = crate::plugin_library::bundled_plugin_dir("slimphonic_piano")
+            .parent()
+            .unwrap()
+            .join("sounds");
+        for set in ["grand", "upright", "electric"] {
+            assert!(sounds.join(set).join("manifest.json").is_file(), "{set}");
+        }
+    }
+}

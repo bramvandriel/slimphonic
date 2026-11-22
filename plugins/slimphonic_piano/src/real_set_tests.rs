@@ -1,7 +1,6 @@
-//! `#[ignore]`d: the plugin made through the test host as the app makes it, playing the real
-//! sound sets from `sounds/` (only when `sounds/grand/manifest.json` exists), and the real
-//! upright's size, load time and noise levels. Run in release:
-//! `cargo test --release real_set -- --ignored --nocapture --test-threads=1`.
+//! The plugin made through the test host as the app makes it, playing the real committed sound
+//! sets from `sounds/`, and the real upright's size, load time and noise levels. Release runs
+//! print the timings: `cargo test --release real_set -- --nocapture --test-threads=1`.
 
 use super::*;
 use crate::test_set::REAL_SOUNDS;
@@ -26,14 +25,13 @@ fn arpeggio() -> Vec<(f64, TimedEvent)> {
 }
 
 #[test]
-#[ignore]
 fn real_set_end_to_end() {
     let plugin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let sounds = plugin_dir.join("sounds");
-    if !sounds.join("grand/manifest.json").exists() {
-        eprintln!("no sounds/grand/manifest.json: nothing to play");
-        return;
-    }
+    assert!(
+        sounds.join("grand/manifest.json").exists(),
+        "the committed sets are in sounds/"
+    );
     REAL_SOUNDS.set(Some(sounds));
     let started = Instant::now();
     let piano = TestPlugin::new(&clap_entry, PLUGIN_ID);
@@ -102,13 +100,12 @@ fn real_set_end_to_end() {
 /// second, in dB re a v100 middle C at Mechanics 0.3 and 1.0. The upright was voiced to the
 /// grand's levels, so they must agree within 2 dB.
 #[test]
-#[ignore]
 fn real_set_sizes_load_times_and_noise_levels() {
     let sounds = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sounds");
-    if !sounds.join("upright/manifest.json").exists() {
-        eprintln!("no sounds/upright/manifest.json: nothing to measure");
-        return;
-    }
+    assert!(
+        sounds.join("upright/manifest.json").exists(),
+        "the committed sets are in sounds/"
+    );
     let mut sets = Vec::new();
     for name in crate::loader::SET_DIRS {
         let started = Instant::now();

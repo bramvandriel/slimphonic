@@ -3,21 +3,14 @@
 A sampled piano as a CLAP instrument (a grand, an upright and an electric piano set). The engine is
 `crates/piano_core`; this plugin is the wrapper (parameters, state, events, the sound-set loader).
 
-## The sound sets are not in the repository yet
+## The sound sets
 
-The sets live in `plugins/slimphonic_piano/sounds/grand/`, `.../sounds/upright/` and `.../sounds/electric/`, read at run
-time from beside the `.clap` (`<folder of the real piano.clap>/../sounds/`; a symlink in `~/.clap`
-is resolved first). `.gitignore` keeps them out: they are committed only after they have been
-listened to, since audio cannot be taken back out of the history. Without them the plugin loads,
-plays silence and reports "Sound files missing: <path>" on the Status bar and on stderr.
-
-The plugin is not yet listed among the app's bundled plugins, so to hear it today:
-
-1. Put the sets in place (`sounds/grand/manifest.json`, `sounds/upright/manifest.json` and
-   `sounds/electric/manifest.json` must exist; a copy of the builder's output folders is enough).
-2. `mkdir -p ~/.clap && ln -sf "$PWD/plugins/slimphonic_piano/x86_64-unknown-linux-gnu/piano.clap" ~/.clap/piano.clap`
-   (from the repository root; the app scans `~/.clap` and follows the link).
-3. Start the app (or rescan in Manage plugins) and add "Slim Piano" from the Instruments tab.
+The sets are committed in `plugins/slimphonic_piano/sounds/grand/`, `.../sounds/upright/` and
+`.../sounds/electric/` (about 34 MB), read at run time from beside the `.clap`
+(`<folder of the real piano.clap>/../sounds/`; a symlink in `~/.clap` is resolved first, so
+`tools/install_clap_plugins.sh` needs nothing extra). The plugin is a bundled one: the app lists it
+under Native in the Instruments tab, straight from a checkout. If a set is missing the plugin loads,
+that sound plays silence and "Sound files missing: <path>" shows on the Status bar and on stderr.
 
 Rebuild after editing: `scripts/ritual.sh rebuild-clap slimphonic_piano`.
 

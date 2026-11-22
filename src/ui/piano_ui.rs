@@ -77,7 +77,7 @@ impl Sound {
             Sound::Grand => {
                 "Grand piano. Samples: Salamander Grand Piano by Alexander Holm, remastered as \
                  Accurate-Salamander 6.2e by Chisato Yamauchi; layers selected, trimmed, \
-                 re-encoded, levels voiced. Licence: CC BY 3.0, \
+                 looped, re-encoded, levels voiced. Licence: CC BY 3.0, \
                  https://creativecommons.org/licenses/by/3.0/"
             }
             Sound::Upright => {

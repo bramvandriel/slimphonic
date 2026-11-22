@@ -2804,7 +2804,8 @@ release tag whose source includes the vendored Link, asio and the shim.
 
 - **20261121. Slim Piano** (`plans/20261121.SlimPiano.md` v3 with Bram's answers, the build log
   `plans/20261121.SlimPiano.decisions.md`, the review `plans/20261122.PianoCoreReview.md`; built
-  2026-11-22, all local, none in git). A sampled grand and an electric piano in one CLAP
+  2026-11-22; listed as a bundled plugin and its three sets (grand, upright, electric, 34 MB)
+  committed the same day, the catalogue entry still to file). A sampled grand and an electric piano in one CLAP
   instrument, `plugins/slimphonic_piano/` over `crates/piano_core`, with `crates/string_resonance`
   and `crates/chorus` and the offline `tools/piano_set_builder`; where each lives:
   `crates/CLAUDE.md`, `plugins/CLAUDE.md` ("The Slim Piano"), `docs/ui-layout.md` ("The Piano's

@@ -1254,8 +1254,9 @@ mod tests {
             .unwrap()
             .flatten()
         {
-            // Plugins built but not yet listed in the Browser; each leaves this list when it is
-            // listed and filed in the catalogue's categories.
+            // Listed in the Browser but not yet filed in the catalogue's categories: the
+            // catalogue repo's overlay needs `clap:com.slimphonic.piano` (category Keys/Piano),
+            // then `catalog/linux.json` is regenerated; the skip leaves with that entry.
             if dir.file_name() == "slimphonic_piano" {
                 continue;
             }

@@ -212,7 +212,7 @@ fn the_credit_lines_and_the_three_tooltips_read_verbatim() {
     assert_eq!(
         Sound::Grand.tooltip(),
         "Grand piano. Samples: Salamander Grand Piano by Alexander Holm, remastered as \
-         Accurate-Salamander 6.2e by Chisato Yamauchi; layers selected, trimmed, re-encoded, \
+         Accurate-Salamander 6.2e by Chisato Yamauchi; layers selected, trimmed, looped, re-encoded, \
          levels voiced. Licence: CC BY 3.0, https://creativecommons.org/licenses/by/3.0/"
     );
     assert_eq!(
