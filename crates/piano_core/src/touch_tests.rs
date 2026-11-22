@@ -17,7 +17,11 @@ fn grand_like() -> Engine {
             layer.level_db = LEVELS_DB[i];
         }
     });
-    Engine::new(set, Caps::default(), f64::from(RATE))
+    let mut engine = Engine::new(set, Caps::default(), f64::from(RATE));
+    // The layers here are one tone in one phase, which a blend would sum coherently: these
+    // tests are about the law alone (the morph's own level is in `morph_tests`).
+    engine.set_blend_secs(0.0);
+    engine
 }
 
 /// The note's level in dB: the RMS of its first 200 ms, both channels.
@@ -43,7 +47,7 @@ fn law_db(velocity: f64, floor_db: f64, exponent: f64) -> f64 {
 #[test]
 fn the_level_follows_the_law_at_touch_0_0_5_and_1() {
     let mut engine = grand_like();
-    let anchors = [(0.0, -24.0, 1.4), (0.5, -34.0, 2.0), (1.0, -39.0, 3.3)];
+    let anchors = [(0.0, -24.0, 1.4), (0.5, -32.0, 2.0), (1.0, -36.0, 3.3)];
     for (touch_value, floor_db, exponent) in anchors {
         engine.set_touch(touch_value);
         let top = level_db(&mut engine, 127.0);
@@ -99,10 +103,10 @@ fn touch_sets_the_dynamic_range_wider_when_heavier() {
 }
 
 #[test]
-fn at_the_default_touch_the_level_matches_the_sources_own_law_from_velocity_36_up() {
+fn at_the_default_touch_the_level_matches_the_sources_own_law_from_velocity_48_up() {
     // The SFZ: amp_veltrack 98.5 %, the default squared velocity curve, in amplitude.
     let source = |velocity: f64| 20.0 * (0.015 + 0.985 * (velocity / 127.0).powi(2)).log10();
-    for velocity in 36..=127 {
+    for velocity in 48..=127 {
         let ours = 20.0 * f64::from(touch::level(f64::from(velocity), 0.5)).log10();
         let theirs = source(f64::from(velocity));
         assert!(
@@ -125,6 +129,7 @@ fn layers_recorded_at_different_levels_show_no_step_where_the_layer_changes() {
         }
     });
     let mut engine = Engine::new(set, Caps::default(), f64::from(RATE));
+    engine.set_blend_secs(0.0);
     let levels: Vec<f64> = (1..=127)
         .map(|v| level_db(&mut engine, f64::from(v)))
         .collect();
@@ -143,4 +148,14 @@ fn layers_recorded_at_different_levels_show_no_step_where_the_layer_changes() {
         "{} against {expected}",
         levels[126]
     );
+}
+
+#[test]
+fn the_law_alone_leaves_the_morph_a_margin_under_0_5_db_at_every_touch() {
+    for hundredth in 0..=100 {
+        let touch_value = f64::from(hundredth) / 100.0;
+        let db = |v: u32| 20.0 * f64::from(touch::level(f64::from(v), touch_value)).log10();
+        let worst = (1..127).map(|v| db(v + 1) - db(v)).fold(0.0, f64::max);
+        assert!(worst <= 0.43, "touch {touch_value}: {worst:.3} dB");
+    }
 }

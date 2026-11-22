@@ -122,6 +122,7 @@ version = "0.1.0"
 dependencies = [
  "alloc_counter",
  "audio_decode",
+ "biquad",
  "decibel",
  "dither",
  "fft",

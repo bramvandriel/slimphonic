@@ -1,8 +1,9 @@
 //! The Touch level law: how loud a note is for its velocity, and how that changes with Touch.
 //!
 //! The grand's source files are level-equalised per layer and its own law, the SFZ's
-//! (`amp_veltrack=98.5`, the default squared velocity curve), carries all the loudness:
-//! `(1 - 0.985) + 0.985 v^2` in amplitude. This law keeps that shape, a floor plus a power of
+//! (`amp_veltrack=98.5`, no `amp_velcurve`, so the default squared velocity curve:
+//! `crates/sfz`'s `SfzRegion::velocity_gain`, `1 - t + t (v/127)^2` with `t = 0.985`),
+//! carries all the loudness: `(1 - 0.985) + 0.985 v^2` in amplitude. This law keeps that shape, a floor plus a power of
 //! the velocity `v` (0..1): `gain = f + (1 - f) v^p`, 1 at velocity 127, `f` at 0. It is one
 //! smooth curve over the whole velocity range, so the layer that plays a note never shows in
 //! the level, provided a root's layers are equally loud (`levels.rs` trims them to be).
@@ -11,15 +12,18 @@
 //!
 //! Touch moves the floor `f` (the dynamic range) and the exponent `p` (how the level rises)
 //! together through three anchors, each a straight line between: Light (0), the source's own
-//! law (0.5) and Heavy (1). The ends are bounded by the adjacent-velocity step: 127 velocities
-//! over 39 dB must not step more than 0.5 dB anywhere (a steeper exponent at a deep floor does).
+//! law (0.5) and Heavy (1). The ends are bounded by the adjacent-velocity step: the 0.5 dB a
+//! note may rise per velocity is shared with the morph (`morph.rs`), which adds a little where
+//! two layers blend, so the law itself keeps under 0.43 dB at every Touch (the floors are
+//! -32 dB at the source's own curve, so the softest notes are louder than the source's, which
+//! is -36.5 dB there; the squared curve itself matches it from velocity 48 up).
 
 use decibel::db_to_gain_f64;
 
 pub const TOUCH_DEFAULT: f64 = 0.5;
 
 /// The floor `f` in dB at Touch 0, 0.5, 1: the dynamic range the law gives.
-const FLOOR_DB: [f64; 3] = [-24.0, -34.0, -39.0];
+const FLOOR_DB: [f64; 3] = [-24.0, -32.0, -36.0];
 /// The exponent `p` at Touch 0, 0.5, 1; 2 at 0.5 is the source's squared curve.
 const EXPONENT: [f64; 3] = [1.4, 2.0, 3.3];
 

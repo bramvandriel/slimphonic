@@ -1,26 +1,119 @@
-//! One sounding note: a sample read at a ratio through the cubic interpolator, a gain and a
-//! short linear fade-out. No allocation, no lock: it runs on the audio thread.
+//! One voice: a sample read at a ratio through the cubic interpolator, a gain, a tilt and a
+//! short linear fade-out; a note is one voice or the two of a blend pair. No allocation, no
+//! lock: it runs on the audio thread.
 
 use crate::set::SetSample;
+use biquad::{Biquad, BiquadCoeffs};
 use resampling::{cubic_interpolate, PlaybackSource};
+
+/// What makes a voice one of a blend pair: its weight against the other voice follows an
+/// equal-power law (`near` the cosine of `angle`, the far voice its sine) divided by the
+/// square root of the power the two add to when their waveforms correlate by `coherence`,
+/// held for `wait` sounding frames and then moved over `fade_frames` until the far voice has
+/// faded out and the near one stands alone.
+#[derive(Clone, Copy, Debug)]
+pub struct Pair {
+    pub far: bool,
+    /// The far voice's share, as an angle in 0..=pi/4.
+    pub angle: f32,
+    /// The correlation of the two voices' waveforms (0: unrelated, their powers add).
+    pub coherence: f32,
+    /// Sounding frames before the far voice fades; `u64::MAX` is for ever.
+    pub wait: u64,
+    pub fade_frames: usize,
+}
+
+impl Pair {
+    /// This voice's weight with the far voice's share at `angle`: the two weights sum to a
+    /// power of 1 over the correlation, so the note's level does not swell where the takes agree.
+    fn weight(&self, angle: f32) -> f32 {
+        let (sin, cos) = angle.sin_cos();
+        let own = if self.far { sin } else { cos };
+        own / (1.0 + 2.0 * sin * cos * self.coherence).max(0.05).sqrt()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Blend {
+    pair: Pair,
+    done: usize,
+    steady: f32,
+}
+
+impl Blend {
+    fn new(pair: Pair) -> Self {
+        Self {
+            pair,
+            done: 0,
+            steady: pair.weight(pair.angle),
+        }
+    }
+
+    /// The weight for the next frame; `None` once the far voice has faded out.
+    fn next(&mut self) -> Option<f32> {
+        if self.pair.wait > 0 {
+            if self.pair.wait != u64::MAX {
+                self.pair.wait -= 1;
+            }
+            return Some(self.steady);
+        }
+        self.done += 1;
+        if self.done >= self.pair.fade_frames {
+            if self.pair.far {
+                return None;
+            }
+            self.steady = 1.0;
+            self.pair.wait = u64::MAX;
+            return Some(1.0);
+        }
+        let left = self.pair.angle * (1.0 - self.done as f32 / self.pair.fade_frames as f32);
+        Some(if self.pair.far {
+            left.sin()
+        } else {
+            left.cos()
+        })
+    }
+}
+
+/// What `Voice::start` needs beyond the sample's position and step.
+#[derive(Clone, Copy, Debug)]
+pub struct Start {
+    /// The frame of the file to read from.
+    pub pos: f64,
+    /// Frames of the file advanced per output frame.
+    pub step: f64,
+    /// Frames into the next block the note begins.
+    pub start_in: usize,
+    /// The release fade.
+    pub fade_frames: usize,
+    /// The tilt's high-frequency gain minus 1 (0: none); `high_pass` is its corner filter.
+    pub tilt: f32,
+    pub high_pass: BiquadCoeffs,
+    pub pair: Option<Pair>,
+}
 
 /// A slot of the engine's fixed voice array. `start_in` and `release_in` count frames from the
 /// start of the next block, so a note lands on its exact frame and a block cut anywhere
 /// renders the same samples.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Voice {
     pub key: u8,
     pub root: usize,
     pub layer: usize,
     /// The note's linear level: the Touch law times the sample's own gain.
     pub gain: f32,
-    /// Order of the note-on that started it; older is smaller.
+    /// Order of the note-on that started it; older is smaller; the voices of a pair share it.
     pub age: u64,
     pub active: bool,
     /// Faded out to make room for a newer note: no longer counts against the polyphony.
     pub stolen: bool,
+    /// The second voice of a blend pair: it never counts as a note of its own.
+    pub far: bool,
     pos: f64,
     step: f64,
+    tilt: f32,
+    high_pass: [Biquad; 2],
+    blend: Option<Blend>,
     start_in: usize,
     release_in: Option<usize>,
     releasing: bool,
@@ -29,7 +122,7 @@ pub struct Voice {
 }
 
 impl Voice {
-    pub const fn idle() -> Self {
+    pub fn idle() -> Self {
         Self {
             key: 0,
             root: 0,
@@ -38,8 +131,12 @@ impl Voice {
             age: 0,
             active: false,
             stolen: false,
+            far: false,
             pos: 0.0,
             step: 0.0,
+            tilt: 0.0,
+            high_pass: [Biquad::default(); 2],
+            blend: None,
             start_in: 0,
             release_in: None,
             releasing: false,
@@ -48,16 +145,19 @@ impl Voice {
         }
     }
 
-    /// Starts the voice: reading from `pos` (a frame of the file) `step` frames per output
-    /// frame, `start_in` frames into the next block, fading over `fade_frames` when released.
-    pub fn start(&mut self, pos: f64, step: f64, start_in: usize, fade_frames: usize) {
-        self.pos = pos;
-        self.step = step;
-        self.start_in = start_in;
+    /// Starts the voice (see `Start`).
+    pub fn start(&mut self, s: Start) {
+        self.pos = s.pos;
+        self.step = s.step;
+        self.start_in = s.start_in;
+        self.tilt = s.tilt;
+        self.high_pass = [Biquad::new(s.high_pass); 2];
+        self.blend = s.pair.map(Blend::new);
+        self.far = s.pair.is_some_and(|p| p.far);
         self.release_in = None;
         self.releasing = false;
         self.fade = 1.0;
-        self.fade_step = 1.0 / fade_frames.max(1) as f32;
+        self.fade_step = 1.0 / s.fade_frames.max(1) as f32;
         self.active = true;
         self.stolen = false;
     }
@@ -105,13 +205,27 @@ impl Voice {
                 self.active = false;
                 return;
             }
-            let gain = self.gain * self.fade;
-            let l = cubic_interpolate(&source_left, self.pos, None);
-            let r = if mono {
+            let weight = match &mut self.blend {
+                Some(blend) => match blend.next() {
+                    Some(w) => w,
+                    None => {
+                        self.active = false;
+                        return;
+                    }
+                },
+                None => 1.0,
+            };
+            let gain = self.gain * self.fade * weight;
+            let mut l = cubic_interpolate(&source_left, self.pos, None);
+            let mut r = if mono {
                 l
             } else {
                 cubic_interpolate(&source_right, self.pos, None)
             };
+            if self.tilt != 0.0 {
+                l += self.tilt * self.high_pass[0].process(l);
+                r += self.tilt * self.high_pass[1].process(r);
+            }
             left[i] += l * gain;
             right[i] += r * gain;
             self.pos += self.step;

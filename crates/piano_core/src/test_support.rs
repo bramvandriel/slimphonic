@@ -260,3 +260,92 @@ pub fn render(engine: &mut crate::Engine, frames: usize) -> (Vec<f32>, Vec<f32>)
     engine.render(&mut left, &mut right);
     (left, right)
 }
+
+/// A mono sum of sines: `(hz, amplitude, phase)` each.
+pub fn partials(frames: usize, rate: u32, parts: &[(f64, f64, f64)]) -> Vec<f32> {
+    (0..frames)
+        .map(|i| {
+            let t = i as f64 / f64::from(rate);
+            parts
+                .iter()
+                .map(|&(hz, amp, phase)| amp * (std::f64::consts::TAU * hz * t + phase).sin())
+                .sum::<f64>() as f32
+        })
+        .collect()
+}
+
+/// A seeded stream of phases in 0..TAU.
+pub fn phases(seed: u32, count: usize) -> Vec<f64> {
+    noise(count, seed, 0.5)
+        .iter()
+        .map(|&x| (f64::from(x) + 0.5) * std::f64::consts::TAU)
+        .collect()
+}
+
+/// One root (MIDI 40, looped from 0.1 s) of a mono set whose layer `i` plays `audio[i]` from
+/// `files[i]` (equal names share one file) and stands at velocity `centres[i]`.
+pub fn load_layers(
+    rate: u32,
+    centres: &[u8],
+    files: &[&'static str],
+    audio: Vec<Vec<f32>>,
+) -> std::sync::Arc<crate::SoundSet> {
+    let dir = test_tmp::TestDir::new("piano-layers");
+    let specs = files
+        .iter()
+        .zip(audio)
+        .map(|(&file, audio)| SampleSpec {
+            loop_points: Some(LoopPoints {
+                start: u64::from(rate) / 10,
+                end: audio.len() as u64,
+                seam_mismatch: 0.1,
+            }),
+            file,
+            audio,
+        })
+        .collect();
+    write_set(dir.path(), rate, 1, vec![specs]);
+    let path = dir.join("manifest.json");
+    let mut manifest = Manifest::read(&path).expect("read the manifest back");
+    for (layer, &centre) in manifest.layers.iter_mut().zip(centres) {
+        layer.velocity_centre = centre;
+    }
+    manifest.write(&path).expect("write the patched manifest");
+    std::sync::Arc::new(crate::SoundSet::load(dir.path()).expect("the layered set loads"))
+}
+
+/// The mean power of `x` in dB.
+pub fn level_db(x: &[f32]) -> f64 {
+    10.0 * (x.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / x.len() as f64).log10()
+}
+
+/// The spectral centroid in Hz of the first 8192 frames of `x`, Hann-windowed.
+pub fn centroid(x: &[f32], rate: u32) -> f64 {
+    let window = fft::hann_window(8192);
+    let power =
+        fft::power_spectrum_with_twiddles(&x[..8192], &window, &fft::precompute_twiddles(8192));
+    let (mut sum, mut weighted) = (0.0, 0.0);
+    for (bin, &p) in power.iter().enumerate() {
+        sum += f64::from(p);
+        weighted += f64::from(p) * bin as f64 * f64::from(rate) / 8192.0;
+    }
+    weighted / sum
+}
+
+/// The largest step between neighbouring values (`relative`: as a fraction of the value) and
+/// the velocity it follows, for values taken at velocities 1, 2, ...
+pub fn largest_step(values: &[f64], relative: bool) -> (f64, usize) {
+    values
+        .windows(2)
+        .enumerate()
+        .map(|(i, w)| {
+            let d = if relative {
+                (w[1] / w[0] - 1.0).abs()
+            } else {
+                w[1] - w[0]
+            };
+            (d, i + 1)
+        })
+        .max_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
+        .unwrap()
+}
