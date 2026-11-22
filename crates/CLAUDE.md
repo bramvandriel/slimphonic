@@ -3,7 +3,7 @@
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 43 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 44 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -22,6 +22,7 @@ look, not one large file.
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
 | `crates/chords/` | Chord identification: `identify` names the chord sounding notes form (a jazz table of kinds, alterations on top, a scored reading, key-aware ties, `fallback`), and the inverse (`Chord::pitch_classes`, `role_of`, `notes_in`, `canonical`, `all_chords`); chord names (`Chord::name`, `parse`) and the one letter spelling of notes (`SpellingKey`, `Spelling`, `note_name`) the app's note names use. |
+| `crates/chorus/` | A stereo chorus in the shape of `warmth::Warmth` (`new`, `set`, `process_stereo(l, r, mix)`, `reset`, `advance`): two modulated `delay_line` taps, the right LFO a stereo phase ahead, the sweep read every 16 frames, a 10 ms mix ramp, the line written at any mix so a raised mix replays nothing; `ChorusSettings` is `#[non_exhaustive]` (assign fields from `Default` or `electric_piano()`, the Slim Piano's voicing), so it can grow without a caller breaking. |
 | `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |
 | `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread, and `SegmentWalker`, which cuts a block at those events so each value lands on its own frame; `note_events.rs`, a block's note events decoded once (`NoteEvent`: on, off, choke, expression, MIDI notes folded in, `-1` wildcards as `NoteMatch` `None`s); `note_out.rs`, a note effect's `clap.note-ports` table (`PluginNotePorts`, `Instance::note_ports_ext`) and its outgoing notes at a frame (`push_note_on`, `push_note_off`); `swing_ext`/`host_swing`, the song's swing from the app's `com.slimphonic.swing`. |
 | `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
