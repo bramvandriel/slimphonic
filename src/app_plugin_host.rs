@@ -406,6 +406,7 @@ impl SlimphonicApp {
             {
                 eprintln!("{line}");
             }
+            plugin_log::remember_error(&message);
             if let Some((severity, text)) = plugin_log::status_notice(&message) {
                 self.status
                     .post_limited("plugin log", PLUGIN_LOG_SECS, severity, text);

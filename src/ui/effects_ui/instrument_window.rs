@@ -216,6 +216,13 @@ fn draw_instrument_window(
                     }),
                     Fixed,
                 ),
+                // Its width follows the Sound; the panel refits the window on a switch.
+                BundledInstrumentKind::Piano => (
+                    Some(super::super::piano_ui::measure_panel_size(
+                        super::super::piano_ui::Sound::of_controls(&handle.controls),
+                    )),
+                    Fixed,
+                ),
                 // Measured like TriadicSynth's.
                 BundledInstrumentKind::Luthier => {
                     let workshop =

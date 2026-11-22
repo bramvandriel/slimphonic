@@ -38,6 +38,7 @@ fn a_bundled_instrument_window_is_fixed_except_the_sampler_and_luthier() {
         ("DrumKit", "Fixed"),
         ("Groovebox", "Fixed"),
         ("Luthier", "Both"),
+        ("Piano", "Fixed"),
     ] {
         let arm = src
             .split(&format!("BundledInstrumentKind::{kind} =>"))

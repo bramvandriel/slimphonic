@@ -224,6 +224,32 @@ impl LogReporter {
     }
 }
 
+/// The newest ERROR (or worse) each plugin logged, by display name: what a panel shows
+/// in place of its controls when the plugin could not load what it plays (the Slim Piano's
+/// missing sound sets). Per name, not per instance: the log carries only the name. GUI thread.
+static LAST_ERRORS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Remembers `message` as its plugin's newest error when it is one.
+pub(crate) fn remember_error(message: &LogMessage) {
+    if message.severity < CLAP_LOG_ERROR {
+        return;
+    }
+    use crate::lock::LockIgnorePoison;
+    let mut errors = LAST_ERRORS.lock_ignore_poison();
+    errors.retain(|(plugin, _)| *plugin != message.plugin);
+    errors.push((message.plugin.clone(), message.text.clone()));
+}
+
+/// The newest error `plugin` logged, if any.
+pub(crate) fn last_error_of(plugin: &str) -> Option<String> {
+    use crate::lock::LockIgnorePoison;
+    let errors = LAST_ERRORS.lock_ignore_poison();
+    errors
+        .iter()
+        .find(|(name, _)| name == plugin)
+        .map(|(_, text)| text.clone())
+}
+
 /// Whether a plugin log line of `severity` is printed to stderr: DEBUG
 /// only with `show_debug` (plugins probe for many optional interfaces and
 /// log that; it is noise for a user, Bram 2026-10-18), everything else

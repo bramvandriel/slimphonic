@@ -589,6 +589,8 @@ const BUNDLED_DRUMKIT_ID: &str = "com.slimphonic.drumkit";
 /// The Slim Groovebox: the Drum Kit's own `.clap` and engine under a second id, so the
 /// host can give it the step-sequencer panel; its kits are the Drum Kit's.
 const BUNDLED_GROOVEBOX_ID: &str = "com.slimphonic.groovebox";
+/// The Slim Piano: found by this id, however it was loaded (it is not in the bundled dirs).
+const BUNDLED_PIANO_ID: &str = "com.slimphonic.piano";
 const BUNDLED_GATE_ID: &str = "com.slimphonic.gate";
 const BUNDLED_COMPRESSOR_ID: &str = "com.slimphonic.compressor";
 const BUNDLED_LIMITER_ID: &str = "com.slimphonic.limiter";
