@@ -2892,6 +2892,8 @@ release tag whose source includes the vendored Link, asio and the shim.
   (`bench_piano_voices`) against 20 us: **met** (the first Drive made it 31.3 us). No sound was
   changed for R1 and R2; one bit-identical saving was made (a looping voice past its loop's end
   took a 64-bit modulo per cubic read, now one per frame; 3-10 % of a block).
+  Bram, 2026-11-22: the missed R1 and R2 budgets are accepted as they are until the piano is
+  found too slow in use; no sound is traded for CPU before then.
   **Differs from the plan:** length long, not the medium its Balanced set named; the layer choice
   and the manifest's `velocity_centre`, `kind`, `noises` and the per-gap measurements (the plan's
   `velocity_max` and a level rule); the Touch law and the morph position taken from the velocity
