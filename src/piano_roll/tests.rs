@@ -42,9 +42,9 @@ fn scroll_with_no_selection_targets_only_the_hovered_notes() {
         note(1, 60, 0.0, 1.0), // beats [0, 1)
         note(2, 64, 2.0, 1.0), // beats [2, 3)
     ];
-    let targets = velocity_scroll_targets(&notes, &HashSet::new(), 0.5);
+    let targets = velocity_scroll_targets(&notes, &HashSet::new(), 0.5, 0.0);
     assert_eq!(targets, vec![1]);
-    let targets_empty_space = velocity_scroll_targets(&notes, &HashSet::new(), 1.5);
+    let targets_empty_space = velocity_scroll_targets(&notes, &HashSet::new(), 1.5, 0.0);
     assert!(targets_empty_space.is_empty());
 }
 
@@ -59,7 +59,7 @@ fn scroll_over_a_selected_notes_bar_targets_the_whole_selection() {
     ];
     let selected: HashSet<u64> = [1, 3].into_iter().collect();
     // Hovering note 1's own bar (selected) -> the whole selection.
-    let mut targets = velocity_scroll_targets(&notes, &selected, 0.5);
+    let mut targets = velocity_scroll_targets(&notes, &selected, 0.5, 0.0);
     targets.sort_unstable();
     assert_eq!(targets, vec![1, 3]);
 }
@@ -74,11 +74,60 @@ fn scroll_over_an_unselected_notes_bar_does_nothing_while_a_selection_is_active(
         note(2, 64, 2.0, 1.0), // not selected
     ];
     let selected: HashSet<u64> = [1].into_iter().collect();
-    let targets = velocity_scroll_targets(&notes, &selected, 2.5);
+    let targets = velocity_scroll_targets(&notes, &selected, 2.5, 0.0);
     assert!(
         targets.is_empty(),
         "hovering an unselected note's bar while a selection is active must be a no-op"
     );
+}
+
+/// A 4-beat bass note under short notes starting at beats 1, 2 and 3 (a half beat long).
+fn bass_and_melody() -> Vec<MidiNote> {
+    vec![
+        note(1, 36, 0.0, 4.0),
+        note(2, 60, 1.0, 0.5),
+        note(3, 62, 2.0, 0.5),
+        note(4, 64, 3.0, 0.5),
+    ]
+}
+
+#[test]
+fn a_note_owns_the_lane_from_its_column_to_the_next_column() {
+    let notes = bass_and_melody();
+    let none = HashSet::new();
+    let at = |beat| reached_notes(&notes, &none, beat, 0.0);
+    assert_eq!(at(0.5), vec![1]);
+    assert_eq!(at(1.2), vec![2]);
+    assert_eq!(at(2.25), vec![3]);
+    assert_eq!(at(3.4), vec![4]);
+    // The short notes have ended: the gap belongs to no one, not the long note below.
+    assert!(at(1.7).is_empty());
+    assert!(at(3.7).is_empty());
+}
+
+#[test]
+fn a_chord_is_reached_together_and_the_left_half_of_a_bar_grabs_it() {
+    let notes = vec![
+        note(1, 60, 1.0, 1.0),
+        note(2, 64, 1.0, 1.0),
+        note(3, 36, 0.0, 4.0),
+    ];
+    let none = HashSet::new();
+    assert_eq!(reached_notes(&notes, &none, 1.5, 0.0), vec![1, 2]);
+    // 0.03 beats before the chord: only inside the bar's half-width.
+    assert_eq!(reached_notes(&notes, &none, 0.97, 0.0), vec![3]);
+    assert_eq!(reached_notes(&notes, &none, 0.97, 0.05), vec![1, 2]);
+}
+
+#[test]
+fn with_a_selection_only_selected_notes_own_the_lane() {
+    let notes = bass_and_melody();
+    let long_and_last: HashSet<u64> = [1, 4].into_iter().collect();
+    // The unselected short notes do not cut the selected long note's reach short.
+    assert_eq!(reached_notes(&notes, &long_and_last, 2.5, 0.0), vec![1]);
+    assert_eq!(reached_notes(&notes, &long_and_last, 3.2, 0.0), vec![4]);
+    let melody: HashSet<u64> = [2, 3].into_iter().collect();
+    assert!(reached_notes(&notes, &melody, 0.5, 0.0).is_empty());
 }
 
 #[test]

@@ -224,38 +224,27 @@ fn notes_selected_last<'a>(
     ordered
 }
 
-/// Which notes a velocity-lane scroll at `beat` should adjust, given
-/// whether a selection is active:
-/// - A selection active, hovering a *selected* note's own bar: every
-///   selected note (the whole selection moves together, by the same
-///   amount, so a chord's relative balance survives).
-/// - A selection active, hovering a bar that isn't part of it: nothing
-///   -- silently nudging an unselected note while editing a selection
-///   would be a surprising side effect, not a shortcut.
-/// - No selection: whichever note(s) sit at that beat (mirrors the
-///   click/drag velocity-lane behavior, which uses the same "beat falls
-///   within the note's own span" test for a chord).
+/// Which notes a note-lane wheel notch at `beat` should adjust, given whether a selection is
+/// active (`grab_beats`: see `reached_notes`):
+/// - A selection active, hovering the column of a *selected* note: every selected note (the
+///   whole selection moves together, by the same amount, so a chord's relative balance
+///   survives).
+/// - A selection active, hovering anything else: nothing -- silently nudging an unselected
+///   note while editing a selection would be a surprising side effect, not a shortcut.
+/// - No selection: the note(s) whose column the pointer is at, as a sweep or a double-click.
 ///
 /// Empty means "the scroll shouldn't do anything this frame."
 fn velocity_scroll_targets(
     notes: &[MidiNote],
     selected_notes: &HashSet<u64>,
     beat: f32,
+    grab_beats: f32,
 ) -> Vec<u64> {
-    let hovering_note = |n: &MidiNote| beat >= n.start_beat && beat < n.start_beat + n.length_beats;
-    if selected_notes.is_empty() {
-        notes
-            .iter()
-            .filter(|n| hovering_note(n))
-            .map(|n| n.id)
-            .collect()
-    } else if notes
-        .iter()
-        .any(|n| hovering_note(n) && selected_notes.contains(&n.id))
-    {
-        selected_notes.iter().copied().collect()
+    let owners = reached_notes(notes, selected_notes, beat, grab_beats);
+    if selected_notes.is_empty() || owners.is_empty() {
+        owners
     } else {
-        Vec::new()
+        selected_notes.iter().copied().collect()
     }
 }
 
@@ -2547,13 +2536,36 @@ const RAMP_MIN_SPAN: f32 = 4.0;
 /// egui's default `max_double_click_delay`.
 const DOUBLE_CLICK_WINDOW_SECS: f64 = 0.3;
 
-/// The notes a sweep or a double-click at `beat` reaches: those under it, or only the selected
-/// ones among them when a selection exists.
-fn reached_notes(notes: &[MidiNote], selected: &HashSet<u64>, beat: f32) -> Vec<u64> {
+/// Notes whose starts differ by less than this many beats start together (a chord).
+const CHORD_EPSILON_BEATS: f32 = 1e-4;
+
+/// Half the width of a lane bar in pixels: the bar is drawn from `x - this` to `x + this`
+/// around its note's start, and the pointer grabs it anywhere on that width.
+const LANE_BAR_HALF_WIDTH: f32 = 2.0;
+
+/// The notes a sweep, a double-click or a wheel notch at `beat` reaches: the ones whose column
+/// the pointer is in. A note owns the lane from its start (`grab_beats` earlier, the bar's left
+/// half) up to the next later-starting note, only the selected ones counting when a selection
+/// exists, and is reached only while its own length still covers `beat`: in the gap after a
+/// short note nothing is reached, not the long note underneath.
+fn reached_notes(
+    notes: &[MidiNote],
+    selected: &HashSet<u64>,
+    beat: f32,
+    grab_beats: f32,
+) -> Vec<u64> {
+    let counts = |n: &&MidiNote| selected.is_empty() || selected.contains(&n.id);
+    let latest = notes
+        .iter()
+        .filter(counts)
+        .filter(|n| n.start_beat <= beat + grab_beats)
+        .map(|n| n.start_beat)
+        .fold(f32::NEG_INFINITY, f32::max);
     notes
         .iter()
-        .filter(|n| beat >= n.start_beat && beat < n.start_beat + n.length_beats)
-        .filter(|n| selected.is_empty() || selected.contains(&n.id))
+        .filter(counts)
+        .filter(|n| (n.start_beat - latest).abs() < CHORD_EPSILON_BEATS)
+        .filter(|n| beat < n.start_beat + n.length_beats)
         .map(|n| n.id)
         .collect()
 }
@@ -2702,7 +2714,7 @@ fn lane_readout(lane: LowerLane, value: f32) -> String {
 
 /// The six note lanes (Velocity, Release, Pan, Tuning, Pressure, Brightness): one value per
 /// note, drawn as a bar. A drag sweeps the pointer's absolute value onto every note it
-/// crosses (`reached_notes`), the wheel nudges, a double-click resets to the lane's default.
+/// is in the column of (`reached_notes`), the wheel nudges, a double-click resets to the lane's default.
 /// A right-drag draws a line that sets the notes it spans on release (`ramp_targets`).
 /// Only the Velocity lane writes `default_velocity`.
 #[allow(clippy::too_many_arguments)]
@@ -2765,7 +2777,10 @@ fn draw_note_value_lane(
             );
             continue;
         }
-        let bar = egui::Rect::from_x_y_ranges((x - 2.0)..=(x + 2.0), y.min(base_y)..=y.max(base_y));
+        let bar = egui::Rect::from_x_y_ranges(
+            (x - LANE_BAR_HALF_WIDTH)..=(x + LANE_BAR_HALF_WIDTH),
+            y.min(base_y)..=y.max(base_y),
+        );
         painter.rect_filled(bar, 1.0, color);
         if let Some(curve) = lane_curve(lane, n).filter(|c| c.points.len() > 1) {
             // The step curve as playback sends it: each value holds to the next point.
@@ -2813,6 +2828,8 @@ fn draw_note_value_lane(
         .memory(|m| m.data.get_temp::<NoteLaneGesture>(gesture_id))
         .unwrap_or_default();
     let in_grid = |p: egui::Pos2| p.x >= grid_rect.left();
+    let beat_at = |x: f32| view.x_to_beat(grid_rect, x);
+    let grab_beats = || beat_at(grid_rect.left() + LANE_BAR_HALF_WIDTH) - beat_at(grid_rect.left());
     // The first change of a gesture opens its one undo step.
     let mut open_undo = |pushed: &mut bool, notes: &[MidiNote]| {
         if !std::mem::replace(pushed, true) {
@@ -2822,7 +2839,7 @@ fn draw_note_value_lane(
 
     if let Some(pos) = pos.filter(|p| in_grid(*p)) {
         if lane_response.double_clicked() {
-            let reset = reached_notes(notes, selected_notes, view.x_to_beat(grid_rect, pos.x));
+            let reset = reached_notes(notes, selected_notes, beat_at(pos.x), grab_beats());
             if !reset.is_empty() {
                 open_undo(&mut gesture.pushed, notes);
                 for n in notes.iter_mut().filter(|n| reset.contains(&n.id)) {
@@ -2847,7 +2864,7 @@ fn draw_note_value_lane(
     if gesture.sweeping {
         if let Some(pos) = pos {
             let target = lane_value_at(lane, pos.y, grid_rect, precise);
-            let reached = reached_notes(notes, selected_notes, view.x_to_beat(grid_rect, pos.x));
+            let reached = reached_notes(notes, selected_notes, beat_at(pos.x), grab_beats());
             let changes = notes
                 .iter()
                 .filter(|n| reached.contains(&n.id))
@@ -2927,8 +2944,8 @@ fn draw_note_value_lane(
     // The wheel nudges the notes under the pointer (`velocity_scroll_targets`).
     if scroll != 0.0 && lane_response.hovered() {
         if let Some(pos) = ui.input(|i| i.pointer.hover_pos()).filter(|p| in_grid(*p)) {
-            let beat = view.x_to_beat(grid_rect, pos.x);
-            let targets = velocity_scroll_targets(notes, selected_notes, beat);
+            let targets =
+                velocity_scroll_targets(notes, selected_notes, beat_at(pos.x), grab_beats());
             let step = wheel_step(lane, precise, scroll);
             nudge_by_wheel(
                 lane,

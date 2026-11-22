@@ -579,3 +579,98 @@ fn a_ramp_is_one_undo_step() {
         assert_eq!(l.undo_steps(), 1, "{lane:?}");
     }
 }
+
+impl Lane {
+    /// A 4-beat bass note (id 1) under short notes (ids 2, 3, 4) at beats 1, 2 and 3.
+    fn bass_and_melody(lane: LowerLane) -> Self {
+        let mut l = Lane::new(lane);
+        l.notes = vec![
+            note(1, 36, 0.0, 4.0),
+            note(2, 60, 1.0, 0.5),
+            note(3, 62, 2.0, 0.5),
+            note(4, 64, 3.0, 0.5),
+        ]
+        .into();
+        l
+    }
+
+    /// Presses at the first x, moves through the rest in turn and releases.
+    fn sweep_through(&mut self, xs: &[f32], y: f32) {
+        let at = |x: f32| egui::pos2(x, y);
+        self.frame(Vec::new());
+        self.frame(vec![
+            egui::Event::PointerMoved(at(xs[0])),
+            self.button(at(xs[0]), true),
+        ]);
+        for x in &xs[1..] {
+            self.frame(vec![egui::Event::PointerMoved(at(*x))]);
+        }
+        let last = at(*xs.last().unwrap());
+        self.frame(vec![self.button(last, false)]);
+    }
+
+    fn velocities(&self) -> Vec<u8> {
+        self.notes.iter().map(|n| n.velocity).collect()
+    }
+}
+
+#[test]
+fn a_sweep_across_the_melody_columns_leaves_the_long_note_alone() {
+    let mut l = Lane::bass_and_melody(LowerLane::Velocity);
+    let target = lane_value_at(LowerLane::Velocity, 116.0, grid(), false) as u8;
+    // Columns at x = 200, 300, 400; the pointer stops inside each short note's span.
+    l.sweep_through(&[210.0, 310.0, 410.0], 116.0);
+    assert_eq!(l.velocities(), vec![100, target, target, target]);
+}
+
+#[test]
+fn a_press_in_the_long_notes_column_edits_it_and_one_in_the_gap_edits_nothing() {
+    let mut l = Lane::bass_and_melody(LowerLane::Velocity);
+    l.drag(150.0, 150.0, 116.0);
+    assert_ne!(l.notes[0].velocity, 100);
+    assert_eq!(l.velocities()[1..], [100, 100, 100]);
+    let mut l = Lane::bass_and_melody(LowerLane::Velocity);
+    // Beat 1.7: the short note has ended and the next column is not reached yet.
+    l.drag(270.0, 150.0, 116.0);
+    assert_eq!(l.velocities(), vec![100; 4]);
+    assert_eq!(l.undo_steps(), 0);
+}
+
+#[test]
+fn the_left_half_of_a_bar_grabs_its_note() {
+    let mut l = Lane::bass_and_melody(LowerLane::Velocity);
+    // The second note's bar spans x 198..202.
+    l.drag(198.5, 150.0, 116.0);
+    assert_eq!(l.velocities()[0], 100);
+    assert_ne!(l.velocities()[1], 100);
+}
+
+#[test]
+fn a_wheel_notch_and_a_double_click_reach_the_column_not_the_span() {
+    let mut l = Lane::bass_and_melody(LowerLane::Velocity);
+    let pos = egui::pos2(310.0, 120.0);
+    l.frame(Vec::new());
+    l.frame(vec![egui::Event::PointerMoved(pos)]);
+    l.frame(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        phase: egui::TouchPhase::Move,
+        delta: egui::vec2(0.0, 1.0),
+        modifiers: l.mods,
+    }]);
+    assert_eq!(
+        l.velocities(),
+        vec![100, 100, 100 + VELOCITY_SCROLL_STEP as u8, 100]
+    );
+    let mut l = Lane::bass_and_melody(LowerLane::Velocity);
+    for n in l.notes.iter_mut() {
+        n.velocity = 30;
+    }
+    let pos = egui::pos2(310.0, 120.0);
+    l.frame(Vec::new());
+    l.frame(vec![egui::Event::PointerMoved(pos)]);
+    for _ in 0..2 {
+        l.frame(vec![l.button(pos, true)]);
+        l.frame(vec![l.button(pos, false)]);
+    }
+    assert_eq!(l.velocities(), vec![30, 30, 100, 30]);
+}
