@@ -93,6 +93,12 @@ impl SoundSet {
     /// fails on the first (in manifest order) that cannot be read or disagrees with the
     /// manifest; never a partial set. Two loads of one folder are bit-identical.
     pub fn load(dir: &Path) -> Result<SoundSet, LoadError> {
+        Self::load_with_threads(dir, MAX_DECODE_THREADS)
+    }
+
+    /// [`SoundSet::load`] on at most `max_threads` decode threads (the load-time measurement
+    /// compares 1 with the default).
+    pub fn load_with_threads(dir: &Path, max_threads: usize) -> Result<SoundSet, LoadError> {
         let manifest = Manifest::read(&dir.join("manifest.json")).map_err(LoadError::Manifest)?;
         let channels = manifest.channels as usize;
 
@@ -117,7 +123,7 @@ impl SoundSet {
             }
         }
 
-        let decoded = decode_all(dir, &manifest, &files);
+        let decoded = decode_all(dir, &manifest, &files, max_threads);
         let mut audio: Vec<Arc<Audio>> = Vec::with_capacity(files.len());
         for (result, (name, _)) in decoded.into_iter().zip(&files) {
             match result {
@@ -162,16 +168,17 @@ impl SoundSet {
     }
 }
 
-/// Decodes every file on up to `MAX_DECODE_THREADS` scoped threads; the results keep the
-/// order of `files`, whatever order the threads finish in.
+/// Decodes every file on up to `max_threads` scoped threads (never more than the machine's
+/// parallelism); the results keep the order of `files`, whatever order the threads finish in.
 fn decode_all(
     dir: &Path,
     manifest: &Manifest,
     files: &[(&str, &crate::manifest::Sample)],
+    max_threads: usize,
 ) -> Vec<Result<Audio, String>> {
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
-        .clamp(1, MAX_DECODE_THREADS)
+        .clamp(1, max_threads.max(1))
         .min(files.len());
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<Result<Audio, String>>>> =

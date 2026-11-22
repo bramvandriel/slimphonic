@@ -50,6 +50,10 @@ mod pitch_tests;
 #[cfg(test)]
 mod real_set_tests;
 #[cfg(test)]
+mod s1_listen_tests;
+#[cfg(test)]
+mod s1_score_tests;
+#[cfg(test)]
 mod set_tests;
 #[cfg(test)]
 mod source_tests;

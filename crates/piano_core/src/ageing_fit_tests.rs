@@ -15,8 +15,12 @@ const WINDOW: usize = 16_384;
 
 /// The note's source file (mono mix) and its declared rate.
 pub fn source_note(key: u8, name: &str, layer: u32) -> Option<(Vec<f32>, f64)> {
-    let dir =
-        PathBuf::from(std::env::var_os("HOME")?).join("Samples/AccurateSalamander/48khz24bit");
+    // `SLIMPHONIC_PIANO_SOURCE` is the Accurate-Salamander folder (the one holding `48khz24bit`).
+    let root = match std::env::var_os("SLIMPHONIC_PIANO_SOURCE") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME")?).join("Samples/AccurateSalamander"),
+    };
+    let dir = root.join("48khz24bit");
     let path = dir.join(format!("{key:03}_{name}v{layer:02}.flac"));
     let d = audio_decode::decode_mono_or_stereo(&path).ok()?;
     let ch = usize::from(d.channels);
