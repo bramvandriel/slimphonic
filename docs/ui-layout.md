@@ -929,6 +929,27 @@ Drum Kit's Status line). The selected pad is 1-16; a stored one beyond is clampe
 `choke_group_of` is 0; no code indexes `controls[]` by a pad itself, an audit checks). Files
 dropped on the pads fill from the selected pad up to pad 16.
 
+## The Piano's panel
+
+`ui/piano_ui.rs` (found by plugin id, `BundledInstrumentKind::Piano`): a read-only `PianoView` in
+(`piano_view`), one `PianoAction::SetSound` out (`apply_piano_action`); the knobs are the shared
+large knob and write their own controls. Top row: the **Grand | Electric** pills (the plugin's
+Sound parameter; each tooltip carries the set's credit, what was done to it and its licence)
+and the shared preset bar to their right. Under it one weak credit line for the sound that is
+selected ("Samples: Salamander Grand (A. Holm, C. Yamauchi), CC-BY 3.0" or "Samples: mda ePiano
+(P. Kellett), MIT"). Then one row of knobs: Tone, Touch, Resonance, Mechanics, Width (0..130 %)
+and Level (dB) for both sounds, and, after a separator and only while the sound is Electric,
+Tremolo, Chorus and Drive (Tune, Polyphony, Pedal and Tremolo rate are on the Generic tab).
+When the plugin could not load its sets, its newest ERROR in `clap.log`
+(`plugin_log::last_error_of`, kept by display name; any INFO the plugin logs, its "Sounds
+loaded", clears it, so a second, healthy Piano clears the line of one that failed) replaces the knob row
+with one line; the selector and the preset bar stay. The window is fixed: its content size is
+measured once per display scale for each sound (`measure_panel_size`) and the wrapper window
+follows the sound, sent only when the wanted size differs from the last one sent for that window
+(`fit_window_on_change`, shared with the Groovebox), so switching Sound resizes it once. The
+factory presets (Pop, Soft, Electric; Init is the bar's own button) are the `.piano` files
+written from `presets/piano_factory.rs`.
+
 ## `src/ui/` beyond the five regions
 
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
@@ -937,7 +958,7 @@ dropdowns in the clip Arp's words and Range and Gate knobs, no spectrum or sidec
 `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs` ("The Drum Kit's panel" above),
 `gate_ui.rs`, `limiter_ui.rs`, `luthier_ui.rs` (with `luthier_ui/`: the
 top-view `canvas.rs`, its gestures in `top_view.rs`, the string
-`ruler.rs`), `parametric_eq_ui.rs`,
+`ruler.rs`), `parametric_eq_ui.rs`, `piano_ui.rs` ("The Piano's panel" above),
 `reverb_ui.rs`, `sampler_ui.rs` ("The Sampler's panel" above), `saturation_ui.rs`,
 `transient_shaper_ui.rs` (a scrolling scope over four panes: Shape, Release,
 Bands, Out; the scope is `widgets::dynamics::dynamics_scroll_scope`, which

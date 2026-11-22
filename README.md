@@ -79,7 +79,7 @@ tools/install_clap_plugins.sh
 | `src/` | The application: `audio.rs` (engine), `clap_host.rs`/`vst3_host.rs`/`ladspa.rs` (plugin hosts), `app_*.rs` (session model), `ui/` (one file per panel) |
 | `crates/` | Shared DSP and ABI crates (biquad, fft, resampling, clap_abi, vst3_abi, ...), each independently testable |
 | `plugins/` | The bundled CLAP plugins, one Cargo project each |
-| `tools/` | The plugin install script and a `clap.gui` probe |
+| `tools/` | The plugin install script, a `clap.gui` probe and the Slim Piano's offline sound-set builder |
 | `third_party/clap/` | The header-only CLAP SDK (MIT), the reference `crates/clap_abi` is transcribed from |
 | `third_party/ableton_link/` | Ableton Link (GPL-2.0-or-later, used under GPL-3.0-or-later) and asio (BSL-1.0), vendored unmodified with their licences and a `NOTICE`; the app's Ableton Link support builds on them |
 | `CLAUDE.md` | The architecture in brief, the real-time rules, the conventions and an index; detail sits in a `CLAUDE.md` next to the code (`src/ui/`, `src/clap_host/`, `plugins/`, ...) |
@@ -93,12 +93,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-The app (everything outside `crates/`, `plugins/` and `tools/clap_gui_probe/`)
+The app (everything outside `crates/`, `plugins/`, `tools/clap_gui_probe/` and
+`tools/piano_set_builder/`)
 is licensed under the GNU General Public License, version 3 or (at your option)
 any later version: see [LICENSE](LICENSE).
 
 The building blocks (every crate in `crates/`, every bundled plugin in
-`plugins/` and `tools/clap_gui_probe/`) are dual-licensed under
+`plugins/`, `tools/clap_gui_probe/` and `tools/piano_set_builder/`) are dual-licensed under
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option, so they can
 be reused in any project. `crates/vst3_abi` and `crates/clap_abi` are
 transcribed from Steinberg's and the CLAP project's MIT-licensed headers; their
@@ -116,6 +117,13 @@ The licences of all third-party crates are listed in `THIRD-PARTY-LICENSES.txt` 
 
 The app also writes its messages (and what plugins print) to `~/.cache/slimphonic/slimphonic.log`
 (at most 2 MB, plus the previous file as `slimphonic.log.1`): look there after a crash.
+
+The Slim Piano plays two sample sets that are not in the repository yet (they are read from a
+`sounds/` folder beside the plugin and are not part of any release). The grand is Salamander Grand
+Piano by Alexander Holm, CC BY 3.0, as remastered in Accurate-Salamander 6.2e by Chisato Yamauchi:
+layers selected, trimmed, looped, re-encoded, levels voiced; no endorsement by the authors is
+implied. The electric piano is built from the sampled data of the mda ePiano by Paul Kellett (MIT).
+Each set will carry its own licence and credits when it is committed; the app's panel names both.
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.
 

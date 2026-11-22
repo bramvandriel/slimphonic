@@ -59,7 +59,6 @@ impl Default for Caps {
 pub struct Engine {
     set: Arc<SoundSet>,
     keys: [KeyPlan; 128],
-    /// Per root and layer (root-major) the factor that equalises a root's layers.
     /// Twice the polyphony and room for every blend pair's second voice: a stolen voice keeps
     /// its slot for its fade while the new note takes another.
     voices: Box<[Voice]>,

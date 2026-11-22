@@ -1,7 +1,8 @@
-//! Four renders of the whole engine with every feature on, each pinned to a hash of the output
-//! bits: a stereo 48 kHz set and a mono 32 kHz set, each played at 44.1 and 48 kHz. They pin
-//! what the engine sounds like to the bit, so a refactoring that must not change the sound
-//! shows it here.
+//! Six renders of the whole engine with every feature on, each pinned to a hash of the output
+//! bits: a stereo 48 kHz set and a mono 32 kHz set, each played at 44.1 and 48 kHz, and the mono
+//! set again as an electric one (Drive, Chorus and Tremolo up) at both rates; plus one pin on
+//! the piano's chorus voicing. They pin what the engine sounds like to the bit, so a
+//! refactoring that must not change the sound shows it here.
 //!
 //! The hashes pin Linux x86-64 (`x86-64-v2`), as `audio_decode`'s golden does: another
 //! target's libm may round a `sin` or `exp2` differently. A deliberate change of the sound

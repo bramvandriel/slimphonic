@@ -54,6 +54,11 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 5. The web plugin catalogue is absent until a `windows.json` exists in the catalogue repo.
 6. Bundled `.clap` plugins live in `plugins/<crate>/<target>/x.clap`, the folder chosen by
    `platform::Os::target_folder`; the Windows session adds `x86_64-pc-windows-msvc/`.
+   A plugin may also carry data beside its target folders: the Slim Piano reads
+   `plugins/slimphonic_piano/sounds/{grand,electric}` from `<folder of the real .clap>/../sounds/`
+   (`loader.rs`; the path comes from `clap_plugin_support::plugin_path()`, byte-exact on Unix and
+   lossy UTF-8 elsewhere), so the Windows `piano.clap` finds the same `sounds/` one level above
+   `x86_64-pc-windows-msvc/`. The sets are not in git yet (`plugins/CLAUDE.md`).
 7. The cross-check runs on demand and in CI, not in the full ritual.
 
 ## The two seam shapes
@@ -151,7 +156,7 @@ carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event
    has no Slicer mode: no Mode param, no slice table, an older state version),
    so is the Windows `drumkit.clap` (a keyless pad that takes a sample gets no key of its own,
    so a pad past 16 stays silent), and there is no Windows `arpeggiatore.clap` at all (Bram,
-   2026-11-14).
+   2026-11-14), nor a Windows `piano.clap`: the Windows session builds both as it builds the rest.
 3. `cargo build`, then `cargo test`: the Linux-only tests are gated `cfg(all(test, target_os =
    "linux"))`, listed by `grep -rn 'all(test, target_os' src`.
 4. Fill the markers (section above) in this order: sleep, fd, fs and process, dylib, rt (MMCSS,

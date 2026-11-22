@@ -146,7 +146,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `plugin_key.rs` | `PluginKey`: a plugin's stable identity across formats and install paths (`clap:`, `vst3:`, `ladspa:`). | `docs/plugin-hosting.md` |
 | `plugin_library.rs` | Opening a plugin's shared library for every format, with the module-entry lock. | `docs/plugin-hosting.md` |
 | `plugin_lifecycle.rs` | The format-neutral lifecycle gate: inactive, active, processing, and whether the audio thread may call in. | `docs/plugin-hosting.md` |
-| `plugin_log.rs` | `clap.log`: a lock-free, preallocated queue for messages a hosted plugin logs through the host. | `docs/plugin-hosting.md` |
+| `plugin_log.rs` | `clap.log`: a lock-free, preallocated queue for messages a hosted plugin logs through the host; the newest ERROR per plugin name (`remember_error`, `last_error_of`) for a panel's failure line. | `docs/plugin-hosting.md` |
 | `crash_record.rs` | The crash record's reader and attribution: names the plugin library, bundled plugin or own code the last run died in (Status line and log), and turns a third-party culprit's Crash protection (sandbox) on. | `docs/plugin-hosting.md` |
 | `app_log.rs` | The app log: stderr (still on the terminal) and plugins' stdout chatter also go to `~/.cache/slimphonic/slimphonic.log` in the GUI run, 2 MB per file with one rotated `.1`, so a crash leaves a trace. | `docs/plugin-hosting.md` |
 | `plugin_prefs.rs` | Every per-plugin Browser preference (hidden, category override) keyed by `PluginKey` with format aliasing. | `docs/plugin-hosting.md` |
@@ -224,10 +224,19 @@ Submodules of the same-named file in the table above, unless noted.
 | `midi_generator/` | The Schrittmacher step-sequencer generator. | `src/midi_generator/CLAUDE.md` |
 | `midi_sync/` | MIDI clock tempo measurement, follow, send and clock-out (`midi_sync.rs`). | `docs/session-model.md` |
 | `piano_roll/` | Piano-roll note edit operations, the performance panel's pane and the played view (`piano_roll.rs`). | `src/ui/CLAUDE.md` |
-| `presets/` | The Triadic synth's factory presets (`presets.rs`). | `docs/plugin-hosting.md` |
+| `presets/` | The factory presets of the Triadic Synth and the Slim Piano (`presets.rs`; the Piano's are the `.piano` files under `assets/presets/piano/`, written from `piano_factory.rs`). | `docs/plugin-hosting.md` |
 | `take_drift/` | Tests for take drift correction (`take_drift.rs`). | `src/audio_input/CLAUDE.md` |
 | `take_writer/` | Take comparison helpers (`take_writer.rs`). | `src/audio_input/CLAUDE.md` |
 | `track_hierarchy/` | Hierarchy edit operations (`track_hierarchy.rs`). | `docs/session-model.md` |
 | `ui/` | The GUI: one file per panel, widgets, plugin panels. | `src/ui/CLAUDE.md` |
 | `vst3_host/` | VST3 host internals: module loading, effect, instrument, buses, MIDI map, GUI, restart, scan, tests. | `src/vst3_host/CLAUDE.md` |
 | `web_catalog/` | The Web plugin catalogue: manifest, download, archive, install, probe, worker, tools. | `src/web_catalog/CLAUDE.md` |
+
+## Tools outside `src/`
+
+| Path | Owns | Area |
+|---|---|---|
+| `tools/install_clap_plugins.sh` | Builds every bundled plugin and links it into `~/.clap`. | `plugins/CLAUDE.md` |
+| `tools/clap_gui_probe/` | A standalone probe that embeds a third-party plugin's `clap.gui` window, to examine a misbehaving editor. | `src/clap_host/CLAUDE.md` |
+| `tools/piano_set_builder/` | Offline, never shipped, not built by CI, outside the app's workspace (it pulls in `vorbis_rs`): `cargo run --release -- --source <dir> --out <dir> [--layers 3\|4\|5] [--length short\|medium\|long] [--codec vorbis:q6\|vorbis:q8\|flac\|wav] [--borrow-noises <grand set>]` cuts a Slim Piano sound set from a source named in `sources.json` and writes its `manifest.json` through `piano_core::manifest`. The grand (an SFZ): `select.rs` picks the layers from the SFZ's velocity map, `cut.rs` aligns and cuts, `loops.rs` finds a loop for every tonal note, `tail.rs` splices the softest layer's noisy tail, `measure.rs` fits the decay and reads the tuning, `noises.rs` cuts the release and pedal noises, `encode.rs` writes Vorbis or WAV, `piano_core::balance` writes the layer measurements; the electric: `mda.rs` reads mda's data. `--out` inside the repository needs `--allow-in-repo`. | `crates/CLAUDE.md` (`piano_core`), `plugins/CLAUDE.md` |
+| `tools/sfz_corpus/`, `tools/web_sounds_probe/` | Fetching a corpus of SFZ files for `crates/sfz`'s ignored report; a throwaway WebKitGTK probe of the online libraries' sites. | `crates/CLAUDE.md`, `src/online_libraries/CLAUDE.md` |

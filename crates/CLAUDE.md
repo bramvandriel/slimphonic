@@ -22,7 +22,7 @@ look, not one large file.
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
 | `crates/chords/` | Chord identification: `identify` names the chord sounding notes form (a jazz table of kinds, alterations on top, a scored reading, key-aware ties, `fallback`), and the inverse (`Chord::pitch_classes`, `role_of`, `notes_in`, `canonical`, `all_chords`); chord names (`Chord::name`, `parse`) and the one letter spelling of notes (`SpellingKey`, `Spelling`, `note_name`) the app's note names use. |
-| `crates/chorus/` | A stereo chorus in the shape of `warmth::Warmth` (`new`, `set`, `process_stereo(l, r, mix)`, `reset`, `advance`): two modulated `delay_line` taps, the right LFO a stereo phase ahead, the sweep read every 16 frames, a 10 ms mix ramp, the line written at any mix so a raised mix replays nothing; `ChorusSettings` is `#[non_exhaustive]` (assign fields from `Default` or `electric_piano()`, the Slim Piano's voicing), so it can grow without a caller breaking. |
+| `crates/chorus/` | A stereo chorus in the shape of `warmth::Warmth` (`new`, `set`, `process_stereo(l, r, mix)`, `reset`, `advance`): two modulated `delay_line` taps, the right LFO a stereo phase ahead, mixed by the house `mix_law` under a 10 ms mix ramp; `ChorusSettings` is `#[non_exhaustive]` (`Default` or `electric_piano()`, the Slim Piano's voicing). Detail below. |
 | `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |
 | `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread, and `SegmentWalker`, which cuts a block at those events so each value lands on its own frame; `note_events.rs`, a block's note events decoded once (`NoteEvent`: on, off, choke, expression, MIDI notes folded in, `-1` wildcards as `NoteMatch` `None`s); `note_out.rs`, a note effect's `clap.note-ports` table (`PluginNotePorts`, `Instance::note_ports_ext`) and its outgoing notes at a frame (`push_note_on`, `push_note_off`); `swing_ext`/`host_swing`, the song's swing from the app's `com.slimphonic.swing`. |
 | `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
@@ -41,18 +41,18 @@ look, not one large file.
 | `crates/physmod_core/` | Physical-modelling DSP core for Slim Luthier: FDTD and waveguide strings, exciters, bridge, body. |
 | `crates/onsets/` | Onset detection of a mono buffer (`detect`: spectral flux, adaptive threshold, attack search; `mono_of`); the Sampler's marker snap. `detect_ranked`, its sibling (not its base): every candidate onset ascending with a strength `(flux - median) / max_flux` in 0..1, for the Slicer to filter by its own Sensitivity and Min length; about 0.5 s per minute of audio in release on power-saver (the FFT; `time_per_minute_of_audio`, ignored). |
 | `crates/pitch_detect/` | Offline YIN pitch estimate of a mono buffer (`detect_root` gives a note, cents and confidence); the Sampler's Detect pill. |
-| `crates/piano_core/` | The Slim Piano sound set's core: `manifest` (`Manifest`, `Layer`, `Root`, `Sample`, `LoopPoints`, `Decay`), the one definition of `manifest.json` that `tools/piano_set_builder` writes and the plugin reads, every field validated on read with a reason naming field and file; `set` (`SoundSet::load(dir)`: every distinct file decoded once on up to 4 scoped threads, held as 16-bit through seeded TPDF dither, each loop cross-faded at load by its `seam_mismatch`) `source` (`LoopedI16`, a looped or unlooped 16-bit `PlaybackSource`) and the `Engine` (`engine`, `voice`, `keymap`, `levels`, `touch`, `morph`, `brightness`, `ageing` (the two-stage decay re-applied over the flattened loop, or from the strike for an unflattened one, `Decay::from_strike`, and the low-pass that closes with time since the loop began), `damper` (T60 by register, the continuous sustain pedal, the coalesced `PedalLane`): one voice per note (two between velocity layers: equal-power blend pair, a measured per-layer tilt, `blend_secs`) over a fixed array, the nearest root re-pitched with the tuner's stretch interpolated, the Touch level law, sample-accurate starts, steals that fade), `resonance` (the `string_resonance` bank fed by the voices' mid sum, freed by the sustain pedal, held keys and sostenuto CC66; soft pedal CC67; the key-held table), `unison` (the grand's second voice per note from the root on the other side of the key, detuned by register, at most 16, none for a mono set), `width` (Width 0..1.3: the grand's M/S side and unison amount, the electric's pan by key position, the 32-frame-cell glide), `variation` (a seeded pitch, level and onset draw per strike that `reset` replays) and `ep_fx` (the electric piano's chain on the engine's output, only when the manifest's `kind` is `electric`: Drive (`ep_fx::Drive`: `waveshaping::SoftClipCubic` through `Adaa`, +0..12 dB into the curve divided by the same gain, so a quiet note is unity and a loud one is compressed, no make-up, odd harmonics only), Chorus (`chorus` at `electric_piano()`, the knob mapped onto mix 0..0.5) and a stereo autopan Tremolo; each a bit-exact bypass at 0; `Engine::set_drive`/`set_chorus`/`set_tremolo`/`set_tremolo_rate`/`advance`, ignored by a grand). Public: `manifest` (`SetKind`), `Engine` (with `set_tune_cents`, `is_silent`), `Caps` (polyphony, unison, variation), `SoundSet`, `LoadError`; every other module is crate-private. `golden_tests.rs` pins four full renders to their output bits (Linux x86-64): a deliberate sound change updates them in its commit. |
+| `crates/piano_core/` | The Slim Piano's engine and sound-set format: the one definition of `manifest.json` (`manifest`; `tools/piano_set_builder` writes it, the plugin reads it), `SoundSet::load` (every file decoded once, held as 16-bit, loops cross-faded) and the `Engine` (velocity-layer voices with a morph between layers, the Touch level law, damper and pedals, a sympathetic-resonance bank, the grand's unison and Width, seeded strike variation, mechanical noises, the electric's Drive, Chorus and Tremolo). Public: `Engine`, `Caps`, `SoundSet`, `LoadError`, `SetKind`, `manifest`, `balance`. Detail below; `golden_tests.rs` pins six renders and the chorus voicing to their output bits (Linux x86-64). |
 | `crates/loudness/` | BS.1770-4 loudness: `biquad::KWeighting` re-exported, the general `IirFilter`, and `LoudnessMeter` (gated integrated LUFS, true peak, sample peak). |
 | `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation (`SincBank`, one table per Sampler instance), voices over `PlaybackSource` (`retime` moves sounding voices when a stretch lands); a slice's voice in one call (`note_on_slice`, `VoiceSpan`: start, end with its fade, fade-in, tuning), `fade_out_all`/`fade_out_where`, steals that fade (`STEAL_FADE_SECS`), which kind of voice still sounds (`any_voice_with_end`) and the fade of the voices past a frame (`fade_out_ends_from`); `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
 | `crates/rt_handoff/` | Wait-free GUI-to-audio-thread handoff: `Mailbox`, `SpscRing`, `BoundedMpsc`, `SeqCell` (one writer's `[u64; N]` snapshot, the cell under the transport stamp, drift fit and MIDI tick stamp); no audio-side allocation. |
 | `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping; the one zero-crossing search (`zero_crossing_near`, `CrossingSearch::Outward` for `snap_to_zero_crossing`, `Backward` for slice starts, a DC offset removed). `slice_table.rs`: the Slicer's `SliceTable` (method and knobs, manual points, suppressed positions, base key and White keys; every edit rule as a method; `resolve` to at most 64 slices with their keys; Sensitivity by rank, `passing_onsets`; `base_key_for`; versioned bytes that keep what is valid and count the rest) and the slice fade and snap-window constants, which the app's slice export bakes into its files too. |
 | `crates/sfz/` | An SFZ parser (`SfzInstrument`, `SfzRegion`, `parse`, `parse_file`): the header hierarchy, includes and defines, every opcode a sample player needs to pick and shape a hit, curves and controller modulations at their starting values, and a count of the opcodes it has no field for; the Drum Kit importer reads it, a corpus report test (`SFZ_CORPUS`) checks it against real kits. |
 | `crates/stretch/` | Phase-vocoder time stretcher (tempo change, pitch kept): `Stretcher` streams, `stretch_buffer` does a whole buffer. A Rust port of the design of Signalsmith Stretch (MIT, `LICENSE-SIGNALSMITH`); time-stretch only, no pitch shift. |
-| `crates/string_resonance/` | The Slim Piano's sympathetic-resonance bank (`Bank`): 88 strings as coupled-form f32 resonators (a detuned fundamental pair from A1, an inharmonic second partial; 252 in all), four SIMD slots per string, an active list, per-string damping that slews without a click, `set_tuning` (retunes in place, no click), `process` ADDS stereo output panned by key position, asleep it costs nothing; `tuning` holds the per-key frequencies, T60s and inharmonicity. No dependency on `physmod_core`. |
+| `crates/string_resonance/` | The Slim Piano's sympathetic-resonance bank (`Bank`): 88 strings as coupled-form f32 resonators (a detuned fundamental pair from A1 and an inharmonic second partial per string, 252 in all), per-string damping that slews without a click, retunable in place, asleep it costs nothing; `process` ADDS stereo output panned by key position. No dependency on `physmod_core`. |
 | `crates/swing/` | The swing warp: `Swing` (amount, feel in ms), `warp` and its exact inverse `unwarp` over plain quarters-per-bar and `bpm_at`; no allocation, for the app's notes and a bundled note effect alike. |
 | `crates/transient_core/` | The Slim Transient Shaper's DSP: a two-band, threshold-free transient shaper, plus `drum_punch`. |
 | `crates/vst3_abi/` | Hand-transcribed VST3 COM/vtable ABI for hosting one main stereo bus with note input. |
-| `crates/warmth/` | A one-knob "warmth" stage: gentle low-order saturation plus soft top-end roll-off, level-matched by a follower whose gain is computed every 32 frames and ramped between (a block split anywhere gives the same bits). |
+| `crates/warmth/` | A one-knob "warmth" stage: gentle low-order saturation plus soft top-end roll-off, level-matched by a follower whose make-up is computed every 32 frames and ramped between (a block split anywhere gives the same bits). The Drum Kit's and the Transient Shaper's user; the Slim Piano's Drive is not this. |
 | `crates/wav_meta/` | A WAV's own metadata: a RIFF chunk walker (`riff::chunks`), the `smpl` root note, fine tune and loop, the `acid` tempo and beats, read defensively (`read`). |
 | `crates/wav_writer/` | WAV writing: 32-bit float (header, one-shot `write_wav_f32`, the crash-safe streaming `WavFile`) and 16/24-bit PCM with `LIST/INFO` tags (`write_wav_pcm`, `PcmWavFile`). |
 | `crates/waveshaping/` | The Saturation plugin's waveshapers with first-order ADAA antialiasing (`Waveshaper`, `Adaa`); the Slim Piano's Drive is `SoftClipCubic` through `Adaa` too. |
@@ -130,6 +130,17 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   the app's note names, `Spelling::Key` or `Flats` the chord names' root and bass.
   `testdata/billboard_chord_labels.txt` is the McGill Billboard vocabulary (CC0, source in
   its header), read by a Harte reader in `billboard_tests.rs` only.
+- `chorus` — a stereo chorus. To own one: `Chorus::new(sample_rate)` in the
+  plugin's audio state, `set(&settings)` (start from `Default` or
+  `ChorusSettings::electric_piano()` and assign fields; the struct is
+  `#[non_exhaustive]`), `reset` in `reset`, `advance(frames)` after a stretch of
+  skipped silence, and `process_stereo(left, right, mix)` once per block (it
+  smooths the mix over 10 ms itself). `mix` 0..1 goes through `mix_law::
+  dry_wet_gains`: 0 is the input bit for bit, 0.5 is the full classic chorus (dry
+  at full gain plus the full wet, about 3 dB louder), 1 is pure vibrato (the dry
+  faded out). A caller that wants the chorus and never the vibrato maps its knob
+  onto 0..0.5, as the Slim Piano's does. The line is written at every mix, so a
+  raised mix replays nothing older than the delay.
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
   both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
   CLAP plugin build against — one shared, byte-for-byte-correct
@@ -286,6 +297,32 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   Sampler's Slicer filters it by its own Sensitivity and Min length, and its Playback marker
   snap reads the same list. Both cost about 0.5 s per minute of 48 kHz audio in power-saver
   (the FFT), so the Sampler runs it at load only in Slicer mode slicing by Onsets.
+- `piano_core` — the Slim Piano's engine, in modules: `manifest` (every field
+  validated on read, the error names field and file; the set's `kind` is
+  `grand` or `electric`), `set` (`SoundSet::load` decodes each distinct file once
+  on up to 4 threads, dithered to 16-bit with a file-name seed so a load is
+  bit-identical, each loop cross-faded by its `seam_mismatch`), `source` (the
+  looped 16-bit `PlaybackSource`), `balance` (the layer measurements the builder
+  writes into the manifest: tilt, coherence and shelf power per root and gap, so
+  `Engine::new` measures nothing), `keymap` (nearest root, re-pitched, the
+  tuner's stretch interpolated), `touch` (the level law `f + (1 - f) v^p`),
+  `morph` (the layer coordinate, a blend pair of two voices in the middle half
+  of a gap, the measured tilt, `blend_secs`), `ageing` and `damper` (the decay
+  re-applied over a flattened loop, the damper T60 by register, F6 a half damper,
+  none above), `resonance` (the `string_resonance` bank fed with the voices' mid
+  sum; sustain, held keys and sostenuto free its strings), `unison`, `width`,
+  `variation`, `noise` (release and pedal noises from their own pool),
+  `ep_fx` (the electric's Drive, Chorus and Tremolo: Drive is
+  `waveshaping::SoftClipCubic` through `Adaa`, +0..12 dB in and the same gain
+  out, so a quiet note is unity and loud playing compresses; Chorus is the
+  `chorus` crate with the knob on mix 0..0.5; each a bit-exact bypass at 0), and
+  small shared parts: `grid` (the one 32-frame grid every gradual thing sits on),
+  `frame_queue`, `equal_power`, `tally`. Events are applied on absolute frames,
+  so a block cut anywhere renders the same bits; `note_on`, `note_off` and
+  `render` allocate nothing and take no lock (`engine.rs`'s header has the calling
+  rules). Real sets are not needed to test: `test_support.rs` writes synthetic
+  ones; the `#[ignore]`d `*_listen_tests.rs`, `s1_score_tests.rs` and
+  `real_set_tests.rs` read the real sets and write listening files.
 - `pitch_detect` — `detect_root` runs YIN on a mono buffer and returns the note,
   cents and a confidence, or `None`; offline only (the Sampler's Detect pill, on
   the decode worker).
@@ -333,6 +370,14 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `stretch_offline` and `stretch_quick` allocate: never on the audio thread. The ratio is
   bounded in one place, `RATIO_RANGE` (1/8..8) through `bounded_ratio`; the Sampler and the
   app's clip stretch read it. At 1/16 a click train through the plain fallback came out silent.
+- `string_resonance` — `Bank::new(sample_rate, &tuning)` once per instance (88
+  fundamentals in Hz; `equal_temperament` is the plain scale), then per
+  block `process(mono_in, out_l, out_r)`, which ADDS into the outputs, plus the
+  settings `set_damped(key, 0..1)` (0 a free string, 1 damped; at 0.98 or more a
+  string is not fed), `set_skip(key, bool)` (a key that already sounds from its
+  sample is not fed), `set_width`, `set_t60_scale` (0.5..1.5, undamped T60s only)
+  and `set_tuning`. Check `is_asleep` to skip work; `reset` keeps the settings.
+  Housekeeping runs on a 32-frame grid counted across calls.
 - `swing` — `Swing::warp(beat, quarters_per_bar, bpm_at)` moves every second sixteenth of
   a pair (paired from each bar line) to `amount` of the pair, plus Feel's milliseconds at the
   tempo where the pair starts; `unwarp` is its exact inverse; beats before 0 and a bar's odd
@@ -387,7 +432,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   periodically) the take writer records through.
 - `waveshaping` — the Saturation plugin's own ADAA/oversampled curve
   library (hard clip, soft clip, tanh, tube, diode, bitcrusher,
-  custom-curve).
+  custom-curve); the Slim Piano's Drive uses `SoftClipCubic` through `Adaa`.
 - `wummsgeber_core` — the Wummsgeber ducker/shaper's own DSP, shared
   the same "core crate + thin CLAP wrapper" shape as `dynamics_core`.
 
