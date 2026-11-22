@@ -1,0 +1,229 @@
+//! `manifest.json`: what a Slim Piano sound set holds. The set builder writes it, the plugin
+//! reads it, both through this one definition. Versioned by hand; every field is checked on
+//! read and a failure names the field and the file.
+
+use serde::{Deserialize, Deserializer, Serialize};
+use std::path::Path;
+
+/// The only format version this code reads or writes.
+pub const VERSION: u32 = 1;
+
+/// A velocity layer kept from the source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layer {
+    /// Which of the source's layers this is (0-based).
+    pub source_layer: u32,
+    /// Its mean 0-200 ms level over the roots, in dB: what the builder chose it by.
+    pub level_db: f32,
+    /// The highest MIDI velocity (1..=127) that plays this layer; ascending, the last is 127.
+    pub velocity_max: u8,
+}
+
+/// A loop over `start..end` frames of a sample's file.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoopPoints {
+    pub start: u64,
+    pub end: u64,
+}
+
+/// The note's decay as `a*exp(-t/tau1) + (1-a)*exp(-t/tau2)`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decay {
+    pub a: f32,
+    pub tau1_secs: f32,
+    pub tau2_secs: f32,
+}
+
+/// One file: a root's note at one layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sample {
+    /// Relative to the manifest's folder.
+    pub file: String,
+    /// Frames in the file.
+    pub frames: u64,
+    /// Linear make-up gain applied on top of the file (voicing, level normalisation).
+    pub gain: f32,
+    /// `null` until a loop is searched.
+    #[serde(rename = "loop", deserialize_with = "present")]
+    pub loop_points: Option<LoopPoints>,
+    /// `null` until the decay is fitted.
+    #[serde(deserialize_with = "present")]
+    pub decay: Option<Decay>,
+}
+
+/// A recorded key and its samples, one per layer in layer order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Root {
+    pub midi: u8,
+    /// Tuning offset of the recording from equal temperament, in cents.
+    pub cents: f32,
+    pub samples: Vec<Sample>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub version: u32,
+    pub name: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// `vorbis`, `flac` or `wav`.
+    pub codec: String,
+    /// Frames of silence before the strike in every file.
+    pub pre_roll_frames: u32,
+    pub layers: Vec<Layer>,
+    pub roots: Vec<Root>,
+}
+
+/// An `Option` field that must be written out, even as `null`: a missing one is an error,
+/// not a default.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(d)
+}
+
+fn finite_positive(v: f32) -> bool {
+    v.is_finite() && v > 0.0
+}
+
+impl Manifest {
+    /// Reads and validates the manifest at `path`.
+    pub fn read(path: &Path) -> Result<Manifest, String> {
+        let origin = path.display().to_string();
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{origin}: {e}"))?;
+        Self::parse(&text, &origin)
+    }
+
+    /// Parses and validates `text`; `origin` names the file in every error.
+    pub fn parse(text: &str, origin: &str) -> Result<Manifest, String> {
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| format!("{origin}: not JSON: {e}"))?;
+        match value.get("version").and_then(|v| v.as_u64()) {
+            Some(v) if v == u64::from(VERSION) => {}
+            other => {
+                return Err(format!(
+                    "{origin}: field `version` is {other:?}, only {VERSION} is read"
+                ))
+            }
+        }
+        let manifest: Manifest = serde_path_to_error::deserialize(value)
+            .map_err(|e| format!("{origin}: field `{}`: {}", e.path(), e.inner()))?;
+        manifest.validate(origin)?;
+        Ok(manifest)
+    }
+
+    /// Validates, then writes the manifest as pretty JSON.
+    pub fn write(&self, path: &Path) -> Result<(), String> {
+        let origin = path.display().to_string();
+        self.validate(&origin)?;
+        let text = serde_json::to_string_pretty(self).map_err(|e| format!("{origin}: {e}"))?;
+        std::fs::write(path, text).map_err(|e| format!("{origin}: {e}"))
+    }
+
+    /// Checks every field's range and the cross-field rules.
+    pub fn validate(&self, origin: &str) -> Result<(), String> {
+        let bad = |field: &str, why: &str| Err(format!("{origin}: field `{field}`: {why}"));
+        if self.version != VERSION {
+            return bad("version", &format!("{} is not {VERSION}", self.version));
+        }
+        if self.name.is_empty() {
+            return bad("name", "is empty");
+        }
+        if self.sample_rate == 0 {
+            return bad("sample_rate", "is zero");
+        }
+        if !(1..=2).contains(&self.channels) {
+            return bad("channels", "must be 1 or 2");
+        }
+        if !["vorbis", "flac", "wav"].contains(&self.codec.as_str()) {
+            return bad("codec", "must be vorbis, flac or wav");
+        }
+        if self.layers.is_empty() {
+            return bad("layers", "is empty");
+        }
+        let mut last_velocity = 0;
+        for (i, l) in self.layers.iter().enumerate() {
+            if !l.level_db.is_finite() {
+                return bad(&format!("layers[{i}].level_db"), "is not finite");
+            }
+            if l.velocity_max <= last_velocity || l.velocity_max > 127 {
+                return bad(
+                    &format!("layers[{i}].velocity_max"),
+                    "must ascend within 1..=127",
+                );
+            }
+            last_velocity = l.velocity_max;
+        }
+        if last_velocity != 127 {
+            let last = self.layers.len() - 1;
+            return bad(
+                &format!("layers[{last}].velocity_max"),
+                "the last layer must reach 127",
+            );
+        }
+        if self.roots.is_empty() {
+            return bad("roots", "is empty");
+        }
+        let mut last_midi: Option<u8> = None;
+        for (r, root) in self.roots.iter().enumerate() {
+            if root.midi > 127 || last_midi.is_some_and(|m| root.midi <= m) {
+                return bad(&format!("roots[{r}].midi"), "must ascend within 0..=127");
+            }
+            last_midi = Some(root.midi);
+            if !root.cents.is_finite() || root.cents.abs() > 100.0 {
+                return bad(
+                    &format!("roots[{r}].cents"),
+                    "must be finite, within 100 cents",
+                );
+            }
+            if root.samples.len() != self.layers.len() {
+                return bad(&format!("roots[{r}].samples"), "needs one sample per layer");
+            }
+            for (s, sample) in root.samples.iter().enumerate() {
+                sample.validate(&format!("roots[{r}].samples[{s}]"), origin)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Sample {
+    fn validate(&self, at: &str, origin: &str) -> Result<(), String> {
+        let bad = |field: &str, why: &str| Err(format!("{origin}: field `{at}.{field}`: {why}"));
+        let name = Path::new(&self.file);
+        let plain = name.components().count() == 1
+            && name
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !plain {
+            return bad("file", "must be a plain file name inside the set's folder");
+        }
+        if self.frames == 0 {
+            return bad("frames", "is zero");
+        }
+        if !finite_positive(self.gain) {
+            return bad("gain", "must be finite and positive");
+        }
+        if let Some(l) = self.loop_points {
+            if l.start >= l.end || l.end > self.frames {
+                return bad("loop", "must satisfy start < end <= frames");
+            }
+        }
+        if let Some(d) = self.decay {
+            if !(d.a.is_finite() && (0.0..=1.0).contains(&d.a)) {
+                return bad("decay.a", "must be within 0..=1");
+            }
+            if !finite_positive(d.tau1_secs) {
+                return bad("decay.tau1_secs", "must be finite and positive");
+            }
+            if !finite_positive(d.tau2_secs) {
+                return bad("decay.tau2_secs", "must be finite and positive");
+            }
+        }
+        Ok(())
+    }
+}

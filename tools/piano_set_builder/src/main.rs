@@ -1,0 +1,37 @@
+//! Cuts a small Slim Piano sound set out of a large sampled source and writes its manifest.
+//! Offline and never shipped; the source is only read, and the output goes where `--out` says.
+
+mod cli;
+mod cut;
+mod encode;
+mod select;
+mod set;
+
+#[cfg(test)]
+mod cli_tests;
+#[cfg(test)]
+mod cut_tests;
+#[cfg(test)]
+mod encode_tests;
+#[cfg(test)]
+mod select_tests;
+#[cfg(test)]
+mod set_tests;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = cli::parse_args(&args).and_then(|a| set::build(&a).map(|m| (a, m)));
+    match result {
+        Ok((args, m)) => {
+            let files: usize = m.roots.iter().map(|r| r.samples.len()).sum();
+            println!(
+                "wrote {files} files and manifest.json to {}",
+                args.out.display()
+            );
+        }
+        Err(e) => {
+            eprintln!("piano_set_builder: {e}\n{}", cli::USAGE);
+            std::process::exit(1);
+        }
+    }
+}

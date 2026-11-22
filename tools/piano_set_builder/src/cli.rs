@@ -1,0 +1,98 @@
+//! The command line, by hand, and the two checks on its paths.
+
+use crate::cut::Length;
+use crate::encode::{parse_codec, Codec};
+use std::path::{Path, PathBuf};
+
+pub const USAGE: &str = "usage: piano_set_builder --source <dir> --out <dir> \
+[--layers 3|4|5] [--length short|medium|long] [--codec vorbis:q6|vorbis:q8|flac|wav] \
+[--allow-in-repo]";
+
+#[derive(Debug)]
+pub struct Args {
+    pub source: PathBuf,
+    pub out: PathBuf,
+    pub layers: usize,
+    pub length: Length,
+    pub codec: Codec,
+    /// Lets `out` lie inside a git repository.
+    pub allow_in_repo: bool,
+}
+
+pub fn parse_args(args: &[String]) -> Result<Args, String> {
+    let (mut source, mut out) = (None, None);
+    let (mut layers, mut length, mut codec) = (4, Length::Medium, Codec::Vorbis(0.6));
+    let mut allow_in_repo = false;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        if flag == "--allow-in-repo" {
+            allow_in_repo = true;
+            continue;
+        }
+        let value = it.next().ok_or(format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--source" => source = Some(PathBuf::from(value)),
+            "--out" => out = Some(PathBuf::from(value)),
+            "--layers" => {
+                layers = match value.as_str() {
+                    "3" => 3,
+                    "4" => 4,
+                    "5" => 5,
+                    _ => return Err(format!("--layers {value}: expected 3, 4 or 5")),
+                }
+            }
+            "--length" => {
+                length = match value.as_str() {
+                    "short" => Length::Short,
+                    "medium" => Length::Medium,
+                    "long" => Length::Long,
+                    _ => return Err(format!("--length {value}: expected short, medium or long")),
+                }
+            }
+            "--codec" => codec = parse_codec(value)?,
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(Args {
+        source: source.ok_or("--source <dir> is required")?,
+        out: out.ok_or("--out <dir> is required: the tool has no default folder")?,
+        layers,
+        length,
+        codec,
+        allow_in_repo,
+    })
+}
+
+pub fn check_source(source: &Path) -> Result<(), String> {
+    if source.is_dir() {
+        Ok(())
+    } else {
+        Err(format!("--source {}: not a folder", source.display()))
+    }
+}
+
+/// Refuses an `out` inside a git repository (the nearest existing ancestor or any above it
+/// holds `.git`) unless `allow_in_repo`.
+pub fn check_out(out: &Path, allow_in_repo: bool) -> Result<(), String> {
+    if allow_in_repo {
+        return Ok(());
+    }
+    let absolute = std::env::current_dir()
+        .map_err(|e| e.to_string())?
+        .join(out);
+    let existing = absolute
+        .ancestors()
+        .find(|a| a.exists())
+        .unwrap_or(&absolute);
+    let existing = existing
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    match existing.ancestors().find(|a| a.join(".git").exists()) {
+        Some(repo) => Err(format!(
+            "--out {} is inside the repository {}; pass --allow-in-repo to write there",
+            out.display(),
+            repo.display()
+        )),
+        None => Ok(()),
+    }
+}

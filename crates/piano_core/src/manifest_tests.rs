@@ -1,0 +1,214 @@
+use crate::manifest::*;
+use test_tmp::TestDir;
+
+fn sample(file: &str) -> Sample {
+    Sample {
+        file: file.to_string(),
+        frames: 48_000,
+        gain: 1.0,
+        loop_points: None,
+        decay: None,
+    }
+}
+
+fn manifest() -> Manifest {
+    Manifest {
+        version: VERSION,
+        name: "grand".to_string(),
+        sample_rate: 48_000,
+        channels: 2,
+        codec: "vorbis".to_string(),
+        pre_roll_frames: 96,
+        layers: vec![
+            Layer {
+                source_layer: 2,
+                level_db: -30.0,
+                velocity_max: 63,
+            },
+            Layer {
+                source_layer: 11,
+                level_db: -10.0,
+                velocity_max: 127,
+            },
+        ],
+        roots: vec![
+            Root {
+                midi: 21,
+                cents: 0.0,
+                samples: vec![sample("a0_l0.ogg"), sample("a0_l1.ogg")],
+            },
+            Root {
+                midi: 24,
+                cents: -3.5,
+                samples: vec![
+                    Sample {
+                        loop_points: Some(LoopPoints {
+                            start: 100,
+                            end: 40_000,
+                        }),
+                        decay: Some(Decay {
+                            a: 0.7,
+                            tau1_secs: 0.4,
+                            tau2_secs: 3.0,
+                        }),
+                        ..sample("c1_l0.ogg")
+                    },
+                    sample("c1_l1.ogg"),
+                ],
+            },
+        ],
+    }
+}
+
+/// Serialises `m`, lets `edit` change the JSON, and reads it back.
+fn read_edited(edit: impl FnOnce(&mut serde_json::Value)) -> Result<Manifest, String> {
+    let mut v = serde_json::to_value(manifest()).unwrap();
+    edit(&mut v);
+    Manifest::parse(&v.to_string(), "test/manifest.json")
+}
+
+fn fails_naming(edit: impl FnOnce(&mut serde_json::Value), field: &str) {
+    let err = read_edited(edit).expect_err("a bad field must fail");
+    assert!(err.contains(field), "`{err}` should name `{field}`");
+    assert!(
+        err.contains("test/manifest.json"),
+        "`{err}` should name the file"
+    );
+}
+
+#[test]
+fn a_manifest_written_and_read_back_is_equal() {
+    let dir = TestDir::new("piano_manifest");
+    let path = dir.join("manifest.json");
+    manifest().write(&path).unwrap();
+    assert_eq!(Manifest::read(&path).unwrap(), manifest());
+}
+
+#[test]
+fn a_missing_file_name_fails_naming_the_field_and_the_manifest() {
+    fails_naming(
+        |v| {
+            v["roots"][0]["samples"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("file");
+        },
+        "file",
+    );
+    fails_naming(
+        |v| v["roots"][0]["samples"][1]["file"] = "".into(),
+        "roots[0].samples[1].file",
+    );
+}
+
+#[test]
+fn a_file_name_that_leaves_the_set_folder_fails() {
+    fails_naming(
+        |v| v["roots"][1]["samples"][0]["file"] = "../x.ogg".into(),
+        "file",
+    );
+}
+
+#[test]
+fn a_negative_loop_point_fails_naming_the_field() {
+    fails_naming(
+        |v| v["roots"][1]["samples"][0]["loop"]["start"] = (-5).into(),
+        "start",
+    );
+}
+
+#[test]
+fn a_loop_past_the_end_of_the_file_fails_naming_the_field() {
+    fails_naming(
+        |v| v["roots"][1]["samples"][0]["loop"]["end"] = 48_001.into(),
+        "loop",
+    );
+}
+
+#[test]
+fn a_loop_that_ends_before_it_starts_fails() {
+    fails_naming(
+        |v| v["roots"][1]["samples"][0]["loop"]["end"] = 50.into(),
+        "loop",
+    );
+}
+
+#[test]
+fn a_zero_sample_rate_fails_naming_the_field() {
+    fails_naming(|v| v["sample_rate"] = 0.into(), "sample_rate");
+}
+
+#[test]
+fn an_unknown_version_fails_naming_the_field() {
+    fails_naming(|v| v["version"] = 99.into(), "version");
+}
+
+#[test]
+fn a_missing_version_fails_naming_the_field() {
+    fails_naming(
+        |v| {
+            v.as_object_mut().unwrap().remove("version");
+        },
+        "version",
+    );
+}
+
+#[test]
+fn a_non_finite_gain_fails_naming_the_field() {
+    // JSON has no NaN: on disk it arrives as null (a type error naming the field) or as an
+    // overflowing exponent (not JSON); in memory `write` refuses it.
+    fails_naming(
+        |v| v["roots"][0]["samples"][0]["gain"] = serde_json::Value::Null,
+        "gain",
+    );
+    let mut m = manifest();
+    m.roots[0].samples[0].gain = f32::NAN;
+    let dir = TestDir::new("piano_manifest_nan");
+    let err = m
+        .write(&dir.join("manifest.json"))
+        .expect_err("a NaN gain is refused");
+    assert!(err.contains("roots[0].samples[0].gain"), "{err}");
+    let text =
+        serde_json::to_string(&manifest())
+            .unwrap()
+            .replacen("\"gain\":1.0", "\"gain\":1e999", 1);
+    assert!(Manifest::parse(&text, "test/manifest.json").is_err());
+}
+
+#[test]
+fn a_zero_or_negative_gain_fails() {
+    fails_naming(|v| v["roots"][0]["samples"][0]["gain"] = 0.0.into(), "gain");
+}
+
+#[test]
+fn roots_out_of_order_or_layers_that_do_not_match_fail() {
+    fails_naming(|v| v["roots"][1]["midi"] = 20.into(), "midi");
+    fails_naming(
+        |v| {
+            v["roots"][0]["samples"].as_array_mut().unwrap().pop();
+        },
+        "samples",
+    );
+    fails_naming(
+        |v| v["layers"][1]["velocity_max"] = 100.into(),
+        "velocity_max",
+    );
+}
+
+#[test]
+fn an_unknown_field_fails_instead_of_being_ignored() {
+    fails_naming(
+        |v| {
+            v["roots"][0]["gane"] = 1.into();
+        },
+        "gane",
+    );
+}
+
+#[test]
+fn a_decay_with_a_bad_time_constant_fails() {
+    fails_naming(
+        |v| v["roots"][1]["samples"][0]["decay"]["tau1_secs"] = 0.0.into(),
+        "tau1_secs",
+    );
+}
