@@ -87,10 +87,10 @@ MIDI sockets ("M4 MIDI 1").
 
 ## Known limits
 
-- Follow takes position only from Start/Continue/Song Position; between
-  them the song runs at the measured tempo (about 0.01 BPM accurate when
-  steady). There is no continuous phase lock.
-- A follower sounds about one audio buffer behind the master; there is no
-  offset setting yet.
+- Follow takes position from Start/Continue/Song Position; between them a
+  phase lock holds the song on the clock by trimming the tempo by at most
+  0.5 %, and re-anchors once after a jump.
+- The Follow and Send offsets in the sync menu move the song against the
+  clock when a device sounds early or late.
 - The sender thread is not real-time: heavy CPU load can add a millisecond
   or more. USB MIDI adds its own ~1 ms framing.

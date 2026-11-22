@@ -1,6 +1,6 @@
 //! Ableton Link: the `LinkSession` seam (`seam.rs`), its real implementation over
 //! `link_sync/shim.cpp` (Linux), the test fake and the off-Linux stub. The
-//! audio half (`audio.rs`) is called by the callback; the session follows in a later unit.
+//! audio half (`audio.rs`) is called by the callback; the session side is `app_link_sync.rs`.
 
 mod audio;
 #[cfg(test)]
