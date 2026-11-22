@@ -28,10 +28,12 @@ fn click_set() -> Arc<SoundSet> {
 }
 
 fn engine(set: &Arc<SoundSet>, variation: bool) -> Engine {
-    let mut e = Engine::new(set.clone(), Caps { polyphony: 8 }, f64::from(RATE));
-    e.set_variation(variation);
-    e.set_unison(false);
-    e
+    let caps = Caps {
+        polyphony: 8,
+        unison: false,
+        variation,
+    };
+    Engine::new(set.clone(), caps, f64::from(RATE))
 }
 
 /// The frequency of `x` from the interpolated rising zero crossings, in Hz.
@@ -56,7 +58,7 @@ fn db(a: f64, b: f64) -> f64 {
 
 #[test]
 fn two_hundred_strikes_use_the_whole_range_of_all_three_draws_and_stay_inside_it() {
-    let mut v = Variation::new();
+    let mut v = Variation::new(true);
     let strikes: Vec<Strike> = (0..200)
         .map(|_| v.next(60, RATE, PRE_ROLL as u32))
         .collect();
@@ -173,7 +175,7 @@ fn sixteen_repeats_of_one_key_at_one_velocity_differ() {
 
 #[test]
 fn two_keys_draw_independently() {
-    let mut v = Variation::new();
+    let mut v = Variation::new(true);
     let a: Vec<f64> = (0..200)
         .map(|_| v.next(60, RATE, 480).ratio.log2())
         .collect();
@@ -243,7 +245,7 @@ fn the_level_law_holds_on_average_over_strikes_with_variation_on() {
 
 #[test]
 fn a_strike_never_reads_before_the_file_and_never_starts_more_than_a_millisecond_late() {
-    let mut v = Variation::new();
+    let mut v = Variation::new(true);
     for key in 0..128u8 {
         for _ in 0..50 {
             let s = v.next(key, RATE, PRE_ROLL as u32);
@@ -251,5 +253,5 @@ fn a_strike_never_reads_before_the_file_and_never_starts_more_than_a_millisecond
         }
     }
     // A pre-roll shorter than the draw clamps it.
-    assert!(Variation::new().next(60, RATE, 10).back <= 10.0);
+    assert!(Variation::new(true).next(60, RATE, 10).back <= 10.0);
 }

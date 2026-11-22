@@ -67,9 +67,16 @@ impl Bank {
         self.strings.set_t60_scale(scale);
     }
 
+    /// Retunes the strings to `tuning` (the 88 fundamentals in Hz, as in `new`) without a
+    /// click: a ringing string keeps its state and goes on at the new pitch. Allocation-free.
+    pub fn set_tuning(&mut self, tuning: &[f32; KEYS]) {
+        self.strings.set_tuning(tuning);
+    }
+
     /// Feeds `input_mono` to the strings and ADDS their stereo output to `out_left` and
     /// `out_right` (the piano mixes the bank into its dry sum, so a bank that is asleep
-    /// leaves the buffers untouched with no extra pass). All three slices have one length.
+    /// leaves the buffers untouched with no extra pass). The three slices should have one
+    /// length; if they do not, the shortest is processed.
     pub fn process(&mut self, input_mono: &[f32], out_left: &mut [f32], out_right: &mut [f32]) {
         self.strings.process(input_mono, out_left, out_right);
     }

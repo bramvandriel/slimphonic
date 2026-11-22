@@ -39,23 +39,10 @@ const ANCHORS: [(f32, f32); 5] = [
 /// The cutoff never falls below this many times the key's own frequency: the fundamental stays.
 const FLOOR_PARTIALS: f32 = 3.0;
 
-#[cfg(test)]
-thread_local! {
-    /// Lets the fit try one half-life and floor (in partials) for every key.
-    pub(crate) static HALF_LIFE_OVERRIDE: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
-}
-
 /// The ageing of the key `key`.
 pub fn rate(key: u8) -> Rate {
     let k = f32::from(key);
     let f0 = 440.0 * 2f32.powf((k - 69.0) / 12.0);
-    #[cfg(test)]
-    if let Some((h, floor)) = HALF_LIFE_OVERRIDE.with(|c| c.get()) {
-        return Rate {
-            half_life_secs: h,
-            floor_hz: floor * f0,
-        };
-    }
     let i = ANCHORS
         .iter()
         .rposition(|&(a, _)| a <= k)
@@ -77,7 +64,8 @@ pub struct Plan {
     pub decay: Option<Decay>,
     /// The frame of the file where the loop starts.
     pub loop_start: Option<f64>,
-    pub key: u8,
+    /// How the low-pass falls (`rate`, per key).
+    pub rate: Rate,
     /// Frames of the file advanced per output frame.
     pub step: f64,
     pub file_rate: f64,
@@ -137,7 +125,7 @@ impl Ageing {
             )); 2],
             host_rate: p.host_rate as f32,
             open_hz,
-            rate: rate(p.key),
+            rate: p.rate,
         }
     }
 

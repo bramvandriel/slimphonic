@@ -50,10 +50,13 @@ pub(crate) fn play(
     secs: f64,
     events: &Phrase,
 ) -> (Vec<f32>, Vec<f32>, f64) {
-    let mut e = Engine::new(set.clone(), Caps::default(), f64::from(RATE));
+    let caps = Caps {
+        unison: setup.unison,
+        ..Caps::default()
+    };
+    let mut e = Engine::new(set.clone(), caps, f64::from(RATE));
     e.set_resonance(setup.resonance);
     e.set_width(setup.width);
-    e.set_unison(setup.unison);
     e.set_mechanics(setup.mechanics);
     let mut sorted = events.clone();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -232,7 +235,7 @@ fn listen_e6() {
 
 /// What the sixteen repeats drew, and what the engine's output shows of it.
 fn repeat_spread(set: &Arc<SoundSet>) {
-    let mut v = Variation::new();
+    let mut v = Variation::new(true);
     let (mut cents, mut db, mut ms) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..16 {
         let s = v.next(60, set.sample_rate, set.pre_roll_frames);

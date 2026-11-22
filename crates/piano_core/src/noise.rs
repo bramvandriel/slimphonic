@@ -156,18 +156,24 @@ impl NoiseBank {
     }
 
     /// Noise voices still in a slot, a fading one included.
+    #[cfg(test)]
     pub fn slots_in_use(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count()
     }
 
+    /// Nothing sounds and nothing waits for its frame.
+    pub fn is_idle(&self) -> bool {
+        self.len == 0 && !self.voices.iter().any(|v| v.active)
+    }
+
     pub fn key_down(&mut self, key: u8) {
-        self.held[usize::from(key & 127)] = true;
+        self.held[usize::from(key)] = true;
     }
 
     /// The key comes up at the absolute `frame` with the pedal at `pedal` there: a held key
     /// with a damper and no pedal under it makes its release noise. Calls come in frame order.
     pub fn key_up(&mut self, key: u8, velocity: f64, frame: u64, pedal: f32, width: f32) {
-        let was_held = std::mem::replace(&mut self.held[usize::from(key & 127)], false);
+        let was_held = std::mem::replace(&mut self.held[usize::from(key)], false);
         if !was_held || key > HIGHEST_DAMPED_KEY || pedal >= 0.5 || self.mechanics == 0.0 {
             return;
         }

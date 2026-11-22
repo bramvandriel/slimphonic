@@ -314,7 +314,7 @@ pub(crate) fn treble_chord_events() -> Vec<(f64, Ev)> {
 }
 
 /// RMS in dB of the first `frames` of both channels of a decoded file.
-fn file_energy_db(audio: &crate::Audio, frames: usize) -> f64 {
+fn file_energy_db(audio: &crate::set::Audio, frames: usize) -> f64 {
     let n = (frames * audio.channels).min(audio.samples.len());
     let s: f64 = audio.samples[..n]
         .iter()

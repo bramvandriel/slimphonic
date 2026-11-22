@@ -563,3 +563,65 @@ fn the_bank_has_252_resonators_and_a_rising_inharmonicity() {
     assert!((tuning::second_partial_hz(f0, b) - expected).abs() < 1e-9);
     assert!(tuning::second_partial_hz(f0, b) > 2.0 * f0);
 }
+
+/// The retuned bank equals a bank built at the new tuning, once both rang the same.
+#[test]
+fn set_tuning_moves_a_free_strings_answer_to_the_new_pitch() {
+    let sr = 48_000.0;
+    let key = 30;
+    let sharp: [f32; KEYS] = std::array::from_fn(|k| et()[k] * 2f32.powf(50.0 / 1200.0));
+    let drive = tone(f64::from(sharp[key]), sr, 24_000, 0.5);
+    let answer = |tune: bool| {
+        let mut b = bank(sr);
+        if tune {
+            b.set_tuning(&sharp);
+        }
+        all_free(&mut b);
+        only(&mut b, key);
+        let (l, r) = render(&mut b, &drive);
+        l.iter()
+            .chain(&r)
+            .map(|&s| f64::from(s).powi(2))
+            .sum::<f64>()
+    };
+    let (flat, retuned) = (answer(false), answer(true));
+    assert!(
+        retuned > 4.0 * flat,
+        "a string 50 ct away answers a tone at its own pitch far more: {retuned} vs {flat}"
+    );
+    let mut built = Bank::new(sr, &sharp);
+    all_free(&mut built);
+    only(&mut built, key);
+    let (l, r) = render(&mut built, &drive);
+    let sum = l
+        .iter()
+        .chain(&r)
+        .map(|&s| f64::from(s).powi(2))
+        .sum::<f64>();
+    assert!(
+        (sum / retuned - 1.0).abs() < 1e-6,
+        "same as a bank built there"
+    );
+}
+
+#[test]
+fn set_tuning_on_a_ringing_bank_makes_no_step_above_the_signals_own() {
+    let sr = 48_000.0;
+    let key = 40;
+    let mut b = bank(sr);
+    all_free(&mut b);
+    only(&mut b, key);
+    let (l, _) = render(&mut b, &tone(lane_hz(key, 0), sr, 12_000, 0.5));
+    let own = l[l.len() - 2_000..]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    let sharp: [f32; KEYS] = std::array::from_fn(|k| et()[k] * 2f32.powf(50.0 / 1200.0));
+    b.set_tuning(&sharp);
+    let (l, _) = render(&mut b, &vec![0.0; 2_000]);
+    let after = l
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(after < 1.5 * own, "retune step {after} vs own {own}");
+}

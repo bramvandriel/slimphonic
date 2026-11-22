@@ -31,9 +31,13 @@ fn harmonic(looped: bool, secs: f64) -> Arc<SoundSet> {
 }
 
 fn engine(set: &Arc<SoundSet>, resonance: f64) -> Engine {
-    let mut e = Engine::new(set.clone(), Caps { polyphony: 16 }, f64::from(RATE));
+    let caps = Caps {
+        polyphony: 16,
+        variation: false,
+        ..Caps::default()
+    };
+    let mut e = Engine::new(set.clone(), caps, f64::from(RATE));
     e.set_resonance(resonance);
-    e.set_variation(false);
     e
 }
 
@@ -311,8 +315,7 @@ fn two_hundred_fifty_six_sostenuto_and_soft_events_in_one_block_are_coalesced_li
         e.set_sostenuto(i as f64 / 255.0, i);
         e.set_soft(i as f64 / 255.0, i);
     }
-    render(&mut e, 256);
-    let (sost, soft) = e.resonance.applied;
+    let (sost, soft) = e.resonance.coalesced_events(256);
     assert!(
         (7..=8).contains(&sost) && (7..=8).contains(&soft),
         "{sost} {soft}"

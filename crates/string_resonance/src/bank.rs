@@ -111,27 +111,40 @@ impl Strings {
             #[cfg(test)]
             ticks: 0,
         });
-        let nyquist = sample_rate as f64 * 0.5;
+        assert!(
+            tuning.iter().all(|&hz| hz > 0.0 && hz.is_finite()),
+            "every tuning must be a positive frequency"
+        );
+        s.set_tuning(tuning);
+        s.set_width(1.0);
+        s
+    }
+
+    /// Retunes every string to `tuning` (Hz): the ring a string has keeps its state and goes on
+    /// at the new pitch, so nothing clicks. Allocation-free; a non-positive entry is a caller's
+    /// bug (checked in `new`, debug-asserted here).
+    pub(crate) fn set_tuning(&mut self, tuning: &[f32; KEYS]) {
+        let nyquist = self.sample_rate as f64 * 0.5;
         for (key, &hz) in tuning.iter().enumerate() {
-            let f0 = hz as f64;
-            assert!(
-                f0 > 0.0 && f0.is_finite(),
-                "tuning[{key}] must be a positive frequency"
-            );
+            debug_assert!(hz > 0.0 && hz.is_finite(), "tuning[{key}] must be positive");
             let t60 = tuning::undamped_t60(key);
-            for (k, lane) in tuning::string_lanes(key, f0).iter().enumerate() {
+            for (k, lane) in tuning::string_lanes(key, hz as f64).iter().enumerate() {
                 if lane.weight == 0.0 {
                     continue;
                 }
-                let w = std::f64::consts::TAU * lane.hz.min(nyquist * 0.9) / sample_rate as f64;
-                s.cos[key][k] = w.cos() as f32;
-                s.sin[key][k] = w.sin() as f32;
-                s.weight[key][k] = lane.weight as f32;
-                s.ln_t60[key][k] = (t60 * lane.t60_mult).ln();
+                let w =
+                    std::f64::consts::TAU * lane.hz.min(nyquist * 0.9) / self.sample_rate as f64;
+                self.cos[key][k] = w.cos() as f32;
+                self.sin[key][k] = w.sin() as f32;
+                self.weight[key][k] = lane.weight as f32;
+                self.ln_t60[key][k] = (t60 * lane.t60_mult).ln();
+            }
+            if self.is_active[key] {
+                self.refresh(key);
+            } else {
+                self.stale[key] = true;
             }
         }
-        s.set_width(1.0);
-        s
     }
 
     pub(crate) fn set_width(&mut self, width: f32) {
@@ -285,16 +298,17 @@ impl Strings {
     }
 
     pub(crate) fn process(&mut self, input: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
-        assert!(
+        debug_assert!(
             out_l.len() == input.len() && out_r.len() == input.len(),
             "buffers differ"
         );
+        let n = input.len().min(out_l.len()).min(out_r.len());
         let mut pos = 0;
-        while pos < input.len() {
+        while pos < n {
             if self.chunk_pos == 0 {
                 self.housekeeping();
             }
-            let len = (CHUNK - self.chunk_pos).min(input.len() - pos);
+            let len = (CHUNK - self.chunk_pos).min(n - pos);
             self.run(
                 &input[pos..pos + len],
                 &mut out_l[pos..pos + len],

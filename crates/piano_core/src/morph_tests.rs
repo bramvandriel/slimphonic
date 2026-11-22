@@ -266,7 +266,14 @@ fn the_same_take_in_two_files_is_a_pair_that_the_measured_coherence_keeps_from_s
 fn a_pair_is_stolen_and_released_as_one_note() {
     let set = three_layers();
     // A cap of two: the quiet pair on 40 is the victim of the third note.
-    let mut engine = Engine::new(set.clone(), Caps { polyphony: 2 }, f64::from(RATE));
+    let mut engine = Engine::new(
+        set.clone(),
+        Caps {
+            polyphony: 2,
+            ..Caps::default()
+        },
+        f64::from(RATE),
+    );
     engine.note_on(40, 50.0, 0);
     engine.note_on(41, 120.0, 0);
     render(&mut engine, 100);
@@ -301,7 +308,14 @@ fn the_farther_voice_fades_out_without_a_step_above_the_notes_own() {
 
 #[test]
 fn note_on_and_render_allocate_nothing_with_pairs_and_steals() {
-    let mut engine = Engine::new(three_layers(), Caps { polyphony: 8 }, f64::from(RATE));
+    let mut engine = Engine::new(
+        three_layers(),
+        Caps {
+            polyphony: 8,
+            ..Caps::default()
+        },
+        f64::from(RATE),
+    );
     let (mut left, mut right) = (vec![0.0; 256], vec![0.0; 256]);
     engine.note_on(40, 50.0, 0);
     engine.render(&mut left, &mut right);
@@ -375,4 +389,61 @@ fn a_tilt_does_not_change_the_notes_level() {
         "{} against {law}",
         tilted - plain
     );
+}
+
+/// Two takes of the same twelve partials, the second a third of a cycle on from the first: the
+/// waveforms correlate by exactly 0.5 (a unit cosine of 60 degrees per partial) and play at
+/// one level.
+fn correlated_pair() -> Arc<SoundSet> {
+    let ph = phases(5, 12);
+    let take = |shift: f64| {
+        let parts: Vec<_> = (0..12)
+            .map(|k| {
+                (
+                    250.0 * (k + 1) as f64,
+                    0.2 / (k as f64 + 1.0),
+                    ph[k] + shift,
+                )
+            })
+            .collect();
+        partials(RATE as usize, RATE, &parts)
+    };
+    let audio = vec![take(0.0), take(std::f64::consts::FRAC_PI_3)];
+    load_layers(RATE, &[30, 110], &["c0.wav", "c1.wav"], audio)
+}
+
+/// The level in dB of 20 ms of the note from `from` frames.
+fn window_db(x: &[f32], from: usize) -> f64 {
+    level_db(&x[from..from + 960])
+}
+
+#[test]
+fn a_correlated_pair_keeps_its_level_across_the_instant_its_fade_begins() {
+    let mut engine = engine_with(correlated_pair(), 0.3, 0.5, 0.0);
+    let out = note(&mut engine, 70.0, 0, 24_000);
+    let begins = (0.3 * f64::from(RATE)) as usize;
+    let step = window_db(&out, begins) - window_db(&out, begins - 960);
+    assert!(
+        step.abs() < 0.1,
+        "a step of {step:.2} dB where the fade begins"
+    );
+}
+
+#[test]
+fn a_correlated_pairs_level_goes_over_its_fade_along_a_line_to_the_single_voices() {
+    let mut engine = engine_with(correlated_pair(), 0.3, 0.5, 0.0);
+    let out = note(&mut engine, 70.0, 0, 24_000);
+    let (begins, fade) = (14_400usize, 7_200usize);
+    // Windows are 20 ms long: each stands at its centre.
+    let (c0, c1) = (begins - 480, begins + fade + 480);
+    let (pair, single) = (window_db(&out, c0 - 480), window_db(&out, c1 - 480));
+    for start in (begins - 480..=begins + fade).step_by(240) {
+        let t = ((start + 480) - c0) as f64 / (c1 - c0) as f64;
+        let line = pair + (single - pair) * t;
+        let got = window_db(&out, start);
+        assert!(
+            (got - line).abs() < 0.5,
+            "{start} frames in: {got:.2} dB against the line's {line:.2}"
+        );
+    }
 }

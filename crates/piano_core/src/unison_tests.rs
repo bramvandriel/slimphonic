@@ -19,9 +19,16 @@ fn grand() -> Arc<SoundSet> {
 }
 
 fn engine(set: &Arc<SoundSet>, polyphony: usize) -> Engine {
-    let mut e = Engine::new(set.clone(), Caps { polyphony }, f64::from(RATE));
-    e.set_variation(false);
-    e
+    engine_with(set, polyphony, true)
+}
+
+fn engine_with(set: &Arc<SoundSet>, polyphony: usize, unison: bool) -> Engine {
+    let caps = Caps {
+        polyphony,
+        unison,
+        variation: false,
+    };
+    Engine::new(set.clone(), caps, f64::from(RATE))
 }
 
 #[test]
@@ -112,7 +119,10 @@ fn a_mono_set_has_no_unison() {
                 root.midi = 36 + 3 * r as u8;
             }
         }),
-        Caps { polyphony: 8 },
+        Caps {
+            polyphony: 8,
+            ..Caps::default()
+        },
         32_000.0,
     );
     e.set_width(1.3);
@@ -131,8 +141,8 @@ fn width_asks_for_the_unison_from_above_half() {
     e.set_width(0.6);
     e.note_on(38, 90.0, 0);
     assert_eq!(e.unison_voices(), 1);
-    e.reset();
-    e.set_unison(false);
+    let mut e = engine_with(&grand(), 8, false);
+    e.set_width(0.6);
     e.note_on(37, 90.0, 0);
     assert_eq!(e.unison_voices(), 0);
 }
@@ -142,9 +152,8 @@ fn the_unison_is_minus_6_db_at_full_amount_and_follows_width_between() {
     let set = grand();
     let level_of_unison = |width: f64| {
         let part = |on: bool| {
-            let mut e = engine(&set, 8);
+            let mut e = engine_with(&set, 8, on);
             e.set_width(1.3);
-            e.set_unison(on);
             e.note_on(42, 90.0, 0);
             let (l, _) = render(&mut e, 4800);
             e.set_width(width);
@@ -232,7 +241,14 @@ fn a_held_pedal_keeps_the_unison_ringing_with_its_note() {
 fn two_blocks_split_anywhere_equal_one_block_with_unison_variation_and_a_width_glide() {
     let set = grand();
     let play = |split: usize| {
-        let mut e = Engine::new(set.clone(), Caps { polyphony: 8 }, f64::from(RATE));
+        let mut e = Engine::new(
+            set.clone(),
+            Caps {
+                polyphony: 8,
+                ..Caps::default()
+            },
+            f64::from(RATE),
+        );
         e.set_resonance(0.5);
         e.note_on(37, 90.0, 0);
         let (mut l, mut r) = render(&mut e, 1000);
@@ -259,7 +275,14 @@ fn two_blocks_split_anywhere_equal_one_block_with_unison_variation_and_a_width_g
 #[test]
 fn unison_width_variation_and_the_bank_allocate_nothing() {
     let set = grand();
-    let mut e = Engine::new(set, Caps { polyphony: 8 }, f64::from(RATE));
+    let mut e = Engine::new(
+        set,
+        Caps {
+            polyphony: 8,
+            ..Caps::default()
+        },
+        f64::from(RATE),
+    );
     e.set_resonance(0.5);
     let (mut l, mut r) = (vec![0.0; 256], vec![0.0; 256]);
     e.note_on(40, 90.0, 0);

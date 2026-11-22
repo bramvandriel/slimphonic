@@ -1,0 +1,160 @@
+//! Four renders of the whole engine with every feature on, each pinned to a hash of the output
+//! bits: a stereo 48 kHz set and a mono 32 kHz set, each played at 44.1 and 48 kHz. They pin
+//! what the engine sounds like to the bit, so a refactoring that must not change the sound
+//! shows it here.
+//!
+//! The hashes pin Linux x86-64 (`x86-64-v2`), as `audio_decode`'s golden does: another
+//! target's libm may round a `sin` or `exp2` differently. A deliberate change of the sound
+//! updates them in the same commit, with the reason in its message.
+
+use crate::test_support::{NoiseSpec, ToneSet};
+use crate::{Caps, Engine, SoundSet};
+use std::sync::Arc;
+
+/// Frames rendered: 1.25 s at 48 kHz, long enough for the blend fade, a pedal and a steal.
+const FRAMES: usize = 60_000;
+const BLOCK: usize = 256;
+
+/// One thing the script does, at an absolute frame (`SetWidth` at the start of a block).
+#[derive(Clone, Copy)]
+enum Ev {
+    On(u8, f64),
+    Off(u8),
+    Pedal(f64),
+    Sostenuto(f64),
+    Soft(f64),
+    Hold(u8),
+    Width(f64),
+}
+
+/// A synthetic set with noises: four roots a minor third apart (36 39 42 45, so the stereo set's
+/// keys get unison voices), two layers centred at 30 and 60 (a velocity between them blends).
+fn set(rate: u32, channels: u16) -> Arc<SoundSet> {
+    let mut tones = ToneSet::new(rate, channels, 4, 2);
+    tones.layer_amps = vec![1.0, 0.8];
+    let mut noises = NoiseSpec::new(rate, &[36, 39, 42, 45]);
+    noises.takes = 2;
+    tones.noises = Some(noises);
+    tones.load(|m| {
+        for (r, root) in m.roots.iter_mut().enumerate() {
+            root.midi = 36 + 3 * r as u8;
+            root.cents = 4.0 * r as f32;
+        }
+    })
+}
+
+/// Blend pairs, a pedal with its noises, sostenuto, soft, silent holds, a Width glide down and
+/// up, and five more notes than the polyphony of 6 holds (a steal).
+fn script() -> Vec<(usize, Ev)> {
+    let mut s = vec![
+        (0, Ev::On(38, 45.0)),
+        (0, Ev::On(41, 100.0)),
+        (300, Ev::On(44, 70.0)),
+        (3_000, Ev::Hold(37)),
+        (4_000, Ev::Pedal(1.0)),
+        (6_000, Ev::Sostenuto(1.0)),
+        (7_000, Ev::Soft(0.8)),
+        (7_200, Ev::On(40, 60.0)),
+        (9_000, Ev::Off(38)),
+        (9_500, Ev::Off(37)),
+        (12_000, Ev::Width(0.4)),
+        (15_000, Ev::Pedal(0.0)),
+        (15_500, Ev::Sostenuto(0.0)),
+        (16_000, Ev::Off(41)),
+        (18_000, Ev::Width(1.3)),
+        (20_000, Ev::Soft(0.0)),
+    ];
+    for (i, key) in [36u8, 39, 42, 45, 43, 38, 41, 44].into_iter().enumerate() {
+        s.push((21_000 + 150 * i, Ev::On(key, 30.0 + 11.0 * i as f64)));
+    }
+    s.push((30_000, Ev::Off(44)));
+    s.push((31_000, Ev::Off(36)));
+    s.push((31_100, Ev::Off(45)));
+    s
+}
+
+/// FNV-1a over the bit patterns of every sample, left then right.
+fn hash(left: &[f32], right: &[f32]) -> u64 {
+    left.iter()
+        .chain(right)
+        .fold(0xcbf2_9ce4_8422_2325, |h, s| {
+            s.to_bits()
+                .to_le_bytes()
+                .iter()
+                .fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+        })
+}
+
+/// Plays the script on an engine with every feature on, in blocks cut at the script's events.
+fn render_scenario(file_rate: u32, channels: u16, host_rate: u32) -> u64 {
+    let caps = Caps {
+        polyphony: 6,
+        ..Caps::default()
+    };
+    let mut engine = Engine::new(set(file_rate, channels), caps, f64::from(host_rate));
+    engine.set_tune_cents(30.0);
+    engine.set_resonance(0.8);
+    engine.set_mechanics(0.6);
+    engine.set_width(1.3);
+    let (mut left, mut right) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    let events = script();
+    let mut next = 0;
+    let mut at = 0;
+    let mut pairs_seen = 0;
+    let mut unisons_seen = 0;
+    while at < FRAMES {
+        // A block ends at BLOCK frames or where the next event waits, so events land on their
+        // own frame offsets and the Width changes at a block start.
+        let mut end = (at + BLOCK).min(FRAMES);
+        if let Some(&(frame, _)) = events.get(next) {
+            if frame > at {
+                end = end.min(frame);
+            }
+        }
+        while let Some(&(frame, ev)) = events.get(next).filter(|(f, _)| *f <= at) {
+            debug_assert!(frame == at || frame < end);
+            match ev {
+                Ev::On(key, velocity) => engine.note_on(key, velocity, 0),
+                Ev::Off(key) => engine.note_off(key, 64.0, 0),
+                Ev::Pedal(v) => engine.set_pedal(v, 0),
+                Ev::Sostenuto(v) => engine.set_sostenuto(v, 0),
+                Ev::Soft(v) => engine.set_soft(v, 0),
+                Ev::Hold(key) => engine.hold_silently(key, 0),
+                Ev::Width(w) => engine.set_width(w),
+            }
+            next += 1;
+        }
+        engine.render(&mut left[at..end], &mut right[at..end]);
+        pairs_seen = pairs_seen.max(engine.blend_pairs());
+        unisons_seen = unisons_seen.max(engine.unison_voices());
+        at = end;
+    }
+    assert!(pairs_seen > 0, "the script never blended two layers");
+    assert_eq!(
+        unisons_seen > 0,
+        channels == 2,
+        "unison voices on a stereo set only"
+    );
+    assert!(left.iter().chain(&right).any(|s| s.abs() > 0.05), "silent");
+    hash(&left, &right)
+}
+
+#[test]
+fn the_stereo_48_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
+    assert_eq!(render_scenario(48_000, 2, 44_100), 0x7a613402b3980952);
+}
+
+#[test]
+fn the_stereo_48_khz_set_at_48_khz_renders_to_its_pinned_bits() {
+    assert_eq!(render_scenario(48_000, 2, 48_000), 0x1948967f1f698ff1);
+}
+
+#[test]
+fn the_mono_32_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
+    assert_eq!(render_scenario(32_000, 1, 44_100), 0x3d8161e27abd3009);
+}
+
+#[test]
+fn the_mono_32_khz_set_at_48_khz_renders_to_its_pinned_bits() {
+    assert_eq!(render_scenario(32_000, 1, 48_000), 0xd5560e2127e544c4);
+}

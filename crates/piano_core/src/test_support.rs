@@ -488,3 +488,59 @@ pub fn flattened_tone(rate: u32, secs: f64, hz: f64, loop_start: u64, d: &Decay)
         })
         .collect()
 }
+
+/// How the tests look at the engine's voices: counting, through the one test-only view
+/// (`Engine::voices`, `Engine::noise_bank`).
+impl crate::Engine {
+    /// The voices sounding for `key` (two for a blend pair), unison voices apart.
+    pub fn voices_of(&self, key: u8) -> usize {
+        let live = |v: &&crate::voice::Voice| v.active && !v.stolen && !v.unison && v.key == key;
+        self.voices().iter().filter(live).count()
+    }
+
+    /// The unison voices sounding for `key`.
+    pub fn unisons_of(&self, key: u8) -> usize {
+        let live = |v: &&crate::voice::Voice| v.active && !v.stolen && v.unison && v.key == key;
+        self.voices().iter().filter(live).count()
+    }
+
+    /// Unison voices still in a slot, a fading one included.
+    pub fn unison_active_slots(&self) -> usize {
+        self.voices()
+            .iter()
+            .filter(|v| v.active && v.unison)
+            .count()
+    }
+
+    /// The root and layer `key`'s unison voice reads, `None` without one.
+    pub fn unison_source(&self, key: u8) -> Option<(usize, usize)> {
+        self.voices()
+            .iter()
+            .find(|v| v.active && !v.stolen && v.unison && v.key == key)
+            .map(|v| (v.root, v.layer))
+    }
+
+    /// The notes of `key` still counted (a blend pair is one).
+    pub fn notes_of(&self, key: u8) -> usize {
+        let live =
+            |v: &&crate::voice::Voice| v.active && !v.stolen && !v.far && !v.unison && v.key == key;
+        self.voices().iter().filter(live).count()
+    }
+
+    /// Mechanical noises sounding (a fading one not counted).
+    pub fn noise_voices(&self) -> usize {
+        self.noise_bank()
+            .map_or(0, crate::noise::NoiseBank::sounding)
+    }
+
+    /// Noise voices still in a slot, a fading one included.
+    pub fn noise_slots(&self) -> usize {
+        self.noise_bank()
+            .map_or(0, crate::noise::NoiseBank::slots_in_use)
+    }
+
+    /// Whether the resonance bank rings nothing.
+    pub fn resonance_asleep(&self) -> bool {
+        self.resonance.is_asleep()
+    }
+}

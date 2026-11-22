@@ -11,10 +11,12 @@ fn stereo_set() -> Arc<SoundSet> {
 }
 
 fn engine(set: &Arc<SoundSet>, rate: u32) -> Engine {
-    let mut e = Engine::new(set.clone(), Caps { polyphony: 8 }, f64::from(rate));
-    e.set_variation(false);
-    e.set_unison(false);
-    e
+    let caps = Caps {
+        polyphony: 8,
+        unison: false,
+        variation: false,
+    };
+    Engine::new(set.clone(), caps, f64::from(rate))
 }
 
 /// The largest step between neighbouring samples of `x`.

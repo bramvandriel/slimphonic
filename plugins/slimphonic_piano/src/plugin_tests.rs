@@ -366,14 +366,19 @@ fn a_polyphony_change_asks_the_host_for_one_restart() {
 /// The knobs that shape a note reach the engine: each changes what a note struck after it sounds
 /// like (the set has no noises, so Mechanics has nothing to change here).
 #[test]
-fn tone_touch_and_width_reach_the_engine() {
+fn tone_touch_width_and_tune_reach_the_engine() {
     let strike = |setting: &[TimedEvent]| {
         let mut events = setting.to_vec();
         events.push(TimedEvent::On(0, 60, 0.35));
         play(&[], &events, 4800)
     };
     let plain = strike(&[]);
-    for (id, value) in [(PARAM_TONE, 1.0), (PARAM_TOUCH, 0.0), (PARAM_WIDTH, 0.0)] {
+    for (id, value) in [
+        (PARAM_TONE, 1.0),
+        (PARAM_TOUCH, 0.0),
+        (PARAM_WIDTH, 0.0),
+        (PARAM_TUNE, 50.0),
+    ] {
         assert!(
             strike(&[param(id, value)]) != plain,
             "{}",

@@ -2,8 +2,14 @@
 //! between two velocity layers (the morph, `morph.rs`); the nearest root is re-pitched, the
 //! level comes from the Touch law. Every array is sized in `new`; `note_on`, `note_off` and
 //! `render` allocate nothing and take no lock.
+//!
+//! Calling rules, for every event method (`note_on`, `note_off`, `hold_silently`, `set_pedal`,
+//! `set_sostenuto`, `set_soft`): `frame` is an offset into the next `render` block, and events
+//! must come in order of frame, across all kinds; a later call with an earlier frame is applied
+//! at the later one. A key above 127 does nothing. `set_width` snaps to its value while nothing
+//! has been rendered yet (a project's first block), and glides from then on.
 
-use crate::ageing;
+use crate::ageing::{self, Rate};
 use crate::brightness;
 use crate::damper::{self, PedalLane};
 use crate::keymap::{self, KeyPlan};
@@ -31,11 +37,20 @@ pub const MAX_POLYPHONY: usize = 128;
 pub struct Caps {
     /// Notes sounding at once; the next one steals.
     pub polyphony: usize,
+    /// Whether a grand note gets its unison voice when Width asks for one. Off, with
+    /// `variation` off and Width 1, is the set as recorded (tests and A/B renders).
+    pub unison: bool,
+    /// Whether each strike draws its small pitch, level and onset difference (`variation.rs`).
+    pub variation: bool,
 }
 
 impl Default for Caps {
     fn default() -> Self {
-        Self { polyphony: 64 }
+        Self {
+            polyphony: 64,
+            unison: true,
+            variation: true,
+        }
     }
 }
 
@@ -58,8 +73,6 @@ pub struct Engine {
     pedal: f32,
     lane: PedalLane,
     clock: u64,
-    #[cfg(test)]
-    pub damping_recomputes: usize,
     touch: f64,
     /// -1..=1: moves the morph position along the layers (brighter above 0).
     tone: f64,
@@ -72,6 +85,11 @@ pub struct Engine {
     /// The tilt's corner filter at the host's rate.
     high_pass: BiquadCoeffs,
     next_age: u64,
+    /// Per key, how the ageing low-pass falls (`ageing::rate`, worked out once).
+    pub(crate) rates: [Rate; 128],
+    /// The whole instrument's pitch offset in cents and as a ratio, for notes that start now.
+    tune_cents: f64,
+    tune_ratio: f64,
     pub(crate) resonance: Resonance,
     /// Per key, the unison voice's root and ratio; none for a mono set.
     unisons: [Option<KeyPlan>; 128],
@@ -111,6 +129,11 @@ pub const DEFAULT_WIDTH: f64 = 1.0;
 /// velocity layer, and ends before two unrelated takes' partial phases comb the sound.
 pub const DEFAULT_BLEND_SECS: f64 = 0.3;
 
+/// The highest MIDI key; a key above it is no key.
+const MAX_KEY: u8 = 127;
+/// Tune's range in cents either way.
+pub const MAX_TUNE_CENTS: f64 = 50.0;
+
 impl Engine {
     pub fn new(set: Arc<SoundSet>, caps: Caps, sample_rate: f64) -> Self {
         let polyphony = caps.polyphony.clamp(1, MAX_POLYPHONY);
@@ -126,10 +149,10 @@ impl Engine {
         Self {
             keys,
             unisons,
-            unison_on: true,
+            unison_on: caps.unison,
             unison_gain: db_to_gain_f64(unison::LEVEL_DB) as f32,
             unison_fade_frames: (unison::FADE_SECS * sample_rate).round() as usize,
-            variation: Variation::new(),
+            variation: Variation::new(caps.variation),
             width: Smoother::new(DEFAULT_WIDTH, sample_rate),
             stereo: set.channels == 2,
             trims: levels::layer_trims(&set),
@@ -146,8 +169,6 @@ impl Engine {
             pedal: 0.0,
             lane: PedalLane::new(),
             clock: 0,
-            #[cfg(test)]
-            damping_recomputes: 0,
             touch: touch::TOUCH_DEFAULT,
             tone: 0.0,
             blend_secs: DEFAULT_BLEND_SECS,
@@ -155,6 +176,9 @@ impl Engine {
             blend_fade_frames: (morph::BLEND_FADE_SECS * sample_rate).round() as usize,
             high_pass: BiquadCoeffs::first_order(true, morph::TILT_CORNER_HZ, sample_rate as f32),
             next_age: 0,
+            rates: std::array::from_fn(|k| ageing::rate(k as u8)),
+            tune_cents: 0.0,
+            tune_ratio: 1.0,
         }
     }
 
@@ -190,16 +214,21 @@ impl Engine {
         }
     }
 
-    /// Whether a grand note gets its unison voice (when Width asks for one). Off, with
-    /// `set_variation(false)` and Width 1, is the set as recorded.
-    pub fn set_unison(&mut self, on: bool) {
-        self.unison_on = on;
-    }
-
-    /// Whether each strike draws its small pitch, level and onset difference
-    /// (`variation.rs`). The plugin leaves it on; off is for tests and A/B renders.
-    pub fn set_variation(&mut self, on: bool) {
-        self.variation.set_on(on);
+    /// Tune (-50..=50 cents): the whole instrument's pitch, for the notes that start from now
+    /// on (a sounding note keeps its pitch: its voices are already reading their file) and for
+    /// the resonance bank's strings at once, which keep their ring and go on at the new pitch
+    /// without a click.
+    pub fn set_tune_cents(&mut self, cents: f64) {
+        if cents.is_nan() {
+            return;
+        }
+        let cents = cents.clamp(-MAX_TUNE_CENTS, MAX_TUNE_CENTS);
+        if cents == self.tune_cents {
+            return;
+        }
+        self.tune_cents = cents;
+        self.tune_ratio = (cents / 1200.0).exp2();
+        self.resonance.set_tune_cents(&self.set, cents);
     }
 
     /// Resonance (0..1): how loud the strings ring with the notes and how long. 0 (the
@@ -225,6 +254,9 @@ impl Engine {
     /// Presses `key` at `frame` without a sound (it frees its string for the resonance until
     /// `note_off`), as a key held down silently.
     pub fn hold_silently(&mut self, key: u8, frame: usize) {
+        if key > MAX_KEY {
+            return;
+        }
         self.resonance
             .push_key(self.clock + frame as u64, key, true);
         if let Some(noise) = &mut self.noise {
@@ -240,78 +272,33 @@ impl Engine {
         }
     }
 
-    /// Mechanical noises sounding (a fading one not counted).
-    pub fn noise_voices(&self) -> usize {
-        self.noise.as_ref().map_or(0, NoiseBank::sounding)
-    }
-
-    /// Noise voices still in a slot, a fading one included.
-    #[cfg(test)]
-    pub(crate) fn noise_slots(&self) -> usize {
-        self.noise.as_ref().map_or(0, NoiseBank::slots_in_use)
-    }
-
-    /// Whether the resonance bank rings nothing.
-    pub fn resonance_asleep(&self) -> bool {
-        self.resonance.is_asleep()
+    /// Whether nothing sounds and nothing will without a new event: no voice of any kind
+    /// (a fading one included), no noise (a waiting one included) and the resonance bank
+    /// asleep. The plugin's sleep decision.
+    pub fn is_silent(&self) -> bool {
+        self.voices.iter().all(|v| !v.active)
+            && self.noise.as_ref().is_none_or(NoiseBank::is_idle)
+            && self.resonance.is_asleep()
     }
 
     /// Notes that count against the polyphony (a blend's second voice is part of its note).
-    pub fn active_voices(&self) -> usize {
+    pub(crate) fn active_voices(&self) -> usize {
         self.voices
             .iter()
             .filter(|v| v.active && !v.stolen && !v.far && !v.unison)
             .count()
     }
 
-    /// The voices sounding for `key` (two for a blend pair), unison voices apart.
-    pub fn voices_of(&self, key: u8) -> usize {
-        self.voices
-            .iter()
-            .filter(|v| v.active && !v.stolen && !v.unison && v.key == key)
-            .count()
-    }
-
-    /// The unison voices sounding for `key`.
-    pub fn unisons_of(&self, key: u8) -> usize {
-        self.voices
-            .iter()
-            .filter(|v| v.active && !v.stolen && v.unison && v.key == key)
-            .count()
-    }
-
     /// The unison voices that count against the cap of 16.
-    pub fn unison_voices(&self) -> usize {
+    pub(crate) fn unison_voices(&self) -> usize {
         self.voices
             .iter()
             .filter(|v| v.active && !v.stolen && v.unison)
             .count()
     }
 
-    /// Unison voices still in a slot, a fading one included.
-    #[cfg(test)]
-    pub(crate) fn unison_active_slots(&self) -> usize {
-        self.voices.iter().filter(|v| v.active && v.unison).count()
-    }
-
-    /// The root and layer `key`'s unison voice reads, `None` without one.
-    pub fn unison_source(&self, key: u8) -> Option<(usize, usize)> {
-        self.voices
-            .iter()
-            .find(|v| v.active && !v.stolen && v.unison && v.key == key)
-            .map(|v| (v.root, v.layer))
-    }
-
-    /// The notes of `key` still counted (a blend pair is one).
-    pub fn notes_of(&self, key: u8) -> usize {
-        self.voices
-            .iter()
-            .filter(|v| v.active && !v.stolen && !v.far && !v.unison && v.key == key)
-            .count()
-    }
-
     /// Blend pairs with both voices still sounding.
-    pub fn blend_pairs(&self) -> usize {
+    pub(crate) fn blend_pairs(&self) -> usize {
         self.voices
             .iter()
             .filter(|v| v.active && !v.stolen && v.far)
@@ -325,10 +312,27 @@ impl Engine {
             .any(|v| v.active && !v.stolen && v.key == key)
     }
 
+    /// The voices, for the tests' counting (`test_support`).
+    #[cfg(test)]
+    pub(crate) fn voices(&self) -> &[Voice] {
+        &self.voices
+    }
+
+    /// The noise pool, for the tests' counting.
+    #[cfg(test)]
+    pub(crate) fn noise_bank(&self) -> Option<&NoiseBank> {
+        self.noise.as_ref()
+    }
+
     /// Starts a note at `frame` of the next `render` block (a frame past the block waits).
-    /// `velocity` is on MIDI's scale, 1..=127, fractions allowed.
+    /// `velocity` is on MIDI's scale, 1..=127, fractions allowed; a velocity of 0 or below is a
+    /// note-off, as in MIDI (with the release velocity "not sensed").
     pub fn note_on(&mut self, key: u8, velocity: f64, frame: usize) {
-        if key > 127 {
+        if key > MAX_KEY {
+            return;
+        }
+        if velocity.is_nan() || velocity <= 0.0 {
+            self.note_off(key, 0.0, frame);
             return;
         }
         self.resonance
@@ -405,7 +409,15 @@ impl Engine {
             frame,
             strike,
         };
-        let slot = self.free_slot().unwrap_or(0);
+        // The voice array holds the polyphony's notes, every pair's second voice and every
+        // unison voice with room for the fading ones, so a slot is always there.
+        let Some(slot) = self.free_slot() else {
+            debug_assert!(
+                false,
+                "the voice array is sized for every voice a note can need"
+            );
+            return;
+        };
         self.start_voice(slot, &note, plan, near, pair(false), false);
         if let Some(far) = far {
             if let Some(slot) = self.free_slot() {
@@ -519,14 +531,14 @@ impl Engine {
         voice.age = note.age;
         voice.start(Start {
             pos: f64::from(self.set.pre_roll_frames) - note.strike.back,
-            step: plan.ratio * note.strike.ratio,
+            step: plan.ratio * self.tune_ratio * note.strike.ratio,
             start_in: note.frame,
             ageing: (sample.loop_points.is_some() || note.decay.is_some()).then_some(
                 ageing::Plan {
                     decay: note.decay,
                     loop_start: sample.loop_points.map(|l| l.start as f64),
-                    key,
-                    step: plan.ratio,
+                    rate: self.rates[usize::from(key)],
+                    step: plan.ratio * self.tune_ratio,
                     file_rate: f64::from(self.set.sample_rate),
                     host_rate: self.sample_rate,
                 },
@@ -550,6 +562,9 @@ impl Engine {
     /// the pedal's pace; with it down they ring on), and with it up the key's release noise
     /// sounds at `release_velocity` (MIDI scale; 0, a keyboard's "not sensed", counts as 64).
     pub fn note_off(&mut self, key: u8, release_velocity: f64, frame: usize) {
+        if key > MAX_KEY {
+            return;
+        }
         self.resonance
             .push_key(self.clock + frame as u64, key, false);
         let pedal = self.lane.value_at(self.clock + frame as u64, self.pedal);
@@ -609,14 +624,16 @@ impl Engine {
         })
     }
 
-    /// Writes the next `left.len()` frames (both buffers the same length), replacing what
-    /// they held. The block is cut where a pedal or key event lands and, while the resonance is
+    /// Writes the next frames, replacing what the buffers held; they should be one length, and
+    /// the shorter sets how many frames are rendered. The block is cut where a pedal or key event lands and, while the resonance is
     /// on and something sounds, on every `resonance::GRID` frames, so a block cut anywhere
     /// renders the same samples.
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         left.fill(0.0);
         right.fill(0.0);
-        let end = self.clock + left.len() as u64;
+        let frames = left.len().min(right.len());
+        let (left, right) = (&mut left[..frames], &mut right[..frames]);
+        let end = self.clock + frames as u64;
         self.lane.close_until(end);
         self.resonance.close_until(end);
         let mut at = 0;
@@ -661,6 +678,11 @@ impl Engine {
             if grid {
                 self.resonance.feed(&mut left[at..cut], &mut right[at..cut]);
             }
+            // The noises come last: not fed to the bank, not in the side stage (their own pan
+            // is their placement).
+            if let Some(noise) = &mut self.noise {
+                noise.render(&mut left[at..cut], &mut right[at..cut]);
+            }
             at = cut;
         }
         self.clock = end;
@@ -678,9 +700,6 @@ impl Engine {
                 widths,
             );
         }
-        if let Some(noise) = &mut self.noise {
-            noise.render(left, right);
-        }
     }
 
     /// Moves the pedal for every voice: the released ones re-derive their fall.
@@ -691,10 +710,6 @@ impl Engine {
         self.pedal = value;
         if let Some(noise) = &mut self.noise {
             noise.pedal(value);
-        }
-        #[cfg(test)]
-        {
-            self.damping_recomputes += 1;
         }
         for v in self.voices.iter_mut().filter(|v| v.active) {
             v.set_pedal(value);

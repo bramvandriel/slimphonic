@@ -38,22 +38,13 @@ pub struct Variation {
     strikes: [u32; 128],
 }
 
-impl Default for Variation {
-    fn default() -> Self {
+impl Variation {
+    /// `on` false draws nothing: every strike is as recorded.
+    pub fn new(on: bool) -> Self {
         Self {
-            on: true,
+            on,
             strikes: [0; 128],
         }
-    }
-}
-
-impl Variation {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn set_on(&mut self, on: bool) {
-        self.on = on;
     }
 
     /// Back to the first strike of every key.
@@ -63,7 +54,7 @@ impl Variation {
 
     /// The draw of the next strike of `key` for a set of `file_rate` and `pre_roll` frames.
     pub fn next(&mut self, key: u8, file_rate: u32, pre_roll: u32) -> Strike {
-        let count = &mut self.strikes[usize::from(key) & 127];
+        let count = &mut self.strikes[usize::from(key)];
         let n = *count;
         *count = count.wrapping_add(1);
         if !self.on {

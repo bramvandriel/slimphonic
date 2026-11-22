@@ -13,7 +13,14 @@ const TWO_STAGE: Decay = Decay {
 };
 
 fn engine(set: std::sync::Arc<crate::SoundSet>, rate: u32) -> Engine {
-    Engine::new(set, Caps { polyphony: 8 }, f64::from(rate))
+    Engine::new(
+        set,
+        Caps {
+            polyphony: 8,
+            ..Caps::default()
+        },
+        f64::from(rate),
+    )
 }
 
 fn db(x: &[f32]) -> f64 {

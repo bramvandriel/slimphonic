@@ -18,8 +18,12 @@ fn set() -> Arc<SoundSet> {
 }
 
 fn engine_on(set: &Arc<SoundSet>, mechanics: f64) -> Engine {
-    let mut e = Engine::new(set.clone(), Caps { polyphony: 128 }, f64::from(RATE));
-    e.set_variation(false);
+    let caps = Caps {
+        polyphony: 128,
+        variation: false,
+        ..Caps::default()
+    };
+    let mut e = Engine::new(set.clone(), caps, f64::from(RATE));
     e.set_mechanics(mechanics);
     e
 }
@@ -321,8 +325,12 @@ fn the_noise_pool_never_steals_a_note_voice_and_a_note_never_steals_a_noise() {
     assert_eq!(e.noise_voices(), noise::MAX_VOICES);
     assert_eq!(e.active_voices(), notes);
     // A tiny polyphony: notes steal each other all day, the noises stand.
-    let mut e = Engine::new(set.clone(), Caps { polyphony: 2 }, f64::from(RATE));
-    e.set_variation(false);
+    let caps = Caps {
+        polyphony: 2,
+        variation: false,
+        ..Caps::default()
+    };
+    let mut e = Engine::new(set.clone(), caps, f64::from(RATE));
     e.set_mechanics(1.0);
     for key in 30..40u8 {
         e.note_on(key, 80.0, 0);
@@ -523,4 +531,92 @@ fn starting_and_rendering_noises_allocates_nothing() {
     assert_eq!(alloc_counter::thread_alloc_count(), allocs);
     assert_eq!(alloc_counter::thread_free_count(), frees);
     assert!(e.noise_slots() > 0);
+}
+
+#[test]
+fn a_release_noise_on_a_stereo_set_keeps_its_own_pan_at_width_1_3() {
+    // The noise's placement is its pan law alone: the M/S side stage is for the voices.
+    let set = set();
+    let (l, r) = {
+        let script = |e: &mut Engine| {
+            e.set_width(1.3);
+            silent_release(e, 40, 100.0, 0);
+        };
+        noise_of(&set, 1.0, 4_000, script)
+    };
+    let (gl, gr) = crate::width::pan_gains(crate::width::key_position(40), 0.5 * 1.3);
+    let want = f64::from(gl / gr).powi(2);
+    let got = power(&l, &[]) / power(&r, &[]);
+    assert!((got / want - 1.0).abs() < 1e-3, "{got} against {want}");
+}
+
+#[test]
+fn the_noises_do_not_excite_the_resonance_bank() {
+    // A ringing note under the pedal keeps the bank awake and every string free; the pedal
+    // noises (2 kHz and 700 Hz tones) must pass it by, so Resonance changes nothing of them.
+    let set = set();
+    let noise_with = |resonance: f64| {
+        let part = |mechanics: f64| {
+            let mut e = engine_on(&set, mechanics);
+            e.set_resonance(resonance);
+            e.set_pedal(1.0, 0);
+            e.note_on(52, 90.0, 0);
+            e.note_off(52, 64.0, 6_000);
+            e.set_pedal(0.0, 12_000);
+            render(&mut e, 20_000).0
+        };
+        let (loud, quiet) = (part(1.0), part(0.0));
+        loud.iter()
+            .zip(&quiet)
+            .map(|(a, b)| a - b)
+            .collect::<Vec<f32>>()
+    };
+    let (with, without) = (noise_with(1.0), noise_with(0.0));
+    let worst = with
+        .iter()
+        .zip(&without)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 1e-5, "the bank answered the noises by {worst}");
+}
+
+#[test]
+fn a_release_and_a_pedal_noise_leave_a_sleeping_bank_asleep() {
+    let set = set();
+    let mut e = engine_on(&set, 1.0);
+    e.set_resonance(1.0);
+    silent_release(&mut e, 52, 100.0, 100);
+    e.set_pedal(1.0, 2_000);
+    e.set_pedal(0.0, 6_000);
+    render(&mut e, 12_000);
+    assert!(e.resonance_asleep());
+}
+
+#[test]
+fn a_waiting_or_sounding_noise_keeps_the_engine_from_being_silent() {
+    let set = set();
+    let mut e = engine_on(&set, 1.0);
+    assert!(e.is_silent());
+    silent_release(&mut e, 52, 100.0, 500);
+    render(&mut e, 400);
+    assert!(!e.is_silent(), "the release noise waits for its frame");
+    render(&mut e, 200);
+    assert_eq!(e.noise_voices(), 1);
+    assert!(!e.is_silent());
+    render(&mut e, 20_000);
+    assert!(e.is_silent());
+}
+
+#[test]
+fn a_key_above_127_is_not_aliased_onto_a_key_it_shares_its_low_bits_with() {
+    let set = set();
+    let mut e = engine_on(&set, 1.0);
+    e.hold_silently(52 + 128, 0);
+    e.note_off(52, 64.0, 0);
+    render(&mut e, 64);
+    assert_eq!(
+        e.noise_voices(),
+        0,
+        "key 180 is no key, so key 52 was never held"
+    );
 }

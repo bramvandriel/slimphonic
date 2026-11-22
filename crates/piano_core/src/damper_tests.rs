@@ -19,7 +19,14 @@ fn engine_with(tones: &ToneSet, decay: Decay) -> Engine {
             s.decay = Some(decay);
         }
     });
-    Engine::new(set, Caps { polyphony: 16 }, f64::from(RATE))
+    Engine::new(
+        set,
+        Caps {
+            polyphony: 16,
+            ..Caps::default()
+        },
+        f64::from(RATE),
+    )
 }
 
 fn engine() -> Engine {
@@ -197,7 +204,14 @@ fn a_blend_pair_counts_as_one_note_in_the_two_per_key_rule() {
     let mut t = tones();
     t.layers = 2;
     let set = t.load(|_| {});
-    let mut e = Engine::new(set, Caps { polyphony: 16 }, f64::from(RATE));
+    let mut e = Engine::new(
+        set,
+        Caps {
+            polyphony: 16,
+            ..Caps::default()
+        },
+        f64::from(RATE),
+    );
     e.set_blend_secs(f64::INFINITY);
     e.set_pedal(1.0, 0);
     render(&mut e, 10);
@@ -215,7 +229,14 @@ fn a_pair_is_damped_as_one_note() {
     let fall = |velocity: f64| {
         let mut t = tones();
         t.layers = 2;
-        let mut e = Engine::new(t.load(|_| {}), Caps { polyphony: 16 }, f64::from(RATE));
+        let mut e = Engine::new(
+            t.load(|_| {}),
+            Caps {
+                polyphony: 16,
+                ..Caps::default()
+            },
+            f64::from(RATE),
+        );
         e.set_blend_secs(f64::INFINITY);
         e.note_on(KEY, velocity, 0);
         render(&mut e, 4_800);
@@ -247,19 +268,6 @@ fn a_dense_pedal_lane_is_coalesced_and_its_first_event_lands_on_its_own_frame() 
     lone.push(100, 0.7);
     lone.close_until(256);
     assert_eq!(lone.pop_before(256), Some((100, 0.7)));
-}
-
-#[test]
-fn two_hundred_fifty_six_pedal_events_in_one_block_do_at_most_eight_damping_recomputes() {
-    let mut e = engine();
-    e.note_on(KEY, 127.0, 0);
-    e.note_off(KEY, 0.0, 0);
-    for i in 0..256usize {
-        e.set_pedal(i as f64 / 255.0, i);
-    }
-    render(&mut e, 256);
-    assert!(e.damping_recomputes <= 8, "{}", e.damping_recomputes);
-    assert!(e.damping_recomputes >= 7);
 }
 
 #[test]

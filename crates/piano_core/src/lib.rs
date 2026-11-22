@@ -4,27 +4,26 @@
 //! engine that plays notes from a set (voices, the Touch level law, the key-to-root plan, the
 //! timbre morph between velocity layers).
 
-pub mod ageing;
-pub mod brightness;
-pub mod damper;
-pub mod engine;
-pub mod keymap;
-pub mod levels;
+mod ageing;
+mod brightness;
+mod damper;
+mod engine;
+mod keymap;
+mod levels;
 pub mod manifest;
-pub mod morph;
-pub mod noise;
-pub mod resonance;
-pub mod set;
-pub mod source;
-pub mod touch;
-pub mod unison;
-pub mod variation;
-pub mod voice;
-pub mod width;
+mod morph;
+mod noise;
+mod resonance;
+mod set;
+mod source;
+mod touch;
+mod unison;
+mod variation;
+mod voice;
+mod width;
 
 pub use engine::{Caps, Engine};
-pub use set::{Audio, LoadError, SetRoot, SetSample, SoundSet};
-pub use source::LoopedI16;
+pub use set::{LoadError, SoundSet};
 
 #[cfg(test)]
 mod ageing_fit_tests;
@@ -44,6 +43,8 @@ mod e6_listen_tests;
 mod e7_listen_tests;
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod golden_tests;
 #[cfg(test)]
 mod listen_tests;
 #[cfg(test)]
@@ -77,8 +78,12 @@ mod test_support;
 #[cfg(test)]
 mod touch_tests;
 #[cfg(test)]
+mod tune_tests;
+#[cfg(test)]
 mod unison_tests;
 #[cfg(test)]
 mod variation_tests;
+#[cfg(test)]
+mod voice_tests;
 #[cfg(test)]
 mod width_tests;

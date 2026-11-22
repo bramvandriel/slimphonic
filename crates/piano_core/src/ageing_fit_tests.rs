@@ -4,7 +4,7 @@
 //! `SLIMPHONIC_PIANO_SET=<grand> cargo test --release ageing_fit -- --ignored --nocapture`
 //! (the source is read-only at `~/Samples/AccurateSalamander/48khz24bit`).
 
-use crate::ageing::HALF_LIFE_OVERRIDE;
+use crate::ageing::Rate;
 use crate::set::SoundSet;
 use crate::{Caps, Engine};
 use std::path::PathBuf;
@@ -51,7 +51,28 @@ pub fn centroid_at(x: &[f32], rate: f64, secs: f64) -> f64 {
 }
 
 pub(crate) fn held(set: &Arc<SoundSet>, key: u8, velocity: f64, secs: f64) -> Vec<f32> {
+    held_aged(set, key, velocity, secs, None)
+}
+
+/// `held` with one half-life (seconds) and floor (in partials of the key) for every key's
+/// ageing low-pass, as the fit tries them.
+fn held_aged(
+    set: &Arc<SoundSet>,
+    key: u8,
+    velocity: f64,
+    secs: f64,
+    ageing: Option<(f32, f32)>,
+) -> Vec<f32> {
     let mut e = Engine::new(set.clone(), Caps::default(), RATE);
+    if let Some((half_life_secs, floor)) = ageing {
+        for (k, rate) in e.rates.iter_mut().enumerate() {
+            let f0 = 440.0 * 2f32.powf((k as f32 - 69.0) / 12.0);
+            *rate = Rate {
+                half_life_secs,
+                floor_hz: floor * f0,
+            };
+        }
+    }
     e.note_on(key, velocity, 0);
     let n = (secs * RATE) as usize;
     let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
@@ -117,8 +138,7 @@ fn ageing_fit_half_lives() {
         let mut best = (f64::MAX, 0.0f32, 0.0f32);
         for &h in &halves {
             for &f in &floors {
-                HALF_LIFE_OVERRIDE.with(|c| c.set(Some((h, f))));
-                let ours = held(&set, key, 100.0, 12.0);
+                let ours = held_aged(&set, key, 100.0, 12.0, Some((h, f)));
                 let got: Vec<f64> = times.iter().map(|&t| centroid_at(&ours, RATE, t)).collect();
                 let err = got
                     .iter()
@@ -137,7 +157,6 @@ fn ageing_fit_half_lives() {
                 }
             }
         }
-        HALF_LIFE_OVERRIDE.with(|c| c.set(None));
         println!("{name}: loop from {from:.2} s; best half-life {} s floor {} partials (error {:.3}); source at {times:?} = {:?}", best.1, best.2, best.0, want.iter().map(|c| c.round()).collect::<Vec<_>>());
     }
 }

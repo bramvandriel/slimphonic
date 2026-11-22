@@ -36,24 +36,46 @@ impl Pair {
     }
 }
 
+/// Frames between the fade's exact weights; between them the weight moves in a straight line
+/// (at most 3e-5 dB off the exact curve, `voice_tests`), so no `sin` or `cos` runs per sample.
+const FADE_GRID: usize = 32;
+
 #[derive(Clone, Copy, Debug)]
-struct Blend {
+pub(crate) struct Blend {
     pair: Pair,
+    /// Frames of the fade rendered so far.
     done: usize,
     steady: f32,
+    /// The segment of the fade the weight is moving along: from the weight at `start` to the
+    /// weight at `end` (frames of the fade, `end - start` at most `FADE_GRID`).
+    from: f32,
+    to: f32,
+    start: usize,
+    end: usize,
 }
 
 impl Blend {
-    fn new(pair: Pair) -> Self {
+    pub(crate) fn new(pair: Pair) -> Self {
+        let steady = pair.weight(pair.angle);
         Self {
             pair,
             done: 0,
-            steady: pair.weight(pair.angle),
+            steady,
+            from: steady,
+            to: steady,
+            start: 0,
+            end: 0,
         }
     }
 
+    /// The exact weight `done` frames into the fade, with the angle moving linearly to 0.
+    pub(crate) fn exact(&self, done: usize) -> f32 {
+        self.pair
+            .weight(self.pair.angle * (1.0 - done as f32 / self.pair.fade_frames as f32))
+    }
+
     /// The weight for the next frame; `None` once the far voice has faded out.
-    fn next(&mut self) -> Option<f32> {
+    pub(crate) fn next(&mut self) -> Option<f32> {
         if self.pair.wait > 0 {
             if self.pair.wait != u64::MAX {
                 self.pair.wait -= 1;
@@ -69,12 +91,14 @@ impl Blend {
             self.pair.wait = u64::MAX;
             return Some(1.0);
         }
-        let left = self.pair.angle * (1.0 - self.done as f32 / self.pair.fade_frames as f32);
-        Some(if self.pair.far {
-            left.sin()
-        } else {
-            left.cos()
-        })
+        if self.done > self.end {
+            self.from = self.to;
+            self.start = self.end;
+            self.end = (self.end + FADE_GRID).min(self.pair.fade_frames);
+            self.to = self.exact(self.end);
+        }
+        let t = (self.done - self.start) as f32 / (self.end - self.start) as f32;
+        Some(self.from + (self.to - self.from) * t)
     }
 }
 
@@ -202,11 +226,6 @@ impl Voice {
     /// Whether the note's first frame has been rendered (a note given a later frame has not).
     pub fn has_begun(&self) -> bool {
         self.start_in == 0
-    }
-
-    /// Whether the key has come up (pending or done).
-    pub fn is_released(&self) -> bool {
-        self.damping.is_released() || self.off_in.is_some()
     }
 
     /// Fades the voice out over `frames` from `frame` of the next block (an earlier fade

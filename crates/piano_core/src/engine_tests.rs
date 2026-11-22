@@ -6,7 +6,10 @@ const RATE: u32 = 48_000;
 fn engine_of(tones: &ToneSet, polyphony: usize) -> Engine {
     Engine::new(
         tones.load(|_| {}),
-        Caps { polyphony },
+        Caps {
+            polyphony,
+            ..Caps::default()
+        },
         f64::from(tones.rate),
     )
 }
@@ -192,4 +195,77 @@ fn note_on_note_off_and_render_allocate_nothing() {
     }
     assert_eq!(alloc_counter::thread_alloc_count(), allocs);
     assert_eq!(alloc_counter::thread_free_count(), frees);
+}
+
+#[test]
+fn a_note_on_of_velocity_zero_or_less_is_a_note_off() {
+    for velocity in [0.0, -5.0, f64::NAN] {
+        let mut engine = engine_of(&ToneSet::new(RATE, 2, 1, 2), 8);
+        engine.note_on(40, velocity, 0);
+        assert_eq!(
+            engine.active_voices(),
+            0,
+            "velocity {velocity} starts no voice"
+        );
+        engine.note_on(40, 100.0, 0);
+        render(&mut engine, 2_000);
+        engine.note_on(40, velocity, 0);
+        // The re-strike path would have faded the first note and started a second.
+        assert_eq!(engine.voices_of(40), 1);
+        let mut by_off = engine_of(&ToneSet::new(RATE, 2, 1, 2), 8);
+        by_off.note_on(40, 100.0, 0);
+        render(&mut by_off, 2_000);
+        by_off.note_off(40, 0.0, 0);
+        assert!(
+            render(&mut engine, 6_000) == render(&mut by_off, 6_000),
+            "velocity {velocity}"
+        );
+    }
+}
+
+#[test]
+fn render_with_buffers_of_two_lengths_renders_the_shorter_and_clears_the_rest() {
+    let play = |engine: &mut Engine| engine.note_on(40, 100.0, 0);
+    let mut uneven = engine_of(&ToneSet::new(RATE, 2, 1, 2), 8);
+    play(&mut uneven);
+    let (mut left, mut right) = (vec![1.0; 100], vec![1.0; 40]);
+    uneven.render(&mut left, &mut right);
+    let mut even = engine_of(&ToneSet::new(RATE, 2, 1, 2), 8);
+    play(&mut even);
+    let (l, r) = render(&mut even, 40);
+    assert!(left[..40] == l[..] && right == r);
+    assert!(left[40..].iter().all(|&s| s == 0.0));
+    // The next block starts where the shorter one ended.
+    assert!(render(&mut uneven, 60) == render(&mut even, 60));
+}
+
+#[test]
+fn a_key_above_127_does_nothing() {
+    let tones = ToneSet::new(RATE, 2, 1, 2);
+    let mut engine = engine_of(&tones, 8);
+    engine.note_on(40, 100.0, 0);
+    for key in [128u8, 168, 255] {
+        engine.note_on(key, 100.0, 0);
+        engine.note_off(key, 64.0, 0);
+        engine.hold_silently(key, 0);
+    }
+    assert_eq!(engine.active_voices(), 1);
+    assert!(engine.is_sounding(40));
+    let mut alone = engine_of(&tones, 8);
+    alone.note_on(40, 100.0, 0);
+    assert!(render(&mut engine, 4_000) == render(&mut alone, 4_000));
+}
+
+#[test]
+fn the_engine_is_silent_only_when_no_voice_noise_or_ring_remains() {
+    let mut engine = engine_of(&ToneSet::new(RATE, 2, 1, 2), 8);
+    assert!(engine.is_silent());
+    engine.note_on(40, 100.0, 0);
+    assert!(!engine.is_silent());
+    render(&mut engine, 1_000);
+    engine.note_off(40, 64.0, 0);
+    render(&mut engine, 100);
+    assert!(!engine.is_silent(), "a released note still decaying sounds");
+    render(&mut engine, 2 * RATE as usize);
+    assert!(engine.is_silent());
 }

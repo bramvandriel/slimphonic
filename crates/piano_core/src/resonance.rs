@@ -29,6 +29,16 @@ pub const SOFT_VELOCITY: f64 = 12.7;
 /// Key presses and releases waiting for their frame; a full queue applies the newest at once.
 const KEY_EVENTS: usize = 1024;
 
+/// The pitch each string rings at: equal temperament times the set's stretch, plus Tune.
+fn tuning(set: &SoundSet, tune_cents: f64) -> [f32; KEYS] {
+    let mut tuning = string_resonance::equal_temperament(440.0);
+    for (k, hz) in tuning.iter_mut().enumerate() {
+        let key = f64::from(LOWEST_KEY) + k as f64;
+        *hz *= ((keymap::stretch_cents(set, key) + tune_cents) / 1200.0).exp2() as f32;
+    }
+    tuning
+}
+
 #[derive(Clone, Copy)]
 struct KeyEvent {
     frame: u64,
@@ -52,21 +62,12 @@ pub struct Resonance {
     key_len: usize,
     key_last: u64,
     input: [f32; GRID as usize],
-    /// Sostenuto and soft values applied so far (tests count the coalescing).
-    #[cfg(test)]
-    pub applied: (usize, usize),
 }
 
 impl Resonance {
     pub fn new(set: &SoundSet, sample_rate: f64) -> Self {
-        // The pitch a key plays: equal temperament times the set's stretch.
-        let mut tuning = string_resonance::equal_temperament(440.0);
-        for (k, hz) in tuning.iter_mut().enumerate() {
-            let key = f64::from(LOWEST_KEY) + k as f64;
-            *hz *= (keymap::stretch_cents(set, key) / 1200.0).exp2() as f32;
-        }
         Self {
-            bank: Bank::new(sample_rate as f32, &tuning),
+            bank: Bank::new(sample_rate as f32, &tuning(set, 0.0)),
             level: 0.0,
             held: [false; 128],
             caught: [false; 128],
@@ -88,9 +89,12 @@ impl Resonance {
             key_len: 0,
             key_last: 0,
             input: [0.0; GRID as usize],
-            #[cfg(test)]
-            applied: (0, 0),
         }
+    }
+
+    /// Retunes the strings for Tune at `cents` (see `Bank::set_tuning`).
+    pub fn set_tune_cents(&mut self, set: &SoundSet, cents: f64) {
+        self.bank.set_tuning(&tuning(set, cents));
     }
 
     /// Resonance (0..1): the feed level, and the T60 scale 0.5..1.5 (1.0 at the default 0.5).
@@ -106,10 +110,6 @@ impl Resonance {
     /// The bank's own spread by key position, 0 (mono) to 1.
     pub fn set_width(&mut self, width: f32) {
         self.bank.set_width(width);
-    }
-
-    pub fn level(&self) -> f32 {
-        self.level
     }
 
     /// Whether the bank takes part at all.
@@ -195,10 +195,6 @@ impl Resonance {
         }
         while let Some((_, v)) = self.soft_lane.pop_before(now + 1) {
             self.soft = v;
-            #[cfg(test)]
-            {
-                self.applied.1 += 1;
-            }
         }
     }
 
@@ -211,16 +207,20 @@ impl Resonance {
     fn apply_sostenuto(&mut self, value: f32) {
         let was = self.sostenuto >= DOWN;
         self.sostenuto = value;
-        #[cfg(test)]
-        {
-            self.applied.0 += 1;
-        }
         let now = value >= DOWN;
         if now && !was {
             self.caught = self.held;
         } else if !now {
             self.caught = [false; 128];
         }
+    }
+
+    /// The sostenuto and soft events a block up to `end` leaves after coalescing (drained).
+    #[cfg(test)]
+    pub(crate) fn coalesced_events(&mut self, end: u64) -> (usize, usize) {
+        self.close_until(end);
+        let drain = |lane: &mut PedalLane| std::iter::from_fn(|| lane.pop_before(u64::MAX)).count();
+        (drain(&mut self.sost_lane), drain(&mut self.soft_lane))
     }
 
     /// The soft pedal (0..1) as it stands at absolute `frame`, events not yet applied included.

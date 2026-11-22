@@ -14,7 +14,8 @@
 //! - Level is the plugin's own output gain: a 10 ms one-pole glide per sample.
 //! - Polyphony is the engine's size, fixed when it is built at `activate`: a change asks the
 //!   host for a restart (`Shared::check_polyphony`).
-//! - Tune has no engine seam yet: stored and saved, not applied.
+//! - Tune (cents) shapes notes that start afterwards and retunes the resonance bank at once
+//!   (`Engine::set_tune_cents`): a sounding note keeps its pitch.
 //! - Pedal only decides how CC64 reads.
 
 use crate::params::*;
@@ -117,7 +118,16 @@ impl AudioState {
         set: Option<Arc<SoundSet>>,
     ) {
         let polyphony = polyphony_of(shared.value(PARAM_POLYPHONY as u32).unwrap_or(f64::NAN));
-        self.engine = set.map(|set| Engine::new(set, Caps { polyphony }, sample_rate));
+        self.engine = set.map(|set| {
+            Engine::new(
+                set,
+                Caps {
+                    polyphony,
+                    ..Caps::default()
+                },
+                sample_rate,
+            )
+        });
         self.resonance_coeff = 1.0 - (-(GRID as f64) / (RESONANCE_GLIDE_SECS * sample_rate)).exp();
         self.gain_coeff = 1.0 - (-1.0 / (LEVEL_GLIDE_SECS * sample_rate)).exp();
         self.applied = [f64::NAN; PARAM_COUNT];
@@ -165,6 +175,7 @@ impl AudioState {
             PARAM_TOUCH => engine.set_touch(value),
             PARAM_MECHANICS => engine.set_mechanics(value),
             PARAM_WIDTH => engine.set_width(value),
+            PARAM_TUNE => engine.set_tune_cents(value),
             _ => {}
         }
     }
@@ -172,9 +183,7 @@ impl AudioState {
     /// Whether the block is silent and will stay so until a note: no note sounds, no noise, and
     /// the resonance bank has died away.
     fn is_idle(&self) -> bool {
-        self.engine
-            .as_ref()
-            .is_none_or(|e| e.active_voices() == 0 && e.noise_voices() == 0 && e.resonance_asleep())
+        self.engine.as_ref().is_none_or(Engine::is_silent)
     }
 
     /// Renders `left`/`right` (one length) in pieces cut on the glides' grid.
