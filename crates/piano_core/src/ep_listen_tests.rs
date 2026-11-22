@@ -15,19 +15,19 @@ use std::sync::Arc;
 const RATE: u32 = 48_000;
 const BLOCK: usize = 256;
 
-type Phrase = Vec<(f64, Ev)>;
+pub(crate) type Phrase = Vec<(f64, Ev)>;
 
 /// The knobs of one render; Tone, Resonance as the plugin's knobs (0..1).
 #[derive(Clone, Copy)]
-struct Knobs {
-    tone: f64,
-    resonance: f64,
-    drive: f64,
-    chorus: f64,
-    tremolo: f64,
+pub(crate) struct Knobs {
+    pub(crate) tone: f64,
+    pub(crate) resonance: f64,
+    pub(crate) drive: f64,
+    pub(crate) chorus: f64,
+    pub(crate) tremolo: f64,
 }
 
-const DRY: Knobs = Knobs {
+pub(crate) const DRY: Knobs = Knobs {
     tone: 0.5,
     resonance: 0.5,
     drive: 0.0,
@@ -36,7 +36,7 @@ const DRY: Knobs = Knobs {
 };
 
 /// The plan's *Electric* preset: Tone 0.55, Resonance 0.15, Tremolo 0.35, Chorus 0.25, Drive 0.25.
-const ELECTRIC_PRESET: Knobs = Knobs {
+pub(crate) const ELECTRIC_PRESET: Knobs = Knobs {
     tone: 0.55,
     resonance: 0.15,
     drive: 0.25,
@@ -51,7 +51,7 @@ fn out_dir() -> PathBuf {
     dir
 }
 
-fn load() -> Arc<SoundSet> {
+pub(crate) fn load() -> Arc<SoundSet> {
     let dir = std::env::var_os("SLIMPHONIC_PIANO_SET").map_or_else(
         || {
             PathBuf::from(std::env::var_os("HOME").expect("HOME"))
@@ -69,7 +69,12 @@ fn load() -> Arc<SoundSet> {
     set
 }
 
-fn render(set: &Arc<SoundSet>, knobs: Knobs, secs: f64, events: &Phrase) -> (Vec<f32>, Vec<f32>) {
+pub(crate) fn render(
+    set: &Arc<SoundSet>,
+    knobs: Knobs,
+    secs: f64,
+    events: &Phrase,
+) -> (Vec<f32>, Vec<f32>) {
     let mut e = Engine::new(set.clone(), Caps::default(), f64::from(RATE));
     e.set_tone(knobs.tone * 2.0 - 1.0);
     e.set_resonance(knobs.resonance);
@@ -105,7 +110,7 @@ fn render(set: &Arc<SoundSet>, knobs: Knobs, secs: f64, events: &Phrase) -> (Vec
 }
 
 /// A slow Rhodes-like progression (Dm9, G13, Cmaj9, Am9) with a melody over it, 12 s.
-fn progression() -> (f64, Phrase) {
+pub(crate) fn progression() -> (f64, Phrase) {
     let chords: [(&[u8], u8); 4] = [
         (&[50, 57, 60, 64, 67], 74),
         (&[43, 53, 59, 64, 69], 72),
@@ -129,7 +134,7 @@ fn progression() -> (f64, Phrase) {
 }
 
 /// A funky staccato figure, 6 s: short stabs on the off-beats over a bass.
-fn funk() -> (f64, Phrase) {
+pub(crate) fn funk() -> (f64, Phrase) {
     let mut e = Vec::new();
     let step = 0.25;
     for bar in 0..4 {

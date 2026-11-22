@@ -8,7 +8,7 @@
 use chorus::{Chorus, ChorusSettings};
 use delay_line::Lfo;
 use std::f32::consts::{FRAC_PI_4, SQRT_2};
-use warmth::Warmth;
+use waveshaping::{Adaa, SoftClipCubic};
 
 /// The Chorus knob's top is the classic chorus (the crate's mix 0.5: dry and wet in equal
 /// parts), never the vibrato at mix 1.
@@ -16,6 +16,14 @@ const CHORUS_TOP_MIX: f32 = 0.5;
 /// Tremolo's rate range in Hz and its default (the Suitcase's vibrato).
 pub const TREMOLO_RATE_RANGE: (f32, f32) = (0.1, 20.0);
 pub const DEFAULT_TREMOLO_RATE: f32 = 4.5;
+/// Drive's input gain at the top of the knob, in dB (the knob is linear in dB, so each tenth
+/// of it is the same extra push into the curve).
+const DRIVE_MAX_DB: f32 = 12.0;
+/// The Drive knob's smoothing time constant: a moving knob never steps the gain.
+const DRIVE_SMOOTH_SECS: f32 = 0.020;
+/// The Drive blends from the plain signal over the first part of the knob (smoothstep), so the
+/// last audible amount meets the bit-exact bypass without a step, even on a loud note.
+const DRIVE_BLEND_AMOUNT: f32 = 0.05;
 /// The tremolo depth moves to a new value in a straight line over this long.
 const DEPTH_RAMP_SECS: f32 = 0.010;
 
@@ -105,9 +113,73 @@ impl Tremolo {
     }
 }
 
+/// The soft-clip Drive: `SoftClipCubic` through the crate's own first-order ADAA, fed `x · g`
+/// and divided by `g`, so a quiet signal (the curve is `u - u³/3` there, slope 1) passes at
+/// unity whatever the Drive and a loud one is compressed, as an amp's input stage does. No
+/// make-up gain: any gain that raised the loud notes would raise the quiet ones by the same
+/// factor. Odd harmonics only: a bias for even ones would put a large offset through ADAA's f32
+/// antiderivative difference, whose rounding noise then no longer scales with a quiet tail.
+pub(crate) struct Drive {
+    adaa: [Adaa<SoftClipCubic>; 2],
+    /// The smoothed knob and what is derived from it (recomputed only while it moves).
+    amount: f32,
+    gain: f32,
+    inv_gain: f32,
+    blend: f32,
+    smooth: f32,
+}
+
+impl Drive {
+    pub(crate) fn new(sample_rate: f32) -> Self {
+        Self {
+            adaa: [Adaa::new(SoftClipCubic), Adaa::new(SoftClipCubic)],
+            amount: 0.0,
+            gain: 1.0,
+            inv_gain: 1.0,
+            blend: 0.0,
+            smooth: 1.0 - (-1.0 / (DRIVE_SMOOTH_SECS * sample_rate)).exp(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.adaa.iter_mut().for_each(Adaa::reset);
+        self.amount = 0.0;
+        self.set_derived();
+    }
+
+    fn set_derived(&mut self) {
+        self.gain = decibel::db_to_gain(DRIVE_MAX_DB * self.amount);
+        self.inv_gain = 1.0 / self.gain;
+        let x = (self.amount / DRIVE_BLEND_AMOUNT).min(1.0);
+        self.blend = x * x * (3.0 - 2.0 * x);
+    }
+
+    pub(crate) fn process(&mut self, left: &mut [f32], right: &mut [f32], target: f32) {
+        if target == 0.0 && self.amount == 0.0 {
+            // Bit-exact bypass; the ADAA history must not span the gap.
+            self.adaa.iter_mut().for_each(Adaa::reset);
+            return;
+        }
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            if self.amount != target {
+                self.amount += self.smooth * (target - self.amount);
+                if (target - self.amount).abs() < 1e-5 {
+                    self.amount = target;
+                }
+                self.set_derived();
+            }
+            let [adaa_l, adaa_r] = &mut self.adaa;
+            let wet_l = adaa_l.process(*l * self.gain) * self.inv_gain;
+            let wet_r = adaa_r.process(*r * self.gain) * self.inv_gain;
+            *l += self.blend * (wet_l - *l);
+            *r += self.blend * (wet_r - *r);
+        }
+    }
+}
+
 /// Drive, Chorus and Tremolo in the order of the signal path.
 pub(crate) struct EpFx {
-    warmth: Warmth,
+    drive_stage: Drive,
     chorus: Chorus,
     tremolo: Tremolo,
     /// The knobs, 0..1 (`chorus` already as the crate's mix).
@@ -122,7 +194,7 @@ impl EpFx {
         let mut chorus = Chorus::new(sample_rate);
         chorus.set(&ChorusSettings::electric_piano());
         Self {
-            warmth: Warmth::new(sample_rate),
+            drive_stage: Drive::new(sample_rate),
             chorus,
             tremolo: Tremolo::new(sample_rate),
             drive: 0.0,
@@ -131,7 +203,7 @@ impl EpFx {
         }
     }
 
-    /// Drive (0..1): `warmth`'s amount, level-matched.
+    /// Drive (0..1): the soft clip's push, 0 to [`DRIVE_MAX_DB`].
     pub(crate) fn set_drive(&mut self, drive: f64) {
         self.drive = drive.clamp(0.0, 1.0) as f32;
     }
@@ -151,7 +223,7 @@ impl EpFx {
     }
 
     pub(crate) fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        self.warmth.process_stereo(left, right, self.drive);
+        self.drive_stage.process(left, right, self.drive);
         self.chorus.process_stereo(left, right, self.chorus_mix);
         self.tremolo.process(left, right, self.depth);
     }
@@ -165,7 +237,7 @@ impl EpFx {
 
     /// Back to the start-up state; the knobs stay.
     pub(crate) fn reset(&mut self) {
-        self.warmth.reset();
+        self.drive_stage.reset();
         self.chorus.reset();
         self.tremolo.reset();
     }

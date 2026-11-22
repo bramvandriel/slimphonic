@@ -249,7 +249,7 @@ impl Engine {
         self.resonance.set_level(resonance as f32);
     }
 
-    /// Drive (0..1), the electric piano's saturation (`warmth`, level-matched); 0 is a bit-exact
+    /// Drive (0..1), the electric piano's saturation (a soft clip, unity for a quiet note); 0 is a bit-exact
     /// bypass. A grand has none: this does nothing.
     pub fn set_drive(&mut self, drive: f64) {
         if let Some(fx) = &mut self.fx {

@@ -1,9 +1,8 @@
-use crate::ep_fx::{EpFx, Tremolo};
+use crate::ep_fx::{Drive, EpFx, Tremolo};
 use crate::manifest::SetKind;
 use crate::test_support::{noise, partials, render, ToneSet};
 use crate::{Caps, Engine};
 use chorus::{Chorus, ChorusSettings};
-use warmth::Warmth;
 
 const RATE: u32 = 48_000;
 const SR: f32 = RATE as f32;
@@ -40,7 +39,7 @@ fn fx_with(drive: f64, chorus: f64, tremolo: f64) -> EpFx {
 /// (`'d'` Drive, `'c'` Chorus at the knob's mix 0.5 x `chorus`, `'t'` Tremolo).
 fn reference(order: &str, drive: f32, chorus: f32, tremolo: f32, frames: usize) -> Vec<f32> {
     let (mut l, mut r) = signal(frames);
-    let mut warmth = Warmth::new(SR);
+    let mut drive_stage = Drive::new(SR);
     let mut ch = Chorus::new(SR);
     ch.set(&ChorusSettings::electric_piano());
     let mut trem = Tremolo::new(SR);
@@ -49,7 +48,7 @@ fn reference(order: &str, drive: f32, chorus: f32, tremolo: f32, frames: usize) 
         let (bl, br) = (&mut l[range.clone()], &mut r[range]);
         for stage in order.chars() {
             match stage {
-                'd' => warmth.process_stereo(bl, br, drive),
+                'd' => drive_stage.process(bl, br, drive),
                 'c' => ch.process_stereo(bl, br, 0.5 * chorus),
                 't' => trem.process(bl, br, tremolo),
                 _ => unreachable!(),
@@ -369,6 +368,188 @@ fn the_chain_allocates_and_frees_nothing_while_rendering() {
     electric.render(&mut l, &mut r);
     assert_eq!(alloc_counter::thread_alloc_count(), allocs);
     assert_eq!(alloc_counter::thread_free_count(), frees);
+}
+
+// Drive, the soft clip
+
+/// A mono sine of `freq` Hz and peak `amp`.
+fn tone(freq: f32, amp: f32, frames: usize) -> Vec<f32> {
+    (0..frames)
+        .map(|i| amp * (std::f32::consts::TAU * freq * i as f32 / SR).sin())
+        .collect()
+}
+
+/// `x` (on both channels) through a fresh `Drive` at `knob`, in blocks of `block`.
+fn through_drive(x: &[f32], knob: f32, block: usize) -> Vec<f32> {
+    let mut drive = Drive::new(SR);
+    let (mut l, mut r) = (x.to_vec(), x.to_vec());
+    for (l, r) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+        drive.process(l, r, knob);
+    }
+    l
+}
+
+fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+}
+
+fn db(ratio: f64) -> f64 {
+    20.0 * ratio.log10()
+}
+
+/// The part of `y` that is not `x` scaled by its best fit, as a ratio of `y`'s rms: the
+/// distortion share (harmonics) of a sine put through a static curve.
+fn distortion(x: &[f32], y: &[f32]) -> f64 {
+    let g = x
+        .iter()
+        .zip(y)
+        .map(|(&a, &b)| f64::from(a) * f64::from(b))
+        .sum::<f64>()
+        / x.iter().map(|&a| f64::from(a).powi(2)).sum::<f64>();
+    let resid: Vec<f32> = x.iter().zip(y).map(|(&a, &b)| b - (g as f32) * a).collect();
+    rms(&resid) / rms(y)
+}
+
+/// The settled half of a one-second run (the knob's smoothing is over).
+fn settled(x: &[f32]) -> &[f32] {
+    &x[x.len() / 2..]
+}
+
+#[test]
+fn a_quiet_tone_passes_drive_at_unity_whatever_the_knob() {
+    let x = tone(440.0, 0.01, 48_000); // -40 dBFS
+    for step in 0..=10 {
+        let knob = step as f32 / 10.0;
+        let y = through_drive(&x, knob, 256);
+        let change = db(rms(settled(&y)) / rms(settled(&x)));
+        assert!(change.abs() < 0.05, "Drive {knob}: {change:+.4} dB");
+    }
+}
+
+#[test]
+fn drive_at_zero_is_the_input_bit_for_bit_and_a_released_knob_returns_to_it() {
+    let (l, r) = signal(9000);
+    let mut drive = Drive::new(SR);
+    let (mut ol, mut or) = (l.clone(), r.clone());
+    drive.process(&mut ol, &mut or, 0.0);
+    assert_eq!((ol, or), (l.clone(), r.clone()));
+    // Up, then released: once the smoothing arrives at 0 the output is the input again.
+    drive.process(&mut l.clone(), &mut r.clone(), 1.0);
+    for _ in 0..20 {
+        drive.process(&mut l.clone(), &mut r.clone(), 0.0);
+    }
+    let (mut ol, mut or) = (l.clone(), r.clone());
+    drive.process(&mut ol, &mut or, 0.0);
+    assert_eq!((ol, or), (l, r));
+}
+
+#[test]
+fn more_drive_is_more_distortion_on_the_same_tone() {
+    let x = tone(196.0, 0.5, 48_000);
+    let mut last = 0.0;
+    for step in 1..=10 {
+        let knob = step as f32 / 10.0;
+        let share = distortion(settled(&x), settled(&through_drive(&x, knob, 256)));
+        assert!(share > last, "Drive {knob}: {share:.4} after {last:.4}");
+        last = share;
+    }
+    println!("distortion of a 0.5 sine at Drive 1: {:.1} %", 100.0 * last);
+}
+
+#[test]
+fn loud_playing_is_compressed_and_no_level_at_any_drive_gets_louder() {
+    let mut worst_gain = f64::MIN;
+    for level_db in (-60..=0).step_by(6) {
+        let x = tone(330.0, 10f32.powf(level_db as f32 / 20.0), 48_000);
+        for step in 0..=10 {
+            let y = through_drive(&x, step as f32 / 10.0, 256);
+            worst_gain = worst_gain.max(db(rms(settled(&y)) / rms(settled(&x))));
+        }
+    }
+    assert!(
+        worst_gain < 0.5,
+        "a level came out {worst_gain:+.2} dB louder"
+    );
+    let x = tone(330.0, 1.0, 48_000);
+    let loud = db(rms(settled(&through_drive(&x, 1.0, 256))) / rms(settled(&x)));
+    println!("a full-scale tone at Drive 1: {loud:+.2} dB");
+    assert!(loud < -6.0, "a full-scale tone lost only {loud:.2} dB");
+}
+
+/// The worst folded line below 20 kHz, in dB re the fundamental, of a 5 kHz tone `y` rendered
+/// over `x`'s last 4800 frames (500 cycles, so every multiple of 1 kHz sits on a bin).
+fn worst_alias_db(y: &[f32]) -> f64 {
+    let window = &y[y.len() - 4800..];
+    let bin = |hz: usize| {
+        let k = hz / 10;
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (n, &v) in window.iter().enumerate() {
+            let a = std::f64::consts::TAU * (k * n) as f64 / window.len() as f64;
+            re += f64::from(v) * a.cos();
+            im += f64::from(v) * a.sin();
+        }
+        re.hypot(im)
+    };
+    let fundamental = bin(5000);
+    // The 3rd harmonic (15 kHz) is real; every other line below 20 kHz is a folded one.
+    (1..=20)
+        .filter(|k| *k != 5 && *k != 15)
+        .map(|k| db(bin(k * 1000) / fundamental))
+        .fold(f64::MIN, f64::max)
+}
+
+#[test]
+fn a_five_khz_full_scale_tone_at_drive_one_aliases_far_less_than_the_bare_curve() {
+    use waveshaping::Waveshaper;
+    let x = tone(5000.0, 1.0, 48_000 + 4800);
+    let adaa = worst_alias_db(&through_drive(&x, 1.0, 256));
+    // The same curve and gain evaluated per sample, with no antialiasing.
+    let gain = decibel::db_to_gain(12.0);
+    let bare: Vec<f32> = x
+        .iter()
+        .map(|&v| waveshaping::SoftClipCubic.eval(v * gain) / gain)
+        .collect();
+    let bare = worst_alias_db(&bare);
+    println!("worst alias below 20 kHz: {adaa:.1} dB with ADAA, {bare:.1} dB bare");
+    // First-order ADAA at a +12 dB push into the ceiling: about -30 dB, 10 dB under the bare curve.
+    assert!(
+        adaa < -28.0 && adaa < bare - 8.0,
+        "{adaa:.1} dB against {bare:.1}"
+    );
+}
+
+#[test]
+fn a_knob_sweep_makes_no_step_the_signal_does_not() {
+    let x = tone(440.0, 0.8, 24_000);
+    let own = x
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f32, f32::max);
+    let mut drive = Drive::new(SR);
+    let mut out = Vec::new();
+    // Up, down, and released to zero: the last is where a leftover curve would step.
+    for (i, target) in [1.0, 0.2, 0.0].into_iter().cycle().take(9).enumerate() {
+        let (mut l, mut r) = (x[i * 2000..(i + 1) * 2000].to_vec(), vec![0.0; 2000]);
+        drive.process(&mut l, &mut r, target);
+        out.extend(l);
+    }
+    let biggest = out
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        biggest <= own * 1.05,
+        "step {biggest} against the signal's own {own}"
+    );
+}
+
+#[test]
+fn drive_renders_the_same_bits_however_the_blocks_are_cut() {
+    let x = tone(220.0, 0.7, 20_000);
+    let whole = through_drive(&x, 0.8, 20_000);
+    for block in [1, 7, 256, 1000] {
+        assert_eq!(through_drive(&x, 0.8, block), whole, "block {block}");
+    }
 }
 
 /// R4: the three effects at 1 and at 0 on 256-frame blocks of a running signal, interleaved in

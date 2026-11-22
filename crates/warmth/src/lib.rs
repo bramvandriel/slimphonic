@@ -19,7 +19,14 @@
 //!    back by a slow follower, the ratio of the dry and wet signal's
 //!    smoothed, roughly loudness-weighted energies (both over the same [`LEVEL_MS`] window, so in a
 //!    gap between hits they decay together and the gain holds: no
-//!    pumping). Stereo-linked, so the image doesn't move.
+//!    pumping). Stereo-linked, so the image doesn't move. The detectors and the energy sums
+//!    run per sample; the energy one-poles, the `sqrt`, the division and the gain smoothing run
+//!    once per [`MAKEUP_GRID`] frames (counted from [`Warmth::reset`], so a block split anywhere
+//!    gives the same bits) and the applied gain ramps linearly between grid points, so it never
+//!    steps. Against the per-sample follower (pink noise and drums, amounts 0.05..1, plain and 2x)
+//!    the output differs by at most 1e-4 (-66 dB re peak) after the first half second and the
+//!    loudness by under 0.001 dB; the first 80 ms of a start differ more (up to 1.2e-2 at 2x,
+//!    where the delayed wet meets the undelayed dry in a cell).
 //!
 //! Offline renders can run the saturation 2x oversampled
 //! ([`Warmth::set_oversampled`]): the residual goes through
@@ -65,6 +72,8 @@ const GAIN_MS: f32 = 80.0;
 /// pathological input (DC, full-scale square) are kept sane.
 const MIN_MAKEUP: f64 = 0.5;
 const MAX_MAKEUP: f64 = 4.0;
+/// The make-up follower's grid, in frames: 0.67 ms at 48 kHz, far inside its 80 ms smoothing.
+const MAKEUP_GRID: u32 = 32;
 /// Make-up fades in (smoothstep, so the gain has no kink) over the first
 /// part of the knob, so the stage meets the bypass at unity even when the
 /// follower is holding a stale ratio through silence.
@@ -79,6 +88,11 @@ const ADAA_MIN_DELTA: f64 = 1e-6;
 
 fn time_coeff(ms: f32, sample_rate: f32) -> f32 {
     1.0 - (-1000.0 / (ms * sample_rate)).exp()
+}
+
+/// A one-pole's coefficient for [`MAKEUP_GRID`] steps at once, exact for a constant input.
+fn grid_coeff(per_sample: f32) -> f64 {
+    1.0 - (1.0 - f64::from(per_sample)).powi(MAKEUP_GRID as i32)
 }
 
 /// `ln(cosh(v))` without overflow for large `|v|`.
@@ -104,6 +118,8 @@ struct Coeffs {
     tilt: f32,
     dc_pole: f32,
     detector: f32,
+    /// The energy and gain one-poles' coefficients for one grid step (`MAKEUP_GRID` frames of a
+    /// constant input).
     level: f64,
     gain: f64,
     tanh_bias: f64,
@@ -119,8 +135,8 @@ impl Coeffs {
             tilt: 1.0 - (-std::f32::consts::TAU * TILT_HZ / sample_rate).exp(),
             dc_pole: (-std::f32::consts::TAU * DC_BLOCK_HZ / sample_rate).exp(),
             detector: 1.0 - (-std::f32::consts::TAU * DETECTOR_HZ / sample_rate).exp(),
-            level: time_coeff(LEVEL_MS, sample_rate) as f64,
-            gain: time_coeff(GAIN_MS, sample_rate) as f64,
+            level: grid_coeff(time_coeff(LEVEL_MS, sample_rate)),
+            gain: grid_coeff(time_coeff(GAIN_MS, sample_rate)),
             tanh_bias,
             slope: 1.0 - tanh_bias * tanh_bias,
         }
@@ -215,9 +231,17 @@ pub struct Warmth {
     channels: [Channel; 2],
     /// The smoothed knob, 0..1.
     amount: f32,
+    /// The detector energies summed over the current grid cell, and the one-poled averages.
+    dry_sum: f64,
+    wet_sum: f64,
     dry_energy: f64,
     wet_energy: f64,
+    /// The follower's gain at the last grid point, the gain being applied (ramping towards it
+    /// by `makeup_step` per frame) and the frames into the cell.
+    makeup_grid: f64,
     makeup: f64,
+    makeup_step: f64,
+    phase: u32,
     /// Set while bypassed, so the state is reset once on entry.
     idle: bool,
     /// The 2x path's oversamplers (one per channel), when on.
@@ -231,9 +255,14 @@ impl Warmth {
             coeffs: Coeffs::new(sample_rate.max(1.0)),
             channels: [Channel::default(); 2],
             amount: 0.0,
+            dry_sum: 0.0,
+            wet_sum: 0.0,
             dry_energy: 0.0,
             wet_energy: 0.0,
+            makeup_grid: 1.0,
             makeup: 1.0,
+            makeup_step: 0.0,
+            phase: 0,
             idle: true,
             oversampled: None,
             delays: [LatencyDelay::default(); 2],
@@ -286,9 +315,14 @@ impl Warmth {
         }
         self.channels = [Channel::default(); 2];
         self.amount = 0.0;
+        self.dry_sum = 0.0;
+        self.wet_sum = 0.0;
         self.dry_energy = 0.0;
         self.wet_energy = 0.0;
+        self.makeup_grid = 1.0;
         self.makeup = 1.0;
+        self.makeup_step = 0.0;
+        self.phase = 0;
         self.idle = true;
     }
 
@@ -375,15 +409,32 @@ impl Warmth {
 
     #[inline]
     fn step_makeup(&mut self, dry: f64, wet: f64, amount: f32, c: &Coeffs) -> f32 {
-        self.dry_energy += c.level * (dry - self.dry_energy);
-        self.wet_energy += c.level * (wet - self.wet_energy);
-        let target = ((self.dry_energy + ENERGY_FLOOR) / (self.wet_energy + ENERGY_FLOOR))
-            .sqrt()
-            .clamp(MIN_MAKEUP, MAX_MAKEUP);
-        self.makeup += c.gain * (target - self.makeup);
+        self.dry_sum += dry;
+        self.wet_sum += wet;
+        self.phase += 1;
+        if self.phase == MAKEUP_GRID {
+            self.advance_grid(c);
+        }
+        self.makeup += self.makeup_step;
         let x = (amount / MAKEUP_FADE_AMOUNT).min(1.0) as f64;
         let fade = x * x * (3.0 - 2.0 * x);
         (1.0 + (self.makeup - 1.0) * fade) as f32
+    }
+
+    /// The once-per-cell follower: the cell's mean energies into the averages, their ratio into
+    /// the gain, and the ramp that brings the applied gain there over the next cell.
+    fn advance_grid(&mut self, c: &Coeffs) {
+        let cell = f64::from(MAKEUP_GRID);
+        self.dry_energy += c.level * (self.dry_sum / cell - self.dry_energy);
+        self.wet_energy += c.level * (self.wet_sum / cell - self.wet_energy);
+        self.dry_sum = 0.0;
+        self.wet_sum = 0.0;
+        self.phase = 0;
+        let target = ((self.dry_energy + ENERGY_FLOOR) / (self.wet_energy + ENERGY_FLOOR))
+            .sqrt()
+            .clamp(MIN_MAKEUP, MAX_MAKEUP);
+        self.makeup_grid += c.gain * (target - self.makeup_grid);
+        self.makeup_step = (self.makeup_grid - self.makeup) / cell;
     }
 }
 

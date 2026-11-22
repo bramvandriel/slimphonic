@@ -370,8 +370,9 @@ fn the_playback_stage_is_bit_identical_to_the_one_before_oversampling_existed() 
     let (mut l, mut r) = drum_loop(0.5, -1.0);
     let mut w = Warmth::new(SR);
     process_blocks(&mut w, &mut l, &mut r, 0.7);
-    // Hash of the output of the stage as it was before the option was added.
-    assert_eq!(fnv1a(&l, &r), 0x4e1c_cb3a_10aa_a56a);
+    // Hash of the output of the stage (re-pinned: warmth's make-up moved to a 32-frame grid
+    // (Bram, 2026-11-22); the per-sample follower's output differed by at most 1e-4 here).
+    assert_eq!(fnv1a(&l, &r), 0xbe2394d9ca34df57);
 }
 
 const N: usize = 2048;
@@ -508,4 +509,58 @@ fn bench_the_oversampled_stage_against_the_plain_one() {
         "warmth: plain {plain:.1} ns/frame, 2x {over:.1} ns/frame ({:.1}x)",
         over / plain
     );
+}
+
+/// `process` over `frames` in blocks of `block`, stereo.
+fn stereo_in_blocks(over: bool, frames: usize, block: usize, amount: f32) -> Vec<f32> {
+    let (mut l, mut r) = drum_loop(frames as f32 / SR, -1.0);
+    let mut w = Warmth::new(SR);
+    w.set_oversampled(over);
+    for (bl, br) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+        w.process_stereo(bl, br, amount);
+    }
+    l.into_iter().chain(r).collect()
+}
+
+#[test]
+fn a_block_split_anywhere_gives_the_same_bits_with_the_makeup_grid() {
+    // 30 and 17 straddle the 32-frame grid cell; 1 puts a block boundary on every frame.
+    for over in [false, true] {
+        let whole = stereo_in_blocks(over, 24_000, 24_000, 0.8);
+        for block in [1, 17, 30, 33, 256] {
+            assert_eq!(
+                stereo_in_blocks(over, 24_000, block, 0.8),
+                whole,
+                "stereo, 2x {over}, block {block}"
+            );
+        }
+        let (src, _) = drum_loop(0.5, -1.0);
+        let mono = |block: usize| {
+            let mut x = src.clone();
+            let mut w = Warmth::new(SR);
+            w.set_oversampled(over);
+            x.chunks_mut(block).for_each(|b| w.process_mono(b, 0.8));
+            x
+        };
+        let whole = mono(src.len());
+        for block in [1, 31, 100] {
+            assert_eq!(mono(block), whole, "mono, 2x {over}, block {block}");
+        }
+    }
+}
+
+#[test]
+fn the_makeup_gain_ramps_between_grid_points_without_a_step() {
+    let (mut l, mut r) = drum_loop(1.0, -1.0);
+    let mut w = Warmth::new(SR);
+    let mut last = w.makeup_gain();
+    let mut biggest = 0.0f32;
+    for i in 0..l.len() {
+        w.process_stereo(&mut l[i..=i], &mut r[i..=i], 1.0);
+        biggest = biggest.max((w.makeup_gain() - last).abs());
+        last = w.makeup_gain();
+    }
+    // The follower smooths over 80 ms: one frame of its ramp is tiny.
+    assert!(biggest < 1e-3, "the gain moved {biggest} in one frame");
+    assert!(last > 1.0, "the make-up never rose: {last}");
 }

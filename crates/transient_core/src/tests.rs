@@ -986,8 +986,10 @@ fn the_playback_chain_is_bit_identical_to_the_one_before_oversampling_existed() 
     });
     // Re-pinned twice: when the followers began to hold under the floor (the scene starts from
     // digital silence, and the low band's start-up ramp read a small attack), and when the
-    // low band began to take Low band share of the high band's attack (Low 50 %).
-    assert_eq!(hash, 0x1e7f_965d_aeef_15d4);
+    // low band began to take Low band share of the high band's attack (Low 50 %); and a third
+    // time: warmth's make-up moved to a 32-frame grid (Bram, 2026-11-22), which moved this
+    // scene's output by at most 9e-4 (-61 dB re peak) and its level by -0.003 dB.
+    assert_eq!(hash, 0xd8db8dedf3074d37);
 }
 
 fn run_oversampled(params: ShaperParams, input: &[f32]) -> Vec<f32> {

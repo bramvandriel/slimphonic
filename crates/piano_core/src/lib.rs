@@ -41,6 +41,8 @@ mod bench_tests;
 #[cfg(test)]
 mod comb_tests;
 #[cfg(test)]
+mod d2_listen_tests;
+#[cfg(test)]
 mod damper_tests;
 #[cfg(test)]
 mod decay_listen_tests;

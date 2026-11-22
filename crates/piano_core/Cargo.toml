@@ -17,7 +17,7 @@ delay_line = { path = "../delay_line" }
 dither = { path = "../dither" }
 resampling = { path = "../resampling" }
 string_resonance = { path = "../string_resonance" }
-warmth = { path = "../warmth" }
+waveshaping = { path = "../waveshaping" }
 xorshift = { path = "../xorshift" }
 
 [dev-dependencies]

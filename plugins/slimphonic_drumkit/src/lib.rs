@@ -2598,7 +2598,9 @@ mod handoff_tests {
         });
         // Re-pinned when the low band began to take Low band share of the high band's attack:
         // this bus runs Transients at 70 % on a kick, whose low band now rises with its click.
-        assert_eq!(hash, 0x1439_79f4_05b3_30b3);
+        // Re-pinned again: warmth's make-up moved to a 32-frame grid (Bram, 2026-11-22), which
+        // moved this render by at most 1.0e-3 (-57 dB re peak) and its level by -0.002 dB.
+        assert_eq!(hash, 0x284200caec56487b);
     }
 
     /// A quiet steady sample sits under the Glue threshold, so the bus output is the
